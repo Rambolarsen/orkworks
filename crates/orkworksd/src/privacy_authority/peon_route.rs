@@ -742,8 +742,7 @@ pub(crate) fn approve_peon_review(
     // authority commit so a concurrent workspace switch/reopen cannot retire
     // the reviewed workspace instance before `store.approve` publishes.
     let _projection = state
-        .projection_lock
-        .lock()
+        .lock_projection_fence_result(crate::input_fence_metrics::FenceHolder::Other)
         .map_err(|_| Error::Unavailable)?;
     pending.route.check_workspace_owner(state)?;
     let binding = pending.binding;

@@ -27,6 +27,7 @@ mod harness;
 mod harness_integration_application;
 mod http;
 mod image_context;
+mod input_fence_metrics;
 mod managed_worktree;
 mod metadata;
 mod migration;
@@ -229,6 +230,8 @@ struct AppState {
     sessions: Mutex<HashMap<String, SessionHandle>>,
     // Coordinates complete session projections with workspace replacement.
     projection_lock: Mutex<()>,
+    // Lock-free wait/hold timings for `projection_lock` (#1222).
+    input_fence_metrics: input_fence_metrics::InputFenceMetrics,
     // Serializes prompt-authority transitions per AppState (lock order:
     // projection_lock -> prompt_transition_lock -> workspace -> sessions).
     prompt_transition_lock: Mutex<()>,
@@ -253,6 +256,36 @@ struct AppState {
 impl AppState {
     fn bump_harness_probe_generation(&self) {
         self.integration_probe_cache.bump_generation();
+    }
+
+    pub(crate) fn lock_projection_fence(
+        &self,
+        holder: input_fence_metrics::FenceHolder,
+    ) -> input_fence_metrics::ProjectionFenceGuard<'_> {
+        self.input_fence_metrics
+            .lock(&self.projection_lock, holder)
+            .expect("projection lock poisoned")
+    }
+
+    pub(crate) fn lock_projection_fence_result(
+        &self,
+        holder: input_fence_metrics::FenceHolder,
+    ) -> Result<
+        input_fence_metrics::ProjectionFenceGuard<'_>,
+        std::sync::PoisonError<std::sync::MutexGuard<'_, ()>>,
+    > {
+        self.input_fence_metrics.lock(&self.projection_lock, holder)
+    }
+
+    pub(crate) fn try_lock_projection_fence(
+        &self,
+        holder: input_fence_metrics::FenceHolder,
+    ) -> Result<
+        input_fence_metrics::ProjectionFenceGuard<'_>,
+        std::sync::TryLockError<std::sync::MutexGuard<'_, ()>>,
+    > {
+        self.input_fence_metrics
+            .try_lock(&self.projection_lock, holder)
     }
 }
 
@@ -308,6 +341,7 @@ async fn run_sidecar() {
     let state = Arc::new(AppState {
         sessions: Mutex::new(HashMap::new()),
         projection_lock: Mutex::new(()),
+        input_fence_metrics: Default::default(),
         prompt_transition_lock: Mutex::new(()),
         updates: Default::default(),
         session_directory_state: Default::default(),
@@ -434,6 +468,10 @@ pub(crate) fn build_router_with_access(
 
     Router::new()
         .route("/health", get(health_check))
+        .route(
+            "/diagnostics/input-fence",
+            get(http::input_fence_diagnostics_handlers::get_input_fence_diagnostics),
+        )
         .route("/workspace/updates", get(workspace_updates::subscribe))
         .route("/session-image-context", get(image_context::capabilities))
         .route("/providers", get(get_providers))
@@ -885,6 +923,7 @@ pub(crate) mod test_support {
         Arc::new(AppState {
             sessions: Mutex::new(HashMap::new()),
             projection_lock: Mutex::new(()),
+            input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),
             updates: Default::default(),
             session_directory_state: Default::default(),
@@ -1439,6 +1478,7 @@ mod tests {
         let state = Arc::new(AppState {
             sessions: Mutex::new(HashMap::new()),
             projection_lock: Mutex::new(()),
+            input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),
             updates: Default::default(),
             session_directory_state: Default::default(),

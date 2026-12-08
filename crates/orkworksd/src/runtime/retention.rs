@@ -412,7 +412,8 @@ async fn retention_cleanup_once_with_close_wait(
         let state = &stage1_state;
         let now_iso = stage1_now_iso;
         let mut changed = false;
-        let _projection = state.projection_lock.lock().unwrap();
+        let _projection =
+            state.lock_projection_fence(crate::input_fence_metrics::FenceHolder::BackgroundRuntime);
         #[cfg(all(windows, target_arch = "x86_64"))]
         let _namespace;
         let ws_guard = state.workspace.lock().unwrap();
@@ -642,7 +643,9 @@ async fn retention_cleanup_once_with_close_wait(
                 let state = &stage2_state;
                 let mut all_deleted: Vec<String> = Vec::new();
                 let mut changed = false;
-                let _projection = state.projection_lock.lock().unwrap();
+                let _projection = state.lock_projection_fence(
+                    crate::input_fence_metrics::FenceHolder::BackgroundRuntime,
+                );
                 #[cfg(all(windows, target_arch = "x86_64"))]
                 let _namespace;
                 let ws_guard = state.workspace.lock().unwrap();
@@ -786,7 +789,8 @@ async fn execute_closed_worktree_auto_archive(
     now_iso: &str,
 ) -> bool {
     let (_reservation, cleanup_step) = {
-        let _projection = state.projection_lock.lock().unwrap();
+        let _projection =
+            state.lock_projection_fence(crate::input_fence_metrics::FenceHolder::BackgroundRuntime);
         let ws_guard = state.workspace.lock().unwrap();
         let Some(ws) = ws_guard.as_ref() else {
             return false;
@@ -849,7 +853,8 @@ async fn execute_closed_worktree_auto_archive(
         }
     };
 
-    let _projection = state.projection_lock.lock().unwrap();
+    let _projection =
+        state.lock_projection_fence(crate::input_fence_metrics::FenceHolder::BackgroundRuntime);
     let ws_guard = state.workspace.lock().unwrap();
     let Some(ws) = ws_guard.as_ref() else {
         return false;
@@ -904,7 +909,8 @@ async fn execute_active_auto_archive(
     close_wait: std::time::Duration,
 ) -> bool {
     let _reservation = {
-        let _projection = state.projection_lock.lock().unwrap();
+        let _projection =
+            state.lock_projection_fence(crate::input_fence_metrics::FenceHolder::BackgroundRuntime);
         let (reservation, stop) = {
             let ws_guard = state.workspace.lock().unwrap();
             let Some(ws) = ws_guard.as_ref() else {
@@ -998,7 +1004,8 @@ async fn try_finish_active_auto_archive(
     }
 
     let step = {
-        let _projection = state.projection_lock.lock().unwrap();
+        let _projection =
+            state.lock_projection_fence(crate::input_fence_metrics::FenceHolder::BackgroundRuntime);
         let ws_guard = state.workspace.lock().unwrap();
         let Some(ws) = ws_guard.as_ref() else {
             return Some(false);
@@ -1079,7 +1086,8 @@ async fn try_finish_active_auto_archive(
         }
     };
 
-    let _projection = state.projection_lock.lock().unwrap();
+    let _projection =
+        state.lock_projection_fence(crate::input_fence_metrics::FenceHolder::BackgroundRuntime);
     let ws_guard = state.workspace.lock().unwrap();
     let Some(ws) = ws_guard.as_ref() else {
         return Some(false);

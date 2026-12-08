@@ -11,7 +11,10 @@ impl SessionApplication {
         target: &RecommendationDeliveryTarget,
         reservation: ScopeReservation,
     ) -> Result<OriginalInputScope, CaptureRefusal> {
-        let Ok(_projection) = self.state.projection_lock.lock() else {
+        let Ok(_projection) = self
+            .state
+            .lock_projection_fence_result(crate::input_fence_metrics::FenceHolder::Other)
+        else {
             return Err(reservation.refuse(ScopeError::Unavailable));
         };
         let Ok(workspace) = self.state.workspace.lock() else {

@@ -905,6 +905,7 @@ async fn submit_input_with_admission(
                 &worker_state,
                 &worker_id,
                 &identity,
+                crate::input_fence_metrics::FenceHolder::TerminalInputBookkeeping,
                 || {
                     #[cfg(test)]
                     bookkeeping_diag.set_stage(
@@ -937,19 +938,36 @@ pub(crate) fn with_current_runtime_input<T>(
     identity: &crate::runtime::session_runtime::RuntimeIdentity,
     apply: impl FnOnce() -> T,
 ) -> Option<T> {
-    with_current_runtime_input_fenced(state, id, identity, || {}, apply)
+    with_current_runtime_input_as(
+        state,
+        id,
+        identity,
+        crate::input_fence_metrics::FenceHolder::TerminalInputPrepare,
+        apply,
+    )
+}
+
+pub(crate) fn with_current_runtime_input_as<T>(
+    state: &Arc<AppState>,
+    id: &str,
+    identity: &crate::runtime::session_runtime::RuntimeIdentity,
+    holder: crate::input_fence_metrics::FenceHolder,
+    apply: impl FnOnce() -> T,
+) -> Option<T> {
+    with_current_runtime_input_fenced(state, id, identity, holder, || {}, apply)
 }
 
 fn with_current_runtime_input_fenced<T>(
     state: &Arc<AppState>,
     id: &str,
     identity: &crate::runtime::session_runtime::RuntimeIdentity,
+    holder: crate::input_fence_metrics::FenceHolder,
     projection_acquired: impl FnOnce(),
     apply: impl FnOnce() -> T,
 ) -> Option<T> {
     // Resume admission and workspace replacement share this projection gate.
     // Keep it across validation and all synchronous effect sinks, never await.
-    let _projection = state.projection_lock.lock().unwrap();
+    let _projection = state.lock_projection_fence(holder);
     projection_acquired();
     let owns_runtime = state
         .sessions
@@ -2978,6 +2996,7 @@ mod tests {
         let state = Arc::new(crate::AppState {
             sessions: Mutex::new(HashMap::new()),
             projection_lock: Mutex::new(()),
+            input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),
             updates: Default::default(),
             session_directory_state: Default::default(),
@@ -4942,6 +4961,7 @@ mod tests {
         let state = Arc::new(crate::AppState {
             sessions: std::sync::Mutex::new(std::collections::HashMap::new()),
             projection_lock: std::sync::Mutex::new(()),
+            input_fence_metrics: Default::default(),
             prompt_transition_lock: std::sync::Mutex::new(()),
             updates: Default::default(),
             session_directory_state: Default::default(),
@@ -5052,6 +5072,7 @@ mod tests {
         let state = Arc::new(crate::AppState {
             sessions: std::sync::Mutex::new(std::collections::HashMap::new()),
             projection_lock: std::sync::Mutex::new(()),
+            input_fence_metrics: Default::default(),
             prompt_transition_lock: std::sync::Mutex::new(()),
             updates: Default::default(),
             session_directory_state: Default::default(),
@@ -5413,6 +5434,7 @@ mod tests {
         let state = Arc::new(crate::AppState {
             sessions: std::sync::Mutex::new(std::collections::HashMap::new()),
             projection_lock: std::sync::Mutex::new(()),
+            input_fence_metrics: Default::default(),
             prompt_transition_lock: std::sync::Mutex::new(()),
             updates: Default::default(),
             session_directory_state: Default::default(),
@@ -5481,6 +5503,7 @@ mod tests {
         let state = Arc::new(crate::AppState {
             sessions: std::sync::Mutex::new(std::collections::HashMap::new()),
             projection_lock: std::sync::Mutex::new(()),
+            input_fence_metrics: Default::default(),
             prompt_transition_lock: std::sync::Mutex::new(()),
             updates: Default::default(),
             session_directory_state: Default::default(),
@@ -5553,6 +5576,7 @@ mod tests {
         let state = Arc::new(crate::AppState {
             sessions: std::sync::Mutex::new(std::collections::HashMap::new()),
             projection_lock: std::sync::Mutex::new(()),
+            input_fence_metrics: Default::default(),
             prompt_transition_lock: std::sync::Mutex::new(()),
             updates: Default::default(),
             session_directory_state: Default::default(),
@@ -5626,6 +5650,7 @@ mod tests {
         let state = Arc::new(crate::AppState {
             sessions: Mutex::new(HashMap::new()),
             projection_lock: Mutex::new(()),
+            input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),
             updates: Default::default(),
             session_directory_state: Default::default(),
@@ -5786,6 +5811,7 @@ mod tests {
         let state = Arc::new(crate::AppState {
             sessions: Mutex::new(HashMap::new()),
             projection_lock: Mutex::new(()),
+            input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),
             updates: Default::default(),
             session_directory_state: Default::default(),
@@ -5982,6 +6008,7 @@ mod tests {
         let state = Arc::new(crate::AppState {
             sessions: Mutex::new(HashMap::new()),
             projection_lock: Mutex::new(()),
+            input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),
             updates: Default::default(),
             session_directory_state: Default::default(),
@@ -6227,6 +6254,7 @@ mod tests {
         let state = Arc::new(crate::AppState {
             sessions: Mutex::new(HashMap::new()),
             projection_lock: Mutex::new(()),
+            input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),
             updates: Default::default(),
             session_directory_state: Default::default(),

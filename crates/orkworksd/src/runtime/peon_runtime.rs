@@ -1332,7 +1332,8 @@ fn prepare_peon_attempts(
 ) -> Vec<PreparedPeonAttempt> {
     // Forget/retention/workspace replacement hold this same fence through
     // cleanup. Only admitted, identity-owned attempts may escape this scope.
-    let _projection = state.projection_lock.lock().unwrap();
+    let _projection =
+        state.lock_projection_fence(crate::input_fence_metrics::FenceHolder::BackgroundRuntime);
     let interval = state.peon.config.interval_secs;
     let mut prepared = Vec::new();
     let now = tokio::time::Instant::now();
@@ -1565,7 +1566,8 @@ fn prepare_idle_candidates(
     state: &Arc<AppState>,
     #[cfg(test)] after_selection: impl FnOnce(),
 ) -> Vec<(String, RuntimeGeneration)> {
-    let _projection = state.projection_lock.lock().unwrap();
+    let _projection =
+        state.lock_projection_fence(crate::input_fence_metrics::FenceHolder::BackgroundRuntime);
     let idle_timeout = state.peon.config.idle_timeout_secs;
     let idle_deadline = tokio::time::Instant::now() - std::time::Duration::from_secs(idle_timeout);
     let last_output = state.peon.last_output.read().unwrap().clone();
@@ -4074,6 +4076,7 @@ mod tests {
         let state = Arc::new(crate::AppState {
             sessions: Mutex::new(HashMap::new()),
             projection_lock: Mutex::new(()),
+            input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),
             updates: Default::default(),
             session_directory_state: Default::default(),
@@ -4188,6 +4191,7 @@ mod tests {
         let state = Arc::new(crate::AppState {
             sessions: Mutex::new(HashMap::new()),
             projection_lock: Mutex::new(()),
+            input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),
             updates: Default::default(),
             session_directory_state: Default::default(),
@@ -4318,6 +4322,7 @@ mod tests {
         let state = Arc::new(crate::AppState {
             sessions: Mutex::new(HashMap::new()),
             projection_lock: Mutex::new(()),
+            input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),
             updates: Default::default(),
             session_directory_state: Default::default(),
@@ -4480,6 +4485,7 @@ mod tests {
         let state = Arc::new(crate::AppState {
             sessions: Mutex::new(HashMap::new()),
             projection_lock: Mutex::new(()),
+            input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),
             updates: Default::default(),
             session_directory_state: Default::default(),
@@ -4633,6 +4639,7 @@ mod tests {
         let state = Arc::new(crate::AppState {
             sessions: Mutex::new(HashMap::new()),
             projection_lock: Mutex::new(()),
+            input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),
             updates: Default::default(),
             session_directory_state: Default::default(),
@@ -4804,6 +4811,7 @@ mod tests {
         let state = Arc::new(crate::AppState {
             sessions: Mutex::new(HashMap::new()),
             projection_lock: Mutex::new(()),
+            input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),
             updates: Default::default(),
             session_directory_state: Default::default(),
@@ -5034,6 +5042,7 @@ mod tests {
         let state = Arc::new(crate::AppState {
             sessions: Mutex::new(HashMap::new()),
             projection_lock: Mutex::new(()),
+            input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),
             updates: Default::default(),
             session_directory_state: Default::default(),
@@ -5161,6 +5170,7 @@ mod tests {
         let state = Arc::new(crate::AppState {
             sessions: Mutex::new(HashMap::new()),
             projection_lock: Mutex::new(()),
+            input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),
             updates: Default::default(),
             session_directory_state: Default::default(),
@@ -5290,6 +5300,7 @@ mod tests {
         let state = Arc::new(crate::AppState {
             sessions: Mutex::new(HashMap::new()),
             projection_lock: Mutex::new(()),
+            input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),
             updates: Default::default(),
             session_directory_state: Default::default(),
@@ -5405,6 +5416,7 @@ mod tests {
         let state = Arc::new(crate::AppState {
             sessions: Mutex::new(HashMap::new()),
             projection_lock: Mutex::new(()),
+            input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),
             updates: Default::default(),
             session_directory_state: Default::default(),
@@ -5588,6 +5600,7 @@ mod tests {
         let state = Arc::new(crate::AppState {
             sessions: Mutex::new(HashMap::new()),
             projection_lock: Mutex::new(()),
+            input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),
             updates: Default::default(),
             session_directory_state: Default::default(),
@@ -5789,6 +5802,7 @@ mod tests {
         let state = Arc::new(crate::AppState {
             sessions: Mutex::new(HashMap::new()),
             projection_lock: Mutex::new(()),
+            input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),
             updates: Default::default(),
             session_directory_state: Default::default(),
@@ -5966,6 +5980,7 @@ mod tests {
         let state = Arc::new(crate::AppState {
             sessions: Mutex::new(HashMap::new()),
             projection_lock: Mutex::new(()),
+            input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),
             updates: Default::default(),
             session_directory_state: Default::default(),
@@ -6141,6 +6156,7 @@ mod tests {
         let state = Arc::new(crate::AppState {
             sessions: Mutex::new(HashMap::new()),
             projection_lock: Mutex::new(()),
+            input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),
             updates: Default::default(),
             session_directory_state: Default::default(),
@@ -6321,6 +6337,7 @@ mod tests {
         let state = Arc::new(crate::AppState {
             sessions: Mutex::new(HashMap::new()),
             projection_lock: Mutex::new(()),
+            input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),
             updates: Default::default(),
             session_directory_state: Default::default(),
@@ -6500,6 +6517,7 @@ mod tests {
         let state = Arc::new(crate::AppState {
             sessions: Mutex::new(HashMap::new()),
             projection_lock: Mutex::new(()),
+            input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),
             updates: Default::default(),
             session_directory_state: Default::default(),
@@ -6695,6 +6713,7 @@ mod tests {
         let state = Arc::new(crate::AppState {
             sessions: Mutex::new(HashMap::new()),
             projection_lock: Mutex::new(()),
+            input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),
             updates: Default::default(),
             session_directory_state: Default::default(),
@@ -7061,6 +7080,7 @@ mod tests {
         let state = Arc::new(crate::AppState {
             sessions: Mutex::new(HashMap::new()),
             projection_lock: Mutex::new(()),
+            input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),
             updates: Default::default(),
             session_directory_state: Default::default(),

@@ -8018,6 +8018,7 @@ mod tests {
         let state = Arc::new(crate::AppState {
             sessions: std::sync::Mutex::new(std::collections::HashMap::new()),
             projection_lock: std::sync::Mutex::new(()),
+            input_fence_metrics: Default::default(),
             prompt_transition_lock: std::sync::Mutex::new(()),
             updates: Default::default(),
             session_directory_state: Default::default(),
@@ -8532,6 +8533,7 @@ mod tests {
         let state = Arc::new(crate::AppState {
             sessions: std::sync::Mutex::new(std::collections::HashMap::new()),
             projection_lock: std::sync::Mutex::new(()),
+            input_fence_metrics: Default::default(),
             prompt_transition_lock: std::sync::Mutex::new(()),
             updates: Default::default(),
             session_directory_state: Default::default(),
@@ -8628,6 +8630,7 @@ mod tests {
         let state = Arc::new(crate::AppState {
             sessions: std::sync::Mutex::new(std::collections::HashMap::new()),
             projection_lock: std::sync::Mutex::new(()),
+            input_fence_metrics: Default::default(),
             prompt_transition_lock: std::sync::Mutex::new(()),
             updates: Default::default(),
             session_directory_state: Default::default(),
@@ -8735,6 +8738,7 @@ mod tests {
         let state = Arc::new(crate::AppState {
             sessions: std::sync::Mutex::new(std::collections::HashMap::new()),
             projection_lock: std::sync::Mutex::new(()),
+            input_fence_metrics: Default::default(),
             prompt_transition_lock: std::sync::Mutex::new(()),
             updates: Default::default(),
             session_directory_state: Default::default(),
@@ -8822,6 +8826,7 @@ mod tests {
         let state = Arc::new(crate::AppState {
             sessions: std::sync::Mutex::new(std::collections::HashMap::new()),
             projection_lock: std::sync::Mutex::new(()),
+            input_fence_metrics: Default::default(),
             prompt_transition_lock: std::sync::Mutex::new(()),
             updates: Default::default(),
             session_directory_state: Default::default(),
@@ -9464,6 +9469,7 @@ mod tests {
         let state = Arc::new(crate::AppState {
             sessions: std::sync::Mutex::new(std::collections::HashMap::new()),
             projection_lock: std::sync::Mutex::new(()),
+            input_fence_metrics: Default::default(),
             prompt_transition_lock: std::sync::Mutex::new(()),
             updates: Default::default(),
             session_directory_state: Default::default(),

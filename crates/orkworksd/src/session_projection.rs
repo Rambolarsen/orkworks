@@ -1208,7 +1208,9 @@ impl SessionProjection {
             .lock()
             .map_err(|_| io::Error::other("capacity analysis lock poisoned"))?;
         let (workspace, inputs) = {
-            let _fence = self.state.projection_lock.lock().unwrap();
+            let _fence = self.state.lock_projection_fence(
+                crate::input_fence_metrics::FenceHolder::ProjectionCaptureCapacity,
+            );
             self.capture_capacity()?
         };
         let prepared = analyze(&mut cache, inputs);
@@ -1231,7 +1233,9 @@ impl SessionProjection {
                 .map_or(0, cold_decode::PreparedHistory::len),
         );
 
-        let _fence = self.state.projection_lock.lock().unwrap();
+        let _fence = self
+            .state
+            .lock_projection_fence(crate::input_fence_metrics::FenceHolder::ProjectionSnapshot);
         #[cfg(test)]
         let initial_hold = std::time::Instant::now();
         let prepared_is_current = {
@@ -1338,7 +1342,9 @@ impl SessionProjection {
                 .and_then(|inputs| current_locations.context(inputs))
                 == contexts[id]
         });
-        let _fence = self.state.projection_lock.lock().unwrap();
+        let _fence = self
+            .state
+            .lock_projection_fence(crate::input_fence_metrics::FenceHolder::ProjectionFinalVerify);
         let matches = {
             let current = self.state.workspace.lock().unwrap();
             match (&workspace, current.as_ref()) {
@@ -1564,7 +1570,9 @@ impl SessionProjection {
         }) && prepared.as_ref().map_or(true, |prepared| {
             fresh.branch(root).as_ref() == Some(&prepared.identity)
         });
-        let _fence = self.state.projection_lock.lock().unwrap();
+        let _fence = self.state.lock_projection_fence(
+            crate::input_fence_metrics::FenceHolder::ProjectionBranchPublish,
+        );
         if !context_matches
             || captured.is_some_and(|captured| {
                 LocationInputs::capture_cached(&self.state, info_id) != captured[info_id]
@@ -1598,7 +1606,9 @@ impl SessionProjection {
     ) {
         if let Some(mut projection) = projection {
             if let Some(snapshot) = projection.recovery_id.take() {
-                let _fence = self.state.projection_lock.lock().unwrap();
+                let _fence = self.state.lock_projection_fence(
+                    crate::input_fence_metrics::FenceHolder::ProjectionBranchPublish,
+                );
                 projection.recovery_id = LocationInputs::capture_cached(&self.state, &info.id)
                     .map(|inputs| inputs.bind_recovery(&snapshot));
             }
@@ -4708,6 +4718,20 @@ mod tests {
                 .unwrap()
                 > 0
         );
+        let fence_snapshot = state.input_fence_metrics.snapshot();
+        assert_eq!(fence_snapshot.terminal_input.acquisitions, 2);
+        let prepare = fence_snapshot
+            .holders
+            .iter()
+            .find(|h| h.holder == "terminal_input_prepare")
+            .unwrap();
+        let bookkeeping = fence_snapshot
+            .holders
+            .iter()
+            .find(|h| h.holder == "terminal_input_bookkeeping")
+            .unwrap();
+        assert_eq!(prepare.summary.acquisitions, 1);
+        assert_eq!(bookkeeping.summary.acquisitions, 1);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -5652,6 +5676,20 @@ mod tests {
                 .unwrap()
                 > 0
         );
+        let fence_snapshot = state.input_fence_metrics.snapshot();
+        assert_eq!(fence_snapshot.terminal_input.acquisitions, 2);
+        let prepare = fence_snapshot
+            .holders
+            .iter()
+            .find(|h| h.holder == "terminal_input_prepare")
+            .unwrap();
+        let bookkeeping = fence_snapshot
+            .holders
+            .iter()
+            .find(|h| h.holder == "terminal_input_bookkeeping")
+            .unwrap();
+        assert_eq!(prepare.summary.acquisitions, 1);
+        assert_eq!(bookkeeping.summary.acquisitions, 1);
     }
 
     #[tokio::test]

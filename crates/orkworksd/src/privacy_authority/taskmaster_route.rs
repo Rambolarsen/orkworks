@@ -974,8 +974,7 @@ pub(crate) fn approve_taskmaster_review(
     // and authority commit so a concurrent workspace switch/reopen, harness
     // override, or Taskmaster settings mutation cannot race with `store.approve`.
     let _projection = state
-        .projection_lock
-        .lock()
+        .lock_projection_fence_result(crate::input_fence_metrics::FenceHolder::Other)
         .map_err(|_| Error::Unavailable)?;
     pending.route.check_workspace_owner(state)?;
     let binding = pending.binding;
