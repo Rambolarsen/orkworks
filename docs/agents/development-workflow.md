@@ -398,6 +398,22 @@ curl --fail-with-body -X POST \
   it to work that lands a recommendation's improvement from any starting
   point.
 
+### Reporting recommendation delivery vs. completion state
+
+[ADR 0048](../adr/0048-improve-workflow-accept-sends-fix-prompt-to-active-session.md)
+and [Peon and Taskmaster state transitions](runtime-state-machines.md#peon-and-taskmaster)
+separate reserving delivery, delivering a prompt to an active session, and
+completing verified work. In task handoffs and review notes, report the exact
+lifecycle state rather than equating prompt delivery (`accepted`) with
+implemented changes or verified workflow improvement:
+
+| Observed state | Synthetic handoff wording | What it establishes (and does not establish) |
+| --- | --- | --- |
+| `proposed` (after delivery failure) | "Accept failed during PTY write; sidecar rolled `recommendation-example` back to `proposed`." | Delivery did not settle and no session accepted work; retry remains available. |
+| `executing` (interrupted reservation) | "`recommendation-example` remained `executing` after sidecar restart; requires manual `dismiss` recovery if stuck." | Reservation is unsettled and prompt delivery is unconfirmed; do not claim the session received or started the task. |
+| `accepted` | "Prompt delivered to `targetSessionId` (`status: accepted`); implementation and verification not yet started." | Establishes handoff delivery only — **not** code/doc edits, passing checks, a merged PR, or reduced friction. |
+| `completed` | "Verified doc change on PR #N (`docs:check` and `docs:build` passed); reported `completed` via `/complete`." | Establishes verified change or disposition for the target surface — **not** observed recurrence reduction in future sessions. |
+
 ## Assumption discipline
 
 Before acting, make every assumption that could change scope, target,
