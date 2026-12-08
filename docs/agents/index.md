@@ -21,7 +21,7 @@ needed. This index is a routing map; do not load the entire bundle for every tas
 
 ## Development and agent operations
 
-- [Documentation format](documentation-format.md) — OKF 0.2 authoring rules
+- [Documentation format](documentation-format.md) — OKF 0.3 authoring rules
   and automated checks for all documentation under `docs/`.
 
 - [Development workflow](development-workflow.md) — Issue, planning,

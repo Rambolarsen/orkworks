@@ -16,7 +16,7 @@ tags: [test]
 # Test concept
 `
 const index = `---
-okf_version: "0.2"
+okf_version: "0.3"
 ---
 # Knowledge
 
@@ -72,13 +72,79 @@ test('checks new files recursively and reports missing index entries', t => {
   assert.ok(errors.some(e => e.startsWith(`${join('nested', 'index.md')}: `) && /missing/.test(e)))
 })
 
-test('rejects invalid root versions and concept metadata in reserved indexes', t => {
+test('rejects invalid root versions, v0.2 bundles, unexpected root keys, and concept metadata in reserved indexes', t => {
   const errors = validateBundle(fixture(t, {
-    'index.md': index.replace('"0.2"', '"9.0"') + '- [Nested](nested/) — More.\n',
+    'index.md': index.replace('"0.3"', '"0.2"') + '- [Nested](nested/) — More.\n',
     'nested/index.md': concept,
   }))
   assert.ok(errors.some(e => e.startsWith('index.md:') && /okf_version/.test(e)))
   assert.ok(errors.some(e => e.startsWith(`${join('nested', 'index.md')}: `) && /frontmatter/.test(e)))
+
+  const badRoot = validateBundle(fixture(t, {
+    'index.md': '---\nokf_version: "0.3"\ntitle: " "\ntype: Reference\nx-: empty\n---\n# Knowledge\n\n- [Concept](concept.md) — Describes the test concept.\n',
+  }))
+  assert.ok(badRoot.some(e => e.startsWith('index.md:') && /title/.test(e)))
+  assert.ok(badRoot.some(e => e.startsWith('index.md:') && /type/.test(e)))
+  assert.ok(badRoot.some(e => e.startsWith('index.md:') && /x-/.test(e)))
+
+  const missingRootFrontmatter = validateBundle(fixture(t, {
+    'index.md': '# Knowledge\n\n- [Concept](concept.md) — Describes the test concept.\n',
+  }))
+  assert.ok(missingRootFrontmatter.some(e => e.startsWith('index.md:') && /okf_version/.test(e)))
+})
+
+test('accepts OKF 0.3 bundle metadata and x- extension keys in root index', t => {
+  const root = fixture(t, {
+    'index.md': '---\nokf_version: "0.3"\ntitle: Test Bundle\ndescription: Bundle description.\nlicense: MIT\nx-orkworks-profile: repo\n---\n# Knowledge\n\n- [Concept](concept.md) — Describes the test concept.\n',
+  })
+  assert.deepEqual(validateBundle(root), [])
+})
+
+test('validates OKF 0.3 superseded_by lifecycle paths', t => {
+  const validRelative = fixture(t, {
+    'index.md': index + '- [Nested](nested/) — Nested concepts.\n',
+    'concept.md': concept.replace('tags: [test]', 'tags: [test]\nstatus: deprecated\nsuperseded_by: nested/replacement.md'),
+    'nested/index.md': '# Nested\n\n- [Replacement](replacement.md) — Current concept.\n',
+    'nested/replacement.md': concept,
+  })
+  assert.deepEqual(validateBundle(validRelative), [])
+
+  const validRooted = fixture(t, {
+    'index.md': index + '- [Nested](nested/) — Nested concepts.\n',
+    'nested/index.md': '# Nested\n\n- [Old](old.md) — Deprecated concept.\n',
+    'nested/old.md': concept.replace('tags: [test]', 'tags: [test]\nstatus: deprecated\nsuperseded_by: /concept.md'),
+  })
+  assert.deepEqual(validateBundle(validRooted), [])
+
+  for (const [label, content, expected] of [
+    ['non-deprecated concept', concept.replace('tags: [test]', 'tags: [test]\nstatus: stable\nsuperseded_by: nested/replacement.md'), /deprecated/],
+    ['omitted status', concept.replace('tags: [test]', 'tags: [test]\nsuperseded_by: nested/replacement.md'), /deprecated/],
+    ['missing target', concept.replace('tags: [test]', 'tags: [test]\nstatus: deprecated\nsuperseded_by: missing.md'), /superseded_by/],
+    ['self target', concept.replace('tags: [test]', 'tags: [test]\nstatus: deprecated\nsuperseded_by: concept.md'), /superseded_by/],
+    ['reserved index target', concept.replace('tags: [test]', 'tags: [test]\nstatus: deprecated\nsuperseded_by: /index.md'), /superseded_by/],
+    ['reserved log target', concept.replace('tags: [test]', 'tags: [test]\nstatus: deprecated\nsuperseded_by: /log.md'), /superseded_by/],
+    ['directory target', concept.replace('tags: [test]', 'tags: [test]\nstatus: deprecated\nsuperseded_by: nested'), /superseded_by/],
+    ['trailing slash target', concept.replace('tags: [test]', 'tags: [test]\nstatus: deprecated\nsuperseded_by: nested/replacement.md/'), /superseded_by/],
+    ['encoded trailing slash target', concept.replace('tags: [test]', 'tags: [test]\nstatus: deprecated\nsuperseded_by: nested/replacement.md%2F'), /superseded_by/],
+    ['bundle escape', concept.replace('tags: [test]', 'tags: [test]\nstatus: deprecated\nsuperseded_by: ../outside.md'), /superseded_by/],
+    ['encoded root escape', concept.replace('tags: [test]', 'tags: [test]\nstatus: deprecated\nsuperseded_by: /%2Fetc/passwd'), /superseded_by/],
+    ['rooted drive prefix', concept.replace('tags: [test]', 'tags: [test]\nstatus: deprecated\nsuperseded_by: /C:concept.md'), /superseded_by/],
+    ['encoded drive prefix', concept.replace('tags: [test]', 'tags: [test]\nstatus: deprecated\nsuperseded_by: C%3Aconcept.md'), /superseded_by/],
+    ['fragment target', concept.replace('tags: [test]', 'tags: [test]\nstatus: deprecated\nsuperseded_by: nested/replacement.md#section'), /superseded_by/],
+    ['query target', concept.replace('tags: [test]', 'tags: [test]\nstatus: deprecated\nsuperseded_by: nested/replacement.md?v=1'), /superseded_by/],
+    ['backslash target', concept.replace('tags: [test]', 'tags: [test]\nstatus: deprecated\nsuperseded_by: "nested\\\\replacement.md"'), /superseded_by/],
+    ['non-string target', concept.replace('tags: [test]', 'tags: [test]\nstatus: deprecated\nsuperseded_by: 42'), /superseded_by/],
+    ['external URI', concept.replace('tags: [test]', 'tags: [test]\nstatus: deprecated\nsuperseded_by: https://example.com/new.md'), /superseded_by/],
+  ]) {
+    const errors = validateBundle(fixture(t, {
+      'index.md': index + '- [Nested](nested/) — Nested concepts.\n- [Log](log.md) — Updates.\n',
+      'concept.md': content,
+      'nested/index.md': '# Nested\n\n- [Replacement](replacement.md) — Current concept.\n',
+      'nested/replacement.md': concept,
+      'log.md': '# Log\n',
+    }))
+    assert.ok(errors.some(e => e.includes('concept.md') && expected.test(e)), `${label}: ${errors.join('\n')}`)
+  }
 })
 
 test('rejects broken index links and entries without descriptions', t => {
