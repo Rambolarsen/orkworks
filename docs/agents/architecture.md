@@ -327,17 +327,22 @@ identity). Live manual (`TaskmasterManual`) and background
 (`TaskmasterBackground`, gated by `backgroundBrainAnalysis`) runs in
 `taskmaster/brain_analysis.rs` route through `privacy_authority::taskmaster_dispatch`:
 pre-checking admission before reserving background budget or recording `Running`,
-guarding `command.spawn()` under `HarnessStore -> PersistenceGuard ->
-TaskmasterRuntime.data -> innermost Store::with_admission`, revalidating
-`TaskmasterAdmissionReceipt::revalidate_for_publication` before saving snapshots
-or publishing recommendations (discarding stale output as non-failure
+guarding `command.spawn()` under `projection_lock -> HarnessStore ->
+PersistenceGuard -> TaskmasterRuntime.data -> innermost Store::with_admission`,
+executing snapshot and recommendation publication inside
+`TaskmasterAdmissionReceipt::admit_publication` (holding the same lock chain
+via `tokio::task::spawn_blocking`, discarding stale output as non-failure
 `BrainAnalysisRunState::Blocked` with `privacy_discarded_after_send`), and
 surfacing non-error `role="status"` blocked notices in `RecommendationsPanel.tsx`
 (`labels.ts::brainPrivacyBlockedNotice`) with direct navigation to Settings ->
 Model providers alongside CLI disclosure preview/review in
-`PrivacyAuthoritySettings.tsx`. Packaged macOS and Windows native recovery
-qualification remains the gate before lifting
-`dispatchIntegration: "not-integrated"`.
+`PrivacyAuthoritySettings.tsx`. `privacy_authority/storage.rs` safely creates a
+missing immediate `~/.orkworks` parent on fresh macOS/Linux and Windows NTFS
+installs while failing closed on symlinks or deeper missing ancestors;
+`apps/desktop/scripts/qualifyPackagedPrivacyRecovery.mjs` qualifies the packaged
+Electron app (`app.asar` + `fs-ext`) and `--release` sidecar on macOS and
+Windows in PR CI and `release.yml`, and sidecar/Desktop endpoints report
+`dispatchIntegration: "active"`.
 This does not replace custom adapter trust.
 
 `providers/custom_inference.rs` implements the isolated command transport:

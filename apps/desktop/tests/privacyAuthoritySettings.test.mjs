@@ -11,10 +11,10 @@ const grantRevision = revision.map((v,i)=>i===0?77:v);
 const otherRevision = revision.map((v,i)=>i===0?88:v);
 const grant = {grantRevision,workspace:"/example",purpose:"peon",provider:"ollama",model:"model",endpoint:"http://127.0.0.1:11434",execution:"unknown",context:"peon_terminal",exclusions:[],disclosureVersion:1};
 const otherGrant = {...grant, grantRevision:otherRevision, workspace:"/other", purpose:"taskmaster_manual",context:"workflow"};
-const stored = {dispatchIntegration:"not-integrated",state:"stored",revision,locallyDenied:false,grants:[grant,otherGrant]};
+const stored = {dispatchIntegration:"active",state:"stored",revision,locallyDenied:false,grants:[grant,otherGrant]};
 const peonPreview = {
   state: "preview-only",
-  dispatchIntegration: "not-integrated",
+  dispatchIntegration: "active",
   workspace: "/preview-workspace",
   purpose: "peon",
   provider: "ollama",
@@ -93,7 +93,7 @@ const taskmasterBackgroundLimits = {
 };
 const taskmasterPreview = {
   state: "preview-only",
-  dispatchIntegration: "not-integrated",
+  dispatchIntegration: "active",
   workspace: "/tm-preview-workspace",
   manual: {
     purpose: "taskmaster_manual",
@@ -127,7 +127,7 @@ const taskmasterPreview = {
 const tmToken = Array.from({length:32},(_,i)=>((i*7+13)&0xff));
 const taskmasterManualReview = {
   state: "review-ready",
-  dispatchIntegration: "not-integrated",
+  dispatchIntegration: "active",
   workspace: "/tm-review-workspace",
   ...taskmasterPreview.manual,
   model: "qwen-tm-reviewed",
@@ -136,7 +136,7 @@ const taskmasterManualReview = {
 };
 const taskmasterBackgroundReview = {
   state: "review-ready",
-  dispatchIntegration: "not-integrated",
+  dispatchIntegration: "active",
   workspace: "/tm-review-workspace",
   ...taskmasterPreview.background,
   model: "qwen-tm-bg-reviewed",
@@ -216,12 +216,12 @@ async function fixture(t, view=stored, fail=false, pending=null, previewOpts={},
   reopen:async()=>{cleanup=effect();await new Promise(setImmediate);},
  };
 }
-test("stored grant management discloses scope and does not claim live enforcement",async t=>{const f=await fixture(t);assert.match(text(f.render()),/not yet enforced/i);assert.match(text(f.render()),/\/example/);assert.match(text(f.render()),/Unknown/);await f.click("Revoke stored grant");assert.deepEqual(f.calls,[{action:"revokeGrant",expectedRevision:revision,grantRevision}]);assert.doesNotMatch(text(f.render()),/\/example/);assert.match(text(f.render()),/\/other/);});
+test("stored grant management discloses scope and active live enforcement",async t=>{const f=await fixture(t);assert.match(text(f.render()),/Live model dispatch requires a matching authorization/i);assert.match(text(f.render()),/cannot recall data already sent/i);assert.match(text(f.render()),/\/example/);assert.match(text(f.render()),/Unknown/);await f.click("Revoke stored grant");assert.deepEqual(f.calls,[{action:"revokeGrant",expectedRevision:revision,grantRevision}]);assert.doesNotMatch(text(f.render()),/\/example/);assert.match(text(f.render()),/\/other/);});
 test("failed revocation requires fresh inspection and never reports success",async t=>{const f=await fixture(t,stored,true);await f.click("Revoke stored grant");assert.match(text(f.render()),/not confirmed/i);assert.equal(nodes(f.render()).some(n=>n.type==="button"&&text(n)==="Revoke stored grant"),false);await f.click("Refresh stored authorizations");assert.match(text(f.render()),/\/example/);});
-test("recovery explicitly submits the observed token only",async t=>{const pendingId="c73c6d32-88fa-42cc-8f02-11b0cf80acba";const f=await fixture(t,{dispatchIntegration:"not-integrated",state:"recovery-required",pendingId});await f.click("Recover with no grants");assert.deepEqual(f.calls,[{action:"recoverPending",pendingId}]);});
+test("recovery explicitly submits the observed token only",async t=>{const pendingId="c73c6d32-88fa-42cc-8f02-11b0cf80acba";const f=await fixture(t,{dispatchIntegration:"active",state:"recovery-required",pendingId});await f.click("Recover with no grants");assert.deepEqual(f.calls,[{action:"recoverPending",pendingId}]);});
 
 test("global removal submit only the observed revision or token",async t=>{const f=await fixture(t);await f.click("Revoke all stored grants across workspaces");assert.deepEqual(f.calls,[{action:"revokeAll",expectedRevision:revision}]);});
-test("corrupt recovery removes every stored grant only after explicit action",async t=>{const recoveryToken=Array.from({length:32},(_,i)=>i);const f=await fixture(t,{dispatchIntegration:"not-integrated",state:"corrupt",recoveryToken});assert.equal(f.calls.length,0);assert.match(text(f.render()),/all workspaces/);await f.click("Recover with no grants");assert.deepEqual(f.calls,[{action:"recoverCorrupt",recoveryToken}]);});
+test("corrupt recovery removes every stored grant only after explicit action",async t=>{const recoveryToken=Array.from({length:32},(_,i)=>i);const f=await fixture(t,{dispatchIntegration:"active",state:"corrupt",recoveryToken});assert.equal(f.calls.length,0);assert.match(text(f.render()),/all workspaces/);await f.click("Recover with no grants");assert.deepEqual(f.calls,[{action:"recoverCorrupt",recoveryToken}]);});
 
 test("duplicate clicks and late completion after reopen do not overwrite the fresh inspection",async t=>{let finish;const pending=new Promise(resolve=>{finish=resolve;});const f=await fixture(t,stored,false,pending);const button=nodes(f.render()).find(n=>n.type==="button"&&text(n)==="Revoke stored grant");button.props.onClick();button.props.onClick();assert.equal(f.calls.length,1);f.unmount();await f.reopen();assert.match(text(f.render()),/\/example/);finish();await new Promise(setImmediate);assert.match(text(f.render()),/\/example/);assert.doesNotMatch(text(f.render()),/Stored authority updated/);});
 
@@ -240,7 +240,7 @@ test("peon disclosure preview renders sidecar-derived limits and unknown executi
   assert.match(rendered,/20 digits/);
   assert.match(rendered,/private content/i);
   assert.match(rendered,/does not promise secret detection/i);
-  assert.match(rendered,/not integrated/i);
+  assert.match(rendered,/does not store an authorization/i);
   const previewFieldset=nodes(f.render()).find(x=>x.type==="fieldset"&&x.props?.["aria-labelledby"]==="peon-disclosure-preview-heading");
   assert.ok(previewFieldset);
   const previewButtons=nodes(previewFieldset).filter(x=>x.type==="button").map(x=>text(x));
@@ -330,7 +330,7 @@ test("explicit two-step Peon approval reviews sidecar disclosure, cancels cleanl
   assert.match(reviewText,/http:\/\/127\.0\.0\.1:11434/);
   assert.match(reviewText,/Unknown execution location/);
   assert.match(reviewText,/does not promise secret detection/i);
-  assert.match(reviewText,/not integrated/i);
+  assert.match(reviewText,/authorizes Peon automatic observation for this workspace only/i);
   const fullRendered=text(f.render());
   for (const sep of [",","-",""]) assert.doesNotMatch(fullRendered,new RegExp(reviewToken.join(sep)));
   for (const node of nodes(f.render())) {
@@ -352,11 +352,11 @@ test("explicit two-step Peon approval reviews sidecar disclosure, cancels cleanl
   assert.equal(nodes(f.render()).some(n=>n.type==="button"&&text(n)==="Confirm Peon approval"),false);
   const after=text(f.render());
   assert.match(after,/Peon authorization stored/i);
-  assert.match(after,/not integrated/i);
+  assert.match(after,/authorized for this workspace/i);
   assert.match(after,/qwen-reviewed/);
 
   // Fresh empty store (revision: null) submits expectedRevision: null cleanly.
-  const emptyView={dispatchIntegration:"not-integrated",state:"stored",revision:null,locallyDenied:false,grants:[]};
+  const emptyView={dispatchIntegration:"active",state:"stored",revision:null,locallyDenied:false,grants:[]};
   const emptyFixture=await fixture(t,emptyView,false,null,{},{review:{...peonReview,expectedRevision:null}});
   await emptyFixture.click("Review Peon disclosure for approval");
   await emptyFixture.click("Confirm Peon approval");
@@ -395,8 +395,8 @@ test("peon approval failures, authority refresh/mutation, and recovery/denial st
   // Disabled when locallyDenied, recovery-required, or corrupt.
   for (const blockedView of [
     {...stored, locallyDenied:true},
-    {dispatchIntegration:"not-integrated", state:"recovery-required", pendingId:"c73c6d32-88fa-42cc-8f02-11b0cf80acba"},
-    {dispatchIntegration:"not-integrated", state:"corrupt", recoveryToken:Array.from({length:32},(_,i)=>i)},
+    {dispatchIntegration:"active", state:"recovery-required", pendingId:"c73c6d32-88fa-42cc-8f02-11b0cf80acba"},
+    {dispatchIntegration:"active", state:"corrupt", recoveryToken:Array.from({length:32},(_,i)=>i)},
   ]) {
     const bf=await fixture(t,blockedView);
     const btn=nodes(bf.render()).find(n=>n.type==="button"&&text(n)==="Review Peon disclosure for approval");
@@ -516,7 +516,7 @@ test("taskmaster two-step consent review approves manual and background independ
   assert.deepEqual(f.calls, [{ action: "approveTaskmasterManual", expectedRevision: revision, reviewToken: tmToken }]);
   const afterManual = text(f.render());
   assert.match(afterManual, /Taskmaster explicit analysis authorization stored/i);
-  assert.match(afterManual, /not integrated yet/i);
+  assert.match(afterManual, /for this workspace/i);
   assert.equal(nodes(f.render()).some(n => n.type === "button" && text(n) === "Confirm Taskmaster explicit analysis approval"), false);
 
   await f.click("Review Taskmaster automatic analysis");
@@ -635,14 +635,14 @@ test("taskmaster CLI disclosure preview and review render direct read-only inspe
   };
   const cliPreview = {
     state: "preview-only",
-    dispatchIntegration: "not-integrated",
+    dispatchIntegration: "active",
     workspace: "/tm-cli-workspace",
     manual: cliManual,
     background: cliBackground,
   };
   const cliReview = {
     state: "review-ready",
-    dispatchIntegration: "not-integrated",
+    dispatchIntegration: "active",
     workspace: "/tm-cli-workspace",
     ...cliManual,
     expectedRevision: revision,

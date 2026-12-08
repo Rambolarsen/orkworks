@@ -169,22 +169,22 @@ export default function PrivacyAuthoritySettings({ settingsRecoveryRequired = fa
       if (request) {
         window.dispatchEvent?.(new Event("orkworks:privacy-authority-changed"));
         setMessage(request.action === "approvePeon"
-          ? "Peon authorization stored for the reviewed disclosure. Live dispatch enforcement is not integrated yet."
+          ? "Peon authorization stored for the reviewed disclosure. Peon automatic observation is now authorized for this workspace until revoked or the route changes."
           : request.action === "approveTaskmasterManual"
-            ? "Taskmaster explicit analysis authorization stored for the reviewed disclosure. Live dispatch enforcement is not integrated yet."
+            ? "Taskmaster explicit analysis authorization stored for the reviewed disclosure for this workspace."
             : request.action === "approveTaskmasterBackground"
-              ? "Taskmaster automatic analysis authorization stored for the reviewed disclosure. Live dispatch enforcement is not integrated yet."
-              : "Stored authority updated. Live dispatch enforcement is not integrated yet.");
+              ? "Taskmaster automatic analysis authorization stored for the reviewed disclosure for this workspace."
+              : "Stored provider authorization updated immediately.");
       }
     } catch {
       if (generation.current !== current) return;
       setView(null);
       setError(request
         ? request.action === "approvePeon"
-          ? "Peon authorization was not confirmed. Refresh and start a new Peon disclosure review before retrying; live dispatch is not affected by this control yet."
+          ? "Peon authorization was not confirmed. Refresh and start a new Peon disclosure review before retrying."
           : (request.action === "approveTaskmasterManual" || request.action === "approveTaskmasterBackground")
-            ? "Taskmaster authorization was not confirmed. Refresh and start a new Taskmaster disclosure review before retrying; live dispatch is not affected by this control yet."
-            : "Stored authority update not confirmed. Refresh before retrying; live dispatch is not affected by this control yet."
+            ? "Taskmaster authorization was not confirmed. Refresh and start a new Taskmaster disclosure review before retrying."
+            : "Stored authority update not confirmed. Refresh before retrying."
         : "Stored authorizations unavailable. Refresh to retry.");
     } finally {
       if (generation.current === current) { inFlight.current = false; setBusy(false); }
@@ -278,7 +278,7 @@ export default function PrivacyAuthoritySettings({ settingsRecoveryRequired = fa
 
   return <section aria-labelledby="privacy-authority-heading" className="settings-section">
     <h3 id="privacy-authority-heading">Stored provider authorizations</h3>
-    <p className="settings-section-copy">Peon and Taskmaster authorizations across all workspaces. These records are not yet enforced at live dispatch; creating or removing them does not start or stop current provider requests or change provider preferences. Changes apply immediately, independently of Save recommendation settings.</p>
+    <p className="settings-section-copy">Peon and Taskmaster authorizations across all workspaces. Live model dispatch requires a matching authorization for the current workspace and pauses when unapproved, changed, or revoked. Revoking stops future sends immediately and discards in-flight results before publication, but cannot recall data already sent. Changes apply immediately, independently of Save recommendation settings.</p>
     {view?.state === "stored" && <>
       {view.locallyDenied && <p role="alert">The authority owner has a pending local denial. Refresh, then retry the same failed revocation or explicitly revoke all stored grants.</p>}
       {view.grants.length === 0 && <p>No stored grants.</p>}
@@ -307,7 +307,7 @@ export default function PrivacyAuthoritySettings({ settingsRecoveryRequired = fa
 
     <fieldset aria-labelledby="peon-disclosure-preview-heading">
       <legend id="peon-disclosure-preview-heading">Current Peon disclosure preview</legend>
-      <p className="settings-section-copy">Preview only. Shows the sidecar-derived Peon route and outgoing context limits for the current workspace. Live dispatch enforcement is not integrated yet.</p>
+      <p className="settings-section-copy">Preview only. Shows the sidecar-derived Peon route and outgoing context limits for the current workspace. Reviewing this preview does not store an authorization.</p>
       {preview && renderPeonDisclosureFacts(preview)}
       {previewError && <p role="status">{previewError}</p>}
       <button type="button" disabled={previewBusy} onClick={() => void refreshPreview()}>{previewBusy ? "Loading Peon preview…" : "Refresh Peon preview"}</button>
@@ -316,12 +316,12 @@ export default function PrivacyAuthoritySettings({ settingsRecoveryRequired = fa
     <fieldset aria-labelledby="peon-consent-review-heading">
       <legend id="peon-consent-review-heading">Approve Peon automatic observation</legend>
       {review ? <>
-        <p className="settings-section-copy">Review this exact sidecar-derived disclosure before approving. Approving stores a Peon grant for this workspace only; live dispatch enforcement is not integrated yet.</p>
+        <p className="settings-section-copy">Review this exact sidecar-derived disclosure before approving. Approving authorizes Peon automatic observation for this workspace only until revoked or the route changes.</p>
         {renderPeonDisclosureFacts(review)}
         <button type="button" disabled={busy || reviewBusy || settingsRecoveryRequired} onClick={() => void update({ action: "approvePeon", expectedRevision: review.expectedRevision, reviewToken: review.reviewToken })}>Confirm Peon approval</button>
         <button type="button" disabled={busy} onClick={clearReview}>Cancel review</button>
       </> : <>
-        <p className="settings-section-copy">Review a fresh sidecar disclosure before storing a Peon automatic-observation authorization for the current workspace. Live dispatch enforcement is not integrated yet.</p>
+        <p className="settings-section-copy">Review a fresh sidecar disclosure before authorizing Peon automatic observation for the current workspace.</p>
         {reviewError && <p role="alert">{reviewError}</p>}
         <button type="button" disabled={!canStartPeonReview} onClick={() => void startPeonReview()}>{reviewBusy ? "Preparing Peon review…" : "Review Peon disclosure for approval"}</button>
       </>}
@@ -329,7 +329,7 @@ export default function PrivacyAuthoritySettings({ settingsRecoveryRequired = fa
 
     <fieldset aria-labelledby="taskmaster-disclosure-preview-heading">
       <legend id="taskmaster-disclosure-preview-heading">Current Taskmaster disclosure preview</legend>
-      <p className="settings-section-copy">Preview only. Shows the sidecar-derived Taskmaster explicit and automatic routes and outgoing context limits for the current workspace. Live dispatch enforcement is not integrated yet.</p>
+      <p className="settings-section-copy">Preview only. Shows the sidecar-derived Taskmaster explicit and automatic routes and outgoing context limits for the current workspace. Reviewing this preview does not store an authorization.</p>
       {tmPreview && <>
         {tmPreview.manual && renderTaskmasterDisclosureFacts(tmPreview.manual, tmPreview.workspace)}
         {tmPreview.background
@@ -343,7 +343,7 @@ export default function PrivacyAuthoritySettings({ settingsRecoveryRequired = fa
     <fieldset aria-labelledby="taskmaster-consent-review-heading">
       <legend id="taskmaster-consent-review-heading">Approve Taskmaster analysis</legend>
       {tmReview ? <>
-        <p className="settings-section-copy">Review this exact sidecar-derived disclosure before approving. Approving stores a single-purpose Taskmaster grant for this workspace only; live dispatch enforcement is not integrated yet.</p>
+        <p className="settings-section-copy">Review this exact sidecar-derived disclosure before approving. Approving authorizes this single Taskmaster purpose for this workspace only until revoked or the route or settings change.</p>
         {renderTaskmasterDisclosureFacts(tmReview, tmReview.workspace)}
         <button
           type="button"
@@ -360,7 +360,7 @@ export default function PrivacyAuthoritySettings({ settingsRecoveryRequired = fa
         </button>
         <button type="button" disabled={busy} onClick={clearTaskmasterReview}>Cancel Taskmaster review</button>
       </> : <>
-        <p className="settings-section-copy">Review a fresh sidecar disclosure before storing an explicit or automatic Taskmaster authorization for the current workspace. Live dispatch enforcement is not integrated yet.</p>
+        <p className="settings-section-copy">Review a fresh sidecar disclosure before authorizing explicit or automatic Taskmaster analysis for the current workspace.</p>
         {tmReviewError && <p role="alert">{tmReviewError}</p>}
         <button type="button" disabled={!canStartTaskmasterReview} onClick={() => void startTaskmasterReview("taskmaster_manual")}>{tmReviewBusy ? "Preparing Taskmaster review…" : "Review Taskmaster explicit analysis"}</button>
         <button type="button" disabled={!canStartTaskmasterReview} onClick={() => void startTaskmasterReview("taskmaster_background")}>{tmReviewBusy ? "Preparing Taskmaster review…" : "Review Taskmaster automatic analysis"}</button>

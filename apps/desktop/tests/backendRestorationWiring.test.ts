@@ -536,7 +536,7 @@ test("provider replay and applied restoration wait for durable settings recovery
             assert.deepEqual(JSON.parse(init.body as string), { action:"revokePeon", expectedRevision:null });
             if (fail) return new Response("", {status:409});
           }
-          return new Response(JSON.stringify({state:"stored", dispatchIntegration:"not-integrated", revision: init?.method === "POST" ? revision : null, locallyDenied:false, grants:[]}));
+          return new Response(JSON.stringify({state:"stored", dispatchIntegration:"active", revision: init?.method === "POST" ? revision : null, locallyDenied:false, grants:[]}));
         }), context.assertCurrent);
       },
       assertProviderSettingsRestored: owner.assertWritable,
@@ -587,7 +587,7 @@ test("catalog normalization cannot remove an established Peon selection before d
         assert.equal(fixture.writes.length, 0);
         if (fail) return new Response("", {status:409});
       }
-      return new Response(JSON.stringify({state:"stored", dispatchIntegration:"not-integrated", revision: init?.method === "POST" ? changedRevision : revision, locallyDenied:false, grants: init?.method === "POST" ? [unrelated] : [oldGrant, unrelated]}));
+      return new Response(JSON.stringify({state:"stored", dispatchIntegration:"active", revision: init?.method === "POST" ? changedRevision : revision, locallyDenied:false, grants: init?.method === "POST" ? [unrelated] : [oldGrant, unrelated]}));
     },
     onProviderSettingsRestored: () => restored++,
   });

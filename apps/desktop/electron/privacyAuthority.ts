@@ -14,7 +14,7 @@ export interface PrivacyGrantView {
   exclusions: string[];
   disclosureVersion: number;
 }
-export type PrivacyAuthorityView = { dispatchIntegration: "not-integrated" } & (
+export type PrivacyAuthorityView = { dispatchIntegration: "active" } & (
   { state: "stored"; revision: PrivacyRevision | null; locallyDenied: boolean; grants: PrivacyGrantView[] }
   | { state: "recovery-required"; pendingId: string }
   | { state: "corrupt"; recoveryToken: number[] }
@@ -79,7 +79,7 @@ export interface TaskmasterPurposeDisclosure {
 
 export interface TaskmasterDisclosurePreview {
   state: "preview-only";
-  dispatchIntegration: "not-integrated";
+  dispatchIntegration: "active";
   workspace: string;
   manual: TaskmasterPurposeDisclosure | null;
   background: TaskmasterPurposeDisclosure | null;
@@ -87,7 +87,7 @@ export interface TaskmasterDisclosurePreview {
 
 export interface TaskmasterDisclosureReview extends TaskmasterPurposeDisclosure {
   state: "review-ready";
-  dispatchIntegration: "not-integrated";
+  dispatchIntegration: "active";
   workspace: string;
   expectedRevision: PrivacyRevision | null;
   reviewToken: number[];
@@ -108,7 +108,7 @@ export interface PeonDisclosureContextLimits {
 
 export interface PeonDisclosurePreview {
   state: "preview-only";
-  dispatchIntegration: "not-integrated";
+  dispatchIntegration: "active";
   workspace: string;
   purpose: "peon";
   provider: string;
@@ -124,7 +124,7 @@ export interface PeonDisclosurePreview {
 
 export interface PeonDisclosureReview {
   state: "review-ready";
-  dispatchIntegration: "not-integrated";
+  dispatchIntegration: "active";
   workspace: string;
   purpose: "peon";
   provider: string;
@@ -211,7 +211,7 @@ function grant(raw: unknown): PrivacyGrantView {
     context: raw.context, exclusions: raw.exclusions, disclosureVersion: raw.disclosureVersion };
 }
 function view(raw: unknown): PrivacyAuthorityView {
-  if (!record(raw) || raw.dispatchIntegration !== "not-integrated") invalidResponse();
+  if (!record(raw) || raw.dispatchIntegration !== "active") invalidResponse();
   const dispatchIntegration = raw.dispatchIntegration;
   if (raw.state === "stored" && expectedRevision(raw.revision) && typeof raw.locallyDenied === "boolean"
     && Array.isArray(raw.grants) && raw.grants.length <= 256 && (raw.revision !== null || raw.grants.length === 0)) {
@@ -233,7 +233,7 @@ function peonDisclosureFields<State extends "preview-only" | "review-ready">(
 ): Omit<PeonDisclosurePreview, "state"> & { state: State } {
   if (!record(raw)
     || raw.state !== expectedState
-    || raw.dispatchIntegration !== "not-integrated"
+    || raw.dispatchIntegration !== "active"
     || !text(raw.workspace, 4096)
     || raw.purpose !== "peon"
     || !text(raw.provider, 256)
@@ -463,7 +463,7 @@ function taskmasterDisclosure(raw: unknown): TaskmasterDisclosurePreview {
   if (!record(raw)
     || !exactKeys(raw, ["state", "dispatchIntegration", "workspace", "manual", "background"])
     || raw.state !== "preview-only"
-    || raw.dispatchIntegration !== "not-integrated"
+    || raw.dispatchIntegration !== "active"
     || !text(raw.workspace, 4096)) invalidResponse(invalidMessage);
   const manual = raw.manual === null ? null : taskmasterPurposeDisclosure(raw.manual, "taskmaster_manual", invalidMessage);
   const background = raw.background === null ? null : taskmasterPurposeDisclosure(raw.background, "taskmaster_background", invalidMessage);
@@ -482,7 +482,7 @@ function taskmasterDisclosureReview(raw: unknown, expectedPurpose: TaskmasterRev
   if (!record(raw)
     || !exactKeys(raw, ["state", "dispatchIntegration", "workspace", ...TASKMASTER_PURPOSE_KEYS, "expectedRevision", "reviewToken"])
     || raw.state !== "review-ready"
-    || raw.dispatchIntegration !== "not-integrated"
+    || raw.dispatchIntegration !== "active"
     || !text(raw.workspace, 4096)
     || !expectedRevision(raw.expectedRevision)
     || !bytes(raw.reviewToken, 32)) invalidResponse(invalidMessage);

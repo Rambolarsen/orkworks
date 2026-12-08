@@ -851,7 +851,7 @@ fn preview_taskmaster_with_runtime(
     };
     let preview = serde_json::to_value(TaskmasterDisclosurePreview {
         state: "preview-only",
-        dispatch_integration: "not-integrated",
+        dispatch_integration: "active",
         workspace,
         manual: manual.as_ref().map(TaskmasterPurposeDisclosure::from_route),
         background: background
@@ -901,7 +901,7 @@ pub(crate) fn prepare_taskmaster_review(
     let token = TaskmasterReviewToken::generate()?;
     let view = serde_json::to_value(TaskmasterReviewChallengeView {
         state: "review-ready",
-        dispatch_integration: "not-integrated",
+        dispatch_integration: "active",
         workspace: route.workspace_scope().canonical_path(),
         disclosure: TaskmasterPurposeDisclosure::from_route(&route),
         expected_revision: snapshot.revision,
