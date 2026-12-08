@@ -1,12 +1,70 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
-import { basename, dirname, join, relative, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseDocument } from 'yaml'
 
 const nonempty = value => typeof value === 'string' && value.trim().length > 0
 const mapping = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+const RESERVED_FILES = new Set(['index.md', 'log.md'])
+const ROOT_INDEX_KEYS = new Set(['okf_version', 'title', 'description', 'license'])
+const URI_SCHEME = /^[a-z][a-z\d+.-]*:/i
 
-// Repository authoring profile for OKF 0.2, not a general-purpose OKF consumer.
+function validateRootIndex(path, metadata, report) {
+  if (!metadata || metadata.okf_version !== '0.3') {
+    report(path, 'root index frontmatter must declare okf_version: "0.3"')
+  }
+  if (!metadata) return
+  for (const key of Object.keys(metadata)) {
+    if (key === 'okf_version') continue
+    if (ROOT_INDEX_KEYS.has(key)) {
+      if (!nonempty(metadata[key])) report(path, `root index ${key} must be a non-empty string`)
+    } else if (!(key.startsWith('x-') && key.length > 2)) {
+      report(path, `unexpected root index frontmatter key: ${key}`)
+    }
+  }
+}
+
+function validateSupersededBy(root, path, metadata, files, report) {
+  if (!('superseded_by' in metadata)) return
+  if (metadata.status !== 'deprecated') {
+    report(path, 'superseded_by is only valid when status is deprecated')
+  }
+  if (!nonempty(metadata.superseded_by)) {
+    report(path, 'superseded_by must be a non-empty path to a replacement concept')
+    return
+  }
+  const raw = metadata.superseded_by.trim()
+  if (URI_SCHEME.test(raw) || raw.startsWith('//') || raw.endsWith('/') || /[?#\\]/.test(raw)) {
+    report(path, `superseded_by must be a local bundle concept path without URI scheme, query, fragment, or trailing slash: ${raw}`)
+    return
+  }
+  let decoded
+  try { decoded = decodeURIComponent(raw) }
+  catch { report(path, `invalid superseded_by path: ${raw}`); return }
+  const stripped = decoded.startsWith('/') ? decoded.slice(1) : decoded
+  if (!stripped || URI_SCHEME.test(decoded) || URI_SCHEME.test(stripped) ||
+      decoded.startsWith('//') || decoded.endsWith('/') || /[?#\\\0]/.test(decoded)) {
+    report(path, `invalid superseded_by path: ${raw}`)
+    return
+  }
+  const target = decoded.startsWith('/')
+    ? resolve(root, stripped)
+    : resolve(dirname(path), decoded)
+  const rel = relative(root, target)
+  if (!rel || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+    report(path, `superseded_by must stay inside the bundle: ${raw}`)
+    return
+  }
+  if (target === path) {
+    report(path, 'superseded_by must not point to the concept itself')
+    return
+  }
+  if (RESERVED_FILES.has(basename(target)) || !files.has(target)) {
+    report(path, `superseded_by does not resolve to a bundle concept: ${raw}`)
+  }
+}
+
+// Repository authoring profile for OKF 0.3, not a general-purpose OKF consumer.
 // Only tooling/dependency directories are excluded; new documentation is checked.
 export function validateBundle(bundleRoot) {
   const root = resolve(bundleRoot)
@@ -35,7 +93,7 @@ export function validateBundle(bundleRoot) {
 
   for (const [path, text] of files) {
     const name = basename(path)
-    const reserved = ['index.md', 'log.md'].includes(name)
+    const reserved = RESERVED_FILES.has(name)
     const match = text.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)
     let metadata
     if (match) {
@@ -55,9 +113,7 @@ export function validateBundle(bundleRoot) {
     const body = match ? text.slice(match[0].length) : text
     if (reserved) {
       if (name === 'index.md' && path === join(root, 'index.md')) {
-        if (!metadata || metadata.okf_version !== '0.2' || Object.keys(metadata).length !== 1) {
-          report(path, 'root index frontmatter must contain only okf_version: "0.2"')
-        }
+        validateRootIndex(path, metadata, report)
       } else if (metadata) report(path, 'reserved file must not contain frontmatter')
       if (!/^# .+/m.test(body)) report(path, 'reserved file needs a Markdown heading')
       if (name === 'log.md') {
@@ -81,6 +137,7 @@ export function validateBundle(bundleRoot) {
     if ('status' in metadata && !['draft', 'stable', 'deprecated'].includes(metadata.status)) {
       report(path, 'status must be draft, stable, or deprecated; use workflow_status for plan/approval state')
     }
+    validateSupersededBy(root, path, metadata, files, report)
   }
 
   for (const directory of directories) {

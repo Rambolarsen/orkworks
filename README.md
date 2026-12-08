@@ -10,7 +10,7 @@ Local-first mission control for AI coding sessions. Peons observe individual ses
 
 **Documentation:** https://rambolarsen.github.io/orkworks/
 
-Repository documentation is an [OKF 0.2 knowledge bundle](docs/index.md).
+Repository documentation is an [OKF 0.3 knowledge bundle](docs/index.md).
 The [authoring profile](docs/agents/documentation-format.md) and automated checks
 keep guides, decisions, plans, and design history in that format.
 

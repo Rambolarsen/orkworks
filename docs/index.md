@@ -1,10 +1,12 @@
 ---
-okf_version: "0.2"
+okf_version: "0.3"
+title: OrkWorks Documentation
+description: Public guides, agent references, decisions, validation evidence, and design history for OrkWorks.
 ---
 
 # OrkWorks Documentation
 
-Public guides, agent references, decisions, validation evidence, and design history in OKF 0.2.
+Public guides, agent references, decisions, validation evidence, and design history in OKF 0.3.
 
 ## Sections
 
