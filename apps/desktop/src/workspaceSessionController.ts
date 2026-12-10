@@ -571,15 +571,16 @@ export function createWorkspaceSessionController(
         options.onActiveSession?.(null, { deliberate: true });
       }
     };
+    const reconcileMissingRow = (list: readonly SessionInfo[] | null) => {
+      if (current() && list !== null && !list.some(session => session.id === id)) disposeDeletedRow();
+    };
     const refreshAfterAction = () => {
       // Neither a poll nor a still-connecting socket captured before the
       // mutation settled may consume its post-action reconciliation.
       sourceGeneration++;
       // The stream may replace the REST refresh. Complete cleanup from the first
       // post-action authoritative list, including after a failed/partial mutation.
-      pendingSnapshotActions.set(pendingKey, list => {
-        if (current() && !list.some(session => session.id === id)) disposeDeletedRow();
-      });
+      pendingSnapshotActions.set(pendingKey, reconcileMissingRow);
       return refreshSessions({ resyncConnecting: true });
     };
     try {
@@ -592,17 +593,14 @@ export function createWorkspaceSessionController(
         const remaining = sessions.filter((session) => session.id !== id);
         if (remaining.length !== sessions.length) publishSessions(remaining);
       }
-      const refreshed = await refreshAfterAction();
-      if (current() && refreshed !== null && !refreshed.some(session => session.id === id)) disposeDeletedRow();
+      reconcileMissingRow(await refreshAfterAction());
       return notice;
     } catch (error) {
-      if (current()) {
-        const refreshed = await refreshAfterAction();
-        if (current()) {
-          if (refreshed !== null && !refreshed.some(session => session.id === id)) disposeDeletedRow();
-          throw error;
-        }
-      }
+      if (!current()) return;
+      const refreshed = await refreshAfterAction();
+      if (!current()) return;
+      reconcileMissingRow(refreshed);
+      throw error;
     } finally {
       pendingActions.delete(pendingKey);
     }
