@@ -325,6 +325,8 @@ pub(crate) struct OutputRecencyTarget {
 pub(crate) struct SessionApplication {
     state: Arc<AppState>,
     unverified_advice_view: bool,
+    #[cfg(test)]
+    fixture_codex_reporter_home: Option<PathBuf>,
 }
 
 pub(crate) struct PromptAuthorityRevokeSnapshot {
@@ -673,7 +675,15 @@ impl SessionApplication {
         Self {
             state,
             unverified_advice_view: false,
+            #[cfg(test)]
+            fixture_codex_reporter_home: None,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_fixture_codex_reporter_home(mut self, home: &Path) -> Self {
+        self.fixture_codex_reporter_home = Some(home.to_path_buf());
+        self
     }
 
     pub(crate) fn with_unverified_advice_view(mut self) -> Self {
@@ -4894,15 +4904,31 @@ impl SessionApplication {
             .as_deref()
             .filter(|fingerprint| metadata::valid_hook_fingerprint(fingerprint))
             .ok_or(SessionError::EmptyBadRequest)?;
-        let expected_fingerprint = dirs::home_dir()
-            .map(|home| {
-                home.join(".orkworks/hook-scripts")
-                    .join(crate::harness::integrations::ReporterPlatform::current().asset_name())
-            })
-            .and_then(|reporter| {
-                crate::harness::integrations::current_codex_hook_fingerprint(&reporter).ok()
-            })
-            .ok_or(SessionError::EmptyBadRequest)?;
+        let reporter_path = |home: &Path| {
+            home.join(".orkworks/hook-scripts")
+                .join(crate::harness::integrations::ReporterPlatform::current().asset_name())
+        };
+        let native_fingerprint = || {
+            dirs::home_dir()
+                .map(|home| reporter_path(&home))
+                .and_then(|reporter| {
+                    crate::harness::integrations::current_codex_hook_fingerprint(&reporter).ok()
+                })
+        };
+        #[cfg(test)]
+        let expected_fingerprint =
+            self.fixture_codex_reporter_home
+                .as_deref()
+                .map_or_else(native_fingerprint, |home| {
+                    crate::harness::integrations::fixture_codex_hook_fingerprint(
+                        home,
+                        &reporter_path(home),
+                    )
+                    .ok()
+                });
+        #[cfg(not(test))]
+        let expected_fingerprint = native_fingerprint();
+        let expected_fingerprint = expected_fingerprint.ok_or(SessionError::EmptyBadRequest)?;
         if fingerprint != expected_fingerprint {
             return Err(SessionError::EmptyBadRequest);
         }

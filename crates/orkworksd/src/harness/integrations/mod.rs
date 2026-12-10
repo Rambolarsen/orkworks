@@ -70,6 +70,26 @@ pub(crate) fn current_codex_hook_fingerprint(reporter: &Path) -> Result<String, 
     codex::current_hook_fingerprint(reporter)
 }
 
+/// Render a synthetic fixture's reporter bundle without consulting native home
+/// or mutating HOME. Only unit tests can supply this root.
+#[cfg(test)]
+pub(crate) fn fixture_codex_hook_fingerprint(
+    home: &Path,
+    reporter: &Path,
+) -> Result<String, IntegrationError> {
+    let suffix = reporter.strip_prefix(home).map_err(|_| {
+        IntegrationError::InvalidConfig("fixture reporter is outside its synthetic home".into())
+    })?;
+    let platform = ReporterPlatform::current();
+    let base = match platform {
+        ReporterPlatform::Posix => {
+            portable_reporter_invocation_from_path(&Path::new("$HOME").join(suffix), codex::MARKER)
+        }
+        ReporterPlatform::WindowsPowerShell => reporter_invocation(reporter, codex::MARKER),
+    };
+    Ok(codex::command_bundle(&base, platform).0)
+}
+
 #[derive(Clone)]
 pub(crate) struct ToolHookContract {
     pub harness_id: &'static str,

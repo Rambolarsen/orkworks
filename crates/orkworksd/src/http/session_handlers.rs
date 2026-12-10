@@ -706,7 +706,16 @@ pub(crate) async fn report_attention_with_headers(
     headers: HeaderMap,
     Json(req): Json<AttentionReportRequest>,
 ) -> axum::response::Response {
-    match SessionApplication::new(state)
+    report_attention_with_application(SessionApplication::new(state), id, headers, req).await
+}
+
+async fn report_attention_with_application(
+    application: SessionApplication,
+    id: String,
+    headers: HeaderMap,
+    req: AttentionReportRequest,
+) -> axum::response::Response {
+    match application
         .report_attention(
             &id,
             crate::session_application::AttentionSignal {
@@ -6213,11 +6222,26 @@ mod tests {
         assert_eq!(stored.observed_status.as_deref(), Some("idle"));
     }
 
+    fn fixture_codex_attention_fingerprint(home: &std::path::Path, asset: &str) -> String {
+        crate::harness::integrations::fixture_codex_hook_fingerprint(
+            home,
+            &home.join(".orkworks/hook-scripts").join(asset),
+        )
+        .unwrap()
+    }
+
+    fn wrong_fixture_reporter_asset() -> &'static str {
+        if cfg!(windows) {
+            "report-harness-event.sh"
+        } else {
+            "report-harness-event.ps1"
+        }
+    }
+
     #[tokio::test]
     async fn codex_prompt_hook_promotes_a_fallback_session_to_working_authority() {
         let dir = tempfile::tempdir().unwrap();
         let home = tempfile::tempdir().unwrap();
-        let _fake_home = FakeHome::set(home.path());
         let state = test_app_state_with_workspace(dir.path());
         let id = "codex-prompt-promotion";
         let mut meta = test_session_metadata(
@@ -6242,17 +6266,16 @@ mod tests {
         let mut handle = attention_test_handle(id, dir.path());
         handle.info.harness_id = Some("codex".into());
         state.sessions.lock().unwrap().insert(id.into(), handle);
-        let fingerprint = crate::harness::integrations::current_codex_hook_fingerprint(
-            &home
-                .path()
-                .join(".orkworks/hook-scripts/report-harness-event.sh"),
-        )
-        .unwrap();
+        let fingerprint = fixture_codex_attention_fingerprint(
+            home.path(),
+            crate::harness::integrations::ReporterPlatform::current().asset_name(),
+        );
 
-        let response = report_attention(
-            State(state.clone()),
-            Path(id.into()),
-            Json(AttentionReportRequest {
+        let response = report_attention_with_application(
+            SessionApplication::new(state.clone()).with_fixture_codex_reporter_home(home.path()),
+            id.into(),
+            HeaderMap::new(),
+            AttentionReportRequest {
                 status: "working".into(),
                 message: None,
                 plan_path: Default::default(),
@@ -6261,7 +6284,7 @@ mod tests {
                 source: Some("codex_hook".into()),
                 event: Some("UserPromptSubmit".into()),
                 hook_fingerprint: Some(fingerprint),
-            }),
+            },
         )
         .await
         .into_response();
@@ -6276,7 +6299,6 @@ mod tests {
     async fn codex_permission_requests_wait_for_input_but_stop_returns_to_idle() {
         let dir = tempfile::tempdir().unwrap();
         let home = tempfile::tempdir().unwrap();
-        let _fake_home = FakeHome::set(home.path());
         let state = test_app_state_with_workspace(dir.path());
         let id = "codex-waiting-hooks";
         let mut meta = test_session_metadata(
@@ -6301,12 +6323,10 @@ mod tests {
         let mut handle = attention_test_handle(id, dir.path());
         handle.info.harness_id = Some("codex".into());
         state.sessions.lock().unwrap().insert(id.into(), handle);
-        let fingerprint = crate::harness::integrations::current_codex_hook_fingerprint(
-            &home
-                .path()
-                .join(".orkworks/hook-scripts/report-harness-event.sh"),
-        )
-        .unwrap();
+        let fingerprint = fixture_codex_attention_fingerprint(
+            home.path(),
+            crate::harness::integrations::ReporterPlatform::current().asset_name(),
+        );
 
         for (event, status, observed_at, expected_status) in [
             (
@@ -6317,10 +6337,12 @@ mod tests {
             ),
             ("Stop", "idle", "2026-09-07T08:00:03.000000Z", "idle"),
         ] {
-            let response = report_attention(
-                State(state.clone()),
-                Path(id.into()),
-                Json(AttentionReportRequest {
+            let response = report_attention_with_application(
+                SessionApplication::new(state.clone())
+                    .with_fixture_codex_reporter_home(home.path()),
+                id.into(),
+                HeaderMap::new(),
+                AttentionReportRequest {
                     status: status.into(),
                     message: None,
                     plan_path: Default::default(),
@@ -6329,7 +6351,7 @@ mod tests {
                     source: Some("codex_hook".into()),
                     event: Some(event.into()),
                     hook_fingerprint: Some(fingerprint.clone()),
-                }),
+                },
             )
             .await
             .into_response();
@@ -6349,7 +6371,6 @@ mod tests {
     async fn codex_hook_rejects_a_forged_fingerprint_without_side_effects() {
         let dir = tempfile::tempdir().unwrap();
         let home = tempfile::tempdir().unwrap();
-        let _fake_home = FakeHome::set(home.path());
         let state = test_app_state_with_workspace(dir.path());
         let id = "codex-forged-hook";
         let mut meta = test_session_metadata(
@@ -6375,32 +6396,48 @@ mod tests {
         handle.info.harness_id = Some("codex".into());
         state.sessions.lock().unwrap().insert(id.into(), handle);
 
-        let response = report_attention(
-            State(state.clone()),
-            Path(id.into()),
-            Json(AttentionReportRequest {
-                status: "working".into(),
-                message: Some("forged".into()),
-                plan_path: Default::default(),
-                observed_at: Some("2026-09-07T08:00:02.000000Z".into()),
-                cwd: None,
-                source: Some("codex_hook".into()),
-                event: Some("UserPromptSubmit".into()),
-                hook_fingerprint: Some("0".repeat(64)),
-            }),
-        )
-        .await
-        .into_response();
+        // The historical fixture used the POSIX asset on Windows. Preserve
+        // the arbitrary-fingerprint rejection too, as an independent control.
+        for fingerprint in [
+            "0".repeat(64),
+            fixture_codex_attention_fingerprint(home.path(), wrong_fixture_reporter_asset()),
+        ] {
+            let response = report_attention_with_application(
+                SessionApplication::new(state.clone())
+                    .with_fixture_codex_reporter_home(home.path()),
+                id.into(),
+                HeaderMap::new(),
+                AttentionReportRequest {
+                    status: "working".into(),
+                    message: Some("forged".into()),
+                    plan_path: Default::default(),
+                    observed_at: Some("2026-09-07T08:00:02.000000Z".into()),
+                    cwd: None,
+                    source: Some("codex_hook".into()),
+                    event: Some("UserPromptSubmit".into()),
+                    hook_fingerprint: Some(fingerprint),
+                },
+            )
+            .await
+            .into_response();
 
-        assert_eq!(response.status(), axum::http::StatusCode::BAD_REQUEST);
-        assert!(!state.sessions.lock().unwrap()[id].active_work_hook);
-        assert_eq!(
-            state.sessions.lock().unwrap()[id]
-                .info
-                .observed_status
-                .as_deref(),
-            None
-        );
+            assert_eq!(response.status(), axum::http::StatusCode::BAD_REQUEST);
+            let live = state.sessions.lock().unwrap();
+            assert!(!live[id].active_work_hook);
+            assert_eq!(live[id].info.observed_status.as_deref(), None);
+            drop(live);
+            let stored = state
+                .workspace
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .metadata
+                .read_session(id)
+                .unwrap();
+            assert_eq!(stored.observed_status, meta.observed_status);
+            assert_eq!(stored.metadata_source, meta.metadata_source);
+        }
     }
 
     #[tokio::test]
