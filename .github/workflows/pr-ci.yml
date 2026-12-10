@@ -531,6 +531,26 @@ jobs:
             "session_application::tests::accept_recommendation_submits_prompt_and_transitions_status",
             "session_application::tests::opening_a_workspace_returns_its_application_snapshot",
             "session_application::tests::workspace_snapshot_fixture_survives_unrelated_home_guard_panic",
+            "session_application::tests::opening_a_workspace_recovers_orphans_and_preserves_live_and_ended_sessions",
+            "session_application::tests::open_workspace_rejects_another_sidecar_before_orphan_reconciliation",
+            "session_application::tests::opening_a_workspace_normalizes_harnesses_once_and_reports_cleanup_keys",
+            "session_application::tests::pty_delivery_same_workspace_reopen_preserves_finalization",
+            "session_application::tests::pty_delivery_replacement_lease_rejects_stale_finalization",
+            "session_application::evaluation_close_tests::evaluation_close_workspace_reload_closes_old_scope",
+            "session_application::evaluation_close_tests::evaluation_close_same_workspace_reload_is_not_authority_continuity",
+            "session_application::evaluation_close_tests::evaluation_close_failed_workspace_tail_preserves_replacement_and_old_claim",
+            "session_application::evaluation_close_tests::evaluation_close_workspace_lease_reference_must_survive_adoption_revalidation",
+            "session_application::evaluation_close_tests::evaluation_close_concurrent_workspace_adopters_serialize_the_exchange",
+            "session_application::evaluation_close_tests::evaluation_close_workspace_reload_preserves_observation_recorded_during_cutoff",
+            "session_application::evaluation_close_tests::evaluation_close_workspace_snapshot_cannot_overwrite_acknowledged_harness_mutation",
+            "http::session_handlers::tests::set_workspace_reconciles_running_session_with_no_live_handle",
+            "http::session_handlers::tests::set_workspace_reports_conflict_when_workspace_owned_by_another_sidecar",
+            "http::session_handlers::tests::set_workspace_does_not_reconcile_session_with_live_in_memory_handle",
+            "http::session_handlers::evaluation_close_http_tests::evaluation_close_http_workspace_adoption_has_one_projection_owner",
+            "http::session_handlers::evaluation_close_poisoned_workspace_tests::evaluation_close_http_poisoned_projection_returns_500_without_preparation",
+            "metadata::workspace_memory_tests::workspace_memory_reopen_rejects_original_busy_owner_before_adoption",
+            "metadata::workspace_memory_tests::workspace_memory_reopen_reports_normalization_write_failure_before_adoption",
+            "session_projection::tests::git_context_cache_is_cleared_when_a_workspace_is_adopted",
             "http::session_handlers::tests::codex_prompt_hook_promotes_a_fallback_session_to_working_authority",
             "http::session_handlers::tests::codex_permission_requests_wait_for_input_but_stop_returns_to_idle",
             "http::session_handlers::tests::codex_hook_rejects_a_forged_fingerprint_without_side_effects",
@@ -702,6 +722,30 @@ jobs:
           -- --exact
           session_application::tests::opening_a_workspace_returns_its_application_snapshot
           session_application::tests::workspace_snapshot_fixture_survives_unrelated_home_guard_panic
+      - name: Test isolated workspace adoption fixtures
+        run: >-
+          cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd
+          -- --exact
+          session_application::tests::opening_a_workspace_recovers_orphans_and_preserves_live_and_ended_sessions
+          session_application::tests::open_workspace_rejects_another_sidecar_before_orphan_reconciliation
+          session_application::tests::opening_a_workspace_normalizes_harnesses_once_and_reports_cleanup_keys
+          session_application::tests::pty_delivery_same_workspace_reopen_preserves_finalization
+          session_application::tests::pty_delivery_replacement_lease_rejects_stale_finalization
+          session_application::evaluation_close_tests::evaluation_close_workspace_reload_closes_old_scope
+          session_application::evaluation_close_tests::evaluation_close_same_workspace_reload_is_not_authority_continuity
+          session_application::evaluation_close_tests::evaluation_close_failed_workspace_tail_preserves_replacement_and_old_claim
+          session_application::evaluation_close_tests::evaluation_close_workspace_lease_reference_must_survive_adoption_revalidation
+          session_application::evaluation_close_tests::evaluation_close_concurrent_workspace_adopters_serialize_the_exchange
+          session_application::evaluation_close_tests::evaluation_close_workspace_reload_preserves_observation_recorded_during_cutoff
+          session_application::evaluation_close_tests::evaluation_close_workspace_snapshot_cannot_overwrite_acknowledged_harness_mutation
+          http::session_handlers::tests::set_workspace_reconciles_running_session_with_no_live_handle
+          http::session_handlers::tests::set_workspace_reports_conflict_when_workspace_owned_by_another_sidecar
+          http::session_handlers::tests::set_workspace_does_not_reconcile_session_with_live_in_memory_handle
+          http::session_handlers::evaluation_close_http_tests::evaluation_close_http_workspace_adoption_has_one_projection_owner
+          http::session_handlers::evaluation_close_poisoned_workspace_tests::evaluation_close_http_poisoned_projection_returns_500_without_preparation
+          metadata::workspace_memory_tests::workspace_memory_reopen_rejects_original_busy_owner_before_adoption
+          metadata::workspace_memory_tests::workspace_memory_reopen_reports_normalization_write_failure_before_adoption
+          session_projection::tests::git_context_cache_is_cleared_when_a_workspace_is_adopted
       - name: Test isolated Codex attention fixtures
         run: >-
           cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd

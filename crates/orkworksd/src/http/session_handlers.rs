@@ -9,7 +9,7 @@ use crate::session_projection::SessionProjection;
 #[cfg(test)]
 use crate::session_types::{PeonDiagnostics, SessionInfo};
 #[cfg(test)]
-use crate::workspace_runtime::{orkworks_global_dir, WorkspaceLease};
+use crate::workspace_runtime::{fixture_workspace_metadata_dir, WorkspaceLease};
 #[cfg(test)]
 use crate::{git, peon, SessionHandle, WorkspaceState};
 use crate::{harness, metadata, AppState};
@@ -200,22 +200,46 @@ pub(crate) async fn set_workspace(
     State(state): State<Arc<AppState>>,
     Json(req): Json<WorkspaceRequest>,
 ) -> Response {
-    set_workspace_inner(state, req, || {}).await
+    set_workspace_inner(
+        state,
+        req,
+        || {},
+        #[cfg(test)]
+        None,
+    )
+    .await
+}
+
+#[cfg(test)]
+async fn set_workspace_in_fixture_root(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<WorkspaceRequest>,
+    fixture_storage_root: &std::path::Path,
+) -> Response {
+    set_workspace_inner(state, req, || {}, Some(fixture_storage_root.to_path_buf())).await
 }
 
 #[cfg(test)]
 async fn set_workspace_after_identity_validation(
     State(state): State<Arc<AppState>>,
     Json(req): Json<WorkspaceRequest>,
+    fixture_storage_root: &std::path::Path,
     after_identity_validation: impl FnOnce(),
 ) -> Response {
-    set_workspace_inner(state, req, after_identity_validation).await
+    set_workspace_inner(
+        state,
+        req,
+        after_identity_validation,
+        Some(fixture_storage_root.to_path_buf()),
+    )
+    .await
 }
 
 async fn set_workspace_inner(
     state: Arc<AppState>,
     req: WorkspaceRequest,
     after_identity_validation: impl FnOnce(),
+    #[cfg(test)] fixture_storage_root: Option<PathBuf>,
 ) -> Response {
     let display_path = req.path.clone();
     let requested_path = PathBuf::from(&req.path);
@@ -247,7 +271,12 @@ async fn set_workspace_inner(
     // reenter that non-reentrant mutex at the HTTP boundary.
     let open_state = state.clone();
     let open_result = match tokio::task::spawn_blocking(move || {
-        SessionApplication::new(open_state).open_workspace_with_identity(identity)
+        let application = SessionApplication::new(open_state);
+        #[cfg(test)]
+        if let Some(root) = fixture_storage_root.as_deref() {
+            return application.open_workspace_with_identity_in_fixture_root(identity, root);
+        }
+        application.open_workspace_with_identity(identity)
     })
     .await
     {
@@ -1890,15 +1919,14 @@ mod tests {
     async fn set_workspace_reconciles_running_session_with_no_live_handle() {
         let home_dir = tempfile::tempdir().unwrap();
         let workspace_dir = tempfile::tempdir().unwrap();
-        let _home = FakeHome::set(home_dir.path());
 
         let state = test_app_state_with_workspace(workspace_dir.path());
-        let global_dir = orkworks_global_dir(workspace_dir.path()).unwrap();
+        let global_dir = fixture_workspace_metadata_dir(home_dir.path(), workspace_dir.path());
         std::fs::create_dir_all(global_dir.join("sessions")).unwrap();
         metadata::MetadataStore::new(&global_dir)
             .write_session(&orphan_test_metadata("orphaned", workspace_dir.path()));
 
-        let response = set_workspace(
+        let response = set_workspace_in_fixture_root(
             State(state.clone()),
             Json(WorkspaceRequest {
                 path: workspace_dir.path().display().to_string(),
@@ -1909,6 +1937,7 @@ mod tests {
                     .display()
                     .to_string(),
             }),
+            home_dir.path(),
         )
         .await
         .into_response();
@@ -1928,8 +1957,7 @@ mod tests {
     async fn set_workspace_reports_conflict_when_workspace_owned_by_another_sidecar() {
         let home_dir = tempfile::tempdir().unwrap();
         let workspace_dir = tempfile::tempdir().unwrap();
-        let _home = FakeHome::set(home_dir.path());
-        let global_dir = orkworks_global_dir(workspace_dir.path()).unwrap();
+        let global_dir = fixture_workspace_metadata_dir(home_dir.path(), workspace_dir.path());
         let _existing_lease = WorkspaceLease::acquire(&global_dir).unwrap();
         let sentinel = global_dir.join("foreign-owner-sentinel");
         std::fs::write(&sentinel, "must survive").unwrap();
@@ -1937,7 +1965,7 @@ mod tests {
             ["sessions", "events", "capacity", "skills"].map(|name| global_dir.join(name));
         assert!(metadata_dirs.iter().all(|path| !path.exists()));
 
-        let response = set_workspace(
+        let response = set_workspace_in_fixture_root(
             State(test_app_state_with_workspace(workspace_dir.path())),
             Json(WorkspaceRequest {
                 path: workspace_dir.path().display().to_string(),
@@ -1948,6 +1976,7 @@ mod tests {
                     .display()
                     .to_string(),
             }),
+            home_dir.path(),
         )
         .await
         .into_response();
@@ -1966,7 +1995,6 @@ mod tests {
         let workspace_parent = tempfile::tempdir().unwrap();
         let first = tempfile::tempdir().unwrap();
         let second = tempfile::tempdir().unwrap();
-        let _home = FakeHome::set(home_dir.path());
         let display_path = workspace_parent.path().join("workspace");
         symlink(first.path(), &display_path).unwrap();
         let state = test_app_state_with_workspace(first.path());
@@ -1978,6 +2006,7 @@ mod tests {
                 path: display_path.display().to_string(),
                 workspace_identity: identity.canonical_path().display().to_string(),
             }),
+            home_dir.path(),
             || {
                 std::fs::remove_file(&display_path).unwrap();
                 symlink(second.path(), &display_path).unwrap();
@@ -1996,11 +2025,10 @@ mod tests {
         let home_dir = tempfile::tempdir().unwrap();
         let workspace_parent = tempfile::tempdir().unwrap();
         let workspace_dir = tempfile::tempdir().unwrap();
-        let _home = FakeHome::set(home_dir.path());
         let display_path = workspace_parent.path().join("workspace");
         symlink(workspace_dir.path(), &display_path).unwrap();
         let state = test_app_state_with_workspace(workspace_dir.path());
-        let response = set_workspace(
+        let response = set_workspace_in_fixture_root(
             State(state),
             Json(WorkspaceRequest {
                 path: display_path.display().to_string(),
@@ -2011,6 +2039,7 @@ mod tests {
                     .display()
                     .to_string(),
             }),
+            home_dir.path(),
         )
         .await
         .into_response();
@@ -2055,10 +2084,9 @@ mod tests {
     async fn set_workspace_does_not_reconcile_session_with_live_in_memory_handle() {
         let home_dir = tempfile::tempdir().unwrap();
         let workspace_dir = tempfile::tempdir().unwrap();
-        let _home = FakeHome::set(home_dir.path());
 
         let state = test_app_state_with_workspace(workspace_dir.path());
-        let global_dir = orkworks_global_dir(workspace_dir.path()).unwrap();
+        let global_dir = fixture_workspace_metadata_dir(home_dir.path(), workspace_dir.path());
         std::fs::create_dir_all(global_dir.join("sessions")).unwrap();
         metadata::MetadataStore::new(&global_dir)
             .write_session(&orphan_test_metadata("alive", workspace_dir.path()));
@@ -2068,7 +2096,7 @@ mod tests {
             attention_test_handle("alive", workspace_dir.path()),
         );
 
-        let response = set_workspace(
+        let response = set_workspace_in_fixture_root(
             State(state.clone()),
             Json(WorkspaceRequest {
                 path: workspace_dir.path().display().to_string(),
@@ -2079,6 +2107,7 @@ mod tests {
                     .display()
                     .to_string(),
             }),
+            home_dir.path(),
         )
         .await
         .into_response();
@@ -10850,29 +10879,29 @@ mod evaluation_close_http_tests {
     fn evaluation_close_http_workspace_adoption_has_one_projection_owner() {
         let home = tempfile::tempdir().unwrap();
         let root = tempfile::tempdir().unwrap();
-        let home_guard = crate::test_support::FakeHome::set(home.path());
         let state = crate::test_support::test_app_state_with_workspace(root.path());
         let path = root.path().display().to_string();
         let identity = root.path().canonicalize().unwrap().display().to_string();
         let (done, result) = std::sync::mpsc::channel();
+        let fixture_storage_root = home.path().to_path_buf();
         let worker = std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
                 .unwrap();
             let status = runtime
-                .block_on(set_workspace(
+                .block_on(set_workspace_in_fixture_root(
                     State(state),
                     Json(WorkspaceRequest {
                         path,
                         workspace_identity: identity,
                     }),
+                    &fixture_storage_root,
                 ))
                 .status();
             let _ = done.send(status);
         });
         let status = result.recv_timeout(std::time::Duration::from_secs(5));
-        drop(home_guard);
         assert_eq!(
             status,
             Ok(axum::http::StatusCode::OK),
@@ -10889,7 +10918,6 @@ mod evaluation_close_poisoned_workspace_tests {
     async fn evaluation_close_http_poisoned_projection_returns_500_without_preparation() {
         let home = tempfile::tempdir().unwrap();
         let root = tempfile::tempdir().unwrap();
-        let home_guard = crate::test_support::FakeHome::set(home.path());
         let state = crate::test_support::test_app_state_with_workspace(root.path());
         let poison_state = state.clone();
         let _ = std::thread::spawn(move || {
@@ -10897,20 +10925,21 @@ mod evaluation_close_poisoned_workspace_tests {
             panic!("injected ordinary projection poison");
         })
         .join();
-        let global =
-            crate::workspace_runtime::orkworks_global_dir(&root.path().canonicalize().unwrap())
-                .unwrap();
-        let response = set_workspace(
+        let global = crate::workspace_runtime::fixture_workspace_metadata_dir(
+            home.path(),
+            &root.path().canonicalize().unwrap(),
+        );
+        let response = set_workspace_in_fixture_root(
             State(state),
             Json(WorkspaceRequest {
                 path: root.path().display().to_string(),
                 workspace_identity: root.path().canonicalize().unwrap().display().to_string(),
             }),
+            home.path(),
         )
         .await;
         let status = response.status();
         let untouched = !global.exists();
-        drop(home_guard);
         assert_eq!(status, axum::http::StatusCode::INTERNAL_SERVER_ERROR);
         assert!(untouched);
     }

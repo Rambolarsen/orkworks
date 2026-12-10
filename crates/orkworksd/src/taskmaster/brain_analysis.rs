@@ -4161,15 +4161,20 @@ mod tests {
         // Open workspace A through SessionApplication so it acquires a real WorkspaceLease.
         let open_a_state = state.clone();
         let open_a_path = workspace_a.clone();
+        let fixture_storage = home_dir.path().join(".orkworks/workspaces");
+        let open_a_storage = fixture_storage.clone();
         tokio::task::spawn_blocking(move || {
             crate::session_application::SessionApplication::new(open_a_state)
-                .open_workspace(open_a_path)
+                .open_workspace(open_a_path, &open_a_storage)
         })
         .await
         .unwrap()
         .unwrap();
 
-        let global_dir_a = crate::workspace_runtime::orkworks_global_dir(&workspace_a).unwrap();
+        let global_dir_a = crate::workspace_runtime::fixture_workspace_metadata_dir(
+            &fixture_storage,
+            &workspace_a,
+        );
 
         // Start a Brain analysis run on workspace A.
         let admission = state
@@ -4195,7 +4200,7 @@ mod tests {
         let switch_path = workspace_b.clone();
         tokio::task::spawn_blocking(move || {
             crate::session_application::SessionApplication::new(switch_state)
-                .open_workspace(switch_path)
+                .open_workspace(switch_path, &fixture_storage)
         })
         .await
         .unwrap()

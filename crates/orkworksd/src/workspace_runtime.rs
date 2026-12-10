@@ -375,6 +375,16 @@ pub(crate) fn orkworks_global_dir(workspace_path: &std::path::Path) -> Option<Pa
     orkworks_workspaces_root().map(|root| root.join(workspace_hash(workspace_path)))
 }
 
+/// Derive the real workspace storage key under a test-owned root, without
+/// consulting or changing the process's native home directory.
+#[cfg(test)]
+pub(crate) fn fixture_workspace_metadata_dir(
+    storage_root: &std::path::Path,
+    workspace_path: &std::path::Path,
+) -> PathBuf {
+    storage_root.join(workspace_hash(workspace_path))
+}
+
 const ORIGIN_FILE_NAME: &str = "origin.json";
 
 /// Records the canonical path a workspace metadata directory belongs to.

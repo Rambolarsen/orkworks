@@ -313,48 +313,47 @@ async fn workspace_memory_busy_selection_releases_guards_for_acknowledged_input(
 #[test]
 fn workspace_memory_reopen_rejects_original_busy_owner_before_adoption() {
     let home = tempfile::tempdir().unwrap();
-    let (rejected, preserved, same_owner) =
-        crate::test_support::with_fake_home(home.path(), || {
-            let root = tempfile::tempdir().unwrap();
-            let state = crate::test_support::test_app_state_with_workspace(root.path());
-            let app = crate::session_application::SessionApplication::new(state.clone());
-            app.open_workspace(root.path().into()).unwrap();
-            let (edit, path, reader) = {
-                let ws = state.workspace.lock().unwrap();
-                let metadata = &ws.as_ref().unwrap().metadata;
-                let mut before = memory("selected");
-                before.active_harness_ids = vec!["retired-custom".into()];
-                metadata.try_write_workspace_memory(&before).unwrap();
-                (
-                    metadata.edit_workspace_memory().unwrap(),
-                    metadata.workspace_memory_path(),
-                    metadata.session_reader(),
-                )
-            };
-            let before = fs::read(&path).unwrap();
-            let result = app.open_workspace(root.path().into());
-            let same = Arc::ptr_eq(
-                &reader,
-                &state
-                    .workspace
-                    .lock()
-                    .unwrap()
-                    .as_ref()
-                    .unwrap()
-                    .metadata
-                    .session_reader(),
-            );
-            let preserved = fs::read(&path).unwrap() == before;
-            drop(edit);
+    let (rejected, preserved, same_owner) = {
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(root.path());
+        let app = crate::session_application::SessionApplication::new(state.clone());
+        app.open_workspace(root.path().into(), home.path()).unwrap();
+        let (edit, path, reader) = {
+            let ws = state.workspace.lock().unwrap();
+            let metadata = &ws.as_ref().unwrap().metadata;
+            let mut before = memory("selected");
+            before.active_harness_ids = vec!["retired-custom".into()];
+            metadata.try_write_workspace_memory(&before).unwrap();
             (
-                matches!(
-                    result,
-                    Err(crate::session_application::SessionError::Conflict)
-                ),
-                preserved,
-                same,
+                metadata.edit_workspace_memory().unwrap(),
+                metadata.workspace_memory_path(),
+                metadata.session_reader(),
             )
-        });
+        };
+        let before = fs::read(&path).unwrap();
+        let result = app.open_workspace(root.path().into(), home.path());
+        let same = Arc::ptr_eq(
+            &reader,
+            &state
+                .workspace
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .metadata
+                .session_reader(),
+        );
+        let preserved = fs::read(&path).unwrap() == before;
+        drop(edit);
+        (
+            matches!(
+                result,
+                Err(crate::session_application::SessionError::Conflict)
+            ),
+            preserved,
+            same,
+        )
+    };
     assert!(rejected, "reopen bypassed the adopted memory edit owner");
     assert!(preserved);
     assert!(same_owner);
@@ -363,11 +362,11 @@ fn workspace_memory_reopen_rejects_original_busy_owner_before_adoption() {
 #[test]
 fn workspace_memory_reopen_reports_normalization_write_failure_before_adoption() {
     let home = tempfile::tempdir().unwrap();
-    let (failed, preserved, same_owner) = crate::test_support::with_fake_home(home.path(), || {
+    let (failed, preserved, same_owner) = {
         let root = tempfile::tempdir().unwrap();
         let state = crate::test_support::test_app_state_with_workspace(root.path());
         let app = crate::session_application::SessionApplication::new(state.clone());
-        app.open_workspace(root.path().into()).unwrap();
+        app.open_workspace(root.path().into(), home.path()).unwrap();
         let (path, reader) = {
             let ws = state.workspace.lock().unwrap();
             let metadata = &ws.as_ref().unwrap().metadata;
@@ -378,7 +377,7 @@ fn workspace_memory_reopen_reports_normalization_write_failure_before_adoption()
         };
         let before = fs::read(&path).unwrap();
         fs::create_dir(path.with_file_name("workspace.json.write-blocked")).unwrap();
-        let result = app.open_workspace(root.path().into());
+        let result = app.open_workspace(root.path().into(), home.path());
         let same = Arc::ptr_eq(
             &reader,
             &state
@@ -398,7 +397,7 @@ fn workspace_memory_reopen_reports_normalization_write_failure_before_adoption()
             fs::read(&path).unwrap() == before,
             same,
         )
-    });
+    };
     assert!(
         failed,
         "normalization acknowledged an unpersisted settings revision"

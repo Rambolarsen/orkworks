@@ -730,7 +730,7 @@ fn adopted_peon_route_child() {
         let adopt = |path: &Path| {
             #[cfg(unix)]
             crate::session_application::SessionApplication::new(state.clone())
-                .open_workspace(path.to_path_buf())
+                .open_workspace(path.to_path_buf(), &home.join(".orkworks/workspaces"))
                 .unwrap();
             #[cfg(windows)]
             {
@@ -1234,7 +1234,7 @@ fn peon_consent_approval_child() {
         let adopt = |path: &Path| {
             #[cfg(unix)]
             crate::session_application::SessionApplication::new(state.clone())
-                .open_workspace(path.to_path_buf())
+                .open_workspace(path.to_path_buf(), &home.join(".orkworks/workspaces"))
                 .unwrap();
             #[cfg(windows)]
             {
