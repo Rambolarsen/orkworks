@@ -319,7 +319,18 @@ impl WorkspaceLease {
             .read(true)
             .write(true)
             .open(global_dir.join(".sidecar.lock"))?;
-        file.try_lock_exclusive()?;
+        file.try_lock_exclusive().map_err(|error| {
+            // fs2 reports native contention, which is not WouldBlock on every OS.
+            let contention = fs2::lock_contended_error().raw_os_error();
+            if error.kind() != io::ErrorKind::WouldBlock
+                && contention.is_some()
+                && error.raw_os_error() == contention
+            {
+                io::Error::new(io::ErrorKind::WouldBlock, error)
+            } else {
+                error
+            }
+        })?;
         Ok(Self {
             file,
             #[cfg(all(windows, target_arch = "x86_64"))]
@@ -373,6 +384,16 @@ pub(crate) fn orkworks_worktrees_root() -> Option<PathBuf> {
 
 pub(crate) fn orkworks_global_dir(workspace_path: &std::path::Path) -> Option<PathBuf> {
     orkworks_workspaces_root().map(|root| root.join(workspace_hash(workspace_path)))
+}
+
+/// Derive the real workspace storage key under a test-owned root, without
+/// consulting or changing the process's native home directory.
+#[cfg(test)]
+pub(crate) fn fixture_workspace_metadata_dir(
+    storage_root: &std::path::Path,
+    workspace_path: &std::path::Path,
+) -> PathBuf {
+    storage_root.join(workspace_hash(workspace_path))
 }
 
 const ORIGIN_FILE_NAME: &str = "origin.json";
@@ -492,10 +513,54 @@ mod tests {
     fn workspace_lease_is_exclusive_and_reusable() {
         let dir = tempfile::tempdir().unwrap();
         let first = WorkspaceLease::acquire(dir.path()).unwrap();
-        assert!(WorkspaceLease::acquire(dir.path()).is_err());
+
+        // Separate file open from the actual native advisory-lock attempt.
+        // This is a synthetic root; the second open must succeed, and only
+        // the nonblocking lock itself may report the library's contention code.
+        let contender = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(dir.path().join(".sidecar.lock"))
+            .expect("open the already-held synthetic lease file");
+        let raw = contender
+            .try_lock_exclusive()
+            .expect_err("native advisory lock must remain exclusive");
+        let expected_code = fs2::lock_contended_error().raw_os_error();
+        assert!(expected_code.is_some());
+        assert_eq!(raw.raw_os_error(), expected_code);
+        drop(contender);
+
+        let error = WorkspaceLease::acquire(dir.path())
+            .err()
+            .expect("another lease must not acquire the held workspace");
+        assert_eq!(
+            error.kind(),
+            io::ErrorKind::WouldBlock,
+            "native lock contention returned kind {:?}, raw error {:?}",
+            error.kind(),
+            error.raw_os_error()
+        );
 
         drop(first);
         assert!(WorkspaceLease::acquire(dir.path()).is_ok());
+    }
+
+    #[test]
+    fn workspace_lease_preserves_non_lock_io_failures() {
+        let dir = tempfile::tempdir().unwrap();
+        let not_directory = dir.path().join("file");
+        std::fs::write(&not_directory, "synthetic").unwrap();
+        let expected = std::fs::create_dir_all(&not_directory).unwrap_err();
+        let error = WorkspaceLease::acquire(&not_directory)
+            .err()
+            .expect("a non-directory must not acquire a workspace lease");
+        assert_ne!(error.kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(error.kind(), expected.kind());
+        assert_eq!(error.raw_os_error(), expected.raw_os_error());
+        assert_eq!(
+            std::fs::read_to_string(&not_directory).unwrap(),
+            "synthetic"
+        );
     }
 
     #[cfg(unix)]

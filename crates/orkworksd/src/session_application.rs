@@ -3498,10 +3498,27 @@ impl SessionApplication {
     }
 
     #[cfg(test)]
-    pub(crate) fn open_workspace(&self, path: PathBuf) -> Result<WorkspaceSnapshot, SessionError> {
+    pub(crate) fn open_workspace(
+        &self,
+        path: PathBuf,
+        fixture_storage_root: &Path,
+    ) -> Result<WorkspaceSnapshot, SessionError> {
         let identity = WorkspaceIdentity::resolve(&path)
             .map_err(|_| SessionError::BadRequest("not a directory"))?;
-        self.open_workspace_with_identity(identity)
+        self.open_workspace_with_identity_in_fixture_root(identity, fixture_storage_root)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_workspace_with_identity_in_fixture_root(
+        &self,
+        identity: WorkspaceIdentity,
+        fixture_storage_root: &Path,
+    ) -> Result<WorkspaceSnapshot, SessionError> {
+        let metadata_root = crate::workspace_runtime::fixture_workspace_metadata_dir(
+            fixture_storage_root,
+            identity.canonical_path(),
+        );
+        self.open_workspace_inner(identity, None, Some(&metadata_root))
     }
 
     pub(crate) fn open_workspace_with_identity(
@@ -11583,7 +11600,29 @@ mod tests {
             );
             assert_eq!(std::env::var_os("HOME"), original_home);
 
-            opening_a_workspace_returns_its_application_snapshot();
+            for (stage, run) in [
+                (
+                    "snapshot",
+                    opening_a_workspace_returns_its_application_snapshot as fn(),
+                ),
+                (
+                    "orphan-recovery",
+                    opening_a_workspace_recovers_orphans_and_preserves_live_and_ended_sessions
+                        as fn(),
+                ),
+                (
+                    "lease-conflict",
+                    open_workspace_rejects_another_sidecar_before_orphan_reconciliation as fn(),
+                ),
+                (
+                    "harness-normalization",
+                    opening_a_workspace_normalizes_harnesses_once_and_reports_cleanup_keys
+                        as fn(),
+                ),
+            ] {
+                println!("workspace snapshot isolation stage: {stage}");
+                run();
+            }
             println!("{COMPLETE}");
             return;
         }
@@ -11617,9 +11656,21 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         let output = child.wait_with_output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let last_stage = stdout
+            .lines()
+            .filter_map(|line| line.strip_prefix("workspace snapshot isolation stage: "))
+            .filter(|stage| {
+                matches!(
+                    *stage,
+                    "snapshot" | "orphan-recovery" | "lease-conflict" | "harness-normalization"
+                )
+            })
+            .last()
+            .unwrap_or("not-entered");
         assert!(
-            output.status.success() && String::from_utf8_lossy(&output.stdout).contains(COMPLETE),
-            "workspace snapshot isolation child did not complete: {}",
+            output.status.success() && stdout.contains(COMPLETE),
+            "workspace snapshot isolation child did not complete (stage: {last_stage}): {}",
             output.status
         );
     }
@@ -11627,9 +11678,9 @@ mod tests {
     #[test]
     fn opening_a_workspace_recovers_orphans_and_preserves_live_and_ended_sessions() {
         let home = tempfile::tempdir().unwrap();
-        let _home = crate::test_support::FakeHome::set(home.path());
         let root = tempfile::tempdir().unwrap();
-        let global_dir = crate::workspace_runtime::orkworks_global_dir(root.path()).unwrap();
+        let global_dir =
+            crate::workspace_runtime::fixture_workspace_metadata_dir(home.path(), root.path());
         let store = metadata::MetadataStore::new(&global_dir);
         for (id, status) in [
             ("orphan-running", "running"),
@@ -11657,7 +11708,7 @@ mod tests {
         let application = SessionApplication::new(state);
 
         application
-            .open_workspace(root.path().to_path_buf())
+            .open_workspace(root.path().to_path_buf(), home.path())
             .unwrap();
 
         for id in ["orphan-running", "orphan-creating"] {
@@ -11684,7 +11735,7 @@ mod tests {
         };
         let recovered_before = session_snapshot();
         application
-            .open_workspace(root.path().to_path_buf())
+            .open_workspace(root.path().to_path_buf(), home.path())
             .unwrap();
         assert_eq!(session_snapshot(), recovered_before);
     }
@@ -11692,9 +11743,10 @@ mod tests {
     #[test]
     fn open_workspace_rejects_another_sidecar_before_orphan_reconciliation() {
         let home = tempfile::tempdir().unwrap();
-        crate::test_support::with_fake_home(home.path(), || {
+        {
             let root = tempfile::tempdir().unwrap();
-            let global_dir = crate::workspace_runtime::orkworks_global_dir(root.path()).unwrap();
+            let global_dir =
+                crate::workspace_runtime::fixture_workspace_metadata_dir(home.path(), root.path());
             let metadata = metadata::MetadataStore::new(&global_dir);
             let mut session = crate::test_support::test_session_metadata(
                 "workspace-lease-session",
@@ -11713,7 +11765,8 @@ mod tests {
                 crate::workspace_runtime::WorkspaceLease::acquire(&global_dir).unwrap();
 
             let state = crate::test_support::test_app_state_with_workspace(root.path());
-            let result = SessionApplication::new(state).open_workspace(root.path().to_path_buf());
+            let result = SessionApplication::new(state)
+                .open_workspace(root.path().to_path_buf(), home.path());
 
             assert!(matches!(result, Err(SessionError::Conflict)));
             assert_eq!(
@@ -11724,17 +11777,16 @@ mod tests {
                 metadata.read_session(&session.id).unwrap().lifecycle,
                 "alive"
             );
-        });
+        }
     }
 
     #[test]
     fn opening_a_workspace_normalizes_harnesses_once_and_reports_cleanup_keys() {
         let home = tempfile::tempdir().unwrap();
-        let _home = crate::test_support::FakeHome::set(home.path());
         let root = tempfile::tempdir().unwrap();
         let state = crate::test_support::test_app_state_with_workspace(root.path());
         SessionApplication::new(state.clone())
-            .open_workspace(root.path().to_path_buf())
+            .open_workspace(root.path().to_path_buf(), home.path())
             .unwrap();
         state
             .workspace
@@ -11761,7 +11813,7 @@ mod tests {
             });
 
         let snapshot = SessionApplication::new(state.clone())
-            .open_workspace(root.path().to_path_buf())
+            .open_workspace(root.path().to_path_buf(), home.path())
             .unwrap();
 
         assert_eq!(
@@ -11805,7 +11857,7 @@ mod tests {
         );
 
         let reopened = SessionApplication::new(state.clone())
-            .open_workspace(root.path().to_path_buf())
+            .open_workspace(root.path().to_path_buf(), home.path())
             .unwrap();
         assert_eq!(reopened.active_harness_ids, snapshot.active_harness_ids);
         assert_eq!(reopened.active_harness_revision, 8);
@@ -19475,12 +19527,11 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
     #[tokio::test]
     async fn pty_delivery_same_workspace_reopen_preserves_finalization() {
         let home = tempfile::tempdir().unwrap();
-        let _home = crate::test_support::FakeHome::set(home.path());
         let root = tempfile::tempdir().unwrap();
         let state = crate::test_support::test_app_state_with_workspace(root.path());
         let application = SessionApplication::new(state.clone());
         application
-            .open_workspace(root.path().to_path_buf())
+            .open_workspace(root.path().to_path_buf(), home.path())
             .unwrap();
         let id = "pty-workspace-reopen";
         // Real workspace reopen scrubs recommendations whose source metadata
@@ -19514,7 +19565,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             .workflow_observations
             .instance_id();
         application
-            .open_workspace(root.path().to_path_buf())
+            .open_workspace(root.path().to_path_buf(), home.path())
             .unwrap();
         assert_ne!(
             state
@@ -19553,12 +19604,11 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
     #[tokio::test]
     async fn pty_delivery_replacement_lease_rejects_stale_finalization() {
         let home = tempfile::tempdir().unwrap();
-        let _home = crate::test_support::FakeHome::set(home.path());
         let root = tempfile::tempdir().unwrap();
         let state = crate::test_support::test_app_state_with_workspace(root.path());
         let application = SessionApplication::new(state.clone());
         application
-            .open_workspace(root.path().to_path_buf())
+            .open_workspace(root.path().to_path_buf(), home.path())
             .unwrap();
         let id = "pty-workspace-replacement";
         write_alive_session(&state, root.path(), "workflow-accept-session");
@@ -19585,7 +19635,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
         *state.workspace.lock().unwrap() = None;
         // The detached delivery must not keep the old advisory lease alive.
         application
-            .open_workspace(root.path().to_path_buf())
+            .open_workspace(root.path().to_path_buf(), home.path())
             .unwrap();
         accepted.unwrap().send(Ok(())).unwrap();
         assert!(matches!(

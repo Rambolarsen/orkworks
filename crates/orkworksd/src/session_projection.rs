@@ -6748,7 +6748,7 @@ mod tests {
         git2::Repository::init(repo_dir.path()).unwrap();
         let file = repo_dir.path().join("new.txt");
         std::fs::write(&file, "first\n").unwrap();
-        crate::test_support::with_fake_home(home.path(), || {
+        {
             let state = crate::test_support::test_app_state_with_workspace(workspace.path());
             let infos = vec![crate::test_support::test_session_info(
                 "one",
@@ -6760,11 +6760,11 @@ mod tests {
             SessionProjection::new(state.clone()).enrich_workspace(infos.clone());
             std::fs::write(&file, "first\nsecond\n").unwrap();
             crate::session_application::SessionApplication::new(state.clone())
-                .open_workspace(next_workspace.path().to_path_buf())
+                .open_workspace(next_workspace.path().to_path_buf(), home.path())
                 .unwrap();
             let projected = SessionProjection::new(state).enrich_workspace(infos);
             assert_eq!(projected[0].line_changes.unwrap().additions, 2);
-        });
+        }
     }
 
     #[test]

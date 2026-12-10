@@ -81,9 +81,8 @@ fn evaluation_close_workspace_reload_closes_old_scope() {
         .evaluation_revocation = Some(authority.workspace.clone());
     let next = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
-    let _home = crate::test_support::FakeHome::set(home.path());
     SessionApplication::new(state)
-        .open_workspace(next.path().to_path_buf())
+        .open_workspace(next.path().to_path_buf(), home.path())
         .unwrap();
     assert!(!authority.can_respond());
 }
@@ -254,9 +253,8 @@ fn evaluation_close_same_workspace_reload_is_not_authority_continuity() {
         .unwrap()
         .evaluation_revocation = Some(authority.workspace.clone());
     let home = tempfile::tempdir().unwrap();
-    let _home = crate::test_support::FakeHome::set(home.path());
     SessionApplication::new(state)
-        .open_workspace(root.path().to_path_buf())
+        .open_workspace(root.path().to_path_buf(), home.path())
         .unwrap();
     assert!(!authority.can_respond());
 }
@@ -346,7 +344,6 @@ async fn evaluation_close_kill_releases_session_workspace_and_prompt_locks() {
 fn evaluation_close_failed_workspace_tail_preserves_replacement_and_old_claim() {
     let (root, state, old, _) = fixture();
     let home = tempfile::tempdir().unwrap();
-    let _home = crate::test_support::FakeHome::set(home.path());
     state
         .workspace
         .lock()
@@ -360,8 +357,10 @@ fn evaluation_close_failed_workspace_tail_preserves_replacement_and_old_claim() 
     let path = tempfile::tempdir().unwrap();
     let target = path.path().to_path_buf();
     let opening_state = state.clone();
-    let opening =
-        std::thread::spawn(move || SessionApplication::new(opening_state).open_workspace(target));
+    let fixture_storage_root = home.path().to_path_buf();
+    let opening = std::thread::spawn(move || {
+        SessionApplication::new(opening_state).open_workspace(target, &fixture_storage_root)
+    });
     entered
         .recv_timeout(std::time::Duration::from_secs(5))
         .unwrap();
@@ -507,7 +506,6 @@ async fn evaluation_close_creating_record_failure_closes_before_removal() {
 fn evaluation_close_workspace_lease_reference_must_survive_adoption_revalidation() {
     let (_root, state, old, _) = fixture();
     let home = tempfile::tempdir().unwrap();
-    let _home = crate::test_support::FakeHome::set(home.path());
     state
         .workspace
         .lock()
@@ -520,8 +518,10 @@ fn evaluation_close_workspace_lease_reference_must_survive_adoption_revalidation
     let target = tempfile::tempdir().unwrap();
     let path = target.path().to_path_buf();
     let opening_state = state.clone();
-    let opening =
-        std::thread::spawn(move || SessionApplication::new(opening_state).open_workspace(path));
+    let fixture_storage_root = home.path().to_path_buf();
+    let opening = std::thread::spawn(move || {
+        SessionApplication::new(opening_state).open_workspace(path, &fixture_storage_root)
+    });
     entered
         .recv_timeout(std::time::Duration::from_secs(5))
         .unwrap();
@@ -541,7 +541,6 @@ fn evaluation_close_workspace_lease_reference_must_survive_adoption_revalidation
         .lease
         .as_ref()
         .is_some_and(|l| Arc::ptr_eq(l, &replacement_lease));
-    drop(_home);
     assert!(
         rejected && preserved,
         "a changed lease reference must reject the stale adoption tail"
@@ -553,7 +552,6 @@ fn evaluation_close_workspace_lease_reference_must_survive_adoption_revalidation
 fn evaluation_close_concurrent_workspace_adopters_serialize_the_exchange() {
     let (_root, state, old, _) = fixture();
     let home = tempfile::tempdir().unwrap();
-    let _home = crate::test_support::FakeHome::set(home.path());
     state
         .workspace
         .lock()
@@ -569,14 +567,18 @@ fn evaluation_close_concurrent_workspace_adopters_serialize_the_exchange() {
     let path_two = two.path().to_path_buf();
     let expected = std::fs::canonicalize(&path_two).unwrap();
     let first_state = state.clone();
-    let first =
-        std::thread::spawn(move || SessionApplication::new(first_state).open_workspace(path_one));
+    let storage_one = home.path().to_path_buf();
+    let first = std::thread::spawn(move || {
+        SessionApplication::new(first_state).open_workspace(path_one, &storage_one)
+    });
     entered
         .recv_timeout(std::time::Duration::from_secs(5))
         .unwrap();
     let second_state = state.clone();
-    let second =
-        std::thread::spawn(move || SessionApplication::new(second_state).open_workspace(path_two));
+    let storage_two = home.path().to_path_buf();
+    let second = std::thread::spawn(move || {
+        SessionApplication::new(second_state).open_workspace(path_two, &storage_two)
+    });
     drop(held);
     let first_ok = first.join().unwrap().is_ok();
     let second_ok = second.join().unwrap().is_ok();
@@ -588,7 +590,6 @@ fn evaluation_close_concurrent_workspace_adopters_serialize_the_exchange() {
         .unwrap()
         .path
         .clone();
-    drop(_home);
     assert!(first_ok && second_ok);
     assert_eq!(selected, expected);
     assert!(!old.can_respond());
@@ -635,10 +636,9 @@ fn evaluation_close_workspace_reload_preserves_observation_recorded_during_cutof
     };
     let (root, state, authority, _) = fixture();
     let home = tempfile::tempdir().unwrap();
-    let fake_home = crate::test_support::FakeHome::set(home.path());
     let application = SessionApplication::new(state.clone());
     application
-        .open_workspace(root.path().to_path_buf())
+        .open_workspace(root.path().to_path_buf(), home.path())
         .unwrap();
     {
         let mut workspace = state.workspace.lock().unwrap();
@@ -667,8 +667,10 @@ fn evaluation_close_workspace_reload_preserves_observation_recorded_during_cutof
     let held = authority.hold_latch();
     let opening_state = state.clone();
     let target = root.path().to_path_buf();
-    let opening =
-        std::thread::spawn(move || SessionApplication::new(opening_state).open_workspace(target));
+    let fixture_storage_root = home.path().to_path_buf();
+    let opening = std::thread::spawn(move || {
+        SessionApplication::new(opening_state).open_workspace(target, &fixture_storage_root)
+    });
     entered
         .recv_timeout(std::time::Duration::from_secs(5))
         .unwrap();
@@ -703,7 +705,6 @@ fn evaluation_close_workspace_reload_preserves_observation_recorded_during_cutof
             ..candidate
         },
     );
-    drop(fake_home);
     opened.unwrap();
     assert_eq!(
         retained.len(),
@@ -723,8 +724,11 @@ fn evaluation_close_workspace_reload_preserves_observation_recorded_during_cutof
 fn evaluation_close_workspace_snapshot_cannot_overwrite_acknowledged_harness_mutation() {
     let (root, state, _authority, _) = fixture();
     let home = tempfile::tempdir().unwrap();
-    let fake_home = crate::test_support::FakeHome::set(home.path());
     let identity = WorkspaceIdentity::resolve(root.path()).unwrap();
+    let metadata_root = crate::workspace_runtime::fixture_workspace_metadata_dir(
+        home.path(),
+        identity.canonical_path(),
+    );
     let (loaded_tx, loaded_rx) = std::sync::mpsc::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel();
     let opening_state = state.clone();
@@ -737,7 +741,7 @@ fn evaluation_close_workspace_snapshot_cannot_overwrite_acknowledged_harness_mut
                     .recv_timeout(std::time::Duration::from_secs(5))
                     .unwrap();
             }),
-            None,
+            Some(&metadata_root),
         )
     });
     loaded_rx
@@ -783,7 +787,6 @@ fn evaluation_close_workspace_snapshot_cannot_overwrite_acknowledged_harness_mut
     }
     let persisted = state.harness_store.snapshot().unwrap();
     let catalog = state.harness_catalog.read().unwrap().clone();
-    drop(fake_home);
     opened.unwrap();
     assert_eq!(
         persisted.registry.get("codex").unwrap().definition.name,
