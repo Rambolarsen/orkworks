@@ -147,6 +147,11 @@ this design. Diagnostics require identification of a specific independently
 completed, owner-proven routine segment and a reviewed completion/age, pin,
 writer and recovery contract before expanding the preview; do not add a log
 collector merely to satisfy the seven-day policy.
+The [follow-up producer qualification](../../validation/routine-diagnostic-retention-qualification.md)
+found no eligible persisted segment: synthetic cross-workspace reporter events
+shared one account trace and a later hook rewrote its mtime while preserving
+the capture rows. Routine diagnostics remain unavailable; this is evidence, not
+new producer or cleanup authorization.
 
 ## Qualification handoff and decision
 
