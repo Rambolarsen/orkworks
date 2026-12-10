@@ -38,10 +38,10 @@ export default function BrainRetentionPreview({ workspacePath }: { workspacePath
     <p className="settings-section-copy">Read-only estimate for obsolete, unprotected reports in this workspace. This does not save settings or delete reports.</p>
     <div className="retention-row">
       <label className="retention-label" htmlFor="brain-retention-preview-days">Preview reports older than (days)</label>
-      <Input id="brain-retention-preview-days" type="number" min={0} max={999} style={{ width: 72 }} value={draft}
+      <Input id="brain-retention-preview-days" aria-describedby="brain-retention-preview-hint" type="number" min={0} max={999} style={{ width: 72 }} value={draft}
         onChange={event => { request.current++; setDraft(event.target.value); setResult(null); setFailed(false); setLoading(false); }} />
       <Button disabled={!workspacePath || days === null || loading} onClick={run}>Preview</Button>
-      <span className="retention-hint">0 = off. Existing report and session retention is unchanged.</span>
+      <span className="retention-hint" id="brain-retention-preview-hint">0 = off. Existing report and session retention is unchanged.</span>
     </div>
     <div role="status" aria-live="polite">
       {loading && <p>Preparing read-only preview…</p>}
