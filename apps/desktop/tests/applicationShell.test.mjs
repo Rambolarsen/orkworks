@@ -1663,6 +1663,26 @@ if (process.versions.electron) {
         assert.equal(await evaluate('fixture.desktopAlerts.length'), 4, 'new workspace establishes a quiet baseline');
         assert.deepEqual(await evaluate('fixture.errors'), []);
         return;
+      } else if (scenario === 'app-session-auto-archive-alerts') {
+        const selected = id => `document.querySelector('[data-session-id=${id}]')?.dataset.selected === 'true'`;
+        await waitFor(selected('created'));
+        assert.equal(await evaluate('fixture.desktopAlerts.length'), 0);
+
+        await evaluate('fixture.sessionList=fixture.sessionList.map(s=>s.id==="other"?{...s,sessionState:"active",attention:"idle",autoArchiveWarning:{warnedAt:"2026-12-01T00:00:00Z",scheduledAt:"2026-12-02T00:00:00Z"}}:s)');
+        await waitFor('fixture.desktopAlerts.length === 1');
+        assert.equal(await evaluate('fixture.desktopAlerts[0].kind'), 'auto_archive_warning');
+        await evaluate('fixture.sessionList=fixture.sessionList.map(s=>s.id==="other"?{...s,favorited:true,autoArchiveWarning:null}:s)');
+        await waitFor('fixture.closedAlerts.includes(fixture.desktopAlerts[0].id)');
+
+        await evaluate('fixture.sessionList=fixture.sessionList.map(s=>s.id==="other"?{...s,favorited:false,autoArchiveWarning:{warnedAt:"2026-12-03T00:00:00Z",scheduledAt:"2026-12-04T00:00:00Z"}}:s)');
+        await waitFor('fixture.desktopAlerts.length === 2');
+        assert.equal(await evaluate('fixture.desktopAlerts[1].kind'), 'auto_archive_warning');
+        await evaluate('fixture.desktopAlerts[0].complete(true)');
+        assert.equal(await evaluate(selected('created')), true, 'a canceled auto-archive warning cannot navigate');
+        await evaluate('fixture.desktopAlerts[1].complete(true)');
+        await waitFor(selected('other'));
+        assert.deepEqual(await evaluate('fixture.errors'), []);
+        return;
       } else if (scenario === 'app-session-alert-resume-warning') {
         const row = 'document.querySelector("[data-session-id=other]")';
         const toast = 'document.querySelector(".toast button:not(.toast-dismiss)")';
@@ -5801,7 +5821,7 @@ if (process.versions.electron) {
   const { tmpdir } = await import('node:os');
   const { join, resolve } = await import('node:path');
   const { build } = await import('esbuild');
-  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-card-inbox','recommendation-evidence-detail','recommendation-outcome-history','recommendation-action-dismiss','recommendation-action-dismiss-failed','app-review-branch-documents','app-review-round-trip','jump-to-session','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','app-skills-picker','app-workspace-picker-connecting','app-workspace-hook-notice','app-session-attention-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-active-save-queue','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-replay-cancel','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','app-creation-draft-recovery','app-creation-draft-late','app-creation-draft-budget','app-creation-draft-selection','app-creation-draft-predispatch','app-creation-draft-invalid','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-browse','terminal-copy-context-menu','terminal-launch-color','terminal-renderer-lifecycle','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','document-offline-switch','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
+  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-card-inbox','recommendation-evidence-detail','recommendation-outcome-history','recommendation-action-dismiss','recommendation-action-dismiss-failed','app-review-branch-documents','app-review-round-trip','jump-to-session','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','app-skills-picker','app-workspace-picker-connecting','app-workspace-hook-notice','app-session-attention-alerts','app-session-auto-archive-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-active-save-queue','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-replay-cancel','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','app-creation-draft-recovery','app-creation-draft-late','app-creation-draft-budget','app-creation-draft-selection','app-creation-draft-predispatch','app-creation-draft-invalid','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-browse','terminal-copy-context-menu','terminal-launch-color','terminal-renderer-lifecycle','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','document-offline-switch','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
     const require = createRequire(import.meta.url);
     const root = fileURLToPath(new URL('../', import.meta.url));
     const directory = mkdtempSync(join(tmpdir(), 'orkworks-shell-'));
@@ -6027,13 +6047,13 @@ if (process.versions.electron) {
             fixture.sessionList=${javascriptLiteral(scenario)}.startsWith('app-review')||${javascriptLiteral(scenario)}==='app-startup-composer'?[reviewSession('created'),reviewSession('other')]:[];
             if(${scenario === 'app-review-branch-documents' || scenario === 'app-review-round-trip'})for(const session of fixture.sessionList)session.planDocuments={branch:'feature',sharedSessions:2,steps:[{kind:'design',title:'Design document',available:true,pinned:false,source:'git_history',selectionId:'d'.repeat(64)},{kind:'implementation',title:'Implementation document',available:true,pinned:${scenario === 'app-review-round-trip'},source:'agent_reported',selectionId:'a'.repeat(64)}]};
             if(${scenario === 'app-review-round-trip'})fixture.currentImplementation='# Pinned Implementation Plan\\n\\n'+Array.from({length:30},(_,i)=>'Requirement '+(i+1)+': Detailed acceptance requirement text that wraps cleanly across multiple lines when the desktop window is narrowed from wide to compact layout for keyboard review round trips.').join('\\n\\n');
-            if (${['app-session-attention-alerts', 'app-session-alert-resume-warning'].includes(scenario)}) {
+            if (${['app-session-attention-alerts', 'app-session-auto-archive-alerts', 'app-session-alert-resume-warning'].includes(scenario)}) {
               fixture.focused=true;
               Object.defineProperty(document, "visibilityState", {get:()=>"visible"});
               document.hasFocus=()=>fixture.focused;
               fixture.sessionList=[{...reviewSession("created"),attention:"working"},{...reviewSession("other"),attention:"needs_you"}];
               fixture.setAttention=(id, attention)=>{fixture.sessionList=fixture.sessionList.map(s=>s.id===id?{...s,attention}:s)};
-              fixture.desktopAlerts=[];fixture.closedAlerts=[];fixture.desktopEnabled=false;
+              fixture.desktopAlerts=[];fixture.closedAlerts=[];fixture.desktopEnabled=${scenario === 'app-session-auto-archive-alerts'};
             }
             fixture.documentResets=[];
             if(${scenario === 'app-review-branch-recovery'})fixture.sessionList[0].planDocuments={branch:'feature',sharedSessions:2,steps:[],recoveryId:'a'.repeat(64),notice:'Saved choices could not be read. Reset to restore discovery.'};
@@ -6052,7 +6072,7 @@ if (process.versions.electron) {
             }
             fixture.runtime=()=>getTerminal('created');
             Object.assign(window.orkworks,{
-              onBackendLifecycle:callback=>{fixture.lifecycle=callback;queueMicrotask(()=>callback(${javascriptLiteral(scenario)}==='app-workspace-picker-connecting'?{state:'picker'}:{state:'ready',workspace:${javascriptLiteral(scenario)}==='app-skills-picker'?null:{path:'/tmp/test',workspaceIdentity:'/tmp/test',lastActiveSessionId:${javascriptLiteral(scenario)}.startsWith('app-review') || ${['app-session-attention-alerts', 'app-session-alert-resume-warning'].includes(scenario)}?'created':null,activeHarnessIds:${scenario === 'app-coding-tools-keyboard'}?[]:${['app-creation-draft-selection','app-creation-draft-predispatch','app-settings-keyboard'].includes(scenario)}?['codex','generic-shell']:['generic-shell']},historyDiagnostic:null}));return ()=>{}},
+              onBackendLifecycle:callback=>{fixture.lifecycle=callback;queueMicrotask(()=>callback(${javascriptLiteral(scenario)}==='app-workspace-picker-connecting'?{state:'picker'}:{state:'ready',workspace:${javascriptLiteral(scenario)}==='app-skills-picker'?null:{path:'/tmp/test',workspaceIdentity:'/tmp/test',lastActiveSessionId:${javascriptLiteral(scenario)}.startsWith('app-review') || ${['app-session-attention-alerts', 'app-session-auto-archive-alerts', 'app-session-alert-resume-warning'].includes(scenario)}?'created':null,activeHarnessIds:${scenario === 'app-coding-tools-keyboard'}?[]:${['app-creation-draft-selection','app-creation-draft-predispatch','app-settings-keyboard'].includes(scenario)}?['codex','generic-shell']:['generic-shell']},historyDiagnostic:null}));return ()=>{}},
               onUpdateStatus:()=>()=>{},onMenuCommand:callback=>{fixture.menu=callback;return ()=>{}},
               getInitialWorkspace:async()=>({workspace:null,historyDiagnostic:null}),
               openWorkspace:async()=>new Promise(resolve=>{fixture.cancelWorkspacePicker=resolve}),
@@ -6088,12 +6108,12 @@ if (process.versions.electron) {
                 retry();
               };
             }
-            if (${scenario === 'app-session-attention-alerts'}) {
+            if (${['app-session-attention-alerts', 'app-session-auto-archive-alerts'].includes(scenario)}) {
               window.orkworks.saveDesktopSessionNotifications=async enabled=>{fixture.desktopEnabled=enabled};
-              window.orkworks.showSessionAttentionNotification=id=>new Promise(complete=>fixture.desktopAlerts.push({id,complete}));
+              window.orkworks.showSessionAttentionNotification=(id,kind)=>new Promise(complete=>fixture.desktopAlerts.push({id,kind,complete}));
               window.orkworks.closeSessionAttentionNotification=async id=>{fixture.closedAlerts.push(id)};
             }
-            if (${['app-workspace-hook-notice','app-session-attention-alerts','app-settings-keyboard','app-coding-tools-keyboard'].includes(scenario)}) {
+            if (${['app-workspace-hook-notice','app-session-attention-alerts','app-session-auto-archive-alerts','app-settings-keyboard','app-coding-tools-keyboard'].includes(scenario)}) {
               window.orkworks.getSettings=async()=>({
                 hotkeys:{},defaultHotkeys:{},retention:{version:2,autoArchiveAfterDays:7,autoArchiveActiveSessions:true,deleteArchivedAfterDays:30},desktopSessionNotifications:fixture.desktopEnabled,
                 debug:{showSessionIds:false,rendererHealthLogMs:0},
