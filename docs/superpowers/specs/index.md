@@ -14,7 +14,7 @@ Dated design records; these do not establish current product behavior.
 
 - [Verified installed Codex reuse for Taskmaster](2026-12-02-taskmaster-installed-codex-design.md) — Proposed Windows app-package discovery and executable qualification for #2769.
 
-- [Structured Claude plan review](2026-12-01-claude-structured-review-design.md) — Proposed separate approved snapshot review and native qualification boundary for #2570.
+- [Structured Claude plan review](2026-12-01-claude-structured-review-design.md) — Owner-accepted separate snapshot-review direction for #2570; native qualification and production implementation remain gated.
 
 - [Claude review evidence producer qualification](2026-12-01-claude-review-evidence-producers-design.md) — Proposed source owners and qualification checks for #2550.
 

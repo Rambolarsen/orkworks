@@ -559,7 +559,7 @@ In response to the explicit adoption request in the review conversation for
 expected configuration inputs, not as permission to release vCPUs. The disk-first profile, installer derivative,
 installed base and final run packet remain unresolved. Separate express
 approval is required for provisioning, qualification boot and native Claude
-execution; the structured review design review in #2570 remains open.
+execution; the structured review design review in #2570 remained open at this point.
 
 The [separate disk-first paused-inventory packet](2026-12-04-claude-disk-first-paused-inventory.md)
 records the narrow approved diagnostic and its single attempt. The host
@@ -605,3 +605,14 @@ reflect those unresolved inputs. Blast radius **1**, state change **2**,
 and reversibility **2** apply to the proposed disposable runner and
 private scratch with a bounded process owner. Review the separate offline
 provisioning profile and controller before authorizing their execution.
+
+## Product design acceptance — 2026-12-10
+
+The owner accepted the [structured review direction](../specs/2026-12-01-claude-structured-review-design.md#scoped-owner-acceptance--2026-12-10)
+for further qualification. This supersedes only the pending product design
+review, not the guest, provisioning, exact input, permission, evidence or
+execution gates in this plan. The six-launch proposal is still unapproved for
+execution. Reuse existing offline evidence and resolve the outstanding
+preflight prerequisites before presenting an exact frozen run packet for a
+separate owner decision. No provider, provisioning, guest boot, native
+launch, production wiring or activation follows from the design acceptance.
