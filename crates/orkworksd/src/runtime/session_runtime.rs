@@ -960,6 +960,14 @@ pub(crate) enum InputOwnerStage {
     BookkeepingApplyingEffects = 7,
     BookkeepingExited = 8,
     InputGateReleased = 9,
+    BookkeepingArmingUsageRecheck = 10,
+    BookkeepingCollectingInput = 11,
+    BookkeepingMarkingWorking = 12,
+    BookkeepingCheckingLabelReset = 13,
+    BookkeepingWaitingForLabelEpoch = 14,
+    BookkeepingRecordingTopic = 15,
+    BookkeepingQueueingLabel = 16,
+    BookkeepingFinalizingIdentityReset = 17,
 }
 
 #[cfg(test)]
@@ -975,6 +983,14 @@ impl InputOwnerStage {
             7 => Self::BookkeepingApplyingEffects,
             8 => Self::BookkeepingExited,
             9 => Self::InputGateReleased,
+            10 => Self::BookkeepingArmingUsageRecheck,
+            11 => Self::BookkeepingCollectingInput,
+            12 => Self::BookkeepingMarkingWorking,
+            13 => Self::BookkeepingCheckingLabelReset,
+            14 => Self::BookkeepingWaitingForLabelEpoch,
+            15 => Self::BookkeepingRecordingTopic,
+            16 => Self::BookkeepingQueueingLabel,
+            17 => Self::BookkeepingFinalizingIdentityReset,
             _ => Self::Idle,
         }
     }

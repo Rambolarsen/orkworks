@@ -480,6 +480,7 @@ fn record_input_after_delivery(
     id: &str,
     pending: Option<&PendingTerminalInput>,
     result: &Result<(), ()>,
+    #[cfg(test)] diag: Option<&crate::runtime::session_runtime::InputOwnerDiagnostics>,
 ) {
     if let Some(input) = pending {
         if result.is_ok() {
@@ -490,12 +491,22 @@ fn record_input_after_delivery(
                 Some(input.is_sensitive),
                 Some(input.output_boundary),
                 input.summary.as_ref(),
+                #[cfg(test)]
+                diag,
             );
             if input.identity_reset_prepared {
+                #[cfg(test)]
+                if let Some(diag) = diag {
+                    diag.set_stage(crate::runtime::session_runtime::InputOwnerStage::BookkeepingFinalizingIdentityReset);
+                }
                 crate::session_application::SessionApplication::new(state.clone())
                     .commit_prompt_identity_reset_after_input(id);
             }
         } else if input.identity_reset_prepared {
+            #[cfg(test)]
+            if let Some(diag) = diag {
+                diag.set_stage(crate::runtime::session_runtime::InputOwnerStage::BookkeepingFinalizingIdentityReset);
+            }
             let application = crate::session_application::SessionApplication::new(state.clone());
             application.cancel_codex_identity_reset(id);
             application.cancel_prompt_identity_reset(id);
@@ -706,6 +717,7 @@ fn record_peon_input_side_effects(
         Some(is_sensitive),
         Some(output_boundary),
         None,
+        None,
     );
 }
 
@@ -870,7 +882,7 @@ async fn submit_input_with_admission(
                 // Once sent, even an erroneous callback result cannot prove
                 // rejection. The writer remains the delivery authority.
                 if effect.is_some() {
-                    record_input_after_delivery(&worker_state, &worker_id, Some(&pending), &Err(()));
+                    record_input_after_delivery(&worker_state, &worker_id, Some(&pending), &Err(()), #[cfg(test)] None);
                     return Err(());
                 }
                 if admitted.is_err() {
@@ -917,7 +929,7 @@ async fn submit_input_with_admission(
                     bookkeeping_diag.set_stage(
                         crate::runtime::session_runtime::InputOwnerStage::BookkeepingApplyingEffects,
                     );
-                    record_input_after_delivery(&worker_state, &worker_id, Some(&pending), &result);
+                    record_input_after_delivery(&worker_state, &worker_id, Some(&pending), &result, #[cfg(test)] Some(&bookkeeping_diag));
                 },
             );
         }).await {
@@ -984,7 +996,7 @@ fn with_current_runtime_input_fenced<T>(
 /// the buffer can move on during the real async PTY round-trip.
 #[cfg(test)]
 pub(crate) fn record_terminal_input(state: &Arc<AppState>, id: &str, data: &str) -> Option<()> {
-    record_terminal_input_impl(state, id, data, None, None, None)
+    record_terminal_input_impl(state, id, data, None, None, None, None)
 }
 
 fn record_terminal_input_impl(
@@ -994,12 +1006,25 @@ fn record_terminal_input_impl(
     sensitivity_override: Option<bool>,
     output_boundary: Option<u64>,
     summary: Option<&metadata::SummaryWritePosition>,
+    #[cfg(test)] diag: Option<&crate::runtime::session_runtime::InputOwnerDiagnostics>,
 ) -> Option<()> {
+    #[cfg(test)]
+    use crate::runtime::session_runtime::InputOwnerStage;
+    #[cfg(test)]
+    let stage = |step| {
+        if let Some(diag) = diag {
+            diag.set_stage(step);
+        }
+    };
+    #[cfg(test)]
+    stage(InputOwnerStage::BookkeepingArmingUsageRecheck);
     if !data.is_empty() {
         crate::session_application::SessionApplication::new(state.clone())
             .arm_usage_limit_recheck(id);
     }
 
+    #[cfg(test)]
+    stage(InputOwnerStage::BookkeepingCollectingInput);
     let (collected_line, line_completed, buf_grew) = {
         let mut bufs = state.peon.input_buf.write().unwrap();
         let buf = bufs.entry(id.to_string()).or_default();
@@ -1017,6 +1042,8 @@ fn record_terminal_input_impl(
         (line, completed, grew)
     };
 
+    #[cfg(test)]
+    stage(InputOwnerStage::BookkeepingMarkingWorking);
     let can_clear_summary = if !data.is_empty() {
         // `line_completed`: whether this frame contains a line terminator
         // outside any bracketed paste, not whether the accumulated line was
@@ -1047,6 +1074,8 @@ fn record_terminal_input_impl(
     // A harness-declared fresh-conversation command (ADR 0040) ends the
     // current topic instead of describing one, so it is never itself a label
     // and is never recorded as the last user input.
+    #[cfg(test)]
+    stage(InputOwnerStage::BookkeepingCheckingLabelReset);
     if !is_sensitive && reset_label_for_declared_command(state, id, &line, summary) {
         return Some(());
     }
@@ -1059,8 +1088,12 @@ fn record_terminal_input_impl(
     // bookkeeping transaction, including queueing the refinement, so a reset
     // cannot clear the queue and have this old input reinserted under the new
     // epoch.
+    #[cfg(test)]
+    stage(InputOwnerStage::BookkeepingWaitingForLabelEpoch);
     if !is_sensitive {
         with_label_epoch_read(state, id, |epoch| {
+            #[cfg(test)]
+            stage(InputOwnerStage::BookkeepingRecordingTopic);
             let queue_topic_inference =
                 crate::session_application::SessionApplication::new(state.clone())
                     .record_user_input_topic(
@@ -1075,6 +1108,8 @@ fn record_terminal_input_impl(
             // copies of the label can never disagree about whether this line
             // seeded it.
             if queue_topic_inference {
+                #[cfg(test)]
+                stage(InputOwnerStage::BookkeepingQueueingLabel);
                 queue_label_hint_at_epoch(state, id, line, epoch, false);
             }
         });
@@ -2658,7 +2693,7 @@ mod tests {
         );
         assert!(submitted.identity_reset_prepared);
         assert_eq!(state.peon.input_buf.read().unwrap()[id], "/clea");
-        record_input_after_delivery(&state, id, Some(&submitted), &Err(()));
+        record_input_after_delivery(&state, id, Some(&submitted), &Err(()), None);
     }
 
     #[tokio::test]
@@ -3756,6 +3791,7 @@ mod tests {
                 summary: None,
             }),
             &Err(()),
+            None,
         );
 
         let info = state.sessions.lock().unwrap()[session_id].info.clone();
@@ -4109,7 +4145,7 @@ mod tests {
             )
         );
 
-        record_input_after_delivery(&state, id, Some(&pending), &Err(()));
+        record_input_after_delivery(&state, id, Some(&pending), &Err(()), None);
         assert!(
             !crate::codex_session_store::native_identity_reset_is_authorized(
                 id,
@@ -4445,7 +4481,7 @@ mod tests {
             );
 
             // Failed PTY delivery must leave label state and resume untouched.
-            record_input_after_delivery(&state, id, Some(&pending), &Err(()));
+            record_input_after_delivery(&state, id, Some(&pending), &Err(()), None);
             assert_label_lifecycle_untouched(&state, id, &format!("{case} failed delivery"));
             let after_failed = state
                 .workspace
@@ -4459,7 +4495,7 @@ mod tests {
             assert_eq!(after_failed.resume, Some(initial_resume.clone()), "{case}");
 
             // Successful PTY delivery resets only the label lifecycle, not native identity.
-            record_input_after_delivery(&state, id, Some(&pending), &Ok(()));
+            record_input_after_delivery(&state, id, Some(&pending), &Ok(()), None);
             let placeholder = crate::session_types::placeholder_label(id);
             assert_eq!(live_label(&state, id), placeholder, "{case}");
             assert_eq!(stored_label(&state, id), placeholder, "{case}");
