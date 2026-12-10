@@ -156,7 +156,7 @@ Parent sync has the larger median than staging in all writing groups.
 Do not introduce speculative user-input staging across workspace switches
 just to avoid the smaller phase. The narrower
 [plain-input directory-sync proposal](../superpowers/specs/2026-12-10-plain-input-directory-sync-design.md)
-seeks an explicit owner decision about post-rename visibility and the
-remaining sync/error contract; no production implementation or timing
-benefit is claimed here. The cold projection snapshot remains the largest
+records the owner’s later scoped acceptance of post-rename visibility and
+the sync/error contract; no production implementation or timing benefit
+is claimed here. The cold projection snapshot remains the largest
 measured input stall in #1222.

@@ -444,4 +444,4 @@ Dated design records; these do not establish current product behavior.
 
 - [Dormant read-only VS Code Agent Host observation](2026-12-10-dormant-ahp-observation-design.md) — Accepted test-only pinned AHP observer; native qualification and product activation remain gated.
 
-- [Defer plain accepted-input directory sync outside shared locks](2026-12-10-plain-input-directory-sync-design.md) — Proposed narrow Unix durability ordering exception and gated verification plan for #1222.
+- [Defer plain accepted-input directory sync outside shared locks](2026-12-10-plain-input-directory-sync-design.md) — Accepted narrow Unix durability ordering exception and gated verification plan for #1222.

@@ -1,19 +1,22 @@
 ---
 type: Design
 title: Defer plain accepted-input directory sync outside shared locks
-description: Proposed narrow Unix-only separation of the post-rename directory sync for metadata-only input bookkeeping, retaining delivery and publication authority.
+description: Accepted narrow Unix-only separation of the post-rename directory sync for metadata-only input bookkeeping, retaining delivery and publication authority.
 tags: [orkworks, terminal, performance, concurrency, durability]
-status: draft
+status: stable
 ---
 
 # Defer plain accepted-input directory sync outside shared locks
 
 Follow-up to [#1222](https://github.com/Rambolarsen/orkworks/issues/1222),
 [ADR 0075](../../adr/0075-responsive-pty-input-delivery.md) and
-[ADR 0102](../../adr/0102-terminal-projection-input-fence.md). **Proposed,
-not accepted or implemented.** The existing accepted contracts remain
-authoritative. The owner authorized investigation, not this durability
-ordering change.
+[ADR 0102](../../adr/0102-terminal-projection-input-fence.md). **Accepted design, not implemented.**
+On 2026-12-10 the owner replied “keep going” to the concrete design at
+`97f2bcc4` and the disclosed visible-before-sync
+tradeoff ([acceptance receipt](https://github.com/Rambolarsen/orkworks/issues/1222#issuecomment-7594312252)).
+The existing contracts remain authoritative except for the narrowly accepted
+exception recorded in the ADR amendments. Dependent code and qualification
+remain pending.
 
 ## Outcome and evidence
 
@@ -44,13 +47,13 @@ live improvement or authorization to optimize other transactions.
   fallback must handle stale bytes and same-path reopen, and speculative
   staging creates sensitive temporary bytes in potentially retired storage.
   It targets the smaller measured stage. Do not implement this approach.
-- **Proposed:** retain the original fenced input mutation, file staging,
+- **Accepted choice:** retain the original fenced input mutation, file staging,
   file sync and atomic replacement. Defer only parent-directory sync for the
   narrow plain-last-input publication with no attention/summary/topic
   authority effects. Reuse the prior output-recency split as a precedent,
   not its best-effort error handling or pathname-based deferred sync.
 
-## Exact proposed boundary
+## Exact accepted boundary
 
 The first supported profile is an adopted, leased Unix workspace with
 ordinary JSON metadata and one existing accepted-input owner. Windows,
@@ -112,7 +115,7 @@ capability, user-facing setting or automatic retry.
    cannot be dropped in an ordinary success or error branch. An unconsumed
    receipt is a bug, not a success outcome. No new writes or
    mirrors occur after shared guards are released.
-5. **Owner decision required:** readers and cooperating writers (including
+5. **Accepted visibility exception:** readers and cooperating writers (including
    automatic title restoration or Peon reading the published last input)
    may now observe the revision after rename but before its parent sync
    returns. A same-session title/reset/deletion or workspace switch may
@@ -131,10 +134,9 @@ capability, user-facing setting or automatic retry.
 
 ## Concise implementation and qualification plan (gated)
 
-- [ ] Owner accepts the precise deferred visibility/durability exception
-  and first-slice profile above. Record ADR 0075/0102 amendment and keep
-  other mutation contracts unchanged. If unwilling to accept this window,
-  retain synchronous behavior.
+- [x] Owner accepted the precise deferred visibility/durability exception
+  and first-slice profile above. ADR 0075/0102 record the scoped exception;
+  other mutation contracts remain unchanged.
 - [ ] TDD a deterministic real accepted-input owner regression using the
   existing `atomic_write` fault/pause fixture: block A's exact directory
   sync after visible publication; B's real synthetic writer receives and
@@ -182,11 +184,13 @@ for plain writes); state changes 2 (same bytes/revision, new post-rename
 visibility interval); reversibility 1 (code revert and owner-controlled
 restart, no data conversion); uncertainty 3 (descriptor binding and
 benefit need concrete TDD/prototype). Total 12/25, judgment not an approval
-threshold. **Investigate:** eligible for owner review of the concrete
-semantic boundary, not implementation. The fresh-context reviewer could
-not start because its Codex host executable was absent; no independent
+threshold. **Accepted design; implementation qualification remains Investigate:**
+The scope and visibility exception are owner-approved; the descriptor
+and deterministic proof remain required before claiming supported behavior.
+The fresh-context reviewer could not start because its Codex host executable was absent; no independent
 local review verdict is claimed. The source-based pass identified exact
 parent binding, the post-rename visibility window and same-owner
 settlement as the material risks and explicitly gates them above. Hosted
 artifact review cannot establish the future concurrency/IO proof. No
-runtime changes are authorized by this document. Keep #1222 open.
+implementation, native activation or performance result is established by
+this document. Keep #1222 open.
