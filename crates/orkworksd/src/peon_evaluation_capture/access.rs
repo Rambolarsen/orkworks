@@ -18,7 +18,7 @@ fn with_live_scope<T>(
     grant: Revision,
     selection: &PeonPrivacySelection,
     operation: impl FnOnce(Scope, u64) -> T,
-) -> Option<T> {
+) -> Result<T, Error> {
     let selected_effort = match &selection.transport {
         PeonPrivacyTransport::Ollama { .. } => None,
         PeonPrivacyTransport::Cli {
@@ -55,8 +55,7 @@ pub(crate) fn arm(state: &AppState, session_id: &str) -> Result<CaptureId, Error
             grant,
             selection,
             |scope, after_attempt| state.peon.evaluation_capture.arm(scope, after_attempt),
-        )
-        .ok_or(Error::NotCurrent)?
+        )?
     })
     .map_err(|_| unavailable())?
 }
@@ -76,11 +75,13 @@ fn access<T>(
             with_live_scope(state, session_id, instance, grant, selection, |scope, _| {
                 (scope == stored).then(|| operation(&scope))
             })
-            .flatten()
         },
     );
     match current {
-        Ok(Some(result)) => result,
+        Ok(Ok(Some(result))) => result,
+        // A busy application owner is not evidence of a scope change.
+        // Deny this request without consuming or revoking the slot.
+        Ok(Err(Error::Busy)) => Err(Error::Busy),
         _ => {
             // ID-specific removal cannot revoke a replacement slot.
             let _ = owner.revoke(id);

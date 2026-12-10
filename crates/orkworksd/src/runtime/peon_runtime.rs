@@ -1,4 +1,4 @@
-use crate::peon_evaluation_capture::{Claim, Scope, Unavailable};
+use crate::peon_evaluation_capture::{Claim, Error as CaptureError, Scope, Unavailable};
 use crate::runtime::session_runtime::{RuntimeGeneration, RuntimeIdentity};
 use crate::workspace_runtime::iso_now;
 use crate::{peon, providers, AppState};
@@ -402,33 +402,50 @@ pub(crate) fn with_capture_live_session<T>(
     session_id: &str,
     workspace_instance: u64,
     operation: impl FnOnce(&str, RuntimeIdentity, u64) -> T,
-) -> Option<T> {
+) -> Result<T, CaptureError> {
     if !state.peon.config.enabled {
-        return None;
+        return Err(CaptureError::NotCurrent);
     }
-    let workspace = state.workspace.try_lock().ok()?;
-    if workspace.as_ref()?.workflow_observations.instance_id() != workspace_instance {
-        return None;
+    let workspace = state.workspace.try_lock().map_err(capture_lock_error)?;
+    if workspace
+        .as_ref()
+        .ok_or(CaptureError::NotCurrent)?
+        .workflow_observations
+        .instance_id()
+        != workspace_instance
+    {
+        return Err(CaptureError::NotCurrent);
     }
-    let sessions = state.sessions.try_lock().ok()?;
-    let handle = sessions.get(session_id)?;
+    let sessions = state.sessions.try_lock().map_err(capture_lock_error)?;
+    let handle = sessions.get(session_id).ok_or(CaptureError::NotCurrent)?;
     if handle.info.lifecycle_phase != "active"
         || handle.runtime.commands_closed()
         || *handle.kill_tx.borrow()
         || handle.resume_in_progress
     {
-        return None;
+        return Err(CaptureError::NotCurrent);
     }
-    let _leases = diagnostic_leases().try_lock().ok()?;
-    let diagnostics = state.peon.diagnostics.try_read().ok()?;
+    let _leases = diagnostic_leases().try_lock().map_err(capture_lock_error)?;
+    let diagnostics = state
+        .peon
+        .diagnostics
+        .try_read()
+        .map_err(capture_lock_error)?;
     let after_attempt = diagnostics
         .get(session_id)
         .map_or(0, |entry| entry.attempt_generation);
-    Some(operation(
+    Ok(operation(
         &handle.info.created_at,
         handle.runtime.identity(),
         after_attempt,
     ))
+}
+
+fn capture_lock_error<T>(error: std::sync::TryLockError<T>) -> CaptureError {
+    match error {
+        std::sync::TryLockError::WouldBlock => CaptureError::Busy,
+        std::sync::TryLockError::Poisoned(_) => CaptureError::Poisoned,
+    }
 }
 
 fn diagnostic_leases() -> &'static Mutex<HashMap<String, DiagnosticLease>> {

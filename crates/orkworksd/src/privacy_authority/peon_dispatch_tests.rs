@@ -677,6 +677,34 @@ fn peon_capture_access_child() {
             .status(),
             StatusCode::CONFLICT
         );
+        // Ordinary session lock contention must not erase a ready packet.
+        // Both maintenance and direct reads must fail closed until the live
+        // scope can be checked again.
+        let capture_id = id.clone().try_into().unwrap();
+        {
+            let _sessions = state.sessions.lock().unwrap();
+            crate::peon_evaluation_capture::access::maintain(&state);
+            assert!(state
+                .peon
+                .evaluation_capture
+                .active_scope()
+                .unwrap()
+                .is_some());
+            assert!(
+                crate::peon_evaluation_capture::access::preview(&state, sid, capture_id).is_err()
+            );
+            assert!(crate::peon_evaluation_capture::access::consume_for_export(
+                &state, sid, capture_id
+            )
+            .is_err());
+        }
+        assert_eq!(
+            main(sid, json!({"action":"preview","captureId":id}))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
         // Unrelated Taskmaster mutations do not replace the exact Peon grant.
         store
             .revoke_taskmaster(store.inspect().unwrap().revision)

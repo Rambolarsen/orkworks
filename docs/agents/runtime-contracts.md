@@ -179,7 +179,8 @@ current admitted Peon grant, not request data. Status is content-free; preview
 and atomic consume return at most the existing 64 KiB exact packet as JSON
 with `Cache-Control: no-store`. Consume never writes a file. Every access
 rechecks original grant, route, workspace, creation/runtime identity and expiry;
-local grant removal and bounded maintenance revoke stale slots. No renderer or
+local grant removal and bounded maintenance revoke stale slots. Transient
+application-lock contention denies access without discarding a capture. No renderer or
 session-report token access, extra provider dispatch, normal store write or
 raw diagnostic logging is added. Desktop native confirmation, selection/window
 lifecycle, private export and privacy/platform qualification remain activation
