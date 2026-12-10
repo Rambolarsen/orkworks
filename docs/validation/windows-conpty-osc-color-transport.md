@@ -129,3 +129,66 @@ reply path stays in use: host-side OSC 10/11 query visibility and a dispatch-tim
 input-mode check remain unresolved on this ConPTY route, and any production writer
 or mode-inspection design requires separate owner review before activation.
 [Issue #2599](https://github.com/Rambolarsen/orkworks/issues/2599)
+
+## Updated system ConPTY control — 2026-12-10
+
+The system files changed after the previous native observation. On Windows
+11 26H2 x64 build `10.0.26300.10248`, a fresh build of the unchanged
+`scripts/qualification/windows-conpty-input-mode.cpp` from
+`4336f5134b9e98baf116074473e8e46c090b865a` ran the documented mode and
+`--query-only` profiles three times each. Each run exited 0 with `PASS`
+within the existing 35-second outer bound. The fixture still uses flags zero
+and its owned synthetic child; no coding tool, application session, or
+production writer was launched.
+
+| Identity | Observed value |
+| --- | --- |
+| Source Git blob | `acd7a09723e9cee1f2db0bd74c11d5c76c813d6c` |
+| Source SHA-256, checked-out CRLF bytes | `b501b8eb30fb225ad0bf31b1fe0488f38664e92ab0836376f1baea9a5f236758` |
+| Source SHA-256, LF-normalized (matches prior query-only control) | `e50c138eaba37219d9a45605df1199064266bd1632139909bce8edbbe39249c7` |
+| Compiler / linker | MSVC `19.52.37035` x64 / `14.52.37035.0` |
+| Fixture executable SHA-256 | `c7b8ee729ad8a2b65e4a1e3a097c0def702b5a92db7da94b831d9a9abbff9709` |
+| System32 kernel32.dll | `10.0.26100.10068`, SHA-256 `4851a2b1b4feda8c7ed37d2fae1452bc16cfee8b302268898793f162bb39466f` |
+| System32 conhost.exe | `10.0.26100.10248`, SHA-256 `64a39be6e0c45db821a6670a2f842b26ffb07f95134e97e61e88dc0c988f03b3` |
+
+All three query-only runs identified the CreatePseudoConsole export in the
+system kernel32.dll and one new direct system conhost.exe; file versions
+and hashes above describe those files on disk, not a source revision of the
+loaded implementation.
+
+| Control | Result |
+| --- | --- |
+| Raw and subsequent line/echo inputs | All 6 runs: child `0x1f1` then `0x1f7`; ordinary raw byte, cooked line, and echo verified. |
+| Input-write and output-read host pipe GetConsoleMode | All 6 runs: error 6 in both child modes. |
+| OSC 10 query with ST | All 3 query-only runs: host query absent; child captured 0 characters and no report in the bounded window. |
+| OSC 11 query with ST | All 3 query-only runs: host query absent; child captured 0 characters and no report in the bounded window. |
+
+The fixture source and assertions are unchanged. A passing negative control
+does not establish query forwarding or a dispatch-time mode gate. On the
+updated system route neither prerequisite improved. This test did not rerun
+the separately pinned portable-pty creation profile or the bounded writer;
+the earlier qualification evidence remains tied to its recorded build.
+
+### Passthrough flag feasibility
+
+The pinned `portable-pty 0.8.1` [creation code](https://github.com/wezterm/wezterm/blob/4afedd626dadd15d9c2929bab0e2063b54f61393/pty/src/win/psuedocon.rs#L25-L89)
+declares but does not pass the experimental passthrough flag. Installed
+Windows SDK 10.0.26100.0 and 10.0.28000.0 `um/consoleapi.h` define only
+the inherit-cursor creation flag, consistent with the
+[public CreatePseudoConsole contract](https://learn.microsoft.com/en-us/windows/console/createpseudoconsole).
+Microsoft's own [March 2024 change](https://github.com/microsoft/terminal/pull/16954)
+removed the experimental VT passthrough implementation from the upstream
+Terminal source, citing unresolved terminal behavior and performance concerns.
+This upstream change does not identify the source revision of the Windows
+system binaries, but it rules out treating the historical unused constant
+as a supported forwarding contract. No alternate flags were tested,
+dependencies changed, or undocumented capability assumed.
+
+**Disposition:** retain the Windows legacy xterm path. The current control
+still cannot establish host-visible fresh queries or the mode check required
+before a managed reply. The bounded anonymous-pipe writer alone cannot
+supply either. A materially different transport or cooperative reader
+protocol would need separately reviewed native evidence and owner-approved
+design before any production change; do not repeat the same build probe as
+if it could activate the path. [#2599](https://github.com/Rambolarsen/orkworks/issues/2599)
+remains open for the unresolved integrated qualification.
