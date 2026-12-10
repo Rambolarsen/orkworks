@@ -538,6 +538,348 @@ fn runtime_capture_scope(
 }
 
 #[test]
+fn peon_capture_main_only_access_revalidates_grant_and_consumes_once() {
+    run_proxy_free_child(
+        "privacy_authority::peon_dispatch_tests::peon_capture_access_child",
+        &[],
+    );
+}
+
+#[test]
+#[ignore = "child only: main-only synthetic capture access"]
+fn peon_capture_access_child() {
+    use axum::{
+        body::{to_bytes, Body},
+        http::{Request, StatusCode},
+    };
+    use serde_json::{json, Value};
+    use tower::ServiceExt;
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let hold = Arc::new(AtomicBool::new(false));
+        let provider_hold = hold.clone();
+        let server = LoopbackOllama::start(
+            r#"{"observedStatus":"working","confidence":0.9}"#.into(),
+            Some(Arc::new(move |stop| {
+                while provider_hold.load(Ordering::Acquire) && !stop.load(Ordering::Acquire) {
+                    thread::sleep(Duration::from_millis(5));
+                }
+            })),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let (state, store) = setup_adopted_state(dir.path(), &server.origin, "qwen-peon");
+        let sid = "capture-access-sid";
+        insert_test_session(&state, sid, "active", &["first safe synthetic row"]);
+        // Retain the actual command receiver so the route sees an open runtime.
+        let (mut runtime, _rx) = crate::runtime::session_runtime::SessionRuntime::live(24, 80);
+        runtime.peon_output_revision = 1;
+        state.sessions.lock().unwrap().get_mut(sid).unwrap().runtime = runtime;
+        let _token = crate::test_support::open_plan_token::set("capture-main-test-token").await;
+        let router = crate::build_router_with_access(
+            state.clone(),
+            crate::http::api_auth::ApiAccess::enforced("capture-renderer-test-token".into()),
+        );
+        let request = |session: &str, body: Value, header_name: &str, value: &str| {
+            let req = Request::builder()
+                .method("POST")
+                .uri(format!("/sessions/{session}/peon-evaluation-capture"))
+                .header("content-type", "application/json")
+                .header(header_name, value)
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            router.clone().oneshot(req)
+        };
+        let main = |session: &str, body: Value| {
+            request(
+                session,
+                body,
+                "x-orkworks-open-plan-token",
+                "capture-main-test-token",
+            )
+        };
+        assert_eq!(
+            request(
+                sid,
+                json!({"action":"arm"}),
+                crate::http::api_auth::RENDERER_TOKEN_HEADER,
+                "capture-renderer-test-token"
+            )
+            .await
+            .unwrap()
+            .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        crate::runtime::terminal_runtime::set_workflow_report_token(
+            sid,
+            "test-reporter-capture-token".into(),
+        );
+        assert_eq!(
+            request(
+                sid,
+                json!({"action":"arm"}),
+                "authorization",
+                "Bearer test-reporter-capture-token"
+            )
+            .await
+            .unwrap()
+            .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        crate::runtime::terminal_runtime::clear_workflow_report_token(sid);
+        assert_eq!(
+            main(sid, json!({"action":"arm"})).await.unwrap().status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(
+            main(sid, json!({"action":"arm","grantRevision":"not-authority"}))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+        let binding = PreparedPeonRoute::capture(&state)
+            .unwrap()
+            .binding()
+            .unwrap();
+        store.approve(None, binding.clone()).unwrap();
+        let arm = main(sid, json!({"action":"arm"})).await.unwrap();
+        assert_eq!(arm.status(), StatusCode::OK);
+        let body: Value =
+            serde_json::from_slice(&to_bytes(arm.into_body(), 2048).await.unwrap()).unwrap();
+        let id = body["captureId"].as_str().unwrap().to_owned();
+        assert_eq!(body["state"], "armed");
+        assert_eq!(server.hits(), 0, "arm must not dispatch");
+        crate::runtime::peon_runtime::run_single_peon_pass_for_tests(state.clone(), |_, _| {})
+            .await;
+        assert_eq!(server.hits(), 1);
+        let preview = main(sid, json!({"action":"preview","captureId":id}))
+            .await
+            .unwrap();
+        assert_eq!(preview.status(), StatusCode::OK);
+        assert_eq!(preview.headers().get("cache-control").unwrap(), "no-store");
+        let packet: Value =
+            serde_json::from_slice(&to_bytes(preview.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(
+            packet["payload"]["preparedRows"],
+            json!(["first safe synthetic row"])
+        );
+        assert_eq!(
+            main(
+                "different-session",
+                json!({"action":"revoke","captureId":id})
+            )
+            .await
+            .unwrap()
+            .status(),
+            StatusCode::CONFLICT
+        );
+        // Ordinary session lock contention must not erase a ready packet.
+        // Both maintenance and direct reads must fail closed until the live
+        // scope can be checked again.
+        let capture_id = id.clone().try_into().unwrap();
+        {
+            let _sessions = state.sessions.lock().unwrap();
+            crate::peon_evaluation_capture::access::maintain(&state);
+            assert!(state
+                .peon
+                .evaluation_capture
+                .active_scope()
+                .unwrap()
+                .is_some());
+            assert!(
+                crate::peon_evaluation_capture::access::preview(&state, sid, capture_id).is_err()
+            );
+            assert!(crate::peon_evaluation_capture::access::consume_for_export(
+                &state, sid, capture_id
+            )
+            .is_err());
+        }
+        assert_eq!(
+            main(sid, json!({"action":"preview","captureId":id}))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        // Unrelated Taskmaster mutations do not replace the exact Peon grant.
+        store
+            .revoke_taskmaster(store.inspect().unwrap().revision)
+            .unwrap();
+        assert_eq!(
+            main(sid, json!({"action":"preview","captureId":id}))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        // Actual store revocation must remove the ready bytes, not just hide them.
+        let revoked = store
+            .revoke_purpose(store.inspect().unwrap().revision, Purpose::Peon)
+            .unwrap();
+        assert!(state
+            .peon
+            .evaluation_capture
+            .active_scope()
+            .unwrap()
+            .is_none());
+        assert_ne!(
+            main(sid, json!({"action":"preview","captureId":id}))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        store.approve(revoked.revision, binding).unwrap();
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            let h = sessions.get_mut(sid).unwrap();
+            h.output_buffer.push("second safe synthetic row".into());
+            h.runtime.peon_output_revision += 1;
+        }
+        state.peon.last_output.write().unwrap().insert(
+            sid.into(),
+            tokio::time::Instant::now() - Duration::from_secs(3600),
+        );
+        let arm = main(sid, json!({"action":"arm"})).await.unwrap();
+        assert_eq!(arm.status(), StatusCode::OK);
+        let body: Value =
+            serde_json::from_slice(&to_bytes(arm.into_body(), 2048).await.unwrap()).unwrap();
+        let id = body["captureId"].as_str().unwrap().to_owned();
+        crate::runtime::peon_runtime::run_single_peon_pass_for_tests(state.clone(), |_, _| {})
+            .await;
+        assert_eq!(server.hits(), 2);
+        let consumed = main(sid, json!({"action":"consumeForExport","captureId":id}))
+            .await
+            .unwrap();
+        assert_eq!(consumed.status(), StatusCode::OK);
+        let packet: Value =
+            serde_json::from_slice(&to_bytes(consumed.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(
+            packet["payload"]["preparedRows"],
+            json!(["second safe synthetic row"])
+        );
+        assert_ne!(
+            main(sid, json!({"action":"consumeForExport","captureId":id}))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(server.hits(), 2);
+
+        // A capture armed after preparation must not claim the in-flight attempt.
+        let append = |line: &str| {
+            let mut sessions = state.sessions.lock().unwrap();
+            let h = sessions.get_mut(sid).unwrap();
+            h.output_buffer.push(line.into());
+            h.runtime.peon_output_revision += 1;
+            drop(sessions);
+            state.peon.last_output.write().unwrap().insert(
+                sid.into(),
+                tokio::time::Instant::now() - Duration::from_secs(3600),
+            );
+        };
+        append("already in flight");
+        hold.store(true, Ordering::Release);
+        let running = tokio::spawn(
+            crate::runtime::peon_runtime::run_single_peon_pass_for_tests(state.clone(), |_, _| {}),
+        );
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while server.hits() < 3 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let arm = main(sid, json!({"action":"arm"})).await.unwrap();
+        assert_eq!(arm.status(), StatusCode::OK);
+        let body: Value =
+            serde_json::from_slice(&to_bytes(arm.into_body(), 2048).await.unwrap()).unwrap();
+        let id = body["captureId"].as_str().unwrap().to_owned();
+        hold.store(false, Ordering::Release);
+        running.await.unwrap();
+        let status = main(sid, json!({"action":"status","captureId":id}))
+            .await
+            .unwrap();
+        let body: Value =
+            serde_json::from_slice(&to_bytes(status.into_body(), 2048).await.unwrap()).unwrap();
+        assert_eq!(body["state"], "armed");
+        append("next eligible output");
+        crate::runtime::peon_runtime::run_single_peon_pass_for_tests(state.clone(), |_, _| {})
+            .await;
+        assert_eq!(server.hits(), 4);
+        let preview = main(sid, json!({"action":"preview","captureId":id}))
+            .await
+            .unwrap();
+        let packet: Value =
+            serde_json::from_slice(&to_bytes(preview.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(
+            packet["payload"]["preparedRows"],
+            json!(["next eligible output"])
+        );
+        // A separate store instance has no registered memory owner. The live
+        // read fence must still refuse the old grant before exposing any bytes.
+        let external_store = Store::new(dir.path().join("privacy-store"));
+        external_store
+            .revoke_purpose(external_store.inspect().unwrap().revision, Purpose::Peon)
+            .unwrap();
+        assert!(state
+            .peon
+            .evaluation_capture
+            .active_scope()
+            .unwrap()
+            .is_some());
+        assert_ne!(
+            main(sid, json!({"action":"preview","captureId":id}))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        assert!(state
+            .peon
+            .evaluation_capture
+            .active_scope()
+            .unwrap()
+            .is_none());
+        assert_eq!(server.hits(), 4);
+
+        // A revoke unable to acquire the already-held admission owner sets a
+        // local global denial. Even if it clears the previously empty slot
+        // before the admitted arm callback creates it, no slot may survive.
+        let binding = PreparedPeonRoute::capture(&state)
+            .unwrap()
+            .binding()
+            .unwrap();
+        let approved = store
+            .approve(external_store.inspect().unwrap().revision, binding.clone())
+            .unwrap();
+        let grant = store.capture(&binding).unwrap().unwrap();
+        let scope = runtime_capture_scope(&state, sid, grant);
+        let result = crate::privacy_authority::with_peon_capture_grant(&state, None, |_, _, _| {
+            assert_eq!(
+                store.revoke_purpose(approved.revision, Purpose::Peon),
+                Err(super::Error::Unavailable)
+            );
+            state.peon.evaluation_capture.arm(scope, 0).unwrap()
+        });
+        assert!(result.is_err());
+        assert!(state
+            .peon
+            .evaluation_capture
+            .active_scope()
+            .unwrap()
+            .is_none());
+    });
+}
+
+#[test]
 fn peon_runtime_capture_binds_prepared_attempt_and_exact_grant() {
     run_proxy_free_child(
         "privacy_authority::peon_dispatch_tests::peon_runtime_capture_binding_child",

@@ -146,7 +146,7 @@ pub(crate) struct LabelHint {
 }
 
 struct PeonState {
-    evaluation_capture: peon_evaluation_capture::CaptureOwner,
+    evaluation_capture: Arc<peon_evaluation_capture::CaptureOwner>,
     last_output: StdRwLock<HashMap<String, tokio::time::Instant>>,
     last_inference: StdRwLock<HashMap<String, String>>,
     in_flight: StdRwLock<HashSet<String>>,
@@ -535,6 +535,11 @@ pub(crate) fn build_router_with_access(
             "/settings/privacy/taskmaster-disclosure/review",
             post(http::privacy_authority_handlers::post_taskmaster_disclosure_review)
                 .layer(axum::extract::DefaultBodyLimit::max(8 * 1024)),
+        )
+        .route(
+            "/sessions/:id/peon-evaluation-capture",
+            post(http::peon_capture_handlers::capture_control)
+                .layer(axum::extract::DefaultBodyLimit::max(2048)),
         )
         .route("/workspace", post(set_workspace))
         .route("/workspace/git/branches", get(get_workspace_git_branches))

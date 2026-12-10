@@ -873,11 +873,14 @@ The [owner-approved one-shot evaluation capture](../docs/superpowers/specs/2026-
 activation remains gated by privacy and platform qualification. #2174 dispatch
 integration is delivered; source binds the optional admitted output-prompt
 digest/parsed-candidate proof to the armed ordinary runtime attempt and exact
-grant, with volatile expiry and runtime/workspace/shutdown revocation. No
-production arm or capture-access route exists. Trusted arm-time derivation,
-provider/grant revocation after readiness, desktop control/export and privacy/
-platform qualification remain pending. It changes no ordinary retention or
-provider grant.
+grant, with volatile expiry and runtime/workspace/shutdown revocation. The
+narrow desktop-token-only capture control derives arm scope and attempt fence
+server-side and revalidates the original scope/grant before status, preview or
+atomic consume; local grant mutations and bounded currentness maintenance revoke
+stale slots. No desktop caller, native confirmation, renderer IPC, private file
+export or activated user feature exists yet. Desktop lifecycle/access and
+privacy/platform qualification remain pending. It changes no ordinary retention
+or provider grant.
 
 ### Explicit agent reporting
 

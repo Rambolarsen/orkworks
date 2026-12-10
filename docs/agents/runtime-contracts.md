@@ -168,6 +168,24 @@ without `--force` on Archive/Delete (preserving the branch), and fail closed on
 Resume/Changes/Review once removed. This is OrkWorks organization only; native
 archive synchronization is outside this increment.
 
+## Peon evaluation capture control
+
+Under [ADR 0131](../adr/0131-ephemeral-peon-evaluation-capture.md),
+`POST /sessions/:id/peon-evaluation-capture` requires the privileged Electron
+main desktop token. Request JSON is limited to 2 KiB and accepts only `action`
+(`arm`, `status`, `preview`, `consumeForExport`, `revoke`) and, except for arm,
+opaque `captureId`. The sidecar derives the scope from the live session and
+current admitted Peon grant, not request data. Status is content-free; preview
+and atomic consume return at most the existing 64 KiB exact packet as JSON
+with `Cache-Control: no-store`. Consume never writes a file. Every access
+rechecks original grant, route, workspace, creation/runtime identity and expiry;
+local grant removal and bounded maintenance revoke stale slots. Transient
+application-lock contention denies access without discarding a capture. No renderer or
+session-report token access, extra provider dispatch, normal store write or
+raw diagnostic logging is added. Desktop native confirmation, selection/window
+lifecycle, private export and privacy/platform qualification remain activation
+gates; the endpoint alone is not a usable user capture feature.
+
 ## Explicit task-worktree reporting
 
 The owner-approved [worktree binding](../adr/0094-explicit-session-worktree-binding.md)

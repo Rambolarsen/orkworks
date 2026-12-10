@@ -16,7 +16,8 @@ pub(crate) use peon_dispatch::{
 };
 mod peon_route;
 pub(crate) use peon_route::{
-    approve_peon_review, prepare_peon_review, preview_peon, PeonReviewToken,
+    approve_peon_review, prepare_peon_review, preview_peon, with_peon_capture_grant,
+    PeonReviewToken,
 };
 mod storage;
 mod taskmaster_dispatch;
@@ -47,7 +48,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
-        Mutex,
+        Arc, Mutex, Weak,
     },
 };
 use uuid::Uuid;
@@ -298,6 +299,9 @@ pub(crate) struct Store {
     // Leaf in-memory queues for single-use reviewed-disclosure challenges.
     // Never acquired while holding `failure` or `storage::Owner`, and never
     // hold locks across I/O or drops.
+    // Weak registration only after a successful capture-arm admission. The
+    // owner never calls back into the store, so mutation -> capture is a leaf.
+    capture_owner: Mutex<Weak<crate::peon_evaluation_capture::CaptureOwner>>,
     peon_reviews: Mutex<peon_route::PendingReviews>,
     taskmaster_reviews: Mutex<taskmaster_route::PendingTaskmasterReviews>,
 }
@@ -309,8 +313,30 @@ impl Store {
             failure: Mutex::new(None),
             failed_publication: AtomicBool::new(false),
             denial_intents: AtomicUsize::new(0),
+            capture_owner: Mutex::new(Weak::new()),
             peon_reviews: Mutex::new(peon_route::PendingReviews::default()),
             taskmaster_reviews: Mutex::new(taskmaster_route::PendingTaskmasterReviews::default()),
+        }
+    }
+
+    fn attach_capture_owner(
+        &self,
+        owner: &Arc<crate::peon_evaluation_capture::CaptureOwner>,
+    ) -> Result<(), Error> {
+        *self.capture_owner.lock().map_err(|_| Error::Unavailable)? = Arc::downgrade(owner);
+        Ok(())
+    }
+
+    fn retain_capture_grants(&self, grants: &[Grant]) {
+        let owner = self
+            .capture_owner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .upgrade();
+        if let Some(owner) = owner {
+            let _ = owner.revoke_unless_grant_current(|revision| {
+                grants.iter().any(|grant| grant.revision == revision)
+            });
         }
     }
 
@@ -622,6 +648,7 @@ impl Store {
             if revoke {
                 *failure = Some(Mutation::RevokeAll);
                 self.failed_publication.store(true, Ordering::Release);
+                self.retain_capture_grants(&[]);
             }
             return Err(Error::Unavailable);
         }
@@ -638,6 +665,7 @@ impl Store {
                 revision: Revision::new(),
                 grants: current.grants,
             };
+            self.retain_capture_grants(&next.grants);
             let bytes = encode(&next)?;
             let pending = Uuid::new_v4();
             self.failed_publication.store(true, Ordering::Release);
@@ -666,6 +694,9 @@ impl Store {
                 self.failed_publication.store(true, Ordering::Release);
             }
             _ => {}
+        }
+        if self.failed_publication.load(Ordering::Acquire) {
+            self.retain_capture_grants(&[]);
         }
         drop(failure);
         if result.is_ok() || revoke {
@@ -758,6 +789,7 @@ impl Store {
         let result = (|| {
             let owner = self.owner()?;
             let pending = verify(&owner)?;
+            self.retain_capture_grants(&[]);
             self.failed_publication.store(true, Ordering::Release);
             let next = Document {
                 version: 1,
@@ -779,6 +811,9 @@ impl Store {
                 self.failed_publication.store(true, Ordering::Release);
             }
             _ => {}
+        }
+        if self.failed_publication.load(Ordering::Acquire) {
+            self.retain_capture_grants(&[]);
         }
         drop(failure);
         self.clear_pending_peon_reviews();
