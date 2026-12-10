@@ -21,7 +21,10 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
@@ -366,6 +369,7 @@ struct PreparedCliInvocation {
 
 #[derive(Default)]
 struct RunRegistry {
+    preview_generation: u64,
     active: HashMap<String, Arc<ActiveRun>>,
     in_flight: Vec<Arc<ActiveRun>>,
 }
@@ -373,6 +377,7 @@ struct RunRegistry {
 #[derive(Default)]
 pub(crate) struct BrainAnalysisManager {
     runs: Mutex<RunRegistry>,
+    preview_in_flight: Arc<AtomicBool>,
     observed_background_inputs: Mutex<HashMap<String, ObservedBackgroundInput>>,
     #[cfg(test)]
     test_knowledge_key: Mutex<Option<String>>,
@@ -382,7 +387,34 @@ pub(crate) struct BrainAnalysisManager {
     test_timeout: Mutex<Option<Duration>>,
 }
 
+pub(crate) struct RetentionPreviewPermit(Arc<AtomicBool>);
+impl Drop for RetentionPreviewPermit {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 impl BrainAnalysisManager {
+    /// Admission is memory-only; a timed-out HTTP caller cannot release a live worker's slot.
+    pub(crate) fn try_retention_preview(&self) -> Option<RetentionPreviewPermit> {
+        self.preview_in_flight
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()?;
+        Some(RetentionPreviewPermit(self.preview_in_flight.clone()))
+    }
+
+    /// Never wait under workspace or store locks, and do not perform IO while inspecting this registry.
+    pub(crate) fn retention_preview_generation(&self, path: &Path, root: &Path) -> Option<u64> {
+        let registry = self.runs.try_lock().ok()?;
+        (!registry
+            .active
+            .values()
+            .chain(registry.in_flight.iter())
+            .any(|run| run.workspace_path == path || run.metadata_root == root)
+            && registry.preview_generation != u64::MAX)
+            .then_some(registry.preview_generation)
+    }
+
     pub(crate) fn new() -> Self {
         Self::default()
     }
@@ -948,6 +980,9 @@ impl BrainAnalysisManager {
                 }
             }
 
+            // Even an attempt that completes before a preview's final check
+            // invalidates the captured generation. No preview waits on this lock.
+            registry.preview_generation = registry.preview_generation.saturating_add(1);
             if let Err(error) = store.save_run(run_record) {
                 if !is_manual {
                     let _ = BackgroundUsageStore::open(&runtime_root)
@@ -2993,6 +3028,7 @@ mod tests {
 
         let state = test_state(&workspace);
         state.brain_analysis.set_test_executable("codex", stub);
+        let preview_generation = state.brain_analysis.runs.lock().unwrap().preview_generation;
 
         let admission = state
             .brain_analysis
@@ -3004,6 +3040,10 @@ mod tests {
         let run = status.run.expect("run record present");
         assert_eq!(run.id, run_id);
         assert_eq!(run.state, BrainAnalysisRunState::Succeeded);
+        assert!(
+            state.brain_analysis.runs.lock().unwrap().preview_generation > preview_generation,
+            "a completed attempt must revoke a captured preview generation even after drain"
+        );
         let snap = status.latest_snapshot.expect("snapshot saved");
         assert_eq!(snap.coverage, 12);
         assert_eq!(snap.overall_score, Some(73));

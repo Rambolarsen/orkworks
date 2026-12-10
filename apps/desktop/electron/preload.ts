@@ -104,6 +104,7 @@ contextBridge.exposeInMainWorld("orkworks", {
   getTaskmasterSettings: (): Promise<unknown> => ipcRenderer.invoke("get-taskmaster-settings"),
   refreshTaskmasterModels: (provider: "codex" | "ollama", ollamaBaseUrl?: string): Promise<{ id: string; displayName: string }[]> => ipcRenderer.invoke("refresh-taskmaster-models", provider, ollamaBaseUrl),
   getBrainAnalysis: (workspacePath: string): Promise<Record<string, unknown>> => ipcRenderer.invoke("get-brain-analysis", workspacePath),
+  previewBrainRetention: (workspacePath: string, days: number): Promise<Record<string, unknown>> => ipcRenderer.invoke("preview-brain-retention", workspacePath, days),
   runBrainAnalysis: (workspacePath: string): Promise<Record<string, unknown>> => ipcRenderer.invoke("run-brain-analysis", workspacePath),
   cancelBrainAnalysis: (workspacePath: string): Promise<Record<string, unknown>> => ipcRenderer.invoke("cancel-brain-analysis", workspacePath),
   getAdviceRecommendations: (workspacePath: string, expectedBackendUrl: string): Promise<Record<string, unknown>> => ipcRenderer.invoke("get-advice-recommendations", workspacePath, expectedBackendUrl),

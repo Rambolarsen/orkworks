@@ -9,13 +9,17 @@ use std::{
     io,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicU8, Ordering},
+        atomic::{AtomicU64, Ordering},
         Arc, Mutex, OnceLock, Weak,
     },
 };
 
-const BUSY: u8 = 1;
-const SQL: u8 = 2;
+const BUSY: u64 = 1;
+const SQL: u64 = 2;
+// Low bits remain admission flags. Every completed operation advances the
+// epoch; preview readers never claim BUSY or delay the ordinary owner.
+const EPOCH_STEP: u64 = 4;
+const EPOCH_MAX: u64 = u64::MAX & !(BUSY | SQL);
 const MAX_CACHED_RECOMMENDATIONS: usize = 4096;
 
 struct CachedRecommendation {
@@ -29,7 +33,7 @@ struct RecommendationFileCache {
 }
 
 pub(super) struct Owner {
-    state: AtomicU8,
+    state: AtomicU64,
     released: tokio::sync::Notify,
     file_cache: Mutex<RecommendationFileCache>,
     #[cfg(test)]
@@ -41,7 +45,9 @@ pub(super) struct Operation {
 impl Owner {
     pub(super) fn claim(self: &Arc<Self>) -> Result<Operation, StoreError> {
         self.state
-            .compare_exchange(0, BUSY, Ordering::Acquire, Ordering::Relaxed)
+            .fetch_update(Ordering::Acquire, Ordering::Relaxed, |state| {
+                (state & (BUSY | SQL) == 0).then_some(state | BUSY)
+            })
             .map_err(|state| {
                 if state & BUSY != 0 {
                     StoreError::Busy
@@ -62,6 +68,10 @@ impl Owner {
         Ok(Operation {
             owner: self.clone(),
         })
+    }
+    pub(super) fn preview_epoch(&self) -> Option<u64> {
+        let state = self.state.load(Ordering::Acquire);
+        (state & (BUSY | SQL) == 0 && state != EPOCH_MAX).then_some(state)
     }
     pub(super) async fn wait_until_available(&self) {
         loop {
@@ -146,7 +156,13 @@ impl Operation {
 }
 impl Drop for Operation {
     fn drop(&mut self) {
-        self.owner.state.fetch_and(!BUSY, Ordering::Release);
+        let _ = self
+            .owner
+            .state
+            .fetch_update(Ordering::Release, Ordering::Relaxed, |state| {
+                let epoch = state & EPOCH_MAX;
+                Some(epoch.saturating_add(EPOCH_STEP).min(EPOCH_MAX) | (state & SQL))
+            });
         self.owner.released.notify_waiters();
     }
 }
@@ -166,7 +182,7 @@ pub(super) fn for_root(root: &Path) -> Result<Arc<Owner>, StoreError> {
         return Ok(owner);
     }
     let owner = Arc::new(Owner {
-        state: AtomicU8::new(0),
+        state: AtomicU64::new(0),
         released: tokio::sync::Notify::new(),
         file_cache: Mutex::new(RecommendationFileCache::default()),
         #[cfg(test)]

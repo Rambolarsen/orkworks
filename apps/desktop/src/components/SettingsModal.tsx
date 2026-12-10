@@ -27,6 +27,7 @@ import Button from "./Button";
 import Input from "./Input";
 import TaskmasterSettings from "./TaskmasterSettings";
 import PrivacyAuthoritySettings from "./PrivacyAuthoritySettings";
+import BrainRetentionPreview from "./BrainRetentionPreview";
 import AppearanceSettingsSection from "./AppearanceSettingsSection";
 import type { UpdateStatus } from "../orkworksWindow";
 
@@ -1425,6 +1426,7 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
               </div>
             )}
             </fieldset>
+            {activeSection === "retention" && <BrainRetentionPreview key={currentWorkspacePath ?? "no-workspace"} workspacePath={currentWorkspacePath} />}
             {activeSection === "providers" && (
               <PrivacyAuthoritySettings key={currentWorkspacePath ?? "no-workspace"} settingsRecoveryRequired={peonSettingsBlocked} />
             )}

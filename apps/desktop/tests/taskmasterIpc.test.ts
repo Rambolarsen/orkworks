@@ -7,11 +7,12 @@ function fixture(response: unknown = { protocolVersion: 3 }, afterFetch: () => v
   const calls: { url: string; init?: RequestInit }[] = [];
   const abort = new AbortController();
   let workspacePath = '/repo';
+  let generation = 1;
   installTaskmasterIpc({
     handle: (name, handler) => handlers.set(name, handler),
     withReady: async operation => operation(1234, 'test-authority', abort.signal),
     workspaceIdentity: () => workspacePath,
-    getGeneration: () => 1,
+    getGeneration: () => generation,
     getReadiness: async () => 1234,
     getToken: () => 'test-authority',
     setKnowledgeUpdatesEnabled: () => {},
@@ -29,6 +30,7 @@ function fixture(response: unknown = { protocolVersion: 3 }, afterFetch: () => v
     calls,
     abort,
     select: (path: string) => { workspacePath = path; },
+    bumpGeneration: () => { generation++; },
     invoke: async (name: string, ...args: unknown[]) => handlers.get(name)!(undefined, ...args),
   };
 }
@@ -308,4 +310,26 @@ test('Brain analysis IPC registers GET status, POST run, and POST cancel with wo
     oversized: 'x'.repeat(8 * 1024 * 1024 + 128 * 1024),
   });
   await assert.rejects(huge.invoke('get-brain-analysis', '/repo'), /too large/i);
+});
+
+
+test('retention preview is one scoped read-only request with a validated integer threshold', async () => {
+  const f = fixture({ outcome: 'off', days: 0 });
+  await f.invoke('preview-brain-retention', '/repo', 0);
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0].url, 'http://127.0.0.1:1234/taskmaster/brain-retention-preview');
+  assert.equal(f.calls[0].init?.method, 'POST');
+  assert.deepEqual(JSON.parse(f.calls[0].init?.body as string), { days: 0 });
+  assert.equal(new Headers(f.calls[0].init?.headers).get('x-orkworks-open-plan-token'), 'test-authority');
+  for (const bad of [-1, 1000, 1.5, '30', NaN, null]) {
+    await assert.rejects(f.invoke('preview-brain-retention', '/repo', bad), /Invalid retention preview/);
+  }
+  await assert.rejects(f.invoke('preview-brain-retention', '/other', 30), /Workspace changed/);
+  assert.equal(f.calls.length, 1);
+  let late!: ReturnType<typeof fixture>;
+  late = fixture({ outcome: 'available', days: 30 }, () => late.select('/different'));
+  await assert.rejects(late.invoke('preview-brain-retention', '/repo', 30), /Workspace changed/);
+  let replaced!: ReturnType<typeof fixture>;
+  replaced = fixture({ outcome: 'available', days: 30 }, () => replaced.bumpGeneration());
+  await assert.rejects(replaced.invoke('preview-brain-retention', '/repo', 30), /Workspace changed/);
 });

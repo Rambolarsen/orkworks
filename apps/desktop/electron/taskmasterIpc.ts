@@ -160,6 +160,25 @@ export function installTaskmasterIpc(deps: TaskmasterIpcDependencies): void {
     deps.handle(channel, (_event, workspace) => brainAnalysisRequest(workspace, resource));
   }
 
+  deps.handle('preview-brain-retention', async (_event, workspace, days) => {
+    if (typeof days !== 'number' || !Number.isInteger(days) || days < 0 || days > 999) {
+      throw Error('Invalid retention preview threshold');
+    }
+    const generation = deps.getGeneration();
+    const current = () => {
+      if (typeof workspace !== 'string' || !workspace || workspace !== deps.workspaceIdentity() || generation !== deps.getGeneration()) {
+        throw Error('Workspace changed; retry retention preview');
+      }
+    };
+    current();
+    return deps.withReady(async (port, token, signal) => {
+      current();
+      const value = await taskmasterRequest(port, token, 'brain-retention-preview', { days }, deps.fetcher, current, signal);
+      current();
+      return value;
+    });
+  });
+
   deps.handle('get-advice-recommendations', (_event, workspace, expectedBackend) =>
     backendAdviceRequest(workspace, expectedBackend, 'recommendations'));
   deps.handle('get-advice-recommendation-inbox', (_event, workspace, expectedBackend, view) => {

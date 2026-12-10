@@ -240,6 +240,18 @@ count/age deletion with a staged, enabled-by-default lifecycle:
   auto-delete off) permanently removes non-favorited Archived sessions once
   their archived age exceeds the configured threshold.
 
+In current source builds, the separate **Brain report retention preview** in
+this Settings section estimates which current-format Brain reports in the selected
+workspace are old enough and unprotected. The transient threshold defaults to
+30 days (`0` is off); choose **Preview** to read the inventory. The latest and
+previous reports, scored comparison baseline, current-run report, and reports
+linked to recommendations remain protected. An unavailable preview is not an
+empty inventory. Legacy reports, routine diagnostics and unqualified storage
+profiles (including Windows pending native qualification) are unavailable.
+The preview does not save settings, run analysis or delete anything. Encoded
+logical bytes are an estimate, not reclaimed disk space; recoverability is
+unverified. Existing session and report count retention is unchanged.
+
 **Favorited** sessions (including sessions archived under an older build, which
 are automatically marked as Favorites on upgrade) and archived sessions with
 dirty managed worktrees are protected from automatic warnings, auto-archive,

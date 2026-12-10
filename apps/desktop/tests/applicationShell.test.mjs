@@ -257,15 +257,15 @@ if (process.versions.electron) {
           assert.ok(contrast >= 3, "checked terminal light switch contrast in " + mode + ": " + contrast.toFixed(2) + " < 3");
         }
         await evaluate('Array.from(document.querySelectorAll(".settings-nav-button")).find(button=>button.textContent==="Session retention").click()');
-        await waitFor('document.querySelector(".retention-row:last-child input")');
-        await evaluate('document.querySelector(".retention-row:last-child input").focus()');
+        await waitFor('document.querySelector("#retention-delete-archived-days")');
+        await evaluate('document.querySelector("#retention-delete-archived-days").focus()');
         debuggerClient.attach('1.3');
         try {
           await debuggerClient.sendCommand('DOM.enable');
           await debuggerClient.sendCommand('CSS.enable');
           const { root } = await debuggerClient.sendCommand('DOM.getDocument');
           const { nodeId } = await debuggerClient.sendCommand('DOM.querySelector', {
-            nodeId: root.nodeId, selector: '.retention-row:last-child input.ui-input',
+            nodeId: root.nodeId, selector: '#retention-delete-archived-days.ui-input',
           });
           assert.ok(nodeId, 'retention field uses the shared Input');
           const { nodeIds } = await debuggerClient.sendCommand('DOM.querySelectorAll', {
@@ -282,11 +282,12 @@ if (process.versions.electron) {
           assert.deepEqual(retentionFields, [
             ['Auto-archive inactive sessions after (days)', '0 = off (default: 7)'],
             ['Delete archived sessions after (days)', '0 = off (default: 30)'],
+            ['Preview reports older than (days)', '0 = off. Existing report and session retention is unchanged.'],
           ], 'retention number inputs expose their visible labels and hints');
           await debuggerClient.sendCommand('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: ['focus'] });
           const inputFocus = await evaluate(`(() => {
             const root = document.documentElement;
-            const input = document.querySelector('.retention-row:last-child input.ui-input');
+            const input = document.querySelector('#retention-delete-archived-days.ui-input');
             const previous = [root.getAttribute('data-theme'), root.getAttribute('data-palette')];
             try {
               Object.assign(root.dataset, { theme: 'dark', palette: 'high-contrast' });
@@ -306,9 +307,21 @@ if (process.versions.electron) {
           debuggerClient.detach();
         }
         tab();
+        await waitFor('document.activeElement.matches("#brain-retention-preview-days")');
+        assert.equal(await evaluate('document.activeElement.value'), '30');
+        tab();
+        await waitFor('document.activeElement.textContent === "Preview"');
+        assert.deepEqual(await evaluate('fixture.retentionPreviewCalls'), []);
+        assert.equal(await evaluate('fixture.retentionSaves'), 0);
+        await evaluate('document.activeElement.click()');
+        await waitFor('document.querySelector(".settings-modal [role=status]")?.textContent.includes("0 eligible")');
+        assert.deepEqual(await evaluate('fixture.retentionPreviewCalls'), [['/tmp/test', 30]]);
+        assert.equal(await evaluate('fixture.retentionSaves'), 0);
+        await evaluate('document.querySelector("#brain-retention-preview-days").closest(".retention-row").querySelector("button").focus()');
+        tab();
         await waitFor(inSettings);
         tab(true);
-        await waitFor('document.activeElement.matches(".retention-row:last-child input")');
+        await waitFor('document.activeElement.textContent === "Preview"');
         await evaluate('document.querySelector(".settings-modal-header button").click()');
         await waitFor('!document.querySelector(".settings-modal")');
         await waitFor(settingsOpener);
@@ -6129,6 +6142,15 @@ if (process.versions.electron) {
                 modelOptions:[{id:"fixture-model",displayName:"Fixture model",reasoningEfforts:[{id:"low",description:"Low"}],defaultReasoningEffort:"low"}],
               } : {ok:false};
               window.orkworks.getAppliedPeonProvider=async()=>({provider:null});
+              if (${scenario === 'app-settings-keyboard'}) {
+                fixture.retentionPreviewCalls = [];
+                fixture.retentionSaves = 0;
+                window.orkworks.saveRetention = async () => { fixture.retentionSaves++; return {ok:true}; };
+                window.orkworks.previewBrainRetention = async (workspace, days) => {
+                  fixture.retentionPreviewCalls.push([workspace, days]);
+                  return {days,outcome:"available",reason:null,counts:{eligible:0,protected:0,tooYoung:0},rows:[],danglingReferences:0,recoverability:"unverified",diagnostics:"unavailable",legacyReports:"unavailable"};
+                };
+              }
               if (${scenario === 'app-settings-keyboard'}) window.orkworks.getGroupedHarnessIntegrationStatus=async (adapterId,targetId)=>({ok:true,group:{key:{adapterId,targetId},consumers:[{harnessId:'codex',harnessName:'Codex'}],status:{harnessId:'codex',enabled:true,toolDetected:true,registration:'installed',ownership:'ork_works',activation:'active',coverage:'full',diagnostics:[],confirmation:null}}});
             }
             window.fetch=async (url,options={})=>{

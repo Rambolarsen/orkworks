@@ -21,8 +21,8 @@ async function boundedResponseText(response: Response, limit: number, assertCurr
   }
 }
 
-type TaskmasterResource = "settings" | "knowledge" | "models" | "brain-analysis" | "run-brain-analysis" | "cancel-brain-analysis" | "recommendations" | "inbox-to-review" | "inbox-in-progress" | "inbox-needs-attention" | "inbox-history" | "recommendation" | "dismiss-recommendation" | "accept-recommendation";
-type AdviceResource = Exclude<TaskmasterResource, "settings" | "knowledge" | "models" | "brain-analysis" | "run-brain-analysis" | "cancel-brain-analysis">;
+type TaskmasterResource = "settings" | "knowledge" | "models" | "brain-analysis" | "run-brain-analysis" | "cancel-brain-analysis" | "brain-retention-preview" | "recommendations" | "inbox-to-review" | "inbox-in-progress" | "inbox-needs-attention" | "inbox-history" | "recommendation" | "dismiss-recommendation" | "accept-recommendation";
+type AdviceResource = Exclude<TaskmasterResource, "settings" | "knowledge" | "models" | "brain-analysis" | "run-brain-analysis" | "cancel-brain-analysis" | "brain-retention-preview">;
 
 export class TaskmasterHttpError extends Error {
   readonly status: number;
@@ -72,6 +72,7 @@ export async function taskmasterRequest(
     : resource === "settings" ? "/settings/taskmaster"
     : resource === "brain-analysis" || resource === "run-brain-analysis" ? "/taskmaster/brain-analysis"
     : resource === "cancel-brain-analysis" ? "/taskmaster/brain-analysis/cancel"
+    : resource === "brain-retention-preview" ? "/taskmaster/brain-retention-preview"
     : `/settings/taskmaster/${resource}`;
   const response = await fetcher(`http://127.0.0.1:${port}${path}`, {
     method: resource === "run-brain-analysis" || resource === "cancel-brain-analysis" || resource === "dismiss-recommendation" || resource === "accept-recommendation" || body !== undefined ? "POST" : "GET",
