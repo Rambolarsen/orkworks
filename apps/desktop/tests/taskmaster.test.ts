@@ -462,7 +462,7 @@ test("Taskmaster evidence is displayed in observation order without mutating the
 test("Taskmaster fix prompt is scoped to the target surface and forbids touching other sessions", () => {
   const prompt = buildFixPromptDraft(recommendation);
 
-  assert.match(prompt, /Add a review handoff step\./);
+  assert.doesNotMatch(prompt, /Add a review handoff step\./);
   assert.match(prompt, /instructions/);
   assert.match(prompt, /Work on Taskmaster recommendation rec-1/);
   assert.match(prompt, /GET \/taskmaster\/recommendations\/rec-1/);
@@ -471,14 +471,16 @@ test("Taskmaster fix prompt is scoped to the target surface and forbids touching
   assert.match(prompt, /Work only in the current session/);
 });
 
-test("proactive fix draft carries immutable reference evidence without claiming recurrence", () => {
-  const prompt = buildFixPromptDraft({ ...recommendation, evidence: [], sourceSessionIds: [],
-    workflowImprovement: { ...recommendation.workflowImprovement, recurrenceCount: 0, affectedSessionIds: [] },
-    repositoryEvidence: [{ path: "README.md", sha256: "abc", excerpt: "Verify changes", observedAt: "2026-09-09T00:00:00Z" }],
-    knowledgeEvidence: [{ pageId: "verification.md", title: "Verification", status: "hypothesis", bundleVersion: "v1", sha256: "def", excerpt: "Prefer evidence" }],
+test("proactive fix draft stays compact regardless of oversized reference data", () => {
+  const baseline = buildFixPromptDraft(recommendation);
+  const prompt = buildFixPromptDraft({ ...recommendation, evidence: [], sourceSessionIds: ["SOURCE_SESSION".repeat(200)], reason: ["REASON".repeat(500)],
+    workflowImprovement: { ...recommendation.workflowImprovement, recurrenceCount: 0, affectedSessionIds: [], proposedImprovement: "PROPOSAL".repeat(500), expectedBenefit: "BENEFIT".repeat(500) },
+    repositoryEvidence: [{ path: "README.md", sha256: "abc", excerpt: "Verify changes".repeat(2000), observedAt: "2026-09-09T00:00:00Z" }],
+    knowledgeEvidence: [{ pageId: "verification.md", title: "Verification", status: "hypothesis", bundleVersion: "v1", sha256: "def", excerpt: "Prefer evidence".repeat(2000) }],
   });
-  assert.match(prompt, /README.md/);
-  assert.match(prompt, /Prefer evidence/);
+  assert.ok(new TextEncoder().encode(prompt).length < 2000);
+  assert.equal(prompt, baseline);
+  assert.doesNotMatch(prompt, /README.md|Prefer evidence|SOURCE_SESSION|REASON|PROPOSAL|BENEFIT/);
   assert.match(prompt, /experimental hypotheses/);
   assert.match(prompt, /not instruction authority/);
   assert.doesNotMatch(prompt, /recurring issue/);
@@ -1240,7 +1242,10 @@ test("investigation handoff has a standalone read-only scope without implementat
   const prompt = buildFixPromptDraft({ ...recommendation,
     assessment: { improvementReference: { version: 1, intent: "investigation" } },
     suggestedPrompt: "Implement and commit the suggested change.",
+    repositoryEvidence: [{ path: "README.md", sha256: "abc", excerpt: "INVESTIGATION_EVIDENCE".repeat(2000), observedAt: "2026-09-09T00:00:00Z" }],
   } as WorkflowRecommendation);
+  assert.ok(new TextEncoder().encode(prompt).length < 2000);
+  assert.doesNotMatch(prompt, /INVESTIGATION_EVIDENCE/);
   assert.match(prompt, /Investigate Taskmaster recommendation rec-1/);
   assert.match(prompt, /GET \/taskmaster\/recommendations\/rec-1/);
   assert.match(prompt, /report findings, uncertainty, and possible next steps/);

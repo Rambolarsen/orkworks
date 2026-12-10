@@ -2000,6 +2000,14 @@ Workflow observations reach Taskmaster through a session-scoped sidecar route ra
 
 `improve_workflow` recommendations use `GET /taskmaster/recommendations` (list), `POST /taskmaster/recommendations/:id/dismiss`, and `POST /taskmaster/recommendations/:id/accept` from the API above — `refresh` has no effect for this passive variant, since Taskmaster's five-second correlation debounce drives its own reevaluation. Unlike the proposed ordinary new-session handoff, `improve_workflow`'s `accept` takes a caller-supplied `sessionId` identifying the user's currently active session and submits a generated fix prompt into it through the same mechanism as a live keystroke — it starts no session. `cleanup` cards use the same accept route from the desktop panel's `Run cleanup` action with an empty body (no `sessionId`); see "Recommendation audit" above for the type-dispatched contract and the atomic bulk dismissal.
 
+Generated default non-rollup fix and investigation prompts are compact handoffs:
+they identify the recommendation and direct the agent to its authenticated detail
+read for the proposed improvement and evidence, rather than duplicating reference
+snapshots, rationale, or source session lists in PTY input. The desktop draft and
+sidecar fallback use the same wording. Editable fix prompts, fixed-protocol
+handoffs, completion-packet actions, and bounded rollup prompts retain their
+existing approval and delivery contracts.
+
 The `complete` action is separate from user acceptance: the agent uses its
 current session's `ORKWORKS_REPORT_TOKEN` and supplies only an optional bounded
 summary. The sidecar resolves the token to the session, verifies the
