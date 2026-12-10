@@ -104,3 +104,21 @@ Sensitivity is computed from immutable pre-dispatch output outside shared locks,
 then revalidated within the prepare/enqueue fence. Oversized (over 64 KiB) or
 changed observations fail closed for input-derived metadata. No input bypass,
 automatic retry, driver ownership change or live sidecar restart is introduced.
+
+## Amendment — plain accepted-input directory sync (2026-12-10)
+
+The owner accepted the [plain-input directory-sync design](../superpowers/specs/2026-12-10-plain-input-directory-sync-design.md)
+([acceptance receipt](https://github.com/Rambolarsen/orkworks/issues/1222#issuecomment-7594312252)).
+For an eligible plain `last_user_input`-only update in an adopted leased
+Unix JSON store, the original projection, workspace, label-epoch and
+record writer guards still cover current ownership, all effects, same-directory
+file staging/sync and the single atomic replacement. The accepted exception
+is to release shared guards before consuming an exact owned-directory
+sync receipt. No path reopen, retained strong lease, attention/summary/label
+change or second mutation is authorized. The original per-runtime input
+owner must await that sync and preserve the confirmed writer ACK. Readers
+may observe visible publication before confirmed parent durability; a
+post-publication sync error leaves durability uncertain, never authorizes
+retry or duplicate delivery. Ineligible paths remain synchronous. This is
+the accepted implementation target; runtime code, descriptor proof and
+qualification remain pending.

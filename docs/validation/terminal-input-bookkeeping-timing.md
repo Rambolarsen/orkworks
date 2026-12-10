@@ -103,3 +103,60 @@ failure behavior need independent proof. The existing
 may inform that design but does not authorize repeating it for accepted input.
 Any runtime authority or transaction change requires a reviewed, owner-approved
 concrete design. Real live typing/CPU validation remains owner-controlled.
+
+
+## Durable write phase breakdown — 2026-12-10
+
+Follow-up at base `53872e3b9ad8bf18b2118a42a15ee67b722c7607` on
+the same Darwin arm64/macOS 27.2.1 (26B131), Rust 1.96.0 debug profile.
+The temporary fixture adds timers to `atomic_write` for the exact synthetic
+session JSON path, not unrelated writes. Per-sample events must occur in
+order file sync, total staging (including file sync), replace/publication,
+parent-directory sync, once per durable mutation. The real input owner and
+all previous generation, revision, attention and last-input assertions are
+unchanged. No raw paths, payloads, actual PTY, other processes or live store
+were inspected. The 80-sample run passed (one manual test passed, zero
+failed, 3897 other tests filtered).
+
+Median hold/work per case (μs; 20 samples each):
+
+| Case | Bookkeeping hold | Total staging | of which file sync | Replace/publication | Parent sync |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Working / printable | 7 | 0 | 0 | 0 | 0 |
+| Working / submitted line | 4624 | 1646 | 1442 | 175 | 2648 |
+| Needs You / printable | 5496 | 1839 | 1676 | 162 | 2861 |
+| Needs You / submitted line | 9728 | 4098 | 3800 | 332 | 5254 |
+
+For the working submitted line the hold range was 2646–6146 μs
+(p95 5663); staging 1133–2879 μs (p95 2759), file sync 1004–2676 μs
+(p95 2598), replacement 129–283 μs (p95 243), and parent sync
+995–3533 μs (p95 3219). Medians are aggregated independently; do not
+add/subtract them as paired samples or forecast an exact speedup.
+Stage total includes file sync (do not count twice). Measurements include
+scheduling and probe overhead; this is not an optimized implementation,
+end-to-end latency, live attribution or release performance evidence.
+
+The repository-only temporary patch is
+`docs/validation/terminal-input-durable-staging-cost.patch`
+(SHA-256 `a86a505c5620a9b5426209ec955dec5536463b30dce4f722bad4c7d2e855829f`).
+Applied Rust blobs were `810e7b0b6bd0e357a068ef1278f7d132b8ce708e`
+(`metadata/atomic_write.rs`) and `26e296dccae53137b6036e5f6de0ad97babed37d`
+(`runtime/terminal_runtime.rs`). Copy the patch into an isolated base
+checkout; it already includes the earlier manual fixture, so do not also
+apply that patch.
+
+```sh
+git apply --unidiff-zero --check docs/validation/terminal-input-durable-staging-cost.patch
+git apply --unidiff-zero docs/validation/terminal-input-durable-staging-cost.patch
+cargo test --locked --offline --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd input_durable_staging_cost_probe -- --ignored --nocapture
+git apply --unidiff-zero -R docs/validation/terminal-input-durable-staging-cost.patch
+```
+
+Parent sync has the larger median than staging in all writing groups.
+Do not introduce speculative user-input staging across workspace switches
+just to avoid the smaller phase. The narrower
+[plain-input directory-sync proposal](../superpowers/specs/2026-12-10-plain-input-directory-sync-design.md)
+records the owner’s later scoped acceptance of post-rename visibility and
+the sync/error contract; no production implementation or timing benefit
+is claimed here. The cold projection snapshot remains the largest
+measured input stall in #1222.

@@ -119,3 +119,17 @@ cleanup and write-back ordering are unchanged. No new schema, cross-refresh
 cache, permissions, or other reader behavior. Rollback is a code revert and
 owner-controlled restart; no file repair or migration. Live input and CPU
 qualification remains separate.
+
+## Amendment 2026-12-10: plain accepted-input directory sync
+
+The owner accepted [the narrow directory-sync exception](../superpowers/specs/2026-12-10-plain-input-directory-sync-design.md)
+after a synthetic phase study showed parent sync was the largest median
+individual operation for a plain submitted line. See the corresponding
+[ADR 0075 amendment](0075-responsive-pty-input-delivery.md).
+Only positively eligible last-input-only publication may defer the exact
+owned-directory sync outside shared guards, while the original input owner
+continues to await durability settlement. Attention, label, summary, reset,
+other callers and unsupported profiles retain their original ordering.
+Owner approval of the visible-before-sync interval does not establish
+implementation, descriptor binding, a performance improvement or live
+rollout. Keep #1222 open for the specified deterministic and measured proof.
