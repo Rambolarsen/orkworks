@@ -243,6 +243,7 @@ test("session titles and timestamps remain readable across palettes and row stat
   const historicalTitle = /\.session-row--remembered \.session-row-label\s*\{[^}]*\bcolor:\s*var\((--[a-z-]+)\)/.exec(css)?.[1];
   const timestamp = /\.session-row-time\s*\{[^}]*\bcolor:\s*var\((--[a-z-]+)\)/.exec(css)?.[1];
   const hover = /\.session-row:hover\s*\{[^}]*\bbackground:\s*var\((--[a-z0-9-]+)\)/.exec(css)?.[1];
+  const hoverOutline = /\.session-row:hover\s*\{[^}]*\bbox-shadow:\s*inset 0 0 0 1px var\((--[a-z0-9-]+)\)/.exec(css)?.[1];
   assert.ok(historicalTitle && timestamp && hover, "session styles use semantic colors");
   assert.match(css, /\.session-row-label\s*\{[^}]*font-size:\s*var\(--text-sm\)/, "preserve compact session titles");
   const blocks = parseTokensCss();
@@ -253,6 +254,11 @@ test("session titles and timestamps remain readable across palettes and row stat
       if (palette !== "phosphor") {
         Object.assign(env, blocks[`:root[data-palette="${palette}"]`]);
         if (mode === "light") Object.assign(env, blocks[`:root[data-theme="light"][data-palette="${palette}"]`]);
+      }
+      if (resolveCssVar(env, hover) === resolveCssVar(env, "--surface-0")) {
+        assert.ok(hoverOutline, `${palette} ${mode}: identical hover fill needs an outline`);
+        assert.ok(contrastRatio(resolveCssVar(env, hoverOutline), resolveCssVar(env, hover)) >= 3,
+          `${palette} ${mode}: hover outline must contrast with the fill`);
       }
       for (const fg of ["--text-primary", historicalTitle, timestamp]) {
         for (const bg of ["--surface-0", hover, "--surface-2", "--surface-3"]) {
