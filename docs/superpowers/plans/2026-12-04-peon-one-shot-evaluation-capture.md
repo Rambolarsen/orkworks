@@ -165,3 +165,17 @@ native ABI repair, desktop tests/build, documentation validation/build and
 close-out checks were individually run and passed. Live capture remains
 unavailable; this is not an activated feature, a captured window or a model
 quality result.
+
+
+### Admitted dispatch proof prerequisite (2026-12-10)
+
+#2174 is closed and the production Peon dispatch owner now guards direct HTTP
+and CLI transports. The optional capture-specific output path hashes the exact
+`peon::build_prompt` result before transport and binds the digest to the existing
+successful admission receipt. It borrows the parsed candidates and provider
+observation only after receipt and caller-currentness revalidation. Ordinary
+output, title and final-scan callers obtain no digest; failed, blocked, cancelled
+and unguarded outcomes cannot supply proof. No additional inference is requested
+or raw stdout retained. No production caller selects the capture path. The
+remaining runtime claim/scope join, lifecycle, main-only controls, private export
+and activation qualification are not delivered by this prerequisite.
