@@ -373,7 +373,8 @@ async fn unbound_branch_document_selection_reads_and_reviews_the_sibling() {
     else {
         panic!("expected review input");
     };
-    assert!(data.contains(path.to_str().unwrap()));
+    let canonical_path = path.canonicalize().unwrap();
+    assert!(data.contains(canonical_path.to_str().unwrap()));
     accepted.unwrap().send(Ok(())).unwrap();
     request.await.unwrap().unwrap();
     std::fs::write(path, "# Changed sibling\n").unwrap();
@@ -610,7 +611,8 @@ async fn typed_review_delivers_the_displayed_document_and_audits_after_acknowled
     else {
         panic!("expected review input");
     };
-    assert!(data.contains("specs/current.md"));
+    let expected_path = std::path::Path::new("specs").join("current.md");
+    assert!(data.contains(expected_path.to_str().unwrap()));
     accepted.unwrap().send(Ok(())).unwrap();
     request.await.unwrap().unwrap();
     assert!(state
