@@ -1,0 +1,105 @@
+---
+type: Validation Evidence
+title: Terminal input bookkeeping fence timing
+description: Synthetic accepted-input measurements separate ordinary typing from durable topic and attention writes under the existing projection fence.
+tags: [orkworks, terminal, performance, qualification]
+status: draft
+---
+
+# Terminal input bookkeeping fence timing
+
+[#1222](https://github.com/Rambolarsen/orkworks/issues/1222) remains open for
+residual fenced I/O and owner-controlled live validation. The December 8
+[isolated live measurements](https://github.com/Rambolarsen/orkworks/issues/1222#issuecomment-7515251782)
+showed a cold projection snapshot hold of 119.87 ms and an average input
+bookkeeping hold of 6.31 ms. This follow-up classifies the latter by input
+and attention state; it does not address the cold snapshot or establish
+live improvement.
+
+## Method
+
+On 2026-12-10, Darwin arm64/macOS 27.2.1 (26B131), Rust 1.96.0,
+base `2cdcaaba327d9baa16b020be1da43984b06ba8f6`, unoptimized test binary:
+use the existing `prompted_session_state` fixture with a fresh temporary
+unleased JSON metadata store per sample. Replace its detached runtime with
+the ordinary runtime channel, and acknowledge exactly one synthetic input
+as the PTY writer. No PTY, model, installed tool or live sidecar is started.
+For already-working cases, prime the synthetic prompt with bare Enter
+outside the measurement. Rotate case order each round; 20 samples per case.
+Read the real `terminal_input_prepare` and `terminal_input_bookkeeping`
+fence counters after settlement, requiring one acquisition of each. The
+probe checks that the input generation advances once, that both live and
+persisted attention are Working, and that only submitted lines record the
+synthetic last-user-input value. The final run also asserts exact durable
+metadata revision advancement.
+
+The first run without the revision control passed all 80 samples. The
+final run with that control passed all 80 samples (one ignored/manual test
+executed, one passed, zero failed, 3897 other tests filtered out).
+
+## Final result
+
+Values are lock **hold**, in microseconds; they are not end-to-end input
+latencies or CPU samples. With 20 samples, p50 and p95 are the tenth and
+nineteenth sorted samples (nearest-rank). No threshold on elapsed time is
+asserted; the revision counts and delivery effects are deterministic controls.
+
+| Initial attention / input | Durable revision increments | Prepare min / p50 / p95 / max (μs) | Bookkeeping min / p50 / p95 / max (μs) |
+| --- | ---: | ---: | ---: |
+| Working / printable | 0 | 4 / 6 / 12 / 120 | 5 / 6 / 8 / 11 |
+| Working / submitted line | 1 | 124 / 156 / 287 / 329 | 4850 / 5701 / 6552 / 10364 |
+| Needs You / printable | 1 | 3 / 5 / 10 / 11 | 4093 / 5797 / 5903 / 6574 |
+| Needs You / submitted line | 2 | 122 / 154 / 203 / 203 | 9663 / 11698 / 12643 / 12713 |
+
+The earlier timing-only run had bookkeeping medians of 11, 5579, 5786 and
+11067 μs in the same case order. Both runs show that the ordinary printable
+path is very short when it does not trigger an attention transition. A
+submitted line records its topic/last input, a qualifying prompt response
+persists the attention transition, and the combined case advances the
+revision twice. Those paths currently execute under the global fence:
+`record_terminal_input_impl` calls `mark_committed_input_working` and
+`SessionApplication::record_user_input_topic`. The metadata transaction
+stages, syncs, replaces and syncs the parent directory before returning.
+The exact revision checks establish how many durable mutations occurred.
+They do **not** isolate the time spent in each individual filesystem call
+or prove that `sync_all` alone accounts for the observed duration.
+
+## Reproduce
+
+Use an isolated checkout at the base above, with the repository's normal
+Rust toolchain/cache. The repository-only temporary patch,
+`docs/validation/terminal-input-bookkeeping-timing.patch`,
+(SHA-256 `9b0bbd877cc933a7e7b0b3f82b754db636e022a2c18bcb1cc5b8a189b3f1e151`)
+adds only the manual fixture (applied Rust blob
+`401ece6f1af8f21fffc994b2fbd259b4ffb6ae56`). Copy the retained patch into the base checkout
+at the path below. Preserve the test source after applying it;
+reverse the patch afterward. Do not run against real user data or submit
+input to existing sessions.
+
+```sh
+git apply --unidiff-zero --check docs/validation/terminal-input-bookkeeping-timing.patch
+git apply --unidiff-zero docs/validation/terminal-input-bookkeeping-timing.patch
+cargo test --locked --offline --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd input_bookkeeping_fence_classification_probe -- --ignored --nocapture
+git apply --unidiff-zero -R docs/validation/terminal-input-bookkeeping-timing.patch
+```
+
+The patch is retained as validation evidence, not compiled by production
+or CI. The temporary source edit was removed after both experiments.
+No production behavior, metadata semantics, synchronization, permissions,
+or retention changed.
+
+## Disposition
+
+Prioritize the cold projection snapshot for the largest measured input
+stall. For bookkeeping, the next potentially useful bounded experiment is
+whether expensive durable staging or post-publication directory sync can
+move outside the projection fence while preserving the exact input owner,
+current runtime/workspace, session revision, summary and label-epoch
+preconditions, publication/error semantics, and no-resend invariant of
+[ADR 0075](../adr/0075-responsive-pty-input-delivery.md). Do not simply
+combine the two durable writes: their attention and topic decisions and
+failure behavior need independent proof. The existing
+[output recency precedent](../superpowers/plans/2026-11-19-terminal-output-recency-contention.md)
+may inform that design but does not authorize repeating it for accepted input.
+Any runtime authority or transaction change requires a reviewed, owner-approved
+concrete design. Real live typing/CPU validation remains owner-controlled.
