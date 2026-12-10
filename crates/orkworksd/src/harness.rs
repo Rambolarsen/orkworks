@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+#[cfg(test)]
+mod ahp_observation;
 pub(crate) mod compatibility;
 pub(crate) mod definition;
 pub(crate) mod detect;

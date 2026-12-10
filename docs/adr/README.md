@@ -196,3 +196,5 @@ See [ADR 0001](./0001-record-architecture-decisions.md) for the rationale.
 - [Keep Peon evaluation capture ephemeral and attempt-bound](0131-ephemeral-peon-evaluation-capture.md) — Accepted one-shot local diagnostic design; live dispatch integration and activation remain gated.
 
 - [Protect Codex review probes with an administrator provisioned executable](0132-protected-codex-review-executable.md) — Accepted administrator provisioned boot-volume custody for dormant qualification under #2353.
+
+- [Keep Agent Host observation synthetic until native qualification](0134-dormant-agent-host-observation.md) — Accepted test-only pinned protocol observer for #2495; no product or native activation.

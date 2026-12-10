@@ -511,7 +511,7 @@ desktop-authorized `POST /sessions/:id/attention-override` route
 [#2495](https://github.com/Rambolarsen/orkworks/issues/2495) proposes a
 workspace-bound, read-only Copilot attention observer for explicitly selected
 VS Code Agent Hosts. The [dormant observer design](../docs/superpowers/specs/2026-12-10-dormant-ahp-observation-design.md)
-proposes test-only implementation against a pinned source profile before
+authorizes only test-only implementation against a pinned source profile before
 native qualification. It does not authorize connections, credential access,
 external session projection, attention writes or product activation. Current
 managed-session and attention authority contracts remain unchanged.

@@ -50,3 +50,66 @@ The candidate client message allowlist is `initialize`, root `listSessions`, and
 The documented summary and notification shape supports a **proposed** read-only observer for a verified local workspace. The fixture proves only the conservative projection rules above. A wait that resolves and reopens entirely while disconnected can look identical to one continuing wait in the refreshed summary; suppressing a duplicate alert can therefore miss that new wait. A host may also omit or coalesce fields. These limits must remain visible in any product design.
 
 Before native qualification or a product spec change, freeze a disposable Windows runner and the exact VS Code binary/build, then record the actual standalone endpoint, token permission scope, negotiated AHP revision, Windows `file:` URI/path behavior, Copilot summary values, full pagination, reconnect ordering, and owned-process cleanup. Use two synthetic workspace roots and the read-only allowlist above. Stop if host identity, directory authority, protocol compatibility, or token scope is ambiguous. The issue requires separate approval before starting the real host or adapter. Until that evidence exists, no live attention source, alert producer, or session metadata writer is qualified.
+
+## Pinned source-profile synthetic implementation — 2026-12-10
+
+The owner accepted the [dormant observer design](../superpowers/specs/2026-12-10-dormant-ahp-observation-design.md)
+and [ADR 0134](../adr/0134-dormant-agent-host-observation.md). This is separate
+from the generic 0.3.0 fixture above. The pinned VS Code 1.145.2 source
+[version registry](https://github.com/microsoft/vscode/blob/c4453f8ea430795f941c1b2ff6c9321135a74a02/src/vs/platform/agentHost/common/state/protocol/version/registry.ts#L19-L79)
+predicts negotiation of a 1.1.0-only offer; its
+[catalogue handler](https://github.com/microsoft/vscode/blob/c4453f8ea430795f941c1b2ff6c9321135a74a02/src/vs/platform/agentHost/node/protocolServerHandler.ts#L2391-L2420)
+returns one `{items}` response. Source inspection also confirms the
+explicit-provider standard `ahp-session` scheme and the legacy
+provider-scheme distinction in `AgentSession` helpers. The synthetic
+implementation admits only the standard scheme, not legacy aliases.
+Actual installed VS Code 1.149.0 is a different candidate and unqualified.
+
+In `crates/orkworksd/src/harness/ahp_observation.rs` the observer is included
+only under `#[cfg(test)]`; the tests feed bytes and a caller-provided
+synthetic clock and trusted local drive-URI mapping. Only initialize,
+single root list and unsubscribe requests are constructed. No sockets,
+discovery, credentials, filesystem opens based on host values, persistence,
+alert producer, or ordinary-session integration are present. Source
+records allow unrelated metadata fields but discard them; malformed
+object shapes, resource IDs, duplicate resource keys, over-limit replies,
+stale tickets cannot restore a view; untrusted directories never project
+as matching sessions. A root
+change retires any pending catalogue request and invalidates the view;
+a fresh quiet catalogue restores current levels only.
+
+Run `cargo test --locked --offline --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd harness::ahp_observation::tests`.
+Windows x64 Rust 1.100.0 TDD red: 13 expected failures against the stub;
+green: 13 passed. Independent static review found sequence-shaped Serde
+records and permissive URL escapes; subsequent negative tests reproduced
+both (14 passed, 2 failed), then the object-shape guards and strict raw
+URI validation passed all 16 tests. Host-only and workspace-only selection
+tests also retire earlier replies. The untouched nine-test JavaScript
+fixture remains independent generic pagination evidence.
+
+Local full verifier used a checksum-verified Node 22.22.2 executable,
+pnpm 12.18.0 and Python 3.14.10 in the owned checkout. Formatting,
+route-policy graph and production Rust build passed. The unfiltered Rust
+unit suite stopped verification with 3,178 passed, 56 failed, 56 ignored
+(3,290 cases). All changes to Rust are under the test-only module gate;
+reported failures include existing branch-document/managed-worktree, Git
+context and workspace tests, with a native reporter Set-Acl
+SeSecurityPrivilege error also observed. Failure attribution beyond
+observed diagnostics is unverified. No unrelated assertion, permission,
+budget or environment policy was weakened. The known branch-document path
+fixture is separately tracked by #3176; its PR #3177 merged after this task's
+base. This is not a full-green local verification claim.
+
+Separate Clippy on all crate targets exited zero (existing warnings; no
+new observer-module diagnostic), and the pinned Node 22 docs build passed
+2,365 included checks; 22 OKF and nine generic AHP checks passed separately.
+Desktop type-check exited zero. The unchanged OpenCode reporter suite
+passed 57/59 with two context-recipient assertions failing; their cause is
+unverified and outside the observer slice. Static low-effort current-code
+review found no remaining substantive issue after the red/green fixes.
+
+This establishes synthetic behavior only. No native Agent Host process,
+network connection, installed Copilot session, credentials or model call
+was used. Actual negotiation, local directory identity, token scope,
+native needs-input/reconnect ordering and production integration remain
+unverified; #2495 stays open.

@@ -3,7 +3,7 @@ type: Design
 title: Dormant read-only VS Code Agent Host observation
 description: Proposed synthetic-only implementation boundary for a future workspace-bound Copilot attention observer.
 tags: [orkworks, copilot, agent-host-protocol, attention]
-status: draft
+status: stable
 ---
 
 # Dormant read-only VS Code Agent Host observation
@@ -12,8 +12,10 @@ Issue [#2495](https://github.com/Rambolarsen/orkworks/issues/2495) asks whether
 OrkWorks can show that an Agent Host-backed Copilot session in the current
 workspace is working or needs the user. The owner supported implementing
 against documented assumptions before native qualification, with activation
-withheld. This is a concrete proposal for owner review, not native evidence or
-execution approval.
+withheld. The owner accepted these synthetic-only implementation choices
+on 2026-12-10 ([receipt](https://github.com/Rambolarsen/orkworks/issues/2495#issuecomment-7588289320));
+see [ADR 0134](../../adr/0134-dormant-agent-host-observation.md). This is not
+native evidence or approval for a native trial.
 
 ## Decision and evidence
 
@@ -69,9 +71,9 @@ protocol simulator. A later live adapter needs its own verified profile.
 - Proposed synthetic limits (not host capacity claims): 1 MiB encoded
   message, 256 catalogue rows, 1024 bytes per resource URI, 4096 bytes per
   directory URI, one outstanding list, five-second deadline supplied by
-  the caller/test clock. Reject beyond limits before projecting; use a
-  dirty bit instead of retaining notification bodies. Keep only matching
-  resource keys and projected states in memory. No raw payload, title, change
+  the caller/test clock. Reject beyond limits before projecting; retire the
+  pending request instead of retaining notification bodies. Keep only
+  matching resource keys and projected states in memory. No raw payload, title, change
   summary, chat data, credential or nonmatching row in retained state,
   logs, or output.
 
@@ -95,16 +97,15 @@ separately reviewed concrete scope. Unknown evidence remains unavailable.
 
 ## Concise delivery plan
 
-**Next gate:** owner acceptance of this contract, including test-only module,
-version, dirty-refresh rule and numerical limits. Before implementation
-record the approved architecture decision in the next available ADR and
-update its indexes. No live trial is included.
+**Accepted scope:** owner accepted this contract, including test-only module,
+version, dirty-refresh rule and numerical limits. ADR 0134 records that
+decision and its indexes before implementation. No live trial is included.
 
-- [ ] Add `crates/orkworksd/src/harness/ahp_observation.rs`, included through
+- [x] Add `crates/orkworksd/src/harness/ahp_observation.rs`, included through
   a test-gated module in `crates/orkworksd/src/harness.rs`. Reuse existing
   serde/serde_json and standard library. No new dependency. Define the
   bounded synthetic message shapes and projection state.
-- [ ] TDD exact 1.1.0 outbound allowlist; rejection of 0.3.0 and unknown
+- [x] TDD exact 1.1.0 outbound allowlist; rejection of 0.3.0 and unknown
   versions; two roots and hosts; invalid/duplicate resources; nonlocal and
   ambiguous directories; status distinctions; omitted fields; stale
   generation/id; dirty refresh; timeout; disconnected resolved, removed and
@@ -114,7 +115,7 @@ update its indexes. No live trial is included.
   `bash scripts/verify-repo.sh`. Verify production compilation has no
   transport, caller, attention writer, routes or settings. Complete
   current-diff review and required CI.
-- [ ] Update the validation receipt with exact source assumptions and
+- [x] Update the validation receipt with exact source assumptions and
   synthetic results. Keep #2495 open and native and product gates unverified.
 
 ### Review disposition
@@ -127,7 +128,7 @@ update its indexes. No live trial is included.
 | Reversibility | 1: revert test module and proposal without migration. |
 | Uncertainty | 4: actual host/adapter protocol, token scope and runtime behavior unqualified. |
 
-Total 9/25 for this synthetic slice only. **Ready for scoped owner review,
+Total 9/25 for this synthetic slice only. **Accepted for synthetic implementation,
 not live activation.** The fixture cannot answer whether the real host
 exposes promised status and workspace URI consistently. Leaving external
 authority and path resolution outside the module prevents this assumption
