@@ -508,6 +508,107 @@ fn peon_ollama_proxy_env_child() {
     assert_eq!(server.hits(), 0);
 }
 
+fn runtime_capture_scope(
+    state: &AppState,
+    session_id: &str,
+    grant_revision: super::Revision,
+) -> crate::peon_evaluation_capture::Scope {
+    let workspace_instance = state
+        .workspace
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .workflow_observations
+        .instance_id();
+    let sessions = state.sessions.lock().unwrap();
+    let session = sessions.get(session_id).unwrap();
+    let applied = state.providers.get_applied();
+    crate::peon_evaluation_capture::Scope {
+        workspace_instance,
+        session_id: session_id.into(),
+        session_created_at: session.info.created_at.clone(),
+        runtime: session.runtime.identity(),
+        grant_revision,
+        connection_revision: applied.connection_revision,
+        selected_provider: applied.provider.unwrap(),
+        selected_model: applied.model,
+        selected_effort: applied.reasoning_effort,
+    }
+}
+
+#[test]
+fn peon_runtime_capture_binds_prepared_attempt_and_exact_grant() {
+    run_proxy_free_child(
+        "privacy_authority::peon_dispatch_tests::peon_runtime_capture_binding_child",
+        &[],
+    );
+}
+
+#[test]
+#[ignore = "child only: synthetic runtime capture binding"]
+fn peon_runtime_capture_binding_child() {
+    use crate::peon_evaluation_capture::{Status, Unavailable};
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let server = LoopbackOllama::start(
+            r#"{"observedStatus":"working","confidence":0.9,"workflowObservations":[{"kind":"repetition","description":"Repeated unchanged check","evidence":"cargo test repeated without changes","reportedImpact":"medium","confidence":0.8}]}"#.into(),
+            None,
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let (state, store) = setup_adopted_state(dir.path(), &server.origin, "qwen-peon");
+        let binding = PreparedPeonRoute::capture(&state).unwrap().binding().unwrap();
+        store.approve(None, binding.clone()).unwrap();
+        let grant = store.capture(&binding).unwrap().unwrap();
+        let sid = "capture-runtime-1";
+        let rows = ["cargo test repeated without changes", "no files changed"];
+        insert_test_session(&state, sid, "active", &rows);
+        let scope = runtime_capture_scope(&state, sid, grant);
+        let id = state.peon.evaluation_capture.arm(scope.clone(), 0).unwrap();
+        crate::runtime::peon_runtime::run_single_peon_pass_for_tests(state.clone(), |_, _| {}).await;
+        assert_eq!(server.hits(), 1, "capture must use the scheduled attempt only");
+        assert_eq!(state.peon.evaluation_capture.status(&scope, id), Ok(Status::Ready));
+        let bytes = state.peon.evaluation_capture.preview(&scope, id).unwrap();
+        let packet: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(packet["payload"]["preparedRows"], serde_json::json!(rows));
+        assert_eq!(packet["payload"]["promptSha256"], hex::encode(server.prompt_sha256.lock().unwrap().unwrap()));
+        assert_eq!(packet["payload"]["parsedCandidates"][0]["evidence"], rows[0]);
+        assert!(crate::session_application::SessionApplication::new(state.clone())
+            .transition_session_status(sid, Some(scope.runtime.run_generation), "ended").await);
+        assert_eq!(state.sessions.lock().unwrap()[sid].info.lifecycle_phase, "ending");
+        assert!(state.peon.evaluation_capture.preview(&scope, id).is_err(), "entering ending must revoke ready bytes before final cleanup");
+
+        // A newly approved identical route is not the old capture's grant.
+        let sid = "capture-runtime-2";
+        insert_test_session(&state, sid, "active", &rows);
+        let scope = runtime_capture_scope(&state, sid, grant);
+        let id = state.peon.evaluation_capture.arm(scope.clone(), 0).unwrap();
+        let snap = store.inspect().unwrap();
+        let revoked = store.revoke_purpose(snap.revision, Purpose::Peon).unwrap();
+        store.approve(revoked.revision, binding.clone()).unwrap();
+        assert_ne!(store.capture(&binding).unwrap(), Some(grant));
+        crate::runtime::peon_runtime::run_single_peon_pass_for_tests(state.clone(), |_, _| {}).await;
+        assert_eq!(server.hits(), 2, "ordinary inference continues after regrant");
+        assert_eq!(state.peon.evaluation_capture.status(&scope, id), Ok(Status::Unavailable(Unavailable::DispatchUnavailable)));
+        assert!(state.peon.evaluation_capture.preview(&scope, id).is_err());
+
+        // A blocked ordinary attempt consumes the armed slot without sending.
+        let sid = "capture-runtime-3";
+        insert_test_session(&state, sid, "active", &rows);
+        let grant = store.capture(&binding).unwrap().unwrap();
+        let scope = runtime_capture_scope(&state, sid, grant);
+        let id = state.peon.evaluation_capture.arm(scope.clone(), 0).unwrap();
+        store.revoke_purpose(store.inspect().unwrap().revision, Purpose::Peon).unwrap();
+        crate::runtime::peon_runtime::run_single_peon_pass_for_tests(state.clone(), |_, _| {}).await;
+        assert_eq!(server.hits(), 2, "blocked capture must not dispatch or retry");
+        assert_eq!(state.peon.evaluation_capture.status(&scope, id), Ok(Status::Unavailable(Unavailable::DispatchUnavailable)));
+        assert!(state.peon.evaluation_capture.preview(&scope, id).is_err());
+    });
+}
+
 #[test]
 fn peon_capture_dispatch_proof_is_opt_in_and_revocable() {
     run_proxy_free_child(

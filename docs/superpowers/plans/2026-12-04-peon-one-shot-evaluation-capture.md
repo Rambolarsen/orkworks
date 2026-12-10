@@ -179,3 +179,31 @@ and unguarded outcomes cannot supply proof. No additional inference is requested
 or raw stdout retained. No production caller selects the capture path. The
 remaining runtime claim/scope join, lifecycle, main-only controls, private export
 and activation qualification are not delivered by this prerequisite.
+
+
+### Prepared runtime attempt binding (2026-12-10)
+
+One volatile slot now belongs to the application Peon state. Preparation
+claims an armed slot only for its selected session, generation fence,
+workspace instance, session creation identity and exact current output range.
+The existing scheduled output attempt alone selects the capture-specific
+dispatch; its claim is consumed on blocked, failed, cancelled or dropped work.
+Publication compares the actual admission receipt's grant revision, workspace,
+connection, provider, selected model and effort to the armed scope and runs the
+bounded packet completion under the existing provider/grant admission callback
+and nonblocking session/attempt currentness fences. Contention or identity
+mismatch fails closed. The ordinary result path remains unchanged.
+
+Terminal cutoff and runtime/session invalidation revoke the matching slot; workspace replacement
+and shutdown revoke all; the existing Peon tick enforces volatile expiry.
+The owner snapshot/claim pair binds the capture ID to prevent replacement-slot
+claiming. The synthetic actual runtime test proves one scheduled dispatch,
+exact rows/digest and parsed candidates, ready-byte revocation on entering ending, stale same-route
+regrant refusal and blocked-dispatch consumption.
+
+No production arm, preview, consume/export route or desktop control is
+introduced. Trusted arm-time scope and attempt-fence derivation, provider/grant
+change revocation after readiness and preview/export authority rechecks remain
+required at the main-only control/access delivery gate, along with privacy and
+platform qualification. No real capture or semantic-quality evaluation is
+claimed.

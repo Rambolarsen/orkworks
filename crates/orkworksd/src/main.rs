@@ -146,6 +146,7 @@ pub(crate) struct LabelHint {
 }
 
 struct PeonState {
+    evaluation_capture: peon_evaluation_capture::CaptureOwner,
     last_output: StdRwLock<HashMap<String, tokio::time::Instant>>,
     last_inference: StdRwLock<HashMap<String, String>>,
     in_flight: StdRwLock<HashSet<String>>,
@@ -349,6 +350,7 @@ async fn run_sidecar() {
         session_pids: Mutex::new(HashMap::new()),
         workspace: Mutex::new(None),
         peon: PeonState {
+            evaluation_capture: Default::default(),
             last_output: StdRwLock::new(HashMap::new()),
             last_inference: StdRwLock::new(HashMap::new()),
             in_flight: StdRwLock::new(HashSet::new()),
@@ -412,6 +414,7 @@ async fn run_sidecar() {
         result = async { axum::serve(listener, app).await } => { result.unwrap(); }
         _ = sidecar_shutdown_signal() => {}
     }
+    let _ = state.peon.evaluation_capture.revoke_all();
     let retiring_workspace = state.workspace.lock().ok().and_then(|mut ws| ws.take());
     if let Some(ws) = retiring_workspace {
         state
@@ -951,6 +954,7 @@ pub(crate) mod test_support {
                 lease: None,
             })),
             peon: PeonState {
+                evaluation_capture: Default::default(),
                 last_output: StdRwLock::new(HashMap::new()),
                 last_inference: StdRwLock::new(HashMap::new()),
                 in_flight: StdRwLock::new(HashSet::new()),
@@ -1492,6 +1496,7 @@ mod tests {
             session_pids: Mutex::new(HashMap::new()),
             workspace: Mutex::new(None),
             peon: PeonState {
+                evaluation_capture: Default::default(),
                 last_output: StdRwLock::new(HashMap::new()),
                 last_inference: StdRwLock::new(HashMap::new()),
                 in_flight: StdRwLock::new(HashSet::new()),

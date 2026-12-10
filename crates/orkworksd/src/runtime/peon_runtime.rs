@@ -1,3 +1,4 @@
+use crate::peon_evaluation_capture::{Claim, Scope, Unavailable};
 use crate::runtime::session_runtime::{RuntimeGeneration, RuntimeIdentity};
 use crate::workspace_runtime::iso_now;
 use crate::{peon, providers, AppState};
@@ -286,6 +287,35 @@ impl AttemptContextView {
         Some(result)
     }
 
+    // This callback can run under the provider/grant admission locks. Never
+    // wait on workspace/session/diagnostic owners or perform I/O here.
+    fn with_current_capture_scope<T>(
+        &self,
+        scope: &Scope,
+        range: &PeonOutputCaptureIdentity,
+        apply: impl FnOnce() -> T,
+    ) -> Option<T> {
+        if scope.session_id != self.session_id || scope.runtime != self.attempt.runtime_identity {
+            return None;
+        }
+        let workspace = self.state.workspace.try_lock().ok()?;
+        if workspace.as_ref()?.workflow_observations.instance_id() != scope.workspace_instance {
+            return None;
+        }
+        let mut sessions = self.state.sessions.try_lock().ok()?;
+        let handle = sessions.get_mut(&self.session_id)?;
+        if handle.info.created_at != scope.session_created_at
+            || !range.is_current(
+                handle.runtime.input_generation,
+                handle.runtime.min_peon_output_revision,
+                &handle.runtime.identity(),
+            )
+        {
+            return None;
+        }
+        self.with_current_session(handle, |_| apply())
+    }
+
     fn complete(&self, result: &providers::ProviderRunResult) -> bool {
         self.is_current()
             && self
@@ -493,6 +523,9 @@ impl crate::PeonState {
         leases.remove(session_id);
         self.diagnostics.write().unwrap().remove(session_id);
         self.in_flight.write().unwrap().remove(session_id);
+        let _ = self
+            .evaluation_capture
+            .revoke_session(session_id, expected_runtime_identity);
         true
     }
 
@@ -912,6 +945,70 @@ fn requeue_privacy_blocked_label_hint(context: &AttemptContextView, hint: crate:
         .insert(session_id.to_string());
 }
 
+/// The claimed slot follows the prepared attempt, including cancellation and
+/// early exits. Dropping an uncompleted claim consumes it without a retry.
+struct PendingEvaluationCapture {
+    state: Arc<AppState>,
+    scope: Scope,
+    claim: Claim,
+}
+
+impl PendingEvaluationCapture {
+    fn claim(context: &AttemptContextView, range: &PeonOutputCaptureIdentity) -> Option<Self> {
+        let state = context.state();
+        let owner = &state.peon.evaluation_capture;
+        let (id, scope) = owner
+            .armed_for_output(context.session_id(), context.attempt().generation)
+            .ok()??;
+        let claim = context
+            .with_current_capture_scope(&scope, range, || {
+                owner
+                    .claim_output(&scope, id, context.attempt(), range)
+                    .ok()
+            })
+            .flatten();
+        let Some(claim) = claim else {
+            let _ = owner.revoke(id);
+            return None;
+        };
+        Some(Self {
+            state: state.clone(),
+            scope,
+            claim,
+        })
+    }
+
+    fn publish(
+        &self,
+        context: &AttemptContextView,
+        range: &PeonOutputCaptureIdentity,
+        outcome: &crate::privacy_authority::PeonGuardedOutcome,
+        rows: &[String],
+    ) {
+        let _ = outcome.with_capture_output_for_scope(&self.state, &self.scope, rows, |output| {
+            context.with_current_capture_scope(&self.scope, range, || {
+                self.state.peon.evaluation_capture.complete_success(
+                    &self.scope,
+                    &self.claim,
+                    output,
+                )
+            })
+        });
+    }
+}
+
+impl Drop for PendingEvaluationCapture {
+    fn drop(&mut self) {
+        // A successful completion is already Ready; complete_unavailable only
+        // accepts the still-claimed slot, so it cannot erase a ready packet.
+        let _ = self.state.peon.evaluation_capture.complete_unavailable(
+            &self.scope,
+            &self.claim,
+            Unavailable::DispatchUnavailable,
+        );
+    }
+}
+
 fn spawn_prepared_peon_attempt(
     inference_tasks: &mut tokio::task::JoinSet<()>,
     prepared: PreparedPeonAttempt,
@@ -925,6 +1022,7 @@ fn spawn_prepared_peon_attempt(
         output_cols,
         output_boundary,
         captured_title_epoch,
+        evaluation_capture,
     } = prepared;
     if !attempt_context.is_current() {
         return;
@@ -951,6 +1049,7 @@ fn spawn_prepared_peon_attempt(
         let task_cancel = attempt_cancel.clone();
         let shutdown_cancel = attempt_context.cancellation_flag();
         let caller_view = attempt_context.view();
+        let capture_requested = evaluation_capture.is_some();
         let mut provider_task = tokio::task::spawn_blocking(move || {
             let control = providers::InferenceControl::new(
                 std::time::Instant::now() + std::time::Duration::from_secs(120),
@@ -963,6 +1062,15 @@ fn spawn_prepared_peon_attempt(
                     &hint.text,
                     &hint.context,
                     applied_provider,
+                    Some(control),
+                    caller_valid,
+                )
+            } else if capture_requested {
+                crate::privacy_authority::run_peon_output_for_capture(
+                    &provider_state,
+                    &provider_output,
+                    applied_provider,
+                    None,
                     Some(control),
                     caller_valid,
                 )
@@ -1019,15 +1127,14 @@ fn spawn_prepared_peon_attempt(
             return;
         }
 
-        let provider_result = guarded_outcome.run_result;
-        let privacy_admission = guarded_outcome.admission;
+        let provider_result = &guarded_outcome.run_result;
         let previous_last_success = attempt_context
             .state()
             .peon
             .last_successful_inference_at(&id);
 
         if provider_result.inference.is_some() {
-            if !attempt_context.complete(&provider_result) {
+            if !attempt_context.complete(provider_result) {
                 return;
             }
         } else {
@@ -1036,8 +1143,8 @@ fn spawn_prepared_peon_attempt(
             }
             attempt_context.fail(
                 "provider_exhausted",
-                &provider_error_summary(&provider_result),
-                Some(&provider_failure_context(&provider_result)),
+                &provider_error_summary(provider_result),
+                Some(&provider_failure_context(provider_result)),
             );
         }
 
@@ -1053,6 +1160,11 @@ fn spawn_prepared_peon_attempt(
             if !post_context.is_current() {
                 return;
             }
+            if let (Some(capture), Some(range)) = (evaluation_capture, output_boundary.as_ref()) {
+                capture.publish(&post_context, range, &guarded_outcome, &output_snapshot);
+            }
+            let provider_result = guarded_outcome.run_result;
+            let privacy_admission = guarded_outcome.admission;
             if matches!(mode, InferenceMode::InputLabel) {
                 if let Some(inference) = provider_result.inference {
                     if privacy_admission.as_ref().is_some_and(|receipt| {
@@ -1322,6 +1434,7 @@ struct PreparedPeonAttempt {
     output_cols: u16,
     output_boundary: Option<PeonOutputCaptureIdentity>,
     captured_title_epoch: u64,
+    evaluation_capture: Option<PendingEvaluationCapture>,
 }
 
 fn prepare_peon_attempts(
@@ -1549,6 +1662,9 @@ fn prepare_peon_attempts(
         };
         let cancellation = cancellation.clone();
         let attempt_context = AttemptContext::new(state_clone.clone(), id, attempt, cancellation);
+        let evaluation_capture = output_boundary
+            .as_ref()
+            .and_then(|range| PendingEvaluationCapture::claim(&attempt_context.view(), range));
         prepared.push(PreparedPeonAttempt {
             attempt_context,
             mode,
@@ -1557,6 +1673,7 @@ fn prepare_peon_attempts(
             output_cols,
             output_boundary,
             captured_title_epoch,
+            evaluation_capture,
         });
     }
     prepared
@@ -1646,10 +1763,12 @@ async fn peon_loop_until<F>(
         tokio::select! {
             _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {}
             _ = &mut shutdown => {
+                let _ = state.peon.evaluation_capture.revoke_all();
                 shutdown_inference_tasks(&mut inference_tasks, &cancellation).await;
                 return;
             }
         }
+        let _ = state.peon.evaluation_capture.expire();
         while inference_tasks.try_join_next().is_some() {}
 
         for prepared in prepare_peon_attempts(
@@ -4084,6 +4203,7 @@ mod tests {
             session_pids: Mutex::new(HashMap::new()),
             workspace: Mutex::new(None),
             peon: crate::PeonState {
+                evaluation_capture: Default::default(),
                 last_output: RwLock::new(HashMap::new()),
                 last_inference: RwLock::new(HashMap::new()),
                 in_flight: RwLock::new(HashSet::new()),
@@ -4199,6 +4319,7 @@ mod tests {
             session_pids: Mutex::new(HashMap::new()),
             workspace: Mutex::new(None),
             peon: crate::PeonState {
+                evaluation_capture: Default::default(),
                 last_output: RwLock::new(HashMap::new()),
                 last_inference: RwLock::new(HashMap::new()),
                 in_flight: RwLock::new(HashSet::new()),
@@ -4344,6 +4465,7 @@ mod tests {
                 lease: None,
             })),
             peon: crate::PeonState {
+                evaluation_capture: Default::default(),
                 last_output: RwLock::new(HashMap::new()),
                 last_inference: RwLock::new(HashMap::new()),
                 in_flight: RwLock::new(HashSet::new()),
@@ -4506,6 +4628,7 @@ mod tests {
                 lease: None,
             })),
             peon: crate::PeonState {
+                evaluation_capture: Default::default(),
                 last_output: RwLock::new(HashMap::new()),
                 last_inference: RwLock::new(HashMap::new()),
                 in_flight: RwLock::new(HashSet::new()),
@@ -4661,6 +4784,7 @@ mod tests {
                 lease: None,
             })),
             peon: crate::PeonState {
+                evaluation_capture: Default::default(),
                 last_output: RwLock::new(HashMap::new()),
                 last_inference: RwLock::new(HashMap::new()),
                 in_flight: RwLock::new(HashSet::new()),
@@ -4832,6 +4956,7 @@ mod tests {
                 lease: None,
             })),
             peon: crate::PeonState {
+                evaluation_capture: Default::default(),
                 last_output: RwLock::new(HashMap::new()),
                 last_inference: RwLock::new(HashMap::new()),
                 in_flight: RwLock::new(HashSet::new()),
@@ -5063,6 +5188,7 @@ mod tests {
                 lease: None,
             })),
             peon: crate::PeonState {
+                evaluation_capture: Default::default(),
                 last_output: RwLock::new(HashMap::new()),
                 last_inference: RwLock::new(HashMap::new()),
                 in_flight: RwLock::new(HashSet::new()),
@@ -5192,6 +5318,7 @@ mod tests {
                 lease: None,
             })),
             peon: crate::PeonState {
+                evaluation_capture: Default::default(),
                 last_output: RwLock::new(HashMap::new()),
                 last_inference: RwLock::new(HashMap::new()),
                 in_flight: RwLock::new(HashSet::new()),
@@ -5308,6 +5435,7 @@ mod tests {
             session_pids: Mutex::new(HashMap::new()),
             workspace: Mutex::new(None),
             peon: crate::PeonState {
+                evaluation_capture: Default::default(),
                 last_output: RwLock::new(HashMap::new()),
                 last_inference: RwLock::new(HashMap::new()),
                 in_flight: RwLock::new(HashSet::new()),
@@ -5437,6 +5565,7 @@ mod tests {
                 lease: None,
             })),
             peon: crate::PeonState {
+                evaluation_capture: Default::default(),
                 last_output: RwLock::new(HashMap::new()),
                 last_inference: RwLock::new(HashMap::new()),
                 in_flight: RwLock::new(HashSet::new()),
@@ -5621,6 +5750,7 @@ mod tests {
                 lease: None,
             })),
             peon: crate::PeonState {
+                evaluation_capture: Default::default(),
                 last_output: RwLock::new(HashMap::new()),
                 last_inference: RwLock::new(HashMap::new()),
                 in_flight: RwLock::new(HashSet::new()),
@@ -5823,6 +5953,7 @@ mod tests {
                 lease: None,
             })),
             peon: crate::PeonState {
+                evaluation_capture: Default::default(),
                 last_output: RwLock::new(HashMap::new()),
                 last_inference: RwLock::new(HashMap::new()),
                 in_flight: RwLock::new(HashSet::new()),
@@ -6001,6 +6132,7 @@ mod tests {
                 lease: None,
             })),
             peon: crate::PeonState {
+                evaluation_capture: Default::default(),
                 last_output: RwLock::new(HashMap::new()),
                 last_inference: RwLock::new(HashMap::new()),
                 in_flight: RwLock::new(HashSet::new()),
@@ -6177,6 +6309,7 @@ mod tests {
                 lease: None,
             })),
             peon: crate::PeonState {
+                evaluation_capture: Default::default(),
                 last_output: RwLock::new(HashMap::new()),
                 last_inference: RwLock::new(HashMap::new()),
                 in_flight: RwLock::new(HashSet::new()),
@@ -6358,6 +6491,7 @@ mod tests {
                 lease: None,
             })),
             peon: crate::PeonState {
+                evaluation_capture: Default::default(),
                 last_output: RwLock::new(HashMap::new()),
                 last_inference: RwLock::new(HashMap::new()),
                 in_flight: RwLock::new(HashSet::new()),
@@ -6538,6 +6672,7 @@ mod tests {
                 lease: None,
             })),
             peon: crate::PeonState {
+                evaluation_capture: Default::default(),
                 last_output: RwLock::new(HashMap::new()),
                 last_inference: RwLock::new(HashMap::new()),
                 in_flight: RwLock::new(HashSet::new()),
@@ -6721,6 +6856,7 @@ mod tests {
             session_pids: Mutex::new(HashMap::new()),
             workspace: Mutex::new(None), // no workspace → persist is always skipped
             peon: crate::PeonState {
+                evaluation_capture: Default::default(),
                 last_output: RwLock::new(HashMap::new()),
                 last_inference: RwLock::new(HashMap::new()),
                 in_flight: RwLock::new(HashSet::new()),
@@ -7088,6 +7224,7 @@ mod tests {
             session_pids: Mutex::new(HashMap::new()),
             workspace: Mutex::new(None),
             peon: crate::PeonState {
+                evaluation_capture: Default::default(),
                 last_output: RwLock::new(HashMap::new()),
                 last_inference: RwLock::new(HashMap::new()),
                 in_flight: RwLock::new(HashSet::new()),

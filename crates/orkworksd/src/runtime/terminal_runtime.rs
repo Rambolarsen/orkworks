@@ -3672,6 +3672,7 @@ mod tests {
                 lease: None,
             })),
             peon: crate::PeonState {
+                evaluation_capture: Default::default(),
                 last_output: RwLock::new(HashMap::new()),
                 last_inference: RwLock::new(HashMap::new()),
                 in_flight: RwLock::new(HashSet::new()),
@@ -5626,6 +5627,7 @@ mod tests {
             session_pids: std::sync::Mutex::new(std::collections::HashMap::new()),
             workspace: std::sync::Mutex::new(None),
             peon: crate::PeonState {
+                evaluation_capture: Default::default(),
                 last_output: std::sync::RwLock::new(std::collections::HashMap::new()),
                 last_inference: std::sync::RwLock::new(std::collections::HashMap::new()),
                 in_flight: std::sync::RwLock::new(std::collections::HashSet::new()),
@@ -5737,6 +5739,7 @@ mod tests {
             session_pids: std::sync::Mutex::new(std::collections::HashMap::new()),
             workspace: std::sync::Mutex::new(None),
             peon: crate::PeonState {
+                evaluation_capture: Default::default(),
                 last_output: std::sync::RwLock::new(std::collections::HashMap::new()),
                 last_inference: std::sync::RwLock::new(std::collections::HashMap::new()),
                 in_flight: std::sync::RwLock::new(std::collections::HashSet::new()),
@@ -6099,6 +6102,7 @@ mod tests {
             session_pids: std::sync::Mutex::new(std::collections::HashMap::new()),
             workspace: std::sync::Mutex::new(None),
             peon: crate::PeonState {
+                evaluation_capture: Default::default(),
                 last_output: std::sync::RwLock::new(std::collections::HashMap::new()),
                 last_inference: std::sync::RwLock::new(std::collections::HashMap::new()),
                 in_flight: std::sync::RwLock::new(std::collections::HashSet::new()),
@@ -6168,6 +6172,7 @@ mod tests {
             session_pids: std::sync::Mutex::new(std::collections::HashMap::new()),
             workspace: std::sync::Mutex::new(None),
             peon: crate::PeonState {
+                evaluation_capture: Default::default(),
                 last_output: std::sync::RwLock::new(std::collections::HashMap::new()),
                 last_inference: std::sync::RwLock::new(std::collections::HashMap::new()),
                 in_flight: std::sync::RwLock::new(std::collections::HashSet::new()),
@@ -6241,6 +6246,7 @@ mod tests {
             session_pids: std::sync::Mutex::new(std::collections::HashMap::new()),
             workspace: std::sync::Mutex::new(None),
             peon: crate::PeonState {
+                evaluation_capture: Default::default(),
                 last_output: std::sync::RwLock::new(std::collections::HashMap::new()),
                 last_inference: std::sync::RwLock::new(std::collections::HashMap::new()),
                 in_flight: std::sync::RwLock::new(std::collections::HashSet::new()),
@@ -6328,6 +6334,7 @@ mod tests {
                 lease: None,
             })),
             peon: crate::PeonState {
+                evaluation_capture: Default::default(),
                 last_output: RwLock::new(HashMap::new()),
                 last_inference: RwLock::new(HashMap::new()),
                 in_flight: RwLock::new(HashSet::new()),
@@ -6489,6 +6496,7 @@ mod tests {
                 lease: None,
             })),
             peon: crate::PeonState {
+                evaluation_capture: Default::default(),
                 last_output: RwLock::new(HashMap::new()),
                 last_inference: RwLock::new(HashMap::new()),
                 in_flight: RwLock::new(HashSet::new()),
@@ -6686,6 +6694,7 @@ mod tests {
                 lease: None,
             })),
             peon: crate::PeonState {
+                evaluation_capture: Default::default(),
                 last_output: RwLock::new(HashMap::new()),
                 last_inference: RwLock::new(HashMap::new()),
                 in_flight: RwLock::new(HashSet::new()),
@@ -6932,6 +6941,7 @@ mod tests {
                 lease: None,
             })),
             peon: crate::PeonState {
+                evaluation_capture: Default::default(),
                 last_output: RwLock::new(HashMap::new()),
                 last_inference: RwLock::new(HashMap::new()),
                 in_flight: RwLock::new(HashSet::new()),

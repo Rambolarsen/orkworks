@@ -1,5 +1,5 @@
-//! Source-only capture-owner mechanics (ADR 0131, #1077).
-//! No live runtime, provider, IPC, or persistence boundary uses this module.
+//! Volatile one-shot capture owner (ADR 0131, #1077).
+//! The runtime can claim an armed slot; no production arm/preview/export route exists.
 #![allow(dead_code)]
 
 use crate::{
@@ -81,8 +81,7 @@ pub(crate) struct SuccessfulOutput<'a> {
     pub(crate) provider: &'a ProviderObservation,
 }
 
-/// Volatile synchronized owner. Lifecycle wiring and the authorized attempt
-/// adapter are deliberately absent until #2174's dispatch integration lands.
+/// Volatile synchronized owner; access/activation are still gated.
 #[derive(Default)]
 pub(crate) struct CaptureOwner {
     slot: Mutex<Option<Entry>>,
@@ -176,17 +175,33 @@ impl CaptureOwner {
         Ok(id)
     }
 
+    /// A slot armed before this exact attempt is eligible to claim. Return the
+    /// ID as well as scope so a revoke/rearm cannot substitute a new slot.
+    pub(crate) fn armed_for_output(
+        &self,
+        session_id: &str,
+        attempt_generation: u64,
+    ) -> Result<Option<(CaptureId, Scope)>, Error> {
+        let slot = self.lock()?;
+        Ok(slot.as_ref().and_then(|entry| {
+            (entry.scope.session_id == session_id
+                && matches!(entry.phase, Phase::Armed { after_attempt } if attempt_generation > after_attempt))
+                .then(|| (entry.id, entry.scope.clone()))
+        }))
+    }
+
     /// Only the output-attempt owner may provide a prepared range; title and
     /// final-scan paths do not get this claim API through any production route.
     pub(crate) fn claim_output(
         &self,
         scope: &Scope,
+        id: CaptureId,
         attempt: &PeonDiagnosticAttempt,
         range: &PeonOutputCaptureIdentity,
     ) -> Result<Claim, Error> {
         let mut slot = self.lock()?;
         let entry = slot.as_mut().ok_or(Error::NotCurrent)?;
-        entry.check(scope, entry.id)?;
+        entry.check(scope, id)?;
         let Phase::Armed { after_attempt } = entry.phase else {
             return Err(Error::NotCurrent);
         };
@@ -306,7 +321,28 @@ impl CaptureOwner {
         }
     }
 
-    /// Called by the future lifecycle/expiry owner even if nobody reads the
+    pub(crate) fn revoke_session(
+        &self,
+        session_id: &str,
+        runtime: Option<&RuntimeIdentity>,
+    ) -> Result<bool, Error> {
+        let mut slot = self.lock()?;
+        if slot.as_ref().is_some_and(|entry| {
+            entry.scope.session_id == session_id
+                && runtime.is_none_or(|runtime| &entry.scope.runtime == runtime)
+        }) {
+            *slot = None;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    pub(crate) fn revoke_all(&self) -> Result<(), Error> {
+        *self.lock()? = None;
+        Ok(())
+    }
+
+    /// Called by the lifecycle/expiry owner even if nobody reads the
     /// slot. Keep only content-free unavailable status, never expired bytes.
     pub(crate) fn expire(&self) -> Result<bool, Error> {
         let mut slot = self.slot.lock().map_err(|_| Error::Poisoned)?;

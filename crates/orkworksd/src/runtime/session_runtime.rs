@@ -1670,6 +1670,10 @@ pub(crate) fn send_runtime_kill(
         }
         CapturedRuntimeStop::capture(handle)
     };
+    let _ = state
+        .peon
+        .evaluation_capture
+        .revoke_session(id, Some(&captured.identity));
     captured.close();
     captured.signal(state, id)
 }
@@ -1687,6 +1691,12 @@ pub(crate) fn close_runtime_generation(
             .filter(|h| expected.is_none_or(|g| h.runtime.run_generation() == g))?;
         CapturedRuntimeStop::capture(handle)
     };
+    // Terminal cutoff must discard Ready capture bytes before finalization;
+    // the exact runtime identity protects a replacement from stale cleanup.
+    let _ = state
+        .peon
+        .evaluation_capture
+        .revoke_session(id, Some(&captured.identity));
     captured.close();
     Some(captured.identity)
 }
@@ -5976,6 +5986,7 @@ mod tests {
             session_pids: Mutex::new(HashMap::new()),
             workspace: Mutex::new(None),
             peon: crate::PeonState {
+                evaluation_capture: Default::default(),
                 last_output: RwLock::new(HashMap::new()),
                 last_inference: RwLock::new(HashMap::new()),
                 in_flight: RwLock::new(HashSet::new()),
