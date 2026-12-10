@@ -529,6 +529,8 @@ jobs:
             "taskmaster::store::tests::replaces_an_existing_recommendation",
             "taskmaster::coordinator_store::durability_tests::store_open_identifies_lock_file_open_failure",
             "session_application::tests::accept_recommendation_submits_prompt_and_transitions_status",
+            "session_application::tests::opening_a_workspace_returns_its_application_snapshot",
+            "session_application::tests::workspace_snapshot_fixture_survives_unrelated_home_guard_panic",
             "harness::integrations::tests::report_harness_event_ps1_rejects_array_lifecycle_sources",
             "harness::integrations::tests::report_harness_event_ps1_native_scalar_success_fallback_and_secret_exclusion",
             "harness::integrations::tests::report_harness_event_ps1_plan_path_mode_uses_native_paths_and_only_the_plan_route",
@@ -691,6 +693,12 @@ jobs:
         run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd taskmaster::coordinator
       - name: Test native workspace identity on Windows
         run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml workspace_runtime
+      - name: Test isolated workspace snapshot fixture
+        run: >-
+          cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd
+          -- --exact
+          session_application::tests::opening_a_workspace_returns_its_application_snapshot
+          session_application::tests::workspace_snapshot_fixture_survives_unrelated_home_guard_panic
       - name: Run Windows NTFS repository identity probes
         run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd repository_identity::platform::windows_tests -- --include-ignored
       - name: Test PowerShell hook lifecycle source validation

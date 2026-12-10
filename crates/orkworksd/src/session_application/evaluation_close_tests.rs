@@ -737,6 +737,7 @@ fn evaluation_close_workspace_snapshot_cannot_overwrite_acknowledged_harness_mut
                     .recv_timeout(std::time::Duration::from_secs(5))
                     .unwrap();
             }),
+            None,
         )
     });
     loaded_rx
