@@ -3448,6 +3448,8 @@ impl SessionApplication {
             identity,
             #[cfg(test)]
             None,
+            #[cfg(test)]
+            None,
         )
     }
 
@@ -3455,6 +3457,7 @@ impl SessionApplication {
         &self,
         identity: WorkspaceIdentity,
         #[cfg(test)] after_harness_snapshot: Option<&dyn Fn()>,
+        #[cfg(test)] fixture_metadata_root: Option<&Path>,
     ) -> Result<WorkspaceSnapshot, SessionError> {
         struct RetiredWorkspace<'a> {
             brain_analysis: &'a crate::taskmaster::brain_analysis::BrainAnalysisManager,
@@ -3488,6 +3491,16 @@ impl SessionApplication {
                 SessionError::Internal("application operation failed")
             })?;
         let path = identity.canonical_path().to_path_buf();
+        // Tests may supply an owned synthetic directory instead of mutating
+        // process-wide HOME (which is not the Windows native home resolver).
+        #[cfg(test)]
+        let global_dir = match fixture_metadata_root {
+            Some(root) => root.to_path_buf(),
+            None => {
+                orkworks_global_dir(&path).ok_or(SessionError::Internal("no home directory"))?
+            }
+        };
+        #[cfg(not(test))]
         let global_dir =
             orkworks_global_dir(&path).ok_or(SessionError::Internal("no home directory"))?;
 
@@ -11441,24 +11454,93 @@ mod tests {
 
     #[test]
     fn opening_a_workspace_returns_its_application_snapshot() {
-        let home = tempfile::tempdir().unwrap();
-        crate::test_support::with_fake_home(home.path(), || {
-            let root = tempfile::tempdir().unwrap();
-            let state = crate::test_support::test_app_state_with_workspace(root.path());
-            let application = SessionApplication::new(state);
+        let storage = tempfile::tempdir().unwrap();
+        let metadata_root = storage.path().join("workspace-metadata");
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(root.path());
+        let application = SessionApplication::new(state.clone());
+        let identity = WorkspaceIdentity::resolve(root.path()).unwrap();
 
-            let snapshot = application
-                .open_workspace(root.path().to_path_buf())
-                .unwrap();
+        let snapshot = application
+            .open_workspace_inner(identity, None, Some(&metadata_root))
+            .unwrap();
 
+        assert_eq!(
+            snapshot.canonical_path,
+            std::fs::canonicalize(root.path())
+                .unwrap()
+                .display()
+                .to_string()
+        );
+        assert_eq!(
+            state
+                .workspace
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .metadata
+                .root_path(),
+            metadata_root
+        );
+    }
+
+    #[test]
+    fn workspace_snapshot_fixture_survives_unrelated_home_guard_panic() {
+        const CHILD: &str = "ORKWORKS_WORKSPACE_SNAPSHOT_PANIC_FIXTURE";
+        const COMPLETE: &str = "workspace snapshot isolation complete";
+        if std::env::var_os(CHILD).is_some() {
+            let original_home = std::env::var_os("HOME");
+            let home = tempfile::tempdir().unwrap();
+            let failure = std::panic::catch_unwind(|| {
+                let _home = crate::test_support::FakeHome::set(home.path());
+                panic!("intentional unrelated fixture failure");
+            });
             assert_eq!(
-                snapshot.canonical_path,
-                std::fs::canonicalize(root.path())
-                    .unwrap()
-                    .display()
-                    .to_string()
+                failure.unwrap_err().downcast_ref::<&str>().copied(),
+                Some("intentional unrelated fixture failure")
             );
-        });
+            assert_eq!(std::env::var_os("HOME"), original_home);
+
+            opening_a_workspace_returns_its_application_snapshot();
+            println!("{COMPLETE}");
+            return;
+        }
+
+        // Poison only the child's HOME lock; the ordinary test process and
+        // other fixtures must never inherit the deliberate panic.
+        let home = tempfile::tempdir().unwrap();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "session_application::tests::workspace_snapshot_fixture_survives_unrelated_home_guard_panic",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("HOME", home.path())
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            if child.try_wait().unwrap().is_some() {
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                panic!("workspace snapshot isolation child timed out");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains(COMPLETE),
+            "workspace snapshot isolation child did not complete: {}",
+            output.status
+        );
     }
 
     #[test]
