@@ -441,3 +441,5 @@ Dated design records; these do not establish current product behavior.
 - [Codex parent native-origin qualification boundary](2026-12-04-codex-parent-native-origin-design.md) — Accepted source-only preparation after #2952 reviewed terminal evidence; no live budget or runtime activation.
 
 - [Simplified Brain analysis, Recommendations, and Settings](2026-12-06-simplified-brain-analysis-design.md) — Accepted staged clean-slate design replacing four legacy Brain analysis flows with one read-only CLI scoring and improvement engine, minimal Settings, relocated privacy controls, and expanded Brain knowledge (#3045).
+
+- [Dormant read-only VS Code Agent Host observation](2026-12-10-dormant-ahp-observation-design.md) — Accepted test-only pinned AHP observer; native qualification and product activation remain gated.
