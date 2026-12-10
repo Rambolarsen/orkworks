@@ -134,3 +134,12 @@ untouched by this decision.
 - Future reviewers should read ADR 0042's "no accept/execute action" and
   "dismissible only" language as amended by this ADR, and ADR 0045 as fully
   superseded by it.
+
+## Amendment — 2026-12-10 (#3167)
+
+The user-initiated Fix with AI decision remains unchanged. Acceptance is an
+action, not the reporting capability's indirect tie-off mechanism: session-only
+reporting authorization no longer admits accept in the enforced API. An agent
+that already verified an ordinary improvement uses the completion report's
+explicit indirect mode, as specified in [ADR 0050](0050-taskmaster-recommendation-aware-agent-handoff.md).
+It does not request delivery, execute a recommendation, or imply user approval.

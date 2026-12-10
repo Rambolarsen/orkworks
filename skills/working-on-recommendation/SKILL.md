@@ -47,26 +47,26 @@ completion duty applies when your change implements an existing
 recommendation's improvement from any other starting point (an issue, a code
 review finding, or general maintenance): after your change is verified and
 before the PR reaches a terminal state, tie off that recommendation and
-reference its ID in the PR body. The completion endpoint is session-bound
-(`targetSessionId` must match `ORKWORKS_REPORT_TOKEN`'s session and the
-recommendation must be `Accepted`), so indirect work must first locate the
-matching active record and accept it from this session:
+reference its ID in the PR body. The completion endpoint binds the reporting
+session from its token. For an ordinary unbound Proposed recommendation, report already-verified work
+directly instead of accepting and injecting a fix prompt:
 
 ```bash
-# 1. Find the matching active recommendation (none matches → nothing to tie off)
+# 1. Find the matching active recommendation (none matches: nothing to tie off)
 curl --fail-with-body -H "Authorization: Bearer ${ORKWORKS_REPORT_TOKEN}" \
   "http://127.0.0.1:${ORKWORKS_PORT}/taskmaster/recommendations"
-# 2. Accept it from this session
+# 2. Report independently verified completion
 curl --fail-with-body -X POST \
-  "http://127.0.0.1:${ORKWORKS_PORT}/taskmaster/recommendations/${RECOMMENDATION_ID}/accept" \
+  "http://127.0.0.1:${ORKWORKS_PORT}/taskmaster/recommendations/${RECOMMENDATION_ID}/complete" \
   -H "Authorization: Bearer ${ORKWORKS_REPORT_TOKEN}" \
   -H "Content-Type: application/json" \
-  --data "{\"sessionId\":\"${ORKWORKS_SESSION_ID}\"}"
-# 3. Complete it (step 5 above)
+  --data '{"indirect":true,"summary":"Describe the verified disposition and checks."}'
 ```
 
-If the recommendation carries a `completionPacket`, the accept and complete
-requests must also include a `packetMutation` with the packet's current
-`revision`, `evidenceFingerprint`, and `approval.idempotencyKey` from the
-same `GET` payload. See
+If already Accepted by this session, use step 5 without indirect mode.
+Packet-backed accepted records require the current revision, evidence
+fingerprint and approval idempotency key from the authoritative GET. Proposed
+packet-backed or legacy assessment records are not eligible for indirect
+completion; report the blocked tie-off for owner resolution. Never fall back
+to accept when the installed sidecar does not support indirect completion. See
 [Taskmaster recommendation tie-off](../../docs/agents/development-workflow.md#taskmaster-recommendation-tie-off).

@@ -41,7 +41,10 @@ In current source builds, completed cards in **History** distinguish recorded
 completion from verification and measured benefit. Expand a card to see its
 record update time, available handling-session link and recorded packet checks
 for the captured snapshot. Completion-report text belongs to the handling
-session’s retained Activity checkpoints. A completed cleanup does not state
+session’s retained Activity checkpoints. In source builds with indirect
+completion support, an agent can record independently verified ordinary work
+without sending a new Fix with AI prompt; this remains an agent report, not
+user approval or proof of independent review. A completed cleanup does not state
 which originally flagged entries were applied or skipped. Later recurrence and
 readiness changes are not automatically attributed to a completion. In current
 source builds, a later recommendation in the same observation family can show

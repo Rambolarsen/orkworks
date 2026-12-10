@@ -1255,6 +1255,58 @@ impl SessionApplication {
             .await
     }
 
+    /// Completes an ordinary proposal after the reporting session independently
+    /// verified the work. This path intentionally never admits terminal input.
+    pub(crate) fn complete_indirect_recommendation(
+        &self,
+        id: &str,
+        session_id: &str,
+        token: &str,
+        summary: Option<String>,
+    ) -> Result<Option<Recommendation>, RecommendationCompleteError> {
+        let workspace_guard = self.state.workspace.lock().unwrap();
+        let workspace = workspace_guard
+            .as_ref()
+            .ok_or(RecommendationCompleteError::Conflict)?;
+        if !workspace
+            .metadata
+            .read_session(session_id)
+            .is_some_and(|metadata| {
+                metadata.lifecycle == "alive" && metadata.lifecycle_phase == "active"
+            })
+            || !self
+                .state
+                .sessions
+                .lock()
+                .unwrap()
+                .get(session_id)
+                .is_some_and(|handle| {
+                    handle.info.lifecycle == "alive" && handle.info.lifecycle_phase == "active"
+                })
+            || !crate::runtime::terminal_runtime::verify_workflow_report_token(session_id, token)
+        {
+            return Err(RecommendationCompleteError::Conflict);
+        }
+        let Some(existing) = workspace
+            .recommendation_store
+            .get(id)
+            .map_err(RecommendationCompleteError::Store)?
+        else {
+            return Ok(None);
+        };
+        self.require_advice_view(&existing)
+            .map_err(RecommendationCompleteError::Store)?;
+        let completed = workspace
+            .recommendation_store
+            .complete_indirect(id, session_id, chrono::Utc::now().to_rfc3339())
+            .map_err(RecommendationCompleteError::Store)?
+            .ok_or(RecommendationCompleteError::Conflict)?;
+        if existing.status != RecommendationStatus::Completed {
+            Self::record_recommendation_completion(workspace, &existing, session_id, summary)?;
+        }
+        Ok(Some(completed))
+    }
+
     /// Completes an accepted Taskmaster recommendation from the reporting
     /// capability owned by the session that received its fix prompt.
     pub(crate) fn complete_recommendation_with_packet(
@@ -1313,18 +1365,29 @@ impl SessionApplication {
                 .ok_or(RecommendationCompleteError::Conflict)?,
             (None, _) => return Err(RecommendationCompleteError::Conflict),
         };
+        Self::record_recommendation_completion(workspace, &existing, session_id, summary)?;
+        Ok(Some(completed))
+    }
+
+    fn record_recommendation_completion(
+        workspace: &WorkspaceState,
+        existing: &Recommendation,
+        session_id: &str,
+        summary: Option<String>,
+    ) -> Result<(), RecommendationCompleteError> {
+        let id = &existing.id;
         let event = metadata::Event {
             event_type: "taskmaster_fix_completed".into(),
             timestamp: iso_now(),
             status: "working".into(),
             observed_status: Some("working".into()),
             confidence: None,
-            summary: Some(completion_summary(&existing, summary)),
+            summary: Some(completion_summary(existing, summary)),
             source: Some("agent".into()),
             recommendation_id: Some(id.to_string()),
         };
         if let Err(error) = workspace.metadata.try_append_event(session_id, &event) {
-            if let Err(rollback_error) = workspace.recommendation_store.put(&existing) {
+            if let Err(rollback_error) = workspace.recommendation_store.put(existing) {
                 tracing::error!(
                     recommendation_id = %id,
                     %error,
@@ -1336,7 +1399,7 @@ impl SessionApplication {
                 crate::taskmaster::store::StoreError::Io(error),
             ));
         }
-        Ok(Some(completed))
+        Ok(())
     }
 
     /// Persists one Peon observation under one workspace snapshot.

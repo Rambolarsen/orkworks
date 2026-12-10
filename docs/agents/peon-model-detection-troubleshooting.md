@@ -327,8 +327,8 @@ support reaches installers only through normal update/release.
    known limitation in repository tooling or documentation is a valid
    resolution; do not modify recommendation or observation files directly.
    Tie off the matching recommendation through the sidecar API instead of
-   leaving it active — accept it from this session if needed, then complete
-   it with a summary stating the verified noise disposition (see the
+   leaving it active — report eligible indirect completion without accepting or delivering a prompt,
+   with a summary stating the verified noise disposition (see the
    Taskmaster recommendation tie-off rule in AGENTS.md) — so later
    evaluations do not resurface resolved work.
    If investigation instead finds a real, reproducible defect, follow the

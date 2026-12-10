@@ -51,3 +51,18 @@ invoked by the generated prompt.
   callback.
 - The local protocol and accepted Taskmaster spec gain a new completion route,
   event field, lifecycle transition, and discoverable repository skill.
+
+## Amendment — 2026-12-10 (#3167)
+
+Indirect work verified independently of a recommendation may use the existing
+completion route with `indirect: true` and a nonempty bounded summary. Its only
+new transition is an unbound Proposed ordinary improve_workflow recommendation
+without a completion packet, legacy assessment provenance or required approval
+straight to Completed, bound to the current live reporting session. This is
+an agent disposition report, not user acceptance or execution authority. It
+writes no PTY input. Same-session retry returns the existing completion; a
+different session cannot acquire it. The existing session-bound completion
+history and best-effort rollback rule apply; the two durable writes are not a
+crash-atomic transaction. Packet-backed proposals remain subject to genuine
+user approval; accepted packet completion retains its revision, evidence,
+approval and retry checks. No other status or recommendation type is eligible.
