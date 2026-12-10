@@ -623,7 +623,7 @@ fn disclosure_view<'a>(
 ) -> PeonDisclosureView<'a> {
     PeonDisclosureView {
         state: state_label,
-        dispatch_integration: "not-integrated",
+        dispatch_integration: "active",
         workspace: route.workspace_scope().canonical_path(),
         purpose: Purpose::Peon,
         provider: route.provider(),

@@ -231,6 +231,11 @@ test("release workflow smoke-tests Windows installers before upload", () => {
   );
   assert.equal(findStep(buildJob, "Smoke-test Windows installer").run, "pnpm smoke:windows-installer");
   assert.match(findStep(buildJob, "Smoke-test Windows installer").if, /matrix\.target == ['"]win['"]/);
+
+  const qualifyIndex = names.indexOf("Qualify packaged privacy recovery");
+  assert.ok(verifyIndex < qualifyIndex, "packaged privacy qualification must run after artifact verification");
+  assert.ok(qualifyIndex < uploadIndex, "packaged privacy qualification must run before artifact upload");
+  assert.match(findStep(buildJob, "Qualify packaged privacy recovery").run, /pnpm qualify:packaged-privacy/);
 });
 
 test("release workflow freezes and validates stable or nightly sources before signing", () => {

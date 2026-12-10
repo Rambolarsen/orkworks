@@ -12,7 +12,7 @@ export interface PrivacyGrantView {
   exclusions: string[];
   disclosureVersion: number;
 }
-export type PrivacyAuthorityView = { dispatchIntegration: "not-integrated" } & (
+export type PrivacyAuthorityView = { dispatchIntegration: "active" } & (
   { state: "stored"; revision: PrivacyRevision | null; locallyDenied: boolean; grants: PrivacyGrantView[] }
   | { state: "recovery-required"; pendingId: string }
   | { state: "corrupt"; recoveryToken: number[] }
@@ -41,7 +41,7 @@ export interface PeonDisclosureContextLimits {
 
 export interface PeonDisclosurePreview {
   state: "preview-only";
-  dispatchIntegration: "not-integrated";
+  dispatchIntegration: "active";
   workspace: string;
   purpose: "peon";
   provider: string;
@@ -57,7 +57,7 @@ export interface PeonDisclosurePreview {
 
 export interface PeonDisclosureReview {
   state: "review-ready";
-  dispatchIntegration: "not-integrated";
+  dispatchIntegration: "active";
   workspace: string;
   purpose: "peon";
   provider: string;
@@ -124,7 +124,7 @@ export interface TaskmasterPurposeDisclosure {
 
 export interface TaskmasterDisclosurePreview {
   state: "preview-only";
-  dispatchIntegration: "not-integrated";
+  dispatchIntegration: "active";
   workspace: string;
   manual: TaskmasterPurposeDisclosure | null;
   background: TaskmasterPurposeDisclosure | null;
@@ -132,7 +132,7 @@ export interface TaskmasterDisclosurePreview {
 
 export interface TaskmasterDisclosureReview extends TaskmasterPurposeDisclosure {
   state: "review-ready";
-  dispatchIntegration: "not-integrated";
+  dispatchIntegration: "active";
   workspace: string;
   expectedRevision: PrivacyRevision | null;
   reviewToken: number[];

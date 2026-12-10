@@ -1440,7 +1440,7 @@ fn peon_cli_disclosure_approval_and_live_admission_across_title_output_and_final
         assert_eq!(preview["model"], "cli-model-1");
         assert_eq!(preview["endpoint"], Value::Null);
         assert_eq!(preview["execution"], "unknown");
-        assert_eq!(preview["dispatchIntegration"], "not-integrated");
+        assert_eq!(preview["dispatchIntegration"], "active");
 
         let blocked_title = run_peon_title_for_caller(
             &state,

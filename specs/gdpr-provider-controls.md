@@ -298,7 +298,8 @@ to 512 paths / 16,384 bytes). Both manual and background retain existing
 downstream recommendation/workflow approval gates; disabling background
 evaluation (globally or per workspace) omits `background` while retaining
 `manual`. The preview exposes no raw prompts/files, fingerprints, approval
-tokens or grants, and reports `dispatchIntegration: "not-integrated"`.
+tokens or grants (originally reporting `dispatchIntegration: "not-integrated"`,
+now `"active"`).
 
 Taskmaster preference-revocation ordering runs inside `POST /settings/taskmaster`
 (`replace_settings_with_durable_reconcile`), under the Taskmaster settings
@@ -327,7 +328,7 @@ selecting exactly one purpose, `taskmaster_manual` or `taskmaster_background`,
 with no caller-supplied workspace, route, model, context level, exclusions, or
 limits) to return a single-use, TTL-bounded, memory-only review token and
 observed authority revision (`Cache-Control: no-store`, `state: "review-ready"`,
-`dispatchIntegration: "not-integrated"`). `POST /settings/privacy/authority`
+now `dispatchIntegration: "active"`). `POST /settings/privacy/authority`
 accepts fixed-purpose `approveTaskmasterManual` and `approveTaskmasterBackground`
 actions carrying only `expectedRevision` and `reviewToken`: each consumes its
 token once, enforces purpose and revision equality, and atomically writes the
@@ -341,8 +342,8 @@ and `mutatePrivacyAuthority` with `approveTaskmasterManual` / `approveTaskmaster
 and `PrivacyAuthoritySettings` UI expose the read-only Taskmaster preview and
 independent two-step explicit/automatic review and confirmation flow while
 validating exact sidecar bounds, queuing reviews behind desktop settings writes,
-keeping Peon desktop settings recovery scoped strictly to Peon, and reporting
-`dispatchIntegration: "not-integrated"`.
+keeping Peon desktop settings recovery scoped strictly to Peon (now reporting
+`dispatchIntegration: "active"`).
 
 Catalog and inference-trust preference-revocation ordering runs before durable
 publication under the existing catalog/trust mutation owners with
@@ -416,8 +417,7 @@ session reads and ending finalization continue. The Desktop session inspector
 surfaces `PeonSchedulerState::Blocked` (`privacy_*` reasons) outside debug
 metadata via a non-error `role="status"` notice (`peonPrivacyBlockedNotice`)
 that opens Settings -> Model providers directly for review/approval or recovery.
-`dispatchIntegration` remains `"not-integrated"` until packaged native recovery
-qualification is complete.
+Live Peon enforcement is now active (`dispatchIntegration: "active"`).
 
 The read-only desktop-main Peon disclosure preview derives the current
 retained workspace and exact applied/saved qualified Peon route (direct Ollama
@@ -432,8 +432,7 @@ available terminal output (output/final scan) or user instruction (title) even
 beyond the excerpt.
 These are content limits, not encoded HTTP byte counts; terminal data may
 contain private material. The preview does not expose prompt excerpts,
-fingerprints, a reusable approval token or grant issuance, and reports no
-dispatch integration.
+fingerprints, a reusable approval token or grant issuance.
 
 The desktop-main Peon reviewed-disclosure approval slice keeps the read-only
 preview endpoint unchanged and adds a two-step desktop-private approval flow:
@@ -450,9 +449,8 @@ then `settings`), and the innermost authority store commit, and durably writes
 the Peon grant while preserving unrelated purpose and workspace grants. Store
 revocations/recoveries and local denial fences invalidate pending reviews. The
 desktop-main bridge and Settings UI expose this two-step review and explicit
-confirmation flow while preserving the separate read-only preview, and
-`dispatchIntegration` remains `"not-integrated"` until packaged native recovery
-qualification is complete.
+confirmation flow while preserving the separate read-only preview (now with
+`dispatchIntegration: "active"`).
 
 Source-level live Taskmaster Brain analysis CLI disclosure, reviewed-disclosure
 approval, process-start admission, and post-send result-publication
@@ -484,12 +482,14 @@ manual (`Purpose::TaskmasterManual`) and automatic background
   persisting a `Running` run, returning non-failure `outcome: "blocked"` with
   typed `privacy_*` codes and zero spawns on denial. At spawn time,
   `TaskmasterAdmissionReceipt::admit_process_spawn` re-verifies workspace and
-  CLI executable outside locks, then acquires `HarnessStore -> PersistenceGuard
-  -> TaskmasterRuntime.data -> innermost Store::with_admission` around
-  `command.spawn()`. Before publishing recommendations or saving a snapshot,
-  `revalidate_for_publication` re-verifies the workspace, route, executable,
-  and exact grant revision; any mid-flight revocation or drift discards output
-  and records `BrainAnalysisRunState::Blocked` (`blockedReason:
+  CLI executable outside locks, then acquires `projection_lock -> HarnessStore
+  -> PersistenceGuard -> TaskmasterRuntime.data -> innermost
+  Store::with_admission` around `command.spawn()`. Before publishing
+  recommendations or saving a snapshot, `admit_publication` executes publication
+  under `projection_lock -> HarnessStore -> PersistenceGuard ->
+  TaskmasterRuntime.data -> innermost Store::with_admission` (via
+  `tokio::task::spawn_blocking`); any mid-flight revocation or drift discards
+  output and records `BrainAnalysisRunState::Blocked` (`blockedReason:
   "privacy_discarded_after_send"`, `error: None`, excluded from background
   cooldown).
 - The Desktop bridge (`electron/privacyAuthority.ts`, `src/privacyAuthority.ts`,
@@ -498,8 +498,37 @@ manual (`Purpose::TaskmasterManual`) and automatic background
   and render CLI Taskmaster disclosures and non-error `role="status"` blocked
   notices with direct navigation to Settings -> Model providers, refreshing
   availability on `orkworks:privacy-authority-changed`.
-`dispatchIntegration` remains `"not-integrated"` until packaged macOS and
-Windows native recovery qualification is complete.
+
+Packaged macOS and Windows native recovery qualification and active dispatch
+integration (`dispatchIntegration: "active"`) are now implemented:
+- `privacy_authority/storage.rs` safely creates a missing immediate
+  `~/.orkworks` directory under an existing canonical/anchored grandparent on
+  fresh macOS/Linux (`0700`) and Windows NTFS (`child_inherited` without
+  following reparse points) installs while still failing closed on missing
+  grandparents or symlinked/non-directory parents.
+- `apps/desktop/scripts/qualifyPackagedPrivacyRecovery.mjs` (`pnpm
+  qualify:packaged-privacy`) qualifies the real packaged Electron binary
+  (`OrkWorks.app/Contents/MacOS/OrkWorks` / `win-unpacked/OrkWorks.exe`,
+  loading compiled `dist-electron/settingsMemory.js` and
+  `dist-electron/privacyAuthority.js` from `resources/app.asar` and probing
+  native `fs-ext`) against the real packaged `--release` Rust sidecar
+  (`orkworksd` / `orkworksd.exe`) across fresh install, upgrade stale-backup
+  recovery (`invalid` and `missing` primary with injected publication failure
+  and retry), ordinary-startup grant preservation, global revocation, and
+  native local custody verification (`0700`/`0600` owner-only on macOS;
+  protected single-user-SID NTFS DACL on Windows).
+- PR CI (`.github/workflows/pr-ci.yml` `packaged-privacy-qualification` matrix
+  on `macos-15` arm64 and `windows-latest` x64) qualifies unsigned packaged
+  app bundles on privacy/settings/packaging changes, and `.github/workflows/release.yml`
+  runs `pnpm qualify:packaged-privacy` against the signed/notarized macOS and
+  Authenticode-signed Windows packaged artifacts prior to release upload.
+- Sidecar authority/disclosure endpoints and Desktop bridge parsers now emit
+  and require `dispatchIntegration: "active"`, and `PrivacyAuthoritySettings.tsx`
+  reflects live enforcement across Peon and Taskmaster while truthfully stating
+  that revocation stops future sends and discards in-flight results without
+  recalling already-sent data. Independent provider terms and operator/legal
+  release gates remain tracked under #2171, and out-of-band profile rollback
+  remains a documented custody limitation.
 
 
 ## Dispatch admission
@@ -523,10 +552,10 @@ in `providers.rs` (`invoke_taskmaster_definition`,
 `invoke_registered_codex_taskmaster_prompt`) are restricted to `#[cfg(test)]`
 (and dead `invoke_native_taskmaster_prompt_controlled` is removed) so no
 unguarded production Taskmaster inference path remains in `ProviderManager`.
-Live CLI privacy admission for `taskmaster/brain_analysis.rs` is now wired
-through `privacy_authority::taskmaster_dispatch`; packaged macOS and Windows
-native recovery qualification remains the gate before lifting
-`dispatchIntegration: "not-integrated"`. Native/custom process
+Live CLI privacy admission for `taskmaster/brain_analysis.rs` is wired through
+`privacy_authority::taskmaster_dispatch`, and packaged macOS/Windows native
+recovery qualification (`apps/desktop/scripts/qualifyPackagedPrivacyRecovery.mjs`)
+is wired in PR CI and `release.yml` with `dispatchIntegration: "active"`. Native/custom process
 and Ollama HTTP paths have existing dispatch-gate callbacks. Compose the privacy
 claim into those existing gates instead of replacing knowledge, adapter,
 cancellation, workspace, provider or input-revision checks; avoid an alternate

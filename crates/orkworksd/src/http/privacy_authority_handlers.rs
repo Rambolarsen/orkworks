@@ -286,12 +286,12 @@ fn inspect(store: &Store) -> Result<Value, Error> {
     match store.inspect() {
         Ok(snapshot) => Ok(view(store, snapshot)),
         Err(Error::RecoveryRequired(id)) => Ok(json!({
-            "dispatchIntegration": "not-integrated",
+            "dispatchIntegration": "active",
             "state": "recovery-required",
             "pendingId": id.to_string(),
         })),
         Err(Error::Invalid) => Ok(json!({
-            "dispatchIntegration": "not-integrated",
+            "dispatchIntegration": "active",
             "state": "corrupt",
             "recoveryToken": store.inspect_corruption()?,
         })),
@@ -364,7 +364,7 @@ fn view(store: &Store, snapshot: Snapshot) -> Value {
         })
         .collect();
     json!({
-        "dispatchIntegration": "not-integrated",
+        "dispatchIntegration": "active",
         "state": "stored",
         "revision": snapshot.revision,
         "locallyDenied": store.locally_denied(),

@@ -531,7 +531,7 @@ async fn management_route_requires_desktop_and_removes_exact_grant() {
     assert!(independent.capture(&a).unwrap().is_some());
     let (status, view) = send("GET", desktop, Value::Null).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(view["dispatchIntegration"], "not-integrated");
+    assert_eq!(view["dispatchIntegration"], "active");
     assert_eq!(view["grants"].as_array().unwrap().len(), 2);
     assert!(!view.to_string().contains("fingerprint"));
     assert!(!view.to_string().contains(&"a".repeat(64)));
@@ -802,7 +802,7 @@ fn adopted_peon_route_child() {
             let bytes = to_bytes(response.into_body(), 16 * 1024).await.unwrap();
             let preview: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(preview["state"], "preview-only");
-            assert_eq!(preview["dispatchIntegration"], "not-integrated");
+            assert_eq!(preview["dispatchIntegration"], "active");
             assert_eq!(preview["workspace"], route.workspace_scope().canonical_path());
             assert_eq!(preview["model"], "synthetic-model");
             assert_eq!(preview["endpoint"], "http://127.0.0.1:11434");
@@ -1412,7 +1412,7 @@ fn peon_consent_approval_child() {
             assert_eq!(review_status, StatusCode::OK);
             assert_eq!(review_cc.as_deref(), Some("no-store"));
             assert_eq!(review["state"], "review-ready");
-            assert_eq!(review["dispatchIntegration"], "not-integrated");
+            assert_eq!(review["dispatchIntegration"], "active");
             assert_eq!(review["expectedRevision"], Value::Null);
             assert_eq!(review["reviewToken"].as_array().unwrap().len(), 32);
             for field in [
@@ -1517,7 +1517,7 @@ fn peon_consent_approval_child() {
             assert_eq!(approve_status, StatusCode::OK);
             assert_eq!(approve_cc.as_deref(), Some("no-store"));
             assert_eq!(approved["state"], "stored");
-            assert_eq!(approved["dispatchIntegration"], "not-integrated");
+            assert_eq!(approved["dispatchIntegration"], "active");
             assert_eq!(approved["locallyDenied"], false);
             assert!(approved["revision"].is_array());
             let grants = approved["grants"].as_array().unwrap();
@@ -2165,4 +2165,60 @@ fn peon_locked_approval_and_preference_change_serialize_without_stale_grant() {
     // model, and unrelated Taskmaster grants remain intact.
     assert_eq!(independent.capture(&peon), Ok(None));
     assert!(independent.capture(&manual).unwrap().is_some());
+}
+
+#[test]
+fn fresh_install_creates_missing_immediate_orkworks_root_and_rejects_deep_or_symlink_parent() {
+    let temp = tempfile::tempdir().unwrap();
+    let fresh_user_data = temp.path().join(".orkworks");
+    assert!(!fresh_user_data.exists());
+
+    let store = Store::new(fresh_user_data.clone());
+    let initial = store
+        .inspect()
+        .expect("fresh install with missing ~/.orkworks should initialize empty authority");
+    assert_eq!(initial.revision, None);
+    assert!(initial.grants.is_empty());
+
+    let peon = binding("fresh-install-workspace", Purpose::Peon);
+    let approved = store
+        .approve(None, peon.clone())
+        .expect("fresh install approve should succeed");
+    assert_eq!(approved.grants.len(), 1);
+    assert_eq!(store.capture(&peon).unwrap().is_some(), true);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let privacy_dir = fresh_user_data.join("privacy");
+        let mode = std::fs::symlink_metadata(&privacy_dir).unwrap().mode() & 0o777;
+        assert_eq!(mode, 0o700, "privacy directory must be owner-only 0700");
+        let doc_mode = std::fs::symlink_metadata(privacy_dir.join(DOCUMENT))
+            .unwrap()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            doc_mode, 0o600,
+            "authority document must be owner-only 0600"
+        );
+    }
+
+    // Missing grandparent must still fail closed (never recursively mkdir arbitrary trees).
+    let deep_missing = Store::new(temp.path().join("missing-parent").join(".orkworks"));
+    assert_eq!(deep_missing.inspect(), Err(Error::Unavailable));
+
+    // Regular file at ~/.orkworks must fail closed.
+    let file_parent = temp.path().join("file-parent");
+    std::fs::write(&file_parent, b"not-a-directory").unwrap();
+    assert_eq!(Store::new(file_parent).inspect(), Err(Error::Unavailable));
+
+    // Symlink at ~/.orkworks must fail closed on Unix.
+    #[cfg(unix)]
+    {
+        let target = temp.path().join("symlink-target");
+        std::fs::create_dir(&target).unwrap();
+        let link = temp.path().join("symlink-parent");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert_eq!(Store::new(link).inspect(), Err(Error::Unavailable));
+    }
 }

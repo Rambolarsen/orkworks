@@ -342,7 +342,7 @@ fn taskmaster_disclosure_preview_child() {
             ])
         );
         assert_eq!(preview["state"], "preview-only");
-        assert_eq!(preview["dispatchIntegration"], "not-integrated");
+        assert_eq!(preview["dispatchIntegration"], "active");
         assert_eq!(preview["workspace"], workspace_key);
         assert_eq!(preview["background"], Value::Null);
         let manual = &preview["manual"];
@@ -1362,7 +1362,7 @@ fn taskmaster_consent_approval_child() {
             ])
         );
         assert_eq!(review["state"], "review-ready");
-        assert_eq!(review["dispatchIntegration"], "not-integrated");
+        assert_eq!(review["dispatchIntegration"], "active");
         assert_eq!(review["workspace"], workspace_key);
         assert_eq!(review["purpose"], "taskmaster_manual");
         assert_eq!(review["automatic"], false);
@@ -1488,7 +1488,7 @@ fn taskmaster_consent_approval_child() {
         .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(cache_control.as_deref(), Some("no-store"));
-        assert_eq!(approved["dispatchIntegration"], "not-integrated");
+        assert_eq!(approved["dispatchIntegration"], "active");
         assert_eq!(approved["grants"].as_array().unwrap().len(), 1);
         let grant = &approved["grants"][0];
         assert_eq!(grant["purpose"], "taskmaster_manual");
@@ -2121,7 +2121,7 @@ fn taskmaster_cli_disclosure_preview_and_reviewed_approval_for_codex_and_claude(
     // Preview exposes manual CLI disclosure and omits background when backgroundBrainAnalysis == false.
     let preview = preview_taskmaster(&state).expect("codex CLI disclosure preview");
     assert_eq!(preview["state"], "preview-only");
-    assert_eq!(preview["dispatchIntegration"], "not-integrated");
+    assert_eq!(preview["dispatchIntegration"], "active");
     assert_eq!(preview["workspace"], canonical.to_str().unwrap());
     assert!(preview["background"].is_null());
     let manual = &preview["manual"];

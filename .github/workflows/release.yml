@@ -384,6 +384,10 @@ jobs:
           WIN_EXPECTED_PUBLISHER: ${{ vars.WIN_EXPECTED_PUBLISHER }}
           ORKWORKS_INSTALLER_SMOKE_DIR: ${{ runner.temp }}\orkworks-installer-smoke-${{ github.run_id }}-${{ github.run_attempt }}
 
+      - name: Qualify packaged privacy recovery
+        working-directory: apps/desktop
+        run: pnpm qualify:packaged-privacy -- --build-id "${{ needs.preflight.outputs.source_sha }}"
+
       - name: Generate release checksums
         working-directory: apps/desktop
         run: pnpm checksum:release

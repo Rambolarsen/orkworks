@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { installPrivacyAuthorityIpc, revokePeonBeforePreferenceChange } from "../electron/privacyAuthority.ts";
 
 const revision = Array.from({length: 16}, (_, i) => i === 6 ? 64 : i === 8 ? 128 : i);
-const stored = { dispatchIntegration: "not-integrated", state: "stored", revision: null, locallyDenied: false, grants: [] };
+const stored = { dispatchIntegration: "active", state: "stored", revision: null, locallyDenied: false, grants: [] };
 const mutated = {...stored, revision};
 function fixture(response: unknown = undefined, changeAt?: "queue" | "fetch", assertPeonSettingsRestored = () => {}) {
   const handlers = new Map<string, (event: unknown, ...args: unknown[]) => Promise<unknown>>();
@@ -85,8 +85,9 @@ test("trusted response projection preserves stored or recovery state without fin
     {...grant, context: "source_code"},
     {...grant, exclusions: ["private.md"]},
   ]) await assert.rejects(fixture({...view, grants: [invalid]}).invoke("get-privacy-authority"), /Invalid privacy authority response/);
+  await assert.rejects(fixture({...view, dispatchIntegration: "not-integrated"}).invoke("get-privacy-authority"), /Invalid privacy authority response/);
   await assert.rejects(fixture({...view, grants: [grant, grant]}).invoke("get-privacy-authority"), /Invalid privacy authority response/);
-  for (const recovery of [{ dispatchIntegration: "not-integrated", state:"recovery-required", pendingId }, {dispatchIntegration:"not-integrated",state:"corrupt",recoveryToken }]) {
+  for (const recovery of [{ dispatchIntegration: "active", state:"recovery-required", pendingId }, {dispatchIntegration:"active",state:"corrupt",recoveryToken }]) {
     assert.deepEqual(await fixture({...recovery,rawFile:"private"}).invoke("get-privacy-authority"), recovery);
   }
 });
@@ -106,7 +107,7 @@ test("stale queued mutation, stale response and aborted generation do not report
 test("a mutation cannot acknowledge recovery-state output or a stale response body", async () => {
   const action = {action:"revokeAll", expectedRevision:null};
   await assert.rejects(fixture(stored).invoke("mutate-privacy-authority", action), /Invalid privacy authority response/);
-  await assert.rejects(fixture({dispatchIntegration:"not-integrated",state:"recovery-required",pendingId}).invoke("mutate-privacy-authority", action), /Invalid privacy authority response/);
+  await assert.rejects(fixture({dispatchIntegration:"active",state:"recovery-required",pendingId}).invoke("mutate-privacy-authority", action), /Invalid privacy authority response/);
   let f: ReturnType<typeof fixture>;
   let cancelled = false;
   const body = new ReadableStream<Uint8Array>({
@@ -123,7 +124,7 @@ test("a mutation cannot acknowledge recovery-state output or a stale response bo
 
 const peonPreview = {
   state: "preview-only",
-  dispatchIntegration: "not-integrated",
+  dispatchIntegration: "active",
   workspace: "/synthetic/workspace",
   purpose: "peon",
   provider: "ollama",
@@ -206,7 +207,7 @@ test("peon disclosure preview and review accept CLI providers with null endpoint
 test("peon disclosure preview rejects malformed shapes, non-canonical endpoints, and HTTP/size/generation failures", async () => {
   for (const invalid of [
     { ...peonPreview, state: "stored" },
-    { ...peonPreview, dispatchIntegration: "active" },
+    { ...peonPreview, dispatchIntegration: "not-integrated" },
     { ...peonPreview, purpose: "taskmaster_manual" },
     { ...peonPreview, provider: "codex" },
     { ...peonPreview, provider: "", endpoint: null },
@@ -352,7 +353,7 @@ test("peon disclosure review rejects malformed responses, HTTP/size failures, an
   for (const invalid of [
     { ...peonReview, state: "preview-only" },
     { ...peonReview, state: "stored" },
-    { ...peonReview, dispatchIntegration: "active" },
+    { ...peonReview, dispatchIntegration: "not-integrated" },
     { ...peonReview, expectedRevision: undefined },
     { ...peonReview, expectedRevision: [1, 2, 3] },
     { ...peonReview, expectedRevision: sparseRev },
@@ -549,14 +550,14 @@ const taskmasterBackgroundDisclosure = {
 };
 const taskmasterPreview = {
   state: "preview-only",
-  dispatchIntegration: "not-integrated",
+  dispatchIntegration: "active",
   workspace: "/tm-workspace",
   manual: taskmasterManualDisclosure,
   background: taskmasterBackgroundDisclosure,
 };
 const taskmasterManualReview = {
   state: "review-ready",
-  dispatchIntegration: "not-integrated",
+  dispatchIntegration: "active",
   workspace: "/tm-workspace",
   ...taskmasterManualDisclosure,
   expectedRevision: revision,
@@ -564,7 +565,7 @@ const taskmasterManualReview = {
 };
 const taskmasterBackgroundReview = {
   state: "review-ready",
-  dispatchIntegration: "not-integrated",
+  dispatchIntegration: "active",
   workspace: "/tm-workspace",
   ...taskmasterBackgroundDisclosure,
   expectedRevision: null,
@@ -595,6 +596,7 @@ test("taskmaster disclosure preview uses fixed desktop-main route, validates exa
   for (const invalid of [
     null,
     { ...taskmasterPreview, state: "stored" },
+    { ...taskmasterPreview, dispatchIntegration: "not-integrated" },
     { ...taskmasterPreview, dispatchIntegration: "integrated" },
     { ...taskmasterPreview, manual: null, background: null },
     { ...taskmasterPreview, extraField: true },
@@ -663,6 +665,7 @@ test("prepare-taskmaster-disclosure-review validates purpose strictly, queues be
   for (const invalid of [
     null,
     { ...taskmasterManualReview, state: "preview-only" },
+    { ...taskmasterManualReview, dispatchIntegration: "not-integrated" },
     { ...taskmasterManualReview, purpose: "taskmaster_background", automatic: true },
     { ...taskmasterManualReview, expectedRevision: [1, 2, 3] },
     { ...taskmasterManualReview, reviewToken: Array(31).fill(1) },
@@ -772,7 +775,7 @@ const taskmasterCliBackgroundDisclosure = {
 test("taskmaster disclosure preview and review accept CLI Brain analysis routes with null endpoint and reject invalid CLI bounds", async () => {
   const cliPreview = {
     state: "preview-only" as const,
-    dispatchIntegration: "not-integrated" as const,
+    dispatchIntegration: "active" as const,
     workspace: "/tm-cli-workspace",
     manual: taskmasterCliManualDisclosure,
     background: taskmasterCliBackgroundDisclosure,
@@ -793,7 +796,7 @@ test("taskmaster disclosure preview and review accept CLI Brain analysis routes 
 
   const cliManualReview = {
     state: "review-ready" as const,
-    dispatchIntegration: "not-integrated" as const,
+    dispatchIntegration: "active" as const,
     workspace: "/tm-cli-workspace",
     ...taskmasterCliManualDisclosure,
     expectedRevision: revision,

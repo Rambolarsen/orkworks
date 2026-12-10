@@ -52,10 +52,43 @@ mod platform {
 
     impl Owner {
         pub(crate) fn acquire(root: &Path) -> io::Result<Self> {
-            let parent = fs::canonicalize(
-                root.parent()
-                    .ok_or_else(|| invalid("Privacy root has no parent"))?,
-            )?;
+            let raw_parent = root
+                .parent()
+                .ok_or_else(|| invalid("Privacy root has no parent"))?;
+            // On a fresh install `~/.orkworks` may not exist yet before the
+            // first workspace is opened. Create only that single immediate
+            // parent under an existing canonical grandparent, never traversing
+            // a symlink at `raw_parent`.
+            let parent = match fs::symlink_metadata(raw_parent) {
+                Ok(metadata) => {
+                    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                        return Err(invalid("Privacy authority parent is not a directory"));
+                    }
+                    fs::canonicalize(raw_parent)?
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    let grandparent = fs::canonicalize(
+                        raw_parent
+                            .parent()
+                            .ok_or_else(|| invalid("Privacy parent has no grandparent"))?,
+                    )?;
+                    let parent_name = raw_parent
+                        .file_name()
+                        .ok_or_else(|| invalid("Privacy parent has no name"))?;
+                    let parent_path = grandparent.join(parent_name);
+                    match fs::DirBuilder::new().mode(0o700).create(&parent_path) {
+                        Ok(()) => crate::durable_file::sync_directory(&grandparent)?,
+                        Err(create_err) if create_err.kind() == io::ErrorKind::AlreadyExists => {}
+                        Err(create_err) => return Err(create_err),
+                    }
+                    let created_meta = fs::symlink_metadata(&parent_path)?;
+                    if created_meta.file_type().is_symlink() || !created_meta.is_dir() {
+                        return Err(invalid("Privacy authority parent is not a directory"));
+                    }
+                    fs::canonicalize(&parent_path)?
+                }
+                Err(error) => return Err(error),
+            };
             let path = parent.join(
                 root.file_name()
                     .ok_or_else(|| invalid("Privacy root has no name"))?,
@@ -182,7 +215,39 @@ mod platform {
             let parent = root
                 .parent()
                 .ok_or_else(|| invalid("Privacy root has no parent"))?;
-            let anchor = Anchor::open(parent)?;
+            // On a fresh Windows install `%USERPROFILE%\.orkworks` may not
+            // exist yet before a workspace is opened. Create only that single
+            // immediate directory under an anchored NTFS grandparent without
+            // following reparse points, then re-anchor `parent`.
+            let anchor = match Anchor::open(parent) {
+                Ok(anchor) => anchor,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    let grandparent = parent
+                        .parent()
+                        .ok_or_else(|| invalid("Privacy parent has no grandparent"))?;
+                    let parent_name = parent
+                        .file_name()
+                        .ok_or_else(|| invalid("Privacy parent has no name"))?;
+                    let grandparent_anchor = Anchor::open(grandparent)?;
+                    match crate::windows_fs::child_inherited(
+                        grandparent_anchor.directory(),
+                        parent_name,
+                        true,
+                        windows_sys::Win32::Storage::FileSystem::FILE_LIST_DIRECTORY
+                            | windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES
+                            | windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE,
+                        true,
+                        windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ
+                            | windows_sys::Win32::Storage::FileSystem::FILE_SHARE_WRITE,
+                    ) {
+                        Ok(_created) => {}
+                        Err(create_err) if create_err.kind() == io::ErrorKind::AlreadyExists => {}
+                        Err(create_err) => return Err(create_err),
+                    }
+                    Anchor::open(parent)?
+                }
+                Err(error) => return Err(error),
+            };
             let acl = PrivateAcl::current_user()?;
             let name = root
                 .file_name()

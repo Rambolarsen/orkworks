@@ -374,6 +374,7 @@ jobs:
       windows_docs_changed: ${{ steps.filter.outputs.windows_docs }}
       windows_inference_changed: ${{ steps.filter.outputs.windows_inference }}
       windows_ownership_changed: ${{ steps.filter.outputs.windows_ownership }}
+      packaged_privacy_changed: ${{ steps.filter.outputs.packaged_privacy }}
       relevant_code_changed: ${{ steps.filter.outputs.desktop == 'true' || steps.filter.outputs.rust == 'true' || steps.filter.outputs.windows_ownership == 'true' }}
     steps:
       - uses: actions/checkout@v4
@@ -730,6 +731,85 @@ jobs:
         run: cargo test --locked --manifest-path crates/process-ownership-fixture/Cargo.toml --lib
       - name: Run native Windows Job Object proof
         run: cargo test --locked --manifest-path crates/process-ownership-fixture/Cargo.toml --test windows_job
+
+  packaged-privacy-qualification:
+    name: Packaged privacy recovery (${{ matrix.target }}-${{ matrix.arch }})
+    needs: changes
+    if: needs.changes.outputs.packaged_privacy_changed == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: mac
+            arch: arm64
+          - os: windows-latest
+            target: win
+            arch: x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "12.18.0"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/orkworksd
+
+      - name: Install desktop dependencies
+        working-directory: apps/desktop
+        run: pnpm install --frozen-lockfile
+
+      - name: Build release sidecar
+        run: cargo build --locked --release --manifest-path crates/orkworksd/Cargo.toml
+
+      - name: Build desktop application
+        working-directory: apps/desktop
+        run: pnpm build
+
+      - name: Package unsigned macOS app bundle for qualification
+        if: matrix.target == 'mac'
+        working-directory: apps/desktop
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: >-
+          pnpm exec electron-builder --mac --arm64 --dir --publish never
+          --config.mac.forceCodeSigning=false --config.mac.notarize=false
+
+      - name: Package unsigned Windows app bundle for qualification
+        if: matrix.target == 'win'
+        working-directory: apps/desktop
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: >-
+          pnpm exec electron-builder --win --x64 --dir --publish never
+          --config.win.forceCodeSigning=false
+
+      - name: Qualify packaged fresh and upgrade native recovery
+        working-directory: apps/desktop
+        run: >-
+          pnpm qualify:packaged-privacy --
+          --build-id "${{ github.sha }}"
+          --output-json "$RUNNER_TEMP/packaged-privacy-qualification-${{ matrix.target }}-${{ matrix.arch }}.json"
+        shell: bash
+
+      - name: Upload packaged qualification receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: packaged-privacy-qualification-${{ matrix.target }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/packaged-privacy-qualification-${{ matrix.target }}-${{ matrix.arch }}.json
+          if-no-files-found: error
 
   noop:
     name: No relevant code changes
