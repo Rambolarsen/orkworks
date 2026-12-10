@@ -87,8 +87,13 @@ uses recoverable identity-bound progress and existing evidence owners.
 
 No automatic replay pruning, retention-default change, native tool storage change,
 repository backup, process adoption or live session restart is part of migration.
-[#1249](https://github.com/Rambolarsen/orkworks/issues/1249) separately proposes
-bulk replay retention. Recommendations, workflow observations, capacity,
+[#1249](https://github.com/Rambolarsen/orkworks/issues/1249) separately tracks
+[owner-accepted replay retention policy](../docs/superpowers/specs/2026-11-30-terminal-replay-retention-design.md#scoped-owner-policy-acceptance--2026-12-10):
+opt-in, default off, only eligible Closed-session raw replay, active/archived/
+Favorite and evidence protection, and a read-only storage impact preview before
+enabling. Session history and native resume references remain. Technical
+recovery, schema, backup and rollout gates remain separate; this policy does
+not authorize deletion or change the preservation-first migration. Recommendations, workflow observations, capacity,
 readiness, installation settings and separately gated hierarchy storage retain
 their existing authorities; backups may capture their files without migrating
 their logical ownership.

@@ -434,7 +434,7 @@ Dated design records; these do not establish current product behavior.
 
 - [Qualify Copilot SDK for focused plan review](2026-11-30-copilot-sdk-plan-review-qualification-design.md) — Proposed SDK versus CLI comparison for one plan question, including input, permissions, results, and cancellation.
 
-- [Separate terminal replay retention and storage impact preview](2026-11-30-terminal-replay-retention-design.md) — Proposed opt-in raw replay expiry for ended sessions, with protected evidence, crash recovery, and a read-only impact preview.
+- [Separate terminal replay retention and storage impact preview](2026-11-30-terminal-replay-retention-design.md) — Owner-accepted opt-in, default-off raw replay expiry policy for eligible Closed sessions; technical recovery and implementation remain gated.
 
 - [Recover interrupted New session drafts](2026-12-02-session-creation-draft-recovery-design.md) — Accepted workspace-scoped memory-only recovery after an interrupted Start; implementation tracked by #1009.
 
