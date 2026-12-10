@@ -9297,7 +9297,7 @@ mod tests {
         assert_eq!(persisted.cwd, created.cwd);
         assert_eq!(
             PathBuf::from(persisted.repo_root.unwrap()),
-            new.path().canonicalize().unwrap()
+            repo.workdir().unwrap().to_path_buf()
         );
         assert_eq!(persisted.dirty, Some(true));
         assert_eq!(persisted.changed_files, Some(1));
