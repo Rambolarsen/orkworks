@@ -10,13 +10,12 @@ status: stable
 
 Follow-up to [#1222](https://github.com/Rambolarsen/orkworks/issues/1222),
 [ADR 0075](../../adr/0075-responsive-pty-input-delivery.md) and
-[ADR 0102](../../adr/0102-terminal-projection-input-fence.md). **Accepted design, not implemented.**
+[ADR 0102](../../adr/0102-terminal-projection-input-fence.md). **Accepted design; source implementation and synthetic proof delivered, live qualification pending.**
 On 2026-12-10 the owner replied “keep going” to the concrete design at
 `97f2bcc4` and the disclosed visible-before-sync
 tradeoff ([acceptance receipt](https://github.com/Rambolarsen/orkworks/issues/1222#issuecomment-7594312252)).
 The existing contracts remain authoritative except for the narrowly accepted
-exception recorded in the ADR amendments. Dependent code and qualification
-remain pending.
+exception recorded in the ADR amendments. The [source implementation evidence](../../validation/terminal-input-bookkeeping-timing.md#plain-input-directory-sync-implementation--2026-12-10) records the deterministic and comparative proof; full verification/review and live qualification are separate.
 
 ## Outcome and evidence
 
@@ -137,7 +136,7 @@ capability, user-facing setting or automatic retry.
 - [x] Owner accepted the precise deferred visibility/durability exception
   and first-slice profile above. ADR 0075/0102 record the scoped exception;
   other mutation contracts remain unchanged.
-- [ ] TDD a deterministic real accepted-input owner regression using the
+- [x] TDD a deterministic real accepted-input owner regression using the
   existing `atomic_write` fault/pause fixture: block A's exact directory
   sync after visible publication; B's real synthetic writer receives and
   settles while A remains blocked. A's second input does not reach the
@@ -145,7 +144,7 @@ capability, user-facing setting or automatic retry.
   explicitly coordinate stages and assert exact revisions, payload-free
   timing diagnostics, no auth/attention/summary/label/queue changes, and
   no duplicate sends. Use an external bounded test watchdog for red.
-- [ ] Deliver the minimal typed publication/owned-directory sync receipt
+- [x] Deliver the minimal typed publication/owned-directory sync receipt
   in `metadata/session_transactions.rs` and `metadata/atomic_write.rs`
   (or the existing anchored directory primitive), with the narrow topic
   decision in `session_application.rs` and receipt consumption in
@@ -155,7 +154,7 @@ capability, user-facing setting or automatic retry.
   descriptor and old-root identity before replacement; if the available
   helpers cannot safely provide that binding, stop and review rather than
   falling back to a deferred pathname.
-- [ ] Deterministic controls for: stable plain write versus label seeding,
+- [x] Deterministic controls for: stable plain write versus label seeding,
   captured summary, attention transition, sensitive input, reset, nonlocal
   or unsupported store, missing/retired runtime and rejected writer ACK;
   competing record/epoch writes preserve current ordering at publication;
@@ -184,13 +183,9 @@ for plain writes); state changes 2 (same bytes/revision, new post-rename
 visibility interval); reversibility 1 (code revert and owner-controlled
 restart, no data conversion); uncertainty 3 (descriptor binding and
 benefit need concrete TDD/prototype). Total 12/25, judgment not an approval
-threshold. **Accepted design; implementation qualification remains Investigate:**
-The scope and visibility exception are owner-approved; the descriptor
-and deterministic proof remain required before claiming supported behavior.
+threshold. **Accepted design; synthetic source qualification obtained:**
+The scope and visibility exception are owner-approved; the source candidate passed the directed descriptor and owner tests.
 The fresh-context reviewer could not start because its Codex host executable was absent; no independent
 local review verdict is claimed. The source-based pass identified exact
 parent binding, the post-rename visibility window and same-owner
-settlement as the material risks and explicitly gates them above. Hosted
-artifact review cannot establish the future concurrency/IO proof. No
-implementation, native activation or performance result is established by
-this document. Keep #1222 open.
+settlement as the material risks and explicitly gates them above. Hosted artifact review of the design did not substitute for the runtime tests. Live activation or performance qualification is not established. Keep #1222 open.

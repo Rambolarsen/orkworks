@@ -480,20 +480,23 @@ fn record_input_after_delivery(
     id: &str,
     pending: Option<&PendingTerminalInput>,
     result: &Result<(), ()>,
+    allow_deferred_sync: bool,
     #[cfg(test)] diag: Option<&crate::runtime::session_runtime::InputOwnerDiagnostics>,
-) {
+) -> Option<metadata::session_transactions::PlainInputDirectorySync> {
     if let Some(input) = pending {
         if result.is_ok() {
-            let _ = record_terminal_input_impl(
+            let sync = record_terminal_input_impl(
                 state,
                 id,
                 &input.data,
                 Some(input.is_sensitive),
                 Some(input.output_boundary),
                 input.summary.as_ref(),
+                allow_deferred_sync && !input.identity_reset_prepared,
                 #[cfg(test)]
                 diag,
-            );
+            )
+            .and_then(|recorded| recorded.deferred_sync);
             if input.identity_reset_prepared {
                 #[cfg(test)]
                 if let Some(diag) = diag {
@@ -502,6 +505,7 @@ fn record_input_after_delivery(
                 crate::session_application::SessionApplication::new(state.clone())
                     .commit_prompt_identity_reset_after_input(id);
             }
+            return sync;
         } else if input.identity_reset_prepared {
             #[cfg(test)]
             if let Some(diag) = diag {
@@ -512,6 +516,7 @@ fn record_input_after_delivery(
             application.cancel_prompt_identity_reset(id);
         }
     }
+    None
 }
 
 fn capture_pending_terminal_input(
@@ -717,6 +722,7 @@ fn record_peon_input_side_effects(
         Some(is_sensitive),
         Some(output_boundary),
         None,
+        false,
         None,
     );
 }
@@ -882,7 +888,7 @@ async fn submit_input_with_admission(
                 // Once sent, even an erroneous callback result cannot prove
                 // rejection. The writer remains the delivery authority.
                 if effect.is_some() {
-                    record_input_after_delivery(&worker_state, &worker_id, Some(&pending), &Err(()), #[cfg(test)] None);
+                    let _ = record_input_after_delivery(&worker_state, &worker_id, Some(&pending), &Err(()), false, #[cfg(test)] None);
                     return Err(());
                 }
                 if admitted.is_err() {
@@ -913,7 +919,7 @@ async fn submit_input_with_admission(
         if let Err(error) = tokio::task::spawn_blocking(move || {
             #[cfg(test)]
             let _bookkeeping_guard = StageExitGuard::enter_bookkeeping(&bookkeeping_diag);
-            with_current_runtime_input_fenced(
+            let deferred_sync = with_current_runtime_input_fenced(
                 &worker_state,
                 &worker_id,
                 &identity,
@@ -929,9 +935,17 @@ async fn submit_input_with_admission(
                     bookkeeping_diag.set_stage(
                         crate::runtime::session_runtime::InputOwnerStage::BookkeepingApplyingEffects,
                     );
-                    record_input_after_delivery(&worker_state, &worker_id, Some(&pending), &result, #[cfg(test)] Some(&bookkeeping_diag));
+                    record_input_after_delivery(&worker_state, &worker_id, Some(&pending), &result, true, #[cfg(test)] Some(&bookkeeping_diag))
                 },
-            );
+            ).flatten();
+            // The exact directory receipt is consumed only after all shared
+            // guards have been released, while the original async input owner
+            // still holds its per-runtime gate and slot.
+            if let Some(sync) = deferred_sync {
+                if sync.finish().is_err() {
+                    tracing::warn!("plain input was published; directory durability uncertain");
+                }
+            }
         }).await {
             // A bookkeeping failure must not turn a confirmed delivery into a
             // rejected prompt that callers might submit a second time.
@@ -996,7 +1010,11 @@ fn with_current_runtime_input_fenced<T>(
 /// the buffer can move on during the real async PTY round-trip.
 #[cfg(test)]
 pub(crate) fn record_terminal_input(state: &Arc<AppState>, id: &str, data: &str) -> Option<()> {
-    record_terminal_input_impl(state, id, data, None, None, None, None)
+    record_terminal_input_impl(state, id, data, None, None, None, false, None).map(|_| ())
+}
+
+struct RecordedTerminalInput {
+    deferred_sync: Option<metadata::session_transactions::PlainInputDirectorySync>,
 }
 
 fn record_terminal_input_impl(
@@ -1006,8 +1024,9 @@ fn record_terminal_input_impl(
     sensitivity_override: Option<bool>,
     output_boundary: Option<u64>,
     summary: Option<&metadata::SummaryWritePosition>,
+    allow_deferred_sync: bool,
     #[cfg(test)] diag: Option<&crate::runtime::session_runtime::InputOwnerDiagnostics>,
-) -> Option<()> {
+) -> Option<RecordedTerminalInput> {
     #[cfg(test)]
     use crate::runtime::session_runtime::InputOwnerStage;
     #[cfg(test)]
@@ -1044,7 +1063,7 @@ fn record_terminal_input_impl(
 
     #[cfg(test)]
     stage(InputOwnerStage::BookkeepingMarkingWorking);
-    let can_clear_summary = if !data.is_empty() {
+    let input_outcome = if !data.is_empty() {
         // `line_completed`: whether this frame contains a line terminator
         // outside any bracketed paste, not whether the accumulated line was
         // non-empty — collect_input_line reports no completed line for a bare
@@ -1052,7 +1071,7 @@ fn record_terminal_input_impl(
         // prompt's default answer), which must still count as a submitted
         // line here. `buf_grew`: see `mark_committed_input_working`'s doc
         // comment for the narrow single-key commit it gates.
-        crate::runtime::observed_status::mark_committed_input_working(
+        crate::runtime::observed_status::mark_committed_input_working_with_outcome(
             state,
             id,
             crate::runtime::observed_status::CommittedInput {
@@ -1063,9 +1082,11 @@ fn record_terminal_input_impl(
             },
         )
     } else {
-        false
+        crate::runtime::observed_status::CommittedInputOutcome::default()
     };
-    let summary = summary.filter(|_| can_clear_summary);
+    let allow_deferred_sync =
+        allow_deferred_sync && input_outcome.plain_working && summary.is_none();
+    let summary = summary.filter(|_| input_outcome.can_clear_summary);
 
     let line = collected_line?;
     // Labels are display-bounded; echo-gating below uses the full `line`.
@@ -1077,7 +1098,9 @@ fn record_terminal_input_impl(
     #[cfg(test)]
     stage(InputOwnerStage::BookkeepingCheckingLabelReset);
     if !is_sensitive && reset_label_for_declared_command(state, id, &line, summary) {
-        return Some(());
+        return Some(RecordedTerminalInput {
+            deferred_sync: None,
+        });
     }
     let label_worthy = !is_sensitive && peon::is_descriptive_input(&label_line);
 
@@ -1090,17 +1113,18 @@ fn record_terminal_input_impl(
     // epoch.
     #[cfg(test)]
     stage(InputOwnerStage::BookkeepingWaitingForLabelEpoch);
-    if !is_sensitive {
+    let deferred_sync = if !is_sensitive {
         with_label_epoch_read(state, id, |epoch| {
             #[cfg(test)]
             stage(InputOwnerStage::BookkeepingRecordingTopic);
-            let queue_topic_inference =
+            let (queue_topic_inference, sync) =
                 crate::session_application::SessionApplication::new(state.clone())
-                    .record_user_input_topic(
+                    .record_user_input_topic_with_sync(
                         id,
                         &label_line,
                         label_worthy,
                         summary.filter(|_| label_worthy),
+                        allow_deferred_sync,
                     );
 
             // Reuses the same decision as the metadata write above (rather
@@ -1112,10 +1136,13 @@ fn record_terminal_input_impl(
                 stage(InputOwnerStage::BookkeepingQueueingLabel);
                 queue_label_hint_at_epoch(state, id, line, epoch, false);
             }
-        });
-    }
+            sync
+        })
+    } else {
+        None
+    };
 
-    Some(())
+    Some(RecordedTerminalInput { deferred_sync })
 }
 
 /// Applies a harness-declared conversation reset (ADR 0040): both copies of
@@ -2121,6 +2148,599 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    fn leased_input_state(
+        id: &str,
+        adopted: bool,
+        working: bool,
+    ) -> (
+        Arc<AppState>,
+        tempfile::TempDir,
+        tokio::sync::mpsc::Receiver<crate::runtime::session_runtime::RuntimeCommand>,
+    ) {
+        use crate::runtime::session_runtime::SessionRuntime;
+        use crate::workspace_runtime::{WorkspaceIdentity, WorkspaceLease};
+        let (state, dir) = prompted_session_state(id);
+        {
+            let mut ws = state.workspace.lock().unwrap();
+            let ws = ws.as_mut().unwrap();
+            ws.adopted_identity =
+                adopted.then(|| Arc::new(WorkspaceIdentity::resolve(dir.path()).unwrap()));
+            ws.lease = Some(Arc::new(
+                WorkspaceLease::acquire(&dir.path().join(".orkworks")).unwrap(),
+            ));
+        }
+        let (runtime, commands) = SessionRuntime::live(24, 80);
+        state.sessions.lock().unwrap().get_mut(id).unwrap().runtime = runtime;
+        if working {
+            record_peon_input_side_effects(&state, id, "\r", false, 0);
+            assert_prompt_is_cleared_as_working(&state, id);
+        }
+        (state, dir, commands)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn plain_input_parent_sync_does_not_block_other_runtime() {
+        use crate::runtime::session_runtime::{RuntimeCommand, SessionRuntime};
+        let a = "plain-input-sync-a";
+        let b = "plain-input-sync-b";
+        let (state, dir, mut commands_a) = leased_input_state(a, true, true);
+        let root = dir.path().join(".orkworks");
+        let (runtime_b, mut commands_b) = SessionRuntime::live(24, 80);
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            let mut info = sessions[a].info.clone();
+            info.id = b.to_owned();
+            let (kill_tx, _) = tokio::sync::watch::channel(false);
+            sessions.insert(
+                b.to_owned(),
+                crate::SessionHandle {
+                    info,
+                    kill_tx,
+                    runtime: runtime_b,
+                    active_work_hook: false,
+                    output_buffer: crate::peon::RingBuffer::new(200),
+                    scan_buf: String::new(),
+                    pending_work_signal: None,
+                    terminal_attached: false,
+                    resume_in_progress: false,
+                    capacity: crate::capacity_state::CapacityState::default(),
+                },
+            );
+        }
+        let (before_revision, before_label) = {
+            let ws = state.workspace.lock().unwrap();
+            let store = &ws.as_ref().unwrap().metadata;
+            let record = store.try_read_revisioned_session(a).unwrap().unwrap();
+            let mut other = record.metadata.clone();
+            other.id = b.to_owned();
+            store.write_session(&other);
+            (record.revision, record.metadata.label)
+        };
+        let path = root.join("sessions").join(format!("{a}.json"));
+        let mut pause = metadata::atomic_write::testing::pause_next_parent_sync(path);
+        let worker = state.clone();
+        let first = tokio::spawn(async move {
+            submit_approved_input(&worker, a, "follow up request\r".into()).await
+        });
+        let RuntimeCommand::Input {
+            accepted: Some(accepted),
+            ..
+        } = tokio::time::timeout(Duration::from_secs(3), commands_a.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        else {
+            panic!("expected first input");
+        };
+        accepted.send(Ok(())).unwrap();
+        tokio::time::timeout(Duration::from_secs(3), pause.entered())
+            .await
+            .unwrap();
+        assert!(!first.is_finished(), "original owner must still await sync");
+        assert!(state.projection_lock.try_lock().is_ok());
+        assert!(state.workspace.try_lock().is_ok());
+        assert!(state.peon.label_epochs.try_write().is_ok());
+        assert!(state.sessions.try_lock().unwrap()[a]
+            .runtime
+            .input_gate
+            .try_lock()
+            .is_err());
+        let visible = state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .try_read_revisioned_session(a)
+            .unwrap()
+            .unwrap();
+        assert_eq!(visible.revision, before_revision.next().unwrap());
+        assert_eq!(
+            visible.metadata.last_user_input.as_deref(),
+            Some("follow up request")
+        );
+        assert_eq!(visible.metadata.label, before_label);
+        assert!(state.peon.label_hint.read().unwrap().get(a).is_none());
+        let worker = state.clone();
+        let mut second =
+            tokio::spawn(async move { submit_approved_input(&worker, b, "x".into()).await });
+        let ack_b = tokio::spawn(async move {
+            let RuntimeCommand::Input {
+                accepted: Some(accepted),
+                ..
+            } = commands_b.recv().await.unwrap()
+            else {
+                panic!("expected B input");
+            };
+            accepted.send(Ok(())).unwrap();
+        });
+        let b_before_release = tokio::time::timeout(Duration::from_secs(2), &mut second).await;
+        let worker = state.clone();
+        let next_a =
+            tokio::spawn(async move { submit_approved_input(&worker, a, "z".into()).await });
+        tokio::task::yield_now().await;
+        assert!(
+            commands_a.try_recv().is_err(),
+            "same runtime may not overtake sync"
+        );
+        pause.release();
+        assert_eq!(first.await.unwrap(), Ok(()));
+        let RuntimeCommand::Input {
+            accepted: Some(accepted),
+            ..
+        } = tokio::time::timeout(Duration::from_secs(3), commands_a.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        else {
+            panic!("expected next A input");
+        };
+        accepted.send(Ok(())).unwrap();
+        assert_eq!(next_a.await.unwrap(), Ok(()));
+        ack_b.await.unwrap();
+        assert_eq!(
+            b_before_release
+                .expect("unrelated input blocked by parent sync")
+                .unwrap(),
+            Ok(())
+        );
+        let ws = state.workspace.lock().unwrap();
+        let record = ws
+            .as_ref()
+            .unwrap()
+            .metadata
+            .try_read_revisioned_session(a)
+            .unwrap()
+            .unwrap();
+        assert_eq!(record.revision, before_revision.next().unwrap());
+        assert_eq!(record.metadata.label, before_label);
+        assert_eq!(
+            record.metadata.last_user_input.as_deref(),
+            Some("follow up request")
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn plain_input_parent_sync_error_retains_ack_and_visible_record() {
+        use crate::runtime::session_runtime::RuntimeCommand;
+        let id = "plain-input-sync-error";
+        let (state, dir, mut commands) = leased_input_state(id, true, true);
+        let before = state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .try_read_revisioned_session(id)
+            .unwrap()
+            .unwrap()
+            .revision;
+        let mut pause = metadata::atomic_write::testing::pause_next_parent_sync(
+            dir.path()
+                .join(".orkworks/sessions")
+                .join(format!("{id}.json")),
+        );
+        let worker = state.clone();
+        let delivery = tokio::spawn(async move {
+            submit_approved_input(&worker, id, "follow up request\r".into()).await
+        });
+        let RuntimeCommand::Input {
+            accepted: Some(accepted),
+            ..
+        } = tokio::time::timeout(Duration::from_secs(3), commands.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        else {
+            panic!("expected input");
+        };
+        accepted.send(Ok(())).unwrap();
+        tokio::time::timeout(Duration::from_secs(3), pause.entered())
+            .await
+            .unwrap();
+        assert!(state.projection_lock.try_lock().is_ok());
+        assert!(!delivery.is_finished());
+        // A cooperating writer can now observe the already published revision
+        // and finish without waiting on A's writer lane or epoch guard.
+        let expected_workspace = dir
+            .path()
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        crate::session_application::SessionApplication::new(state.clone())
+            .session_title(
+                id,
+                &expected_workspace,
+                crate::session_application::TitleAction::Set,
+                Some("Explicit title after publish".into()),
+            )
+            .unwrap();
+        pause.fail();
+        assert_eq!(delivery.await.unwrap(), Ok(()));
+        assert!(
+            commands.try_recv().is_err(),
+            "never resend a confirmed frame"
+        );
+        let saved = state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .try_read_revisioned_session(id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.revision, before.next().unwrap().next().unwrap());
+        assert_eq!(saved.metadata.label, "Explicit title after publish");
+        assert_eq!(
+            saved.metadata.last_user_input.as_deref(),
+            Some("follow up request")
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn plain_input_sync_ineligible_cases_retain_shared_fence() {
+        use crate::runtime::session_runtime::RuntimeCommand;
+        for case in [
+            "unadopted",
+            "unleased",
+            "waiting",
+            "label",
+            "summary",
+            "reset",
+            "persisted_waiting",
+        ] {
+            let id = "plain-input-sync-fallback";
+            let (state, dir, mut commands) =
+                leased_input_state(id, case != "unadopted", case != "waiting");
+            if case == "unleased" {
+                state.workspace.lock().unwrap().as_mut().unwrap().lease = None;
+            }
+            if case == "label" {
+                set_label(&state, id, &crate::session_types::placeholder_label(id));
+                let ws = state.workspace.lock().unwrap();
+                let store = &ws.as_ref().unwrap().metadata;
+                let mut meta = store.read_session(id).unwrap();
+                meta.label_source = metadata::LabelSource::Placeholder;
+                store.write_session(&meta);
+            }
+            if case == "persisted_waiting" {
+                let ws = state.workspace.lock().unwrap();
+                let store = &ws.as_ref().unwrap().metadata;
+                let mut meta = store.read_session(id).unwrap();
+                meta.attention = Some("needs_you".into());
+                meta.observed_status = Some("waiting_for_input".into());
+                store.write_session(&meta);
+            }
+            if case == "summary" {
+                let ws = state.workspace.lock().unwrap();
+                let store = &ws.as_ref().unwrap().metadata;
+                let mut meta = store.read_session(id).unwrap();
+                meta.summary = Some("earlier synthetic summary".into());
+                store.write_session(&meta);
+            }
+            if case == "reset" {
+                set_harness(&state, id, "claude-code");
+            }
+            let mut pause = metadata::atomic_write::testing::pause_next_parent_sync(
+                dir.path()
+                    .join(".orkworks/sessions")
+                    .join(format!("{id}.json")),
+            );
+            let worker = state.clone();
+            let input = if case == "reset" {
+                "/new\r"
+            } else {
+                "follow up request\r"
+            };
+            let delivery =
+                tokio::spawn(async move { submit_approved_input(&worker, id, input.into()).await });
+            let RuntimeCommand::Input {
+                accepted: Some(accepted),
+                ..
+            } = tokio::time::timeout(Duration::from_secs(3), commands.recv())
+                .await
+                .unwrap()
+                .unwrap()
+            else {
+                panic!("expected input");
+            };
+            accepted.send(Ok(())).unwrap();
+            tokio::time::timeout(Duration::from_secs(3), pause.entered())
+                .await
+                .unwrap_or_else(|_| panic!("no sync for {case}"));
+            assert!(
+                state.projection_lock.try_lock().is_err(),
+                "{case}: must retain original fence"
+            );
+            pause.release();
+            assert_eq!(delivery.await.unwrap(), Ok(()), "{case}");
+            let saved = state
+                .workspace
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .metadata
+                .read_session(id)
+                .unwrap();
+            if case == "label" {
+                assert_eq!(saved.label, "follow up request");
+            }
+            if case == "summary" {
+                assert!(saved.summary.is_none());
+            }
+            if case == "reset" {
+                assert!(saved.last_user_input.is_none());
+            } else {
+                assert_eq!(saved.last_user_input.as_deref(), Some("follow up request"));
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn plain_input_sync_ineligible_or_failed_input_never_publishes() {
+        use crate::runtime::session_runtime::{RuntimeCommand, SessionRuntime};
+        for case in ["rejected", "sensitive", "retired", "write_blocked"] {
+            let id = "plain-input-no-publication";
+            let (state, dir, mut commands) = leased_input_state(id, true, true);
+            if case == "write_blocked" {
+                std::fs::create_dir(
+                    dir.path()
+                        .join(".orkworks/sessions")
+                        .join(format!("{id}.json.write-blocked")),
+                )
+                .unwrap();
+            }
+            if case == "sensitive" {
+                state
+                    .sessions
+                    .lock()
+                    .unwrap()
+                    .get_mut(id)
+                    .unwrap()
+                    .output_buffer
+                    .push("Password:".into());
+            }
+            let before = state
+                .workspace
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .metadata
+                .try_read_revisioned_session(id)
+                .unwrap()
+                .unwrap()
+                .revision;
+            let worker = state.clone();
+            let delivery = tokio::spawn(async move {
+                submit_approved_input(&worker, id, "synthetic private response\r".into()).await
+            });
+            let RuntimeCommand::Input {
+                accepted: Some(accepted),
+                ..
+            } = tokio::time::timeout(Duration::from_secs(3), commands.recv())
+                .await
+                .unwrap()
+                .unwrap()
+            else {
+                panic!("expected input");
+            };
+            if case == "retired" {
+                let _projection = state.projection_lock.lock().unwrap();
+                let (runtime, _replacement_commands) = SessionRuntime::live(24, 80);
+                state.sessions.lock().unwrap().get_mut(id).unwrap().runtime = runtime;
+            }
+            let result = if case == "rejected" { Err(()) } else { Ok(()) };
+            accepted.send(result).unwrap();
+            assert_eq!(delivery.await.unwrap(), result);
+            let saved = state
+                .workspace
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .metadata
+                .try_read_revisioned_session(id)
+                .unwrap()
+                .unwrap();
+            assert_eq!(saved.revision, before);
+            assert!(saved.metadata.last_user_input.is_none());
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn plain_input_deferred_completion_cannot_modify_a_reopened_or_replaced_store() {
+        use crate::runtime::session_runtime::{RuntimeCommand, SessionRuntime};
+        for replace_workspace in [false, true] {
+            let id = "plain-input-sync-reopen";
+            let (state, dir, mut commands) = leased_input_state(id, true, true);
+            let mut pause = metadata::atomic_write::testing::pause_next_parent_sync(
+                dir.path()
+                    .join(".orkworks/sessions")
+                    .join(format!("{id}.json")),
+            );
+            let worker = state.clone();
+            let delivery = tokio::spawn(async move {
+                submit_approved_input(&worker, id, "follow up request\r".into()).await
+            });
+            let RuntimeCommand::Input {
+                accepted: Some(accepted),
+                ..
+            } = tokio::time::timeout(Duration::from_secs(3), commands.recv())
+                .await
+                .unwrap()
+                .unwrap()
+            else {
+                panic!("expected input");
+            };
+            accepted.send(Ok(())).unwrap();
+            tokio::time::timeout(Duration::from_secs(3), pause.entered())
+                .await
+                .unwrap();
+            let (replacement_state, _replacement_dir, _replacement_commands) =
+                leased_input_state(id, true, true);
+            let (path, bytes) = {
+                let _projection = state
+                    .projection_lock
+                    .try_lock()
+                    .expect("deferred sync holds no projection lock");
+                let mut ws = state.workspace.lock().unwrap();
+                if replace_workspace {
+                    *ws = replacement_state.workspace.lock().unwrap().take();
+                    let (runtime, _) = SessionRuntime::live(24, 80);
+                    state.sessions.lock().unwrap().get_mut(id).unwrap().runtime = runtime;
+                } else {
+                    let ws = ws.as_mut().unwrap();
+                    ws.metadata = ws.metadata.reopen_with_shared_workspace_memory();
+                }
+                let store = &ws.as_ref().unwrap().metadata;
+                let mut meta = store.read_session(id).unwrap();
+                meta.last_user_input = Some("new owner input".into());
+                store.write_session(&meta);
+                let path = store.sessions_dir().join(format!("{id}.json"));
+                let bytes = std::fs::read(&path).unwrap();
+                (path, bytes)
+            };
+            pause.release();
+            assert_eq!(delivery.await.unwrap(), Ok(()));
+            assert_eq!(
+                std::fs::read(path).unwrap(),
+                bytes,
+                "old receipt cannot mutate current store"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "manual paired synthetic fence/settlement timing for #1222"]
+    async fn plain_input_sync_timing_probe() {
+        use crate::runtime::session_runtime::RuntimeCommand;
+        const CASES: [(&str, bool, bool); 4] = [
+            ("working_printable", false, false),
+            ("working_line", false, true),
+            ("waiting_printable", true, false),
+            ("waiting_line", true, true),
+        ];
+        let mut holds = [const { Vec::<u64>::new() }; 8];
+        let mut elapsed = [const { Vec::<u64>::new() }; 8];
+        let mut deferred = [0_usize; 8];
+        for round in 0..20 {
+            for offset in 0..8 {
+                let arm = (offset + round) % 8;
+                let adopted = arm % 2 == 1;
+                let (_, waiting, line) = CASES[arm / 2];
+                let id = "plain-input-timing";
+                let (state, dir, mut commands) = leased_input_state(id, adopted, !waiting);
+                let before = state
+                    .workspace
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .unwrap()
+                    .metadata
+                    .try_read_revisioned_session(id)
+                    .unwrap()
+                    .unwrap()
+                    .revision;
+                let probe = metadata::session_transactions::observe_deferred_sync(
+                    dir.path()
+                        .join(".orkworks/sessions")
+                        .join(format!("{id}.json")),
+                );
+                let data = if line { "follow up request\r" } else { "y" };
+                let start = std::time::Instant::now();
+                let ((), result) = tokio::time::timeout(Duration::from_secs(10), async {
+                    tokio::join!(
+                        async {
+                            let RuntimeCommand::Input {
+                                data: actual,
+                                accepted: Some(accepted),
+                            } = commands.recv().await.unwrap()
+                            else {
+                                panic!("expected input");
+                            };
+                            assert_eq!(actual, data);
+                            accepted.send(Ok(())).unwrap();
+                        },
+                        submit_approved_input(&state, id, data.to_owned())
+                    )
+                })
+                .await
+                .unwrap();
+                elapsed[arm].push(u64::try_from(start.elapsed().as_micros()).unwrap());
+                assert_eq!(result, Ok(()));
+                let revision = state
+                    .workspace
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .unwrap()
+                    .metadata
+                    .try_read_revisioned_session(id)
+                    .unwrap()
+                    .unwrap()
+                    .revision;
+                assert_eq!(
+                    revision,
+                    (0..usize::from(waiting) + usize::from(line))
+                        .fold(before, |r, _| r.next().unwrap())
+                );
+                assert_prompt_is_cleared_as_working(&state, id);
+                let metrics = state.input_fence_metrics.snapshot();
+                let summary = &metrics
+                    .holders
+                    .iter()
+                    .find(|item| item.holder == "terminal_input_bookkeeping")
+                    .unwrap()
+                    .summary;
+                assert_eq!(summary.acquisitions, 1);
+                holds[arm].push(summary.total_hold_us);
+                let count = probe.count();
+                assert_eq!(count, usize::from(adopted && !waiting && line));
+                deferred[arm] += count;
+            }
+        }
+        for arm in 0..8 {
+            holds[arm].sort_unstable();
+            elapsed[arm].sort_unstable();
+            assert_eq!(holds[arm].len(), 20);
+            eprintln!("{} adopted={} n=20 receipts={} hold-p50={} hold-p95={} settlement-p50={} settlement-p95={} us", CASES[arm/2].0, arm%2==1, deferred[arm], holds[arm][9], holds[arm][18], elapsed[arm][9], elapsed[arm][18]);
+        }
+    }
+
     #[tokio::test]
     async fn summary_clear_after_delivered_input_respects_summary_writes_and_keeps_activity() {
         use crate::runtime::session_runtime::{RuntimeCommand, SessionRuntime};
@@ -2693,7 +3313,7 @@ mod tests {
         );
         assert!(submitted.identity_reset_prepared);
         assert_eq!(state.peon.input_buf.read().unwrap()[id], "/clea");
-        record_input_after_delivery(&state, id, Some(&submitted), &Err(()), None);
+        let _ = record_input_after_delivery(&state, id, Some(&submitted), &Err(()), false, None);
     }
 
     #[tokio::test]
@@ -3780,7 +4400,7 @@ mod tests {
         let session_id = "rejected-input";
         let (state, _dir) = prompted_session_state(session_id);
 
-        record_input_after_delivery(
+        let _ = record_input_after_delivery(
             &state,
             session_id,
             Some(&PendingTerminalInput {
@@ -3791,6 +4411,7 @@ mod tests {
                 summary: None,
             }),
             &Err(()),
+            false,
             None,
         );
 
@@ -4145,7 +4766,7 @@ mod tests {
             )
         );
 
-        record_input_after_delivery(&state, id, Some(&pending), &Err(()), None);
+        let _ = record_input_after_delivery(&state, id, Some(&pending), &Err(()), false, None);
         assert!(
             !crate::codex_session_store::native_identity_reset_is_authorized(
                 id,
@@ -4481,7 +5102,7 @@ mod tests {
             );
 
             // Failed PTY delivery must leave label state and resume untouched.
-            record_input_after_delivery(&state, id, Some(&pending), &Err(()), None);
+            let _ = record_input_after_delivery(&state, id, Some(&pending), &Err(()), false, None);
             assert_label_lifecycle_untouched(&state, id, &format!("{case} failed delivery"));
             let after_failed = state
                 .workspace
@@ -4495,7 +5116,7 @@ mod tests {
             assert_eq!(after_failed.resume, Some(initial_resume.clone()), "{case}");
 
             // Successful PTY delivery resets only the label lifecycle, not native identity.
-            record_input_after_delivery(&state, id, Some(&pending), &Ok(()), None);
+            let _ = record_input_after_delivery(&state, id, Some(&pending), &Ok(()), false, None);
             let placeholder = crate::session_types::placeholder_label(id);
             assert_eq!(live_label(&state, id), placeholder, "{case}");
             assert_eq!(stored_label(&state, id), placeholder, "{case}");

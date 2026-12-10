@@ -2020,6 +2020,7 @@ impl SessionApplication {
     /// terminal instruction. The caller owns sensitivity/descriptive
     /// classification and any epoch guard that surrounds this mutation and
     /// subsequent refinement queueing.
+    #[cfg(test)]
     pub(crate) fn record_user_input_topic(
         &self,
         id: &str,
@@ -2027,10 +2028,35 @@ impl SessionApplication {
         label_worthy: bool,
         expected_summary: Option<&metadata::SummaryWritePosition>,
     ) -> bool {
+        self.record_user_input_topic_with_sync(
+            id,
+            label_line,
+            label_worthy,
+            expected_summary,
+            false,
+        )
+        .0
+    }
+
+    pub(crate) fn record_user_input_topic_with_sync(
+        &self,
+        id: &str,
+        label_line: &str,
+        label_worthy: bool,
+        expected_summary: Option<&metadata::SummaryWritePosition>,
+        allow_deferred_sync: bool,
+    ) -> (
+        bool,
+        Option<metadata::session_transactions::PlainInputDirectorySync>,
+    ) {
+        #[cfg(not(unix))]
+        let _ = allow_deferred_sync;
         let mut seeded_label = false;
         let mut summary_cleared = false;
         let workspace_guard = self.state.workspace.lock().unwrap();
         // Retain the live ownership check through the durable write and mirror.
+        #[cfg(unix)]
+        let plain_candidate = allow_deferred_sync && expected_summary.is_none();
         let mut summary_sessions = expected_summary.map(|_| self.state.sessions.lock().unwrap());
         let expected_summary = expected_summary.filter(|_| {
             summary_sessions
@@ -2039,16 +2065,44 @@ impl SessionApplication {
                 .is_some_and(crate::runtime::observed_status::can_clear_input_summary)
         });
         let Some(workspace) = workspace_guard.as_ref() else {
-            return false;
+            return (false, None);
         };
+        let should_seed_label = |metadata: &metadata::SessionMetadata| {
+            label_worthy
+                && (is_placeholder_label(&metadata.label, id) || metadata.label_from_initial_prompt)
+                && metadata.label_source.accepts_peon()
+        };
+        #[cfg(unix)]
+        if plain_candidate && workspace.adopted_identity.is_some() {
+            if let Some(lease) = workspace.lease.as_deref() {
+                match workspace.metadata.try_publish_plain_last_input(
+                    id,
+                    label_line,
+                    lease,
+                    |metadata| {
+                        metadata.lifecycle == "alive"
+                            && metadata.lifecycle_phase == "active"
+                            && metadata.observed_status.as_deref() == Some("working")
+                            && metadata.attention.as_deref() == Some("working")
+                            && metadata.provenance.attention_source.as_deref() == Some("process")
+                            && metadata.provenance.attention_confidence == Some(1.0)
+                            && metadata.needs_user_input.is_none()
+                            && metadata.detected_question.is_none()
+                            && metadata.suggested_options.is_none()
+                            && !should_seed_label(metadata)
+                    },
+                ) {
+                    Ok(Some(sync)) => return (false, Some(sync)),
+                    Ok(None) => {} // Ineligible before staging; use the ordinary transaction once.
+                    Err(_) => return (false, None), // Never retry a started mutation.
+                }
+            }
+        }
         let saved = workspace.metadata.mutate_session_decided(id, |metadata| {
             summary_cleared = workspace
                 .metadata
                 .clear_summary_at_position(metadata, expected_summary);
-            if label_worthy
-                && (is_placeholder_label(&metadata.label, id) || metadata.label_from_initial_prompt)
-                && metadata.label_source.accepts_peon()
-            {
+            if should_seed_label(metadata) {
                 metadata.label = label_line.to_string();
                 metadata.label_source = metadata::LabelSource::TerminalInput;
                 metadata.label_from_initial_prompt = false;
@@ -2062,16 +2116,16 @@ impl SessionApplication {
             }))
         });
         let Ok(Some(saved)) = saved else {
-            return false;
+            return (false, None);
         };
         if !seeded_label && !summary_cleared {
-            return false;
+            return (false, None);
         }
         let Some(handle) = summary_sessions
             .get_or_insert_with(|| self.state.sessions.lock().unwrap())
             .get_mut(id)
         else {
-            return seeded_label;
+            return (seeded_label, None);
         };
         if seeded_label {
             handle.info.label = saved.metadata.label.clone();
@@ -2082,7 +2136,7 @@ impl SessionApplication {
                 &saved.metadata,
             );
         }
-        seeded_label
+        (seeded_label, None)
     }
 
     pub(crate) async fn transition_session_status(

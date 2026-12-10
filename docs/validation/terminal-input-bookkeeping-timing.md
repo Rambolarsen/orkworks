@@ -160,3 +160,65 @@ records the owner’s later scoped acceptance of post-rename visibility and
 the sync/error contract; no production implementation or timing benefit
 is claimed here. The cold projection snapshot remains the largest
 measured input stall in #1222.
+
+
+## Plain-input directory-sync implementation — 2026-12-10
+
+The accepted [scope](../superpowers/specs/2026-12-10-plain-input-directory-sync-design.md)
+is implemented in the source candidate on base
+`f56adea493c963722473f5ec46d97ddbec3d8a0f`. The optimization is limited to
+leased, adopted Unix JSON metadata stores, positively process-owned Working
+input with an eligible persisted record, no summary/reset/label effect, and
+exact current directory and record identity. It bounds the new candidate
+read/write to 1 MiB and validates ordinary single-link files and session
+leaf IDs; anything unqualified before an attempt uses the unchanged path.
+The exact directory descriptor owns staging, file sync, replacement and
+parent sync; the receipt carries no path or lease in production. The
+accepted input owner still awaits the receipt after releasing shared guards.
+
+TDD on Darwin arm64: the real synthetic input owner test first failed at
+`unrelated input blocked by parent sync: Elapsed(())`; the candidate passed.
+The final `plain_input` filter passed 11 tests (one manual probe ignored).
+Controls assert B finishes while A's parent sync is blocked, A's runtime
+gate remains held, visible exact bytes/revision and no label hint, a later
+user title mutation and post-rename sync error preserve the delivered ACK
+without resend, and no stale write after same-path reopen or workspace/runtime
+replacement. The original synchronous route is exercised for missing
+adoption/lease, waiting or mismatched persisted attention, label seed,
+saved summary and reset. Sensitive, rejected, retired and pre-publication
+failed inputs do not publish. Metadata tests cover wrong lease, ineligible
+record, file-sync failure, changed record/root before rename, owned stage
+cleanup, deletion after publication, and the exact old directory receipt
+with both old/new lease reacquisition. No real user profile, session or
+sidecar was used.
+
+The manual `plain_input_sync_timing_probe` exercised 160 fresh synthetic
+samples, 20 each in eight rotated arms. Both arms have the same leased
+fixture shape; the synchronous arm withholds its adopted-identity marker
+so that it executes the original fallback, not a different binary or store.
+Every sample validates the exact synthetic input, writer ACK, Working status
+and durable revision count; the exact per-path receipt observer verifies 20/20
+eligible candidate lines and no receipts in the other 140 trials.
+
+| Case | Synchronous p50/p95 hold (μs) | Candidate p50/p95 hold (μs) | Synchronous p50/p95 settlement (μs) | Candidate p50/p95 settlement (μs) |
+| --- | ---: | ---: | ---: | ---: |
+| Working / printable | 7 / 16 | 6 / 10 | 104 / 419 | 103 / 196 |
+| Working / line | 6000 / 7703 | 3715 / 3988 | 6256 / 8060 | 6820 / 9877 |
+| Waiting / printable | 5640 / 7775 | 4919 / 7267 | 5781 / 7860 | 5079 / 7382 |
+| Waiting / line | 10475 / 15311 | 10649 / 16262 | 10695 / 15670 | 10941 / 16600 |
+
+The eligible line's median shared hold fell about 38% while median owner
+settlement increased about 9%; p95 hold fell and p95 settlement increased.
+The earlier same-process run before the final eligibility tightening also
+reduced the median hold (5543 → 2684 μs) with similar settlement (5898 → 5856 μs).
+Variation of the ineligible arms does not establish a causal change; all
+used the same old write path. The measured benefit is shared-lock availability
+and the controlled other-runtime progress, not faster same-session input,
+live typing, or release performance. This is a synthetic Darwin debug build;
+actual installed tool/workload validation and the cold snapshot investigation
+remain open. Reproduce with:
+
+```sh
+cargo test --locked --offline --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd plain_input
+cargo test --locked --offline --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd plain_input_sync_timing_probe -- --ignored --nocapture
+```
