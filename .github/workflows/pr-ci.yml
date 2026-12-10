@@ -561,6 +561,8 @@ jobs:
             "harness::detect::tests::probe_installed_tool_resolves_windows_style_executable_name",
             "taskmaster::inference_trust::identity::tests::defaulted_identity_is_stable_but_execution_changes_invalidate_it",
             "workspace_runtime::tests::native_identity_rejects_missing_windows_identity_parts",
+            "workspace_runtime::tests::workspace_lease_is_exclusive_and_reusable",
+            "workspace_runtime::tests::workspace_lease_preserves_non_lock_io_failures",
             "privacy_authority::tests::cross_process_lock_and_recovery",
             "privacy_authority::tests::captured_workspace_identity_rejects_replacement_and_foreign_origin",
             "privacy_authority::tests::malformed_state_has_revision_checked_deny_all_recovery",
