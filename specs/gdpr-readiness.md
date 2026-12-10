@@ -1,6 +1,6 @@
 # GDPR readiness for the local-first desktop release
 
-Status: readiness plan accepted for the local-first desktop release. The owner accepted the scope and proposed control direction on 2026-12-02. Specific provider controls, retention defaults, and deletion behavior require scoped approval before implementation. The inventory and synthetic verification can start independently.
+Status: readiness plan accepted for the local-first desktop release. The owner accepted the scope and proposed control direction on 2026-12-02. Specific provider controls and retention policies require scoped approval; the 2026-12-10 retention direction in §3 is accepted for further design, not deletion implementation or activation. The inventory and synthetic verification can start independently.
 
 ## Outcome and scope
 
@@ -28,6 +28,37 @@ Use existing sidecar provider and context boundaries. Enforce data restrictions 
 ## 3. Limit retention and verify removal
 
 Reuse [#1249](https://github.com/Rambolarsen/orkworks/issues/1249) for the separate replay retention design. Propose finite defaults with a purpose and expiry trigger per data class, with settings and understandable treatment for archived items. The inventory drives the periods and exceptions. Preserve existing history and preferences during upgrade. Preview the effect and require an explicit decision before applying a policy to existing history. Preserve current protection for active and finalizing sessions and honor existing ownership and evidence-custody rules.
+
+
+### Scoped owner-approved retention direction — 2026-12-10
+
+The owner replied “go ahead” to these configurable engineering defaults for
+further policy/preview and recovery design under
+[#2173](https://github.com/Rambolarsen/orkworks/issues/2173), following the
+[proposed inventory-led schedule](https://github.com/Rambolarsen/orkworks/issues/2173#issuecomment-7388927696).
+They are product choices, not legal requirements or evidence of compliance.
+
+| Data class | Accepted direction | Protection and boundary |
+| --- | --- | --- |
+| Obsolete independent assessment/readiness/improvement reports | 30 days after completion for obsolete, unprotected reports; configurable, including off | Retain active/unfinished work, current accepted-delivery references, evidence pins and required audit lineage; session deletion does not erase independently owned workspace reports. Latest/current report behavior is not changed. |
+| Routine local diagnostics owned by OrkWorks | 7 days after completion; configurable, including off | Protect evidence pins and in-flight work. Do not sweep unknown paths, user-exported evidence, native-tool/provider data or external copies. Keep raw prompts, terminal content and credentials out of routine diagnostics. |
+| Raw terminal replay | Off by default per the [accepted #1249 policy](../docs/superpowers/specs/2026-11-30-terminal-replay-retention-design.md#scoped-owner-policy-acceptance--2026-12-10) | Only opted-in eligible unfavorited Closed-session replay can become a candidate after the separate format-2/backup and technical design gates; preserve active, Archived, Favorite and evidence-protected sessions and all retained history and native references. |
+
+Keep existing session archive/delete defaults, saved preferences, and existing
+history unchanged. Before any new policy applies to existing data, show a
+read-only, workspace-scoped impact preview of affected data classes, counts,
+recoverability, protected/unavailable reasons and bytes where known, and require
+an explicit decision. Revalidate protection and exact targeting before any
+future deletion. Existing ownership, custody and redaction rules remain in
+force. Unknown or unreadable ownership never becomes eligible for cleanup.
+
+Resolve exact eligibility/age sources, settings and preview contracts,
+recoverable deletion, backup/restore suppression and platform qualification
+in reviewed scoped designs before dependent implementation. The separate
+operator-controlled backup-rotation suggestion, independent-report current
+expiry, retention for other data classes, and any actual cleanup of existing
+history remain unapproved. This decision authorizes no runtime change,
+retention-setting mutation, deletion, migration or production activation.
 
 Verify the existing Delete/Forget and expiry paths against the approved inventory. Handle replay, metadata, events, attachments, observations, recommendations, reports, temporary artifacts, recoverable backups and restore behavior according to their ownership and retention. Identify outputs that have independent scope and retention so cleanup cannot remove another session's or workspace's data. Keep incomplete cleanup visible and retryable, and check that a restart, retry, or restore cannot silently republish data reported as erased. Define any backup expiry or suppression procedure separately in the inventory. Check across the shipped JSON path and the SQLite path if activated. Reuse [#1240](https://github.com/Rambolarsen/orkworks/issues/1240) and Windows attachment work [#1674](https://github.com/Rambolarsen/orkworks/issues/1674) and [PR #2136](https://github.com/Rambolarsen/orkworks/pull/2136) as evidence where qualified. Include local access controls, archive behavior, paths containing non-ASCII characters, failure and retry, and isolation between workspaces and OS accounts.
 
