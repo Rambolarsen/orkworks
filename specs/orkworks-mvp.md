@@ -870,8 +870,11 @@ The [accepted first #1077 policy slice](../docs/superpowers/specs/2026-11-23-wor
 records parser limits and preservation of existing observation history.
 The [owner-approved one-shot evaluation capture](../docs/superpowers/specs/2026-12-04-peon-one-shot-evaluation-capture-design.md)
 (ADR 0131) permits a bounded opt-in local diagnostic only; actual capture
-activation remains gated by #2174 dispatch integration, privacy and platform
-qualification. It changes no ordinary retention or provider grant.
+activation remains gated by privacy and platform qualification. #2174 dispatch
+integration is delivered; source includes the optional admitted output-prompt
+digest/parsed-candidate proof path, with no live capture caller. Runtime
+claim/scope, lifecycle and desktop control/export remain pending. It changes
+no ordinary retention or provider grant.
 
 ### Explicit agent reporting
 

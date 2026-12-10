@@ -1,6 +1,7 @@
 use super::{
     peon_dispatch::{
-        run_peon_output_for_caller, run_peon_title_for_caller, PeonPrivacyBlockReason,
+        run_peon_output_for_caller, run_peon_output_for_capture, run_peon_title_for_caller,
+        PeonPrivacyBlockReason,
     },
     peon_route::PreparedPeonRoute,
     Purpose, Store,
@@ -21,13 +22,13 @@ use std::{
     process::Command,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
-        Arc,
+        Arc, Mutex,
     },
     thread,
     time::Duration,
 };
 
-fn read_http_request(stream: &mut std::net::TcpStream) {
+fn read_http_request(stream: &mut std::net::TcpStream) -> Option<[u8; 32]> {
     let mut received = Vec::new();
     let mut chunk = [0u8; 4096];
     let mut header_end = None;
@@ -60,11 +61,17 @@ fn read_http_request(stream: &mut std::net::TcpStream) {
             Err(_) => break,
         }
     }
+    let body = received.get(header_end?..)?;
+    let request: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let prompt = request.get("prompt")?.as_str()?;
+    use sha2::{Digest, Sha256};
+    Some(Sha256::digest(prompt.as_bytes()).into())
 }
 
 struct LoopbackOllama {
     origin: String,
     hits: Arc<AtomicUsize>,
+    prompt_sha256: Arc<Mutex<Option<[u8; 32]>>>,
     stop: Arc<AtomicBool>,
     handle: Option<thread::JoinHandle<()>>,
 }
@@ -79,6 +86,8 @@ impl LoopbackOllama {
         listener.set_nonblocking(true).unwrap();
         let hits = Arc::new(AtomicUsize::new(0));
         let stop = Arc::new(AtomicBool::new(false));
+        let prompt_sha256 = Arc::new(Mutex::new(None));
+        let received_digest = prompt_sha256.clone();
         let hits_clone = hits.clone();
         let stop_clone = stop.clone();
         let handle = thread::spawn(move || {
@@ -88,7 +97,7 @@ impl LoopbackOllama {
                         hits_clone.fetch_add(1, Ordering::AcqRel);
                         let _ = stream.set_nonblocking(false);
                         let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                        read_http_request(&mut stream);
+                        *received_digest.lock().unwrap() = read_http_request(&mut stream);
                         if let Some(cb) = &on_request {
                             cb(&stop_clone);
                         }
@@ -118,6 +127,7 @@ impl LoopbackOllama {
         Self {
             origin: format!("http://127.0.0.1:{}", addr.port()),
             hits,
+            prompt_sha256,
             stop,
             handle: Some(handle),
         }
@@ -496,6 +506,70 @@ fn peon_ollama_proxy_env_child() {
         run_peon_output_for_caller(&state, &["cargo test".into()], applied, None, None, || true);
     assert_eq!(out.blocked, Some(PeonPrivacyBlockReason::ProxyUnqualified));
     assert_eq!(server.hits(), 0);
+}
+
+#[test]
+fn peon_capture_dispatch_proof_is_opt_in_and_revocable() {
+    run_proxy_free_child(
+        "privacy_authority::peon_dispatch_tests::peon_capture_dispatch_proof_child",
+        &[],
+    );
+}
+
+#[test]
+#[ignore = "child only: synthetic admitted Peon output capture proof"]
+fn peon_capture_dispatch_proof_child() {
+    assert_eq!(
+        std::env::var("ORKWORKS_PEON_DISPATCH_TEST").as_deref(),
+        Ok("1")
+    );
+    let server = LoopbackOllama::start(
+        r#"{"observedStatus":"working","confidence":0.9,"workflowObservations":[{"kind":"repetition","description":"Repeated unchanged check","evidence":"cargo test repeated without changes","reportedImpact":"medium","confidence":0.8},{"kind":"not_a_kind"}]}"#.into(),
+        None,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let (state, store) = setup_adopted_state(dir.path(), &server.origin, "qwen-peon");
+    let rows = vec![
+        "cargo test repeated without changes".into(),
+        "no files changed".into(),
+    ];
+    let applied = state.providers.get_applied();
+    let blocked = run_peon_output_for_capture(&state, &rows, applied.clone(), None, None, || true);
+    assert!(blocked.capture_output(&state, &rows, || true).is_none());
+    assert_eq!(server.hits(), 0);
+    let binding = PreparedPeonRoute::capture(&state)
+        .unwrap()
+        .binding()
+        .unwrap();
+    let grant = store.approve(None, binding).unwrap();
+    let ordinary = run_peon_output_for_caller(&state, &rows, applied.clone(), None, None, || true);
+    assert!(ordinary.run_result.inference.is_some());
+    assert!(ordinary.capture_output(&state, &rows, || true).is_none());
+    let title =
+        run_peon_title_for_caller(&state, "summarize", &rows, applied.clone(), None, || true);
+    assert!(title.run_result.inference.is_some());
+    assert!(title.capture_output(&state, &rows, || true).is_none());
+    let captured = run_peon_output_for_capture(&state, &rows, applied, None, None, || true);
+    assert_eq!(server.hits(), 3, "capture must not add a second dispatch");
+    let proof = captured
+        .capture_output(&state, &rows, || true)
+        .expect("admitted output proof");
+    assert_eq!(
+        Some(proof.prompt_sha256),
+        *server.prompt_sha256.lock().unwrap()
+    );
+    assert_eq!(proof.prepared_rows, rows);
+    assert_eq!(
+        proof.candidates.len(),
+        1,
+        "only parsed candidates belong to the proof"
+    );
+    assert_eq!(proof.candidates[0].evidence, rows[0]);
+    assert_eq!(proof.provider.provider_model.as_deref(), Some("qwen-peon"));
+    assert!(captured.capture_output(&state, &rows, || false).is_none());
+    store.revoke_purpose(grant.revision, Purpose::Peon).unwrap();
+    assert!(captured.capture_output(&state, &rows, || true).is_none());
+    assert_eq!(server.hits(), 3);
 }
 
 #[test]
@@ -1583,14 +1657,9 @@ fn peon_cli_disclosure_approval_and_live_admission_across_title_output_and_final
             .is_ok());
         assert_eq!(read_hit_count(&hits_file), 1);
 
-        let admitted_output = run_peon_output_for_caller(
-            &state,
-            &["output line".into()],
-            applied.clone(),
-            None,
-            None,
-            || true,
-        );
+        let output_rows = vec!["output line".into()];
+        let admitted_output =
+            run_peon_output_for_capture(&state, &output_rows, applied.clone(), None, None, || true);
         assert_eq!(admitted_output.blocked, None);
         assert_eq!(
             admitted_output
@@ -1606,11 +1675,28 @@ fn peon_cli_disclosure_approval_and_live_admission_across_title_output_and_final
             .unwrap()
             .revalidate_for_publication(&state)
             .is_ok());
+        assert!(admitted_title
+            .capture_output(&state, &output_rows, || true)
+            .is_none());
+        let proof = admitted_output
+            .capture_output(&state, &output_rows, || true)
+            .unwrap();
+        use sha2::{Digest, Sha256};
+        let expected: [u8; 32] =
+            Sha256::digest(crate::peon::build_prompt(&output_rows).as_bytes()).into();
+        assert_eq!(proof.prompt_sha256, expected);
+        assert!(
+            proof.candidates.is_empty(),
+            "an empty parsed candidate array is a successful capture"
+        );
         assert_eq!(read_hit_count(&hits_file), 2);
 
         // 4. Revoking the grant blocks before process spawn (0 new spawns).
         let snap = store.inspect().unwrap();
         store.revoke_purpose(snap.revision, Purpose::Peon).unwrap();
+        assert!(admitted_output
+            .capture_output(&state, &output_rows, || true)
+            .is_none());
         let after_revoke = run_peon_output_for_caller(
             &state,
             &["after revoke".into()],

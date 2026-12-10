@@ -8,6 +8,7 @@ use super::{
 };
 use crate::{
     peon,
+    peon_evaluation_capture::SuccessfulOutput,
     providers::{
         build_peon_cli_args_and_stdin, parse_error_hint, AttemptOutcome, AttemptRecord,
         InferenceControl, PeonAppliedState, PeonPrivacyTransport, PeonProviderRunState,
@@ -16,6 +17,7 @@ use crate::{
     AppState,
 };
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use std::{cell::Cell, collections::HashMap, process::Command, sync::Arc, time::Duration};
 
 #[derive(Deserialize)]
@@ -58,6 +60,7 @@ pub(crate) struct PeonAdmissionReceipt {
     route: PreparedPeonRoute,
     binding: Binding,
     expected_grant: Revision,
+    capture_prompt_sha256: Option<[u8; 32]>,
 }
 
 impl PeonAdmissionReceipt {
@@ -88,6 +91,33 @@ pub(crate) struct PeonGuardedOutcome {
     pub(crate) admission: Option<PeonAdmissionReceipt>,
     pub(crate) blocked: Option<PeonPrivacyBlockReason>,
     pub(crate) cancelled: bool,
+}
+
+impl PeonGuardedOutcome {
+    /// Borrow the result of an explicitly requested capture; the runtime owner
+    /// still must join its prepared attempt and capture scope before publishing.
+    pub(crate) fn capture_output<'a>(
+        &'a self,
+        state: &AppState,
+        prepared_rows: &'a [String],
+        caller_still_valid: impl Fn() -> bool,
+    ) -> Option<SuccessfulOutput<'a>> {
+        let receipt = self.admission.as_ref()?;
+        let prompt_sha256 = receipt.capture_prompt_sha256?;
+        if self.blocked.is_some() || self.cancelled || !caller_still_valid() {
+            return None;
+        }
+        receipt.revalidate_for_publication(state).ok()?;
+        if !caller_still_valid() {
+            return None;
+        }
+        Some(SuccessfulOutput {
+            prepared_rows,
+            prompt_sha256,
+            candidates: &self.run_result.inference.as_ref()?.workflow_observations,
+            provider: self.run_result.observation.as_ref()?,
+        })
+    }
 }
 
 fn should_guard_peon(state: &AppState, applied: &PeonAppliedState) -> bool {
@@ -135,6 +165,46 @@ pub(crate) fn run_peon_output_for_caller(
     control: Option<InferenceControl>,
     caller_still_valid: impl Fn() -> bool,
 ) -> PeonGuardedOutcome {
+    run_peon_output(
+        state,
+        output,
+        applied,
+        timeout_secs_override,
+        control,
+        caller_still_valid,
+        false,
+    )
+}
+
+/// Reserved for the approved one-shot output-attempt owner; no live caller yet.
+pub(crate) fn run_peon_output_for_capture(
+    state: &AppState,
+    output: &[String],
+    applied: PeonAppliedState,
+    timeout_secs_override: Option<u64>,
+    control: Option<InferenceControl>,
+    caller_still_valid: impl Fn() -> bool,
+) -> PeonGuardedOutcome {
+    run_peon_output(
+        state,
+        output,
+        applied,
+        timeout_secs_override,
+        control,
+        caller_still_valid,
+        true,
+    )
+}
+
+fn run_peon_output(
+    state: &AppState,
+    output: &[String],
+    applied: PeonAppliedState,
+    timeout_secs_override: Option<u64>,
+    control: Option<InferenceControl>,
+    caller_still_valid: impl Fn() -> bool,
+    capture_requested: bool,
+) -> PeonGuardedOutcome {
     if !should_guard_peon(state, &applied) {
         return PeonGuardedOutcome {
             run_result: state.providers.run_inference_with_applied_timeout(
@@ -148,14 +218,19 @@ pub(crate) fn run_peon_output_for_caller(
         };
     }
     let prompt = peon::build_prompt(output);
-    execute_peon_guarded(
+    let prompt_digest = capture_requested.then(|| Sha256::digest(prompt.as_bytes()).into());
+    let mut outcome = execute_peon_guarded(
         state,
         &applied,
         prompt,
         timeout_secs_override,
         control,
         caller_still_valid,
-    )
+    );
+    if let (Some(receipt), Some(digest)) = (&mut outcome.admission, prompt_digest) {
+        receipt.capture_prompt_sha256 = Some(digest);
+    }
+    outcome
 }
 
 fn blocked_outcome(provider_id: &str, reason: PeonPrivacyBlockReason) -> PeonGuardedOutcome {
@@ -460,6 +535,7 @@ fn execute_peon_ollama_transport(
                 route: prepared,
                 binding,
                 expected_grant,
+                capture_prompt_sha256: None,
             };
             if let Err(reason) = receipt.revalidate_for_publication(state) {
                 return blocked_outcome("ollama", reason);
@@ -744,6 +820,7 @@ fn execute_peon_cli_transport(
         route: prepared,
         binding,
         expected_grant,
+        capture_prompt_sha256: None,
     };
     if let Err(reason) = receipt.revalidate_for_publication(state) {
         return blocked_outcome(&provider_id, reason);
