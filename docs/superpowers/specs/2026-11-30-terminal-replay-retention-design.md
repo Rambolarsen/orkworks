@@ -4,7 +4,7 @@ title: Separate terminal replay retention and storage impact preview
 description: Proposed opt-in expiry of raw terminal replay while retaining ordinary session history and protected evidence.
 tags: [orkworks, sessions, replay, retention, storage]
 status: draft
-workflow_status: proposed
+workflow_status: policy-accepted-technical-design-pending
 ---
 
 # Separate terminal replay retention and storage impact preview
@@ -50,3 +50,29 @@ This proposal contains no destructive operation, migration, native session actio
 ## Design review and remaining gates
 
 This proposal deliberately defers runtime behavior. Dependencies are high (format-2 activation, #1250 backup, and existing evidence owners); blast radius is moderate (one optional external payload); state change and rollback cost are high once bytes are removed; uncertainty remains high on cross-platform file identity, physical freed-space estimates, and complete evidence protection. The narrower Closed-only, raw-file-only policy, off default, exact preview, and backup gate reduce exposure but do not make deletion reversible. Review disposition: ready for owner policy review, not ready for implementation or native qualification. A reviewer should challenge the age source, Archive protection, reader/Resume serialization, and the completed-marker backup contract before accepting it.
+
+## Scoped owner policy acceptance — 2026-12-10
+
+The owner replied “sounds good” to the proposed opt-in replay retention,
+**off by default**, with Favorites, archived and active sessions protected;
+only raw terminal output expires, and session summaries, Activity and native
+resume references remain; a read-only storage impact preview precedes enabling
+deletion. This accepts the policy direction for eligible unfavorited Closed
+sessions, not a new expiry threshold for existing data, a retention setting
+change, or permission to delete any files. Existing evidence and finalizing
+or unknown-state protection remain intact.
+
+The [session storage contract](../../../specs/session-storage.md) and migration
+remain preservation-first. The 30-day replay candidate in the broader
+#2173 retention discussion is not accepted by this decision; the separate
+replay setting remains off by default unless a later explicit policy decision
+changes it. No existing session default, archive choice or stored replay is
+changed.
+
+Retain the proposed age calculation, bounded preview representation, exact
+file-identity and ownership rules, durable marker, reader/Resume serialization
+and backup/recovery contract for concrete technical review. The owner has not
+separately accepted those implementation and schema details. Format-2 migration
+and #1250 complete backup/restore qualification remain prerequisites. Review
+the remaining technical choices and update the ADR and scoped implementation
+plan before dependent code or any activation.
