@@ -63,9 +63,9 @@ extension is passive or that every documented event is delivered in the CLI.
   `node --test docs/validation/copilot-live-status-observer.test.mjs`
   from the checkout. No SDK import or native invocation occurs in the tests.
 
-## Owner-operated native qualification (not yet executed)
+## Owner-operated native qualification procedure
 
-The following is a proposed finite test, not an automatic launcher. Review
+The following is the finite test procedure, not an automatic launcher. Review
 the exact fixture bytes and executable identity before staging. Never install
 a user-level extension or change other sessions or their configurations.
 Use one fresh user-operated interactive Copilot session in the isolated checkout,
@@ -99,14 +99,55 @@ and the receipt after reviewing the redacted rows. If cleanup is uncertain,
 do not launch another test. No raw transcript or request data becomes a
 durable artifact. The observer does not send any result to OrkWorks.
 
+## First native result — partial, 2026-12-10
+
+The owner explicitly authorized **one** isolated native CLI start. The running
+Windows x64 Copilot executable matched PE version 1.0.124 and the SHA-256
+witness above. The two staged source files were byte-identical to commit
+`b104e84d` (observer SHA-256
+`5A01FFF5A2F8CE95B47BCCE7642F6229899B73E927DDF9BF486371FF0D882837`,
+entry SHA-256
+`E6DE7F2734581EEA92285DE16B387965879DE80D842E17B0620FC4A7EA66C359`).
+A new visible direct CLI was started with a fresh exact session identity,
+`--experimental`, and `--no-auto-update`; inherited OrkWorks report variables
+were removed from the launch environment only. The owner operated the CLI.
+This was **not** an OrkWorks-hosted PTY and did not test production status writes.
+The extension joined and produced its ready row; no agent-operated approval,
+prompt submission, or repeat start occurred.
+
+The bounded receipt ended at its eight-minute deadline. It contained 18
+contiguous rows (877 bytes, SHA-256
+`232FDC7B0620F2AC4D04C63C7E04175D0FBF176B8BE275A643BBB9F6391DDDE3`).
+Only the allowed receipt fields were present. The raw receipt is transient;
+the following type/correlation summary contains no input text or native
+identifiers.
+
+| Sequence | Observed result |
+| --- | --- |
+| 0 | Subscription ready. |
+| 1–5 | Ordinary assistant turn, then hook start/end, then `session.idle` with zero pending requests. |
+| 6–7 | A new assistant turn and `elicitation.requested`, correlation opened, one pending request. The owner saw and held the native interactive choice. |
+| 8–14 | `elicitation.completed` matched the request, followed by further assistant turns and hook start/end; `session.idle` followed with zero pending requests. |
+| 15–17 | A requested harmless permission test instead yielded a second elicitation, still pending at deadline. The observer stopped; no native permission request was recorded. |
+
+This establishes live delivery of `session.idle` and a matched
+`elicitation.requested` / `elicitation.completed` pair in this exact direct
+interactive profile. It also provides a concrete intermediate `assistant.turn_end`
+counterexample. No `permission.requested`, `abort`, `command.queued`, or
+`subagent.started` was observed; permission, interruption, queue ordering,
+background work, blocked stop, reload/resume, different platforms, and hosted
+PTY behavior remain **unverified**. The elapsed allowance is consumed, even
+though some cases did not run. The owner's disposable process remained alive
+at readback; the owner must close it and remove the staged test files and
+receipt before any further separately approved trial. No product behavior or
+specification authority follows from this partial result.
+
 ## Disposition
 
-The local offline packet passed all 13 focused tests, the documentation build (1 bootstrap test and 2,377 validation tests), and 22 OKF regressions on the available Node 24.22.3 runtime. The repository requires Node 22 for CI; pinned-runtime CI is still pending. Independent review found an unbounded join wait and misrouted callback acceptance; both regressions failed before correction and passed afterward. An expired join is abandoned by the observer, not cancelled inside the SDK; the disposable session must still be ended by its owner. No native result is claimed.
+The local offline packet passed all 13 focused tests, the documentation build (1 bootstrap test and 2,377 validation tests), and 22 OKF regressions on the available Node 24.22.3 runtime. The repository requires Node 22; the initial fixture head b104e84d passed the hosted Windows documentation fixtures and documentation site jobs. This evidence update needs its own CI. Independent review found an unbounded join wait and misrouted callback acceptance; both regressions failed before correction and passed afterward. An expired join is abandoned by the observer, not cancelled inside the SDK; the disposable session must still be ended by its owner. This local verification is independent of the limited native result above.
 
 The candidate is **Investigate**. Isolated synthetic qualification can establish
-only the local diagnostic behavior. Native callback availability, replay and
-foreground identity, request semantics, side effects of joining, prompt/permission
-ordering, queue behavior, and platform/version boundaries remain unknown.
+only the local diagnostic behavior. The sampled idle and elicitation callbacks are now observed in one direct CLI; replay and foreground identity, other request semantics, side effects of joining, queue behavior, hosted PTY integration, and platform/version boundaries remain unknown.
 A supported passive source must be demonstrated before proposing deterministic
 status mapping under the existing
 [MVP integration contract](https://github.com/Rambolarsen/orkworks/blob/main/specs/orkworks-mvp.md).
