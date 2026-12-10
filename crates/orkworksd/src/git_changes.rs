@@ -127,6 +127,8 @@ pub(crate) struct CaptureDiagnostics {
     pub(crate) partial_reasons: Vec<BudgetReason>,
     pub(crate) failure_stage: Option<CaptureStage>,
     pub(crate) failure_reason: Option<BudgetReason>,
+    #[cfg(windows)]
+    pub(crate) windows_open_batches: Option<crate::git_changes_fs::BatchMetrics>,
 }
 #[cfg(test)]
 impl CaptureDiagnostics {
@@ -954,18 +956,33 @@ fn inspect_uncommitted(
     sets: &CaptureSets<'_>,
     staging: &mut Staging<'_>,
     temp: &tempfile::TempDir,
+    #[cfg(all(windows, test))] batch_metrics: Option<&mut crate::git_changes_fs::BatchMetrics>,
 ) -> Result<(), String> {
     let mut seen_modules: HashSet<String> = HashSet::new();
     let cells = WalkCells::new();
-    if let Err(e) = crate::git_changes_fs::walk(
-        sets.worktree,
-        |entry| visit_worktree_entry(sets, staging, &cells, &mut seen_modules, entry),
-        |path, is_dir| descend_worktree(sets, &cells, temp, path, is_dir),
-        |path, mode| expect_worktree_mode(sets, path, mode),
-        |prefix, attrs, ignore| prepare_worktree_controls(temp, prefix, attrs, ignore),
-    )
-    .map_err(err)
-    {
+    let visit = |entry| visit_worktree_entry(sets, staging, &cells, &mut seen_modules, entry);
+    let descend = |path: &Path, is_dir| descend_worktree(sets, &cells, temp, path, is_dir);
+    let expected = |path: &Path, mode| expect_worktree_mode(sets, path, mode);
+    let prepare =
+        |prefix: &Path, attrs, ignore| prepare_worktree_controls(temp, prefix, attrs, ignore);
+    #[cfg(all(windows, test))]
+    let result = if let Some(metrics) = batch_metrics {
+        crate::git_changes_fs::walk_batched(
+            sets.worktree,
+            sets.start,
+            metrics,
+            visit,
+            descend,
+            expected,
+            prepare,
+            || cells.exceeded.get() || cells.failure.borrow().is_some(),
+        )
+    } else {
+        crate::git_changes_fs::walk(sets.worktree, visit, descend, expected, prepare)
+    };
+    #[cfg(not(all(windows, test)))]
+    let result = crate::git_changes_fs::walk(sets.worktree, visit, descend, expected, prepare);
+    if let Err(e) = result.map_err(err) {
         #[cfg(test)]
         if e.contains("budget exceeded") {
             staging.failure_reason = Some(BudgetReason::FsWalkBudget);
@@ -1691,7 +1708,13 @@ fn capture_commit_inner(
         #[cfg(test)]
         diagnostics.record_stage(CaptureStage::CompareBranch, stage_start.elapsed());
     } else {
-        if let Err(error) = inspect_uncommitted(&sets, &mut staging, &temp) {
+        if let Err(error) = inspect_uncommitted(
+            &sets,
+            &mut staging,
+            &temp,
+            #[cfg(all(windows, test))]
+            diagnostics.windows_open_batches.as_mut(),
+        ) {
             #[cfg(test)]
             {
                 diagnostics.record_stage(CaptureStage::InspectUncommitted, stage_start.elapsed());
@@ -1735,6 +1758,14 @@ fn capture_commit_inner(
     }
     #[cfg(test)]
     diagnostics.record_stage(CaptureStage::VerifyRefs, stage_start.elapsed());
+    #[cfg(all(windows, test))]
+    if comparison == Comparison::Uncommitted
+        && diagnostics.windows_open_batches.is_some()
+        && start.elapsed() > Duration::from_secs(5)
+    {
+        diagnostics.record_failure(CaptureStage::VerifyRefs, Some(BudgetReason::FsWalkBudget));
+        return Err("Capture budget exceeded; comparison unavailable.".into());
+    }
     Ok(Capture {
         snapshot_id: uuid::Uuid::new_v4().to_string(),
         session_id: String::new(),
@@ -1837,6 +1868,219 @@ mod tests {
             capture.notice
         );
         capture
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_open_batch_candidate_matches_known_changes() {
+        let d = init();
+        git(d.path(), &["config", "core.autocrlf", "false"]);
+        std::fs::create_dir(d.path().join("nested")).unwrap();
+        std::fs::write(d.path().join(".gitignore"), "ignored.txt\n").unwrap();
+        std::fs::write(d.path().join(".gitattributes"), "*.txt text eol=lf\n").unwrap();
+        for n in 0..12 {
+            std::fs::write(d.path().join(format!("nested/{n}.txt")), "base\n").unwrap();
+        }
+        git(d.path(), &["add", "."]);
+        git(d.path(), &["commit", "-qm", "nested base"]);
+        std::fs::write(d.path().join("nested/0.txt"), "changed\n").unwrap();
+        std::fs::write(d.path().join("nested/1.txt"), "base\r\n").unwrap();
+        std::fs::write(d.path().join("nested/new.txt"), "new\n").unwrap();
+        std::fs::write(d.path().join("ignored.txt"), "ignored\n").unwrap();
+
+        let serial = complete_uncommitted_capture(d.path(), "serial");
+        let mut diagnostics = CaptureDiagnostics {
+            windows_open_batches: Some(Default::default()),
+            ..Default::default()
+        };
+        let batch = capture_commit_inner(
+            d.path(),
+            Comparison::Uncommitted,
+            None,
+            None,
+            Instant::now(),
+            &mut diagnostics,
+        )
+        .unwrap();
+        assert!(!batch.partial);
+        let summary = |capture: &Capture| {
+            let mut files: Vec<_> = capture
+                .files
+                .iter()
+                .map(|f| {
+                    (
+                        f.path.clone(),
+                        f.status.clone(),
+                        f.additions,
+                        f.deletions,
+                        f.notice.clone(),
+                    )
+                })
+                .collect();
+            files.sort_by(|a, b| a.0.cmp(&b.0));
+            files
+        };
+        assert_eq!(summary(&serial), summary(&batch));
+        assert_eq!(
+            batch
+                .files
+                .iter()
+                .map(|f| f.path.as_str())
+                .collect::<Vec<_>>(),
+            ["nested/0.txt", "nested/new.txt"]
+        );
+        let metrics = diagnostics.windows_open_batches.unwrap();
+        assert!((2..=4).contains(&metrics.peak_outstanding), "{metrics:?}");
+        assert!(metrics.opened >= 12, "{metrics:?}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "native Windows qualification; creates disposable local Git fixtures"]
+    fn windows_open_batch_native_qualification() {
+        let normalize = |capture: &Capture| {
+            let mut summary: Vec<_> = capture
+                .files
+                .iter()
+                .map(|file| {
+                    (
+                        file.path.clone(),
+                        file.status.clone(),
+                        file.additions,
+                        file.deletions,
+                        file.notice.clone(),
+                        capture.patches.get(&file.id).cloned(),
+                    )
+                })
+                .collect();
+            summary.sort_by(|a, b| a.0.cmp(&b.0));
+            summary
+        };
+        for count in [2995, 4403] {
+            let seed = init();
+            git(seed.path(), &["config", "core.autocrlf", "false"]);
+            std::fs::write(seed.path().join(".gitignore"), "ignored.txt\n").unwrap();
+            std::fs::write(seed.path().join(".gitattributes"), "*.txt text eol=lf\n").unwrap();
+            for n in 0..count - 3 {
+                let directory = seed.path().join(format!("dir{:03}", n / 80));
+                if n % 80 == 0 {
+                    std::fs::create_dir(&directory).unwrap();
+                }
+                let text = format!("generated line {n}\n").repeat(1 + (n % 64));
+                std::fs::write(directory.join(format!("file{n:05}.txt")), text).unwrap();
+            }
+            git(seed.path(), &["add", "."]);
+            git(seed.path(), &["commit", "-qm", "representative fixture"]);
+            for pair in 0..3 {
+                let mut matched = HashMap::new();
+                for batch in if pair % 2 == 0 {
+                    [false, true]
+                } else {
+                    [true, false]
+                } {
+                    let fixture = tempfile::tempdir().unwrap();
+                    git(
+                        fixture.path(),
+                        &[
+                            "clone",
+                            "-q",
+                            "--no-hardlinks",
+                            "-c",
+                            "core.autocrlf=false",
+                            seed.path().to_str().unwrap(),
+                            ".",
+                        ],
+                    );
+                    let dirty = pair != 0;
+                    if dirty {
+                        std::fs::write(fixture.path().join("a.txt"), "stage\n").unwrap();
+                        git(fixture.path(), &["add", "a.txt"]);
+                        std::fs::write(fixture.path().join("a.txt"), "final\n").unwrap();
+                        std::fs::write(fixture.path().join("dir000/file00000.txt"), "changed\n")
+                            .unwrap();
+                        std::fs::write(fixture.path().join("new.txt"), "new\n").unwrap();
+                    }
+                    std::fs::write(fixture.path().join("ignored.txt"), "ignored\n").unwrap();
+                    let mut prior = None;
+                    for phase in ["first-touch", "warm"] {
+                        let start = Instant::now();
+                        let mut diagnostics = CaptureDiagnostics {
+                            windows_open_batches: batch.then(Default::default),
+                            ..Default::default()
+                        };
+                        let result = capture_commit_inner(
+                            fixture.path(),
+                            Comparison::Uncommitted,
+                            None,
+                            None,
+                            start,
+                            &mut diagnostics,
+                        );
+                        let elapsed = start.elapsed();
+                        let status = match &result {
+                            Ok(capture) if capture.partial => "partial",
+                            Ok(_) => "complete",
+                            Err(_) => "unavailable",
+                        };
+                        println!(
+                            "qualification files={count} pair={pair} dirty={dirty} batch={batch} phase={phase} status={status} elapsed_ms={:.3} changed={} error={:?} diagnostics={:?}",
+                            elapsed.as_secs_f64() * 1000.0,
+                            result.as_ref().map(|c| c.files.len()).unwrap_or(0),
+                            result.as_ref().err(), diagnostics
+                        );
+                        if let Ok(capture) = result {
+                            if !capture.partial {
+                                let summary = normalize(&capture);
+                                let expected = if dirty {
+                                    vec![
+                                        ("a.txt", "Modified", Some(1), Some(2), None),
+                                        (
+                                            "dir000/file00000.txt",
+                                            "Modified",
+                                            Some(1),
+                                            Some(1),
+                                            None,
+                                        ),
+                                        ("new.txt", "New", Some(1), Some(0), None),
+                                    ]
+                                } else {
+                                    vec![]
+                                };
+                                assert_eq!(
+                                    summary
+                                        .iter()
+                                        .map(|file| (
+                                            file.0.as_str(),
+                                            file.1.as_str(),
+                                            file.2,
+                                            file.3,
+                                            file.4.as_deref()
+                                        ))
+                                        .collect::<Vec<_>>(),
+                                    expected
+                                );
+                                if let Some(reference) = matched.get(phase) {
+                                    assert_eq!(&summary, reference);
+                                } else {
+                                    matched.insert(phase, summary.clone());
+                                }
+                                if let Some(ref previous) = prior {
+                                    assert_eq!(&summary, previous);
+                                }
+                                prior = Some(summary);
+                            }
+                        }
+                    }
+                    // Post-capture rename must succeed; no worker holds an
+                    // ordinary fixture file after the capture returns.
+                    std::fs::rename(
+                        fixture.path().join("ignored.txt"),
+                        fixture.path().join("ignored-renamed.txt"),
+                    )
+                    .unwrap();
+                }
+            }
+        }
     }
 
     #[test]
@@ -2758,7 +3002,14 @@ mod tests {
         )
         .unwrap();
         let mut staging = Staging::new(&sets).unwrap();
-        inspect_uncommitted(&sets, &mut staging, &temp).unwrap();
+        inspect_uncommitted(
+            &sets,
+            &mut staging,
+            &temp,
+            #[cfg(windows)]
+            None,
+        )
+        .unwrap();
         let (files, _) = render_changes(&mut staging).unwrap();
         assert!(staging.partial);
         assert!(files.is_empty());
@@ -2787,7 +3038,14 @@ mod tests {
         )
         .unwrap();
         let mut staging = Staging::new(&sets).unwrap();
-        inspect_uncommitted(&sets, &mut staging, &temp).unwrap();
+        inspect_uncommitted(
+            &sets,
+            &mut staging,
+            &temp,
+            #[cfg(windows)]
+            None,
+        )
+        .unwrap();
         assert!(!staging.partial);
         // Age only the render stage to verify RenderTimeBudget classification.
         let aged = Instant::now()

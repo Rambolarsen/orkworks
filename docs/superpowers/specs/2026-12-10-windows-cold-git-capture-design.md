@@ -4,7 +4,7 @@ title: Qualify bounded Windows worktree capture opens
 description: Proposed test-only qualification of bounded concurrent file opens within the existing uncommitted capture contract.
 tags: [orkworks, windows, git, performance, qualification]
 status: draft
-workflow_status: proposed
+workflow_status: accepted
 ---
 
 # Qualify bounded Windows worktree capture opens
@@ -13,7 +13,7 @@ Proposal for [#2989](https://github.com/Rambolarsen/orkworks/issues/2989).
 The existing five-second capture budget and read-only, no-follow authority in
 [session Git changes](../../../specs/session-git-changes.md) remain binding.
 No runtime behavior, product specification, or accepted ADR changes in this
-proposal. Owner approval is required before candidate implementation; native
+proposal. The owner approved test-only candidate implementation and benchmarking on 2026-12-10; native
 qualification and a separate activation decision are required for production.
 
 ## Evidence and decision
@@ -88,9 +88,9 @@ or index metadata, or introduce a persistent cache.
   to hide it. The candidate does not grant path or process authority,
   invoke Git commands during capture, or write to the registered worktree.
 
-## Qualification plan (not authorized for implementation yet)
+## Approved test-only qualification plan
 
-1. After approval, isolate the smallest test-only seam in the Windows
+1. Isolate the smallest test-only seam in the Windows
    walker and Uncommitted capture adapter. Add deterministic tests first:
    reference-serial equivalence (including ignore/attributes and line
    endings), callbacks in each run's own enumeration order, bounded opens,
@@ -128,6 +128,87 @@ or index metadata, or introduce a persistent cache.
    and approval, retain the serial implementation as the only production
    path. If evidence is inconclusive, leave #2989 open rather than trading
    authority or accuracy for a timing improvement.
+
+## Native qualification result — debug
+
+**No-go for production activation.** The opt-in candidate and known-change
+regression ran on Windows x64 with the actual capture code (Rust 1.100.0).
+The focused Git Changes/handler suite passed 31 tests, with the explicit
+native qualification fixture ignored by default. The red test first failed
+on zero candidate opens against serial; it then passed with the candidate
+selected. Cleanup, ordinary directory fallback and per-admission stop
+tests passed. No changes to the production path were selected.
+
+The diagnostic fixture cloned local disposable repositories with nested
+directories and 2,995 or 4,403 tracked files, varied text sizes, ignore and
+line-ending rules. Pair 0 was clean; pairs 1–2 contained predetermined
+staged/unstaged and new changes. First-touch refers to capture immediately
+after fixture setup, not an independently verified cold NTFS cache.
+
+| Tracked | Pair | Serial first-touch | Serial warm | Batch first-touch | Batch warm |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 2,995 | 0 | 5,155 P | 5,047 U | 5,006 U | 5,007 U |
+| 2,995 | 1 | 5,154 U | 5,104 U | 5,009 U | 5,008 U |
+| 2,995 | 2 | 5,108 P | 5,058 U | 5,007 U | 5,011 U |
+| 4,403 | 0 | 5,092 P | 5,055 U | 5,007 U | 5,010 U |
+| 4,403 | 1 | 5,221 U | 5,059 U | 5,008 U | 5,010 U |
+| 4,403 | 2 | 5,080 P | 5,016 P | 5,008 U | 5,012 U |
+
+Elapsed milliseconds, rounded; P = explicit partial, U = unavailable.
+All 24 debug passes failed the complete-result gate. All 12 candidate
+passes reported traversal-budget exhaustion, not a clean result. Peak
+outstanding opens and held candidate leaf handles were four. First-touch
+candidate batches opened 1,067–1,467 leaves before stopping and spent
+1.47–1.58 seconds waiting for the opens; warm batches opened
+1,867–2,599 leaves and spent 0.99–1.17 seconds waiting for opens. The
+remaining traversal work still consumed most of the available time.
+Observed maximum batch lifetime upper bounds ranged from 23.2 to 59.0 ms.
+The diagnostic test returned success because it collected all observations;
+that is not a performance pass. Post-capture ordinary rename checks passed.
+
+Independent source review and scoped tests do not resolve enumeration
+limit look-ahead equivalence or the editing-interference acceptance gate.
+The full repository verifier stopped at its prerequisite check: Node 22
+is pinned but the available Node is 24.22.3. No production activation or
+complete-result timing improvement is established. The five-second
+contract remains unchanged; the test-only work is evidence for #2989.
+
+## Native qualification result — release
+
+The optimized build passed the same 31 focused tests, with the benchmark
+ignored by default. Its independent fixture pairs produced:
+
+| Tracked | Pair | Serial first-touch | Serial warm | Batch first-touch | Batch warm |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 2,995 | 0 | 5,180 P | 5,040 U | 5,006 U | 5,007 U |
+| 2,995 | 1 | 5,138 U | 5,038 U | 5,022 U | 5,016 U |
+| 2,995 | 2 | 5,107 P | 5,025 P | 5,007 U | 5,010 U |
+| 4,403 | 0 | 5,225 U | 5,046 U | 5,009 U | 5,009 U |
+| 4,403 | 1 | 5,182 U | 5,042 U | 5,008 U | 5,009 U |
+| 4,403 | 2 | 5,101 P | 5,040 U | 5,008 U | 5,011 U |
+
+Elapsed milliseconds, rounded; P = explicit partial, U = unavailable.
+All 24 release passes failed the complete-result gate. Ten candidate
+passes reported traversal-budget exhaustion; two reported overall
+capture-budget exhaustion following partial work. No result was complete.
+Candidate first-touch opens ranged from 1,319–1,559 leaves and their open
+wait from 1.47–1.60 seconds; warm opens were 2,527–2,787, with
+1.06–1.21 seconds of open wait. The peak bound remained four and the
+maximum batch lifetime upper bounds ranged from 20.2–30.2 ms. All
+post-capture ordinary rename checks passed.
+
+## Decision
+
+Across both build profiles, none of the 48 representative captures
+returned a complete result. This is a failed qualification, not a speedup
+claim: the elapsed times are censored by the five-second budget and the
+large-fixture complete-result/patch equivalence oracle was not reached.
+Do not select the candidate in production or enlarge the budget. Keep
+the prototype and its reproducible fixture only on the draft review
+branch, with the issue open. Further investigation should measure the
+remaining sequential validation/comparison stages on disposable fixtures
+before proposing another change. Unresolved boundary and editing
+interference qualifications are explicit additional no-go conditions.
 
 ## Review boundary
 

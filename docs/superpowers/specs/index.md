@@ -8,7 +8,7 @@ Dated design records; these do not establish current product behavior.
 
 ## Documents
 
-- [Qualify bounded Windows worktree capture opens](2026-12-10-windows-cold-git-capture-design.md) - Proposed test-only open batching and qualification for #2989; activation not approved.
+- [Qualify bounded Windows worktree capture opens](2026-12-10-windows-cold-git-capture-design.md) - Owner-approved test-only open batching for #2989; native debug and release qualification failed, no activation.
 
 - [Live terminal image attachments and file drop](2026-12-06-live-terminal-image-attachments-design.md) — Owner-approved terminal-native file drop and private session-owned clipboard image paste across all harnesses for #3098.
 
