@@ -7,6 +7,16 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[cfg(all(windows, test))]
+#[derive(Clone, Debug, Default)]
+pub(crate) struct BatchMetrics {
+    pub(crate) peak_outstanding: usize,
+    pub(crate) opened: usize,
+    pub(crate) peak_held: usize,
+    pub(crate) open_wait: std::time::Duration,
+    pub(crate) max_batch_lifetime: std::time::Duration,
+}
+
 pub struct Entry {
     pub path: PathBuf,
     pub mode: i32,
@@ -802,6 +812,455 @@ mod windows_walk {
         visit_leaf(held, path, meta, visit, expected, hash_bytes, start)
     }
 
+    // Test-only experiment: the normal walker and its callers never select this.
+    #[cfg(test)]
+    pub(crate) mod candidate {
+        use super::*;
+        use crate::git_changes_fs::BatchMetrics;
+        use std::{
+            fs::{DirEntry, Metadata},
+            sync::mpsc::{sync_channel, Receiver, SyncSender},
+            thread::{self, Scope},
+            time::{Duration, Instant},
+        };
+
+        const WIDTH: usize = 4;
+        struct Worker {
+            input: SyncSender<PathBuf>,
+            output: Receiver<io::Result<File>>,
+        }
+
+        struct OpenPool(Vec<Worker>);
+
+        impl OpenPool {
+            fn new<'scope, 'env>(scope: &'scope Scope<'scope, 'env>) -> io::Result<Self> {
+                let mut workers = Vec::with_capacity(WIDTH);
+                for _ in 0..WIDTH {
+                    let (input, requests) = sync_channel::<PathBuf>(1);
+                    let (results, output) = sync_channel(1);
+                    thread::Builder::new().spawn_scoped(scope, move || {
+                        while let Ok(path) = requests.recv() {
+                            if results.send(pin(&path)).is_err() {
+                                break;
+                            }
+                        }
+                    })?;
+                    workers.push(Worker { input, output });
+                }
+                Ok(Self(workers))
+            }
+
+            // No method return (including an error) leaves an admitted open
+            // outstanding: the caller must still hold the current directory.
+            fn open(
+                &self,
+                root: &Path,
+                paths: &[PathBuf],
+                metrics: &mut BatchMetrics,
+                mut admit: impl FnMut() -> bool,
+            ) -> io::Result<Vec<io::Result<File>>> {
+                if paths.len() > WIDTH {
+                    return Err(io::Error::other("Open batch exceeds its width."));
+                }
+                let started = Instant::now();
+                let mut sent = 0;
+                let mut failure = None;
+                for (worker, path) in self.0.iter().zip(paths) {
+                    if !admit() {
+                        failure = Some(io::Error::other(
+                            "Worktree traversal budget exceeded; comparison unavailable.",
+                        ));
+                        break;
+                    }
+                    if worker.input.send(root.join(path)).is_err() {
+                        failure = Some(io::Error::other("Open worker unavailable."));
+                        break;
+                    }
+                    sent += 1;
+                }
+                let mut results = Vec::with_capacity(sent);
+                for worker in self.0.iter().take(sent) {
+                    match worker.output.recv() {
+                        Ok(result) => results.push(result),
+                        Err(_) => {
+                            failure.get_or_insert_with(|| {
+                                io::Error::other("Open worker unavailable.")
+                            });
+                        }
+                    }
+                }
+                metrics.peak_outstanding = metrics.peak_outstanding.max(sent);
+                let held = results.iter().filter(|r| r.is_ok()).count();
+                metrics.peak_held = metrics.peak_held.max(held);
+                metrics.opened += held;
+                metrics.open_wait += started.elapsed();
+                if let Some(error) = failure {
+                    return Err(error);
+                }
+                Ok(results)
+            }
+        }
+
+        type Expected<'a> = dyn FnMut(&Path, i32) -> Result<(Option<git2::Oid>, Eol), String> + 'a;
+        type Prepare<'a> =
+            dyn FnMut(&Path, Option<Vec<u8>>, Option<Vec<u8>>) -> Result<(), String> + 'a;
+
+        struct Candidate<'a> {
+            root: &'a Path,
+            start: Instant,
+            pool: OpenPool,
+            metrics: &'a mut BatchMetrics,
+            count: usize,
+            hash_bytes: usize,
+            control_bytes: usize,
+            visit: &'a mut dyn FnMut(Entry) -> bool,
+            descend: &'a mut dyn FnMut(&Path, bool) -> bool,
+            expected: &'a mut Expected<'a>,
+            prepare: &'a mut Prepare<'a>,
+            stop: &'a dyn Fn() -> bool,
+        }
+
+        fn ordinary_hint(entry: &DirEntry) -> bool {
+            entry
+                .file_type()
+                .is_ok_and(|kind| kind.is_file() && !kind.is_symlink())
+        }
+
+        fn ordinary(meta: &Metadata) -> bool {
+            meta.is_file() && meta.file_attributes() & 0x400 == 0
+        }
+
+        impl Candidate<'_> {
+            fn active(&self) -> io::Result<bool> {
+                if self.start.elapsed() > Duration::from_secs(5) {
+                    return Err(io::Error::other(
+                        "Worktree traversal budget exceeded; comparison unavailable.",
+                    ));
+                }
+                Ok(!(self.stop)())
+            }
+
+            fn recurse(&mut self, relative: &Path) -> io::Result<bool> {
+                if !self.active()? {
+                    return Ok(false);
+                }
+                let dir = pin(&self.root.join(relative))?;
+                if dir.metadata()?.file_attributes() & 0x400 != 0 {
+                    return Err(io::Error::other("Reparse directory unavailable."));
+                }
+                let attrs = read_control(
+                    self.root,
+                    relative,
+                    ".gitattributes",
+                    &mut self.hash_bytes,
+                    self.start,
+                    &mut self.control_bytes,
+                )?;
+                let ignore = read_control(
+                    self.root,
+                    relative,
+                    ".gitignore",
+                    &mut self.hash_bytes,
+                    self.start,
+                    &mut self.control_bytes,
+                )?;
+                (self.prepare)(relative, attrs, ignore).map_err(io::Error::other)?;
+
+                let mut items = std::fs::read_dir(self.root.join(relative))?.peekable();
+                while let Some(item) = items.next() {
+                    if !self.active()? {
+                        return Ok(false);
+                    }
+                    traversal_stop(&mut self.count, self.start)?;
+                    let hint = item.as_ref().is_ok_and(ordinary_hint);
+                    let Some(path) = listing_path(item, relative)? else {
+                        continue;
+                    };
+                    if !hint {
+                        if !self.serial(path)? {
+                            return Ok(false);
+                        }
+                        continue;
+                    }
+
+                    let mut paths = vec![path];
+                    let mut deferred_error = None;
+                    while paths.len() < WIDTH && self.count < 10_000 {
+                        if !self.active()? {
+                            return Ok(false);
+                        }
+                        if !matches!(items.peek(), Some(Ok(entry)) if ordinary_hint(entry)) {
+                            break;
+                        }
+                        let Some(item) = items.next() else { break };
+                        traversal_stop(&mut self.count, self.start)?;
+                        match listing_path(item, relative) {
+                            Ok(Some(path)) => paths.push(path),
+                            Ok(None) => {}
+                            Err(error) => {
+                                deferred_error = Some(error);
+                                break;
+                            }
+                        }
+                    }
+                    if !self.active()? {
+                        return Ok(false);
+                    }
+                    let started = Instant::now();
+                    let opened = self.pool.open(self.root, &paths, self.metrics, || {
+                        self.start.elapsed() <= Duration::from_secs(5)
+                    })?;
+                    let status = self.group(paths, opened);
+                    // Conservative upper bound, including open time and any
+                    // sequential work before all speculative handles are gone.
+                    self.metrics.max_batch_lifetime =
+                        self.metrics.max_batch_lifetime.max(started.elapsed());
+                    if !status? {
+                        return Ok(false);
+                    }
+                    if let Some(error) = deferred_error {
+                        return Err(error);
+                    }
+                }
+                self.active()
+            }
+
+            fn serial(&mut self, path: PathBuf) -> io::Result<bool> {
+                if !self.active()? {
+                    return Ok(false);
+                }
+                match pin(&self.root.join(&path)) {
+                    Ok(held) => {
+                        let meta = held.metadata()?;
+                        self.route(&path, held, &meta)
+                    }
+                    Err(_) => Ok(visit_unreadable(&mut self.visit, path, "Unreadable file.")),
+                }
+            }
+
+            fn group(
+                &mut self,
+                paths: Vec<PathBuf>,
+                opened: Vec<io::Result<File>>,
+            ) -> io::Result<bool> {
+                let mut remaining = paths.into_iter().zip(opened);
+                while let Some((path, result)) = remaining.next() {
+                    if !self.active()? {
+                        return Ok(false);
+                    }
+                    let held = match result {
+                        Ok(held) => held,
+                        Err(_) => {
+                            if !visit_unreadable(&mut self.visit, path, "Unreadable file.") {
+                                return Ok(false);
+                            }
+                            continue;
+                        }
+                    };
+                    let meta = held.metadata()?;
+                    if !ordinary(&meta) {
+                        // Drop every later speculative handle before routing
+                        // this entry. Their names were already budgeted.
+                        let rest: Vec<_> = remaining.map(|(path, _)| path).collect();
+                        if !self.route(&path, held, &meta)? {
+                            return Ok(false);
+                        }
+                        for path in rest {
+                            if !self.serial(path)? {
+                                return Ok(false);
+                            }
+                        }
+                        return Ok(true);
+                    }
+                    if !self.route(&path, held, &meta)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+
+            fn route(&mut self, path: &Path, held: File, meta: &Metadata) -> io::Result<bool> {
+                if !self.active()? {
+                    return Ok(false);
+                }
+                if meta.is_dir() && meta.file_attributes() & 0x400 == 0 {
+                    // Match the existing route and directory descent callbacks.
+                    if (self.descend)(path, true) && (self.descend)(path, true) {
+                        return self.recurse(path);
+                    }
+                    return Ok(true);
+                }
+                route_pinned_entry(
+                    self.root,
+                    path,
+                    held,
+                    meta,
+                    &mut self.visit,
+                    &mut self.descend,
+                    &mut self.count,
+                    self.start,
+                    &mut self.expected,
+                    &mut self.hash_bytes,
+                    &mut self.prepare,
+                    &mut self.control_bytes,
+                )
+            }
+        }
+
+        #[test]
+        fn deadline_between_admissions_settles_the_accepted_open() {
+            let d = tempfile::tempdir().unwrap();
+            std::fs::write(d.path().join("first.txt"), "first").unwrap();
+            std::fs::write(d.path().join("second.txt"), "second").unwrap();
+            let root = d.path().canonicalize().unwrap();
+            let _pinned = pin_ancestors(&root).unwrap();
+            let mut metrics = BatchMetrics::default();
+            thread::scope(|scope| {
+                let pool = OpenPool::new(scope).unwrap();
+                let paths = [PathBuf::from("first.txt"), PathBuf::from("second.txt")];
+                let mut admissions = 0;
+                assert!(pool
+                    .open(&root, &paths, &mut metrics, || {
+                        admissions += 1;
+                        admissions == 1
+                    })
+                    .is_err());
+                assert_eq!(metrics.opened, 1);
+                assert_eq!(metrics.peak_outstanding, 1);
+                std::fs::rename(d.path().join("first.txt"), d.path().join("renamed.txt")).unwrap();
+            });
+        }
+        #[test]
+        fn candidate_stop_and_deadline_release_all_handles() {
+            let d = tempfile::tempdir().unwrap();
+            for n in 0..12 {
+                std::fs::write(d.path().join(format!("{n}.txt")), "data").unwrap();
+            }
+            let root = d.path().canonicalize().unwrap();
+            let mut metrics = BatchMetrics::default();
+            let mut seen = Vec::new();
+            walk_batched(
+                &root,
+                Instant::now(),
+                &mut metrics,
+                |entry| {
+                    seen.push(entry.path);
+                    false
+                },
+                |_, _| true,
+                |_, _| Ok((None, Eol::Raw)),
+                |_, _, _| Ok(()),
+                || false,
+            )
+            .unwrap();
+            assert_eq!(seen.len(), 1);
+            assert!((2..=4).contains(&metrics.peak_outstanding), "{metrics:?}");
+            for n in 0..12 {
+                let path = d.path().join(format!("{n}.txt"));
+                std::fs::rename(&path, d.path().join(format!("{n}.renamed"))).unwrap();
+            }
+            let mut expired_metrics = BatchMetrics::default();
+            let aged = Instant::now().checked_sub(Duration::from_secs(6)).unwrap();
+            let result = walk_batched(
+                &root,
+                aged,
+                &mut expired_metrics,
+                |_| panic!("expired walker visited an entry"),
+                |_, _| panic!("expired walker descended"),
+                |_, _| panic!("expired walker read bytes"),
+                |_, _, _| panic!("expired walker prepared controls"),
+                || false,
+            );
+            assert!(result.is_err());
+            assert_eq!(expired_metrics.opened, 0);
+        }
+
+        #[test]
+        fn candidate_group_keeps_order_and_releases_unused_handles_on_directory() {
+            let d = tempfile::tempdir().unwrap();
+            std::fs::create_dir(d.path().join("nested")).unwrap();
+            std::fs::write(d.path().join("nested/child.txt"), "child").unwrap();
+            std::fs::write(d.path().join("later.txt"), "later").unwrap();
+            let root = d.path().canonicalize().unwrap();
+            let _pinned = pin_ancestors(&root).unwrap();
+            let mut metrics = BatchMetrics::default();
+            let mut seen = Vec::new();
+            thread::scope(|scope| {
+                let mut visit = |entry: Entry| {
+                    seen.push(entry.path);
+                    true
+                };
+                let mut descend = |_: &Path, _: bool| true;
+                let mut expected = |_: &Path, _: i32| Ok((None, Eol::Raw));
+                let mut prepare = |_: &Path, _: Option<Vec<u8>>, _: Option<Vec<u8>>| Ok(());
+                let mut candidate = Candidate {
+                    root: &root,
+                    start: Instant::now(),
+                    pool: OpenPool::new(scope).unwrap(),
+                    metrics: &mut metrics,
+                    count: 2,
+                    hash_bytes: 0,
+                    control_bytes: 0,
+                    visit: &mut visit,
+                    descend: &mut descend,
+                    expected: &mut expected,
+                    prepare: &mut prepare,
+                    stop: &|| false,
+                };
+                let paths = vec![PathBuf::from("nested"), PathBuf::from("later.txt")];
+                let handles = candidate
+                    .pool
+                    .open(&root, &paths, candidate.metrics, || true)
+                    .unwrap();
+                assert!(candidate.group(paths, handles).unwrap());
+                // Two admitted names and one nested child; fallback was not
+                // counted twice.
+                assert_eq!(candidate.count, 3);
+            });
+            assert_eq!(
+                seen,
+                [
+                    PathBuf::from("nested/child.txt"),
+                    PathBuf::from("later.txt")
+                ]
+            );
+            assert!(metrics.peak_held <= 4);
+            std::fs::rename(d.path().join("later.txt"), d.path().join("renamed.txt")).unwrap();
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        pub(crate) fn walk_batched(
+            root: &Path,
+            start: Instant,
+            metrics: &mut BatchMetrics,
+            mut visit: impl FnMut(Entry) -> bool,
+            mut descend: impl FnMut(&Path, bool) -> bool,
+            mut expected: impl FnMut(&Path, i32) -> Result<(Option<git2::Oid>, Eol), String>,
+            mut prepare: impl FnMut(&Path, Option<Vec<u8>>, Option<Vec<u8>>) -> Result<(), String>,
+            stop: impl Fn() -> bool,
+        ) -> io::Result<()> {
+            let _pinned = pin_ancestors(root)?;
+            thread::scope(|scope| {
+                let mut candidate = Candidate {
+                    root,
+                    start,
+                    pool: OpenPool::new(scope)?,
+                    metrics,
+                    count: 0,
+                    hash_bytes: 0,
+                    control_bytes: 0,
+                    visit: &mut visit,
+                    descend: &mut descend,
+                    expected: &mut expected,
+                    prepare: &mut prepare,
+                    stop: &stop,
+                };
+                candidate.recurse(Path::new(""))?;
+                Ok(())
+            })
+        }
+    }
+
     /// Keep every normal ancestor open without FILE_SHARE_DELETE, and reject
     /// reparse points before proceeding to the next component.
     fn pin_ancestors(root: &Path) -> io::Result<Vec<File>> {
@@ -844,6 +1303,9 @@ mod windows_walk {
         Ok(())
     }
 }
+
+#[cfg(all(windows, test))]
+pub(crate) use windows_walk::candidate::walk_batched;
 
 #[cfg(windows)]
 pub fn walk(
