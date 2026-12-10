@@ -1113,11 +1113,14 @@ mod tests {
             let scan = discover(dir.path()).unwrap();
             assert!(scan.notice.is_none(), "{:?}", scan.notice);
             assert_eq!(scan.documents.len(), 2);
-            assert_eq!(scan.documents[0].reference.relative_path, "specs/task.md");
+            assert_eq!(
+                Path::new(&scan.documents[0].reference.relative_path),
+                Path::new("specs/task.md")
+            );
             assert_eq!(scan.documents[0].reference.source, PlanSource::GitHistory);
             assert_eq!(
-                scan.documents[1].reference.relative_path,
-                "docs/superpowers/plans/task.md"
+                Path::new(&scan.documents[1].reference.relative_path),
+                Path::new("docs/superpowers/plans/task.md")
             );
             assert_eq!(scan.documents[1].reference.source, PlanSource::GitWorktree);
         }
@@ -1351,7 +1354,7 @@ mod tests {
         assert!(scan
             .documents
             .iter()
-            .all(|d| d.reference.relative_path != "specs/inherited.md"));
+            .all(|d| Path::new(&d.reference.relative_path) != Path::new("specs/inherited.md")));
         assert_eq!(scan.identity.branch, "refs/heads/task");
     }
 
