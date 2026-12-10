@@ -1692,7 +1692,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   contain-intrinsic-block-size: auto 20px;
 }
 
-.session-row:hover { background: var(--border-subtle); }
+.session-row:hover { background: var(--surface-1); }
 /* Unread tint outranks hover; selection outranks both. */
 .session-row--unread,
 .session-row--unread:hover { background: var(--surface-2); }
@@ -1702,7 +1702,8 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   background: var(--surface-3);
   box-shadow: inset 0 0 0 1px var(--border-default);
 }
-.session-row--remembered { opacity: 0.62; }
+/* Keep historical titles subordinate without dimming status, controls or selection. */
+.session-row--remembered .session-row-label { color: var(--text-secondary); }
 
 /* Which tones are "loud" lives in labels.ts (isLoudTone) — the component
    stamps session-row--loud so this file never re-lists the tone set. Bold
@@ -1874,7 +1875,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 
 .session-row-time {
   font-size: var(--text-xs);
-  color: var(--text-faint);
+  color: var(--text-secondary);
   inline-size: 8ch;
   text-align: left;
   white-space: nowrap;

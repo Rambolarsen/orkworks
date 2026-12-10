@@ -375,12 +375,12 @@ test("session list marks dead sessions separately from alive sessions", () => {
   assert.match(source, /remembered\s*\?\s*"session-row--remembered"/);
 });
 
-test("dead session rows use the dimmed remembered treatment", () => {
+test("dead session rows use a subordinate remembered title without dimming the row", () => {
   const panel = readFileSync(new URL("../src/components/SessionListPanel.tsx", import.meta.url), "utf8");
   const styles = readFileSync(new URL("../src/App.css", import.meta.url), "utf8");
 
   assert.match(panel, /remembered \? "session-row--remembered"/);
-  assert.match(styles, /\.session-row--remembered \{ opacity: 0\.62; \}/);
+  assert.match(styles, /\.session-row--remembered \.session-row-label\s*\{[^}]*color:\s*var\(--text-secondary\)/);
 });
 
 

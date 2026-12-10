@@ -236,6 +236,34 @@ test("all 8 palettes in Dark and Light modes pass WCAG contrast and keep attenti
   }
 });
 
+test("session titles and timestamps remain readable across palettes and row states", () => {
+  const css = readFileSync(new URL("../src/App.css", import.meta.url), "utf8");
+  const rowRules = css.match(/\.session-row--remembered\s*\{[^}]*\}/g) ?? [];
+  assert.ok(rowRules.every(rule => !/\bopacity\s*:/.test(rule)), "historical row must not dim its status and controls");
+  const historicalTitle = /\.session-row--remembered \.session-row-label\s*\{[^}]*\bcolor:\s*var\((--[a-z-]+)\)/.exec(css)?.[1];
+  const timestamp = /\.session-row-time\s*\{[^}]*\bcolor:\s*var\((--[a-z-]+)\)/.exec(css)?.[1];
+  const hover = /\.session-row:hover\s*\{[^}]*\bbackground:\s*var\((--[a-z0-9-]+)\)/.exec(css)?.[1];
+  assert.ok(historicalTitle && timestamp && hover, "session styles use semantic colors");
+  assert.match(css, /\.session-row-label\s*\{[^}]*font-size:\s*var\(--text-sm\)/, "preserve compact session titles");
+  const blocks = parseTokensCss();
+  for (const palette of APPEARANCE_PALETTES) {
+    for (const mode of ["dark", "light"] as const) {
+      const env = { ...blocks[":root"] };
+      if (mode === "light") Object.assign(env, blocks[':root[data-theme="light"]']);
+      if (palette !== "phosphor") {
+        Object.assign(env, blocks[`:root[data-palette="${palette}"]`]);
+        if (mode === "light") Object.assign(env, blocks[`:root[data-theme="light"][data-palette="${palette}"]`]);
+      }
+      for (const fg of ["--text-primary", historicalTitle, timestamp]) {
+        for (const bg of ["--surface-0", hover, "--surface-2", "--surface-3"]) {
+          const contrast = contrastRatio(resolveCssVar(env, fg), resolveCssVar(env, bg));
+          assert.ok(contrast >= 4.5, `${palette} ${mode}: ${fg} on ${bg} scores ${contrast.toFixed(2)}`);
+        }
+      }
+    }
+  }
+});
+
 test("terminal themes stay dark by default in Light mode and switch to light only when opted in", () => {
   assert.equal(resolveTerminalThemeMode("light", false), "dark");
   assert.equal(resolveTerminalThemeMode("light", true), "light");

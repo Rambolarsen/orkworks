@@ -4958,6 +4958,9 @@ if (process.versions.electron) {
                     expectedSelection: [tokenColor('surface-3'), getComputedStyle(probe).boxShadow],
                     attention: [getComputedStyle(indicator).color, getComputedStyle(label).color],
                     expectedAttention: tokenColor('attention-needs-you'),
+                    rememberedTitle: getComputedStyle(remembered.querySelector('.session-row-label')).color,
+                    timestamp: getComputedStyle(remembered.querySelector('.session-row-time')).color,
+                    expectedMetadata: tokenColor('text-secondary'),
                     states: [
                       selected.querySelector('.session-row-select').getAttribute('aria-pressed'),
                       attention.querySelector('.session-row-select').getAttribute('aria-pressed'),
@@ -4982,7 +4985,9 @@ if (process.versions.electron) {
             const context = sample.palette + ' ' + sample.mode;
             assert.deepEqual(sample.selection, sample.expectedSelection, context + ' selected row');
             assert.deepEqual(sample.attention, [sample.expectedAttention, sample.expectedAttention], context + ' attention indicator and text');
-            assert.deepEqual(sample.states, ['true', 'false', 'Needs you', 'Needs you', true, '0.62'], context + ' accessible row state');
+            assert.equal(sample.rememberedTitle, sample.expectedMetadata, context + ' remembered title');
+            assert.equal(sample.timestamp, sample.expectedMetadata, context + ' timestamp');
+            assert.deepEqual(sample.states, ['true', 'false', 'Needs you', 'Needs you', true, '1'], context + ' accessible row state');
           }
           const readsBeforeBrowsing = await evaluate('fixture.summaryReads');
           assert.ok(readsBeforeBrowsing > 0, 'the initial Actions overview read the probe');
