@@ -436,6 +436,8 @@ Dated design records; these do not establish current product behavior.
 
 - [Separate terminal replay retention and storage impact preview](2026-11-30-terminal-replay-retention-design.md) — Owner-accepted opt-in, default-off raw replay expiry policy for eligible Closed sessions; technical recovery and implementation remain gated.
 
+- [Independent report and diagnostic retention preview](2026-12-10-report-diagnostic-retention-preview-design.md) — Proposed source-owned read-only preview and custody, age, bounds and qualification gates for #2173; no deletion authority.
+
 - [Recover interrupted New session drafts](2026-12-02-session-creation-draft-recovery-design.md) — Accepted workspace-scoped memory-only recovery after an interrupted Start; implementation tracked by #1009.
 
 - [Codex parent native-origin qualification boundary](2026-12-04-codex-parent-native-origin-design.md) — Accepted source-only preparation after #2952 reviewed terminal evidence; no live budget or runtime activation.
