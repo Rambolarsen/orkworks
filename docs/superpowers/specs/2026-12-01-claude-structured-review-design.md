@@ -4,7 +4,7 @@ title: Structured Claude plan review
 description: Proposed separate approved snapshot review with a fresh Claude Agent SDK parent and exact report attribution.
 tags: [orkworks, claude, review, qualification]
 status: draft
-workflow_status: proposed-for-scoped-owner-review
+workflow_status: accepted-for-qualification
 ---
 
 # Structured Claude plan review
@@ -131,3 +131,33 @@ run plan. A scripted peer remains eligible only for transport checks.
 Approve the separate action, fresh native parent and snapshot-based evidence
 boundary before drafting a route-specific native qualification plan. This
 proposal supplies no runtime or provider authorization.
+
+## Scoped owner acceptance — 2026-12-10
+
+In response to the explicit design decision for #2570, the owner said
+“i approve” to the separate structured Claude review action, fresh native
+review parent, immutable approved plan snapshot and restricted permission
+model. The existing send-to-current-session action remains unchanged. This
+accepts the above product direction and exact request/input/completion,
+cancellation, historical-read and unavailable-result boundaries for further
+technical qualification, not a production implementation or activation.
+
+A review requires its own explicit approval; the fresh review session
+receives no existing coding-session conversation or authority. No workspace
+edits, shell commands, network tools, user hooks, plugins or MCP servers are
+permitted in the isolated review. The proposed native proof must still
+establish the exact approved snapshot in the actual foreground reviewer input,
+unique successful completion, cancellation settlement and the cold saved
+read. Failure or ambiguity must remain unavailable.
+
+Reuse the existing [Windows loopback trial proposal](../plans/2026-12-01-claude-structured-review-windows-trial.md)
+and [offline provisioning preparation](../plans/2026-12-05-claude-offline-provisioning-controller.md).
+The existing synthetic readers and guest prerequisites remain unqualified
+for real media or native execution; no additional launch allowance follows
+from this acceptance. The next qualification handoff is to resolve the
+remaining exact runner, installed-image, source-owned evidence, cleanup and
+permission controls, then review a frozen run packet. The owner must separately
+approve any provisioning, guest boot, native Claude start or model transport.
+Storage/retention and the concrete runtime integration remain separately
+reviewed designs. The distinct legacy handoff evidence-producer proposal in
+#2550 is not independently approved by this decision.

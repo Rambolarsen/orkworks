@@ -384,6 +384,14 @@ adds evidence requirements for displaying a completed Claude subagent report
 in the existing Review surface. The current review action, prompt, and
 direct-review fallback retain their existing behavior.
 
+The separate [structured Claude review direction](../docs/superpowers/specs/2026-12-01-claude-structured-review-design.md#scoped-owner-acceptance--2026-12-10)
+(#2570) was accepted by the owner on 2026-12-10 for qualification: a separately
+approved immutable snapshot in a fresh restricted native review session.
+Native request, input, completion and saved-read evidence, qualified
+permissions, retention and concrete integration remain gated; no existing
+terminal handoff behavior or authority is changed. The separate #2550
+legacy-handoff producer proposal retains its own review boundary.
+
 ### Required provenance
 
 A future implementation may attribute a saved report only when trusted
