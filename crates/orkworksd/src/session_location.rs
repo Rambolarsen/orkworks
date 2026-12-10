@@ -278,7 +278,7 @@ mod lock_order_tests {
         })
         .unwrap();
 
-        assert_eq!(cwd, PathBuf::from(&probed_dir));
+        assert_eq!(cwd, PathBuf::from(normalize_windows_path(&probed_dir)));
         assert_eq!(source, GitLocationSource::Process);
     }
 }
