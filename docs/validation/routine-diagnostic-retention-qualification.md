@@ -1,0 +1,123 @@
+---
+type: Validation Evidence
+title: Routine diagnostic retention producer qualification
+description: Source and isolated synthetic evidence for the unresolved seven-day routine diagnostic retention class under issue 2173.
+tags: [orkworks, privacy, diagnostics, retention, validation]
+status: stable
+---
+
+# Routine diagnostic retention producer qualification
+
+[Issue #2173](https://github.com/Rambolarsen/orkworks/issues/2173) remains open.
+This follow-up to the [approved retention direction](../../specs/gdpr-readiness.md#scoped-owner-approved-retention-direction--2026-12-10)
+and the [report/diagnostic preview design](../superpowers/specs/2026-12-10-report-diagnostic-retention-preview-design.md)
+inspects source at `9e53181e` (2026-12-10), after the read-only Brain report
+preview merged in [#3214](https://github.com/Rambolarsen/orkworks/pull/3214).
+No product source was changed; no existing user storage was changed or inspected.
+
+**Result: unavailable, not an empty inventory.** The inspected production
+writers do not establish a persisted routine diagnostic segment with independently
+proven workspace ownership, completion, evidence custody and a read-only capture
+contract. The seven-day duration is an accepted design direction, not permission
+to expire the nearest file named diagnostic. Do not change the preview to zero or
+make any existing trace eligible.
+
+## Producer and custody inventory
+
+| Source family | Observed writer and lifetime | Retention disposition |
+| --- | --- | --- |
+| Codex hook reporter's `report-harness-event-diagnostic.json` | `crates/orkworksd/scripts/report-harness-event.sh` and `.ps1` write one per-account trace at a fixed `HOME/.orkworks/hook-scripts` path. Top-level state is replaced on each Codex hook, with up to 16 prior capture events retained in the same record. The trace exists for hook qualification, including capture-only tool events. | Specific persisted candidate inspected below; **not a workspace-owned completed segment**. Preserve the trace and its synchronization/staging artifacts. |
+| Sidecar tracing, Electron renderer/sidecar streams and optional health diagnostic | `crates/orkworksd/src/main.rs` initializes tracing's fmt layer, `apps/desktop/electron/main.ts` pipes sidecar stdio and forwards stderr and renderer diagnostics to console, `sidecarLifecycle.ts` keeps a bounded 64 KiB readiness tail in process memory, and `apps/desktop/src/App.tsx` emits opt-in renderer-health samples to console. | A stream or memory tail does not establish a stored artifact, completion or ownership. OS/launcher captures, support log bundles and user redirects are not an app-owned segment catalog. Do not scan log directories or add a log collector merely to satisfy this policy. |
+| Input-fence timings, startup failure, Peon diagnostics | `input_fence_metrics.rs` uses process-wide counters and last slow-event state; `http/input_fence_diagnostics_handlers.rs` exposes its authenticated snapshot. Startup failure is part of session metadata (`metadata.rs`, `http/startup_diagnostics_handlers.rs`); Peon diagnostics are runtime/session projection (`session_types.rs`). | Counters have no stored segments; session-owned fields follow the session custody contract, not an independent seven-day diagnostic timer. A startup bug-report draft is a user-directed export, not routine retention authority. |
+| Opt-in hook receipts and diagnostic qualification material | The [Antigravity receipt contract](../agents/harness-integration-contracts.md) selects a fresh private trial directory through `ORKWORKS_ANTIGRAVITY_RECEIPT_DIR`; `report-harness-event.sh` creates bounded receipt slots for that trial. Codex session-report/completion relay directories carry transport evidence. | A timestamp or fixed slot in a trial/transport receipt does not make it routine. Keep evidence and in-flight protocol custody intact. Unknown exports, native-provider files and external copies remain outside scope. |
+| Independent Brain run history and usage | `taskmaster/brain_analysis_store.rs` writes report/current-run state and the background usage accounting file `brain-analysis-usage.json`; the report preview is separately qualified. | Reports follow their own approved policy; usage accounting controls run admission and is not an interchangeable debug log. No diagnostic sweep of report, accounting, recommendation or backup files. |
+
+Only the first row identified a routinely updated persisted diagnostic record in
+these writer paths. This is a source-slice inventory, not an exhaustive proof
+that a packaged installer, plugin, native coding tool or OS never writes logs.
+Unknown producers remain unavailable.
+
+## Exact reporter predicate
+
+The POSIX source's `clean_capture`, `clean_result` and final `record` construction
+and the Windows writer's corresponding capture/result logic establish:
+
+- Account ownership is derived from `HOME`, not a selected workspace or session
+  lease. Session and native session IDs/cwd are intentionally excluded from
+  the recorded schema; presence flags are not identity. Bounded allowed scalar
+  values still include event correlation identifiers such as `turn_id` and
+  `tool_use_id`; a content-field allowlist alone is not proof of complete privacy
+  custody, and those values are not owner keys.
+- The current record contains `event`, four environment/identity presence flags,
+  `attentionPost`, `harnessSessionPost`, and `codexPayloadCapture`. Each retained
+  capture contains `event`, `payloadKeys`, `payloadScalars` and the two post results.
+  Neither level carries a completion timestamp or an independent segment ID.
+  `Stop` is a turn-end signal, not a closed diagnostic segment or session-finalized
+  receipt. Order and bounded count are not a time-based retention schedule.
+- POSIX takes an exclusive `flock` on the persistent `.lock` file, retains the
+  known prior capture entries, writes a private temporary file, and replaces the
+  target. PowerShell obtains a named local mutex, stages a private file with ACL
+  handling, and replaces or moves it. Those mechanisms serialize existing writer
+  updates; they do not establish a lease-bound reader/deleter, durable expiry
+  receipt, recovery suppression or backup authority. The lock, staging names and
+  mutex are not eligible records. Do not infer native Windows sharing/durability
+  qualification from reading the script.
+- Every accepted hook can rewrite top-level state, even when no capture entry is
+  appended. As a result file modification time describes a rewrite, not the age
+  or completion of any retained capture. A later event can preserve older
+  captured entries while refreshing that timestamp.
+
+## Isolated synthetic evidence (macOS development host)
+
+The existing POSIX regression `crates/orkworksd/scripts/report-harness-event.test.sh`
+ran with a cleared environment and the fixture's disposable HOME and stub `curl`.
+It exited 0, including its ordered capture / 16-row count and redaction assertions
+and eight session-metadata helper tests. The PowerShell checks in that shell
+fixture are source assertions only, not a Windows execution receipt.
+
+A second one-shot fixture invoked the actual POSIX reporter with two synthetic
+workspace directories A and B under one disposable account HOME. The process
+environment was a fixed PATH containing a stub `curl`, the temporary HOME and
+synthetic session ID/port/report token; it inherited no real session variables.
+It used capture-only PreToolUse (A), PostToolUse (B), then a Stop (B), with
+synthetic session IDs, cwd and correlation values. Before Stop the fixture set
+only the synthetic trace's mtime ten days into the past. Assertions:
+
+| Check | Observed |
+| --- | --- |
+| Two different workspace/session inputs | Both capture rows retained in one account file, in input order. |
+| Exact emitted top-level and capture keys | No workspace identity, owner key, expiry pin or completion timestamp at either level. |
+| Stop without an appended capture | Top-level event became Stop; the complete two-row capture vector stayed equal. |
+| Synthetic stale mtime after rewrite | New mtime was more than nine days newer, despite unchanged capture rows. |
+| File and explicit fixture values | File mode `0600`; synthetic native session IDs and fixture root path absent from JSON. |
+
+All five assertions passed. Temporary fixture data was removed by the test's own
+scope. This proves the age and scope mismatch for these source writers on this
+host; it does not establish installed hook behavior, general redaction safety,
+actual retained user records, full ownership or backup recoverability. No native
+Windows, packaged app, or external restore drill was run.
+
+## Retention gate and next decision
+
+For an actual routine diagnostic family to enter the preview, the owner must
+first identify an existing completed, independently owned segment (not a shared
+rolling trace or live projection) and review the following together:
+
+1. Exact producer, workspace/account authority and a stable, bounded segment ID;
+   authenticated completion time emitted by the owner, not filesystem mtime.
+2. Complete evidence/pin policy, explicit in-flight and unknown-schema refusal,
+   field allowlist and data minimization; no raw prompts, terminal content or
+   credentials. The owner must prove a read-only snapshot/capture can be
+   current, complete and non-contending with an active writer.
+3. A bounded preview with reasoned unavailable/zero distinctions. No additional
+   persistence, settings changes or deletion in qualification.
+4. A separately reviewed deletion, failure/retry, restart and backup/restore
+   suppression contract and native platform/packaged qualification before
+   enabling any actual expiry.
+
+No inspected family satisfies this first gate. Keep routine diagnostics
+**unavailable** in the existing preview. If an actual operational need later
+justifies changing a concrete producer's lifecycle, request scoped design
+approval then; do not invent a new collector or transform existing traces only
+to consume the accepted seven-day setting. The separate current-report Windows
+qualification and explicit expiry/recovery design remain actionable follow-ups.

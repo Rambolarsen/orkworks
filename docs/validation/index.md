@@ -8,6 +8,8 @@ Capability research, validation results, and evidence fixtures.
 
 ## Documents
 
+- [Routine diagnostic retention producer qualification](routine-diagnostic-retention-qualification.md) — Source and isolated synthetic evidence that the shared reporter trace has no workspace-owned completed segment.
+
 - [Windows Git Changes serial capture stage profile](windows-git-capture-stage-profile.md) - Native loose/packed object and worktree-open timing evidence for #2989; no production activation.
 
 - [Completion follow-up watermark continuity](completion-watermark-continuity.md) — Synthetic ordering and counter controls; follow-up window remains unqualified.
