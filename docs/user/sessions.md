@@ -179,9 +179,15 @@ In current source builds, choose **Jump to Session** in the Sessions header or
 **View** menu to search the sessions in the current **State** filter. A new
 installation also assigns **Ctrl+P** on Windows/Linux or **Cmd+P** on macOS;
 change it under **Settings > Hotkeys**. An upgrade leaves that shortcut unset
-if another saved action already uses it. Search by title, branch, or worktree
-folder name. You can combine words from different fields. Each word must
-match the same session. Results show the available branch and worktree names.
+if another saved action already uses it. The picker shows the saved shortcut
+(or that none is set) and the current State filter. It searches only the
+loaded sessions in that workspace and view, not unloaded history:
+**All unarchived** excludes archived sessions. Change State in Sessions to
+search a different view. Search by title, branch, or worktree folder name.
+You can combine words from different fields. Each word must match the same
+session. Results show the coding tool, status, available branch and worktree
+names; recently selected sessions are marked **Recent** and appear first.
+Historical results show Closed or Archived, plus the known terminal outcome.
 While the picker is open, focus stays inside it. Tab moves between the search
 field and **Close**. Arrow keys move the highlight, Enter
 opens the highlighted session, and Escape returns to where you were. Opening a Closed session shows

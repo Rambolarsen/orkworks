@@ -4448,16 +4448,25 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   padding: 16px; border: 1px solid var(--border-default); border-radius: 10px;
   background: var(--surface-1); box-shadow: 0 18px 50px rgb(0 0 0 / 30%);
 }
-.session-jump-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.session-jump-heading h2 { margin: 0 0 12px; font-size: 16px; }
+.session-jump-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.session-jump-heading h2 { margin: 0; font-size: 16px; }
+.session-jump-shortcut, .session-jump-scope { color: var(--text-secondary); font-size: 12px; line-height: 1.4; }
+.session-jump-shortcut { margin: 4px 0 0; }
+.session-jump-scope { display: flex; flex-direction: column; gap: 2px; margin: 10px 0; }
+.session-jump-recent { font-weight: 600; }
 .session-jump-heading button { border: 0; background: none; color: var(--text-secondary); cursor: pointer; }
 .session-jump-dialog input { width: 100%; padding: 9px 10px; border: 1px solid var(--border-default); border-radius: 6px; background: var(--surface-2); color: var(--text-primary); }
-.session-jump-dialog ul { overflow: auto; margin: 10px 0 0; padding: 0; list-style: none; }
+.session-jump-dialog ul { min-height: 0; overflow: auto; margin: 10px 0 0; padding: 0; list-style: none; }
 /* Match the native button font used before rows became listbox options. */
 .session-jump-dialog li { font: -webkit-small-control; display: flex; flex-direction: column; align-items: flex-start; gap: 3px; padding: 8px 10px; border: 0; border-radius: 5px; background: none; color: var(--text-primary); text-align: left; cursor: pointer; }
 .session-jump-dialog li[aria-selected="true"], .session-jump-dialog li:hover { background: var(--surface-2); }
 .session-jump-meta, .session-jump-empty { color: var(--text-secondary); font-size: 12px; }
+.session-jump-title, .session-jump-meta, .session-jump-shortcut { overflow-wrap: anywhere; }
 .session-jump-location { overflow-wrap: anywhere; }
+@media (max-height: 420px) {
+  .session-jump-backdrop { padding: 8px; }
+  .session-jump-dialog { max-height: calc(100vh - 16px); padding: 12px; }
+}
 
 /* ============================================================
    Shared SegmentedControl + Appearance settings (#76 / #78)

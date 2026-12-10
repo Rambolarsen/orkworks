@@ -7,7 +7,7 @@ import type { HarnessConfig } from "../harnessTypes";
 import { sessionAttentionStatus } from "../sessionSort";
 import { harnessDisplayName, sessionCodingTool } from "../sessionProviderContext";
 import { groupSessionList, nextSessionGroupRefreshMs } from "../sessionGroups";
-import { filterSessionsForList, type SessionListFilter } from "../sessionJump";
+import { filterSessionsForList, SESSION_LIST_FILTER_LABELS, type SessionListFilter } from "../sessionJump";
 import {
   VOCAB,
   attentionAccessibleLabel,
@@ -427,7 +427,7 @@ function SessionListPanel({
     <div className="panel-content session-list-panel">
       <label className="session-state-filter">State
         <select ref={filterRef} aria-label="Session state" value={filter} onChange={event => { (onFilterChange ?? setLocalFilter)(event.target.value as SessionListFilter); menuRef.current = null; setMenu(null); }}>
-          <option value="all">All unarchived</option><option value="active">Active</option><option value="closed">Closed</option><option value="archived">Archived</option><option value="favorites">Favorites</option>
+          {Object.entries(SESSION_LIST_FILTER_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </select>
       </label>
       {error && <p role="alert" className="session-action-error">{error}</p>}

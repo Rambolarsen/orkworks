@@ -167,6 +167,7 @@ export interface ShellRecommendationsProps {
 
 export interface ShellPreferencesProps {
   value: ShellPreferences;
+  jumpToSessionShortcut?: string | null;
   debugSettings: DebugSettings;
   desktopSessionNotifications?: boolean;
   onChange: (preferences: ShellPreferences) => void;
@@ -856,7 +857,9 @@ export default function ApplicationShell(props: Props) {
         }}>
         <div className="shell-sidebar-top">{workspaceNavigation}</div>
         <header className="shell-region-header shell-sessions-header"><h2 data-shell-sessions-heading tabIndex={-1}>Sessions</h2>
-          <button type="button" data-shell-command="jump-to-session" onClick={openJump}>Jump to Session</button>
+          <button type="button" data-shell-command="jump-to-session"
+            title={preferences.jumpToSessionShortcut ? `Jump to Session (${preferences.jumpToSessionShortcut})` : "Jump to Session"}
+            onClick={openJump}>Jump to Session</button>
           {showSessionsPage && <button type="button" data-shell-command="sessions" data-shell-return onClick={closePage}>{reviewing ? "Back to Review" : "Back to Terminal"}</button>}
         </header>
         <SessionListPanel workspaceGeneration={workspaceGeneration} workspace={workspace.info} sessions={sessions.items} activeSessionId={sessions.activeId}
@@ -994,6 +997,7 @@ export default function ApplicationShell(props: Props) {
     {jumpScope?.generation === workspaceGeneration && jumpScope.workspaceKey === jumpWorkspaceKey
       && !isSwitchingWorkspace && workspace.info && <SessionJumpPicker
       sessions={orderedSessionsForList(sessions.items, sessionFilter)} recentIds={jumpRecentByWorkspace.current.get(jumpWorkspaceKey) ?? []}
-      harnesses={sessions.harnesses} onPick={pickJump} onClose={() => closeJump(true)} />}
+      harnesses={sessions.harnesses} filter={sessionFilter} shortcut={preferences.jumpToSessionShortcut}
+      sourceStatus={sessions.sourceStatus} onPick={pickJump} onClose={() => closeJump(true)} />}
   </div>;
 }

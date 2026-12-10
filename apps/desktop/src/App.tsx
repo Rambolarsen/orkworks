@@ -956,6 +956,7 @@ function App() {
         }}
         preferences={{
           value: shellPreferences,
+          jumpToSessionShortcut: settings?.hotkeys?.jumpToSession,
           debugSettings: settings?.debug ?? { showSessionIds: false, rendererHealthLogMs: 0 },
           desktopSessionNotifications: settings?.desktopSessionNotifications,
           onChange: changeShellPreferences,
