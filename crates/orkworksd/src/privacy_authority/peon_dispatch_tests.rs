@@ -1258,6 +1258,9 @@ fn write_peon_cli_script(
         let path = dir.join(name);
         let mut script = String::from("#!/bin/sh\n");
         script.push_str(&format!("printf 'hit\\n' >> '{}'\n", hits_file.display()));
+        // Both fixtures declare stdin transport. Keep the invocation receipt
+        // before the drain, but never reply or exit before the prompt is read.
+        script.push_str("/bin/cat >/dev/null || exit 1\n");
         if let Some(started) = started_file {
             script.push_str(&format!("touch '{}'\n", started.display()));
         }
@@ -1279,6 +1282,11 @@ fn write_peon_cli_script(
         let path = dir.join(format!("{name}.cmd"));
         let mut script = String::from("@echo off\r\n");
         script.push_str(&format!("echo hit>>\"{}\"\r\n", hits_file.display()));
+        // FINDSTR consumes the textual stdin stream through EOF without an
+        // interactive pager. Exit code 1 is also valid for an empty stream.
+        script.push_str(
+            "\"%SystemRoot%\\System32\\findstr.exe\" /r \"^\" >nul\r\nif errorlevel 2 exit /b 1\r\n",
+        );
         if let Some(started) = started_file {
             script.push_str(&format!("type nul>\"{}\"\r\n", started.display()));
         }
@@ -1298,6 +1306,40 @@ fn read_hit_count(hits_file: &Path) -> usize {
     std::fs::read_to_string(hits_file)
         .map(|text| text.lines().count())
         .unwrap_or(0)
+}
+
+#[test]
+fn peon_cli_fixture_consumes_stdin_before_replying() {
+    let temp = tempfile::tempdir().unwrap();
+    let hits = temp.path().join("hits");
+    let response = r#"{"observedStatus":"idle","confidence":0.95}"#;
+    let script = write_peon_cli_script(temp.path(), "stdin-peer", &hits, None, None, response);
+    let state = crate::test_support::test_app_state_with_workspace(temp.path());
+
+    // The synthetic transport control intentionally exceeds a pipe's buffering
+    // capacity: a peer that exits without reading its input cannot succeed just
+    // because the parent's writer happened to run first. Production prompts
+    // retain their existing limits.
+    let prompt = "synthetic fixture input\n".repeat(100_000);
+    let control = crate::providers::InferenceControl::new(
+        std::time::Instant::now() + Duration::from_secs(5),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let mut command = Command::new(script);
+    command.env_clear();
+    #[cfg(windows)]
+    command.env("SystemRoot", std::env::var_os("SystemRoot").unwrap());
+    let result = state.providers.run_peon_cli_guarded(
+        "fixture",
+        &mut command,
+        &prompt,
+        5,
+        Some(&control),
+        &mut |spawn| Some(spawn()),
+    );
+    assert_eq!(read_hit_count(&hits), 1);
+    assert!(result.success, "synthetic peer did not accept full stdin");
+    assert_eq!(result.stdout.trim(), response);
 }
 
 #[test]
