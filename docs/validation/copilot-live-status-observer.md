@@ -137,14 +137,63 @@ counterexample. No `permission.requested`, `abort`, `command.queued`, or
 `subagent.started` was observed; permission, interruption, queue ordering,
 background work, blocked stop, reload/resume, different platforms, and hosted
 PTY behavior remain **unverified**. The elapsed allowance is consumed, even
-though some cases did not run. The owner's disposable process remained alive
-at readback; the owner must close it and remove the staged test files and
-receipt before any further separately approved trial. No product behavior or
-specification authority follows from this partial result.
+though some cases did not run. The owner explicitly authorized subsequent
+cleanup. The exact root birth/image and three descendants were inventoried;
+all four original process identities were gone after termination. Only the
+three hash-verified staged files (two extension files and the 877-byte receipt)
+and the empty owned directory were removed, leaving a clean tracked checkout.
+The raw receipt is no longer retained. No product behavior or specification
+authority follows from this partial result.
+
+## Proposed second qualification — OrkWorks-hosted profile
+
+This is a preparation handoff, not a new launch allowance. The first direct CLI
+allowance is exhausted and all owned processes and transient fixture files were
+removed. Use the same committed extension bytes and pinned executable; do not
+change the observer merely to obtain a positive result. A second launch needs
+a separate owner decision.
+
+The missing dependency is the actual ordinary OrkWorks PTY and compatibility
+profile. Use a separate OrkWorks instance on the owned test checkout, not a
+workspace switch or restart that could affect existing sessions. In Settings,
+duplicate the Copilot coding tool into a temporary diagnostic profile. Preserve
+its code-owned Copilot compatibility and integration binding; the registry
+test `copied_profile_and_command_edits_do_not_change_profile_identity`
+covers this source behavior. Append only `--experimental` and
+`--no-auto-update` to the duplicate's existing launch arguments
+(`--model`, `{model}` for the stock built-in), with no changes to the
+built-in or shared user-level Copilot configuration. Confirm the normal
+integration installation through the existing UI gate. If a separate instance,
+exact executable, profile compatibility, or integration cannot be established,
+stop; do not silently substitute a generic custom shell.
+
+After the owner approves the exact packet, stage the unchanged two-file
+project extension in the owned checkout with an absent receipt. One fresh
+interactive session, one eight-minute receipt window, zero automatic
+approvals, no retries or extra native launch. Observe a compact sequence:
+(1) ordinary reply; (2) held and answered native question; (3) actual visible
+permission dialog, resolved once (if the model only asks for verbal consent,
+record that as another elicitation, not permission); (4) interrupt a longer
+harmless turn; (5) queue one harmless follow-up while the previous turn is
+working. Compare owner-visible terminal state, OrkWorks' persisted/visible
+attention and native event order. Do not require a background or blocked
+stop case within this session if it would demand additional configuration or
+time; record it unverified. No native test may overwrite or re-open the first
+receipt.
+
+End the test at the first invalid/ambiguous receipt, changed identity,
+unexpected policy prompt or deadline. The owner closes the diagnostic
+session (or explicitly authorizes cleanup), removes only the temporary
+profile and staged fixture/receipt, and leaves existing coding-tool profiles,
+settings and sessions untouched. Retain only a sanitized event summary and
+exact source/runtime provenance. A positive hosted result is still not
+approval to map events to production state: propose the explicit authority,
+version, reset/reload, disconnection, user override and stale-event contract
+after the evidence is reviewed.
 
 ## Disposition
 
-The local offline packet passed all 13 focused tests, the documentation build (1 bootstrap test and 2,377 validation tests), and 22 OKF regressions on the available Node 24.22.3 runtime. The repository requires Node 22; the initial fixture head b104e84d passed the hosted Windows documentation fixtures and documentation site jobs. This evidence update needs its own CI. Independent review found an unbounded join wait and misrouted callback acceptance; both regressions failed before correction and passed afterward. An expired join is abandoned by the observer, not cancelled inside the SDK; the disposable session must still be ended by its owner. This local verification is independent of the limited native result above.
+The local offline packet passed all 13 focused tests, the documentation build (1 bootstrap test and 2,377 validation tests), and 22 OKF regressions on the available Node 24.22.3 runtime. The repository requires Node 22; the initial fixture head b104e84d passed the hosted Windows documentation fixtures and documentation site jobs. The first native evidence update b9bd49f1 passed the same jobs and the required checks; this cleanup and proposal update requires its own CI. Independent review found an unbounded join wait and misrouted callback acceptance; both regressions failed before correction and passed afterward. An expired join is abandoned by the observer, not cancelled inside the SDK; the disposable session must still be ended by its owner. This local verification is independent of the limited native result above.
 
 The candidate is **Investigate**. Isolated synthetic qualification can establish
 only the local diagnostic behavior. The sampled idle and elicitation callbacks are now observed in one direct CLI; replay and foreground identity, other request semantics, side effects of joining, queue behavior, hosted PTY integration, and platform/version boundaries remain unknown.
