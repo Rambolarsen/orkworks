@@ -3,6 +3,14 @@ import { groupSessionList } from "./sessionGroups.ts";
 
 export type SessionListFilter = "all" | "active" | "closed" | "archived" | "favorites";
 
+export const SESSION_LIST_FILTER_LABELS: Record<SessionListFilter, string> = {
+  all: "All unarchived",
+  active: "Active",
+  closed: "Closed",
+  archived: "Archived",
+  favorites: "Favorites",
+};
+
 export function filterSessionsForList(sessions: SessionInfo[], filter: SessionListFilter): SessionInfo[] {
   return sessions.filter(session => {
     if (filter === "favorites") return session.favorited === true;

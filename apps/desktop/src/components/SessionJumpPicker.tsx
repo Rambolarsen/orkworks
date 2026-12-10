@@ -1,25 +1,35 @@
 import { useEffect, useRef, useState } from "react";
 import type { SessionInfo } from "../api";
 import type { HarnessConfig } from "../harnessTypes";
+import type { ActionsSourceStatus } from "../actionsOverview";
 import { harnessDisplayName, sessionCodingTool } from "../sessionProviderContext";
 import { sessionAttentionStatus } from "../sessionSort";
 import { attentionRowLabel, liveAttentionReason } from "../labels";
-import { jumpCandidates, sessionJumpLocation } from "../sessionJump";
+import { jumpCandidates, sessionJumpLocation, SESSION_LIST_FILTER_LABELS, type SessionListFilter } from "../sessionJump";
+import { isHistoricalSession } from "../sessionRuntimeState";
 import ModalBackdrop from "./ModalBackdrop";
 
 interface Props {
   sessions: SessionInfo[];
   recentIds: string[];
   harnesses: HarnessConfig[];
+  filter: SessionListFilter;
+  shortcut?: string | null;
+  sourceStatus?: ActionsSourceStatus;
   onPick: (id: string) => void;
   onClose: () => void;
 }
 
-export default function SessionJumpPicker({ sessions, recentIds, harnesses, onPick, onClose }: Props) {
+export default function SessionJumpPicker({ sessions, recentIds, harnesses, filter, shortcut, sourceStatus, onPick, onClose }: Props) {
   const [query, setQuery] = useState("");
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const candidates = jumpCandidates(sessions, query, recentIds);
+  const scopeLabel = SESSION_LIST_FILTER_LABELS[filter];
+  const sourceHint = sourceStatus === "partial" ? "The session list is incomplete."
+    : candidates.length > 0 && sourceStatus === "unavailable" ? "Session list is unavailable; showing loaded sessions."
+    : candidates.length > 0 && sourceStatus === "loading" ? "Session list is loading; showing loaded sessions." : "";
+  const recent = new Set(recentIds);
   const highlighted = candidates.find(session => session.id === highlightedId) ?? candidates[0] ?? null;
   useEffect(() => inputRef.current?.focus(), []);
   useEffect(() => {
@@ -37,8 +47,20 @@ export default function SessionJumpPicker({ sessions, recentIds, harnesses, onPi
           else if (event.shiftKey && current === 0) { event.preventDefault(); buttons[buttons.length - 1]?.focus(); }
         }
       }}>
-      <div className="session-jump-heading"><h2 id="session-jump-title">Jump to Session</h2><button type="button" onClick={onClose} aria-label="Close Jump to Session">Close</button></div>
-      <input ref={inputRef} type="search" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-label="Search sessions" aria-controls="session-jump-results"
+      <div className="session-jump-heading">
+        <div>
+          <h2 id="session-jump-title">Jump to Session</h2>
+          <p className="session-jump-shortcut">{shortcut
+            ? <>Shortcut: <kbd>{shortcut}</kbd></>
+            : shortcut === null ? "Shortcut not set (Settings > Hotkeys)" : "Shortcut unavailable"}</p>
+        </div>
+        <button type="button" onClick={onClose} aria-label="Close Jump to Session">Close</button>
+      </div>
+      <p id="session-jump-scope" className="session-jump-scope">
+        <strong>State: {scopeLabel}</strong>
+        <span>Search covers only loaded sessions in this workspace and view. {filter === "all" && "Archived sessions are excluded. "}Change State in Sessions to search another view. {sourceHint}</span>
+      </p>
+      <input ref={inputRef} type="search" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-label="Search sessions" aria-controls="session-jump-results" aria-describedby="session-jump-scope"
         aria-activedescendant={highlighted ? `session-jump-${highlighted.id}` : undefined}
         placeholder="Search by title, branch, or worktree"
         value={query} onChange={event => { setQuery(event.target.value); setHighlightedId(null); }}
@@ -61,9 +83,12 @@ export default function SessionJumpPicker({ sessions, recentIds, harnesses, onPi
             branch && `Branch: ${branch}`,
             ...worktrees.map(name => `Worktree: ${name}`),
           ].filter(Boolean).join(" · ");
-          const status = sessionAttentionStatus(session);
-          const statusLabel = attentionRowLabel(status, liveAttentionReason(session, status))
-            || (session.sessionState === "archived" ? "Archived" : "Closed");
+          const historical = isHistoricalSession(session) || session.sessionState === "closed";
+          const status = historical ? session.terminalOutcome ?? "neutral" : sessionAttentionStatus(session);
+          const attention = attentionRowLabel(status, historical ? undefined : liveAttentionReason(session, status));
+          const statusLabel = historical
+            ? [session.sessionState === "archived" ? "Archived" : "Closed", attention].filter(Boolean).join(" | ")
+            : attention || "Unknown";
           return (
             <li
               key={session.id}
@@ -74,13 +99,21 @@ export default function SessionJumpPicker({ sessions, recentIds, harnesses, onPi
               onClick={() => onPick(session.id)}
             >
               <span className="session-jump-title">{session.label}</span>
-              <span className="session-jump-meta">{harnessDisplayName(harnesses, sessionCodingTool(session))} | {statusLabel}</span>
+              <span className="session-jump-meta">{harnessDisplayName(harnesses, sessionCodingTool(session))} | {statusLabel}
+                {recent.has(session.id) && <> | <span className="session-jump-recent">Recent</span></>}
+              </span>
               {location && <span className="session-jump-meta session-jump-location">{location}</span>}
             </li>
           );
         })}
       </ul>
-      {candidates.length === 0 && <p className="session-jump-empty">No matching sessions.</p>}
+      {candidates.length === 0 && <p className="session-jump-empty" role="status">
+        {sourceStatus === "loading" ? "Session list is loading."
+          : sourceStatus === "unavailable" ? "Session list is unavailable."
+          : sourceStatus === "partial" ? `No matching loaded sessions in ${scopeLabel}.`
+          : sessions.length === 0 ? `No sessions in ${scopeLabel}.`
+          : `No matching sessions in ${scopeLabel}. Try another search.`}
+      </p>}
     </div>
   </ModalBackdrop>;
 }
