@@ -403,6 +403,48 @@ pub(crate) struct PreparedPeonRoute {
     transport: PreparedPeonTransport,
 }
 
+/// Resolve actual Peon authority and run a short local capture decision under
+/// the exact grant. The callback must not wait on application state owners.
+pub(crate) fn with_peon_capture_grant<T>(
+    state: &AppState,
+    expected: Option<Revision>,
+    operation: impl FnOnce(u64, Revision, &PeonPrivacySelection) -> T,
+) -> Result<T, Error> {
+    let store = state
+        .providers
+        .privacy_authority()
+        .ok_or(Error::Unavailable)?;
+    let route = PreparedPeonRoute::capture(state)?;
+    let binding = route.binding()?;
+    let grant = match expected {
+        Some(grant) => grant,
+        None => store.capture(&binding)?.ok_or(Error::Unavailable)?,
+    };
+    route.revalidate(state)?;
+    state
+        .providers
+        .with_peon_privacy_selection_locked(route.selection(), || {
+            store
+                .with_admission(&binding, grant, || {
+                    if expected.is_none() {
+                        store.attach_capture_owner(&state.peon.evaluation_capture)?;
+                    }
+                    let result = operation(route.workspace_instance(), grant, route.selection());
+                    // A failed same-store revoke can set global denial while
+                    // this admitted arm still owns the storage lock. If its
+                    // invalidation ran before arm created the slot, clear the
+                    // newly armed slot before acknowledging it. Later denial
+                    // sees the already-registered owner and revokes directly.
+                    if expected.is_none() && store.locally_denied() {
+                        let _ = state.peon.evaluation_capture.revoke_all();
+                        return Err(Error::Unavailable);
+                    }
+                    Ok(result)
+                })?
+                .ok_or(Error::Conflict)?
+        })
+}
+
 impl PreparedPeonRoute {
     fn prepare_transport(selection: &PeonPrivacySelection) -> Result<PreparedPeonTransport, Error> {
         match &selection.transport {

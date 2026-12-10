@@ -207,3 +207,33 @@ change revocation after readiness and preview/export authority rechecks remain
 required at the main-only control/access delivery gate, along with privacy and
 platform qualification. No real capture or semantic-quality evaluation is
 claimed.
+
+
+### Trusted sidecar capture controls (2026-12-10)
+
+The narrow desktop-token-only `POST /sessions/:id/peon-evaluation-capture`
+control accepts `arm`, `status`, `preview`, `consumeForExport`, and `revoke`.
+Only the session and opaque capture ID (where applicable) are supplied. Strict
+bounded action JSON refuses caller-supplied scope, provider, grant, runtime or
+path; renderer and session-report tokens cannot arm or read. The server derives
+current workspace, live session creation/runtime identity, exact provider/grant
+and the attempt-start fence inside the existing provider/grant admission.
+Arming does not dispatch; an already prepared attempt is not eligible.
+
+Status/preview/consume re-admit the original grant and compare the full live
+scope; a stale/invalid scope or unavailable proof clears the matching slot.
+Consume is the existing atomic owner take under grant and runtime fences, not
+a filesystem operation. Packet responses are exact bounded JSON with no-store
+cache control. Local authority mutation removes registration-bound ready bytes
+when their exact grant disappears or publication enters global denial;
+unrelated successful mutations preserving the grant do not invalidate it.
+The existing Peon tick runs at most one capture-only blocking currentness check
+while a slot is active, so external store/route changes are also observed
+without pausing ordinary Peon work or calling a provider. Read/consume always
+revalidate independently of this maintenance.
+
+The sidecar endpoint is available to the trusted main credential; there is no
+production desktop caller, renderer IPC, native confirmation, selection/window
+revocation wiring, private file save or activated user feature yet. These and
+privacy/platform qualification remain required before owner captures. No real
+provider trial, actual user capture or semantic-quality claim.

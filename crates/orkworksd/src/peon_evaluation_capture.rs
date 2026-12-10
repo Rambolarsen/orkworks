@@ -1,5 +1,5 @@
 //! Volatile one-shot capture owner (ADR 0131, #1077).
-//! The runtime can claim an armed slot; no production arm/preview/export route exists.
+//! Main-token controls derive scope from actual live session and provider authority.
 #![allow(dead_code)]
 
 use crate::{
@@ -11,10 +11,12 @@ use crate::{
         session_runtime::RuntimeIdentity,
     },
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{io, io::Write, sync::Mutex, time::Duration};
 use tokio::time::Instant;
+
+pub(crate) mod access;
 
 #[cfg(test)]
 mod tests;
@@ -23,7 +25,7 @@ const MAX_PACKET_BYTES: usize = 64 * 1024;
 const ARM_TTL: Duration = Duration::from_secs(5 * 60);
 const PREVIEW_TTL: Duration = Duration::from_secs(10 * 60);
 
-/// Internal, non-deserializable binding. The future adapter must derive this
+/// Internal, non-deserializable binding. Trusted controls derive this
 /// from current workspace/session/provider authority, never from a caller.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Scope {
@@ -38,8 +40,26 @@ pub(crate) struct Scope {
     pub(crate) selected_effort: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub(crate) struct CaptureId(uuid::Uuid);
+
+impl From<CaptureId> for String {
+    fn from(id: CaptureId) -> Self {
+        id.0.to_string()
+    }
+}
+
+impl TryFrom<String> for CaptureId {
+    type Error = &'static str;
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        let id = uuid::Uuid::parse_str(&value).map_err(|_| "invalid capture ID")?;
+        if id.to_string() != value {
+            return Err("invalid capture ID");
+        }
+        Ok(Self(id))
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Unavailable {
@@ -173,6 +193,39 @@ impl CaptureOwner {
             phase: Phase::Armed { after_attempt },
         });
         Ok(id)
+    }
+
+    /// Snapshot only the internal identity. No packet leaves the owner here.
+    pub(crate) fn scope_for_id(&self, session_id: &str, id: CaptureId) -> Result<Scope, Error> {
+        let slot = self.lock()?;
+        let entry = slot
+            .as_ref()
+            .filter(|entry| entry.id == id && entry.scope.session_id == session_id)
+            .ok_or(Error::NotCurrent)?;
+        Ok(entry.scope.clone())
+    }
+
+    pub(crate) fn active_scope(&self) -> Result<Option<(CaptureId, Scope)>, Error> {
+        let slot = self.lock()?;
+        Ok(slot
+            .as_ref()
+            .filter(|entry| !matches!(entry.phase, Phase::Unavailable(_)))
+            .map(|entry| (entry.id, entry.scope.clone())))
+    }
+
+    /// Called by the same local authority store while grant changes are serialized.
+    pub(crate) fn revoke_unless_grant_current(
+        &self,
+        current: impl FnOnce(Revision) -> bool,
+    ) -> Result<(), Error> {
+        let mut slot = self.lock()?;
+        if slot
+            .as_ref()
+            .is_some_and(|entry| !current(entry.scope.grant_revision))
+        {
+            *slot = None;
+        }
+        Ok(())
     }
 
     /// A slot armed before this exact attempt is eligible to claim. Return the
