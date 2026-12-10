@@ -2086,88 +2086,6 @@ mod tests {
     }
 
     #[test]
-    fn session_observation_count_ignores_unrelated_workspace_retention_bound() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().to_path_buf();
-        let ndjson_dir = root.join("workflow-observations");
-        fs::create_dir_all(&ndjson_dir).unwrap();
-
-        let mut sequence = 1u64;
-        let target = WorkflowObservation {
-            id: uuid::Uuid::new_v4().to_string(),
-            sequence,
-            session_id: "target-session".to_string(),
-            observed_at: Utc::now().to_rfc3339(),
-            kind: ObservationKind::Obstacle,
-            description: "target description".to_string(),
-            evidence: "target evidence".to_string(),
-            problem_area: None,
-            reported_impact: Impact::Medium,
-            source: ObservationSource::Agent,
-            confidence: AGENT_CONFIDENCE,
-            fingerprint: "v1:obstacle:target description".to_string(),
-        };
-        let target_stored = StoredObservation {
-            observation: target,
-            idempotency_key_hash: "target-key-hash".to_string(),
-            payload_hash: "target-payload-hash".to_string(),
-        };
-        fs::write(
-            ndjson_dir.join("target-session.ndjson"),
-            format!("{}\n", serialize_observation_line(&target_stored).unwrap()),
-        )
-        .unwrap();
-
-        // Count retention is about records, not thousands of segment opens.
-        // Pack unrelated records within the normal per-session segment bound.
-        let mut segments: HashMap<String, String> = HashMap::new();
-        for observation_index in 0..MAX_WORKSPACE_OBSERVATIONS {
-            sequence += 1;
-            let session_id = format!(
-                "unrelated-session-{}",
-                observation_index / MAX_SEGMENT_OBSERVATIONS
-            );
-            let observation = WorkflowObservation {
-                id: uuid::Uuid::new_v4().to_string(),
-                sequence,
-                session_id: session_id.clone(),
-                observed_at: Utc::now().to_rfc3339(),
-                kind: ObservationKind::Obstacle,
-                description: "unrelated description".to_string(),
-                evidence: "unrelated evidence".to_string(),
-                problem_area: None,
-                reported_impact: Impact::Medium,
-                source: ObservationSource::Agent,
-                confidence: AGENT_CONFIDENCE,
-                fingerprint: "v1:obstacle:unrelated description".to_string(),
-            };
-            let stored = StoredObservation {
-                observation,
-                idempotency_key_hash: format!("key-hash-{sequence}"),
-                payload_hash: format!("payload-hash-{sequence}"),
-            };
-            let segment = segments.entry(session_id).or_default();
-            segment.push_str(&serialize_observation_line(&stored).unwrap());
-            segment.push('\n');
-        }
-        for (session_id, contents) in segments {
-            fs::write(ndjson_dir.join(format!("{session_id}.ndjson")), contents).unwrap();
-        }
-        fs::write(ndjson_dir.join("sequence"), sequence.to_string()).unwrap();
-
-        let store = open_store(&root);
-
-        assert_eq!(
-            store.workspace_observations().unwrap().len(),
-            MAX_WORKSPACE_OBSERVATIONS
-        );
-        assert_eq!(
-            store.session_observation_count("target-session").unwrap(),
-            1
-        );
-    }
-
-    #[test]
     fn duplicate_key_different_payload_conflicts() {
         let dir = tempfile::tempdir().unwrap();
         let store = open_store(dir.path());
@@ -2499,21 +2417,24 @@ mod tests {
     }
 
     #[test]
-    fn workspace_observations_bounds_to_ten_thousand_newest() {
+    fn workspace_observations_bounds_to_ten_thousand_newest_without_capping_session_count() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_path_buf();
         let ndjson_dir = root.join("workflow-observations");
         fs::create_dir_all(&ndjson_dir).unwrap();
 
-        // Write 11 sessions x 1000 observations directly to disk (bypassing
-        // record_observation's per-call fsync) with globally increasing
-        // sequence numbers, then verify the aggregation bound via a fresh
-        // open() + workspace_observations() — the real code path under test.
+        // One older target plus eleven full segments exercises both the
+        // workspace cap and independent session count through the same fresh
+        // open. Write directly to disk to avoid per-observation fsync.
         let mut sequence = 0u64;
-        for session_index in 0..11 {
-            let session_id = format!("session-{session_index}");
+        for session_index in 0..12 {
+            let (session_id, count) = if session_index == 0 {
+                ("target-session".to_string(), 1)
+            } else {
+                (format!("session-{session_index}"), 1_000)
+            };
             let mut buf = String::new();
-            for _ in 0..1000 {
+            for _ in 0..count {
                 sequence += 1;
                 let observation = WorkflowObservation {
                     id: uuid::Uuid::new_v4().to_string(),
@@ -2545,11 +2466,17 @@ mod tests {
 
         let store = open_store(&root);
         let observations = store.workspace_observations().unwrap();
-        assert_eq!(observations.len(), MAX_WORKSPACE_OBSERVATIONS);
-        let min_sequence = observations.iter().map(|o| o.sequence).min().unwrap();
+        assert_eq!(observations.len(), 10_000);
+        assert!(
+            observations
+                .iter()
+                .map(|o| o.sequence)
+                .eq(sequence - 10_000 + 1..=sequence),
+            "workspace projection must keep exactly the newest 10,000 in sequence order"
+        );
         assert_eq!(
-            min_sequence,
-            sequence - MAX_WORKSPACE_OBSERVATIONS as u64 + 1
+            store.session_observation_count("target-session").unwrap(),
+            1
         );
     }
 
