@@ -83,6 +83,8 @@ pub(crate) async fn cancel(
     }
 }
 
+pub(crate) const MAX_RETENTION_PREVIEW_BODY_BYTES: usize = 128;
+
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RetentionPreviewRequest {
@@ -98,8 +100,17 @@ pub(crate) async fn retention_preview(
     {
         return status.into_response();
     }
-    let Ok(input) = serde_json::from_slice::<RetentionPreviewRequest>(&body) else {
-        return StatusCode::BAD_REQUEST.into_response();
+    let input = match super::parse_bounded_json::<RetentionPreviewRequest>(
+        &body,
+        MAX_RETENTION_PREVIEW_BODY_BYTES,
+    ) {
+        Ok(input) => input,
+        Err(super::BoundedJsonError::TooLarge) => {
+            return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+        }
+        Err(super::BoundedJsonError::InvalidJson) => {
+            return StatusCode::BAD_REQUEST.into_response();
+        }
     };
     if input.days > 999 {
         return StatusCode::BAD_REQUEST.into_response();
@@ -232,6 +243,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn retention_preview_handler_bounds_body_before_decoding() {
+        let _token = crate::test_support::open_plan_token::set("preview-http-token").await;
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(dir.path());
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            "x-orkworks-open-plan-token",
+            "preview-http-token".parse().unwrap(),
+        );
+        // Call the handler directly: its parser must enforce the same bound
+        // even when the route's transport body-limit layer is not present.
+        for (size, expected) in [(128, StatusCode::OK), (129, StatusCode::PAYLOAD_TOO_LARGE)] {
+            let mut body = br#"{"days":0}"#.to_vec();
+            body.resize(size, b' ');
+            let response = super::retention_preview(
+                axum::extract::State(state.clone()),
+                headers.clone(),
+                body.into(),
+            )
+            .await;
+            assert_eq!(response.status(), expected, "body size {size}");
+        }
+    }
+
+    #[tokio::test]
     async fn retention_preview_route_requires_desktop_auth_and_strict_days() {
         let _token = crate::test_support::open_plan_token::set("preview-http-token").await;
         let dir = tempfile::tempdir().unwrap();
@@ -264,6 +300,7 @@ mod tests {
             r#"{"days":1.5}"#,
             r#"{"days":30,"path":"other"}"#,
             r#"{"days":30,"days":1}"#,
+            r#"{"days":30} {}"#,
             r#"{}"#,
         ] {
             assert_eq!(

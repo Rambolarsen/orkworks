@@ -656,8 +656,9 @@ pub(crate) fn build_router_with_access(
         )
         .route(
             "/taskmaster/brain-retention-preview",
-            post(http::brain_analysis_handlers::retention_preview)
-                .layer(DefaultBodyLimit::max(128)),
+            post(http::brain_analysis_handlers::retention_preview).layer(DefaultBodyLimit::max(
+                http::brain_analysis_handlers::MAX_RETENTION_PREVIEW_BODY_BYTES,
+            )),
         )
         .route("/taskmaster/recommendations", get(list_recommendations))
         .route(
