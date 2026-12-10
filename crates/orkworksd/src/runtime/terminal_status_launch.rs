@@ -7,10 +7,55 @@ use crate::harness::{
     CommandSpec,
 };
 
-// Stable Antigravity CLI releases >= 1.5.16 on macOS arm64 inherit the
-// qualified OSC 7501 terminal-status route (ADR 0120).
+// Stable Antigravity CLI releases >= 1.5.16 on macOS arm64 and Windows x64
+// inherit the qualified OSC 7501 terminal-status route (ADR 0120).
 // Versions below 1.5.16, prereleases, and other platforms remain unqualified.
 const MIN_QUALIFIED_VERSION: (u64, u64, u64) = (1, 5, 16);
+
+fn is_qualified_platform(os: &str, arch: &str) -> bool {
+    matches!((os, arch), ("macos", "aarch64") | ("windows", "x86_64"))
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn normalize_launch_program(executable: &std::path::Path) -> Option<String> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+    };
+
+    let open_regular_file = |path: &std::path::Path| {
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+            .ok()?;
+        let metadata = file.metadata().ok()?;
+        if !metadata.is_file() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return None;
+        }
+        Some(file)
+    };
+
+    let raw = executable.to_str()?;
+    let candidate = crate::image_context::windows_launch_program_path(raw);
+    if candidate != raw {
+        let same_file = (|| {
+            let expected_file = open_regular_file(executable)?;
+            let actual_file = open_regular_file(std::path::Path::new(candidate))?;
+            let expected = crate::windows_fs::file_identity(&expected_file).ok()?;
+            let actual = crate::windows_fs::file_identity(&actual_file).ok()?;
+            (actual == expected).then_some(candidate)
+        })();
+        return Some(same_file.unwrap_or(raw).to_owned());
+    }
+    Some(raw.to_owned())
+}
+
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+fn normalize_launch_program(executable: &std::path::Path) -> Option<String> {
+    executable.to_str().map(ToOwned::to_owned)
+}
 
 pub(crate) fn is_stock_antigravity_launch_command(
     command: &CommandSpec,
@@ -117,7 +162,7 @@ pub(crate) async fn prepare(
     prepare_qualified(
         request,
         command,
-        cfg!(all(target_os = "macos", target_arch = "aarch64")),
+        is_qualified_platform(std::env::consts::OS, std::env::consts::ARCH),
         MIN_QUALIFIED_VERSION,
     )
     .await
@@ -138,17 +183,23 @@ async fn prepare_qualified(
     }
     let tool = crate::harness::detect::probe_installed_tool(&command.program)?;
     let executable = std::fs::canonicalize(tool.executable).ok()?;
-    let mut probe = std::process::Command::new(&executable);
+    let launch_program = normalize_launch_program(&executable)?;
+    let mut probe = std::process::Command::new(&launch_program);
     probe.arg("--version").env_clear();
     for key in [
         "PATH",
         "HOME",
         "USER",
+        "USERPROFILE",
         "LOGNAME",
         "LANG",
         "LC_ALL",
         "TMPDIR",
+        "TEMP",
+        "TMP",
         "SYSTEMROOT",
+        "COMSPEC",
+        "PATHEXT",
     ] {
         if let Some(value) = std::env::var_os(key) {
             probe.env(key, value);
@@ -171,7 +222,7 @@ async fn prepare_qualified(
     {
         return None;
     }
-    command.program = executable.to_str()?.to_owned();
+    command.program = launch_program;
     Some(Profile::Antigravity)
 }
 
@@ -563,5 +614,78 @@ mod tests {
         let before = command.clone();
         assert!(prepare(None, &mut command).await.is_none());
         assert_eq!(command, before);
+    }
+
+    #[test]
+    fn antigravity_platform_gate_admits_only_macos_arm64_and_windows_x64() {
+        assert!(is_qualified_platform("macos", "aarch64"));
+        assert!(is_qualified_platform("windows", "x86_64"));
+        for (os, arch) in [
+            ("macos", "x86_64"),
+            ("windows", "aarch64"),
+            ("linux", "x86_64"),
+            ("linux", "aarch64"),
+        ] {
+            assert!(
+                !is_qualified_platform(os, arch),
+                "expected ({os}, {arch}) to remain unqualified"
+            );
+        }
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[tokio::test]
+    async fn antigravity_windows_probe_normalizes_verbatim_path_and_rejects_unqualified_versions() {
+        let root = tempfile::tempdir().unwrap();
+        let shim = root.path().join("fake-agy.cmd");
+        let canonical = std::fs::canonicalize(root.path())
+            .unwrap()
+            .join("fake-agy.cmd");
+        assert!(
+            canonical.to_str().unwrap().starts_with(r"\\?\"),
+            "Windows canonicalize should yield a verbatim device path"
+        );
+
+        for (body, accepted) in [
+            ("@echo off\r\necho 1.5.16\r\n", true),
+            ("@echo off\r\necho 1.5.25\r\n", true),
+            ("@echo off\r\necho 1.6.0\r\n", true),
+            ("@echo off\r\necho 1.5.15\r\n", false),
+            ("@echo off\r\necho 1.5.25-rc.1\r\n", false),
+            ("@echo off\r\necho agy 1.5.25\r\n", false),
+            ("@echo off\r\necho warning 1>&2\r\necho 1.5.25\r\n", false),
+            ("@echo off\r\necho 1.5.25\r\nexit /b 1\r\n", false),
+        ] {
+            std::fs::write(&shim, body).unwrap();
+            let mut command = CommandSpec {
+                program: shim.to_str().unwrap().into(),
+                args: vec![],
+                cwd: root.path().to_str().unwrap().into(),
+            };
+            let before = command.clone();
+            let result = prepare_qualified(
+                Some(LaunchRequest {
+                    command: command.clone(),
+                }),
+                &mut command,
+                is_qualified_platform(std::env::consts::OS, std::env::consts::ARCH),
+                MIN_QUALIFIED_VERSION,
+            )
+            .await;
+            assert_eq!(result.is_some(), accepted, "{body:?}");
+            if accepted {
+                assert!(
+                    !command.program.starts_with(r"\\?\"),
+                    "Windows launch program must normalize verbatim path: {:?}",
+                    command.program
+                );
+                assert_eq!(
+                    std::fs::canonicalize(&command.program).unwrap(),
+                    std::fs::canonicalize(&shim).unwrap()
+                );
+            } else {
+                assert_eq!(command, before);
+            }
+        }
     }
 }

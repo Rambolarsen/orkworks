@@ -364,4 +364,66 @@ mod tests {
         assert!(reader.feed(oversized.as_bytes()).is_empty());
         assert_eq!(reader.feed(MANUAL).len(), 5);
     }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    fn antigravity_osc7501_frames_survive_windows_conpty() {
+        use portable_pty::{native_pty_system, CommandBuilder, PtySize};
+        use std::io::Read;
+
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows: 24,
+                cols: 120,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .unwrap();
+        let mut reader = pair.master.try_clone_reader().unwrap();
+        let drain = std::thread::spawn(move || {
+            let mut output = Vec::new();
+            reader.read_to_end(&mut output).unwrap();
+            output
+        });
+
+        let script = concat!(
+            "$e=[char]27; $b=[char]7; ",
+            "[Console]::Write(\"",
+            "$e]7501;state=working:app=antigravity$b",
+            "$e]7501;state=blocked:app=antigravity:kind=question:msg=PRIVATE$b",
+            "$e]7501;state=blocked:app=antigravity:kind=permission:msg=PRIVATE$e\\",
+            "$e]7501;state=working:app=antigravity$b",
+            "$e]7501;state=done:app=antigravity:msg=PRIVATE$b",
+            "\"); [Console]::Out.Flush()"
+        );
+        let mut command = CommandBuilder::new("powershell.exe");
+        command.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            script,
+        ]);
+        let mut child = pair.slave.spawn_command(command).unwrap();
+        drop(pair.slave);
+        let status = child.wait().unwrap();
+        drop(pair.master);
+        let output = drain.join().unwrap();
+        assert!(status.success(), "PowerShell emitter failed: {status}");
+
+        let statuses = Reader::new(Profile::Antigravity).feed(&output);
+        assert_eq!(
+            statuses,
+            [
+                Status::Working,
+                Status::Blocked(BlockedKind::Question),
+                Status::Blocked(BlockedKind::Permission),
+                Status::Working,
+                Status::Idle,
+            ],
+            "ConPTY output did not preserve OSC 7501 frames: {:?}",
+            String::from_utf8_lossy(&output)
+        );
+    }
 }
