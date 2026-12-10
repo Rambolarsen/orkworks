@@ -178,3 +178,55 @@ one-job budget remains a prerequisite.
 [Orderly preflight workflow](https://github.com/Rambolarsen/orkworks/blob/c003f0e984a9a5068b07726953e2ac2dba621362/.github/workflows/windows-ntfs-preflight.yml#L37-L100) ·
 [QEMU acceleration check](https://github.com/Rambolarsen/orkworks/blob/c003f0e984a9a5068b07726953e2ac2dba621362/scripts/qualification/ntfs_hosted_preflight.py#L193-L196) ·
 [Qualification plan](../superpowers/plans/2026-11-30-windows-repository-identity-qualification.md#hosted-kvm-preflight-proposal)
+
+#### Direct hosted-runner readiness receipts — 2026-12-10
+
+The read-only [runner readiness workflow](https://github.com/Rambolarsen/orkworks/blob/725120fa7807fc1ebeb6cfdeb1f06a611037fdce/.github/workflows/windows-ntfs-runner-readiness.yml)
+records pre-provision capacity, the job user's direct KVM open and ioctl,
+and cached host-package candidates plus an install simulation. It does not
+install software or start a guest. A successful diagnostic job is not
+the same as a ready runner.
+
+The historical [2026-12-02 receipt](https://github.com/Rambolarsen/orkworks/actions/runs/46825026495/job/143267889327)
+and one owner-authorized [2026-12-10 refresh](https://github.com/Rambolarsen/orkworks/actions/runs/48543336573/job/149140885795)
+both completed successfully on the standard `ubuntu-24.04` X64 label;
+the readiness workflow blob `de136a1fd86c0a51707921c1972d99724b9326b1`
+is unchanged between the two exact dispatched revisions.
+
+| Witness | December 2 | December 10 |
+| --- | --- | --- |
+| Main revision | `be8008631885bd51ca610ec582664cd37d138d00` | `725120fa7807fc1ebeb6cfdeb1f06a611037fdce` |
+| Runner image | `20261122.23.1` | `20261129.29.1` |
+| Architecture | X64 / x86_64 | X64 / x86_64 |
+| Free bytes at RUNNER_TEMP before provisioning | 90,939,424,768 | 91,018,911,744 |
+| 40 GiB capacity gate | Pass | Pass |
+| Job-user direct read/write open of /dev/kvm | Denied (errno 13) | Denied (errno 13) |
+| KVM API version | Unavailable | Unavailable |
+| Cached package install simulation | Pass | Pass |
+
+The cached package candidates agreed across the two observations:
+
+| Package | Exact cached candidate |
+| --- | --- |
+| qemu-system-x86 | `1:8.2.2+ds-0ubuntu1.18` |
+| ovmf | `2024.02-2ubuntu0.10` |
+| swtpm | `0.7.3-0ubuntu5.24.04.1` |
+| xorriso | `1:1.5.6-1.1ubuntu3` |
+
+These are candidates from the cached package index and simulation, not an
+installed-tool or guest-boot receipt. Both measured runner images fail the
+direct KVM prerequisite despite adequate storage and the earlier AppX
+container success. The December 10 diagnostic consumed its single
+authorized job; no orderly-preflight workflow, privilege or group changes,
+package installation, media download, container fallback, or guest
+provisioning followed. No automatic retry or relaxation of the direct
+access gate is justified.
+
+**Disposition:** unarmed for the orderly trial. Keep #2376 open and Windows
+repository identity at `identity_unsupported`. Resume only on an explicitly
+nominated, owner-authorized runner profile with verified direct KVM
+access, capacity, exact image and package inputs. An alternate
+acceleration or container arrangement would need separate review of the
+guest custody and isolation contract before use. The orderly reboot,
+abrupt-system-loss durability, production registry admission and runtime
+activation gates remain open.
