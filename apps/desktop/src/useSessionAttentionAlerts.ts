@@ -15,13 +15,19 @@ interface Options {
 
 interface ActiveAlert {
   scope: string;
-  delivery: "toast" | "desktop";
   close: () => void;
 }
 
-interface ActiveAutoArchiveAlert {
-  scope: string;
-  close: () => void;
+interface ActiveAttentionAlert extends ActiveAlert {
+  delivery: "toast" | "desktop";
+}
+
+function pruneAlerts<T extends ActiveAlert>(alerts: Map<string, T>, keep: (key: string, alert: T) => boolean): void {
+  for (const [key, alert] of alerts) {
+    if (keep(key, alert)) continue;
+    alerts.delete(key);
+    alert.close();
+  }
 }
 
 // A late callback must only remove the alert that created it.
@@ -32,8 +38,8 @@ function removeCurrentAlert<T>(alerts: Map<string, T>, key: string, alert: T): b
 export function useSessionAttentionAlerts(options: Options): void {
   const snapshot = useRef<ReturnType<typeof observeSessionAttention>["snapshot"]>(null);
   const autoArchiveState = useRef<AutoArchiveNotificationState | null>(null);
-  const activeAutoArchive = useRef(new Map<string, ActiveAutoArchiveAlert>());
-  const active = useRef(new Map<string, ActiveAlert>());
+  const activeAutoArchive = useRef(new Map<string, ActiveAlert>());
+  const active = useRef(new Map<string, ActiveAttentionAlert>());
   const deferred = useRef(new Map<string, SessionInfo>());
   const openSession = useRef(options.openSession);
   const dialogOpenRef = useRef(options.dialogOpen);
@@ -71,11 +77,8 @@ export function useSessionAttentionAlerts(options: Options): void {
         if (key) currentWarningKeys.add(key);
       }
     }
-    for (const [key, alert] of activeAutoArchive.current) {
-      if (alert.scope === notificationScope && currentWarningKeys.has(key)) continue;
-      activeAutoArchive.current.delete(key);
-      alert.close();
-    }
+    pruneAlerts(activeAutoArchive.current, (key, alert) =>
+      alert.scope === notificationScope && currentWarningKeys.has(key));
     if (scope === null) autoArchiveState.current = null;
     if (notificationScope === null) return;
 
@@ -85,7 +88,7 @@ export function useSessionAttentionAlerts(options: Options): void {
       const key = autoArchiveWarningKey(session);
       if (!key) continue;
       const notificationId = crypto.randomUUID();
-      const alert: ActiveAutoArchiveAlert = {
+      const alert: ActiveAlert = {
         scope: notificationScope,
         close: () => {
           void window.orkworks.closeSessionAttentionNotification(notificationId).catch(() => {});
@@ -109,13 +112,10 @@ export function useSessionAttentionAlerts(options: Options): void {
     const next = observeSessionAttention(snapshot.current, scope, sessions);
     snapshot.current = next.snapshot;
     const focused = document.visibilityState === "visible" && document.hasFocus();
-    for (const [id, alert] of active.current) {
-      if (!dialogOpen && alert.scope === scope && next.snapshot?.waitingIds.has(id)
-          && (alert.delivery !== "desktop" || desktopEnabled)
-          && (!focused || id !== visibleSessionId)) continue;
-      active.current.delete(id);
-      alert.close();
-    }
+    pruneAlerts(active.current, (id, alert) =>
+      !dialogOpen && alert.scope === scope && next.snapshot?.waitingIds.has(id) === true
+        && (alert.delivery !== "desktop" || desktopEnabled)
+        && (!focused || id !== visibleSessionId));
 
     if (scope === null) return;
     for (const id of deferred.current.keys()) {
@@ -128,7 +128,7 @@ export function useSessionAttentionAlerts(options: Options): void {
     for (const session of deferred.current.values()) {
       const delivery = sessionAlertDelivery(session.id, visibleSessionId, focused, desktopEnabled);
       if (!delivery) continue;
-      const alert: ActiveAlert = { scope, delivery, close: () => {} };
+      const alert: ActiveAttentionAlert = { scope, delivery, close: () => {} };
       const complete = (clicked: boolean) => {
         if (removeCurrentAlert(active.current, session.id, alert) && clicked) {
           openSession.current(session.id);
