@@ -59,6 +59,9 @@ operator-controlled backup-rotation suggestion, independent-report current
 expiry, retention for other data classes, and any actual cleanup of existing
 history remain unapproved. This decision authorizes no runtime change,
 retention-setting mutation, deletion, migration or production activation.
+The [proposed independent report and diagnostic preview design](../docs/superpowers/specs/2026-12-10-report-diagnostic-retention-preview-design.md)
+records the current Brain store and unresolved diagnostic ownership, with a
+read-only first slice for scoped technical review.
 
 Verify the existing Delete/Forget and expiry paths against the approved inventory. Handle replay, metadata, events, attachments, observations, recommendations, reports, temporary artifacts, recoverable backups and restore behavior according to their ownership and retention. Identify outputs that have independent scope and retention so cleanup cannot remove another session's or workspace's data. Keep incomplete cleanup visible and retryable, and check that a restart, retry, or restore cannot silently republish data reported as erased. Define any backup expiry or suppression procedure separately in the inventory. Check across the shipped JSON path and the SQLite path if activated. Reuse [#1240](https://github.com/Rambolarsen/orkworks/issues/1240) and Windows attachment work [#1674](https://github.com/Rambolarsen/orkworks/issues/1674) and [PR #2136](https://github.com/Rambolarsen/orkworks/pull/2136) as evidence where qualified. Include local access controls, archive behavior, paths containing non-ASCII characters, failure and retry, and isolation between workspaces and OS accounts.
 
