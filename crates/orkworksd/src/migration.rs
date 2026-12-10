@@ -160,7 +160,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let workspace = legacy_workspace(root.path());
         let global = root.path().join("global");
-        let destination = global.join("events/record.json");
+        let destination = global.join("events").join("record.json");
         std::fs::create_dir_all(&destination).unwrap();
         std::fs::write(workspace.join(".orkworks/events/other.json"), "other event").unwrap();
 
@@ -174,7 +174,9 @@ mod tests {
         assert!(
             logs.contains(
                 &workspace
-                    .join(".orkworks/events/record.json")
+                    .join(".orkworks")
+                    .join("events")
+                    .join("record.json")
                     .display()
                     .to_string()
             ),
@@ -242,7 +244,8 @@ mod tests {
         assert!(
             logs.contains(
                 &workspace
-                    .join(".orkworks/workspace.json")
+                    .join(".orkworks")
+                    .join("workspace.json")
                     .display()
                     .to_string()
             ),
