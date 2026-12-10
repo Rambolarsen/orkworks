@@ -1,5 +1,5 @@
 //! Synthetic-only model of the pinned AHP 1.1.0 root catalogue. The parent module
-//! includes this file only in test builds; it has no transport or path opener.
+//! includes this file only in test builds; it has no network transport or path opener.
 
 use serde::Deserialize;
 use serde_json::{json, value::RawValue, Value};
@@ -369,3 +369,6 @@ impl Observer {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod transport;

@@ -113,3 +113,56 @@ network connection, installed Copilot session, credentials or model call
 was used. Actual negotiation, local directory identity, token scope,
 native needs-input/reconnect ordering and production integration remain
 unverified; #2495 stays open.
+
+## In-memory WebSocket wire fixture — 2026-12-10
+
+The owner chose simulated transport rather than a native test-account
+setup ([scope receipt](https://github.com/Rambolarsen/orkworks/issues/2495#issuecomment-7601164376)).
+[ADR 0134](../adr/0134-dormant-agent-host-observation.md) was extended only
+for this verification slice. Reuse the existing 1.1.0 observer and
+tokio-tungstenite dependency in a child test-only module. The client and
+mock upgrade a concrete Tokio `DuplexStream` using a fixed synthetic
+request target/token; no TCP listener, DNS, installed host, real credentials,
+session changes, or network endpoint exists. The client does not accept
+an arbitrary URL or send arbitrary JSON.
+
+The wire fixture exercises exact generated initialize/list/unsubscribe
+messages, accepted/refused HTTP upgrade and unsupported AHP version,
+fragmented text reassembly, protocol ping/pong, notification racing a list
+response, no JSON reply to a reverse request, fresh catalogue after peer
+close/reconnect, binary/oversized frame and fragmented aggregate refusal,
+EOF, cancellation/drop, and stalled handshake/read/write/close. Both frame
+and assembled-message caps are 1 MiB; paused-clock operation tests retain
+the five-second bound. The existing 16 pure observer tests are unchanged.
+
+Windows x64 Rust 1.100.0, refreshed base `0be787db`: six red-first
+wire tests failed on the stub; first implementation plus cancellation
+test passed 23/23 combined. Review requested aggregate-limit and stalled
+close coverage. An initial tiny-stream close fixture reached the library's
+HTTP fragmentation guard; a revised fixture returned success rather than
+establishing a controlled close-frame stall. These are fixture results,
+not changes to driver limits. The final controlled peer stops reading
+after initialization, so the entire close operation reaches its existing
+deadline; the separate happy path verifies unsubscribe and Close frames.
+Final focused observer/wire suite: 24/24, including eight wire tests.
+Independent static current-diff low review passed.
+
+Run:
+`cargo test --locked --offline --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd harness::ahp_observation`.
+The [refreshed VS Code 1.149.0 source/archive receipt](https://github.com/Rambolarsen/orkworks/issues/2495#issuecomment-7593819481)
+predicts 1.1.0 compatibility but is not a native test. Native negotiation,
+isolation, credential scope and real Copilot attention remain unverified.
+No shipping transport, settings, alerting, or session projection is enabled.
+
+Local broad verification used the pinned Node 22.22.2, Python 3.14.10
+and pnpm 12.18.0. Repository prerequisites, formatting, route-policy
+graph and production Rust build passed. The full Windows Rust unit run
+passed 3,238, failed 16 and ignored 58 (3,312 total); all 24 AHP tests
+passed in that same run. Failed names were in existing metadata, Codex
+native protocol, terminal/runtime, session application and Git projection
+fixtures outside this diff. Their causes are unverified; no unrelated
+assertion or timeout changed. Final all-target Clippy exited zero with
+no observer diagnostic (two narrow test callback allowances document the
+library's fixed error signature); docs build passed 2,365/2,365, 22 OKF
+and nine generic AHP tests passed, desktop type-check passed, unchanged
+reporter tests passed 57/59. No full-green local claim.
