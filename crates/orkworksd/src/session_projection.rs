@@ -6506,12 +6506,20 @@ mod tests {
     #[test]
     fn git_root_discovery_scales_with_distinct_effective_directories() {
         let repo = tempfile::tempdir().unwrap();
-        git2::Repository::init(repo.path()).unwrap();
+        let repo_root = git2::Repository::init(repo.path())
+            .unwrap()
+            .workdir()
+            .unwrap()
+            .to_path_buf();
         let child = repo.path().join("child");
         std::fs::create_dir(&child).unwrap();
         let outside = tempfile::tempdir().unwrap();
         let other = tempfile::tempdir().unwrap();
-        git2::Repository::init(other.path()).unwrap();
+        let other_root = git2::Repository::init(other.path())
+            .unwrap()
+            .workdir()
+            .unwrap()
+            .to_path_buf();
         let paths = [repo.path(), child.as_path(), outside.path(), other.path()];
         let mut infos = (0..700)
             .map(|i| {
@@ -6552,8 +6560,6 @@ mod tests {
             "history size must not multiply repository opens, including non-repositories"
         );
         assert_eq!(scans, 3, "subdirectories must still share their root scan");
-        let repo_root = repo.path().canonicalize().unwrap();
-        let other_root = other.path().canonicalize().unwrap();
         assert_eq!(
             infos[0].repo_root.as_deref().map(std::path::Path::new),
             Some(repo_root.as_path())
@@ -6578,9 +6584,11 @@ mod tests {
             "now",
         )];
         let mut detected_paths = Vec::new();
+        let mut expected_paths = vec![child];
         for initialize in [false, true] {
             if initialize {
-                git2::Repository::init(parent.path()).unwrap();
+                let repo = git2::Repository::init(parent.path()).unwrap();
+                expected_paths.push(repo.workdir().unwrap().to_path_buf());
             }
             super::enrich_sessions_with_git_context(
                 &mut infos,
@@ -6591,10 +6599,7 @@ mod tests {
                 },
             );
         }
-        assert_eq!(
-            detected_paths,
-            vec![child, parent.path().canonicalize().unwrap()]
-        );
+        assert_eq!(detected_paths, expected_paths);
     }
 
     #[test]
