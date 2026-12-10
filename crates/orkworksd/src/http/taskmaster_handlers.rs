@@ -47,6 +47,8 @@ pub(crate) struct AcceptRequest {
 #[serde(deny_unknown_fields)]
 pub(crate) struct CompleteRequest {
     #[serde(default)]
+    indirect: bool,
+    #[serde(default)]
     summary: Option<String>,
     #[serde(flatten)]
     packet_mutation: Option<CompletionMutationRequest>,
@@ -551,8 +553,8 @@ pub(crate) async fn complete_recommendation(
     if !record_report_attempt(&session_id) {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     }
-    let (summary, packet_mutation) = if body.is_empty() {
-        (None, None)
+    let (summary, packet_mutation, indirect) = if body.is_empty() {
+        (None, None, false)
     } else {
         let request =
             match super::parse_bounded_json::<CompleteRequest>(&body, MAX_COMPLETE_BODY_BYTES) {
@@ -564,7 +566,7 @@ pub(crate) async fn complete_recommendation(
                     return StatusCode::BAD_REQUEST.into_response();
                 }
             };
-        (request.summary, request.packet_mutation)
+        (request.summary, request.packet_mutation, request.indirect)
     };
     if packet_mutation
         .as_ref()
@@ -579,13 +581,28 @@ pub(crate) async fn complete_recommendation(
         return StatusCode::UNPROCESSABLE_ENTITY.into_response();
     }
 
+    if indirect
+        && (packet_mutation.is_some()
+            || summary
+                .as_deref()
+                .is_none_or(|value| value.trim().is_empty()))
+    {
+        return StatusCode::UNPROCESSABLE_ENTITY.into_response();
+    }
+
+    let token = token.to_owned();
     let result = match tokio::task::spawn_blocking(move || {
-        view.application(state).complete_recommendation_with_packet(
-            &id,
-            &session_id,
-            summary,
-            packet_mutation,
-        )
+        let application = view.application(state);
+        if indirect {
+            application.complete_indirect_recommendation(&id, &session_id, &token, summary)
+        } else {
+            application.complete_recommendation_with_packet(
+                &id,
+                &session_id,
+                summary,
+                packet_mutation,
+            )
+        }
     })
     .await
     {
@@ -913,6 +930,333 @@ mod tests {
                 .unwrap()
                 .status,
             RecommendationStatus::Accepted
+        );
+    }
+
+    fn indirect_live_session(
+        state: &Arc<AppState>,
+        root: &std::path::Path,
+        session: &str,
+        token: &str,
+    ) {
+        let mut metadata = crate::test_support::test_session_metadata(
+            session,
+            "Indirect",
+            &root.display().to_string(),
+            "running",
+            "now",
+            "now",
+        );
+        metadata.lifecycle_phase = "active".into();
+        metadata.lifecycle = "alive".into();
+        state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .write_session(&metadata);
+        let (kill_tx, _) = tokio::sync::watch::channel(false);
+        state.sessions.lock().unwrap().insert(
+            session.into(),
+            crate::SessionHandle {
+                info: crate::test_support::test_session_info(
+                    session,
+                    "Indirect",
+                    &root.display().to_string(),
+                    "running",
+                    "now",
+                ),
+                active_work_hook: false,
+                kill_tx,
+                output_buffer: crate::peon::RingBuffer::new(200),
+                scan_buf: String::new(),
+                pending_work_signal: None,
+                runtime: crate::runtime::session_runtime::SessionRuntime::detached_test(),
+                terminal_attached: false,
+                resume_in_progress: false,
+                capacity: crate::capacity_state::CapacityState::default(),
+            },
+        );
+        set_workflow_report_token(session, token.into());
+    }
+
+    #[tokio::test]
+    async fn indirect_completion_is_session_bound_and_does_not_require_a_pty() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_app_state_with_workspace(dir.path());
+        let session = "indirect-completion-session";
+        let token = "indirect-completion-token";
+        let other_session = "indirect-other-session";
+        let other_token = "indirect-other-token";
+        let id = "indirect-completion";
+        indirect_live_session(&state, dir.path(), session, token);
+        indirect_live_session(&state, dir.path(), other_session, other_token);
+        state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .recommendation_store
+            .put(&recommendation_fixture(
+                id,
+                RecommendationStatus::Proposed,
+                "historical-source",
+            ))
+            .unwrap();
+
+        let ordinary = complete_recommendation(
+            State(state.clone()),
+            Path(id.into()),
+            authorization(token),
+            Bytes::new(),
+        )
+        .await;
+        assert_eq!(ordinary.status(), StatusCode::CONFLICT);
+
+        let body = Bytes::from_static(
+            br#"{"indirect":true,"summary":"Verified the already implemented fix."}"#,
+        );
+        let (first, retry) = tokio::join!(
+            complete_recommendation(
+                State(state.clone()),
+                Path(id.into()),
+                authorization(token),
+                body.clone()
+            ),
+            complete_recommendation(
+                State(state.clone()),
+                Path(id.into()),
+                authorization(token),
+                body.clone()
+            ),
+        );
+        assert_eq!(first.status(), StatusCode::OK);
+        assert_eq!(retry.status(), StatusCode::OK);
+        let other = complete_recommendation(
+            State(state.clone()),
+            Path(id.into()),
+            authorization(other_token),
+            body,
+        )
+        .await;
+        assert_eq!(other.status(), StatusCode::CONFLICT);
+        clear_workflow_report_token(session);
+        clear_workflow_report_token(other_session);
+        let workspace = state.workspace.lock().unwrap();
+        let workspace = workspace.as_ref().unwrap();
+        let recommendation = workspace.recommendation_store.get(id).unwrap().unwrap();
+        assert_eq!(recommendation.status, RecommendationStatus::Completed);
+        assert_eq!(recommendation.target_session_id.as_deref(), Some(session));
+        assert_eq!(
+            workspace
+                .metadata
+                .read_events(session)
+                .iter()
+                .filter(|event| event.event_type == "taskmaster_fix_completed")
+                .count(),
+            1
+        );
+        assert!(workspace.metadata.read_events(other_session).is_empty());
+    }
+
+    #[tokio::test]
+    async fn indirect_completion_refuses_ineligible_records_and_missing_live_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_app_state_with_workspace(dir.path());
+        let session = "indirect-denial-session";
+        let token = "indirect-denial-token";
+        let ordinary = recommendation_fixture("ordinary", RecommendationStatus::Proposed, "source");
+        let mut packet_item =
+            recommendation_fixture("packet", RecommendationStatus::Proposed, "source");
+        let mut packet = crate::taskmaster::completion_tests::test_packet();
+        packet.source_session_id = "source".into();
+        packet.provenance.source_session_id = "source".into();
+        packet.provenance.workspace_id = packet_item.workspace_id.clone();
+        packet.subject.workspace_id = packet_item.workspace_id.clone();
+        packet.evidence_fingerprint = packet.computed_evidence_fingerprint();
+        packet_item.completion_packet = Some(packet);
+        let mut approval_item =
+            recommendation_fixture("approval", RecommendationStatus::Proposed, "source");
+        approval_item.requires_approval = true;
+        let mut executing =
+            recommendation_fixture("executing", RecommendationStatus::Executing, "source");
+        executing.target_session_id = Some(session.into());
+        let mut accepted =
+            recommendation_fixture("accepted", RecommendationStatus::Accepted, "source");
+        accepted.target_session_id = Some(session.into());
+        let mut historical = recommendation_fixture(
+            "historical-assessment",
+            RecommendationStatus::Proposed,
+            "source",
+        );
+        historical.assessment = Some(crate::taskmaster::AssessmentProvenance {
+            improvement_reference: None,
+            sql_sources: None,
+            readiness_reference: None,
+            access_redacted: false,
+            id: "historical-assessment".into(),
+            input_fingerprint: "a".repeat(64),
+            context_level: crate::taskmaster::runtime::ContextLevel::WorkflowContext,
+            excluded_paths: vec![],
+        });
+        let mut cleanup =
+            recommendation_fixture("cleanup", RecommendationStatus::Proposed, "source");
+        cleanup.recommendation_type = RecommendationType::Cleanup;
+        let records = [
+            ordinary,
+            packet_item,
+            approval_item,
+            executing,
+            accepted,
+            historical,
+            cleanup,
+            recommendation_fixture("dismissed", RecommendationStatus::Dismissed, "source"),
+        ];
+        {
+            let workspace = state.workspace.lock().unwrap();
+            let store = &workspace.as_ref().unwrap().recommendation_store;
+            for item in &records {
+                store.put(item).unwrap();
+            }
+        }
+        let body = Bytes::from_static(br#"{"indirect":true,"summary":"Verified."}"#);
+        let foreign_dir = tempfile::tempdir().unwrap();
+        let foreign_state = test_app_state_with_workspace(foreign_dir.path());
+        indirect_live_session(&foreign_state, foreign_dir.path(), session, token);
+        let no_session = complete_recommendation(
+            State(state.clone()),
+            Path("ordinary".into()),
+            authorization(token),
+            body.clone(),
+        )
+        .await;
+        assert_eq!(no_session.status(), StatusCode::CONFLICT);
+        indirect_live_session(&state, dir.path(), session, token);
+        for record in &records[1..] {
+            let denied = complete_recommendation(
+                State(state.clone()),
+                Path(record.id.clone()),
+                authorization(token),
+                body.clone(),
+            )
+            .await;
+            assert_eq!(denied.status(), StatusCode::CONFLICT, "{}", record.id);
+        }
+        for invalid_body in [
+            br#"{"indirect":true}"#.as_slice(),
+            br#"{"indirect":true,"summary":"  "}"#.as_slice(),
+            br#"{"indirect":"true","summary":"Verified."}"#.as_slice(),
+            br#"{"indirect":true,"summary":"Verified.","packetRevision":1,"evidenceFingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","idempotencyKey":"not-approved"}"#.as_slice(),
+        ] {
+            let response = complete_recommendation(
+                State(state.clone()), Path("ordinary".into()), authorization(token), Bytes::copy_from_slice(invalid_body),
+            ).await;
+            assert!(matches!(response.status(), StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY));
+        }
+        clear_workflow_report_token(session);
+        let workspace = state.workspace.lock().unwrap();
+        let workspace = workspace.as_ref().unwrap();
+        for record in records {
+            assert_eq!(
+                workspace
+                    .recommendation_store
+                    .get(&record.id)
+                    .unwrap()
+                    .unwrap(),
+                record
+            );
+        }
+        assert!(workspace.metadata.read_events(session).is_empty());
+    }
+
+    #[tokio::test]
+    async fn indirect_completion_rejects_ending_handle_even_if_metadata_is_alive() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_app_state_with_workspace(dir.path());
+        let session = "indirect-ending-session";
+        let token = "indirect-ending-token";
+        indirect_live_session(&state, dir.path(), session, token);
+        state
+            .sessions
+            .lock()
+            .unwrap()
+            .get_mut(session)
+            .unwrap()
+            .info
+            .lifecycle_phase = "ending".into();
+        let item =
+            recommendation_fixture("indirect-ending", RecommendationStatus::Proposed, "source");
+        state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .recommendation_store
+            .put(&item)
+            .unwrap();
+        let response = complete_recommendation(
+            State(state.clone()),
+            Path(item.id.clone()),
+            authorization(token),
+            Bytes::from_static(br#"{"indirect":true,"summary":"Verified."}"#),
+        )
+        .await;
+        clear_workflow_report_token(session);
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let workspace = state.workspace.lock().unwrap();
+        let workspace = workspace.as_ref().unwrap();
+        assert_eq!(
+            workspace
+                .recommendation_store
+                .get(&item.id)
+                .unwrap()
+                .unwrap(),
+            item
+        );
+        assert!(workspace.metadata.read_events(session).is_empty());
+    }
+
+    #[tokio::test]
+    async fn indirect_completion_rolls_back_when_history_cannot_be_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_app_state_with_workspace(dir.path());
+        let session = "indirect-rollback-session";
+        let token = "indirect-rollback-token";
+        indirect_live_session(&state, dir.path(), session, token);
+        let item = recommendation_fixture(
+            "indirect-rollback",
+            RecommendationStatus::Proposed,
+            "source",
+        );
+        let events_dir = {
+            let workspace = state.workspace.lock().unwrap();
+            let workspace = workspace.as_ref().unwrap();
+            workspace.recommendation_store.put(&item).unwrap();
+            workspace.metadata.events_dir()
+        };
+        std::fs::write(&events_dir, "not a directory").unwrap();
+        let response = complete_recommendation(
+            State(state.clone()),
+            Path(item.id.clone()),
+            authorization(token),
+            Bytes::from_static(br#"{"indirect":true,"summary":"Verified."}"#),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        clear_workflow_report_token(session);
+        let workspace = state.workspace.lock().unwrap();
+        let workspace = workspace.as_ref().unwrap();
+        assert_eq!(
+            workspace
+                .recommendation_store
+                .get(&item.id)
+                .unwrap()
+                .unwrap(),
+            item
         );
     }
 

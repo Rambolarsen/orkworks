@@ -356,38 +356,32 @@ implements an existing Taskmaster recommendation (one whose
 from it), complete that recommendation through the sidecar API before the PR
 reaches a terminal state — not after the merge.
 
-The completion endpoint is session-bound: it accepts a recommendation only
-when `targetSessionId` equals the session derived from
-`ORKWORKS_REPORT_TOKEN` and the recommendation is `Accepted`. For work that
-did not start from the recommendation, the sequence is:
+The completion endpoint is session-bound. For an ordinary, unbound proposed
+workflow improvement that was independently verified:
 
-1. Find the matching active record: `GET /taskmaster/recommendations` (propose
-   only the one whose `proposedImprovement` your verified diff demonstrably
-   addresses; if no active recommendation matches, there is nothing to tie
-   off).
-2. Accept it from this session: `POST
-   /taskmaster/recommendations/${RECOMMENDATION_ID}/accept` with
-   `{"sessionId":"${ORKWORKS_SESSION_ID}"}`.
-3. Complete it: `POST /taskmaster/recommendations/${RECOMMENDATION_ID}/complete`
-   with `Authorization: Bearer ${ORKWORKS_REPORT_TOKEN}` and
-   `{"summary":"Verified disposition and checks run."}`.
+1. Find the matching active record: `GET /taskmaster/recommendations` (only
+   the one whose `proposedImprovement` your verified diff demonstrably addresses;
+   if no active recommendation matches, there is nothing to tie off).
+2. Report completion directly, with the session's authenticated reporting
+   capability. Do not call accept or submit a prompt.
 
 ```bash
 curl --fail-with-body -X POST \
   "http://127.0.0.1:${ORKWORKS_PORT}/taskmaster/recommendations/${RECOMMENDATION_ID}/complete" \
   -H "Authorization: Bearer ${ORKWORKS_REPORT_TOKEN}" \
   -H "Content-Type: application/json" \
-  --data '{"summary":"Verified disposition and checks run."}'
+  --data '{"indirect":true,"summary":"Verified disposition and checks run."}'
 ```
 
-- Only post completion after the change is verified; the summary must state
-  the verified disposition (implemented change, or noise/not-a-defect with
-  evidence).
-- If the recommendation carries a `completionPacket`, the accept and complete
-  requests must also include a `packetMutation` with the packet's current
-  `revision`, `evidenceFingerprint`, and the `approval.idempotencyKey` from
-  the same `GET /taskmaster/recommendations/${RECOMMENDATION_ID}` payload —
-  the sidecar rejects the request otherwise.
+- Only report after verification. The summary must state the verified
+  disposition (implemented change, or noise/not-a-defect with evidence).
+- If already Accepted by this session, use ordinary completion without
+  `indirect`. For packet-backed work, include the current packet revision,
+  evidence fingerprint and approval idempotency key from the authoritative GET.
+- Indirect mode does not admit Proposed packet-backed or legacy assessment
+  recommendations requiring their existing admission/approval path. Report the
+  blocked tie-off for owner resolution; never manufacture approval or fall back
+  to acceptance if the installed sidecar lacks indirect completion support.
 - Reference the recommendation ID in the PR body as well, so the linkage is
   visible in review.
 - Never edit recommendation files under `~/.orkworks/` directly; the API is

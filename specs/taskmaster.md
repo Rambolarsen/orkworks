@@ -1213,7 +1213,7 @@ Every observation kind maps to a fixed target surface and recommendation-text te
 
 ### Recommendation shape
 
-`improve_workflow` carries all shared recommendation fields (see "Recommendation contract" below) with `suggestedHarnessId`, `suggestedModel`, `suggestedWorkingDirectory`, and `suggestedPrompt` all `null` (the evaluator does not populate these), `targetSessionId` `null` until the recommendation is accepted (then set to the session the fix prompt was sent to), `requiresApproval: false`, and priority derived from the highest cited impact. Confidence is conservative: `high` only when every qualifying cited observation is at least `0.8`; otherwise `medium`. It adds a `workflowImprovement` object:
+`improve_workflow` carries all shared recommendation fields (see "Recommendation contract" below) with `suggestedHarnessId`, `suggestedModel`, `suggestedWorkingDirectory`, and `suggestedPrompt` all `null` (the evaluator does not populate these), `targetSessionId` `null` until the recommendation is accepted (then set to the session the fix prompt was sent to) or completed by an authenticated indirect report, `requiresApproval: false`, and priority derived from the highest cited impact. Confidence is conservative: `high` only when every qualifying cited observation is at least `0.8`; otherwise `medium`. It adds a `workflowImprovement` object:
 
 ```text
 workflowImprovement
@@ -1230,7 +1230,7 @@ workflowImprovement
 
 Each canonical `evidence` entry embeds an immutable snapshot of a cited observation (ID, sequence, session ID, kind, description, evidence text, impact, source, confidence, observed time), so ordinary observation-segment trimming cannot invalidate an existing proposed or dismissed card. A recommendation cannot claim more recurrences or sessions than its evidence contains. A proposed recommendation may be updated with later qualifying evidence while retaining its identity and lifecycle history.
 
-For exact-family evaluation, `proposed`, `dismissed`, `executing`, `accepted`, and `completed` are reachable in this version; the remaining canonical statuses stay valid for shared deserialization but are never produced by that evaluator, except an assessment-derived exact-family recommendation may transition from `proposed` to terminal `superseded` when its captured assessment input becomes stale or effective access narrows. Such a superseded assessment recommendation cannot be accepted or executed. A later valid assessment may create one new linked successor for that superseded assessment record, with a new stable ID bound to the assessment ID and predecessor; the predecessor remains immutable. The separate rollup evaluator may also produce `superseded` when a proposed rollup's membership changes. A dismissed record remains immutable history even when its evidence later qualifies for a resurfaced successor — the successor's `supersedesRecommendationId` records the lineage, and the predecessor's status is never rewritten. `executing` is a brief reservation the `accept` action holds while it delivers the fix prompt, before resolving to `accepted` (delivered) or rolling back to `proposed` (delivery failed). An authenticated agent completion report transitions `accepted` to `completed` after verified work; a repeated completion report from the same target session is idempotent. `dismiss` accepts `executing` too, as a manual recovery path if a crash ever leaves one stuck there. For exact-family recommendations and unchanged rollup membership, `executing`, `accepted`, `completed`, and `superseded` are terminal for the evaluator: once a recommendation leaves `proposed`, it is never resurfaced or rewritten by later qualifying evidence under the same dedupe family in this version, except for the linked assessment successor rule above.
+For exact-family evaluation, `proposed`, `dismissed`, `executing`, `accepted`, and `completed` are reachable in this version; the remaining canonical statuses stay valid for shared deserialization but are never produced by that evaluator, except an assessment-derived exact-family recommendation may transition from `proposed` to terminal `superseded` when its captured assessment input becomes stale or effective access narrows. Such a superseded assessment recommendation cannot be accepted or executed. A later valid assessment may create one new linked successor for that superseded assessment record, with a new stable ID bound to the assessment ID and predecessor; the predecessor remains immutable. The separate rollup evaluator may also produce `superseded` when a proposed rollup's membership changes. A dismissed record remains immutable history even when its evidence later qualifies for a resurfaced successor — the successor's `supersedesRecommendationId` records the lineage, and the predecessor's status is never rewritten. `executing` is a brief reservation the `accept` action holds while it delivers the fix prompt, before resolving to `accepted` (delivered) or rolling back to `proposed` (delivery failed). An authenticated agent completion report transitions `accepted` to `completed` after verified work; an explicit indirect completion may also transition an eligible `proposed` ordinary improvement directly to `completed` without prompt delivery (see API). A repeated completion report from the same target session is idempotent. `dismiss` accepts `executing` too, as a manual recovery path if a crash ever leaves one stuck there. For exact-family recommendations and unchanged rollup membership, `executing`, `accepted`, `completed`, and `superseded` are terminal for the evaluator: once a recommendation leaves `proposed`, it is never resurfaced or rewritten by later qualifying evidence under the same dedupe family in this version, except for the linked assessment successor rule above.
 
 ### Deduplication and dismissal watermark
 
@@ -1981,7 +1981,7 @@ Active HTTP endpoints:
 - `GET /taskmaster/recommendation-inbox/:view` — list recommendations partitioned by inbox view (`to-review`, `in-progress`, `needs-attention`, `history`)
 - `GET /taskmaster/recommendations/:id` — get one recommendation
 - `POST /taskmaster/recommendations/:id/accept` — perform the type-specific approved action (submits the fix prompt into the user's selected session; historical `cleanup` cards remain executable with an empty body)
-- `POST /taskmaster/recommendations/:id/complete` — authenticated target-agent completion report
+- `POST /taskmaster/recommendations/:id/complete` — authenticated target-agent completion report, including explicit indirect tie-off of eligible ordinary proposals
 - `POST /taskmaster/recommendations/:id/completion-packet` — authenticated completion-packet report
 - `POST /taskmaster/recommendations/:id/dismiss` — dismiss with an optional reason
 - `GET/POST /settings/taskmaster`, `POST /settings/taskmaster/models`, `POST /settings/taskmaster/knowledge`, `GET/POST /settings/taskmaster/inference` — Taskmaster settings, model discovery, verified Brain knowledge activation, and inference trust
@@ -2005,6 +2005,26 @@ current session's `ORKWORKS_REPORT_TOKEN` and supplies only an optional bounded
 summary. The sidecar resolves the token to the session, verifies the
 recommendation target and `accepted` status, and transitions it to
 `completed`.
+
+For independently verified work, the authenticated session may instead send
+`{"indirect":true,"summary":"Verified disposition and checks run."}`. This
+mode requires a nonempty bounded summary and no packet mutation fields; it
+only admits a current, unbound `proposed` ordinary `improve_workflow` record
+without a completion packet, legacy assessment provenance or required
+approval. The reporting capability must still belong to an active, alive session in
+the active workspace at mutation (both metadata and runtime handle). The sidecar serializes the direct
+`proposed` to `completed` transition with acceptance and binds `targetSessionId`
+to that reporting session. It records the existing agent completion event,
+with the existing best-effort rollback on event persistence failure. Same-session
+retries of completed eligible cards are idempotent; all other statuses and
+other target sessions conflict. No prompt is delivered and no user approval is
+inferred. This is a report of work already verified, not permission to act.
+Packet-backed proposals cannot use indirect mode; normal completion of an
+accepted packet continues to require actual user approval, current revision,
+evidence fingerprint and approval idempotency key. The session reporting
+capability does not authorize `accept` in the enforced API; desktop-originated
+Fix with AI retains its existing behavior. Old reporting clients must update
+rather than falling back to acceptance.
 
 The retired [#68](https://github.com/Rambolarsen/orkworks/issues/68) contract
 (closed `not planned` on 2026-12-06) reserved the following child-session
@@ -2186,6 +2206,7 @@ The action overview continues to answer what needs attention now. Taskmaster rec
 - [ ] Existing persisted active rollup parents continue refreshing their derived evidence projection when deterministic Peon evaluation updates their `RolledUp` members.
 - [ ] A Fix with AI prompt contains the stable recommendation ID and directs the target agent to use the `working-on-recommendation` skill to read the recommendation and its source evidence.
 - [ ] An authenticated target agent can transition an accepted `improve_workflow` recommendation to `completed`; the callback cannot name a different target session or lifecycle state, and retries are idempotent.
+- [ ] An authenticated active agent can report independently verified completion of an eligible ordinary unbound proposal without terminal delivery; incompatible packet, legacy assessment, approval and lifecycle state are refused.
 - [ ] Dismissing an `improve_workflow` recommendation persists an evidence watermark and does not resurface it from unchanged evidence.
 
 ## Non-goals reaffirmed

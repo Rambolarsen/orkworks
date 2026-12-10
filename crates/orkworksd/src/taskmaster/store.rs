@@ -723,6 +723,41 @@ impl RecommendationStore {
         Ok(Some(recommendation))
     }
 
+    /// Records independently verified ordinary work without an execution reservation.
+    /// No approval, prompt delivery, or new execution authority is implied.
+    pub(crate) fn complete_indirect(
+        &self,
+        id: &str,
+        session_id: &str,
+        completed_at: String,
+    ) -> Result<Option<Recommendation>, StoreError> {
+        let _operation = self.try_operation()?;
+        let Some(mut recommendation) = self.get_current(id)? else {
+            return Ok(None);
+        };
+        if recommendation.recommendation_type != RecommendationType::ImproveWorkflow
+            || recommendation.assessment.is_some()
+            || recommendation.completion_packet.is_some()
+            || recommendation.requires_approval
+        {
+            return Err(StoreError::InvalidTransition);
+        }
+        match recommendation.status {
+            RecommendationStatus::Completed
+                if recommendation.target_session_id.as_deref() == Some(session_id) =>
+            {
+                return Ok(Some(recommendation));
+            }
+            RecommendationStatus::Proposed if recommendation.target_session_id.is_none() => {}
+            _ => return Err(StoreError::InvalidTransition),
+        }
+        recommendation.status = RecommendationStatus::Completed;
+        recommendation.target_session_id = Some(session_id.to_string());
+        recommendation.updated_at = completed_at;
+        self.put_current(&recommendation)?;
+        Ok(Some(recommendation))
+    }
+
     /// Marks an accepted recommendation complete after the agent reports that
     /// it acted on the recommendation and verified the result.
     pub(crate) fn complete_accepted(

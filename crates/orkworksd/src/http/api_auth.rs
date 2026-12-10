@@ -165,10 +165,9 @@ fn session_route<'a>(method: &Method, path: &'a str) -> Option<SessionRoute<'a>>
         }
         (&Method::GET, ["taskmaster", "recommendations"])
         | (&Method::GET, ["taskmaster", "recommendations", _])
-        | (
-            &Method::POST,
-            ["taskmaster", "recommendations", _, "accept" | "complete" | "completion-packet"],
-        ) => Some(SessionRoute::Recommendation),
+        | (&Method::POST, ["taskmaster", "recommendations", _, "complete" | "completion-packet"]) => {
+            Some(SessionRoute::Recommendation)
+        }
         _ => None,
     }
 }
@@ -415,6 +414,10 @@ mod tests {
             ("DELETE", format!("/sessions/{session}")),
             ("POST", "/harnesses".to_string()),
             ("POST", "/workspace".to_string()),
+            (
+                "POST",
+                "/taskmaster/recommendations/proposal/accept".to_string(),
+            ),
         ] {
             assert_eq!(
                 status(request(method, path.clone())).await,

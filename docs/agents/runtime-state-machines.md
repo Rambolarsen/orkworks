@@ -174,6 +174,7 @@ Sources `crates/orkworksd/src/runtime/peon_runtime.rs`,
 | Taskmaster evaluation running | Current attempt settles, or owned recovery interrupts it | Succeeded, Failed, or Interrupted |
 | Recommendation proposed | User accepts or dismisses, evaluator supersedes or expires, or rollup attaches an eligible member | Accepted, Dismissed, Superseded, Expired, or RolledUp |
 | Workflow recommendation proposed | Explicit approval reserves delivery before terminal input | Executing |
+| Eligible ordinary workflow recommendation proposed | Live reporting session submits explicit verified indirect disposition, no packet or approval required; no terminal delivery | Completed |
 | Workflow recommendation executing | Delivery succeeds and the reservation settles | Accepted |
 | Workflow recommendation executing | Delivery fails and cancellation settles | Proposed for retry |
 | Workflow recommendation executing | Explicit dismissal recovers a stuck reservation | Dismissed |
