@@ -419,13 +419,14 @@ export function createWorkspaceSessionController(
     const workspaceToken = workspaceGeneration;
     const createToken = ++createGeneration;
     const token = ++foregroundGeneration;
+    const ownsForeground = () => isCurrent(token) && isCurrentAdmission(admissionToken);
     let dispatched = false;
     const reportReceipt = (outcome: CreationReceiptOutcome) => {
       try { observeReceipt?.(outcome); } catch { /* Presentation observation does not own creation. */ }
     };
     try {
       const baseUrl = await deps.getBackendUrl();
-      if (!isCurrent(token) || !isCurrentAdmission(admissionToken)) return false;
+      if (!ownsForeground()) return false;
       const colorModeRequest = deps.negotiateTerminalColorMode(baseUrl);
       const terminalColor = colorModeRequest && await colorModeRequest;
       // A newer create supersedes this request. Unrelated row actions only fence its receipt.
@@ -438,7 +439,7 @@ export function createWorkspaceSessionController(
         throw new CreateSessionError("Couldn't start a new session.");
       }
       reportReceipt("accepted");
-      if (!isCurrent(token) || !isCurrentAdmission(admissionToken)) return false;
+      if (!ownsForeground()) return false;
       // A list started while creation was pending may not include this record.
       // Fence it before publishing so it cannot drop the card or prune its terminal.
       foregroundGeneration += 1;
@@ -461,7 +462,7 @@ export function createWorkspaceSessionController(
       if (dispatched && error instanceof CreateSessionError && error.reason === "workspace-conflict") {
         reportReceipt("workspace-unavailable");
       }
-      if (!isCurrent(token) || !isCurrentAdmission(admissionToken)) return false;
+      if (!ownsForeground()) return false;
       const showLaunchDetails = optionsForCreate.initialImages?.length || optionsForCreate.worktreeMode === "new";
       if (error instanceof CreateSessionError || (showLaunchDetails && error instanceof Error)) throw error;
       throw new CreateSessionError("Couldn't start a new session.");
@@ -500,10 +501,9 @@ export function createWorkspaceSessionController(
         options.onActiveSession?.(resumed.id);
       }
     } catch (error) {
-      if (isCurrent(token) && ownsResume()) {
-        publishError("resume", error instanceof Error ? error.message : "Couldn't resume session.");
-        await refreshSessions();
-      }
+      if (!isCurrent(token) || !ownsResume()) return;
+      publishError("resume", error instanceof Error ? error.message : "Couldn't resume session.");
+      await refreshSessions();
     } finally {
       if (pendingResumes.get(id) === operation) {
         pendingResumes.delete(id);
