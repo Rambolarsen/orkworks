@@ -11,8 +11,8 @@ pub(crate) use catalog_revocation::{
 mod ollama_route;
 mod peon_dispatch;
 pub(crate) use peon_dispatch::{
-    run_peon_output_for_caller, run_peon_title_for_caller, PeonAdmissionReceipt,
-    PeonPrivacyBlockReason,
+    run_peon_output_for_caller, run_peon_output_for_capture, run_peon_title_for_caller,
+    PeonAdmissionReceipt, PeonGuardedOutcome, PeonPrivacyBlockReason,
 };
 mod peon_route;
 pub(crate) use peon_route::{

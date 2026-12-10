@@ -74,7 +74,7 @@ fn output<'a>(
 fn arm_claim(owner: &CaptureOwner, s: &Scope) -> (CaptureId, Claim) {
     let id = owner.arm(s.clone(), 4).unwrap();
     let (a, r) = attempt(s, 5);
-    let claim = owner.claim_output(s, &a, &r).unwrap();
+    let claim = owner.claim_output(s, id, &a, &r).unwrap();
     (id, claim)
 }
 
@@ -89,19 +89,19 @@ async fn one_armed_next_attempt_can_publish_exact_packet_and_export_once() {
     other.session_id = "other".into();
     let (a, r) = attempt(&other, 5);
     assert!(matches!(
-        owner.claim_output(&other, &a, &r),
+        owner.claim_output(&other, id, &a, &r),
         Err(Error::NotCurrent)
     ));
     let (a, r) = attempt(&s, 4);
     assert!(matches!(
-        owner.claim_output(&s, &a, &r),
+        owner.claim_output(&s, id, &a, &r),
         Err(Error::NotCurrent)
     ));
     let (a, r) = attempt(&s, 5);
-    let claim = owner.claim_output(&s, &a, &r).unwrap();
+    let claim = owner.claim_output(&s, id, &a, &r).unwrap();
     assert_eq!(owner.status(&s, id), Ok(Status::Claimed));
     assert!(matches!(
-        owner.claim_output(&s, &a, &r),
+        owner.claim_output(&s, id, &a, &r),
         Err(Error::NotCurrent)
     ));
     let rows = vec!["  exact test failed\t".into(), "second row  ".into()];
@@ -290,13 +290,13 @@ async fn invalid_ranges_and_wrong_attempt_identity_do_not_claim() {
     let (a, mut r) = attempt(&s, 5);
     r.first_revision = r.min_revision;
     assert!(matches!(
-        owner.claim_output(&s, &a, &r),
+        owner.claim_output(&s, id, &a, &r),
         Err(Error::NotCurrent)
     ));
     let (mut a, r) = attempt(&s, 5);
     a.runtime_identity.run_generation += 1;
     assert!(matches!(
-        owner.claim_output(&s, &a, &r),
+        owner.claim_output(&s, id, &a, &r),
         Err(Error::NotCurrent)
     ));
     assert_eq!(owner.status(&s, id), Ok(Status::Armed));
@@ -461,4 +461,33 @@ async fn credential_env_names_and_quoted_keys_are_refused_in_rows_and_candidates
             Err(Error::Unavailable(Unavailable::Sensitive))
         );
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn armed_snapshot_cannot_claim_rearmed_slot_and_revocation_is_runtime_scoped() {
+    let owner = CaptureOwner::default();
+    let s = scope();
+    let old = owner.arm(s.clone(), 4).unwrap();
+    assert!(owner.armed_for_output("other", 5).unwrap().is_none());
+    assert!(owner.armed_for_output(&s.session_id, 4).unwrap().is_none());
+    assert_eq!(
+        owner.armed_for_output(&s.session_id, 5).unwrap().unwrap().0,
+        old
+    );
+    owner.revoke(old).unwrap();
+    let new = owner.arm(s.clone(), 4).unwrap();
+    let (a, r) = attempt(&s, 5);
+    assert!(matches!(
+        owner.claim_output(&s, old, &a, &r),
+        Err(Error::NotCurrent)
+    ));
+    let mut wrong_runtime = s.runtime.clone();
+    wrong_runtime.run_generation += 1;
+    assert!(!owner
+        .revoke_session(&s.session_id, Some(&wrong_runtime))
+        .unwrap());
+    assert_eq!(owner.status(&s, new), Ok(Status::Armed));
+    owner.claim_output(&s, new, &a, &r).unwrap();
+    owner.revoke_all().unwrap();
+    assert_eq!(owner.status(&s, new), Err(Error::NotCurrent));
 }

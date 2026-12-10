@@ -3606,6 +3606,7 @@ impl SessionApplication {
                     tracing::error!(path = %global_dir.display(), %error, "failed to refresh workflow observation store");
                     SessionError::Internal("failed to open workflow observation store")
                 })?;
+        let _ = self.state.peon.evaluation_capture.revoke_all();
         retired.workspace = workspace.replace(WorkspaceState {
             adopted_identity: Some(Arc::new(identity)),
             evaluation_revocation: None,

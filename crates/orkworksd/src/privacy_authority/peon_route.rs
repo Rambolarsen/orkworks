@@ -478,6 +478,10 @@ impl PreparedPeonRoute {
         self.workspace.check_same_owner(state)
     }
 
+    pub(super) fn workspace_instance(&self) -> u64 {
+        self.workspace.instance
+    }
+
     pub(crate) fn workspace_scope(&self) -> &WorkspaceScope {
         &self.workspace.scope
     }

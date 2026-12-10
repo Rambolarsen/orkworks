@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     peon,
-    peon_evaluation_capture::SuccessfulOutput,
+    peon_evaluation_capture::{Scope, SuccessfulOutput},
     providers::{
         build_peon_cli_args_and_stdin, parse_error_hint, AttemptOutcome, AttemptRecord,
         InferenceControl, PeonAppliedState, PeonPrivacyTransport, PeonProviderRunState,
@@ -94,6 +94,54 @@ pub(crate) struct PeonGuardedOutcome {
 }
 
 impl PeonGuardedOutcome {
+    /// Admit a bounded capture publication under the actual grant revision and
+    /// applied provider selection. The callback must not wait for workspace,
+    /// session or diagnostic locks; a contended attempt fails closed.
+    pub(crate) fn with_capture_output_for_scope<T>(
+        &self,
+        state: &AppState,
+        scope: &Scope,
+        prepared_rows: &[String],
+        publish: impl FnOnce(SuccessfulOutput<'_>) -> Option<T>,
+    ) -> Option<T> {
+        let receipt = self.admission.as_ref()?;
+        let selection = receipt.route.selection();
+        let effort = match &selection.transport {
+            PeonPrivacyTransport::Ollama { .. } => None,
+            PeonPrivacyTransport::Cli {
+                reasoning_effort, ..
+            } => reasoning_effort.as_deref(),
+        };
+        if self.blocked.is_some()
+            || self.cancelled
+            || receipt.expected_grant != scope.grant_revision
+            || receipt.route.workspace_instance() != scope.workspace_instance
+            || selection.connection_revision != scope.connection_revision
+            || selection.provider != scope.selected_provider
+            || selection.explicit_model != scope.selected_model
+            || effort != scope.selected_effort.as_deref()
+        {
+            return None;
+        }
+        let output = SuccessfulOutput {
+            prepared_rows,
+            prompt_sha256: receipt.capture_prompt_sha256?,
+            candidates: &self.run_result.inference.as_ref()?.workflow_observations,
+            provider: self.run_result.observation.as_ref()?,
+        };
+        receipt.route.revalidate(state).ok()?;
+        state
+            .providers
+            .with_peon_privacy_selection_locked(selection, || {
+                receipt
+                    .store
+                    .with_admission(&receipt.binding, receipt.expected_grant, || publish(output))
+            })
+            .ok()
+            .flatten()
+            .flatten()
+    }
+
     /// Borrow the result of an explicitly requested capture; the runtime owner
     /// still must join its prepared attempt and capture scope before publishing.
     pub(crate) fn capture_output<'a>(
@@ -176,7 +224,7 @@ pub(crate) fn run_peon_output_for_caller(
     )
 }
 
-/// Reserved for the approved one-shot output-attempt owner; no live caller yet.
+/// Called only by an armed, claimed ordinary output attempt.
 pub(crate) fn run_peon_output_for_capture(
     state: &AppState,
     output: &[String],

@@ -871,10 +871,13 @@ records parser limits and preservation of existing observation history.
 The [owner-approved one-shot evaluation capture](../docs/superpowers/specs/2026-12-04-peon-one-shot-evaluation-capture-design.md)
 (ADR 0131) permits a bounded opt-in local diagnostic only; actual capture
 activation remains gated by privacy and platform qualification. #2174 dispatch
-integration is delivered; source includes the optional admitted output-prompt
-digest/parsed-candidate proof path, with no live capture caller. Runtime
-claim/scope, lifecycle and desktop control/export remain pending. It changes
-no ordinary retention or provider grant.
+integration is delivered; source binds the optional admitted output-prompt
+digest/parsed-candidate proof to the armed ordinary runtime attempt and exact
+grant, with volatile expiry and runtime/workspace/shutdown revocation. No
+production arm or capture-access route exists. Trusted arm-time derivation,
+provider/grant revocation after readiness, desktop control/export and privacy/
+platform qualification remain pending. It changes no ordinary retention or
+provider grant.
 
 ### Explicit agent reporting
 
