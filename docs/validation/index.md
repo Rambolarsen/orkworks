@@ -234,3 +234,5 @@ Capability research, validation results, and evidence fixtures.
 - [Root reader diagnostics verification](root-reader-diagnostics.md) — Owned v3 checkpoint and custody evidence; live entry disabled and no renewed allowance.
 
 - [Offline Copilot plan-review comparison](copilot-plan-review-offline.md) — Pinned SDK client and synthetic CLI replay evidence for exact artifact delivery, result attribution, and cancellation.
+
+- [Terminal input bookkeeping fence timing](terminal-input-bookkeeping-timing.md) — Exact synthetic revision counts and lock hold timing by submitted-line and attention-transition case.

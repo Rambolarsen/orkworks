@@ -1,0 +1,74 @@
+diff --git a/crates/orkworksd/src/runtime/terminal_runtime.rs b/crates/orkworksd/src/runtime/terminal_runtime.rs
+index 64108b0e..401ece6f 100644
+--- a/crates/orkworksd/src/runtime/terminal_runtime.rs
++++ b/crates/orkworksd/src/runtime/terminal_runtime.rs
+@@ -2123,0 +2124,69 @@ mod tests {
++    #[tokio::test(flavor = "current_thread")]
++    #[ignore = "manual synthetic input-fence classification probe for #1222"]
++    async fn input_bookkeeping_fence_classification_probe() {
++        use crate::runtime::session_runtime::{RuntimeCommand, SessionRuntime};
++        const CASES: [(&str, bool, bool); 4] = [
++            ("working_printable", false, false),
++            ("working_line", false, true),
++            ("waiting_printable", true, false),
++            ("waiting_line", true, true),
++        ];
++        let mut holds = [const { Vec::<u64>::new() }; CASES.len()];
++        let mut prep = [const { Vec::<u64>::new() }; CASES.len()];
++        for round in 0..20 {
++            for offset in 0..CASES.len() {
++                let index = (offset + round) % CASES.len();
++                let (name, waiting, line) = CASES[index];
++                let id = "input-fence-classification";
++                let (state, _dir) = prompted_session_state(id);
++                let (runtime, mut commands) = SessionRuntime::live(24, 80);
++                state.sessions.lock().unwrap().get_mut(id).unwrap().runtime = runtime;
++                if !waiting {
++                    record_peon_input_side_effects(&state, id, "\r", false, 0);
++                    assert_prompt_is_cleared_as_working(&state, id);
++                }
++                let before = state.sessions.lock().unwrap()[id].runtime.input_generation;
++                let revision = || state.workspace.lock().unwrap().as_ref().unwrap().metadata.try_read_revisioned_session(id).unwrap().unwrap().revision;
++                let before_revision = revision();
++                let data = if line { "synthetic request\r" } else { "y" };
++                let ((), result) = tokio::time::timeout(Duration::from_secs(10), async {
++                    tokio::join!(
++                        async {
++                            let RuntimeCommand::Input { data: received, accepted: Some(accepted) } = commands.recv().await.unwrap() else {
++                                panic!("expected input command");
++                            };
++                            assert_eq!(received, data);
++                            accepted.send(Ok(())).unwrap();
++                        },
++                        submit_approved_input(&state, id, data.to_string())
++                    )
++                }).await.expect("bounded synthetic delivery");
++                assert_eq!(result, Ok(()));
++                assert_eq!(state.sessions.lock().unwrap()[id].runtime.input_generation, before+1);
++                assert_prompt_is_cleared_as_working(&state, id);
++                let expected_revision = (0..usize::from(waiting)+usize::from(line)).fold(before_revision, |current, _| current.next().unwrap());
++                assert_eq!(revision(), expected_revision, "{name}: expected durable record mutations");
++                let meta = state.workspace.lock().unwrap().as_ref().unwrap().metadata.read_session(id).unwrap();
++                if line {
++                    assert_eq!(meta.last_user_input.as_deref(), Some("synthetic request"));
++                } else {
++                    assert!(meta.last_user_input.is_none());
++                }
++                let metrics = state.input_fence_metrics.snapshot();
++                for (holder, target) in [("terminal_input_bookkeeping", &mut holds[index]), ("terminal_input_prepare", &mut prep[index])] {
++                    let summary = &metrics.holders.iter().find(|item| item.holder == holder).expect("holder").summary;
++                    assert_eq!(summary.acquisitions, 1, "{name}: {holder}");
++                    assert_eq!(summary.total_hold_us, summary.max_hold_us);
++                    target.push(summary.total_hold_us);
++                }
++            }
++        }
++        for (index, (name, _, _)) in CASES.iter().enumerate() {
++            for (phase, samples) in [("prepare", &mut prep[index]), ("bookkeeping", &mut holds[index])] {
++                samples.sort_unstable();
++                assert_eq!(samples.len(), 20);
++                eprintln!("{name} {phase}: n={} min={} p50={} p95={} max={} us", samples.len(), samples[0], samples[9], samples[18], samples[19]);
++            }
++        }
++    }
++
