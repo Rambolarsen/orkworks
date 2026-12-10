@@ -11599,10 +11599,29 @@ mod tests {
             );
             assert_eq!(std::env::var_os("HOME"), original_home);
 
-            opening_a_workspace_returns_its_application_snapshot();
-            opening_a_workspace_recovers_orphans_and_preserves_live_and_ended_sessions();
-            open_workspace_rejects_another_sidecar_before_orphan_reconciliation();
-            opening_a_workspace_normalizes_harnesses_once_and_reports_cleanup_keys();
+            for (stage, run) in [
+                (
+                    "snapshot",
+                    opening_a_workspace_returns_its_application_snapshot as fn(),
+                ),
+                (
+                    "orphan-recovery",
+                    opening_a_workspace_recovers_orphans_and_preserves_live_and_ended_sessions
+                        as fn(),
+                ),
+                (
+                    "lease-conflict",
+                    open_workspace_rejects_another_sidecar_before_orphan_reconciliation as fn(),
+                ),
+                (
+                    "harness-normalization",
+                    opening_a_workspace_normalizes_harnesses_once_and_reports_cleanup_keys
+                        as fn(),
+                ),
+            ] {
+                println!("workspace snapshot isolation stage: {stage}");
+                run();
+            }
             println!("{COMPLETE}");
             return;
         }
@@ -11636,9 +11655,21 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         let output = child.wait_with_output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let last_stage = stdout
+            .lines()
+            .filter_map(|line| line.strip_prefix("workspace snapshot isolation stage: "))
+            .filter(|stage| {
+                matches!(
+                    *stage,
+                    "snapshot" | "orphan-recovery" | "lease-conflict" | "harness-normalization"
+                )
+            })
+            .last()
+            .unwrap_or("not-entered");
         assert!(
-            output.status.success() && String::from_utf8_lossy(&output.stdout).contains(COMPLETE),
-            "workspace snapshot isolation child did not complete: {}",
+            output.status.success() && stdout.contains(COMPLETE),
+            "workspace snapshot isolation child did not complete (stage: {last_stage}): {}",
             output.status
         );
     }
