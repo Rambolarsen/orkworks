@@ -563,6 +563,7 @@ async fn recommendation_owner_bookkeeping_timeout_reports_stage_and_holder_witho
         let projection = blocker_state.projection_lock.lock().unwrap();
         let sessions = blocker_state.sessions.lock().unwrap();
         let input_buffer = blocker_state.peon.input_buf.write().unwrap();
+        let label_epochs = blocker_state.peon.label_epochs.write().unwrap();
         entered_tx.send(()).unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
         let wait_for_release = || {
@@ -576,8 +577,12 @@ async fn recommendation_owner_bookkeeping_timeout_reports_stage_and_holder_witho
             return;
         }
         drop(sessions);
-        let _ = wait_for_release();
+        if wait_for_release().is_err() {
+            return;
+        }
         drop(input_buffer);
+        let _ = wait_for_release();
+        drop(label_epochs);
     });
     entered_rx
         .recv_timeout(std::time::Duration::from_secs(1))
@@ -587,7 +592,8 @@ async fn recommendation_owner_bookkeeping_timeout_reports_stage_and_holder_witho
     for stage in [
         InputOwnerStage::BookkeepingWaitingForProjection,
         InputOwnerStage::BookkeepingValidatingRuntime,
-        InputOwnerStage::BookkeepingApplyingEffects,
+        InputOwnerStage::BookkeepingCollectingInput,
+        InputOwnerStage::BookkeepingWaitingForLabelEpoch,
     ] {
         // Sample only once the worker reaches the held resource. This keeps
         // the negative controls independent of blocking-pool startup.
