@@ -1,6 +1,9 @@
 //! Bounded, FD-anchored recommendation deletion journal and SQL cleanup capability seam.
 //! Application admission remains separate (`session_application::sql_writes`).
 
+#[path = "retention_preview.rs"]
+mod retention_preview;
+
 use super::{operation, RecommendationStore, StoreError};
 use crate::workspace_runtime::WorkspaceLease;
 use std::{path::PathBuf, sync::Arc};
@@ -763,6 +766,14 @@ mod unix {
     }
 
     pub(super) fn names(directory: &fs::File) -> io::Result<Vec<CString>> {
+        names_bounded(directory, MAX_DIRECTORY_ENTRIES, || Ok(()))
+    }
+
+    pub(super) fn names_bounded(
+        directory: &fs::File,
+        limit: usize,
+        mut check: impl FnMut() -> io::Result<()>,
+    ) -> io::Result<Vec<CString>> {
         // A fresh open description avoids sharing directory offsets across inspections.
         let file = open(directory, c".", true)?;
         let fd = file.into_raw_fd();
@@ -784,6 +795,7 @@ mod unix {
         let stream = Stream(raw);
         let mut names = Vec::new();
         loop {
+            check()?;
             // SAFETY: errno is thread-local; reset to distinguish EOF from error.
             #[cfg(target_os = "macos")]
             unsafe {
@@ -807,7 +819,7 @@ mod unix {
             if name == c"." || name == c".." {
                 continue;
             }
-            if names.len() == MAX_DIRECTORY_ENTRIES {
+            if names.len() == limit {
                 return Err(invalid("recommendations exceed entry bound"));
             }
             names.push(name.to_owned());

@@ -83,6 +83,30 @@ pub(crate) async fn cancel(
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RetentionPreviewRequest {
+    days: u16,
+}
+
+pub(crate) async fn retention_preview(
+    State(state): State<Arc<crate::AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Err(status) = super::taskmaster_settings_handlers::authorize_taskmaster_request(&headers)
+    {
+        return status.into_response();
+    }
+    let Ok(input) = serde_json::from_slice::<RetentionPreviewRequest>(&body) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    if input.days > 999 {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    Json(crate::taskmaster::retention_preview::preview(state, input.days).await).into_response()
+}
+
 #[cfg(test)]
 mod tests {
     use crate::http::api_auth::ApiAccess;
@@ -97,6 +121,7 @@ mod tests {
     use axum::http::{Request, StatusCode};
     use std::fs;
     use std::path::{Path, PathBuf};
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
     use tower::ServiceExt;
 
@@ -204,6 +229,124 @@ mod tests {
             ollama_base_url: None,
         });
         runtime.replace_settings(settings).unwrap();
+    }
+
+    #[tokio::test]
+    async fn retention_preview_route_requires_desktop_auth_and_strict_days() {
+        let _token = crate::test_support::open_plan_token::set("preview-http-token").await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = fs::canonicalize(dir.path()).unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(&path);
+        let router = crate::build_router_with_access(
+            state.clone(),
+            ApiAccess::enforced("renderer-only-token".into()),
+        );
+        let request = |body: &'static str, authority: bool| {
+            let mut req = Request::builder()
+                .method("POST")
+                .uri("/taskmaster/brain-retention-preview");
+            if authority {
+                req = req.header("x-orkworks-open-plan-token", "preview-http-token");
+            } else {
+                req = req.header("x-orkworks-renderer-token", "renderer-only-token");
+            }
+            req.body(Body::from(body)).unwrap()
+        };
+        let auth = router
+            .clone()
+            .oneshot(request(r#"{"days":30}"#, false))
+            .await
+            .unwrap();
+        assert_eq!(auth.status(), StatusCode::UNAUTHORIZED);
+        for body in [
+            r#"{"days":-1}"#,
+            r#"{"days":1000}"#,
+            r#"{"days":1.5}"#,
+            r#"{"days":30,"path":"other"}"#,
+            r#"{"days":30,"days":1}"#,
+            r#"{}"#,
+        ] {
+            assert_eq!(
+                router
+                    .clone()
+                    .oneshot(request(body, true))
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::BAD_REQUEST,
+                "{body}"
+            );
+        }
+        let result = router
+            .clone()
+            .oneshot(request(r#"{"days":0}"#, true))
+            .await
+            .unwrap();
+        assert_eq!(result.status(), StatusCode::OK);
+        let value: serde_json::Value =
+            serde_json::from_slice(&to_bytes(result.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(value["outcome"], "off");
+        assert!(value["counts"].is_null());
+        let result = router
+            .clone()
+            .oneshot(request(r#"{"days":30}"#, true))
+            .await
+            .unwrap();
+        assert_eq!(result.status(), StatusCode::OK);
+        let value: serde_json::Value =
+            serde_json::from_slice(&to_bytes(result.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(value["outcome"], "unavailable");
+        assert!(value["counts"].is_null());
+    }
+
+    #[tokio::test]
+    async fn retention_preview_route_reads_leased_workspace_without_creating_report() {
+        let _token = crate::test_support::open_plan_token::set("preview-http-token").await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = fs::canonicalize(dir.path()).unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(&path);
+        let root = {
+            let mut guard = state.workspace.lock().unwrap();
+            let ws = guard.as_mut().unwrap();
+            let root = ws.metadata.root_path();
+            ws.lease = Some(Arc::new(
+                crate::workspace_runtime::WorkspaceLease::acquire(&root).unwrap(),
+            ));
+            ws.adopted_identity = Some(Arc::new(
+                crate::workspace_runtime::WorkspaceIdentity::resolve(&path).unwrap(),
+            ));
+            root
+        };
+        let router = crate::build_router_with_access(
+            state.clone(),
+            ApiAccess::enforced("renderer-only-token".into()),
+        );
+        let result = router
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/taskmaster/brain-retention-preview")
+                    .header("x-orkworks-open-plan-token", "preview-http-token")
+                    .body(Body::from(r#"{"days":30}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.status(), StatusCode::OK);
+        let value: serde_json::Value =
+            serde_json::from_slice(&to_bytes(result.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        if cfg!(any(target_os = "macos", target_os = "linux")) {
+            assert_eq!(value["outcome"], "available", "{value}");
+            assert_eq!(value["counts"]["eligible"], 0);
+        } else {
+            assert_eq!(value["outcome"], "unavailable");
+            assert_eq!(value["reason"], "unsupported_platform");
+            assert!(value["counts"].is_null());
+        }
+        assert!(!root.join("brain-analysis.json").exists());
     }
 
     #[tokio::test]

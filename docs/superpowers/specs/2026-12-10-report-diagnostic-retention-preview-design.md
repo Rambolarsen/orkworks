@@ -4,7 +4,7 @@ title: Independent report and diagnostic retention preview
 description: Source-owned eligibility and a non-mutating first preview for the accepted report and diagnostic retention direction; deletion remains gated.
 tags: [orkworks, privacy, retention, taskmaster, diagnostics, storage]
 status: draft
-workflow_status: proposed-for-scoped-owner-review
+workflow_status: accepted-preview-only
 ---
 
 # Independent report and diagnostic retention preview
@@ -191,3 +191,12 @@ dangling references under the existing count cap, recoverability, report ID
 grammar, absence-vs-error, input bounds and auto-save coupling, enumeration
 and deadline accounting, and the separate SQL authority boundary. These
 clarifications are incorporated above; no implementation claim follows.
+
+## Scoped implementation approval — 2026-12-10
+
+The owner replied “i approve” to the concrete preview-only scope and
+choices after #3207 merged. Implement the read-only capture, classification
+and explicit Settings preview; observe the finite input/budget/custody
+constraints. This does not approve expiry, deletion, settings writes, backup
+rotation, legacy or diagnostic ownership expansion, or storage activation.
+See the [preview-only implementation plan](../plans/2026-12-10-brain-retention-preview.md).

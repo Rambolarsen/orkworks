@@ -654,6 +654,11 @@ pub(crate) fn build_router_with_access(
             "/taskmaster/brain-analysis/cancel",
             post(http::brain_analysis_handlers::cancel),
         )
+        .route(
+            "/taskmaster/brain-retention-preview",
+            post(http::brain_analysis_handlers::retention_preview)
+                .layer(DefaultBodyLimit::max(128)),
+        )
         .route("/taskmaster/recommendations", get(list_recommendations))
         .route(
             "/taskmaster/recommendation-inbox/:view",
