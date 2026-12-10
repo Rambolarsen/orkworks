@@ -133,3 +133,10 @@ other callers and unsupported profiles retain their original ordering.
 Owner approval of the visible-before-sync interval does not establish
 implementation, descriptor binding, a performance improvement or live
 rollout. Keep #1222 open for the specified deterministic and measured proof.
+
+
+The source candidate and synthetic confirmation are recorded in the
+[implementation timing receipt](../validation/terminal-input-bookkeeping-timing.md).
+The original runtime owner waits for settlement; the paired eligible-line
+probe reduced the median shared hold, but increased median owner settlement.
+No live responsiveness or release claim follows; #1222 remains open.

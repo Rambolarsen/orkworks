@@ -119,6 +119,10 @@ change or second mutation is authorized. The original per-runtime input
 owner must await that sync and preserve the confirmed writer ACK. Readers
 may observe visible publication before confirmed parent durability; a
 post-publication sync error leaves durability uncertain, never authorizes
-retry or duplicate delivery. Ineligible paths remain synchronous. This is
-the accepted implementation target; runtime code, descriptor proof and
-qualification remain pending.
+retry or duplicate delivery. Ineligible paths remain synchronous. The source
+implementation and synthetic descriptor/concurrency proof are
+recorded in the [timing receipt](../validation/terminal-input-bookkeeping-timing.md#plain-input-directory-sync-implementation--2026-12-10).
+The exact supported candidate requires a positively adopted, leased Unix
+JSON store and a plain record no larger than the 1 MiB candidate bound;
+unsupported/ambiguous profiles retain the previous path. Live packaged or
+owner-workload qualification remains pending.

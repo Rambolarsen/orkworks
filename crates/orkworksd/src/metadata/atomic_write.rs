@@ -23,13 +23,7 @@ fn stage_with_privacy(target: &Path, contents: &[u8], private: bool) -> io::Resu
     // Filesystem-scoped fault injection lets application tests exercise failed
     // persistence across async workers without process-global fault state.
     #[cfg(test)]
-    {
-        let mut marker = target.as_os_str().to_os_string();
-        marker.push(".write-blocked");
-        if Path::new(&marker).is_dir() {
-            return Err(io::Error::other("injected metadata staging failure"));
-        }
-    }
+    testing::check_staging(target)?;
     let mut builder = tempfile::Builder::new();
     builder.prefix(".orkworks-write-").suffix(".tmp");
     // Create an ordinary file through the unique-name/cleanup helper. The
@@ -103,7 +97,81 @@ pub(crate) mod testing {
             });
         }
     }
-    pub(super) fn before_sync(point: SyncPoint, target: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    type ParentPauseGate = (
+        tokio::sync::oneshot::Sender<()>,
+        std::sync::mpsc::Receiver<bool>,
+    );
+    #[cfg(unix)]
+    static PARENT_PAUSES: std::sync::LazyLock<
+        std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, ParentPauseGate>>,
+    > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    #[cfg(unix)]
+    pub(crate) struct ParentPause {
+        entered: tokio::sync::oneshot::Receiver<()>,
+        release: Option<std::sync::mpsc::Sender<bool>>,
+        target: std::path::PathBuf,
+    }
+    #[cfg(unix)]
+    impl ParentPause {
+        pub(crate) async fn entered(&mut self) {
+            (&mut self.entered).await.unwrap();
+        }
+        pub(crate) fn release(&mut self) {
+            if let Some(release) = self.release.take() {
+                let _ = release.send(true);
+            }
+        }
+        pub(crate) fn fail(&mut self) {
+            if let Some(release) = self.release.take() {
+                let _ = release.send(false);
+            }
+        }
+    }
+    #[cfg(unix)]
+    impl Drop for ParentPause {
+        fn drop(&mut self) {
+            PARENT_PAUSES.lock().unwrap().remove(&self.target);
+            self.release();
+        }
+    }
+    #[cfg(unix)]
+    pub(crate) fn pause_next_parent_sync(target: std::path::PathBuf) -> ParentPause {
+        let (entered, rx) = tokio::sync::oneshot::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        assert!(PARENT_PAUSES
+            .lock()
+            .unwrap()
+            .insert(target.clone(), (entered, wait))
+            .is_none());
+        ParentPause {
+            entered: rx,
+            release: Some(release),
+            target,
+        }
+    }
+    pub(in crate::metadata) fn check_staging(target: &Path) -> io::Result<()> {
+        let mut marker = target.as_os_str().to_os_string();
+        marker.push(".write-blocked");
+        if Path::new(&marker).is_dir() {
+            return Err(io::Error::other("injected metadata staging failure"));
+        }
+        Ok(())
+    }
+    pub(in crate::metadata) fn before_sync(point: SyncPoint, target: &Path) -> io::Result<()> {
+        #[cfg(unix)]
+        if point == SyncPoint::Directory {
+            let gate = PARENT_PAUSES.lock().unwrap().remove(target);
+            if let Some((entered, release)) = gate {
+                let _ = entered.send(());
+                if !release
+                    .recv_timeout(std::time::Duration::from_secs(10))
+                    .map_err(|_| io::Error::other("fixture directory sync release expired"))?
+                {
+                    return Err(io::Error::other("fixture directory sync failed"));
+                }
+            }
+        }
         HOOK.with(|slot| match slot.borrow_mut().as_mut() {
             Some(hook) => hook(point, target),
             None => Ok(()),

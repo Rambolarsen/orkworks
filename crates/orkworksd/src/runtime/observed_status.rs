@@ -551,6 +551,7 @@ pub(crate) struct CommittedInput {
 }
 
 struct CommittedInputDecision {
+    already_working: bool,
     codex_permission_owned: bool,
     harness_permission_owned: bool,
     is_elicitation: bool,
@@ -648,6 +649,7 @@ fn evaluate_committed_input(
                     None | Some("unknown" | "debug" | "backend_inference" | "process" | "peon")
                 ) || (is_elicitation && validated_harness_prompt))));
     CommittedInputDecision {
+        already_working,
         codex_permission_owned,
         harness_permission_owned,
         is_elicitation,
@@ -694,6 +696,22 @@ fn apply_committed_working_to_handle(handle: &mut SessionHandle, fields: &Proces
     handle.pending_work_signal = None;
 }
 
+#[derive(Default)]
+pub(crate) struct CommittedInputOutcome {
+    pub(crate) can_clear_summary: bool,
+    // True only for a completed line with pre-effect process-owned Working and no prompt/terminal authority.
+    pub(crate) plain_working: bool,
+}
+
+#[cfg(test)]
+pub(crate) fn mark_committed_input_working(
+    state: &Arc<AppState>,
+    id: &str,
+    input: CommittedInput,
+) -> bool {
+    mark_committed_input_working_with_outcome(state, id, input).can_clear_summary
+}
+
 /// Atomically advances terminal input fences and, when the input qualifies as
 /// committed working activity, persists and mirrors `ProcessTransition::CommittedWorking`
 /// under the documented `workspace -> sessions` lock order (ADR 0027).
@@ -708,25 +726,29 @@ fn apply_committed_working_to_handle(handle: &mut SessionHandle, fields: &Proces
 /// when it does not commit a working attention transition. Returns whether
 /// the submitted line may clear the summary, using prompt ownership before
 /// this frame can acknowledge and remove it.
-pub(crate) fn mark_committed_input_working(
+pub(crate) fn mark_committed_input_working_with_outcome(
     state: &Arc<AppState>,
     id: &str,
     input: CommittedInput,
-) -> bool {
+) -> CommittedInputOutcome {
     let ws_guard = state.workspace.lock().unwrap();
     let mut sessions = state.sessions.lock().unwrap();
     let Some(handle) = sessions.get_mut(id) else {
-        return false;
+        return CommittedInputOutcome::default();
     };
     if handle.info.lifecycle != "alive" {
-        return false;
+        return CommittedInputOutcome::default();
     }
     let decision = evaluate_committed_input(handle, id, input);
     let Some(next_generation) = handle.runtime.input_generation.checked_add(1) else {
         tracing::warn!(session_id = %id, "input generation overflow");
-        return false;
+        return CommittedInputOutcome::default();
     };
     let can_clear_summary = input.line_completed && can_clear_input_summary(handle);
+    let plain_working = decision.already_working
+        && can_clear_summary
+        && handle.runtime.active_prompt_kind.is_none()
+        && !handle.runtime.terminal_status_active;
     let accepted_at = chrono::Utc::now();
     let cleared_auto_archive_warning = handle.runtime.record_interactive_activity(accepted_at);
     if decision.committed_input {
@@ -751,7 +773,10 @@ pub(crate) fn mark_committed_input_working(
             state.updates.sessions_changed();
         }
         record_peon_output_touch(state, id);
-        return can_clear_summary;
+        return CommittedInputOutcome {
+            can_clear_summary,
+            plain_working,
+        };
     }
     let fields = process_transition_fields(ProcessTransition::CommittedWorking);
     if ws_guard.is_none() {
@@ -773,7 +798,10 @@ pub(crate) fn mark_committed_input_working(
             state.updates.sessions_changed();
         }
         record_peon_output_touch(state, id);
-        return can_clear_summary;
+        return CommittedInputOutcome {
+            can_clear_summary,
+            plain_working: false,
+        };
     }
     let ws = ws_guard.as_ref().expect("workspace checked above");
     let live_observed_status = handle.info.observed_status.clone();
@@ -840,7 +868,10 @@ pub(crate) fn mark_committed_input_working(
             state.updates.sessions_changed();
         }
         record_peon_output_touch(state, id);
-        return can_clear_summary;
+        return CommittedInputOutcome {
+            can_clear_summary,
+            plain_working: false,
+        };
     }
     apply_committed_working_to_handle(handle, &fields);
     finish_input_fences(
@@ -856,7 +887,10 @@ pub(crate) fn mark_committed_input_working(
         state.updates.sessions_changed();
     }
     record_peon_output_touch(state, id);
-    can_clear_summary
+    CommittedInputOutcome {
+        can_clear_summary,
+        plain_working: false,
+    }
 }
 
 #[cfg(test)]

@@ -2,6 +2,11 @@
 //! Legacy snapshot writers remain unconditional; they still advance the revision.
 //! This module does not enable native clearing or coordinate external file writes.
 
+mod plain_input;
+#[cfg(all(test, unix))]
+pub(crate) use plain_input::observe_deferred_sync;
+pub(crate) use plain_input::PlainInputDirectorySync;
+
 use super::{normalize_session_metadata, MetadataStore, SessionMetadata};
 use serde::{Deserialize, Serialize};
 use std::{
