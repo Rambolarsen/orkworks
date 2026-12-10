@@ -971,7 +971,8 @@ test("brain:v2 recommendation uses unified editable Fix with AI prompt without A
   const brainRec = makeBrainRecommendation();
   assert.equal(isUnverifiedAdvice(brainRec), false);
   const draft = buildFixPromptDraft(brainRec);
-  assert.match(draft, /Add a single repo-level verify script|Create scripts\/verify-repo\.sh/);
+  assert.match(draft, /GET \/taskmaster\/recommendations\//);
+  assert.doesNotMatch(draft, /Add a single repo-level verify script|Create scripts\/verify-repo\.sh/);
   assert.ok(!draft.includes(unverifiedAdviceWarning));
   assert.deepEqual(
     buildRecommendationAcceptOptions(brainRec, "sess-1", "User edited prompt"),
