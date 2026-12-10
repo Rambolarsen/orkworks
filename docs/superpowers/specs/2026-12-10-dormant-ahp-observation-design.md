@@ -133,3 +133,27 @@ not live activation.** The fixture cannot answer whether the real host
 exposes promised status and workspace URI consistently. Leaving external
 authority and path resolution outside the module prevents this assumption
 from becoming a runtime capability. Reassess risks before product work.
+
+## Verification-only WebSocket transport follow-up — 2026-12-10
+
+The owner elected to continue with a simulated host rather than prepare
+a Windows test account. See the [accepted ADR amendment](../../adr/0134-dormant-agent-host-observation.md)
+and [scope receipt](https://github.com/Rambolarsen/orkworks/issues/2495#issuecomment-7601164376).
+This slice adds actual WebSocket framing over an in-memory duplex stream,
+not a network connection. The previous synthetic state machine remains
+unchanged.
+
+- Add a private child module `harness/ahp_observation/transport.rs` with
+  a concrete `DuplexStream` WebSocket driver. Use the existing dependency
+  to handshake with a fixed synthetic request and forward only generated
+  root messages and inbound texts to the observer. Bound frame/message
+  size and handshake/read/write/close waits with existing limits.
+- First run failing tests, then implement the smallest driver. Exercise
+  exact request sequence, synthetic upgrade rejection, fragmented text,
+  ping/pong, notification-vs-list ordering, disconnected/reconnected
+  catalogue, unsupported replies, binary or oversized messages, stalled
+  handshake/read/write and close/drop invalidation.
+- Verify focused tests, Rust formatting/Clippy/full verifier and required
+  review/CI. Retain source-level and native-qualification limits in the
+  existing validation receipt. Do not introduce an endpoint, native
+  connection, credential, new dependency, runtime caller, or UI.
