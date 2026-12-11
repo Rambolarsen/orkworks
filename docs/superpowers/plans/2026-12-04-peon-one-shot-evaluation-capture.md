@@ -343,6 +343,9 @@ blast radius 3/5, state 2/5 (volatile only), reversibility 2/5, uncertainty
   Cleanup is not secure erasure or a guarantee against sudden process/power
   loss. Explicit owner-save staging and possible crash residue must be
   included in platform/privacy qualification before activation.
+- The existing macOS native-proof CI job must list the ten named private
+  publication tests and run their filter; an empty or missing test selection
+  fails the job. This adds native runtime evidence without a new runner.
 - This is a dormant native primitive, not a desktop export route or overall
   macOS feature qualification. Windows and other filesystems/platforms are
   unqualified. Native-to-main preflight/consume/publication handoff, local
