@@ -151,6 +151,10 @@ installers may not include this bug-report draft yet.
 
 ## Switch without stopping the work
 
+On session views, the header shows the selected session title and current
+central view. Hover over a truncated title to see it in full. Session controls
+are grouped separately from workspace Actions and contextual Details.
+
 Select a session to return to its terminal. Switching away does not stop its
 process: other sessions keep running while the backend remains alive. Recent
 terminal history is replayed when you return. Closing the application is
@@ -324,8 +328,8 @@ Current source builds no longer include the redundant title-only
 ## Continue an idle session
 
 In current source builds, the Terminal header for a live session shown as
-Idle offers **Copy continuation prompt**. It copies “Keep going with the
-current task.” and focuses the selected terminal after a successful copy.
+Idle offers **Copy continuation** (Copy continuation prompt). It copies
+“Keep going with the current task.” and focuses the selected terminal after a successful copy.
 Paste the prompt and submit when ready. Published installers may lag this
 source behavior.
 

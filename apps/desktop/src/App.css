@@ -2874,10 +2874,11 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .shell-toolbar { display: flex; flex: 0 0 auto; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-3); background: var(--surface-0); }
 .review-actions button, .shell-toolbar button, .shell-region-header button, .shell-sidebar-heading > button, .shell-sidebar-navigation button, .shell-sidebar-footer button, .shell-navigation-menu summary { display: inline-flex; align-items: center; gap: var(--space-2); padding: 7px 9px; border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--text-secondary); font: inherit; font-size: var(--text-sm); cursor: pointer; }
 .review-actions button:hover, .shell-toolbar button:hover, .shell-region-header button:hover, .shell-sidebar-heading > button:hover, .shell-sidebar-navigation button:hover, .shell-sidebar-footer button:hover, .shell-navigation-menu summary:hover { background: var(--surface-3); color: var(--text-primary); }
-.shell-toolbar button[aria-expanded="true"], .shell-sidebar-navigation button[aria-expanded="true"] { background: var(--surface-3); color: var(--text-primary); }
-.shell-context { flex: 1 1 160px; min-width: 0; display: flex; flex-direction: column; }
+.shell-toolbar button[aria-expanded="true"], .shell-main:has(> [data-shell-region="review"]) .shell-toolbar [data-shell-command="review"][aria-pressed="true"], .shell-sidebar-navigation button[aria-expanded="true"] { background: var(--surface-3); color: var(--text-primary); }
+.shell-context { flex: 1 1 160px; min-width: min(120px, 100%); display: flex; flex-direction: column; }
 .shell-context h1 { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-sm); font-weight: var(--weight-medium); color: var(--text-primary); }
 .shell-context-scope { font-size: var(--text-xs); color: var(--text-muted); }
+.shell-context-surface { font-weight: var(--weight-medium); color: var(--text-secondary); }
 .shell-grid { position: relative; display: grid; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
 .shell-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding-left: var(--space-3); }
 .shell-main > .shell-region { flex: 1; }
@@ -3932,7 +3933,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 [data-shell-review-heading] { min-width: 0; overflow-wrap: anywhere; }
 
 /* Actions keeps each source count visible independently of the sidebar. */
-.shell-session-controls { display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-1); min-width:0; }
+.shell-session-controls { display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-1); min-width:0; max-width:100%; border:1px solid var(--border-subtle); border-radius:var(--radius-sm); }
 .shell-session-controls:empty { display:none; }
 .shell-context-controls { display:flex; align-items:center; gap:var(--space-2); min-width:0; max-width:100%; }
 .shell-context-controls > [data-shell-command=details] { flex-shrink:0; }
