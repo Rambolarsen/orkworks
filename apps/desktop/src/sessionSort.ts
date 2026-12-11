@@ -6,7 +6,8 @@ export function needsAttention(status: string): boolean {
   return (
     status === "blocked" ||
     status === "failed" ||
-    status === "needs_you"
+    status === "needs_you" ||
+    status === "waiting_for_input"
   );
 }
 

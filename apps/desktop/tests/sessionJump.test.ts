@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { filterSessionsForList, jumpCandidates, rememberJumpSelection } from "../src/sessionJump.ts";
+import { buildActionsOverview } from "../src/actionsOverview.ts";
+import type { SessionInfo } from "../src/api.ts";
 
 const sessions = [
   { id: "a", label: "Alpha", lifecycle: "alive", sessionState: "active", branch: "feature/first", managedWorktree: { root: "/src/first-tree" } },
@@ -37,4 +39,33 @@ test("all query terms must match the same session across any searchable fields",
 test("worktree name search accepts Windows paths", () => {
   const windows = [{ id: "win", label: "Windows session", worktreeBinding: { root: "C:\\work\\WinTree" } }] as never;
   assert.deepEqual(jumpCandidates(windows, "wintree", []).map(s => s.id), ["win"]);
+});
+
+
+test("Needs attention filters canonical live Actions obligations without changing order", () => {
+  const row = (id: string, fields: Partial<SessionInfo> = {}): SessionInfo => ({
+    id, label: id, status: "running", lifecycle: "alive", sessionState: "active",
+    cwd: "/repo", created_at: "2026-12-11T00:00:00Z", ...fields,
+  });
+  const mixed = [
+    row("failed", { attention: "failed" }),
+    row("idle", { attention: "idle" }),
+    row("blocked", { attention: "blocked" }),
+    row("archived", { attention: "needs_you", sessionState: "archived" }),
+    row("closed", { attention: "needs_you", lifecycle: "dead", sessionState: "closed", terminalOutcome: "error" }),
+    row("question", { attention: "needs_you", attentionReason: "question" }),
+    row("legacy", { attention: "waiting_for_input" as SessionInfo["attention"] }),
+    row("creating", { attention: "blocked", lifecycle: "creating" }),
+    row("stopping", { attention: "needs_you", lifecycle: "stopping" }),
+    row("working", { attention: "working" }),
+    row("capped", { attention: "capped" }),
+    row("unknown"),
+  ];
+  const filtered = filterSessionsForList(mixed, "attention");
+  assert.deepEqual(filtered.map(s => s.id), ["failed", "blocked", "question", "legacy"]);
+  const actions = buildActionsOverview(mixed, "ready", [], "ready");
+  assert.equal(filtered.length, actions.sessionCount);
+  assert.deepEqual(jumpCandidates(filtered, "working", []).map(s => s.id), []);
+  assert.deepEqual(jumpCandidates(filtered, "", ["question", "idle"]).map(s => s.id), ["question", "failed", "blocked", "legacy"]);
+  assert.deepEqual(filterSessionsForList([], "attention"), []);
 });
