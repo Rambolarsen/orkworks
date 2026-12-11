@@ -130,7 +130,7 @@ const SessionListRow = memo(function SessionListRow({
   // can't change under you, so the signal is suppressed there.
   const unread = isUnread && !remembered;
   // A dead session can carry a failed tone now (terminal
-  // outcome "error"), but remembered rows stay dimmed — the
+  // outcome "error"), but remembered titles stay subordinate — the
   // icon is the signal, never the loud treatment.
   const attention = isLoudTone(tone) && !remembered;
   const loud = attention && !acknowledged;
