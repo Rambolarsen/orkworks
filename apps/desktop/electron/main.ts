@@ -1128,8 +1128,18 @@ app.whenReady().then(async () => {
 
   ipcMain.handle("read-git-changes", async (_event, request: unknown) => {
     validateGitChangesRequest(request);
-    return runtime.runReady(({ port, token, signal }) =>
-      readGitChanges(sidecarUrl(port), request, token, fetch, signal));
+    try {
+      return await runtime.runReady(({ port, token, signal, generation }) =>
+        readGitChanges(sidecarUrl(port), request, token, fetch, signal, generation));
+    } catch (error) {
+      if (request.kind === "extendedStart" || request.kind === "extendedObserve" || request.kind === "extendedCancel") {
+        // A failed ready-generation boundary cannot establish the original
+        // subject remains current. Never retain content based on that error.
+        return {kind: "extendedFailure", reason: "stale", error: "Inspection source unavailable; refresh.",
+          backendGeneration: request.backendGeneration};
+      }
+      throw error;
+    }
   });
   ipcMain.handle("session-title", async (_event, request: unknown) => {
     validateSessionTitleRequest(request);

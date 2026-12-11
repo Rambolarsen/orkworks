@@ -634,6 +634,15 @@ pub(crate) fn build_router_with_access(
             get(http::git_changes_handlers::get_changes),
         )
         .route(
+            "/sessions/:id/git-changes/extended",
+            post(http::git_changes_handlers::start_extended).layer(DefaultBodyLimit::max(1024)),
+        )
+        .route(
+            "/sessions/:id/git-changes/extended/:operation",
+            get(http::git_changes_handlers::observe_extended)
+                .delete(http::git_changes_handlers::cancel_extended),
+        )
+        .route(
             "/sessions/:id/git-changes/:snapshot/files/:file",
             get(http::git_changes_handlers::get_file),
         )

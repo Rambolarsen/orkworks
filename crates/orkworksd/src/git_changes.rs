@@ -277,7 +277,7 @@ pub(crate) fn capture_control_checkpoint() -> Result<(), String> {
     match capture_control::current_stop() {
         Some(CaptureStop::Cancelled) => Err("Inspection cancelled.".into()),
         Some(CaptureStop::Time) => {
-            Err("Extended capture time budget exhausted; comparison unavailable.".into())
+            Err("Inspection time budget exhausted; comparison unavailable.".into())
         }
         None => Ok(()),
     }
@@ -1685,6 +1685,21 @@ fn exact_head(repo: &Repository) -> Result<ExactHead, String> {
     }
     Ok(witnessed)
 }
+/// Revalidate the registered canonical worktree and exact current HEAD
+/// without retrieving comparison content.
+#[cfg(windows)]
+pub(crate) fn current_exact_head(root: &Path) -> Result<ExactHead, String> {
+    let repo = open(root)?;
+    let resolved = repo
+        .workdir()
+        .ok_or("No worktree.")?
+        .canonicalize()
+        .map_err(err)?;
+    if resolved != root {
+        return Err("Inspection source changed; refresh.".into());
+    }
+    exact_head(&repo)
+}
 /// Detect any reference churn under the capture and fail fast.
 fn verify_refs_unchanged(
     repo: &Repository,
@@ -1876,9 +1891,8 @@ fn capture_probe(
                 Some(CaptureStop::Time)
                     if result.as_ref().is_ok_and(|capture| !capture.partial) =>
                 {
-                    result = Err(
-                        "Extended capture time budget exhausted; comparison unavailable.".into(),
-                    );
+                    result =
+                        Err("Inspection time budget exhausted; comparison unavailable.".into());
                 }
                 _ => {}
             }
@@ -1919,6 +1933,8 @@ pub(crate) struct ControlledCapture {
     pub(crate) head: Option<ExactHead>,
     pub(crate) time_stop: bool,
     pub(crate) stop: Option<CaptureStop>,
+    #[cfg(test)]
+    pub(crate) diagnostics: CaptureDiagnostics,
 }
 
 #[cfg(windows)]
@@ -1926,6 +1942,37 @@ pub(crate) fn capture_controlled(
     root: &Path,
     admission: Instant,
     mode: CaptureMode,
+) -> ControlledCapture {
+    capture_controlled_inner(
+        root,
+        admission,
+        mode,
+        #[cfg(test)]
+        None,
+    )
+}
+
+#[cfg(all(test, windows))]
+pub(crate) fn capture_controlled_with_visit(
+    root: &Path,
+    admission: Instant,
+    mode: CaptureMode,
+    visit: Option<Box<dyn FnOnce() + Send>>,
+) -> ControlledCapture {
+    capture_controlled_inner(
+        root,
+        admission,
+        mode,
+        visit.map(|visit| visit as Box<dyn FnOnce()>),
+    )
+}
+
+#[cfg(windows)]
+fn capture_controlled_inner(
+    root: &Path,
+    admission: Instant,
+    mode: CaptureMode,
+    #[cfg(test)] first_visit: Option<Box<dyn FnOnce()>>,
 ) -> ControlledCapture {
     use std::sync::{atomic::AtomicBool, Arc};
     let (longer, expected, cancel) = match mode {
@@ -1938,11 +1985,11 @@ pub(crate) fn capture_controlled(
         cancel,
         expected,
         #[cfg(test)]
-        None,
+        first_visit,
         || {
+            #[cfg(test)]
+            let mut diagnostics = CaptureDiagnostics::default();
             let mut result = capture_control_checkpoint().and_then(|_| {
-                #[cfg(test)]
-                let mut diagnostics = CaptureDiagnostics::default();
                 capture_commit_inner(
                     root,
                     Comparison::Uncommitted,
@@ -1954,23 +2001,36 @@ pub(crate) fn capture_controlled(
                 )
             });
             // Inner capture returned: scratch and native handles have dropped.
+            #[cfg(test)]
+            {
+                (
+                    diagnostics.probe_fs_stop,
+                    diagnostics.probe_scratch_removed,
+                    diagnostics.probe_root_custody,
+                ) = capture_control::finish_evidence();
+            }
             match capture_control::current_stop() {
                 Some(CaptureStop::Cancelled) => result = Err("Inspection cancelled.".into()),
                 Some(CaptureStop::Time)
                     if result.as_ref().is_ok_and(|capture| !capture.partial) =>
                 {
-                    result = Err(
-                        "Extended capture time budget exhausted; comparison unavailable.".into(),
-                    );
+                    result =
+                        Err("Inspection time budget exhausted; comparison unavailable.".into());
                 }
                 _ => {}
             }
             let (head, time_stop) = capture_control::outcome(&result);
+            #[cfg(test)]
+            {
+                diagnostics.probe_stop = capture_control::observed();
+            }
             ControlledCapture {
                 result,
                 head,
                 time_stop,
                 stop: capture_control::observed(),
+                #[cfg(test)]
+                diagnostics,
             }
         },
     )
@@ -2060,8 +2120,10 @@ fn capture_commit_inner(
                 }
             }
             Some(identity)
-        } else {
+        } else if worktree == cwd {
             identity.ok()
+        } else {
+            None
         }
     } else {
         None
@@ -2783,6 +2845,85 @@ mod tests {
     }
 
     #[cfg(windows)]
+    fn fixture_git(dir: &Path, args: &[&str]) {
+        let mut command = vec![
+            "-c",
+            "core.autocrlf=false",
+            "-c",
+            "core.hooksPath=NUL",
+            "-c",
+            "gc.auto=0",
+            "-c",
+            "maintenance.auto=false",
+        ];
+        command.extend_from_slice(args);
+        git(dir, &command);
+    }
+
+    #[cfg(windows)]
+    fn qualification_seed(count: usize) -> tempfile::TempDir {
+        let seed = tempfile::tempdir().unwrap();
+        fixture_git(seed.path(), &["init", "-qb", "main"]);
+        std::fs::write(seed.path().join("a.txt"), "one\ntwo\n").unwrap();
+        std::fs::write(seed.path().join(".gitignore"), "ignored.txt\n").unwrap();
+        std::fs::write(seed.path().join(".gitattributes"), "*.txt text eol=lf\n").unwrap();
+        for n in 0..count - 3 {
+            let directory = seed.path().join(format!("dir{:03}", n / 80));
+            if n % 80 == 0 {
+                std::fs::create_dir(&directory).unwrap();
+            }
+            let text = format!("generated line {n}\n").repeat(1 + n % 64);
+            std::fs::write(directory.join(format!("file{n:05}.txt")), text).unwrap();
+        }
+        fixture_git(seed.path(), &["add", "."]);
+        fixture_git(seed.path(), &["commit", "-qm", "disposable fixture"]);
+
+        seed
+    }
+
+    #[cfg(windows)]
+    fn qualification_clone(
+        seed: &Path,
+        count: usize,
+        packed: bool,
+        dirty: bool,
+    ) -> tempfile::TempDir {
+        let fixture = tempfile::tempdir().unwrap();
+        let clone_mode = if packed {
+            "--no-local"
+        } else {
+            "--no-hardlinks"
+        };
+        fixture_git(
+            fixture.path(),
+            &["clone", "-q", clone_mode, seed.to_str().unwrap(), "."],
+        );
+        let packs = std::fs::read_dir(fixture.path().join(".git/objects/pack"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "pack"))
+            .count();
+        assert_eq!(packed, packs > 0);
+        assert_eq!(
+            Repository::open(fixture.path())
+                .unwrap()
+                .index()
+                .unwrap()
+                .len(),
+            count
+        );
+        if dirty {
+            std::fs::write(fixture.path().join("a.txt"), "stage\n").unwrap();
+            fixture_git(fixture.path(), &["add", "a.txt"]);
+            std::fs::write(fixture.path().join("a.txt"), "final\n").unwrap();
+            std::fs::write(fixture.path().join("dir000/file00000.txt"), "changed\n").unwrap();
+            std::fs::write(fixture.path().join("new.txt"), "new\n").unwrap();
+        }
+        std::fs::write(fixture.path().join("ignored.txt"), "ignored\n").unwrap();
+        fixture
+    }
+
+    #[cfg(windows)]
     #[test]
     #[ignore = "explicit Phase A native Windows qualification on generated disposable clones"]
     fn windows_explicit_extended_native_qualification() {
@@ -2807,77 +2948,8 @@ mod tests {
         let round: usize = parts[3].parse().unwrap();
         assert!(round < 3);
 
-        fn fixture_git(dir: &Path, args: &[&str]) {
-            let mut command = vec![
-                "-c",
-                "core.autocrlf=false",
-                "-c",
-                "core.hooksPath=NUL",
-                "-c",
-                "gc.auto=0",
-                "-c",
-                "maintenance.auto=false",
-            ];
-            command.extend_from_slice(args);
-            git(dir, &command);
-        }
-        let seed = tempfile::tempdir().unwrap();
-        fixture_git(seed.path(), &["init", "-qb", "main"]);
-        std::fs::write(seed.path().join("a.txt"), "one\ntwo\n").unwrap();
-        std::fs::write(seed.path().join(".gitignore"), "ignored.txt\n").unwrap();
-        std::fs::write(seed.path().join(".gitattributes"), "*.txt text eol=lf\n").unwrap();
-        for n in 0..count - 3 {
-            let directory = seed.path().join(format!("dir{:03}", n / 80));
-            if n % 80 == 0 {
-                std::fs::create_dir(&directory).unwrap();
-            }
-            let text = format!("generated line {n}\n").repeat(1 + n % 64);
-            std::fs::write(directory.join(format!("file{n:05}.txt")), text).unwrap();
-        }
-        fixture_git(seed.path(), &["add", "."]);
-        fixture_git(seed.path(), &["commit", "-qm", "disposable fixture"]);
-
-        let make_fixture = || {
-            let fixture = tempfile::tempdir().unwrap();
-            let clone_mode = if packed {
-                "--no-local"
-            } else {
-                "--no-hardlinks"
-            };
-            fixture_git(
-                fixture.path(),
-                &[
-                    "clone",
-                    "-q",
-                    clone_mode,
-                    seed.path().to_str().unwrap(),
-                    ".",
-                ],
-            );
-            let packs = std::fs::read_dir(fixture.path().join(".git/objects/pack"))
-                .unwrap()
-                .filter_map(Result::ok)
-                .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "pack"))
-                .count();
-            assert_eq!(packed, packs > 0);
-            assert_eq!(
-                Repository::open(fixture.path())
-                    .unwrap()
-                    .index()
-                    .unwrap()
-                    .len(),
-                count
-            );
-            if dirty {
-                std::fs::write(fixture.path().join("a.txt"), "stage\n").unwrap();
-                fixture_git(fixture.path(), &["add", "a.txt"]);
-                std::fs::write(fixture.path().join("a.txt"), "final\n").unwrap();
-                std::fs::write(fixture.path().join("dir000/file00000.txt"), "changed\n").unwrap();
-                std::fs::write(fixture.path().join("new.txt"), "new\n").unwrap();
-            }
-            std::fs::write(fixture.path().join("ignored.txt"), "ignored\n").unwrap();
-            fixture
-        };
+        let seed = qualification_seed(count);
+        let make_fixture = || qualification_clone(seed.path(), count, packed, dirty);
 
         let mut reference = None;
         let mut observe = |dir: &Path, phase: &str, longer: bool| {
@@ -3017,6 +3089,160 @@ mod tests {
             fixture.path().join("ignored-renamed.txt"),
         )
         .unwrap();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "explicit Phase B Windows qualification with isolated authenticated router and Electron"]
+    async fn windows_explicit_extended_desktop_qualification() {
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        };
+
+        let case = std::env::var("ORKWORKS_EXTENDED_QUALIFY_CASE")
+            .expect("explicit qualification case required");
+        let parts: Vec<_> = case.split(',').collect();
+        assert_eq!(parts.len(), 4);
+        let count: usize = parts[0].parse().unwrap();
+        assert!([2995, 4403].contains(&count));
+        let packed = match parts[1] {
+            "loose" => false,
+            "packed" => true,
+            _ => panic!("invalid layout"),
+        };
+        let dirty = match parts[2] {
+            "dirty" => true,
+            "clean" => false,
+            _ => panic!("invalid fixture state"),
+        };
+        assert!(parts[3].parse::<usize>().unwrap() < 3);
+        let node = std::path::PathBuf::from(
+            std::env::var_os("ORKWORKS_EXTENDED_QUALIFY_NODE")
+                .expect("explicit pinned Node executable required"),
+        );
+        assert!(node.is_absolute() && node.is_file());
+        let desktop = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/desktop");
+        let seed = qualification_seed(count);
+        let fixture = qualification_clone(seed.path(), count, packed, dirty);
+        let root = fixture.path().to_owned();
+        let head_before = std::fs::read(root.join(".git/HEAD")).unwrap();
+        let index_before = std::fs::read(root.join(".git/index")).unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(workspace.path());
+        let mut meta = crate::test_support::test_session_metadata(
+            "created",
+            "Synthetic Changes subject",
+            &root.display().to_string(),
+            "ended",
+            "2026-10-13T10:00:00Z",
+            "2026-10-13T10:00:00Z",
+        );
+        meta.cwd = root.display().to_string();
+        state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .write_session(&meta);
+        let owner = state.git_changes_owner();
+        let rename_blocked = Arc::new(AtomicBool::new(false));
+        let rename_target = root.with_extension("qualification-renamed");
+        assert!(!rename_target.exists());
+        {
+            let mut owner = owner.lock().unwrap();
+            owner.enable_extended_fixture(Duration::ZERO);
+            let rename_blocked = rename_blocked.clone();
+            let root = root.clone();
+            let rename_target = rename_target.clone();
+            owner.set_fixture_visit(Box::new(move || {
+                // Real Windows directory rename against the disposable repository
+                // while the native traversal owns its pinned root handle.
+                match std::fs::rename(&root, &rename_target) {
+                    Err(_) => rename_blocked.store(true, Ordering::Release),
+                    Ok(()) => std::fs::rename(&rename_target, &root).unwrap(),
+                }
+            }));
+        }
+
+        let token = uuid::Uuid::new_v4().to_string();
+        let _token = crate::test_support::open_plan_token::set(&token).await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let router = crate::build_router(state.clone());
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        struct Server(tokio::task::JoinHandle<()>);
+        impl Drop for Server {
+            fn drop(&mut self) {
+                self.0.abort();
+            }
+        }
+        let _server = Server(server);
+        let shell_root = root.clone();
+        let output = tokio::task::spawn_blocking(move || {
+            std::process::Command::new(node)
+                .current_dir(desktop)
+                .args([
+                    "--experimental-strip-types",
+                    "--test",
+                    "--test-name-pattern=^fixed shell: app-review-extended-native$",
+                    "tests/applicationShell.test.mjs",
+                ])
+                .env("ORKWORKS_EXTENDED_NATIVE_BASE", format!("http://{addr}"))
+                .env("ORKWORKS_EXTENDED_NATIVE_TOKEN", token)
+                .env("ORKWORKS_EXTENDED_NATIVE_ROOT", shell_root)
+                .env(
+                    "ORKWORKS_EXTENDED_NATIVE_DIRTY",
+                    if dirty { "1" } else { "0" },
+                )
+                .output()
+                .expect("run isolated Electron qualification shell")
+        })
+        .await
+        .unwrap();
+        println!("extended-native case={case}");
+        println!("{}", String::from_utf8_lossy(&output.stdout));
+        if !output.status.success() {
+            eprintln!("{}", String::from_utf8_lossy(&output.stderr));
+        }
+        assert!(
+            output.status.success(),
+            "actual desktop qualification failed; stop on first case failure"
+        );
+
+        let owner = owner.lock().unwrap();
+        let normal = owner
+            .fixture_normal_diagnostics
+            .as_ref()
+            .expect("actual ordinary capture");
+        let extended = owner
+            .fixture_extended_diagnostics
+            .as_ref()
+            .expect("actual extended capture");
+        println!("extended-native normal={normal:?} extended={extended:?}");
+        assert!(
+            normal_time_stop(normal),
+            "ordinary native typed time stop not reproduced"
+        );
+        assert_eq!(normal.probe_scratch_removed, Some(true));
+        assert_eq!(extended.probe_stop, None);
+        assert_eq!(extended.probe_scratch_removed, Some(true));
+        assert!(extended.probe_root_custody.is_some());
+        drop(owner);
+        assert!(
+            rename_blocked.load(Ordering::Acquire),
+            "native root rename was not blocked while held"
+        );
+        assert_eq!(std::fs::read(root.join(".git/HEAD")).unwrap(), head_before);
+        assert_eq!(
+            std::fs::read(root.join(".git/index")).unwrap(),
+            index_before
+        );
+        std::fs::rename(&root, &rename_target).unwrap();
+        std::fs::rename(&rename_target, &root).unwrap();
+        println!("extended-native editing: native rename held=rejected after=accepted; HEAD/index unchanged");
     }
 
     #[test]

@@ -173,6 +173,16 @@ pub(crate) struct GitChangesOwner {
     pending_root_removals: usize,
     unconfirmed_root: Option<PathBuf>,
     unconfirmed_multiple: bool,
+    #[cfg(all(test, windows))]
+    fixture_extended: bool,
+    #[cfg(all(test, windows))]
+    fixture_normal_age: Duration,
+    #[cfg(all(test, windows))]
+    fixture_visit: Option<Box<dyn FnOnce() + Send>>,
+    #[cfg(all(test, windows))]
+    pub(crate) fixture_normal_diagnostics: Option<crate::git_changes::CaptureDiagnostics>,
+    #[cfg(all(test, windows))]
+    pub(crate) fixture_extended_diagnostics: Option<crate::git_changes::CaptureDiagnostics>,
     active: Option<Active>,
     receipt: Option<Receipt>,
     terminal: Option<Terminal>,
@@ -181,6 +191,45 @@ pub(crate) struct GitChangesOwner {
 }
 
 impl GitChangesOwner {
+    /// Production activation remains a separate owner gate. No environment,
+    /// request, platform string or renderer setting can select this mode.
+    pub(crate) fn extended_enabled(&self) -> bool {
+        #[cfg(all(test, windows))]
+        {
+            self.fixture_extended
+        }
+        #[cfg(not(all(test, windows)))]
+        {
+            false
+        }
+    }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn enable_extended_fixture(&mut self, ordinary_age: Duration) {
+        self.fixture_extended = true;
+        self.fixture_normal_age = ordinary_age;
+    }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn set_fixture_visit(&mut self, visit: Box<dyn FnOnce() + Send>) {
+        self.fixture_visit = Some(visit);
+    }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn take_fixture_visit(&mut self) -> Option<Box<dyn FnOnce() + Send>> {
+        self.fixture_visit.take()
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn ordinary_capture_start(&self) -> Instant {
+        let now = Instant::now();
+        #[cfg(test)]
+        if self.fixture_extended {
+            return now.checked_sub(self.fixture_normal_age).unwrap_or(now);
+        }
+        now
+    }
+
     fn prune(&mut self, now: Instant) {
         if self.receipt.as_ref().is_some_and(|r| now >= r.expires) {
             self.receipt = None;
@@ -395,6 +444,41 @@ impl GitChangesOwner {
             .map(|terminal| terminal.witness.clone())
     }
 
+    /// Promptly request cancellation for an exact known admitted owner.
+    /// No terminal contents are returned here; the HTTP response still
+    /// validates native scope before calling cancel/observe.
+    pub(crate) fn request_cancel(&mut self, session_id: &str, id: Uuid) {
+        if let Some(active) = self.active.as_mut().filter(|active| {
+            active.id == id && active.session_id == session_id && !active.invalidated
+        }) {
+            if let Kind::Extended(extended) = &active.kind {
+                extended.cancel.store(true, Ordering::Release);
+            }
+        }
+    }
+
+    pub(crate) fn invalidate_operation(&mut self, session_id: &str, id: Uuid) {
+        if let Some(active) = self
+            .active
+            .as_mut()
+            .filter(|active| active.id == id && active.session_id == session_id)
+        {
+            active.invalidate();
+        }
+        if self.terminal.as_ref().is_some_and(|terminal| {
+            terminal.id == id && terminal.witness.subject.session_id == session_id
+        }) {
+            if let Some(snapshot) = self
+                .terminal
+                .take()
+                .and_then(|terminal| terminal.view.snapshot_id)
+            {
+                self.snapshots.retain(|(id, _)| id != &snapshot);
+                self.store.retain(|capture| capture.snapshot_id != snapshot);
+            }
+        }
+    }
+
     /// Independent expiry supervisor calls this even when no client request
     /// ever arrives. It requests stop but cannot release the worker slot.
     pub(crate) fn expire_lease(&mut self, id: Uuid, now: Instant) -> bool {
@@ -483,6 +567,8 @@ impl GitChangesOwner {
     }
 
     /// Called only after worker and private scratch/native handles are gone.
+    /// Content requires an exact checked native witness; a no-content terminal
+    /// can retain the admitted witness for later validated observation.
     /// Time/lease/cancel and publication are resolved under the same lock.
     pub(crate) fn finish_extended(
         &mut self,
@@ -507,7 +593,7 @@ impl GitChangesOwner {
                 .expect("extended admission carries receipt scope"),
             head: extended.head.clone(),
         };
-        if checked != Some(&witness) {
+        if checked != Some(&witness) && (checked.is_some() || capture.is_some()) {
             return;
         }
         let mut view = extended.view(id, now);

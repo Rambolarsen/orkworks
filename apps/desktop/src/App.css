@@ -4059,6 +4059,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .git-changes-details dl { display: grid; grid-template-columns: 80px minmax(0,1fr); gap: 8px 16px; padding-top: 14px; line-height: 1.6; }
 .git-changes-details dd { color: var(--text-secondary); }
 .git-changes-status { flex: 0 0 auto; }
+.git-changes-extended { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 22px; border-top: 1px solid var(--border-subtle); color: var(--text-secondary); }
 .git-changes-status p { padding: 8px 22px; background: var(--state-info-bg); color: var(--text-secondary); border-top: 1px solid var(--border-subtle); }
 .git-changes-status p[role=alert] { background: var(--state-error-bg); }
 .git-changes-browser { display: grid; grid-template-columns: clamp(220px, 28%, 320px) minmax(0,1fr); flex: 1 1 300px; min-height: 180px; border-top: 1px solid var(--border-default); overflow: hidden; }
