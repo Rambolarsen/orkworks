@@ -24,18 +24,18 @@ const MAX_RAW_OUTPUT_BYTES: usize = 256 * 1024;
 const MAX_STORE_FILE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_USAGE_FILE_BYTES: usize = 16 * 1024;
 
-const MAX_SUMMARY_CHARS: usize = 1_000;
-const MAX_RATIONALE_CHARS: usize = 500;
-const MAX_NEXT_STEP_CHARS: usize = 500;
-const MAX_TITLE_CHARS: usize = 160;
-const MAX_REC_SUMMARY_CHARS: usize = 600;
-const MAX_PROPOSED_IMPROVEMENT_CHARS: usize = 1_500;
-const MAX_EXPECTED_BENEFIT_CHARS: usize = 400;
-const MAX_VERIFICATION_HINT_CHARS: usize = 400;
+pub(super) const MAX_SUMMARY_CHARS: usize = 1_000;
+pub(super) const MAX_RATIONALE_CHARS: usize = 1_000;
+pub(super) const MAX_NEXT_STEP_CHARS: usize = 500;
+pub(super) const MAX_TITLE_CHARS: usize = 160;
+pub(super) const MAX_REC_SUMMARY_CHARS: usize = 600;
+pub(super) const MAX_PROPOSED_IMPROVEMENT_CHARS: usize = 1_500;
+pub(super) const MAX_EXPECTED_BENEFIT_CHARS: usize = 400;
+pub(super) const MAX_VERIFICATION_HINT_CHARS: usize = 400;
 const MAX_RECOMMENDATIONS: usize = 5;
 const MAX_REC_CONCEPTS: usize = 3;
-const MAX_EVIDENCE_PATHS: usize = 8;
-const MAX_EVIDENCE_PATH_BYTES: usize = 512;
+pub(super) const MAX_EVIDENCE_PATHS: usize = 8;
+pub(super) const MAX_EVIDENCE_PATH_BYTES: usize = 512;
 
 static STORE_WRITE_LOCK: Mutex<()> = Mutex::new(());
 static USAGE_WRITE_LOCK: Mutex<()> = Mutex::new(());
@@ -163,12 +163,38 @@ impl BrainAnalysisFile {
     }
 }
 
-fn validate_single_line_text(field: &str, value: &str, max_chars: usize) -> Result<(), String> {
+// Only truncate already validated text. Preserve short fields unchanged;
+// when cutting long fields, prefer complete words without splitting UTF-8.
+fn bound_text(value: &mut String, max_chars: usize) {
+    if value.chars().count() <= max_chars {
+        return;
+    }
+    let trimmed = value.trim();
+    let bounded = match trimmed.char_indices().nth(max_chars) {
+        Some((end, next)) => {
+            let prefix = &trimmed[..end];
+            if next.is_whitespace() {
+                prefix
+            } else {
+                prefix
+                    .rsplit_once(char::is_whitespace)
+                    .map(|(complete, _)| complete)
+                    .filter(|complete| !complete.is_empty())
+                    .unwrap_or(prefix)
+            }
+        }
+        None => trimmed,
+    };
+    *value = bounded.trim_end().to_owned();
+}
+
+fn validate_single_line_text(
+    field: &str,
+    value: &mut String,
+    max_chars: usize,
+) -> Result<(), String> {
     if value.trim().is_empty() {
         return Err(format!("{field} must not be empty"));
-    }
-    if value.chars().count() > max_chars {
-        return Err(format!("{field} exceeds maximum length of {max_chars}"));
     }
     if value
         .chars()
@@ -176,6 +202,7 @@ fn validate_single_line_text(field: &str, value: &str, max_chars: usize) -> Resu
     {
         return Err(format!("{field} contains disallowed control characters"));
     }
+    bound_text(value, max_chars);
     Ok(())
 }
 
@@ -183,16 +210,14 @@ fn has_disallowed_prose_char(c: char) -> bool {
     (c.is_control() && c != '\n' && c != '\t') || is_forbidden_invisible(c)
 }
 
-fn validate_prose_text(field: &str, value: &str, max_chars: usize) -> Result<(), String> {
+fn validate_prose_text(field: &str, value: &mut String, max_chars: usize) -> Result<(), String> {
     if value.trim().is_empty() {
         return Err(format!("{field} must not be empty"));
-    }
-    if value.chars().count() > max_chars {
-        return Err(format!("{field} exceeds maximum length of {max_chars}"));
     }
     if value.chars().any(has_disallowed_prose_char) {
         return Err(format!("{field} contains disallowed control characters"));
     }
+    bound_text(value, max_chars);
     Ok(())
 }
 
@@ -201,18 +226,16 @@ fn validate_optional_prose_text(
     value: Option<String>,
     max_chars: usize,
 ) -> Result<Option<String>, String> {
-    let Some(text) = value else {
+    let Some(mut text) = value else {
         return Ok(None);
     };
     if text.chars().any(has_disallowed_prose_char) {
         return Err(format!("{field} contains disallowed control characters"));
     }
-    if text.chars().count() > max_chars {
-        return Err(format!("{field} exceeds maximum length of {max_chars}"));
-    }
     if text.trim().is_empty() {
         return Ok(None);
     }
+    bound_text(&mut text, max_chars);
     Ok(Some(text))
 }
 
@@ -284,16 +307,13 @@ fn normalize_and_validate_evidence_path(field: &str, raw_path: &str) -> Result<S
 }
 
 fn validate_evidence_paths(field: &str, paths: Vec<String>) -> Result<Vec<String>, String> {
-    if paths.len() > MAX_EVIDENCE_PATHS {
-        return Err(format!(
-            "{field} exceeds maximum of {MAX_EVIDENCE_PATHS} entries"
-        ));
-    }
-    let mut seen = HashSet::with_capacity(paths.len());
-    let mut deduped = Vec::with_capacity(paths.len());
+    let capacity = paths.len().min(MAX_EVIDENCE_PATHS);
+    let mut seen = HashSet::with_capacity(capacity);
+    let mut deduped = Vec::with_capacity(capacity);
     for path in paths {
+        // Check even entries beyond the retained cap; never hide unsafe paths.
         let normalized = normalize_and_validate_evidence_path(field, &path)?;
-        if seen.insert(normalized.clone()) {
+        if deduped.len() < MAX_EVIDENCE_PATHS && seen.insert(normalized.clone()) {
             deduped.push(normalized);
         }
     }
@@ -321,7 +341,7 @@ pub(crate) fn validate_and_score(
     let mut output: BrainAnalysisOutput = serde_json::from_str(raw_json)
         .map_err(|error| format!("invalid brain analysis JSON: {error}"))?;
 
-    validate_prose_text("summary", &output.summary, MAX_SUMMARY_CHARS)?;
+    validate_prose_text("summary", &mut output.summary, MAX_SUMMARY_CHARS)?;
 
     if output.concepts.len() != expected_ids.len() {
         return Err(format!(
@@ -344,7 +364,11 @@ pub(crate) fn validate_and_score(
                 ));
             }
         }
-        validate_prose_text("concept.rationale", &rating.rationale, MAX_RATIONALE_CHARS)?;
+        validate_prose_text(
+            "concept.rationale",
+            &mut rating.rationale,
+            MAX_RATIONALE_CHARS,
+        )?;
         rating.next_step = validate_optional_prose_text(
             "concept.nextStep",
             rating.next_step,
@@ -377,20 +401,20 @@ pub(crate) fn validate_and_score(
     }
 
     for rec in &mut output.recommendations {
-        validate_single_line_text("recommendation.title", &rec.title, MAX_TITLE_CHARS)?;
+        validate_single_line_text("recommendation.title", &mut rec.title, MAX_TITLE_CHARS)?;
         validate_prose_text(
             "recommendation.summary",
-            &rec.summary,
+            &mut rec.summary,
             MAX_REC_SUMMARY_CHARS,
         )?;
         validate_prose_text(
             "recommendation.proposedImprovement",
-            &rec.proposed_improvement,
+            &mut rec.proposed_improvement,
             MAX_PROPOSED_IMPROVEMENT_CHARS,
         )?;
         validate_prose_text(
             "recommendation.expectedBenefit",
-            &rec.expected_benefit,
+            &mut rec.expected_benefit,
             MAX_EXPECTED_BENEFIT_CHARS,
         )?;
         rec.verification_hint = validate_optional_prose_text(
@@ -885,6 +909,14 @@ mod tests {
         // Malformed JSON
         assert!(validate_and_score("{not json", &rubric).is_err());
 
+        // The raw output bound is still strict, before any truncation.
+        let mut oversized = valid_payload(&[Some(2); 14]);
+        oversized["summary"] = serde_json::json!("x".repeat(MAX_RAW_OUTPUT_BYTES));
+        assert_eq!(
+            validate_and_score(&oversized.to_string(), &rubric).unwrap_err(),
+            "brain analysis output exceeds maximum size"
+        );
+
         // Missing concept (13 instead of 14)
         let mut missing = valid_payload(&[Some(2); 14]);
         missing["concepts"].as_array_mut().unwrap().pop();
@@ -921,54 +953,6 @@ mod tests {
         assert!(
             validate_and_score(&serde_json::to_string(&empty_summary).unwrap(), &rubric).is_err()
         );
-
-        // Length cap violations
-        let mut long_summary = valid_payload(&[Some(2); 14]);
-        long_summary["summary"] = serde_json::json!("x".repeat(1001));
-        assert!(
-            validate_and_score(&serde_json::to_string(&long_summary).unwrap(), &rubric).is_err()
-        );
-
-        let mut long_rationale = valid_payload(&[Some(2); 14]);
-        long_rationale["concepts"][0]["rationale"] = serde_json::json!("x".repeat(501));
-        assert!(
-            validate_and_score(&serde_json::to_string(&long_rationale).unwrap(), &rubric).is_err()
-        );
-
-        let mut long_next_step = valid_payload(&[Some(2); 14]);
-        long_next_step["concepts"][0]["nextStep"] = serde_json::json!("x".repeat(501));
-        assert!(
-            validate_and_score(&serde_json::to_string(&long_next_step).unwrap(), &rubric).is_err()
-        );
-
-        let mut long_title = valid_payload(&[Some(2); 14]);
-        long_title["recommendations"][0]["title"] = serde_json::json!("x".repeat(161));
-        assert!(validate_and_score(&serde_json::to_string(&long_title).unwrap(), &rubric).is_err());
-
-        let mut long_rec_summary = valid_payload(&[Some(2); 14]);
-        long_rec_summary["recommendations"][0]["summary"] = serde_json::json!("x".repeat(601));
-        assert!(
-            validate_and_score(&serde_json::to_string(&long_rec_summary).unwrap(), &rubric)
-                .is_err()
-        );
-
-        let mut long_improvement = valid_payload(&[Some(2); 14]);
-        long_improvement["recommendations"][0]["proposedImprovement"] =
-            serde_json::json!("x".repeat(1501));
-        assert!(
-            validate_and_score(&serde_json::to_string(&long_improvement).unwrap(), &rubric)
-                .is_err()
-        );
-
-        let mut long_benefit = valid_payload(&[Some(2); 14]);
-        long_benefit["recommendations"][0]["expectedBenefit"] = serde_json::json!("x".repeat(401));
-        assert!(
-            validate_and_score(&serde_json::to_string(&long_benefit).unwrap(), &rubric).is_err()
-        );
-
-        let mut long_hint = valid_payload(&[Some(2); 14]);
-        long_hint["recommendations"][0]["verificationHint"] = serde_json::json!("x".repeat(401));
-        assert!(validate_and_score(&serde_json::to_string(&long_hint).unwrap(), &rubric).is_err());
 
         let mut bad_rec_concepts = valid_payload(&[Some(2); 14]);
         bad_rec_concepts["recommendations"][0]["conceptIds"] = serde_json::json!([]);
@@ -1061,13 +1045,125 @@ mod tests {
         assert!(
             validate_and_score(&serde_json::to_string(&bidi_rationale).unwrap(), &rubric).is_err()
         );
+    }
 
-        // > 8 evidencePaths
-        let mut nine_paths = valid_payload(&[Some(2); 14]);
-        nine_paths["concepts"][0]["evidencePaths"] = serde_json::json!([
-            "a.md", "b.md", "c.md", "d.md", "e.md", "f.md", "g.md", "h.md", "i.md"
-        ]);
-        assert!(validate_and_score(&serde_json::to_string(&nine_paths).unwrap(), &rubric).is_err());
+    #[test]
+    fn validate_and_score_bounds_overlong_prose_without_rejecting_analysis() {
+        let rubric = test_rubric();
+        let fields = [
+            ("/summary", 1000),
+            ("/concepts/0/rationale", 1000),
+            ("/concepts/0/nextStep", 500),
+            ("/recommendations/0/title", 160),
+            ("/recommendations/0/summary", 600),
+            ("/recommendations/0/proposedImprovement", 1500),
+            ("/recommendations/0/expectedBenefit", 400),
+            ("/recommendations/0/verificationHint", 400),
+        ];
+        for (field, limit) in fields {
+            let mut payload = valid_payload(&[Some(2); 14]);
+            // The cutoff falls inside the final word, not at its boundary.
+            let prefix = "\u{00e9}".repeat(limit - 3);
+            *payload.pointer_mut(field).unwrap() = serde_json::json!(format!("{prefix} word"));
+            let (output, coverage, score) =
+                validate_and_score(&payload.to_string(), &rubric).unwrap();
+            assert_eq!(coverage, 14);
+            assert_eq!(score, Some(50));
+            let output = serde_json::to_value(output).unwrap();
+            assert_eq!(
+                output.pointer(field).unwrap(),
+                &serde_json::json!(prefix),
+                "{field}"
+            );
+
+            // A long unbroken word must still fit without cutting UTF-8.
+            *payload.pointer_mut(field).unwrap() = serde_json::json!("\u{00e9}".repeat(limit + 1));
+            let (output, _, _) = validate_and_score(&payload.to_string(), &rubric).unwrap();
+            let output = serde_json::to_value(output).unwrap();
+            assert_eq!(
+                output.pointer(field).unwrap(),
+                &serde_json::json!("\u{00e9}".repeat(limit)),
+                "{field}"
+            );
+
+            // Full input must be validated even when the invalid character
+            // would be omitted by truncation.
+            for forbidden in ['\u{0000}', '\u{202E}'] {
+                *payload.pointer_mut(field).unwrap() =
+                    serde_json::json!(format!("{}{forbidden}", "x".repeat(limit + 1)));
+                assert!(
+                    validate_and_score(&payload.to_string(), &rubric).is_err(),
+                    "{field}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn validate_and_score_preserves_longer_valid_rationale_and_nonempty_text() {
+        let rubric = test_rubric();
+        let mut payload = valid_payload(&[Some(2); 14]);
+        let rationale = "x".repeat(700);
+        payload["concepts"][0]["rationale"] = serde_json::json!(rationale);
+        payload["summary"] = serde_json::json!(format!("{}Valid summary", " ".repeat(1001)));
+        payload["concepts"][0]["nextStep"] = serde_json::json!(" ".repeat(501));
+        let (output, _, _) = validate_and_score(&payload.to_string(), &rubric).unwrap();
+        assert_eq!(output.concepts[0].rationale, rationale);
+        assert_eq!(output.summary, "Valid summary");
+        assert_eq!(output.concepts[0].next_step, None);
+    }
+
+    #[test]
+    fn validate_and_score_caps_deduplicated_evidence_paths_but_checks_every_entry() {
+        let rubric = test_rubric();
+        for field in [
+            "/concepts/0/evidencePaths",
+            "/recommendations/0/evidencePaths",
+        ] {
+            let mut payload = valid_payload(&[Some(2); 14]);
+            let paths = serde_json::json!([
+                "a.md",
+                "./a.md:42",
+                "b.md",
+                "c.md",
+                "d.md",
+                "e.md",
+                "f.md",
+                "g.md",
+                "h.md",
+                "i.md",
+                "j.md"
+            ]);
+            *payload.pointer_mut(field).unwrap() = paths.clone();
+            let (output, coverage, score) =
+                validate_and_score(&payload.to_string(), &rubric).unwrap();
+            assert_eq!((coverage, score), (14, Some(50)));
+            let output = serde_json::to_value(output).unwrap();
+            assert_eq!(
+                output.pointer(field).unwrap(),
+                &serde_json::json!([
+                    "a.md", "b.md", "c.md", "d.md", "e.md", "f.md", "g.md", "h.md"
+                ])
+            );
+
+            // A bad entry beyond the retained limit must still fail validation.
+            for bad_path in [
+                "../secrets".to_string(),
+                "x".repeat(513),
+                "a.md\u{202E}".to_string(),
+            ] {
+                let mut invalid = paths.clone();
+                invalid
+                    .as_array_mut()
+                    .unwrap()
+                    .push(serde_json::json!(bad_path));
+                *payload.pointer_mut(field).unwrap() = invalid;
+                assert!(
+                    validate_and_score(&payload.to_string(), &rubric).is_err(),
+                    "{field}"
+                );
+            }
+        }
     }
 
     #[test]
