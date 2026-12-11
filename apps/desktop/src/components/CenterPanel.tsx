@@ -197,7 +197,9 @@ function CenterPanel({ backendStatus, sessionId, workspaceIdentity = null, start
     const deferFit = !!handle.terminal.element && !handle.ended && !handle.unavailable
       && document.activeElement?.id === "sessions-list";
     fitOnFocus.current = deferFit ? handle : undefined;
-    showTerminal(handle);
+    // Ordinary arrow taps can be slower than the default 80 ms GPU delay.
+    // Keep the default renderer visible while warm list browsing settles.
+    showTerminal(handle, deferFit ? 250 : undefined);
     syncTerminalSurface(handle);
 
     handle.resizeObserver.observe(handle.terminalHost);
