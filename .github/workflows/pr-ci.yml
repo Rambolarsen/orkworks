@@ -568,6 +568,9 @@ jobs:
             "harness::integrations::codex::tests::probe_reports_ambiguous_when_one_event_has_two_owned_groups",
             "harness::integrations::codex::tests::probe_reports_ambiguous_when_duplicate_event_replaces_a_missing_event",
             "harness::integrations::codex::tests::probe_reports_drifted_not_installed_when_the_local_reporter_script_is_missing",
+            "harness::integrations::codex::tests::metadata_helper_drift_requires_reconciliation",
+            "harness::integrations::codex::tests::install_reconciles_a_stale_reporter_even_when_the_hook_bundle_is_installed",
+            "harness::integrations::claude::tests::post_tool_use_round_trips_through_probe_and_remove",
             "managed_worktree::tests::hook_reconciliation_installs_ignored_hooks_and_degrades_on_unignored_or_tracked",
             "managed_worktree::tests::cleanup_protects_env_and_edited_hooks_but_allows_disposable_caches_and_prunes_missing",
             "managed_worktree::tests::cleanup_restores_managed_hooks_when_locked_worktree_removal_fails",
@@ -802,6 +805,13 @@ jobs:
           harness::integrations::codex::tests::probe_reports_ambiguous_when_one_event_has_two_owned_groups
           harness::integrations::codex::tests::probe_reports_ambiguous_when_duplicate_event_replaces_a_missing_event
           harness::integrations::codex::tests::probe_reports_drifted_not_installed_when_the_local_reporter_script_is_missing
+      - name: Test isolated Git reporter fixtures
+        run: >-
+          cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd
+          -- --exact
+          harness::integrations::codex::tests::metadata_helper_drift_requires_reconciliation
+          harness::integrations::codex::tests::install_reconciles_a_stale_reporter_even_when_the_hook_bundle_is_installed
+          harness::integrations::claude::tests::post_tool_use_round_trips_through_probe_and_remove
       - name: Test isolated managed-worktree hook fixtures
         run: >-
           cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd

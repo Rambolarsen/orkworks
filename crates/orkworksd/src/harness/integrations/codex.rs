@@ -457,10 +457,11 @@ mod tests {
         );
     }
 
-    fn gitignored_workspace() -> tempfile::TempDir {
-        let workspace = tempfile::tempdir().unwrap();
-        git2::Repository::init(workspace.path()).unwrap();
-        std::fs::write(workspace.path().join(".gitignore"), ".codex/hooks.json\n").unwrap();
+    fn gitignored_workspace(home: &Path) -> std::path::PathBuf {
+        let workspace = home.join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        git2::Repository::init(&workspace).unwrap();
+        std::fs::write(workspace.join(".gitignore"), ".codex/hooks.json\n").unwrap();
         workspace
     }
 
@@ -994,27 +995,37 @@ mod tests {
         assert_eq!(probe(&document, &script).unwrap(), FragmentState::Ambiguous);
     }
 
-    #[test]
-    fn metadata_helper_drift_requires_reconciliation() {
+    #[tokio::test]
+    async fn metadata_helper_drift_requires_reconciliation() {
         use crate::harness::integration::IntegrationRegistration;
-        let workspace = gitignored_workspace();
-        let source = tempfile::tempdir().unwrap();
-        let home = tempfile::tempdir().unwrap();
-        let _fake_home = FakeHome::set(home.path());
+        let Some(home) = crate::test_support::isolated_git_fixture::home(
+            "harness::integrations::codex::tests::metadata_helper_drift_requires_reconciliation",
+            "orkworks-reporter-git-",
+            "codex.rs",
+        )
+        .await
+        else {
+            return;
+        };
+        let workspace = gitignored_workspace(&home);
+        let source = home.join("source");
+        std::fs::create_dir(&source).unwrap();
         std::fs::write(
-            source.path().join(ReporterPlatform::current().asset_name()),
+            source
+                .as_path()
+                .join(ReporterPlatform::current().asset_name()),
             "reporter",
         )
         .unwrap();
-        std::fs::write(source.path().join("session-metadata.py"), "helper-v1").unwrap();
+        std::fs::write(source.as_path().join("session-metadata.py"), "helper-v1").unwrap();
         let resolver = ReporterAssetResolver {
-            source_dir: source.path().to_path_buf(),
-            stable_dir: home.path().join(".orkworks/hook-scripts"),
+            source_dir: source.as_path().to_path_buf(),
+            stable_dir: home.as_path().join(".orkworks/hook-scripts"),
         };
         let ctx = IntegrationContext {
-            workspace: workspace.path(),
+            workspace: workspace.as_path(),
             workspace_metadata: None,
-            orkworks_root: home.path(),
+            orkworks_root: home.as_path(),
             enabled: true,
             detected_tool: None,
             reporter_assets: &resolver,
@@ -1043,7 +1054,7 @@ mod tests {
                 IntegrationRegistration::Installed
             );
         }
-        std::fs::write(source.path().join("session-metadata.py"), "helper-v2").unwrap();
+        std::fs::write(source.as_path().join("session-metadata.py"), "helper-v2").unwrap();
         assert_eq!(
             HANDLER.status(&ctx).unwrap().registration,
             IntegrationRegistration::Drifted
@@ -1053,30 +1064,30 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn installed_session_start_command_delivers_api_only_instructions() {
+    #[tokio::test]
+    async fn installed_session_start_command_delivers_api_only_instructions() {
         use std::process::{Command, Stdio};
-        let workspace = gitignored_workspace();
-        let home = tempfile::Builder::new()
-            .prefix("metadata home '")
-            .tempdir()
-            .unwrap();
-        let _fake_home = FakeHome::set(home.path());
+        let Some(home) = crate::test_support::isolated_git_fixture::home(
+            "harness::integrations::codex::tests::installed_session_start_command_delivers_api_only_instructions",
+            "metadata home '",
+            "codex.rs",
+        ).await else { return; };
+        let workspace = gitignored_workspace(&home);
         let resolver = ReporterAssetResolver {
             source_dir: Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts"),
-            stable_dir: home.path().join(".orkworks/hook-scripts"),
+            stable_dir: home.as_path().join(".orkworks/hook-scripts"),
         };
         let ctx = IntegrationContext {
-            workspace: workspace.path(),
+            workspace: workspace.as_path(),
             workspace_metadata: None,
-            orkworks_root: home.path(),
+            orkworks_root: home.as_path(),
             enabled: true,
             detected_tool: None,
             reporter_assets: &resolver,
         };
         HANDLER.install(&ctx).unwrap();
         let document: Value = serde_json::from_slice(
-            &std::fs::read(workspace.path().join(".codex/hooks.json")).unwrap(),
+            &std::fs::read(workspace.as_path().join(".codex/hooks.json")).unwrap(),
         )
         .unwrap();
         let command = document["hooks"]["SessionStart"][0]["hooks"][0]["command"]
@@ -1088,7 +1099,7 @@ mod tests {
         ] {
             let mut child = Command::new("bash")
                 .args(["-c", command])
-                .env("HOME", home.path())
+                .env("HOME", home.as_path())
                 .env_remove("ORKWORKS_SESSION_METADATA_API_VERSION")
                 .env_remove("ORKWORKS_SESSION_STORAGE_PROTOCOL")
                 .env(marker, version)
@@ -1133,28 +1144,32 @@ mod tests {
             .is_file());
     }
 
-    #[test]
-    fn install_reconciles_a_stale_reporter_even_when_the_hook_bundle_is_installed() {
-        let workspace = gitignored_workspace();
-        let source = tempfile::tempdir().unwrap();
-        let home = tempfile::tempdir().unwrap();
-        let _fake_home = FakeHome::set(home.path());
+    #[tokio::test]
+    async fn install_reconciles_a_stale_reporter_even_when_the_hook_bundle_is_installed() {
+        let Some(home) = crate::test_support::isolated_git_fixture::home(
+            "harness::integrations::codex::tests::install_reconciles_a_stale_reporter_even_when_the_hook_bundle_is_installed",
+            "orkworks-reporter-git-",
+            "codex.rs",
+        ).await else { return; };
+        let workspace = gitignored_workspace(&home);
+        let source = home.join("source");
+        std::fs::create_dir(&source).unwrap();
         let asset_name = ReporterPlatform::current().asset_name();
-        let source_asset = source.path().join(asset_name);
+        let source_asset = source.as_path().join(asset_name);
         std::fs::write(&source_asset, "current reporter\n").unwrap();
         std::fs::write(
-            source.path().join("session-metadata.py"),
+            source.as_path().join("session-metadata.py"),
             "current helper\n",
         )
         .unwrap();
         let resolver = ReporterAssetResolver {
-            source_dir: source.path().to_path_buf(),
-            stable_dir: home.path().join(".orkworks/hook-scripts"),
+            source_dir: source.as_path().to_path_buf(),
+            stable_dir: home.as_path().join(".orkworks/hook-scripts"),
         };
         let ctx = IntegrationContext {
-            workspace: workspace.path(),
+            workspace: workspace.as_path(),
             workspace_metadata: None,
-            orkworks_root: home.path(),
+            orkworks_root: home.as_path(),
             enabled: true,
             detected_tool: None,
             reporter_assets: &resolver,
