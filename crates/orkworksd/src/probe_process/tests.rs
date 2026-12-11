@@ -328,6 +328,7 @@ mod unix {
             command.process_group(0);
             let child = command.spawn().unwrap();
             let mut owner = Owner {
+                custody: None,
                 child,
                 cleanup: Some(CleanupState::PendingExit),
                 reaped: false,
@@ -370,6 +371,7 @@ mod unix {
             command.process_group(0);
             let child = command.spawn().unwrap();
             let mut owner = Owner {
+                custody: None,
                 child,
                 cleanup: Some(CleanupState::PendingExit),
                 reaped: false,
@@ -573,6 +575,7 @@ mod unix {
             .spawn()
             .unwrap();
         let owner = Arc::new(Mutex::new(Owner {
+            custody: None,
             child,
             cleanup: None,
             reaped: false,
@@ -620,6 +623,7 @@ mod unix {
         let mut child = shell("exit 0", dir.path()).spawn().unwrap();
         child.wait().unwrap();
         let mut owner = Owner {
+            custody: None,
             child,
             cleanup: Some(CleanupState::Accepted),
             reaped: false,
@@ -640,6 +644,7 @@ mod unix {
         let mut child = shell("exit 0", dir.path()).spawn().unwrap();
         child.wait().unwrap();
         let mut owner = Owner {
+            custody: None,
             child,
             cleanup: None,
             reaped: false,
@@ -660,6 +665,7 @@ mod unix {
         let child = cmd.spawn().unwrap();
         let service = ProbeService::new().unwrap();
         let mut owner = Owner {
+            custody: None,
             child,
             cleanup: None,
             reaped: false,

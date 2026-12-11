@@ -48,8 +48,16 @@ enum CleanupState {
     PendingExit,
 }
 
+/// A caller may attach lifetime-only custody to an already authorized
+/// probe. It follows the existing native owner, never alters admission,
+/// command arguments, timeout or cancellation policy.
+pub(crate) trait ProbeCustody: Send + Sync {
+    fn cleanup_unconfirmed(&self);
+}
+
 struct Owner {
     child: Child,
+    custody: Option<Arc<dyn ProbeCustody>>,
     #[cfg(windows)]
     job: Option<crate::process_job::ProcessJob>,
     cleanup: Option<CleanupState>,
@@ -57,6 +65,15 @@ struct Owner {
     _permit: OwnedSemaphorePermit,
     #[cfg(test)]
     faults: Arc<tests::Faults>,
+}
+impl Drop for Owner {
+    fn drop(&mut self) {
+        if self.cleanup != Some(CleanupState::Accepted) || !self.reaped {
+            if let Some(custody) = &self.custody {
+                custody.cleanup_unconfirmed();
+            }
+        }
+    }
 }
 impl Owner {
     fn peek_exit(&self) -> io::Result<Option<bool>> {
@@ -162,6 +179,9 @@ impl Owner {
         };
         self.cleanup = Some(state);
         if state == CleanupState::Rejected {
+            if let Some(custody) = &self.custody {
+                custody.cleanup_unconfirmed();
+            }
             tracing::warn!(
                 stage = "probe_cleanup",
                 code = "unconfirmed",
@@ -347,7 +367,9 @@ impl ProbeService {
         policy: ProbePolicy,
         timeout: Duration,
     ) -> Result<CapturedOutput, ProbeError> {
-        let (output, _) = self.run_inner(command, policy, timeout, false).await?;
+        let (output, _) = self
+            .run_inner(command, policy, timeout, false, None)
+            .await?;
         Ok(output)
     }
 
@@ -357,7 +379,19 @@ impl ProbeService {
         policy: ProbePolicy,
         timeout: Duration,
     ) -> Result<(CapturedOutput, bool), ProbeError> {
-        self.run_inner(command, policy, timeout, true).await
+        self.run_allowing_failure_with_custody(command, policy, timeout, None)
+            .await
+    }
+
+    pub(crate) async fn run_allowing_failure_with_custody(
+        &self,
+        command: &mut Command,
+        policy: ProbePolicy,
+        timeout: Duration,
+        custody: Option<Arc<dyn ProbeCustody>>,
+    ) -> Result<(CapturedOutput, bool), ProbeError> {
+        self.run_inner(command, policy, timeout, true, custody)
+            .await
     }
 
     async fn run_inner(
@@ -366,6 +400,7 @@ impl ProbeService {
         policy: ProbePolicy,
         timeout: Duration,
         capture_exit_status: bool,
+        custody: Option<Arc<dyn ProbeCustody>>,
     ) -> Result<(CapturedOutput, bool), ProbeError> {
         let deadline = tokio::time::Instant::now() + timeout;
         if self.shared.closed.load(Ordering::Acquire) {
@@ -412,6 +447,7 @@ impl ProbeService {
         // Install the drop guard before any fallible post-spawn operation.
         let owner = Arc::new(Mutex::new(Owner {
             child,
+            custody,
             cleanup: None,
             reaped: false,
             _permit: permit,
@@ -627,6 +663,20 @@ pub(crate) async fn run_allowing_failure(
         .run_allowing_failure(command, policy, timeout)
         .await
 }
+pub(crate) async fn run_allowing_failure_with_custody(
+    command: &mut Command,
+    policy: ProbePolicy,
+    timeout: Duration,
+    custody: Option<Arc<dyn ProbeCustody>>,
+) -> Result<(CapturedOutput, bool), ProbeError> {
+    SERVICE
+        .get_or_init(|| ProbeService::new().map_err(|_| ()))
+        .as_ref()
+        .map_err(|_| ProbeError::Setup)?
+        .run_allowing_failure_with_custody(command, policy, timeout, custody)
+        .await
+}
+
 pub(crate) async fn shutdown() {
     // Publish a closed service even if no probe has initialized it yet. A
     // queued request reaching run during shutdown must not open fresh admission.

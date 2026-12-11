@@ -19,7 +19,10 @@ use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use std::time::Duration;
+
+type RemovalCustody = Option<Arc<crate::git_changes_owner::ManagedRemovalGuard>>;
 
 const GIT_WORKTREE_ADD_TIMEOUT: Duration = Duration::from_secs(30);
 const GIT_WORKTREE_CLEANUP_TIMEOUT: Duration = Duration::from_secs(20);
@@ -662,13 +665,22 @@ async fn run_git_raw(
     args: &[&str],
     timeout: Duration,
 ) -> Result<(Vec<u8>, Vec<u8>, bool), ProbeError> {
+    run_git_raw_with_custody(cwd, args, timeout, None).await
+}
+
+async fn run_git_raw_with_custody(
+    cwd: &Path,
+    args: &[&str],
+    timeout: Duration,
+    custody: RemovalCustody,
+) -> Result<(Vec<u8>, Vec<u8>, bool), ProbeError> {
     let mut command = Command::new("git");
     command
         .arg("-C")
         .arg(git_cli_path(cwd))
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0");
-    let (output, ok) = probe_process::run_allowing_failure(
+    let (output, ok) = probe_process::run_allowing_failure_with_custody(
         &mut command,
         ProbePolicy {
             max_bytes: MAX_GIT_OUTPUT_BYTES,
@@ -676,6 +688,7 @@ async fn run_git_raw(
             require_success: false,
         },
         timeout,
+        custody.map(|hold| hold as Arc<dyn probe_process::ProbeCustody>),
     )
     .await?;
     Ok((output.stdout, output.stderr, ok))
@@ -1569,13 +1582,20 @@ fn parse_porcelain_z(stdout: &[u8]) -> Result<Vec<(String, String)>, ManagedWork
 pub(crate) async fn inspect_and_remove_managed_worktree(
     workspace_path: &Path,
     record: &ManagedWorktreeRecord,
+    custody: Arc<crate::git_changes_owner::ManagedRemovalGuard>,
 ) -> CleanupOutcome {
     let Some(base_root) = orkworks_worktrees_root() else {
         return CleanupOutcome::RemovalFailed {
             note: "Could not resolve home directory for managed worktree cleanup.".into(),
         };
     };
-    inspect_and_remove_managed_worktree_in(&base_root, workspace_path, record).await
+    inspect_and_remove_managed_worktree_with_custody(
+        &base_root,
+        workspace_path,
+        record,
+        Some(custody),
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -1664,10 +1684,26 @@ pub(crate) async fn inspect_and_remove_managed_worktree_in(
     workspace_path: &Path,
     record: &ManagedWorktreeRecord,
 ) -> CleanupOutcome {
+    inspect_and_remove_managed_worktree_with_custody(
+        worktrees_base_root,
+        workspace_path,
+        record,
+        None,
+    )
+    .await
+}
+
+async fn inspect_and_remove_managed_worktree_with_custody(
+    worktrees_base_root: &Path,
+    workspace_path: &Path,
+    record: &ManagedWorktreeRecord,
+    custody: RemovalCustody,
+) -> CleanupOutcome {
     inspect_and_remove_managed_worktree_in_impl(
         worktrees_base_root,
         workspace_path,
         record,
+        custody,
         #[cfg(test)]
         None,
         #[cfg(test)]
@@ -1680,6 +1716,7 @@ async fn inspect_and_remove_managed_worktree_in_impl(
     worktrees_base_root: &Path,
     workspace_path: &Path,
     record: &ManagedWorktreeRecord,
+    custody: RemovalCustody,
     #[cfg(test)] mut trace: Option<&mut CleanupDiagnosticTrace>,
     #[cfg(test)] git_remove_behavior: CleanupGitRemoveBehavior,
 ) -> CleanupOutcome {
@@ -1689,6 +1726,7 @@ async fn inspect_and_remove_managed_worktree_in_impl(
         worktrees_base_root,
         workspace_path,
         record,
+        custody,
         #[cfg(test)]
         trace.as_deref_mut(),
         #[cfg(test)]
@@ -1952,15 +1990,17 @@ fn run_pre_status_check(
 
 async fn prune_missing_managed_worktree(
     workspace_path: &Path,
+    custody: RemovalCustody,
     #[cfg(test)] trace: &mut Option<&mut CleanupDiagnosticTrace>,
 ) -> CleanupOutcome {
     #[cfg(test)]
     let prune_started =
         CleanupDiagnosticTrace::enter_stage(trace, CleanupSubstage::GitWorktreePrune);
-    let prune_raw = run_git_raw(
+    let prune_raw = run_git_raw_with_custody(
         workspace_path,
         &["worktree", "prune"],
         GIT_WORKTREE_CLEANUP_TIMEOUT,
+        custody,
     )
     .await;
     #[cfg(test)]
@@ -1990,6 +2030,7 @@ async fn prune_missing_managed_worktree(
 
 async fn capture_worktree_status_entries(
     canonical_root: &Path,
+    custody: RemovalCustody,
     #[cfg(test)] trace: &mut Option<&mut CleanupDiagnosticTrace>,
 ) -> Result<Vec<(String, String)>, CleanupOutcome> {
     // Step 6c: git status covering tracked, untracked, AND ignored files.
@@ -1999,7 +2040,7 @@ async fn capture_worktree_status_entries(
     // subprocess output cap before allowlist classification runs.
     #[cfg(test)]
     let status_started = CleanupDiagnosticTrace::enter_stage(trace, CleanupSubstage::GitStatus);
-    let status_raw = run_git_raw(
+    let status_raw = run_git_raw_with_custody(
         canonical_root,
         &[
             "status",
@@ -2009,6 +2050,7 @@ async fn capture_worktree_status_entries(
             "-z",
         ],
         GIT_STATUS_TIMEOUT,
+        custody,
     )
     .await;
     #[cfg(test)]
@@ -2175,16 +2217,18 @@ fn delete_verified_managed_hooks(
 async fn run_git_worktree_remove(
     workspace_path: &Path,
     root_str: &str,
+    custody: RemovalCustody,
     #[cfg(test)] git_remove_behavior: CleanupGitRemoveBehavior,
 ) -> Result<(Vec<u8>, Vec<u8>, bool), ProbeError> {
     #[cfg(test)]
     {
         match git_remove_behavior {
             CleanupGitRemoveBehavior::Real => {
-                run_git_raw(
+                run_git_raw_with_custody(
                     workspace_path,
                     &["worktree", "remove", "--", root_str],
                     GIT_WORKTREE_CLEANUP_TIMEOUT,
+                    custody,
                 )
                 .await
             }
@@ -2193,10 +2237,11 @@ async fn run_git_worktree_remove(
     }
     #[cfg(not(test))]
     {
-        run_git_raw(
+        run_git_raw_with_custody(
             workspace_path,
             &["worktree", "remove", "--", root_str],
             GIT_WORKTREE_CLEANUP_TIMEOUT,
+            custody,
         )
         .await
     }
@@ -2219,6 +2264,7 @@ async fn handle_git_worktree_remove_failure(
     canonical_root: &Path,
     mut note: String,
     removed_hooks: Vec<RemovedManagedHook>,
+    custody: RemovalCustody,
     #[cfg(test)] trace: &mut Option<&mut CleanupDiagnosticTrace>,
 ) -> CleanupOutcome {
     if !removed_hooks.is_empty() {
@@ -2226,6 +2272,7 @@ async fn handle_git_worktree_remove_failure(
         let restore_hooks_started = std::time::Instant::now();
         let restore_root = canonical_root.to_path_buf();
         let restore_result = tokio::task::spawn_blocking(move || {
+            let _custody = custody;
             restore_removed_managed_hooks(&restore_root, &removed_hooks)
         })
         .await;
@@ -2324,6 +2371,7 @@ async fn classify_dirty_worktree_entries_stage(
 async fn delete_verified_managed_hooks_stage(
     canonical_root: &Path,
     hooks_to_delete: Vec<(PathBuf, String)>,
+    custody: RemovalCustody,
     #[cfg(test)] trace: &mut Option<&mut CleanupDiagnosticTrace>,
 ) -> Result<Vec<RemovedManagedHook>, CleanupOutcome> {
     // Clean: delete exact-matching managedHookFiles after final SHA-256 check,
@@ -2334,6 +2382,7 @@ async fn delete_verified_managed_hooks_stage(
         CleanupDiagnosticTrace::enter_stage(trace, CleanupSubstage::DeleteManagedHooks);
     let delete_root = canonical_root.to_path_buf();
     let delete_outcome = tokio::task::spawn_blocking(move || {
+        let _custody = custody;
         delete_verified_managed_hooks(&delete_root, hooks_to_delete)
     })
     .await;
@@ -2354,6 +2403,7 @@ async fn inspect_and_remove_managed_worktree_in_body(
     worktrees_base_root: &Path,
     workspace_path: &Path,
     record: &ManagedWorktreeRecord,
+    custody: RemovalCustody,
     #[cfg(test)] mut trace: Option<&mut CleanupDiagnosticTrace>,
     #[cfg(test)] git_remove_behavior: CleanupGitRemoveBehavior,
 ) -> CleanupOutcome {
@@ -2377,6 +2427,7 @@ async fn inspect_and_remove_managed_worktree_in_body(
         PreStatusCheck::NeedPrune => {
             return prune_missing_managed_worktree(
                 workspace_path,
+                custody.clone(),
                 #[cfg(test)]
                 &mut trace,
             )
@@ -2390,6 +2441,7 @@ async fn inspect_and_remove_managed_worktree_in_body(
 
     let entries = match capture_worktree_status_entries(
         &canonical_root,
+        custody.clone(),
         #[cfg(test)]
         &mut trace,
     )
@@ -2414,6 +2466,7 @@ async fn inspect_and_remove_managed_worktree_in_body(
     let removed_hooks = match delete_verified_managed_hooks_stage(
         &canonical_root,
         hooks.hooks_to_delete,
+        custody.clone(),
         #[cfg(test)]
         &mut trace,
     )
@@ -2430,6 +2483,7 @@ async fn inspect_and_remove_managed_worktree_in_body(
     let git_remove_raw = run_git_worktree_remove(
         workspace_path,
         &root_str,
+        custody.clone(),
         #[cfg(test)]
         git_remove_behavior,
     )
@@ -2444,6 +2498,7 @@ async fn inspect_and_remove_managed_worktree_in_body(
             &canonical_root,
             note,
             removed_hooks,
+            custody.clone(),
             #[cfg(test)]
             &mut trace,
         )
@@ -2470,13 +2525,21 @@ pub(crate) async fn rollback_unused_worktree(
     workspace_path: &Path,
     record: &ManagedWorktreeRecord,
     base_oid: &str,
+    custody: Arc<crate::git_changes_owner::ManagedRemovalGuard>,
 ) -> CleanupOutcome {
     let Some(base_root) = orkworks_worktrees_root() else {
         return CleanupOutcome::RemovalFailed {
             note: "Could not resolve home directory for managed worktree rollback.".into(),
         };
     };
-    rollback_unused_worktree_in(&base_root, workspace_path, record, base_oid).await
+    rollback_unused_worktree_with_custody(
+        &base_root,
+        workspace_path,
+        record,
+        base_oid,
+        Some(custody),
+    )
+    .await
 }
 
 pub(crate) async fn rollback_unused_worktree_in(
@@ -2485,13 +2548,36 @@ pub(crate) async fn rollback_unused_worktree_in(
     record: &ManagedWorktreeRecord,
     base_oid: &str,
 ) -> CleanupOutcome {
-    let outcome =
-        inspect_and_remove_managed_worktree_in(worktrees_base_root, workspace_path, record).await;
+    rollback_unused_worktree_with_custody(
+        worktrees_base_root,
+        workspace_path,
+        record,
+        base_oid,
+        None,
+    )
+    .await
+}
+
+async fn rollback_unused_worktree_with_custody(
+    worktrees_base_root: &Path,
+    workspace_path: &Path,
+    record: &ManagedWorktreeRecord,
+    base_oid: &str,
+    custody: RemovalCustody,
+) -> CleanupOutcome {
+    let outcome = inspect_and_remove_managed_worktree_with_custody(
+        worktrees_base_root,
+        workspace_path,
+        record,
+        custody.clone(),
+    )
+    .await;
     if outcome == CleanupOutcome::Removed {
         let ws = workspace_path.to_path_buf();
         let branch = record.branch.clone();
         let oid = base_oid.to_owned();
         let _ = tokio::task::spawn_blocking(move || {
+            let _custody = custody;
             delete_unused_branch_if_at_base(&ws, &branch, &oid)
         })
         .await;
@@ -3937,6 +4023,7 @@ mod tests {
             worktrees_base_root,
             workspace_path,
             record,
+            None,
             trace,
             git_remove_behavior,
         )

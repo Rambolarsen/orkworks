@@ -41,3 +41,10 @@ fetches through their coding tool. Captures are bounded and may explicitly omit
 large/binary/unsupported content. Worktree reads describe a capture interval,
 not an atomic filesystem transaction. Ephemeral snapshots require no persisted
 schema migration and can be removed with their routes/bridge/panel on rollback.
+
+## Amendment (2026-12-11)
+
+[ADR 0135](0135-explicit-extended-git-inspection.md) adds a separately
+requested longer Uncommitted operation and cancellation lifecycle. The
+ordinary read-only boundary and retrieval authority remain accepted;
+activation is separately gated.

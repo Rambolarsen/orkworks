@@ -714,6 +714,7 @@ export default function ApplicationShell(props: Props) {
         void preview.onOpenReview().catch(() => pushToast("error", "This document is no longer available for Review."));
       }} />;
     if (inspector === "changes") return <GitChangesPanel
+      backendReady={sourcesReady}
       key={`${workspaceGeneration}:${sessions.activeId}:${session?.repoRoot ?? ""}:${session?.worktreeBinding?.root ?? ""}:${session?.worktreeBinding?.commonDir ?? ""}:${changesRestoreHandoff.attemptKey}`}
       session={sessions.items.find(s => s.id === sessions.activeId) ?? null}
       restorePosition={changesRestoreHandoff.restorePosition}

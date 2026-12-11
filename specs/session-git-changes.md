@@ -282,6 +282,112 @@ state, with cooperative checks during enumeration/diff callbacks. The time
 budget is not a claim of hard preemption inside a library call. Failure to
 implement bounded, no-follow access is a blocker, not permission to weaken it.
 
+## Explicit extended Uncommitted inspection
+
+Owner approval on 2026-12-11 covers [#2989](https://github.com/Rambolarsen/orkworks/issues/2989)
+and the [reviewed design and native Phase A evidence](../docs/superpowers/specs/2026-12-11-explicit-extended-git-inspection-design.md).
+The owner accepted the measured directory-custody and single-worker
+occupancy cost for this explicit action. [ADR 0135](../docs/adr/0135-explicit-extended-git-inspection.md)
+adds the operation-scoped protocol to ADR 0091 without changing the
+existing read authority. Implementation is authorized; activation
+requires a separate owner decision after actual desktop/sidecar native
+qualification.
+
+Ordinary open, comparison/base selection and Refresh retain the
+five-second cooperative capture, as do Branch changes and selected
+commit inspection. Only a current eligible typed **Uncommitted** time
+stop with established exact subject and baseline identity offers
+**Inspect longer (60-second budget)**. An unrelated input, output,
+candidate or other non-time limit is not eligibility; a missing identity
+requires ordinary Refresh. Sidecar-advertised capability is required
+(initially qualified Windows only); absence or an older backend hides
+the action. No automatic retry, periodic capture or background warming.
+
+The action starts a fresh capture of the exact validated subject, not
+a continuation or union of earlier partial results. Disclose the longer
+slot occupancy and possible directory-rename delay. Show elapsed time
+without a percentage, **Cancel inspection**, and a distinct cancelling
+state until native work and cleanup actually finish. Show start and
+finish times. Completion/partial describes its own interval, not an
+atomic snapshot. Failure or cancellation may keep an older matching
+result labelled with its capture time; invalidation clears it. Partial
+or unavailable is never clean. Preserve terminal continuity and existing
+focus/reading-position rules.
+
+The narrow additive authenticated API is:
+
+- `POST /sessions/:id/git-changes/extended`: one opaque eligibility
+  receipt in the body; reserve the shared slot, consume the receipt,
+  record one admission clock and register the operation atomically,
+  then return 202 with a server-generated opaque operation ID. Busy
+  consumes nothing. No duration, path, revision or object-ID parameter.
+- `GET /sessions/:id/git-changes/extended/:operationId`: bounded
+  operation status and elapsed time; successful terminal status
+  references the published ordinary snapshot and returns its bounded
+  captured list. Observation initiates no new content scan.
+- `DELETE /sessions/:id/git-changes/extended/:operationId`: idempotently
+  request cooperative cancellation of the matching operation, returning
+  actual state; no repository or snapshot deletion.
+
+One receipt at most, expiring within five minutes, replaced by the next
+admitted ordinary capture and cleared on known owner invalidation. It
+binds workspace generation, registered session incarnation, effective
+worktree authority/source, canonical root and exact symbolic branch/ref or
+detached/unborn and HEAD identity. Matching only a display label or OID
+is insufficient. Reserve using bounded current in-memory identity
+checks; the admitted worker performs the sole native preflight after
+admission. It cannot retarget on change. IDs and receipts convey no
+independent filesystem authority. Missing/foreign/stale operations are
+explicitly unavailable. Exact ordinary patch-read revalidation remains.
+
+Extended inspection shares the single stable process-wide slot; no
+queue. Its one 60-second monotonic cooperative budget starts before
+blocking dispatch and includes subject resolution, setup, reads, render,
+final identity validation and publication disposition. Preserve all
+existing non-time limits and source authority. Cancellation, time or
+invalidation stops further source traversal at cooperative boundaries;
+blocked native calls are not preempted. Time can finalize already
+captured material with bounded final identity checks as explicit partial
+or unavailable, never complete after expiry. Cancellation/invalidation
+winning before publication inserts no new snapshot; cancellation after
+valid publication reports the actual terminal outcome. The slot remains
+occupied until native and scratch cleanup, including across workspace
+adoption/cache invalidation. Final native identity checks run outside
+the owner fence; publication atomically verifies the matching operation,
+owner generation/binding witness and cancellation under the shared
+invalidation fence. Known A-to-B-to-A binding changes invalidate even
+when paths match again; unrelated attention and ordinary worktree edits
+do not. Externally changed-and-restored refs between checks are not
+promised detectable. Managed-worktree removal is a known owner
+transition: retain its invalidation guard through actual off-lock
+mutations and supervised process cleanup, including caller cancellation.
+New inspection admission can report busy during that transition. An
+unconfirmed cleanup makes the matching root unavailable; fail closed
+if multiple unresolved roots exceed the bounded witness state. No
+native cleanup, removal authority or cancellation policy is changed.
+
+The current panel observes around once per second with at most one
+request in flight. Ten-second monotonic observation lease from admission
+or last valid observation bounds abandonment, including lost start
+response. Renew only an exact still-active unexpired operation; no
+revival or absolute deadline extension. Leaving Changes, selecting
+another comparison/session/workspace or losing transport requests
+cancel if the operation ID is known and fences late responses; lease
+expiry is the fallback. Owner invalidation also requests stop. One
+active operation and at most one terminal record, expiring within
+five minutes or replacement/invalidation. The terminal record references
+the ordinary two-snapshot/8 MiB store rather than copying patches;
+eviction requires Refresh. Keep normal Taskmaster analysis trigger
+unchanged; extended inspection never triggers another analysis.
+
+Before activation, qualify exact authenticated sidecar and desktop
+lifecycle, including old-backend compatibility, busy and cancellation
+races, lease expiry, scope/identity/receipt invalidation, truthful
+outcomes and focus/terminal continuity. Repeat the native known-result
+and editing-interference checks in both build profiles and both
+representative fixture sizes/layouts. Source support does not establish
+published-install availability.
+
 ## Identity, freshness and lifecycle
 
 Use request generations in the renderer. Clear old results synchronously when

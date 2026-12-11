@@ -198,3 +198,5 @@ See [ADR 0001](./0001-record-architecture-decisions.md) for the rationale.
 - [Protect Codex review probes with an administrator provisioned executable](0132-protected-codex-review-executable.md) — Accepted administrator provisioned boot-volume custody for dormant qualification under #2353.
 
 - [Keep Agent Host observation synthetic until native qualification](0134-dormant-agent-host-observation.md) — Accepted test-only pinned protocol observer for #2495; no product or native activation.
+
+- [Keep extended Git inspection explicit and operation-scoped](0135-explicit-extended-git-inspection.md) — Accepted additive #2989 protocol; implementation approved, activation gated.

@@ -589,11 +589,20 @@ net line totals from the captured blobs; their text
 shares the existing per-file and aggregate display budgets. `git_changes_fs.rs` anchors worktree traversal
 without following symlinks. Built-in EOL policy in `git_changes_eol.rs` resolves
 only bounded control copies in the private repository, preserving index fallback;
-source attribute/ignore files never enter libgit2 filesystem readers. The Git-context cache owns ephemeral snapshot and
-capture-admission handles; workspace adoption replaces them to invalidate old
-requests, independently of ordinary Git-context polling. Electron main exposes
-only the Changes-specific preload request and retains the desktop credential
-and backend-generation fence. See [ADR 0091](../adr/0091-read-only-session-git-changes.md).
+source attribute/ignore files never enter libgit2 filesystem readers.
+`git_changes_owner.rs` owns the stable process-wide admission slot and bounded
+ephemeral snapshots, independently of ordinary Git-context polling. Workspace
+or registered-source invalidation clears matching result authority without
+releasing an occupied slot before native work and cleanup return; managed-root
+removal is fenced against that custody. The additive authenticated extended
+operation routes use a typed ordinary time-stop receipt, exact subject/ref
+witness, bounded observation lease and cooperative cancellation. The longer
+inspection capability remains dormant pending the activation gate in
+[ADR 0135](../adr/0135-explicit-extended-git-inspection.md); ordinary
+comparisons retain their existing time and non-time limits. Electron main
+exposes only the Changes-specific preload request and retains the desktop
+credential and backend-generation fence. See
+[ADR 0091](../adr/0091-read-only-session-git-changes.md).
 The renderer presents Changes in the central utility host with a filterable file
 list and unified/split diff under [ADR 0101](../adr/0101-main-window-git-changes.md).
 It reuses transient destination state; persisted Terminal/Review navigation and

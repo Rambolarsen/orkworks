@@ -9,7 +9,7 @@ if (process.versions.electron) {
     elapsedMs: Math.round(performance.now() - started), stage,
   }));
   progress('importing Electron');
-  const { app, BrowserWindow } = await import('electron');
+  const { app, BrowserWindow, ipcMain } = await import('electron');
   app.on('window-all-closed', () => {});
   app.on('will-quit', () => progress('app will-quit'));
   app.on('quit', (_event, code) => progress(`app quit: ${code}`));
@@ -19,7 +19,26 @@ if (process.versions.electron) {
   progress('waiting for app ready');
   app.whenReady().then(async () => {
     progress('creating window');
-    const win = new BrowserWindow({ show: false, width: 1280, height: 700 });
+    const nativeChanges = process.env.ORKWORKS_SHELL_SCENARIO === 'app-review-extended-native';
+    const nativeReads = [];
+    const win = new BrowserWindow({ show: false, width: 1280, height: 700,
+      ...(nativeChanges ? {webPreferences:{preload:process.env.ORKWORKS_EXTENDED_NATIVE_PRELOAD,contextIsolation:true, sandbox:true}} : {}) });
+    if (nativeChanges) {
+      const { readGitChanges } = await import('../electron/gitChanges.ts');
+      const base = process.env.ORKWORKS_EXTENDED_NATIVE_BASE;
+      const token = process.env.ORKWORKS_EXTENDED_NATIVE_TOKEN;
+      assert.match(base, /^http:\/\/127\.0\.0\.1:\d+$/);
+      assert.ok(token);
+      // Test-only bridge: actual production transport; credentials stay in main.
+      ipcMain.handle('fixture:read-git-changes', async (event, request) => {
+        assert.equal(event.sender.id, win.webContents.id);
+        assert.equal(request.sessionId, 'created');
+        const started = performance.now();
+        const result = await readGitChanges(base, request, token, fetch, AbortSignal.timeout(70000), 1);
+        nativeReads.push({request, result, elapsedMs:Math.round(performance.now()-started)});
+        return result;
+      });
+    }
     win.webContents.on('console-message', event => {
       console.error('Renderer console:', event.message);
     });
@@ -37,9 +56,9 @@ if (process.versions.electron) {
       try { return await win.webContents.executeJavaScript(sanitized); }
       catch (error) { throw new Error(`Renderer evaluation failed: ${source}`, { cause: error }); }
     };
-    const waitFor = async (source) => {
+    const waitFor = async (source, timeoutMs = 5000) => {
       progress(`waitFor: ${source.slice(0, 200)}`);
-      const deadline = Date.now() + 5000;
+      const deadline = Date.now() + timeoutMs;
       while (Date.now() < deadline) {
         if (await evaluate(source, false)) return;
         await new Promise(resolve => setTimeout(resolve, 10));
@@ -2238,6 +2257,107 @@ if (process.versions.electron) {
         assert.equal(await evaluate('!!document.querySelector("[data-shell-region=rail]")'),false);
         await click('sessions');
         await waitFor('document.getElementById("sessions-list")===document.activeElement');
+        assert.deepEqual(await evaluate('fixture.errors'),[]);
+        return;
+      } else if (scenario === 'app-review-extended-native') {
+        await waitFor('fixture.runtime()?.terminal.element?.isConnected');
+        const sockets = await evaluate('fixture.socketCount');
+        await click('details');
+        await waitFor('document.querySelector("[data-review-changes]")');
+        await evaluate('document.querySelector("[data-review-changes]").click()');
+        await waitFor('document.querySelector("[data-git-extended-start]")', 15000);
+        const normal = nativeReads.find(entry=>entry.request.kind==='capture');
+        assert.equal(normal?.request.comparison,'uncommitted');
+        assert.equal(normal.result.extendedEligibility?.reason,'timeBudget','genuine ordinary typed time stop required');
+        assert.ok(normal.result.partial === true || normal.result.kind === 'captureUnavailable');
+        assert.match(await evaluate('document.querySelector(".git-changes").textContent'),/directory rename/i);
+        await evaluate('document.querySelector("[data-git-extended-start]").click()');
+        await waitFor('document.querySelector("[data-git-extended-status]")?.textContent.includes("seconds")', 15000);
+        await waitFor('document.querySelector("[data-git-extended-status]")?.textContent.includes("Finished") || document.querySelector(".git-changes-status [role=alert]")?.textContent.includes("refresh")', 65000);
+        const terminal = nativeReads.find(entry=>entry.result.kind==='extendedStatus' && !['running','cancelling'].includes(entry.result.status));
+        assert.ok(terminal, 'extended terminal outcome required');
+        assert.equal(terminal.result.status,'complete','first incomplete native result stops qualification');
+        assert.ok(terminal.result.elapsedMs < 60000,'admission through owner publication must fit budget');
+        assert.match(await evaluate('document.querySelector("[data-git-extended-status]").textContent'),/complete.*Started.*Finished/i);
+        const capture = terminal.result.capture;
+        assert.equal(capture.partial,false);
+        assert.equal(capture.branch,'main');
+        const expected = process.env.ORKWORKS_EXTENDED_NATIVE_DIRTY === '1' ? [
+          ['a.txt','Modified',1,2,['+final','-one','-two']],
+          ['dir000/file00000.txt','Modified',1,1,['+changed','-generated line 0']],
+          ['new.txt','New',1,0,['+new']],
+        ] : [];
+        assert.deepEqual(capture.files.map(f=>[f.path,f.status,f.additions,f.deletions]),expected.map(f=>f.slice(0,4)));
+        for (const [path, status, added, deleted, lines] of expected) {
+          const file = capture.files.find(f=>f.path===path);
+          assert.equal(file.notice,null);
+          const fileSelector = '[...document.querySelectorAll(".git-changes-files button")].find(b=>b.getAttribute("aria-label").includes(' + javascriptLiteral(path) + '))';
+          await waitFor(fileSelector);
+          await evaluate(fileSelector+'.click()');
+          await waitFor('document.querySelector(".git-changes-patch")?.textContent.includes('+javascriptLiteral(lines[0].slice(1))+')');
+          const patch = nativeReads.findLast(entry=>entry.request.kind==='file' && entry.request.snapshotId===capture.snapshotId && entry.request.fileId===file.id);
+          assert.ok(patch,'renderer read exact published snapshot file');
+          assert.equal(patch.result.snapshotId,capture.snapshotId);
+          assert.equal(patch.result.fileId,file.id);
+          for (const line of lines) assert.ok(patch.result.patch.split(/\r?\n/).includes(line), 'native expected patch line');
+        }
+        if (!expected.length) await waitFor('document.querySelector(".git-changes-browser")?.textContent.includes("No net uncommitted changes against HEAD")');
+        assert.equal(await evaluate('fixture.socketCount'),sockets,'terminal remains attached');
+        assert.equal(await evaluate('!!document.querySelector("[data-git-extended-start]")'),false);
+        assert.deepEqual(await evaluate('fixture.errors'),[]);
+        console.log('extended-native-desktop '+JSON.stringify({normalMs:normal.elapsedMs,
+          normalStatus:normal.result.kind==='captureUnavailable'?'unavailable':'partial',
+          admissionMs:terminal.result.elapsedMs, changed:capture.files.length,
+          totals:[capture.files.reduce((n,f)=>n+f.additions,0),capture.files.reduce((n,f)=>n+f.deletions,0)],
+          observations:nativeReads.filter(entry=>entry.request.kind==='extendedObserve').length}));
+        return;
+      } else if (scenario === 'app-review-extended-changes') {
+        await waitFor('fixture.runtime()?.terminal.element?.isConnected');
+        const sockets = await evaluate('fixture.socketCount');
+        await click('details');
+        await waitFor('document.querySelector("[data-review-changes]")');
+        await evaluate('document.querySelector("[data-review-changes]").click()');
+        await waitFor('document.querySelector(".git-changes-patch")?.textContent.includes("working edit")');
+        assert.equal(await evaluate('!!document.querySelector("[data-git-extended-start]")'),false,'older backend does not offer extended action');
+        await evaluate('fixture.extendedEligible=true;document.querySelector("[data-git-refresh]").click()');
+        await waitFor('document.querySelector("[data-git-extended-start]")');
+        assert.match(await evaluate('document.querySelector(".git-changes").textContent'),/directory rename/i);
+        await evaluate('document.querySelector("[data-git-extended-start]").click()');
+        await waitFor('document.querySelector("[data-git-extended-status]")?.textContent.includes("seconds") && document.querySelector("[data-git-extended-cancel]")');
+        assert.equal(await evaluate('document.querySelector("[data-git-refresh]").disabled'),true);
+        await evaluate('fixture.changePatch="+longer edit";fixture.extendedTerminalStatus="complete"');
+        await waitFor('document.querySelector(".git-changes-patch")?.textContent.includes("longer edit")');
+        assert.match(await evaluate('document.querySelector("[data-git-extended-status]").textContent'),/complete.*Started.*Finished/i);
+        assert.equal(await evaluate('fixture.socketCount'),sockets,'terminal remains attached');
+        assert.equal(await evaluate('!!document.querySelector("[data-git-extended-start]")'),false);
+        await evaluate('fixture.extendedUnavailable=false;document.querySelector("[data-git-refresh]").click()');
+        await waitFor('document.querySelector("[data-git-extended-start]")');
+        await evaluate('document.querySelector("[data-git-extended-start]").click()');
+        await waitFor('document.querySelector("[data-git-extended-cancel]")');
+        await evaluate('document.querySelector("[data-git-extended-cancel]").click()');
+        await waitFor('document.querySelector("[data-git-extended-status]")?.textContent.includes("Cancelling")');
+        await evaluate('fixture.extendedTerminalStatus="cancelled"');
+        await waitFor('document.querySelector("[data-git-extended-status]")?.textContent.includes("cancelled")');
+        assert.match(await evaluate('document.querySelector(".git-changes-status").textContent'),/Showing capture from/);
+        await evaluate('fixture.extendedUnavailable=true;document.querySelector("[data-git-refresh]").click()');
+        await waitFor('document.querySelector("[data-git-extended-start]") && !document.querySelector(".git-changes-browser")');
+        await evaluate('fixture.deferExtendedStart=true;fixture.finishExtendedStart=null;document.querySelector("[data-git-extended-start]").click()');
+        await waitFor('!!fixture.finishExtendedStart');
+        await evaluate('(()=>{const s=document.querySelector("[data-git-comparison]");s.value="branch";s.dispatchEvent(new Event("change",{bubbles:true}))})()');
+        await waitFor('document.querySelector("[data-git-comparison]").value==="branch" && !document.querySelector("[data-git-extended-status]")');
+        await evaluate('fixture.deferExtendedStart=false;fixture.finishExtendedStart()');
+        await waitFor('fixture.extendedRequests.filter(r=>r.kind==="extendedCancel").length===2');
+        await evaluate('fixture.extendedUnavailable=false;(()=>{const s=document.querySelector("[data-git-comparison]");s.value="uncommitted";s.dispatchEvent(new Event("change",{bubbles:true}))})()');
+        await waitFor('document.querySelector("[data-git-extended-start]")');
+        await evaluate('document.querySelector("[data-git-extended-start]").click()');
+        await waitFor('document.querySelector("[data-git-extended-status]")?.textContent.includes("seconds")');
+        const capturesBeforeAuthorityChange=await evaluate('fixture.captureCount');
+        await evaluate('fixture.sessionList[0]={...fixture.sessionList[0],gitContextSource:"agent"}');
+        await waitFor('!document.querySelector("[data-git-extended-status]") && document.querySelector(".git-changes-status").textContent.includes("source changed")');
+        await waitFor('fixture.extendedRequests.filter(r=>r.kind==="extendedCancel").length===3');
+        assert.equal(await evaluate('fixture.captureCount'),capturesBeforeAuthorityChange,'source-only invalidation requires explicit Refresh');
+        assert.equal(await evaluate('fixture.extendedRequests.every(r=>r.backendGeneration===7)'),true);
+        assert.equal(await evaluate('fixture.socketCount'),sockets);
         assert.deepEqual(await evaluate('fixture.errors'),[]);
         return;
       } else if (scenario === 'app-review-changes') {
@@ -6635,7 +6755,7 @@ if (process.versions.electron) {
   const { tmpdir } = await import('node:os');
   const { join, resolve } = await import('node:path');
   const { build } = await import('esbuild');
-  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-card-inbox','recommendation-evidence-detail','recommendation-outcome-history','recommendation-action-dismiss','recommendation-action-dismiss-failed','app-review-branch-documents','app-review-round-trip','jump-to-session','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','peon-capture-inspector','app-skills-picker','app-workspace-picker-connecting','app-workspace-hook-notice','app-session-attention-alerts','app-session-auto-archive-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-active-save-queue','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-short-chrome','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-replay-cancel','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','app-creation-draft-recovery','app-creation-draft-late','app-creation-draft-budget','app-creation-draft-selection','app-creation-draft-predispatch','app-creation-draft-invalid','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-queued-arrows','sessions-browse','session-attention-filter','session-group-context','terminal-copy-context-menu','terminal-launch-color','terminal-warm-browse-fit','terminal-renderer-lifecycle','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','document-offline-switch','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
+  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-card-inbox','recommendation-evidence-detail','recommendation-outcome-history','recommendation-action-dismiss','recommendation-action-dismiss-failed','app-review-branch-documents','app-review-round-trip','jump-to-session','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','peon-capture-inspector','app-skills-picker','app-workspace-picker-connecting','app-workspace-hook-notice','app-session-attention-alerts','app-session-auto-archive-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','app-review-extended-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-active-save-queue','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-short-chrome','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-replay-cancel','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','app-creation-draft-recovery','app-creation-draft-late','app-creation-draft-budget','app-creation-draft-selection','app-creation-draft-predispatch','app-creation-draft-invalid','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-queued-arrows','sessions-browse','session-attention-filter','session-group-context','terminal-copy-context-menu','terminal-launch-color','terminal-warm-browse-fit','terminal-renderer-lifecycle','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','document-offline-switch','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope', ...(process.env.ORKWORKS_EXTENDED_NATIVE_BASE ? ['app-review-extended-native'] : [])]) test('fixed shell: '+scenario, async () => {
     const require = createRequire(import.meta.url);
     const root = fileURLToPath(new URL('../', import.meta.url));
     const directory = mkdtempSync(join(tmpdir(), 'orkworks-shell-'));
@@ -6778,6 +6898,27 @@ if (process.versions.electron) {
           window.orkworks.unpinWorkspacePath=async()=>({pinned:[],recent:['/tmp/test','/tmp/other'],diagnostic:null});
           window.orkworks.forgetWorkspacePath=async()=>({pinned:[],recent:['/tmp/test'],diagnostic:null});
           window.orkworks.readGitChanges=async request=>{
+            if(request.kind.startsWith('extended')){
+              (fixture.extendedRequests??=[]).push(request);
+              if(request.kind==='extendedStart'){
+                fixture.extendedCounter=(fixture.extendedCounter||0)+1;
+                fixture.extendedTerminalStatus=null;
+                fixture.extendedCancelRequested=false;
+                const operationId='e68d33e6-a352-4f4c-9690-'+String(fixture.extendedCounter).padStart(12,'0');
+                if(fixture.deferExtendedStart)await new Promise(resolve=>fixture.finishExtendedStart=resolve);
+                return {kind:'extendedStart',operationId,backendGeneration:request.backendGeneration};
+              }
+              if(request.kind==='extendedCancel')fixture.extendedCancelRequested=true;
+              const status=fixture.extendedTerminalStatus||(fixture.extendedCancelRequested?'cancelling':'running');
+              const snapshotId=status==='complete'?'a0000000-0000-4000-8000-000000000001':null;
+              const view={kind:'extendedStatus',operationId:request.operationId,backendGeneration:request.backendGeneration,status,
+                elapsedMs:1250,startedAt:'2026-12-11T00:00:00Z',finishedAt:status==='running'||status==='cancelling'?null:'2026-12-11T00:00:01Z',snapshotId};
+              if(status==='complete'){
+                const {extendedEligibility:_,...old}=fixture.lastOrdinaryCapture;
+                view.capture={...old,snapshotId,partial:false,notice:null,capturedAt:'2026-12-11T00:00:01Z'};
+              }
+              return view;
+            }
             if(request.kind==='bases'){if(fixture.deferBases)await new Promise(resolve=>fixture.finishBases=resolve);const refs=fixture.baseRefs||['refs/heads/main','refs/heads/release'];return {refs,defaultRef:refs[0]||null,limited:false,unavailableReason:null};}
             const branchName=fixture.currentBranch||fixture.branch||'feature';
             const branchCommits=branchName==='feature-two'
@@ -6845,8 +6986,17 @@ if (process.versions.electron) {
             if(fixture.omitOtherFile)result.files=result.files.filter(f=>f.id!=='other-file');
             if(fixture.emptyChanges)result.files=[];
             if(fixture.deferChanges)await new Promise(resolve=>fixture.finishChanges=resolve);
+            if(fixture.extendedEligible&&request.comparison==='uncommitted'){
+              result.partial=true;result.notice='Ordinary inspection reached its time budget.';
+              result.extendedEligibility={reason:'timeBudget',budgetSeconds:60,receipt:'8d9ae43d-8586-4087-81de-891453d92a41',backendGeneration:7};
+              fixture.lastOrdinaryCapture=result;
+              if(fixture.extendedUnavailable)return {kind:'captureUnavailable',error:'Inspection unavailable.',extendedEligibility:result.extendedEligibility};
+            }
             return result;
           };
+          if (${javascriptLiteral(scenario)}==='app-review-extended-native') {
+            window.orkworks.readGitChanges = request => window.nativeGitChanges.read(request);
+          }
           fixture.noticeCommands=[];fixture.preferenceWrites=0;fixture.preferenceReads=0;fixture.rebuildCalls=0;fixture.resetCalls=0;fixture.cancelRebuild=true;
           fixture.snapshot={preferences:{sessionsWidth:240,inspectorWidth:320,sessionsVisible:true,density:'low'},revision:0,diagnostic:${javascriptLiteral(scenario)}==='preferences-recovery'?'corrupt_record':null};
           Object.assign(window.orkworks,{
@@ -6862,6 +7012,9 @@ if (process.versions.electron) {
             if(${javascriptLiteral(scenario)}==='app-review-terminal-links')fixture.plan='# Clicked document';fixture.savedSurface=${javascriptLiteral(scenario)}.includes('restore')||${javascriptLiteral(scenario)}==='app-review-opening-navigation'?'review':'terminal';
             const reviewSession=id=>({id,label:id,harness:'generic-shell',harnessId:'generic-shell',lifecycle:'alive',status:'running',cwd:'/tmp/test',created_at:'2026-10-13T10:00:00Z',memoryState:'live',resumeStrategy:'none',hasOpenablePlan:true,repoRoot:'/tmp/test',branch:'feature'});
             fixture.sessionList=${javascriptLiteral(scenario)}.startsWith('app-review')||${javascriptLiteral(scenario)}==='app-startup-composer'?[reviewSession('created'),reviewSession('other')]:[];
+            if (${javascriptLiteral(scenario)}==='app-review-extended-native') {
+              Object.assign(fixture.sessionList[0],{cwd:${javascriptLiteral(process.env.ORKWORKS_EXTENDED_NATIVE_ROOT ?? '')},repoRoot:${javascriptLiteral(process.env.ORKWORKS_EXTENDED_NATIVE_ROOT ?? '')},branch:'main',gitContextSource:'launch'});
+            }
             if(${scenario === 'app-review-branch-documents' || scenario === 'app-review-round-trip'})for(const session of fixture.sessionList)session.planDocuments={branch:'feature',sharedSessions:2,steps:[{kind:'design',title:'Design document',available:true,pinned:false,source:'git_history',selectionId:'d'.repeat(64)},{kind:'implementation',title:'Implementation document',available:true,pinned:${scenario === 'app-review-round-trip'},source:'agent_reported',selectionId:'a'.repeat(64)}]};
             if(${scenario === 'app-review-round-trip'})fixture.currentImplementation='# Pinned Implementation Plan\\n\\n'+Array.from({length:30},(_,i)=>'Requirement '+(i+1)+': Detailed acceptance requirement text that wraps cleanly across multiple lines when the desktop window is narrowed from wide to compact layout for keyboard review round trips.').join('\\n\\n');
             if (${['app-session-attention-alerts', 'app-session-auto-archive-alerts', 'app-session-alert-resume-warning'].includes(scenario)}) {
@@ -7440,18 +7593,28 @@ if (process.versions.electron) {
       const env = { ...process.env, ORKWORKS_SHELL_FIXTURE: fixture, ORKWORKS_SHELL_SCENARIO: scenario, ORKWORKS_SHELL_PROFILE: join(directory, 'profile') };
       if (replayArtifacts) env.ORKWORKS_REPLAY_ARTIFACT_DIR = replayArtifacts;
       else delete env.ORKWORKS_REPLAY_ARTIFACT_DIR;
+      if (scenario === 'app-review-extended-native') {
+        const preload = join(directory,'qualification-preload.cjs');
+        writeFileSync(preload, "const {contextBridge,ipcRenderer}=require('electron');contextBridge.exposeInMainWorld('nativeGitChanges',{read:request=>ipcRenderer.invoke('fixture:read-git-changes',request)});");
+        env.ORKWORKS_EXTENDED_NATIVE_PRELOAD = preload;
+      }
       delete env.ELECTRON_RUN_AS_NODE;
       const args = [fileURLToPath(import.meta.url)];
       if (process.platform === 'linux') args.unshift('--no-sandbox');
       const headlessLinux = process.platform === 'linux' && !env.DISPLAY;
       if (headlessLinux) args.unshift('-a', electron);
       const result = await runShellSubprocess(headlessLinux ? 'xvfb-run' : electron, args,
-        { env, timeout: 30000, logDir: directory, windowsHide: true });
+        { env, timeout: scenario === 'app-review-extended-native' ? 100000 : 30000, logDir: directory, windowsHide: true });
       if (replayArtifacts) {
         writeFileSync(join(replayArtifacts, 'subprocess.log'), [result.error?.stack, result.stdout, result.stderr].filter(Boolean).join('\n'));
         console.log('Replay artifacts:', replayArtifacts);
       }
       assertShellSubprocess(result);
+      if (scenario === 'app-review-extended-native') {
+        const evidence = result.stdout.split(/\r?\n/).find(line=>line.startsWith('extended-native-desktop '));
+        assert.ok(evidence,'native desktop evidence must be present');
+        console.log(evidence);
+      }
     } finally {
       rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }

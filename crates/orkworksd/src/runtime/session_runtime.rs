@@ -3439,7 +3439,7 @@ async fn run_session_runtime(
     // the process's live cwd (issue #241) rather than trusting the frozen
     // launch-time cwd forever.
     if let Some(pid) = child.process_id() {
-        state.session_pids.lock().unwrap().insert(id.clone(), pid);
+        state.set_git_location_pid(&id, pid);
     }
     let startup_grace_ends_at = tokio::time::Instant::now() + STARTUP_ATTENTION_GRACE;
     // The PTY has spawned; keep deletion checks ahead of terminal I/O setup.

@@ -1,7 +1,7 @@
 import { gitLocationLabel } from "../gitLocationLabel";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { SessionInfo } from "../api";
-import type { GitChangeBases, GitChangesCapture, GitComparison, GitFilePatch } from "../gitChangesTypes";
+import type { GitChangeBases, GitChangesCapture, GitComparison, GitFilePatch, GitExtendedEligibility } from "../gitChangesTypes";
 import { type BranchCommitCache, commitOptionLabel, comparisonBaselineLabel, comparisonKey, isCaptureMatchingSelection, isPatchMatchingCapture, selectActiveBranchCommits, shortOid } from "../gitChangesCommit";
 import {
   captureDiffAnchor,
@@ -14,6 +14,7 @@ import {
   type ChangesReadingPosition,
   type DiffReadingAnchor,
 } from "../reviewRoundTrip";
+import { startExtendedInspection, validExtendedEligibility, type ExtendedInspectionUpdate } from "../gitChangesExtended";
 import { RefreshCw, GitBranch, Search } from "lucide-react";
 import GitDiff from "./GitDiff";
 
@@ -21,6 +22,7 @@ const message = (e: unknown) => e instanceof Error ? e.message : "Changes unavai
 
 interface GitChangesPanelProps {
   session: SessionInfo | null;
+  backendReady?: boolean;
   restorePosition?: ChangesReadingPosition | null;
   initialResetNotice?: string | null;
   onCaptureRef?: (capture: (() => ChangesReadingPosition | null) | null) => void;
@@ -29,6 +31,7 @@ interface GitChangesPanelProps {
 
 export default function GitChangesPanel({
   session,
+  backendReady = true,
   restorePosition = null,
   initialResetNotice = null,
   onCaptureRef,
@@ -47,7 +50,9 @@ export default function GitChangesPanel({
   const [refresh, setRefresh] = useState(0);
   const [filter, setFilter] = useState(() => restorePosition?.filter ?? "");
   const [diffMode, setDiffMode] = useState<"unified" | "split">(() => restorePosition?.diffMode ?? "unified");
-  const [state, setState] = useState<{ key: string; capture: GitChangesCapture | null; error: string | null; loading: boolean } | null>(null);
+  const [state, setState] = useState<{ key: string; capture: GitChangesCapture | null; error: string | null; loading: boolean; eligibility?: GitExtendedEligibility; sourceScope: string } | null>(null);
+  const [extendedUi, setExtendedUi] = useState<{ scope: string; update: ExtendedInspectionUpdate } | null>(null);
+  const controllerRef = useRef<{ scope: string; controller: ReturnType<typeof startExtendedInspection> } | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [allowEmptySelection, setAllowEmptySelection] = useState(false);
   const [roundTripNotice, setRoundTripNotice] = useState<string | null>(() => initialResetNotice ?? null);
@@ -64,10 +69,19 @@ export default function GitChangesPanel({
   const sessionBranchRef = useRef(sessionBranch);
   sessionBranchRef.current = sessionBranch;
   const prevBranch = useRef(sessionBranch);
+  const branchChanged = prevBranch.current !== sessionBranch;
   const comparisonBase = comparison === "branch" ? baseRef : "";
   const comparisonCommit = comparison === "branch" ? commitOid : "";
   const key = comparisonKey(comparison, comparisonBase, comparisonCommit);
-  const current = state?.key === key ? state : null;
+  const scope = JSON.stringify([session?.id, session?.created_at, session?.cwd, session?.gitContextSource, sessionBranch, session?.repoRoot,
+    session?.worktreeBinding?.root, session?.worktreeBinding?.commonDir, key, backendReady]);
+  const scopeRef = useRef(scope);
+  scopeRef.current = scope;
+  const current = backendReady && state?.key === key && state.sourceScope === scope ? state : null;
+  const extended = extendedUi?.scope === scope ? extendedUi.update : null;
+  const extendedActive = extended?.phase === "starting" || extended?.phase === "cancelling" ||
+    (extended?.phase === "observed" && ["running", "cancelling"].includes(extended.view.status));
+  const extendedView = extended?.phase === "observed" || extended?.phase === "cancelling" ? extended.view : undefined;
   const capture = current?.capture;
   const activeCommits = selectActiveBranchCommits(comparison, comparisonBase, sessionBranch, branchCommits);
   const file = allowEmptySelection && !selected
@@ -82,6 +96,27 @@ export default function GitChangesPanel({
   liveCaptureRef.current = { capture, comparisonBase, comparisonCommit, filter, diffMode, file, text };
 
   useEffect(() => { heading.current?.focus({ preventScroll: true }); }, []);
+
+  useEffect(() => {
+    setExtendedUi(old => old?.scope === scope ? old : null);
+    setState(old => {
+      if (!backendReady) return null;
+      if (!old || old.sourceScope === scope) return old;
+      return old.key === key ? {key, sourceScope: scope, capture: null, loading: false,
+        error: "Inspection source changed; refresh."} : null;
+    });
+    if (!backendReady) {
+      setPatch(null);
+      setBases(null);
+      setBaseError(null);
+    }
+    return () => {
+      if (controllerRef.current?.scope === scope) {
+        controllerRef.current.controller.dispose();
+        controllerRef.current = null;
+      }
+    };
+  }, [scope, backendReady]);
 
   useEffect(() => {
     if (!onCaptureRef) return;
@@ -125,7 +160,7 @@ export default function GitChangesPanel({
     }
   }, [sessionBranch, comparison]);
   useEffect(() => {
-    if (!session) return;
+    if (!session || !backendReady) return;
     let active = true;
     window.orkworks.readGitChanges({ sessionId: session.id, kind: "bases" }).then(result => {
       if (!active) return;
@@ -154,13 +189,18 @@ export default function GitChangesPanel({
       }
     }).catch(e => { if (active) setBaseError(message(e)); });
     return () => { active = false; };
-  }, [session?.id, refresh]);
+  }, [session?.id, refresh, backendReady]);
 
   useEffect(() => {
-    if (!session || (comparison === "branch" && !comparisonBase)) return;
+    if (!session || !backendReady || (comparison === "branch" && (!comparisonBase || branchChanged))) return;
     let active = true;
     const requestBranch = sessionBranchRef.current;
-    setState(old => ({ key, capture: old?.key === key ? old.capture : null, error: null, loading: true }));
+    const requestScope = scope;
+    setState(old => ({
+      key, capture: old?.key === key && old.sourceScope === requestScope ? old.capture : null,
+      error: null, loading: true,
+      sourceScope: requestScope,
+    }));
     window.orkworks.readGitChanges({
       sessionId: session.id,
       kind: "capture",
@@ -168,8 +208,19 @@ export default function GitChangesPanel({
       ...(comparison === "branch" ? { baseRef: comparisonBase } : {}),
       ...(comparison === "branch" && comparisonCommit ? { commitOid: comparisonCommit } : {}),
     }).then(result => {
-      if (!active) return;
+      if (!active || scopeRef.current !== requestScope) return;
+      if ("kind" in result && result.kind === "captureUnavailable") {
+        // No new capture means no evidence tying an older snapshot to the receipt.
+        if (comparison !== "uncommitted" || scopeRef.current !== requestScope || !validExtendedEligibility(result.extendedEligibility)) {
+          throw new Error(result.error);
+        }
+        setState({key, capture: null,
+          error: result.error, loading: false, eligibility: result.extendedEligibility, sourceScope: requestScope});
+        return;
+      }
       const c = result as GitChangesCapture;
+      const eligibility = comparison === "uncommitted" && scopeRef.current === requestScope && validExtendedEligibility(c.extendedEligibility)
+        ? {eligibility: c.extendedEligibility} : {};
       if (!isCaptureMatchingSelection(c, session.id, comparison, comparisonBase, comparisonCommit)) {
         throw new Error("Inspection source changed; refresh.");
       }
@@ -196,7 +247,7 @@ export default function GitChangesPanel({
           setSelected(null);
           return;
         }
-        setState({ key, capture: c, error: null, loading: false });
+        setState({ key, capture: c, error: null, loading: false, sourceScope: requestScope, ...eligibility });
         setSelected(c.files[0]?.path ?? null);
         return;
       }
@@ -204,7 +255,7 @@ export default function GitChangesPanel({
       if (comparison === "branch") {
         setBranchCommits({ baseRef: comparisonBase, sessionBranch: requestBranch, commits: c.commits ?? [], limited: Boolean(c.commitsLimited) });
       }
-      setState({ key, capture: c, error: null, loading: false });
+      setState({ key, capture: c, error: null, loading: false, sourceScope: requestScope, ...eligibility });
       if (decision?.action === "load-patch") {
         setAllowEmptySelection(false);
         pendingEndpointsMatchRef.current = decision.endpointsMatch;
@@ -231,7 +282,7 @@ export default function GitChangesPanel({
         return c.files[0]?.path ?? null;
       });
     }).catch(e => {
-      if (!active) return;
+      if (!active || scopeRef.current !== requestScope) return;
       const error = message(e);
       if (pendingRestoreRef.current?.commitOid && /not in the current branch comparison/i.test(error)) {
         pendingRestoreRef.current = null;
@@ -246,16 +297,17 @@ export default function GitChangesPanel({
       }
       setState(old => ({
         key,
-        capture: /source changed|Session unavailable|No available|Worktree unavailable|not in the current branch comparison/i.test(error) ? null : old?.key === key ? old.capture : null,
+        capture: /source changed|Session unavailable|No available|Worktree unavailable|not in the current branch comparison/i.test(error) ? null : old?.key === key && old.sourceScope === requestScope ? old.capture : null,
         error,
         loading: false,
+        sourceScope: requestScope,
       }));
     });
     return () => { active = false; };
-  }, [session?.id, comparison, comparisonBase, comparisonCommit, refresh, key]);
+  }, [session?.id, comparison, comparisonBase, comparisonCommit, refresh, key, backendReady]);
 
   useEffect(() => {
-    if (!session || !capture || !file) return;
+    if (!session || !backendReady || !capture || !file) return;
     let active = true;
     setPatch(null);
     if (file.notice) {
@@ -299,7 +351,7 @@ export default function GitChangesPanel({
       setPatch({ key: patchKey, result: p });
     }).catch(e => { if (active) setPatch({ key: patchKey, error: message(e) }); });
     return () => { active = false; };
-  }, [session?.id, patchKey]);
+  }, [session?.id, patchKey, backendReady]);
 
   useLayoutEffect(() => {
     const scroller = patchScroller.current;
@@ -328,6 +380,49 @@ export default function GitChangesPanel({
       visibleRowsRef.current = DIFF_ROW_BATCH_SIZE;
     }
   };
+  const beginExtended = () => {
+    const eligibility = current?.eligibility;
+    if (!session || !backendReady || comparison !== "uncommitted" || current?.loading ||
+      !validExtendedEligibility(eligibility) || controllerRef.current || extendedActive) return;
+    cancelPendingRestore(false);
+    setState(old => old ? {...old, eligibility: undefined, error: null, sourceScope: scope} : old);
+    const controller = startExtendedInspection({
+      sessionId: session.id, eligibility,
+      read: request => window.orkworks.readGitChanges(request),
+      onUpdate: update => {
+        if (scopeRef.current !== scope) return;
+        setExtendedUi({scope, update});
+        if (update.phase === "failed") {
+          controllerRef.current = null;
+          setState(old => old?.sourceScope === scope ? {...old,
+            capture: update.reason === "stale" ? null : old.capture,
+            error: update.error, eligibility: update.retryReceipt ? eligibility : undefined} : old);
+        } else if (update.phase === "observed" && !["running", "cancelling"].includes(update.view.status)) {
+          controllerRef.current = null;
+          const c = update.view.capture;
+          if ((update.view.status === "complete" || update.view.status === "partial") &&
+            c && isCaptureMatchingSelection(c, session.id, "uncommitted", "", "")) {
+            setState({key, capture: c, error: null, loading: false, sourceScope: scope});
+            setSelected(old => {
+              if (old && c.files.some(f => f.path === old)) return old;
+              if (old) fileHeading.current?.focus({preventScroll:true});
+              return c.files[0]?.path ?? null;
+            });
+          } else {
+            const error = update.view.status === "cancelled" ? "Longer inspection cancelled."
+              : "Longer inspection unavailable; refresh.";
+            setState(old => old?.sourceScope === scope ? {...old, error} : old);
+          }
+        }
+      },
+    });
+    controllerRef.current = {scope, controller};
+  };
+  const refreshChanges = () => {
+    cancelPendingRestore(false);
+    setExtendedUi(null);
+    setRefresh(n => n + 1);
+  };
   const choose = (value: GitComparison) => { cancelPendingRestore(); setComparison(value); setCommitOid(""); setSelected(null); };
   const chooseBase = (value: string) => { cancelPendingRestore(); setBaseRef(value); setCommitOid(""); setBranchCommits(null); setSelected(null); };
   const chooseCommit = (value: string) => { cancelPendingRestore(); setCommitOid(value); setSelected(null); };
@@ -354,7 +449,7 @@ export default function GitChangesPanel({
       </select></label>
     </>}
       <div className="git-changes-refresh"><span>{capture ? `Updated ${new Date(capture.capturedAt).toLocaleTimeString()}` : "No capture yet"}</span>
-        <button type="button" data-git-refresh disabled={!session || current?.loading} onClick={() => { cancelPendingRestore(false); setRefresh(n => n + 1); }}><RefreshCw size={14} aria-hidden="true" />Refresh</button></div>
+        <button type="button" data-git-refresh disabled={!session || !backendReady || current?.loading || extendedActive} onClick={refreshChanges}><RefreshCw size={14} aria-hidden="true" />Refresh</button></div>
     </div>
     {comparison === "branch" && <div className="git-changes-local-refs">Local refs; no fetch performed.{bases?.limited && " Ref list limited to 500 entries."}{activeCommits?.limited && " Commit list limited to 100 commits."}</div>}
     {comparison === "branch" && capture?.commitOid && <div className="git-changes-commit-summary" data-git-commit-summary>
@@ -370,6 +465,26 @@ export default function GitChangesPanel({
     </details>
     <div className="git-changes-status">
       {!session && <p role="status">Select a session to inspect its changes.</p>}
+      {session && !backendReady && <p role="status">Changes unavailable while disconnected.</p>}
+      {!extendedActive && !current?.loading && validExtendedEligibility(current?.eligibility) &&
+        <div className="git-changes-extended">
+          <button type="button" data-git-extended-start onClick={beginExtended}>Inspect longer (60-second budget)</button>
+          <span>Uses one inspection slot. Directory rename operations can be delayed until inspection releases the directory. If eligibility expires, Refresh to retry.</span>
+        </div>}
+      {extended && extended.phase !== "failed" && <div className="git-changes-extended">
+        <span role="status" data-git-extended-status>
+          {extended.phase === "starting" ? "Starting longer inspection..."
+            : extended.phase === "cancelling" || extendedView?.status === "cancelling" ? "Cancelling; waiting for inspection work to stop"
+            : extendedView?.status === "running" ? "Inspecting longer..."
+            : `Longer inspection ${extendedView?.status}`}
+          {extendedView && ` ? ${Math.floor(extendedView.elapsedMs / 1000)} seconds elapsed ? Started ${new Date(extendedView.startedAt).toLocaleTimeString()}`}
+          {extendedView?.finishedAt && ` ? Finished ${new Date(extendedView.finishedAt).toLocaleTimeString()}`}
+          {extendedActive && capture && ` ? Showing capture from ${new Date(capture.capturedAt).toLocaleTimeString()}.`}
+        </span>
+        {extendedActive && <button type="button" data-git-extended-cancel
+          disabled={extended.phase === "cancelling" || extendedView?.status === "cancelling"}
+          onClick={() => controllerRef.current?.controller.cancel()}>Cancel</button>}
+      </div>}
       {roundTripNotice && <p role="status" data-round-trip-notice>{roundTripNotice}</p>}
       {comparison === "branch" && <>
       {bases?.unavailableReason && <p role="status">{bases.unavailableReason}</p>}
