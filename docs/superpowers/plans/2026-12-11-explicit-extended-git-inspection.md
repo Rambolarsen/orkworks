@@ -129,6 +129,29 @@ and cancellation, scratch and native custody, same-OID ref change.
 Run focused `cargo test ... git_changes` in both native profiles;
 branch-document regressions and non-test check. No background trigger.
 
+Source-owner cutoff investigation (before slice 2): existing committed
+workspace exchange/cache clear runs under workspace ownership; revisioned
+metadata patch holds workspace then sessions through durable commit and
+live mirror, so invalidate actual changed effective binding under that
+ownership, not validation or unrelated metadata. Accepted reported CWD
+updates use the dedicated reported map; same value is no-op and a
+higher-priority agent binding is unaffected. PID admission and ended runtime
+cleanup change effective fallback inputs only when relevant; compare
+registered incarnation and selected authority tier. Forget/deletion must
+fence the durable record removal, including partial removal failures.
+Manual and automatic managed-worktree removal reserve organization
+authority under existing projection/workspace/session/PID/reported locks,
+then perform native removal off-lock: mark matching root/session witness
+transition before off-lock mutation and settle final organization state
+without holding capture fence during I/O. A removed managed root can be
+shared by more than one retained subject. Plain archive/favorite/restore
+without effective authority change is not a location transition.
+Dormant SQL organization adapters are not the live production owner;
+do not extend the scope to them. Revalidate exact current source in the
+existing resolver on every status/file result and bind the owner
+invalidation witness before native work. Externally observed process
+directory/ref changes are best-effort native witnesses, not known
+sidecar-owner transitions.
 ### 2. Stable scoped operation owner and source invalidation
 
 Files: focused new `crates/orkworksd/src/git_changes_owner.rs`,

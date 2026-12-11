@@ -111,12 +111,28 @@ fn traversal_exceeded(count: &mut usize, start: std::time::Instant) -> bool {
     stopped
 }
 
+/// Typed traversal stop retains the ordinary error message but distinguishes
+/// the source-selected candidate cap from the time budget.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TraversalBudgetStop {
+    Candidate,
+    Time,
+}
+impl std::fmt::Display for TraversalBudgetStop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Worktree traversal budget exceeded; comparison unavailable.")
+    }
+}
+impl std::error::Error for TraversalBudgetStop {}
+
 /// Budget check as a result, for caller-local `?` propagation.
 fn traversal_stop(count: &mut usize, start: std::time::Instant) -> io::Result<()> {
     if traversal_exceeded(count, start) {
-        return Err(io::Error::other(
-            "Worktree traversal budget exceeded; comparison unavailable.",
-        ));
+        return Err(io::Error::other(if *count > 10_000 {
+            TraversalBudgetStop::Candidate
+        } else {
+            TraversalBudgetStop::Time
+        }));
     }
     Ok(())
 }
@@ -536,8 +552,7 @@ mod windows_walk {
         start: std::time::Instant,
         control_bytes: &mut usize,
     ) -> io::Result<Option<Vec<u8>>> {
-        #[cfg(test)]
-        crate::git_changes::extended_probe_checkpoint().map_err(io::Error::other)?;
+        crate::git_changes::capture_control_checkpoint().map_err(io::Error::other)?;
         let file = match pin(&root.join(relative).join(name)) {
             Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -716,8 +731,7 @@ mod windows_walk {
         prepare: &mut impl FnMut(&Path, Option<Vec<u8>>, Option<Vec<u8>>) -> Result<(), String>,
         control_bytes: &mut usize,
     ) -> io::Result<bool> {
-        #[cfg(test)]
-        crate::git_changes::extended_probe_checkpoint().map_err(io::Error::other)?;
+        crate::git_changes::capture_control_checkpoint().map_err(io::Error::other)?;
         let dir = pin(&root.join(relative))?;
         if dir.metadata()?.file_attributes() & 0x400 != 0 {
             return Err(io::Error::other("Reparse directory unavailable."));
@@ -750,7 +764,7 @@ mod windows_walk {
                 Pinned::Stop => return Ok(false),
             };
             let meta = held.metadata()?;
-            if let Ok(false) = route_pinned_entry(
+            match route_pinned_entry(
                 root,
                 &path,
                 held,
@@ -764,7 +778,11 @@ mod windows_walk {
                 prepare,
                 control_bytes,
             ) {
-                return Ok(false);
+                Ok(false) => return Ok(false),
+                Err(error) if crate::git_changes::preserve_controlled_walk_error(&error) => {
+                    return Err(error);
+                }
+                _ => {}
             }
         }
         Ok(true)
@@ -809,6 +827,22 @@ mod windows_walk {
             );
         }
         visit_leaf(held, path, meta, visit, expected, hash_bytes, start)
+    }
+
+    #[cfg(test)]
+    pub(super) fn nested_candidate_stop(root: &Path) -> io::Result<bool> {
+        recurse(
+            root,
+            Path::new(""),
+            &mut |_| true,
+            &mut |_, _| true,
+            &mut 9_999,
+            std::time::Instant::now(),
+            &mut |_, _| Ok((None, Eol::Raw)),
+            &mut 0,
+            &mut |_, _, _| Ok(()),
+            &mut 0,
+        )
     }
 
     /// Keep every normal ancestor open without FILE_SHARE_DELETE, and reject
@@ -856,6 +890,11 @@ mod windows_walk {
     }
 }
 
+#[cfg(all(test, windows))]
+pub(crate) fn nested_candidate_stop(root: &Path) -> io::Result<bool> {
+    windows_walk::nested_candidate_stop(root)
+}
+
 #[cfg(windows)]
 pub fn walk(
     root: &Path,
@@ -874,8 +913,8 @@ fn bounded(
     hash_bytes: &mut usize,
     start: std::time::Instant,
 ) -> Result<Option<Vec<u8>>, String> {
-    #[cfg(all(test, windows))]
-    crate::git_changes::extended_probe_checkpoint()?;
+    #[cfg(windows)]
+    crate::git_changes::capture_control_checkpoint()?;
     let size = f.metadata().map_err(|_| "Unreadable file.")?.len();
     if size > INPUT_LIMIT as u64 {
         let expected = expected.ok_or("File exceeds 1 MiB; patch unavailable.")?;

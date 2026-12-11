@@ -6,20 +6,20 @@ use std::{
     path::{Component, Path},
     time::{Duration, Instant},
 };
-/// Keep the ordinary deadline expression unchanged; the longer mode exists
-/// only inside the explicitly selected Windows unit-test probe.
+/// Ordinary calls retain the original five-second expression. Only a scoped
+/// Windows capture owner can select a different admission clock.
 #[inline]
 pub(crate) fn capture_time_exceeded(start: Instant) -> bool {
-    #[cfg(all(test, windows))]
-    if let Some(exceeded) = extended_probe::check(start) {
+    #[cfg(windows)]
+    if let Some(exceeded) = capture_control::check(start) {
         return exceeded;
     }
     start.elapsed() > Duration::from_secs(5)
 }
 
-#[cfg(all(test, windows))]
+#[cfg(windows)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ProbeStop {
+pub(crate) enum CaptureStop {
     Time,
     Cancelled,
 }
@@ -31,9 +31,11 @@ pub(crate) enum ProbeFsStop {
     Clock,
 }
 
-#[cfg(all(test, windows))]
-mod extended_probe {
-    use super::{Duration, Instant, ProbeFsStop, ProbeStop};
+#[cfg(windows)]
+mod capture_control {
+    #[cfg(test)]
+    use super::ProbeFsStop;
+    use super::{CaptureStop, Duration, ExactHead, Instant};
     use std::{
         cell::RefCell,
         sync::{
@@ -46,10 +48,18 @@ mod extended_probe {
         longer: bool,
         admission: Instant,
         cancel: Arc<AtomicBool>,
-        observed: Option<ProbeStop>,
+        observed: Option<CaptureStop>,
+        #[cfg(test)]
         fs_stop: Option<ProbeFsStop>,
+        expected: Option<ExactHead>,
+        initial_head: Option<ExactHead>,
+        selected_hard_time: bool,
+        selected_partial_time: bool,
+        #[cfg(test)]
         scratch: Option<std::path::PathBuf>,
+        #[cfg(test)]
         root_custody: Option<Duration>,
+        #[cfg(test)]
         first_visit: Option<Box<dyn FnOnce()>>,
     }
 
@@ -57,12 +67,13 @@ mod extended_probe {
         static CONTROL: RefCell<Option<Control>> = const { RefCell::new(None) };
     }
 
-    fn reason(control: &Control) -> Option<ProbeStop> {
-        if control.observed == Some(ProbeStop::Cancelled) || control.cancel.load(Ordering::Acquire)
+    fn reason(control: &Control) -> Option<CaptureStop> {
+        if control.observed == Some(CaptureStop::Cancelled)
+            || control.cancel.load(Ordering::Acquire)
         {
-            Some(ProbeStop::Cancelled)
+            Some(CaptureStop::Cancelled)
         } else if control.admission.elapsed() >= Duration::from_secs(60) {
-            Some(ProbeStop::Time)
+            Some(CaptureStop::Time)
         } else {
             None
         }
@@ -72,7 +83,8 @@ mod extended_probe {
         longer: bool,
         admission: Instant,
         cancel: Arc<AtomicBool>,
-        first_visit: Option<Box<dyn FnOnce()>>,
+        expected: Option<ExactHead>,
+        #[cfg(test)] first_visit: Option<Box<dyn FnOnce()>>,
         operation: impl FnOnce() -> T,
     ) -> T {
         CONTROL.with(|slot| {
@@ -82,9 +94,17 @@ mod extended_probe {
                 admission,
                 cancel,
                 observed: None,
+                #[cfg(test)]
                 fs_stop: None,
+                expected,
+                initial_head: None,
+                selected_hard_time: false,
+                selected_partial_time: false,
+                #[cfg(test)]
                 scratch: None,
+                #[cfg(test)]
                 root_custody: None,
+                #[cfg(test)]
                 first_visit,
             });
         });
@@ -107,7 +127,7 @@ mod extended_probe {
             let stop = if control.longer {
                 reason(control)
             } else {
-                (local_start.elapsed() > Duration::from_secs(5)).then_some(ProbeStop::Time)
+                (local_start.elapsed() > Duration::from_secs(5)).then_some(CaptureStop::Time)
             };
             if stop.is_some() {
                 control.observed = stop;
@@ -116,7 +136,7 @@ mod extended_probe {
         })
     }
 
-    pub(super) fn current_stop() -> Option<ProbeStop> {
+    pub(super) fn current_stop() -> Option<CaptureStop> {
         CONTROL.with(|slot| {
             let mut slot = slot.borrow_mut();
             let control = slot.as_mut()?;
@@ -131,12 +151,63 @@ mod extended_probe {
         })
     }
 
-    pub(super) fn observed() -> Option<ProbeStop> {
+    pub(super) fn active() -> bool {
+        CONTROL.with(|slot| slot.borrow().is_some())
+    }
+
+    pub(super) fn expected() -> Option<ExactHead> {
+        CONTROL.with(|slot| {
+            slot.borrow()
+                .as_ref()
+                .and_then(|control| control.expected.clone())
+        })
+    }
+
+    pub(super) fn set_initial_head(head: Option<ExactHead>) {
+        CONTROL.with(|slot| {
+            if let Some(control) = slot.borrow_mut().as_mut() {
+                control.initial_head = head;
+            }
+        });
+    }
+
+    pub(super) fn selected_time(hard: bool) {
+        CONTROL.with(|slot| {
+            if let Some(control) = slot.borrow_mut().as_mut() {
+                if hard {
+                    control.selected_hard_time = true;
+                } else {
+                    control.selected_partial_time = true;
+                }
+            }
+        });
+    }
+
+    pub(super) fn outcome(result: &Result<super::Capture, String>) -> (Option<ExactHead>, bool) {
+        CONTROL.with(|slot| {
+            let slot = slot.borrow();
+            let control = slot.as_ref().expect("active capture control");
+            let time_stop = !control.longer
+                && control.observed == Some(CaptureStop::Time)
+                && match result {
+                    Err(_) => control.selected_hard_time,
+                    Ok(capture) => capture.partial && control.selected_partial_time,
+                };
+            (control.initial_head.clone(), time_stop)
+        })
+    }
+
+    pub(super) fn longer_active() -> bool {
+        CONTROL.with(|slot| slot.borrow().as_ref().is_some_and(|control| control.longer))
+    }
+
+    pub(super) fn observed() -> Option<CaptureStop> {
         CONTROL.with(|slot| slot.borrow().as_ref().and_then(|control| control.observed))
     }
 
     // probe_stop records an observed clock/cancel condition, not an
     // exclusive cause. Record traversal's actual selected limit separately.
+    #[cfg(test)]
     pub(super) fn note_fs_stop(candidate: bool) {
         CONTROL.with(|slot| {
             if let Some(control) = slot.borrow_mut().as_mut() {
@@ -149,6 +220,7 @@ mod extended_probe {
         });
     }
 
+    #[cfg(test)]
     pub(super) fn note_scratch(path: &std::path::Path) {
         CONTROL.with(|slot| {
             if let Some(control) = slot.borrow_mut().as_mut() {
@@ -157,6 +229,7 @@ mod extended_probe {
         });
     }
 
+    #[cfg(test)]
     pub(super) fn finish_evidence() -> (Option<ProbeFsStop>, Option<bool>, Option<Duration>) {
         CONTROL.with(|slot| {
             let slot = slot.borrow();
@@ -172,10 +245,12 @@ mod extended_probe {
         })
     }
 
+    #[cfg(test)]
     pub(super) fn custody_start() -> Option<Instant> {
         CONTROL.with(|slot| slot.borrow().is_some().then(Instant::now))
     }
 
+    #[cfg(test)]
     pub(super) fn custody_finished(start: Instant) {
         CONTROL.with(|slot| {
             if let Some(control) = slot.borrow_mut().as_mut() {
@@ -184,6 +259,7 @@ mod extended_probe {
         });
     }
 
+    #[cfg(test)]
     pub(super) fn visit_checkpoint() {
         let hook = CONTROL.with(|slot| {
             slot.borrow_mut()
@@ -196,11 +272,11 @@ mod extended_probe {
     }
 }
 
-#[cfg(all(test, windows))]
-pub(crate) fn extended_probe_checkpoint() -> Result<(), String> {
-    match extended_probe::current_stop() {
-        Some(ProbeStop::Cancelled) => Err("Inspection cancelled (test-only).".into()),
-        Some(ProbeStop::Time) => {
+#[cfg(windows)]
+pub(crate) fn capture_control_checkpoint() -> Result<(), String> {
+    match capture_control::current_stop() {
+        Some(CaptureStop::Cancelled) => Err("Inspection cancelled.".into()),
+        Some(CaptureStop::Time) => {
             Err("Extended capture time budget exhausted; comparison unavailable.".into())
         }
         None => Ok(()),
@@ -209,7 +285,19 @@ pub(crate) fn extended_probe_checkpoint() -> Result<(), String> {
 
 #[cfg(all(test, windows))]
 pub(crate) fn extended_probe_note_fs_stop(candidate: bool) {
-    extended_probe::note_fs_stop(candidate);
+    capture_control::note_fs_stop(candidate);
+}
+
+/// The controlled path must surface a nested typed traversal stop rather than
+/// losing it at the directory boundary. The extended mode also stops on any
+/// nested error; the default ordinary path retains its existing behavior.
+#[cfg(windows)]
+pub(crate) fn preserve_controlled_walk_error(error: &std::io::Error) -> bool {
+    capture_control::active()
+        && (capture_control::longer_active()
+            || error
+                .get_ref()
+                .is_some_and(|cause| cause.is::<crate::git_changes_fs::TraversalBudgetStop>()))
 }
 
 #[cfg(all(test, windows))]
@@ -219,7 +307,7 @@ pub(crate) struct ProbeRootCustody(Option<Instant>);
 impl Drop for ProbeRootCustody {
     fn drop(&mut self) {
         if let Some(start) = self.0 {
-            extended_probe::custody_finished(start);
+            capture_control::custody_finished(start);
         }
     }
 }
@@ -228,7 +316,7 @@ impl Drop for ProbeRootCustody {
 // Measured after all ancestor pins are acquired and before their release:
 // a lower bound on the total root pin lifetime.
 pub(crate) fn extended_probe_root_custody() -> ProbeRootCustody {
-    ProbeRootCustody(extended_probe::custody_start())
+    ProbeRootCustody(capture_control::custody_start())
 }
 
 pub const INPUT_LIMIT: usize = 1024 * 1024;
@@ -353,7 +441,7 @@ pub(crate) struct CaptureDiagnostics {
     pub(crate) failure_stage: Option<CaptureStage>,
     pub(crate) failure_reason: Option<BudgetReason>,
     #[cfg(windows)]
-    pub(crate) probe_stop: Option<ProbeStop>,
+    pub(crate) probe_stop: Option<CaptureStop>,
     #[cfg(windows)]
     pub(crate) probe_fs_stop: Option<ProbeFsStop>,
     #[cfg(windows)]
@@ -460,11 +548,17 @@ fn tree_files(
         let mut failure = None;
         #[cfg(test)]
         let mut budget_reason = None;
+        #[cfg(windows)]
+        let mut selected_time = false;
         let walk_result = tree.walk(git2::TreeWalkMode::PreOrder, |prefix, e| {
             let over_count = out.len() >= CANDIDATES;
             let over_time = capture_time_exceeded(start);
             if over_count || over_time {
                 failure = Some("Repository exceeds inspection traversal budget.");
+                #[cfg(windows)]
+                {
+                    selected_time = !over_count && over_time;
+                }
                 #[cfg(test)]
                 {
                     budget_reason = Some(if over_count {
@@ -490,6 +584,10 @@ fn tree_files(
             git2::TreeWalkResult::Ok
         });
         if let Err(e) = walk_result {
+            #[cfg(windows)]
+            if selected_time {
+                capture_control::selected_time(true);
+            }
             #[cfg(test)]
             diagnostics.record_failure(CaptureStage::TreeFiles, budget_reason);
             return Err(failure.unwrap_or(e.message()).to_owned());
@@ -617,8 +715,8 @@ fn mirror_control_inputs(
         ("core.attributesfile", "global-attributes"),
         ("core.excludesfile", "global-excludes"),
     ] {
-        #[cfg(all(test, windows))]
-        extended_probe_checkpoint()?;
+        #[cfg(windows)]
+        capture_control_checkpoint()?;
         let original = global_control_path(config, key);
         let data = if let Some(path) = original {
             crate::git_changes_fs::metadata_file(&if path.is_absolute() {
@@ -640,8 +738,8 @@ fn mirror_control_inputs(
             .map_err(err)?;
     }
     for name in ["attributes", "exclude"] {
-        #[cfg(all(test, windows))]
-        extended_probe_checkpoint()?;
+        #[cfg(windows)]
+        capture_control_checkpoint()?;
         if let Some(data) =
             crate::git_changes_fs::metadata_file(&repo.commondir().join("info").join(name))
                 .map_err(err)?
@@ -750,8 +848,8 @@ impl<'a> CaptureSets<'a> {
                 if ![0o100644, 0o100755].contains(mode) {
                     return Err("Unsupported indexed Git control file.".into());
                 }
-                #[cfg(all(test, windows))]
-                extended_probe_checkpoint()?;
+                #[cfg(windows)]
+                capture_control_checkpoint()?;
                 let data = blob(repo, *id, *mode)?;
                 control_size += data.len();
                 if control_size > 4 * 1024 * 1024 {
@@ -865,6 +963,8 @@ impl Staging<'_> {
     ) -> Result<(), String> {
         let sets = self.sets;
         if capture_time_exceeded(sets.start) {
+            #[cfg(windows)]
+            capture_control::selected_time(true);
             #[cfg(test)]
             {
                 self.failure_reason = Some(BudgetReason::CompareTimeBudget);
@@ -930,6 +1030,8 @@ fn compare_branch(
     let paths: HashSet<_> = sets.old.keys().chain(target.keys()).cloned().collect();
     for p in paths {
         if capture_time_exceeded(sets.start) {
+            #[cfg(windows)]
+            capture_control::selected_time(true);
             #[cfg(test)]
             {
                 staging.failure_reason = Some(BudgetReason::CompareTimeBudget);
@@ -977,6 +1079,10 @@ impl WalkCells {
         if !over_count && !over_time {
             return false;
         }
+        #[cfg(windows)]
+        if !self.exceeded.get() && !over_count && over_time {
+            capture_control::selected_time(false);
+        }
         self.exceeded.set(true);
         #[cfg(test)]
         if self.exceeded_reason.get().is_none() {
@@ -1007,7 +1113,7 @@ fn visit_worktree_entry(
     entry: crate::git_changes_fs::Entry,
 ) -> bool {
     #[cfg(all(test, windows))]
-    extended_probe::visit_checkpoint();
+    capture_control::visit_checkpoint();
     if cells.over(sets.start) {
         return false;
     }
@@ -1130,8 +1236,8 @@ fn compare_submodule_states(
     seen_modules: &HashSet<String>,
 ) -> Result<(), String> {
     for path in &sets.gitlinks {
-        #[cfg(all(test, windows))]
-        extended_probe_checkpoint()?;
+        #[cfg(windows)]
+        capture_control_checkpoint()?;
         if seen_modules.contains(path) {
             continue;
         }
@@ -1175,8 +1281,8 @@ fn compare_remaining_staged(
         .into_iter()
         .collect();
     for path in remaining {
-        #[cfg(all(test, windows))]
-        extended_probe_checkpoint()?;
+        #[cfg(windows)]
+        capture_control_checkpoint()?;
         if let Some((id, mode, true)) = sets.stage0.get(&path) {
             if sets.old.get(&path) == Some(&(*id, *mode)) {
                 continue;
@@ -1208,14 +1314,20 @@ fn inspect_uncommitted(
         |path, is_dir| descend_worktree(sets, &cells, temp, path, is_dir),
         |path, mode| expect_worktree_mode(sets, path, mode),
         |prefix, attrs, ignore| prepare_worktree_controls(temp, prefix, attrs, ignore),
-    )
-    .map_err(err)
-    {
+    ) {
+        #[cfg(any(test, windows))]
+        let traversal = e
+            .get_ref()
+            .and_then(|error| error.downcast_ref::<crate::git_changes_fs::TraversalBudgetStop>());
+        #[cfg(windows)]
+        if traversal == Some(&crate::git_changes_fs::TraversalBudgetStop::Time) {
+            capture_control::selected_time(true);
+        }
         #[cfg(test)]
-        if e.contains("budget exceeded") {
+        if traversal.is_some() {
             staging.failure_reason = Some(BudgetReason::FsWalkBudget);
         }
-        return Err(e);
+        return Err(err(e));
     }
     if let Some(e) = cells.failure.into_inner() {
         return Err(e);
@@ -1478,6 +1590,10 @@ fn render_changes(
         let over_files = files.len() >= 500;
         let over_time = capture_time_exceeded(start);
         if over_files || over_time {
+            #[cfg(windows)]
+            if !over_files && over_time {
+                capture_control::selected_time(false);
+            }
             staging.partial = true;
             #[cfg(test)]
             staging.record_partial(if over_files {
@@ -1516,6 +1632,59 @@ fn render_changes(
     Ok((files, patches))
 }
 
+/// Exact HEAD authority, not a display branch name or only a matching OID.
+/// Used only for the separately requested operation; the ordinary comparison
+/// retains its existing ref behavior.
+#[cfg(windows)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ExactHead {
+    symbolic: Option<String>,
+    oid: Option<Oid>,
+}
+
+#[cfg(windows)]
+fn read_exact_head(repo: &Repository) -> Result<ExactHead, String> {
+    let head = repo.find_reference("HEAD").map_err(err)?;
+    let symbolic = match head.kind() {
+        Some(git2::ReferenceType::Symbolic) => Some(
+            head.symbolic_target()
+                .ok_or("Unsupported HEAD ref; comparison unavailable.")?
+                .to_owned(),
+        ),
+        Some(git2::ReferenceType::Direct) => None,
+        None => return Err("HEAD identity unavailable.".into()),
+    };
+    // Resolve the captured reference, not a second independent HEAD lookup.
+    let oid = match head.resolve() {
+        Ok(resolved) => Some(resolved.peel_to_commit().map_err(err)?.id()),
+        Err(error)
+            if symbolic.is_some()
+                && matches!(
+                    error.code(),
+                    git2::ErrorCode::NotFound | git2::ErrorCode::UnbornBranch
+                )
+                && repo.head().is_err_and(|head_error| {
+                    head_error.code() == git2::ErrorCode::UnbornBranch
+                }) =>
+        {
+            None
+        }
+        Err(error) => return Err(err(error)),
+    };
+    if symbolic.is_none() && head.target() != oid {
+        return Err("Git baseline changed during capture; refresh.".into());
+    }
+    Ok(ExactHead { symbolic, oid })
+}
+
+#[cfg(windows)]
+fn exact_head(repo: &Repository) -> Result<ExactHead, String> {
+    let witnessed = read_exact_head(repo)?;
+    if read_exact_head(repo)? != witnessed {
+        return Err("Git baseline changed during capture; refresh.".into());
+    }
+    Ok(witnessed)
+}
 /// Detect any reference churn under the capture and fail fast.
 fn verify_refs_unchanged(
     repo: &Repository,
@@ -1685,8 +1854,8 @@ fn capture_probe(
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     first_visit: Option<Box<dyn FnOnce()>>,
 ) -> (Result<Capture, String>, CaptureDiagnostics) {
-    extended_probe::run(longer, admission, cancel, first_visit, || {
-        let (mut result, mut diagnostics) = match extended_probe_checkpoint() {
+    capture_control::run(longer, admission, cancel, None, first_visit, || {
+        let (mut result, mut diagnostics) = match capture_control_checkpoint() {
             Ok(()) => {
                 capture_commit_with_start(cwd, Comparison::Uncommitted, None, None, admission)
             }
@@ -1698,15 +1867,15 @@ fn capture_probe(
             diagnostics.probe_fs_stop,
             diagnostics.probe_scratch_removed,
             diagnostics.probe_root_custody,
-        ) = extended_probe::finish_evidence();
+        ) = capture_control::finish_evidence();
         // Cancellation must never publish a result. A complete result that
         // missed the admission deadline is not a qualifying complete result.
         if longer {
-            match extended_probe::current_stop() {
-                Some(ProbeStop::Cancelled) => {
-                    result = Err("Inspection cancelled (test-only).".into())
-                }
-                Some(ProbeStop::Time) if result.as_ref().is_ok_and(|capture| !capture.partial) => {
+            match capture_control::current_stop() {
+                Some(CaptureStop::Cancelled) => result = Err("Inspection cancelled.".into()),
+                Some(CaptureStop::Time)
+                    if result.as_ref().is_ok_and(|capture| !capture.partial) =>
+                {
                     result = Err(
                         "Extended capture time budget exhausted; comparison unavailable.".into(),
                     );
@@ -1714,7 +1883,7 @@ fn capture_probe(
                 _ => {}
             }
         }
-        diagnostics.probe_stop = extended_probe::observed();
+        diagnostics.probe_stop = capture_control::observed();
         if let Ok(capture) = &mut result {
             capture.diagnostics = diagnostics.clone();
         }
@@ -1729,6 +1898,82 @@ fn capture_extended_probe(
     cancel: &std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> (Result<Capture, String>, CaptureDiagnostics) {
     capture_probe(cwd, admission, true, cancel.clone(), None)
+}
+
+/// Dormant operation-owner entry. The caller resolves the registered canonical
+/// root; an extended capture must match its previously established exact HEAD.
+/// An ordinary call chooses its existing capture start time. Extended admission
+/// is supplied by the owner before dispatch and never reset.
+#[cfg(windows)]
+pub(crate) enum CaptureMode {
+    Ordinary,
+    Extended {
+        expected: ExactHead,
+        cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    },
+}
+
+#[cfg(windows)]
+pub(crate) struct ControlledCapture {
+    pub(crate) result: Result<Capture, String>,
+    pub(crate) head: Option<ExactHead>,
+    pub(crate) time_stop: bool,
+    pub(crate) stop: Option<CaptureStop>,
+}
+
+#[cfg(windows)]
+pub(crate) fn capture_controlled(
+    root: &Path,
+    admission: Instant,
+    mode: CaptureMode,
+) -> ControlledCapture {
+    use std::sync::{atomic::AtomicBool, Arc};
+    let (longer, expected, cancel) = match mode {
+        CaptureMode::Ordinary => (false, None, Arc::new(AtomicBool::new(false))),
+        CaptureMode::Extended { expected, cancel } => (true, Some(expected), cancel),
+    };
+    capture_control::run(
+        longer,
+        admission,
+        cancel,
+        expected,
+        #[cfg(test)]
+        None,
+        || {
+            let mut result = capture_control_checkpoint().and_then(|_| {
+                #[cfg(test)]
+                let mut diagnostics = CaptureDiagnostics::default();
+                capture_commit_inner(
+                    root,
+                    Comparison::Uncommitted,
+                    None,
+                    None,
+                    admission,
+                    #[cfg(test)]
+                    &mut diagnostics,
+                )
+            });
+            // Inner capture returned: scratch and native handles have dropped.
+            match capture_control::current_stop() {
+                Some(CaptureStop::Cancelled) => result = Err("Inspection cancelled.".into()),
+                Some(CaptureStop::Time)
+                    if result.as_ref().is_ok_and(|capture| !capture.partial) =>
+                {
+                    result = Err(
+                        "Extended capture time budget exhausted; comparison unavailable.".into(),
+                    );
+                }
+                _ => {}
+            }
+            let (head, time_stop) = capture_control::outcome(&result);
+            ControlledCapture {
+                result,
+                head,
+                time_stop,
+                stop: capture_control::observed(),
+            }
+        },
+    )
 }
 
 pub fn capture_commit(
@@ -1801,8 +2046,26 @@ fn capture_commit_inner(
     diagnostics.record_stage(CaptureStage::Open, stage_start.elapsed());
     #[cfg(test)]
     let stage_start = Instant::now();
-    #[cfg(all(test, windows))]
-    extended_probe_checkpoint()?;
+    #[cfg(windows)]
+    capture_control_checkpoint()?;
+    #[cfg(windows)]
+    let mut exact_start_head = if comparison == Comparison::Uncommitted && capture_control::active()
+    {
+        let identity = exact_head(&repo);
+        if capture_control::longer_active() {
+            let identity = identity?;
+            if let Some(expected) = capture_control::expected() {
+                if expected != identity || worktree != cwd {
+                    return Err("Inspection source changed; refresh.".into());
+                }
+            }
+            Some(identity)
+        } else {
+            identity.ok()
+        }
+    } else {
+        None
+    };
     let (head_id, head_tree) = match resolve_head(&repo) {
         Ok(head) => head,
         Err(error) => {
@@ -1814,12 +2077,22 @@ fn capture_commit_inner(
             return Err(error);
         }
     };
+    #[cfg(windows)]
+    if exact_start_head
+        .as_ref()
+        .is_some_and(|head| head.oid != head_id)
+    {
+        if capture_control::longer_active() {
+            return Err("Git baseline changed during capture; refresh.".into());
+        }
+        exact_start_head = None;
+    }
     #[cfg(test)]
     diagnostics.record_stage(CaptureStage::ResolveHead, stage_start.elapsed());
     #[cfg(test)]
     let stage_start = Instant::now();
-    #[cfg(all(test, windows))]
-    extended_probe_checkpoint()?;
+    #[cfg(windows)]
+    capture_control_checkpoint()?;
     let (baseline, base_oid, baseline_id) = match select_baseline(
         &repo,
         cwd,
@@ -1838,6 +2111,8 @@ fn capture_commit_inner(
             return Err(error);
         }
     };
+    #[cfg(windows)]
+    capture_control::set_initial_head(exact_start_head.clone());
     #[cfg(test)]
     diagnostics.record_stage(CaptureStage::SelectBaseline, stage_start.elapsed());
     #[cfg(test)]
@@ -1875,8 +2150,8 @@ fn capture_commit_inner(
     };
     #[cfg(test)]
     let stage_start = Instant::now();
-    #[cfg(all(test, windows))]
-    extended_probe_checkpoint()?;
+    #[cfg(windows)]
+    capture_control_checkpoint()?;
     let tree_result = (|| -> Result<(Option<String>, TreeFiles, TreeFiles), String> {
         if let Some(ref chosen) = selected_commit {
             let oid = Oid::from_str(&chosen.oid).map_err(err)?;
@@ -1938,11 +2213,11 @@ fn capture_commit_inner(
     };
     #[cfg(test)]
     let stage_start = Instant::now();
-    #[cfg(all(test, windows))]
-    extended_probe_checkpoint()?;
+    #[cfg(windows)]
+    capture_control_checkpoint()?;
     let temp = tempfile::tempdir().map_err(err)?;
     #[cfg(all(test, windows))]
-    extended_probe::note_scratch(temp.path());
+    capture_control::note_scratch(temp.path());
     let scratch = match Repository::init(temp.path()).map_err(err) {
         Ok(scratch) => scratch,
         Err(error) => {
@@ -1958,8 +2233,8 @@ fn capture_commit_inner(
     diagnostics.record_stage(CaptureStage::ScratchInit, stage_start.elapsed());
     #[cfg(test)]
     let stage_start = Instant::now();
-    #[cfg(all(test, windows))]
-    extended_probe_checkpoint()?;
+    #[cfg(windows)]
+    capture_control_checkpoint()?;
     if let Err(error) =
         mirror_control_inputs(&repo, &scratch, &worktree, &repo.config().map_err(err)?)
     {
@@ -1974,8 +2249,8 @@ fn capture_commit_inner(
     diagnostics.record_stage(CaptureStage::MirrorControls, stage_start.elapsed());
     #[cfg(test)]
     let stage_start = Instant::now();
-    #[cfg(all(test, windows))]
-    extended_probe_checkpoint()?;
+    #[cfg(windows)]
+    capture_control_checkpoint()?;
     let sets = match CaptureSets::new(&repo, &scratch, &worktree, comparison, start, old) {
         Ok(sets) => sets,
         Err(error) => {
@@ -1989,8 +2264,8 @@ fn capture_commit_inner(
     };
     #[cfg(test)]
     diagnostics.record_stage(CaptureStage::CaptureSets, stage_start.elapsed());
-    #[cfg(all(test, windows))]
-    extended_probe_checkpoint()?;
+    #[cfg(windows)]
+    capture_control_checkpoint()?;
     let mut staging = Staging::new(&sets)?;
     #[cfg(test)]
     let stage_start = Instant::now();
@@ -2020,8 +2295,8 @@ fn capture_commit_inner(
     }
     #[cfg(test)]
     let stage_start = Instant::now();
-    #[cfg(all(test, windows))]
-    extended_probe_checkpoint()?;
+    #[cfg(windows)]
+    capture_control_checkpoint()?;
     let (files, patches) = match render_changes(&mut staging) {
         Ok(rendered) => rendered,
         Err(error) => {
@@ -2042,6 +2317,17 @@ fn capture_commit_inner(
     }
     #[cfg(test)]
     let stage_start = Instant::now();
+    #[cfg(windows)]
+    if let Some(expected) = exact_start_head {
+        if exact_head(&repo).ok().as_ref() != Some(&expected) {
+            capture_control::set_initial_head(None);
+            if capture_control::longer_active() {
+                #[cfg(test)]
+                diagnostics.record_failure(CaptureStage::VerifyRefs, None);
+                return Err("Git baseline changed during capture; refresh.".into());
+            }
+        }
+    }
     if let Err(error) = verify_refs_unchanged(&repo, head_id, base_ref, base_oid) {
         #[cfg(test)]
         {
@@ -2187,23 +2473,23 @@ mod tests {
         let d = init();
         let cancel = Arc::new(AtomicBool::new(false));
         let expired = Instant::now().checked_sub(Duration::from_secs(61)).unwrap();
-        extended_probe::run(true, expired, cancel.clone(), None, || {
+        capture_control::run(true, expired, cancel.clone(), None, None, || {
             assert!(
                 capture_time_exceeded(Instant::now()),
                 "fresh local stopwatch cannot reset admission"
             );
-            assert_eq!(extended_probe::observed(), Some(ProbeStop::Time));
+            assert_eq!(capture_control::observed(), Some(CaptureStop::Time));
         });
         let (result, diag) = capture_extended_probe(d.path(), expired, &cancel);
         assert!(result.is_err());
-        assert_eq!(diag.probe_stop, Some(ProbeStop::Time));
+        assert_eq!(diag.probe_stop, Some(CaptureStop::Time));
         assert!(
             diag.stages.is_empty(),
             "already expired operation must not begin a scan"
         );
 
         // A non-time limit is still governed by its own source counter.
-        extended_probe::run(true, Instant::now(), cancel.clone(), None, || {
+        capture_control::run(true, Instant::now(), cancel.clone(), None, None, || {
             let cells = WalkCells::new();
             cells.count.set(CANDIDATES);
             assert!(cells.over(Instant::now()));
@@ -2211,7 +2497,7 @@ mod tests {
                 cells.exceeded_reason.get(),
                 Some(BudgetReason::WalkCandidateLimit)
             );
-            assert_eq!(extended_probe::observed(), None);
+            assert_eq!(capture_control::observed(), None);
         });
         std::fs::write(d.path().join("large.txt"), vec![b'x'; INPUT_LIMIT + 1]).unwrap();
         let (result, diag) = capture_extended_probe(d.path(), Instant::now(), &cancel);
@@ -2227,13 +2513,13 @@ mod tests {
             "probe state must be removed"
         );
         let non_time = CaptureDiagnostics {
-            probe_stop: Some(ProbeStop::Time),
+            probe_stop: Some(CaptureStop::Time),
             failure_reason: Some(BudgetReason::TreeWalkCandidateLimit),
             ..Default::default()
         };
         assert!(!normal_time_stop(&non_time));
         let traversal_limit = CaptureDiagnostics {
-            probe_stop: Some(ProbeStop::Time),
+            probe_stop: Some(CaptureStop::Time),
             probe_fs_stop: Some(ProbeFsStop::Candidate),
             failure_reason: Some(BudgetReason::FsWalkBudget),
             ..Default::default()
@@ -2290,7 +2576,7 @@ mod tests {
             let (result, diag) = worker.join().unwrap();
             reached.expect("capture must reach a native leaf visit");
             assert!(result.is_err(), "cancelled capture must not publish");
-            assert_eq!(diag.probe_stop, Some(ProbeStop::Cancelled));
+            assert_eq!(diag.probe_stop, Some(CaptureStop::Cancelled));
             assert!(
                 rename_while_held.unwrap().is_err(),
                 "pinned fixture directory must reject rename while held"
@@ -2322,8 +2608,134 @@ mod tests {
     }
 
     #[cfg(windows)]
+    #[test]
+    fn extended_capture_rejects_same_oid_branch_switch_during_visit() {
+        use std::sync::{atomic::AtomicBool, Arc};
+        let d = init();
+        std::fs::write(d.path().join("a.txt"), "changed\n").unwrap();
+        git(d.path(), &["branch", "alternate"]);
+        let root = d.path().to_owned();
+        let (result, diagnostics) = capture_probe(
+            d.path(),
+            Instant::now(),
+            true,
+            Arc::new(AtomicBool::new(false)),
+            Some(Box::new(move || {
+                Repository::open(root)
+                    .unwrap()
+                    .set_head("refs/heads/alternate")
+                    .unwrap();
+            })),
+        );
+        assert!(
+            result.is_err(),
+            "an extended capture must not publish under a different symbolic branch even when HEAD OID matches: {diagnostics:?}"
+        );
+        assert_eq!(diagnostics.probe_scratch_removed, Some(true));
+    }
+    #[cfg(windows)]
+    #[test]
+    fn controlled_capture_eligibility_is_typed_and_bound_to_exact_head() {
+        use std::sync::{atomic::AtomicBool, Arc};
+        let d = init();
+        std::fs::write(d.path().join("a.txt"), "changed\n").unwrap();
+        let head = exact_head(&Repository::open(d.path()).unwrap()).unwrap();
+        let admission = Instant::now().checked_sub(Duration::from_secs(6)).unwrap();
+        let root = d.path().canonicalize().unwrap();
+        let normal = capture_controlled(&root, admission, CaptureMode::Ordinary);
+        assert!(normal.result.is_err());
+        assert!(normal.time_stop);
+        assert_eq!(normal.head, Some(head.clone()));
+
+        let extended = capture_controlled(
+            &root,
+            admission,
+            CaptureMode::Extended {
+                expected: head.clone(),
+                cancel: Arc::new(AtomicBool::new(false)),
+            },
+        );
+        let capture = extended.result.unwrap();
+        assert!(!capture.partial);
+        assert_eq!(capture.files.len(), 1);
+        assert!(!extended.time_stop);
+
+        std::fs::write(d.path().join("large.txt"), vec![b'x'; INPUT_LIMIT + 1]).unwrap();
+        let ordinary = capture_controlled(&root, Instant::now(), CaptureMode::Ordinary);
+        assert!(ordinary.result.unwrap().partial);
+        assert!(
+            !ordinary.time_stop,
+            "non-time limits do not create eligibility"
+        );
+
+        git(d.path(), &["branch", "alternate"]);
+        Repository::open(d.path())
+            .unwrap()
+            .set_head("refs/heads/alternate")
+            .unwrap();
+        let stale = capture_controlled(
+            &root,
+            Instant::now(),
+            CaptureMode::Extended {
+                expected: head,
+                cancel: Arc::new(AtomicBool::new(false)),
+            },
+        );
+        assert!(stale.result.is_err());
+        assert!(!stale.time_stop);
+        assert!(stale.head.is_none());
+    }
+    #[cfg(windows)]
+    #[test]
+    fn controlled_nested_traversal_propagates_selected_candidate_stop() {
+        use std::sync::{atomic::AtomicBool, Arc};
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir(d.path().join("nested")).unwrap();
+        std::fs::write(d.path().join("nested/file.txt"), "content").unwrap();
+        capture_control::run(
+            false,
+            Instant::now(),
+            Arc::new(AtomicBool::new(false)),
+            None,
+            None,
+            || {
+                let error = crate::git_changes_fs::nested_candidate_stop(d.path()).unwrap_err();
+                assert_eq!(
+                    error
+                        .get_ref()
+                        .and_then(|cause| cause
+                            .downcast_ref::<crate::git_changes_fs::TraversalBudgetStop>()),
+                    Some(&crate::git_changes_fs::TraversalBudgetStop::Candidate),
+                );
+            },
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn exact_head_distinguishes_unborn_symbolic_and_detached_authority() {
+        let d = tempfile::tempdir().unwrap();
+        git(d.path(), &["init", "-qb", "main"]);
+        let repo = Repository::open(d.path()).unwrap();
+        let unborn = exact_head(&repo).unwrap();
+        assert_eq!(unborn.symbolic.as_deref(), Some("refs/heads/main"));
+        assert_eq!(unborn.oid, None);
+        std::fs::write(d.path().join("a.txt"), "content").unwrap();
+        git(d.path(), &["add", "."]);
+        git(d.path(), &["commit", "-qm", "base"]);
+        let symbolic = exact_head(&repo).unwrap();
+        assert_eq!(symbolic.symbolic.as_deref(), Some("refs/heads/main"));
+        assert!(symbolic.oid.is_some());
+        repo.set_head_detached(symbolic.oid.unwrap()).unwrap();
+        let detached = exact_head(&repo).unwrap();
+        assert_eq!(detached.oid, symbolic.oid);
+        assert_eq!(detached.symbolic, None);
+        assert_ne!(detached, symbolic);
+    }
+
+    #[cfg(windows)]
     fn normal_time_stop(diagnostics: &CaptureDiagnostics) -> bool {
-        if diagnostics.probe_stop != Some(ProbeStop::Time) {
+        if diagnostics.probe_stop != Some(CaptureStop::Time) {
             return false;
         }
         match diagnostics.failure_reason {
