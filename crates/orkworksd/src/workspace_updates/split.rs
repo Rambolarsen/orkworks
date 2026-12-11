@@ -63,6 +63,21 @@ impl Owner {
                     && Arc::ptr_eq(&self.documents, &ws.metadata.branch_documents)
             })
     }
+
+    fn validates_capture(
+        &self,
+        state: &AppState,
+        generation: (u64, u64),
+        validate_locations: impl FnOnce() -> bool,
+    ) -> bool {
+        let _fence =
+            state.lock_projection_fence(crate::input_fence_metrics::FenceHolder::WorkspaceUpdates);
+        // Reject a superseded capture before doing per-row filesystem checks.
+        // Recheck after validation as revisions can advance while it runs.
+        let generation_matches =
+            || generation == state.updates.revisions.borrow().inspection_generation();
+        self.current(state) && generation_matches() && validate_locations() && generation_matches()
+    }
 }
 
 pub(super) struct Shared {
@@ -525,13 +540,9 @@ async fn publish(
                 let validate_state = state.clone();
                 let validate_owner = owner.clone();
                 let (valid, prepared) = match tokio::task::spawn_blocking(move || {
-                    let valid = {
-                        let _fence = validate_state
-                            .lock_projection_fence(crate::input_fence_metrics::FenceHolder::WorkspaceUpdates);
-                        validate_owner.current(&validate_state)
-                            && LocationInputs::matches_captured(&validate_state, &prepared.locations)
-                            && status_generation == validate_state.updates.revisions.borrow().inspection_generation()
-                    };
+                    let valid = validate_owner.validates_capture(&validate_state, status_generation, || {
+                        LocationInputs::matches_captured(&validate_state, &prepared.locations)
+                    });
                     (valid, prepared)
                 })
                 .await
@@ -556,18 +567,9 @@ async fn publish(
                         let validate_state = state.clone();
                         let validate_owner = owner.clone();
                         let (valid, prepared) = match tokio::task::spawn_blocking(move || {
-                            let valid = {
-                                let _fence = validate_state.lock_projection_fence(
-                                    crate::input_fence_metrics::FenceHolder::WorkspaceUpdates,
-                                );
-                                validate_owner.current(&validate_state)
-                                    && LocationInputs::matches_captured(
-                                        &validate_state,
-                                        &prepared.locations,
-                                    )
-                                    && inspection_generation
-                                        == validate_state.updates.revisions.borrow().inspection_generation()
-                            };
+                            let valid = validate_owner.validates_capture(&validate_state, inspection_generation, || {
+                                LocationInputs::matches_captured(&validate_state, &prepared.locations)
+                            });
                             (valid, prepared)
                         })
                         .await
@@ -889,6 +891,86 @@ mod tests {
         state.updates.sessions_changed();
         let superseding = state.updates.revisions.borrow().inspection_generation();
         assert!(!display.admits_snapshot(1, superseding));
+    }
+
+    fn fixture_owner(state: &AppState) -> Owner {
+        let workspace = state.workspace.lock().unwrap();
+        let workspace = workspace.as_ref().unwrap();
+        Owner {
+            workspace: workspace.path.to_string_lossy().into_owned(),
+            root: workspace.metadata.root_path(),
+            generation: state.updates.revisions.borrow().workspace,
+            documents: workspace.metadata.branch_documents.clone(),
+        }
+    }
+
+    #[test]
+    fn obsolete_capture_skips_location_validation() {
+        let (_dir, state, _) = fixture();
+        let owner = fixture_owner(&state);
+        let prepared = crate::session_projection::SessionProjection::new(state.clone())
+            .stream_projection(false)
+            .unwrap();
+        for mutate in [
+            UpdateHub::session_inputs_changed,
+            UpdateHub::sessions_changed,
+        ] {
+            let generation = state.updates.revisions.borrow().inspection_generation();
+            mutate(&state.updates);
+            let mut validated = false;
+            assert!(!owner.validates_capture(&state, generation, || {
+                validated = true;
+                LocationInputs::matches_captured(&state, &prepared.locations)
+            }));
+            assert!(
+                !validated,
+                "known obsolete capture must skip fresh location validation"
+            );
+        }
+    }
+
+    #[test]
+    fn eligible_capture_validates_locations_and_rechecks_generation() {
+        let (dir, state, metadata) = fixture();
+        let owner = fixture_owner(&state);
+        let prepared = crate::session_projection::SessionProjection::new(state.clone())
+            .stream_projection(false)
+            .unwrap();
+        let generation = state.updates.revisions.borrow().inspection_generation();
+
+        state.updates.output_changed();
+        let mut validated = false;
+        assert!(owner.validates_capture(&state, generation, || {
+            validated = true;
+            LocationInputs::matches_captured(&state, &prepared.locations)
+        }));
+        assert!(validated);
+
+        let mut record = metadata
+            .try_read_revisioned_session("row-0")
+            .unwrap()
+            .unwrap()
+            .metadata;
+        record.cwd = dir.path().join("changed").display().to_string();
+        metadata.write_session(&record);
+        assert!(!owner.validates_capture(&state, generation, || {
+            LocationInputs::matches_captured(&state, &prepared.locations)
+        }));
+
+        let prepared = crate::session_projection::SessionProjection::new(state.clone())
+            .stream_projection(false)
+            .unwrap();
+        let mut validated = false;
+        assert!(!owner.validates_capture(&state, generation, || {
+            validated = true;
+            assert!(LocationInputs::matches_captured(
+                &state,
+                &prepared.locations
+            ));
+            state.updates.session_inputs_changed();
+            true
+        }));
+        assert!(validated);
     }
 
     #[test]
