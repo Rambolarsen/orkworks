@@ -140,3 +140,40 @@ The source candidate and synthetic confirmation are recorded in the
 The original runtime owner waits for settlement; the paired eligible-line
 probe reduced the median shared hold, but increased median owner settlement.
 No live responsiveness or release claim follows; #1222 remains open.
+
+
+## Amendment 2026-12-11: deferred organization action-token settlement
+
+The owner accepted the
+[exact cache-miss-only boundary and synthetic prototype](https://github.com/Rambolarsen/orkworks/issues/1222#issuecomment-7611538729)
+with “approved”; the [scoped claim](https://github.com/Rambolarsen/orkworks/issues/1222#issuecomment-7611629834)
+records that acceptance. See the
+[implementation and timing evidence](../validation/organization-action-token-timing.md).
+
+List and stream projection keep organization discovery, stat/cache
+admission, authoritative bounded reads, exact candidate comparison,
+creation/runtime authority, revision/state/cleanup decisions and all
+archive, resume and warning effects under the existing fence. Reuse exact
+token-cache hits inline; missing or unreadable organization data retains
+its ordinary projection behavior. Only a successful cache miss captures
+a private, one-shot token receipt for the row and exact organization
+store. Its immutable tuple includes store instance, session and creation
+identity, revision, state, runtime key and cleanup status. It holds no
+strong workspace lease.
+
+The same blocking projection job releases all shared guards and the cold
+preparation slot before settling each receipt. Use the identical existing
+JSON/hash encoding and exact tuple cache match; no new storage read or
+authoritative write occurs after release. Never publish incomplete rows.
+The captured token describes precisely the captured organization snapshot.
+A concurrent mutation can make it stale, but command admission still
+recomputes and compares the current precondition synchronously. A late
+derived cache entry cannot authorize a stale action or modify durable state.
+
+If the exact captured organization owner or workspace has changed, discard
+the result with the existing workspace-change error; full projection also
+retains its final location and workspace checks, and streams retain their
+existing owner/generation/location checks before publication. All command
+projection and admission paths remain synchronous. No credential, token
+format, storage schema, retention, or lifecycle change. Rollback is a
+revert, with no migration or repair. Live qualification remains open.

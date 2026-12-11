@@ -25,6 +25,9 @@ const RACY_STAT_WINDOW: Duration = Duration::from_secs(2);
 #[cfg(test)]
 thread_local! {
     static COLD_BENCH_INITIAL_HOLD: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+    // Manual comparison only. Ordinary tests and all production lists defer misses.
+    static EAGER_TOKEN_BENCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static DEFERRED_TOKEN_SETTLEMENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static REMEMBERED_SESSION_DISK_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -1269,12 +1272,17 @@ impl SessionProjection {
             cold_history.as_mut().filter(|_| prepared_is_current),
         )?;
         let mut infos = self.project_capacity(infos, &prepared)?;
-        self.project_organization_prepared(
+        #[cfg(test)]
+        let defer_tokens = EAGER_TOKEN_BENCH.with(|eager| !eager.get());
+        #[cfg(not(test))]
+        let defer_tokens = true;
+        let deferred = self.project_organization_prepared(
             &mut infos,
             cold_history
                 .as_mut()
                 .filter(|_| prepared_is_current)
                 .and_then(cold_decode::PreparedHistory::organization_mut),
+            defer_tokens,
         );
         let documents = self
             .state
@@ -1300,6 +1308,35 @@ impl SessionProjection {
         drop(_fence);
         drop(cold_history);
         drop(cold_claim);
+        // Settle only the captured, immutable token tuples. No storage reads
+        // or authorization occur here; current actions still compare the
+        // exact current tuple. The old organization owner has no workspace lease.
+        let deferred_owner = deferred
+            .first()
+            .map(|(_, token)| Arc::downgrade(token.owner()));
+        #[cfg(test)]
+        DEFERRED_TOKEN_SETTLEMENTS.with(|count| count.set(deferred.len()));
+        for (index, token) in deferred {
+            infos[index].organization.session_action_token = Some(token.settle());
+        }
+        let organization_is_current = |current: Option<&crate::WorkspaceState>| {
+            deferred_owner.as_ref().is_none_or(|owner| {
+                current.is_some_and(|ws| owner.ptr_eq(&Arc::downgrade(&ws.metadata.organization)))
+            })
+        };
+        if deferred_owner.is_some() {
+            let current = self.state.workspace.lock().unwrap();
+            if !organization_is_current(current.as_ref())
+                || !matches!(
+                    (&workspace, current.as_ref()),
+                    (Some(expected), Some(current)) if expected.matches(current)
+                )
+            {
+                return Err(ProjectionError::WorkspaceChanged(
+                    "workspace changed during action token settlement",
+                ));
+            }
+        }
         if !enrich {
             self.apply_codex_resume_diagnostics(&mut infos, &codex_resume_states);
             project_live_peon_diagnostics_batch(&self.state, &mut infos);
@@ -1347,11 +1384,12 @@ impl SessionProjection {
             .lock_projection_fence(crate::input_fence_metrics::FenceHolder::ProjectionFinalVerify);
         let matches = {
             let current = self.state.workspace.lock().unwrap();
-            match (&workspace, current.as_ref()) {
-                (None, None) => true,
-                (Some(expected), Some(current)) => expected.matches(current),
-                _ => false,
-            }
+            organization_is_current(current.as_ref())
+                && match (&workspace, current.as_ref()) {
+                    (None, None) => true,
+                    (Some(expected), Some(current)) => expected.matches(current),
+                    _ => false,
+                }
         };
         if !matches {
             return Err(ProjectionError::WorkspaceChanged(
@@ -1430,36 +1468,56 @@ impl SessionProjection {
     }
 
     pub(crate) fn project_organization(&self, infos: &mut [SessionInfo]) {
-        self.project_organization_prepared(infos, None);
+        let _ = self.project_organization_prepared(infos, None, false);
     }
 
     fn project_organization_prepared(
         &self,
         infos: &mut [SessionInfo],
         mut preparation: Option<&mut crate::session_archive::PreparedOrganization>,
-    ) {
+        defer_tokens: bool,
+    ) -> Vec<(usize, crate::session_archive::DeferredActionToken)> {
         let use_snapshot = infos.len() > 1;
         let mut snapshot = None;
-        self.project_organization_with(infos, |store, info, closed, active, key| {
+        let mut deferred = Vec::new();
+        self.project_organization_with(infos, |store, index, info, closed, active, key| {
             let directory = use_snapshot
                 .then(|| snapshot.get_or_insert_with(|| store.snapshot_directory()) as &_);
-            store.project_with_snapshot(
-                &info.id,
-                &info.created_at,
-                closed,
-                active,
-                key,
-                directory,
-                preparation.as_deref_mut(),
-            )
+            if defer_tokens {
+                let (projection, token) = store.project_with_deferred_token(
+                    &info.id,
+                    &info.created_at,
+                    closed,
+                    active,
+                    key,
+                    directory,
+                    preparation.as_deref_mut(),
+                );
+                if let Some(token) = token {
+                    deferred.push((index, token));
+                }
+                projection
+            } else {
+                store.project_with_snapshot(
+                    &info.id,
+                    &info.created_at,
+                    closed,
+                    active,
+                    key,
+                    directory,
+                    preparation.as_deref_mut(),
+                )
+            }
         });
+        deferred
     }
 
     fn project_organization_with(
         &self,
         infos: &mut [SessionInfo],
         mut read: impl FnMut(
-            &crate::session_archive::OrganizationStore,
+            &Arc<crate::session_archive::OrganizationStore>,
+            usize,
             &SessionInfo,
             bool,
             bool,
@@ -1497,8 +1555,10 @@ impl SessionProjection {
             })
         };
         if let Some((store, inputs)) = inputs {
-            for (info, (closed, active, key, warning)) in infos.iter_mut().zip(inputs) {
-                info.organization = read(&store, info, closed, active, &key);
+            for (index, (info, (closed, active, key, warning))) in
+                infos.iter_mut().zip(inputs).enumerate()
+            {
+                info.organization = read(&store, index, info, closed, active, &key);
                 info.auto_archive_warning = if info.organization.session_state
                     == Some(crate::session_archive::SessionState::Active)
                     && !info.organization.favorited
@@ -2843,6 +2903,383 @@ mod tests {
             )
             .unwrap();
         path
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn deferred_action_token_allows_input_and_rejects_stale_action() {
+        use crate::runtime::session_runtime::RuntimeCommand;
+        use crate::session_application::session_actions::{
+            SessionAction, SessionActionOutcome, SessionActionRequest,
+        };
+        use crate::session_application::{SessionApplication, SessionError};
+        let (dir, state, mut commands) = input_fixture();
+        cold_organization_record(&state, dir.path());
+        let before = SessionProjection::new(state.clone())
+            .stream_projection(false)
+            .unwrap()
+            .infos
+            .into_iter()
+            .find(|row| row.id == "cold-record")
+            .unwrap();
+        let old_token = before.organization.session_action_token.clone().unwrap();
+        assert!(!before.organization.favorited);
+        state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .organization
+            .reset_projection_cache_for_test();
+        let (entered, ready) = tokio::sync::oneshot::channel();
+        let (release, paused) = std::sync::mpsc::channel();
+        let worker = state.clone();
+        let projection = tokio::task::spawn_blocking(move || {
+            crate::session_archive::install_action_token_hook(move || {
+                entered.send(()).unwrap();
+                let _ = paused.recv_timeout(std::time::Duration::from_secs(8));
+            });
+            SessionProjection::new(worker).stream_projection(false)
+        });
+        let limit = std::time::Duration::from_secs(3);
+        tokio::time::timeout(limit, ready).await.unwrap().unwrap();
+        assert!(
+            state.projection_lock.try_lock().is_ok(),
+            "token work must not hold projection fence"
+        );
+        assert!(state.workspace.try_lock().is_ok());
+        assert!(state.sessions.try_lock().is_ok());
+        assert!(state.session_pids.try_lock().is_ok());
+        let worker = state.clone();
+        let input = tokio::spawn(async move {
+            crate::runtime::terminal_runtime::submit_approved_input(&worker, "lag-test", "x".into())
+                .await
+        });
+        let RuntimeCommand::Input {
+            data,
+            accepted: Some(ack),
+            ..
+        } = tokio::time::timeout(limit, commands.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        else {
+            panic!("expected real input command")
+        };
+        assert_eq!(data, "x");
+        ack.send(Ok(())).unwrap();
+        assert!(tokio::time::timeout(limit, input)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_ok());
+        let application = SessionApplication::new(state.clone());
+        let changed = application
+            .session_action(
+                "cold-record",
+                SessionActionRequest {
+                    action: SessionAction::Favorite,
+                    token: old_token.clone(),
+                },
+            )
+            .await
+            .unwrap();
+        let SessionActionOutcome::Projection(changed) = changed else {
+            panic!("expected current projection")
+        };
+        assert!(changed.favorited);
+        assert_ne!(
+            changed.session_action_token.as_deref(),
+            Some(old_token.as_str())
+        );
+        release.send(()).unwrap();
+        let captured = projection
+            .await
+            .unwrap()
+            .unwrap()
+            .infos
+            .into_iter()
+            .find(|row| row.id == "cold-record")
+            .unwrap();
+        assert_eq!(
+            captured.organization, before.organization,
+            "settle exactly captured tuple rather than reread"
+        );
+        let rejected = application
+            .session_action(
+                "cold-record",
+                SessionActionRequest {
+                    action: SessionAction::Unfavorite,
+                    token: captured.organization.session_action_token.unwrap(),
+                },
+            )
+            .await;
+        assert_eq!(
+            rejected.unwrap_err(),
+            SessionError::ConflictWithMessage("Session changed; refresh and try again")
+        );
+        let current = SessionProjection::new(state)
+            .stream_projection(false)
+            .unwrap()
+            .infos
+            .into_iter()
+            .find(|row| row.id == "cold-record")
+            .unwrap();
+        assert_eq!(
+            current.organization, changed,
+            "late token caching may not change current value"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn deferred_action_token_rejects_same_lease_reopen_and_replacement() {
+        for enrich in [false, true] {
+            for reopen in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let replacement = tempfile::tempdir().unwrap();
+                let state = crate::test_support::test_app_state_with_workspace(dir.path());
+                cold_organization_record(&state, dir.path());
+                let old_lease = Arc::downgrade(
+                    state
+                        .workspace
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .unwrap()
+                        .lease
+                        .as_ref()
+                        .unwrap(),
+                );
+                let (entered, ready) = tokio::sync::oneshot::channel();
+                let (release, paused) = std::sync::mpsc::channel();
+                let worker = state.clone();
+                let projection = tokio::task::spawn_blocking(move || {
+                    crate::session_archive::install_action_token_hook(move || {
+                        entered.send(()).unwrap();
+                        let _ = paused.recv_timeout(std::time::Duration::from_secs(8));
+                    });
+                    SessionProjection::new(worker).stream_projection(enrich)
+                });
+                tokio::time::timeout(std::time::Duration::from_secs(3), ready)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                {
+                    let _fence = state
+                        .projection_lock
+                        .try_lock()
+                        .expect("token settlement outside fence");
+                    if reopen {
+                        let mut guard = state.workspace.lock().unwrap();
+                        let ws = guard.as_mut().unwrap();
+                        ws.metadata = ws.metadata.reopen_with_shared_workspace_memory();
+                    } else {
+                        crate::test_support::swap_workspace(&state, replacement.path());
+                    }
+                }
+                if !reopen {
+                    assert!(
+                        old_lease.upgrade().is_none(),
+                        "token must not retain strong workspace lease"
+                    );
+                }
+                release.send(()).unwrap();
+                let result = projection.await.unwrap();
+                assert!(
+                    matches!(result, Err(super::ProjectionError::WorkspaceChanged(_))),
+                    "replaced exact owner may not return old token"
+                );
+                let new = SessionProjection::new(state)
+                    .stream_projection(enrich)
+                    .unwrap();
+                if reopen {
+                    assert_eq!(new.infos.len(), 1);
+                    assert!(new.infos[0].organization.session_action_token.is_some());
+                } else {
+                    assert!(new.infos.is_empty());
+                }
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn deferred_action_token_error_never_fabricates_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(dir.path());
+        let path = cold_organization_record(&state, dir.path());
+        std::fs::write(path, b"malformed synthetic record").unwrap();
+        super::EAGER_TOKEN_BENCH.with(|eager| eager.set(true));
+        let baseline = SessionProjection::new(state.clone())
+            .stream_projection(false)
+            .unwrap()
+            .infos;
+        super::EAGER_TOKEN_BENCH.with(|eager| eager.set(false));
+        let deferred = SessionProjection::new(state)
+            .stream_projection(false)
+            .unwrap()
+            .infos;
+        assert_eq!(
+            super::DEFERRED_TOKEN_SETTLEMENTS.with(|count| count.get()),
+            0
+        );
+        assert_eq!(baseline, deferred);
+        assert!(deferred[0].organization.session_state_error.is_some());
+        assert!(deferred[0].organization.session_action_token.is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn deferred_action_token_warm_hit_uses_exact_cached_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(dir.path());
+        cold_organization_record(&state, dir.path());
+        let before = SessionProjection::new(state.clone())
+            .stream_projection(false)
+            .unwrap()
+            .infos;
+        assert_eq!(
+            super::DEFERRED_TOKEN_SETTLEMENTS.with(|count| count.get()),
+            1
+        );
+        crate::session_archive::install_action_token_hook(|| {
+            panic!("warm hit should not settle a token miss")
+        });
+        let after = SessionProjection::new(state)
+            .stream_projection(false)
+            .unwrap()
+            .infos;
+        assert!(crate::session_archive::take_action_token_hook().is_some());
+        assert_eq!(
+            super::DEFERRED_TOKEN_SETTLEMENTS.with(|count| count.get()),
+            0
+        );
+        assert_eq!(before, after);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn deferred_action_token_remains_stale_after_runtime_or_creation_replacement() {
+        use crate::runtime::session_runtime::SessionRuntime;
+        use crate::session_application::session_actions::{SessionAction, SessionActionRequest};
+        use crate::session_application::{SessionApplication, SessionError};
+        for runtime_change in [false, true] {
+            let (dir, state, _commands) = input_fixture();
+            let id = if runtime_change {
+                "lag-test"
+            } else {
+                "cold-record"
+            };
+            if runtime_change {
+                let mut meta = test_session_metadata(
+                    id,
+                    "Known",
+                    dir.path().display().to_string(),
+                    "running",
+                    "now",
+                    "now",
+                );
+                meta.cwd = dir.path().display().to_string();
+                meta.lifecycle = "alive".into();
+                meta.lifecycle_phase = "active".into();
+                meta.connectivity = "online".into();
+                meta.terminal_outcome = None;
+                meta.final_observed_status_snapshot = None;
+                state
+                    .workspace
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .unwrap()
+                    .metadata
+                    .write_session(&meta);
+            } else {
+                cold_organization_record(&state, dir.path());
+            }
+            let before = SessionProjection::new(state.clone())
+                .stream_projection(false)
+                .unwrap()
+                .infos
+                .into_iter()
+                .find(|row| row.id == id)
+                .unwrap()
+                .organization;
+            state
+                .workspace
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .metadata
+                .organization
+                .reset_projection_cache_for_test();
+            let (entered, ready) = tokio::sync::oneshot::channel();
+            let (release, paused) = std::sync::mpsc::channel();
+            let worker = state.clone();
+            let projection = tokio::task::spawn_blocking(move || {
+                crate::session_archive::install_action_token_hook(move || {
+                    entered.send(()).unwrap();
+                    let _ = paused.recv_timeout(std::time::Duration::from_secs(8));
+                });
+                SessionProjection::new(worker).stream_projection(false)
+            });
+            tokio::time::timeout(std::time::Duration::from_secs(3), ready)
+                .await
+                .unwrap()
+                .unwrap();
+            {
+                let _fence = state
+                    .projection_lock
+                    .try_lock()
+                    .expect("token settlement outside projection");
+                if runtime_change {
+                    let (runtime, _receiver) = SessionRuntime::live(24, 80);
+                    state.sessions.lock().unwrap().get_mut(id).unwrap().runtime = runtime;
+                } else {
+                    let ws = state.workspace.lock().unwrap();
+                    let store = &ws.as_ref().unwrap().metadata;
+                    let mut replacement = store.read_session(id).unwrap();
+                    replacement.created_at = "2026-12-11T00:00:00Z".into();
+                    store.write_session(&replacement);
+                }
+            }
+            release.send(()).unwrap();
+            let captured = projection
+                .await
+                .unwrap()
+                .unwrap()
+                .infos
+                .into_iter()
+                .find(|row| row.id == id)
+                .unwrap()
+                .organization;
+            assert_eq!(captured, before);
+            let stale = SessionApplication::new(state.clone())
+                .session_action(
+                    id,
+                    SessionActionRequest {
+                        action: SessionAction::Favorite,
+                        token: captured.session_action_token.unwrap(),
+                    },
+                )
+                .await;
+            assert_eq!(
+                stale.unwrap_err(),
+                SessionError::ConflictWithMessage("Session changed; refresh and try again")
+            );
+            let current = SessionProjection::new(state)
+                .stream_projection(false)
+                .unwrap()
+                .infos
+                .into_iter()
+                .find(|row| row.id == id)
+                .unwrap()
+                .organization;
+            assert_ne!(current.session_action_token, before.session_action_token);
+        }
     }
 
     #[cfg(unix)]
@@ -4901,6 +5338,8 @@ mod tests {
         git2::Repository::init(dir.path()).unwrap();
         let state = crate::test_support::test_app_state_with_workspace(dir.path());
         let mode = std::env::var("ORKWORKS_COLD_BENCH").ok();
+        let paired_tokens = std::env::var_os("ORKWORKS_DEFERRED_TOKEN_BENCH").is_some();
+        let populated = paired_tokens && std::env::var_os("ORKWORKS_COLD_POPULATED").is_some();
         #[cfg(unix)]
         if mode.is_some() {
             let mut workspace = state.workspace.lock().unwrap();
@@ -4928,6 +5367,36 @@ mod tests {
                         .unwrap(),
                 );
                 metadata.write_session(&meta);
+                if populated {
+                    let now = "2026-12-01T00:00:00Z";
+                    if i % 2 == 0 {
+                        metadata
+                            .organization
+                            .write_at(
+                                &meta.id,
+                                &meta.created_at,
+                                crate::session_archive::SessionState::Archived,
+                                now,
+                            )
+                            .unwrap();
+                    } else {
+                        metadata
+                            .organization
+                            .set_favorited_at(&meta.id, &meta.created_at, true, now)
+                            .unwrap();
+                    }
+                    std::fs::File::open(
+                        metadata
+                            .root_path()
+                            .join("session-state")
+                            .join(format!("{}.json", meta.id)),
+                    )
+                    .unwrap()
+                    .set_times(std::fs::FileTimes::new().set_modified(
+                        std::time::SystemTime::now() - std::time::Duration::from_secs(60),
+                    ))
+                    .unwrap();
+                }
                 if mode.is_some() {
                     std::fs::File::open(metadata.sessions_dir().join(format!("{}.json", meta.id)))
                         .unwrap()
@@ -4937,6 +5406,96 @@ mod tests {
                         .unwrap();
                 }
             }
+        }
+        #[cfg(unix)]
+        if paired_tokens {
+            let mode = mode
+                .as_deref()
+                .expect("set ORKWORKS_COLD_BENCH to status-prepared or full-prepared");
+            assert!(matches!(mode, "status-prepared" | "full-prepared"));
+            for pair in 0..9 {
+                let mut prior = None;
+                for eager in if pair % 2 == 0 {
+                    [true, false]
+                } else {
+                    [false, true]
+                } {
+                    *state.session_directory_state.lock().unwrap() = Default::default();
+                    state
+                        .workspace
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .unwrap()
+                        .metadata
+                        .organization
+                        .reset_projection_cache_for_test();
+                    super::EAGER_TOKEN_BENCH.with(|v| v.set(eager));
+                    super::REMEMBERED_SESSION_DISK_READS.with(|v| v.set(0));
+                    crate::session_archive::take_organization_file_opens();
+                    let projection = SessionProjection::new(state.clone());
+                    let start = std::time::Instant::now();
+                    let mut rows = projection
+                        .stream_projection(mode.starts_with("full"))
+                        .unwrap()
+                        .infos;
+                    let total = start.elapsed();
+                    let hold = super::COLD_BENCH_INITIAL_HOLD.with(|v| v.get());
+                    assert_eq!(
+                        super::DEFERRED_TOKEN_SETTLEMENTS.with(|v| v.get()),
+                        if eager { 0 } else { 800 }
+                    );
+                    assert_eq!(super::REMEMBERED_SESSION_DISK_READS.with(|v| v.get()), 800);
+                    assert_eq!(
+                        crate::session_archive::take_organization_file_opens(),
+                        if populated { 800 } else { 0 }
+                    );
+                    assert_eq!(rows.len(), 800);
+                    assert!(rows
+                        .iter()
+                        .all(|row| row.organization.session_action_token.is_some()));
+                    if populated {
+                        assert_eq!(
+                            rows.iter()
+                                .filter(|r| r.organization.session_state
+                                    == Some(crate::session_archive::SessionState::Archived))
+                                .count(),
+                            400
+                        );
+                        assert_eq!(
+                            rows.iter().filter(|r| r.organization.favorited).count(),
+                            400
+                        );
+                    }
+                    rows.sort_by(|a, b| a.id.cmp(&b.id));
+                    eprintln!("TOKEN_PAIR mode={mode} populated={populated} pair={pair} eager={eager} hold_us={} total_us={}",hold.as_micros(),total.as_micros());
+                    super::REMEMBERED_SESSION_DISK_READS.with(|v| v.set(0));
+                    let warm_start = std::time::Instant::now();
+                    let mut warm = projection
+                        .stream_projection(mode.starts_with("full"))
+                        .unwrap()
+                        .infos;
+                    let warm_total = warm_start.elapsed();
+                    let warm_hold = super::COLD_BENCH_INITIAL_HOLD.with(|v| v.get());
+                    assert_eq!(
+                        super::DEFERRED_TOKEN_SETTLEMENTS.with(|v| v.get()),
+                        0,
+                        "warm hits remain inline"
+                    );
+                    assert_eq!(super::REMEMBERED_SESSION_DISK_READS.with(|v| v.get()), 0);
+                    assert_eq!(crate::session_archive::take_organization_file_opens(), 0);
+                    warm.sort_by(|a, b| a.id.cmp(&b.id));
+                    assert_eq!(rows, warm);
+                    if let Some(previous) = prior.take() {
+                        assert_eq!(rows, previous);
+                    } else {
+                        prior = Some(rows);
+                    }
+                    eprintln!("TOKEN_WARM mode={mode} populated={populated} pair={pair} eager={eager} hold_us={} total_us={}",warm_hold.as_micros(),warm_total.as_micros());
+                }
+            }
+            super::EAGER_TOKEN_BENCH.with(|v| v.set(false));
+            return;
         }
         for pass in 0..3 {
             let done = Arc::new(AtomicBool::new(false));
@@ -6108,7 +6667,7 @@ mod tests {
         )];
         SessionProjection::new(state.clone()).project_organization_with(
             &mut infos,
-            |store, info, closed, active, key| {
+            |store, _, info, closed, active, key| {
                 assert!(
                     state.workspace.try_lock().is_ok(),
                     "workspace locked during archive read"
