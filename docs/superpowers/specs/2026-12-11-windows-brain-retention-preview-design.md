@@ -4,7 +4,7 @@ title: Windows Brain retention preview qualification
 description: Proposed native read-only Windows x64 local NTFS profile, sharing and acceptance evidence for the Brain report retention preview.
 tags: [orkworks, windows, privacy, retention, taskmaster]
 status: draft
-workflow_status: owner-review-required
+workflow_status: blocked-native-graph-writer-sharing
 ---
 
 # Windows Brain retention preview qualification
@@ -14,8 +14,9 @@ workflow_status: owner-review-required
 [Preview implementation #3214](https://github.com/Rambolarsen/orkworks/pull/3214).
 Source inspected at `7fd9e721` on 2026-12-11. The owner authorized investigating
 Windows qualification after [diagnostic producer qualification](../../validation/routine-diagnostic-retention-qualification.md).
-The current code returns `unsupported_platform` on Windows; this design is a
-candidate for separate technical approval, not native execution evidence.
+The current code returns `unsupported_platform` on Windows. The staged
+qualification below produced **negative native evidence**; do not enable this
+candidate. A different writer/reader design would require separate review.
 
 ## Decision and alternatives
 
@@ -173,16 +174,43 @@ in a merged change before this gate passes on exact candidate source; if a test
 cannot be run, leave Windows production preview unavailable and record the gap.
 Do not change the release pipeline, retention setting or count eviction.
 
-## Owner decision requested
+## Native witness result — 2026-12-11
 
-Approve the narrow **permissive read-sharing + optimistic identity/epoch**
-qualification path, the profile restrictions and mandatory writer-interleaving
-and native refusal tests. Stage work: (1) test-only native sharing probes for
-the existing writers, with no product route changes; stop on a failed writer
-gate, (2) only if positive, implement and qualify the exact anchored read-only
-capture and route against the full native acceptance matrix. A subsequent
-implementation PR may expose the existing read-only preview only when the
-above gate passes. No deletion,
+**Blocked.** The test-only graph-writer witness executed exactly once on the
+Windows x64 runner in [PR #3234, native job](https://github.com/Rambolarsen/orkworks/actions/runs/48724133701/job/149777483273)
+for code head `06ed8276af586447741cab6a1e9db9c828cb1b66`. The job concluded
+success and its check-run notice reported
+`WINDOWS_RETENTION_PREVIEW_GRAPH_PROBE=blocked-5` (Win32 access denied).
+This is a successful measurement of failed qualification, not a passing
+product safety gate.
+
+The assertions had already verified fixed local NTFS fixture setup, normal
+graph replacement without a held reader, and a live candidate data-reader
+handle with all three sharing modes. While that handle remained live, the
+actual `apply_recommendation_graph_transaction` returned a native error after
+committing the manifest; the original published bytes and exact intended
+staged bytes were intact. After the reader closed, the normal store owner
+recovered the intended record and removed the journal. The native error does
+not independently identify the exact failing syscall; it establishes that
+the real graph writer cannot complete with this reader present. A preview
+must not induce that failure or force recovery, even if its final epoch check
+would discard stale output.
+
+The first mandatory writer gate failed. Do not implement the proposed full
+reader, change the existing production writer, or enable the Windows route.
+Ordinary `put`/Brain replacement, other journal/delete interleavings, anchor
+profile and end-to-end Windows preview are not qualified by this witness.
+The remaining design is retained as constraints for any future candidate;
+separate writer/recovery compatibility design and review is required before
+further implementation. No real user data was accessed or changed.
+
+## Future owner decision (only for a revised candidate)
+
+Stage (1), the test-only sharing witness, has been executed and was negative.
+Do not approve this candidate for stage (2). If a future, separately reviewed
+writer/reader compatibility design can preserve current publication and
+recovery semantics, qualify its sharing, identity/epoch and profile restrictions
+against every native test above before any proposed implementation or activation. No deletion,
 backup/restore rotation, diagnostics/legacy expiry, migration, saved settings,
 provider activation or real-data inspection is authorized. Diagnostic producer
 qualification remains unavailable as recorded in the separate evidence.

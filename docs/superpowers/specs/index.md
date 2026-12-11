@@ -8,7 +8,7 @@ Dated design records; these do not establish current product behavior.
 
 ## Documents
 
-- [Windows Brain retention preview qualification](2026-12-11-windows-brain-retention-preview-design.md) — Proposed native x64 local NTFS read-sharing, ownership and writer-interleaving evidence gates.
+- [Windows Brain retention preview qualification](2026-12-11-windows-brain-retention-preview-design.md) — Native x64 graph-writer sharing witness blocked; preserve Windows unavailability and require a revised design.
 
 - [Bounded dual-I/O capture scheduling disposition](2026-12-10-windows-dual-io-capture-design-disposition.md) - Native loose/packed and shared/independent-context stand-ins reject combined open and header batching as the #2989 remedy.
 

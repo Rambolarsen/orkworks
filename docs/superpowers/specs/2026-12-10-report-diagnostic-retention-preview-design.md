@@ -207,6 +207,7 @@ rotation, legacy or diagnostic ownership expansion, or storage activation.
 See the [preview-only implementation plan](../plans/2026-12-10-brain-retention-preview.md).
 
 The [proposed Windows qualification design](2026-12-11-windows-brain-retention-preview-design.md)
-records the native read-sharing/lease boundary and evidence still required on
-Windows x64; the existing Windows path remains unavailable pending approval
-and qualification.
+records the native read-sharing/lease boundary. The actual Windows x64 graph
+writer witness returned native access denied while the all-share preview reader
+was held; ordinary recovery succeeded after release. Keep Windows unavailable:
+no full reader or writer/recovery change is authorized by this negative evidence.
