@@ -2,6 +2,7 @@ import { isHistoricalSession } from "../sessionRuntimeState";
 import { Fragment, cloneElement, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Clock, LoaderCircle, MoreHorizontal, Star } from "lucide-react";
 import type { SessionAction, SessionInfo, WorkspaceInfo } from "../api";
+import type { ActionsSourceStatus } from "../actionsOverview";
 import { formatAutoArchiveRemaining, nextAutoArchiveCountdownRefreshMs } from "../autoArchiveWarning";
 import type { HarnessConfig } from "../harnessTypes";
 import { sessionAttentionStatus } from "../sessionSort";
@@ -23,6 +24,7 @@ import {
 } from "../labels";
 import { useStableRelativeTimeNow } from "../useStableRelativeTimeNow";
 import EmptyState from "./EmptyState";
+import SessionStatusOverview from "./SessionStatusOverview";
 import StatusIndicator from "./StatusIndicator";
 import HarnessIcon from "./HarnessIcon";
 import SessionContextMenu, { type SessionMenuAnchor } from "./SessionContextMenu";
@@ -40,6 +42,7 @@ interface SessionListPanelProps {
   workspace: WorkspaceInfo | null;
   workspaceGeneration?: number;
   sessions: SessionInfo[];
+  sourceStatus?: ActionsSourceStatus;
   activeSessionId: string | null;
   unreadIds: ReadonlySet<string>;
   acknowledgedIds: ReadonlySet<string>;
@@ -250,6 +253,7 @@ function SessionListPanel({
   workspace,
   workspaceGeneration: workspaceEpoch = 0,
   sessions,
+  sourceStatus = "unavailable",
   activeSessionId,
   unreadIds,
   acknowledgedIds,
@@ -460,10 +464,17 @@ function SessionListPanel({
 
 
 
+  const changeFilter = (next: SessionListFilter) => {
+    (onFilterChange ?? setLocalFilter)(next);
+    menuRef.current = null;
+    setMenu(null);
+  };
   return (
     <div className="panel-content session-list-panel">
+      <SessionStatusOverview sessions={sessions} sourceStatus={sourceStatus} attentionSelected={filter === "attention"}
+        onToggleAttention={() => changeFilter(filter === "attention" ? "all" : "attention")} />
       <label className="session-state-filter">State
-        <select ref={filterRef} aria-label="Session state" value={filter} onChange={event => { (onFilterChange ?? setLocalFilter)(event.target.value as SessionListFilter); menuRef.current = null; setMenu(null); }}>
+        <select ref={filterRef} aria-label="Session state" value={filter} onChange={event => changeFilter(event.target.value as SessionListFilter)}>
           {Object.entries(SESSION_LIST_FILTER_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </select>
       </label>

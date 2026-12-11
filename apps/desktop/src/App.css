@@ -3960,6 +3960,15 @@ dialog.modal-backdrop::backdrop { background: transparent; }
     flex-wrap: wrap;
   }
 }
+.session-status-overview { flex-shrink: 0; padding: var(--space-2) var(--space-2) 0; color: var(--text-secondary); font-size: var(--text-xs); }
+.session-status-overview-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-2); margin: 0 0 var(--space-1); font-weight: var(--weight-medium); }
+.session-status-overview-heading span { font-weight: var(--weight-regular); }
+.session-status-overview-counts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); }
+.session-status-overview-counts > span, .session-status-overview-counts > button { white-space: nowrap; }
+.session-status-overview-counts strong { color: var(--text-primary); font-weight: var(--weight-semibold); }
+.session-status-overview-counts > button { min-height: 24px; padding: 2px 5px; border: 1px solid var(--border-default); border-radius: var(--radius-sm); color: var(--text-primary); background: var(--surface-1); font: inherit; cursor: pointer; }
+.session-status-overview-counts > button:hover { background: var(--surface-3); }
+.session-status-overview-counts > button[aria-pressed="true"] { background: var(--surface-active); border-color: var(--accent); }
 .session-state-filter { flex-shrink: 0; display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2); font-size: var(--text-xs); }
 .session-state-filter select { min-width: 0; flex: 1; color: var(--text-primary); background: var(--surface-1); border: 1px solid var(--border-subtle); border-radius: 4px; padding: 4px; }
 .session-context-menu { z-index: 1000; display: flex; flex-direction: column; width: max-content; max-height: calc(100vh - 16px); overflow-y: auto; max-width: calc(100vw - 16px); padding: 4px; border: 1px solid var(--border-subtle); border-radius: 6px; background: var(--surface-1); color: var(--text-primary); box-shadow: var(--shadow-toast); }
