@@ -23,6 +23,7 @@ mod git;
 mod git_changes;
 mod git_changes_eol;
 mod git_changes_fs;
+mod git_changes_owner;
 mod harness;
 mod harness_integration_application;
 mod http;

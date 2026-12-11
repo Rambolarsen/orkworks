@@ -35,7 +35,7 @@ pub(crate) enum ProbeFsStop {
 mod capture_control {
     #[cfg(test)]
     use super::ProbeFsStop;
-    use super::{CaptureStop, Duration, ExactHead, Instant};
+    use super::{CaptureStop, Duration, ExactHead, Instant, EXTENDED_BUDGET};
     use std::{
         cell::RefCell,
         sync::{
@@ -72,7 +72,7 @@ mod capture_control {
             || control.cancel.load(Ordering::Acquire)
         {
             Some(CaptureStop::Cancelled)
-        } else if control.admission.elapsed() >= Duration::from_secs(60) {
+        } else if control.admission.elapsed() >= EXTENDED_BUDGET {
             Some(CaptureStop::Time)
         } else {
             None
@@ -319,6 +319,7 @@ pub(crate) fn extended_probe_root_custody() -> ProbeRootCustody {
     ProbeRootCustody(capture_control::custody_start())
 }
 
+pub(crate) const EXTENDED_BUDGET: Duration = Duration::from_secs(60);
 pub const INPUT_LIMIT: usize = 1024 * 1024;
 const PATCH_LIMIT: usize = 256 * 1024;
 const TOTAL_LIMIT: usize = 4 * 1024 * 1024;
@@ -1635,11 +1636,10 @@ fn render_changes(
 /// Exact HEAD authority, not a display branch name or only a matching OID.
 /// Used only for the separately requested operation; the ordinary comparison
 /// retains its existing ref behavior.
-#[cfg(windows)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ExactHead {
-    symbolic: Option<String>,
-    oid: Option<Oid>,
+    pub(crate) symbolic: Option<String>,
+    pub(crate) oid: Option<Oid>,
 }
 
 #[cfg(windows)]
@@ -2373,25 +2373,54 @@ pub struct CaptureStore {
     captures: Vec<Capture>,
 }
 impl CaptureStore {
+    pub(crate) fn contains_id_at(&self, id: &str, now: Instant) -> bool {
+        self.captures.iter().any(|capture| {
+            capture.snapshot_id == id
+                && capture
+                    .created
+                    .is_some_and(|t| now.saturating_duration_since(t) < Duration::from_secs(300))
+        })
+    }
+
+    pub(crate) fn retain(&mut self, keep: impl FnMut(&Capture) -> bool) {
+        self.captures.retain(keep);
+    }
+
     pub fn insert(&mut self, capture: Capture) {
+        self.insert_at(capture, Instant::now());
+    }
+
+    pub(crate) fn insert_at(&mut self, capture: Capture, now: Instant) {
         self.captures.retain(|c| {
             c.created
-                .is_some_and(|t| t.elapsed() < Duration::from_secs(300))
+                .is_some_and(|t| now.saturating_duration_since(t) < Duration::from_secs(300))
         });
         while self.captures.len() >= 2 {
             self.captures.remove(0);
         }
         self.captures.push(capture);
     }
+
     pub fn find(&self, session: &str, root: &Path, id: &str) -> Result<&Capture, String> {
+        self.find_at(session, root, id, Instant::now())
+    }
+
+    pub(crate) fn find_at(
+        &self,
+        session: &str,
+        root: &Path,
+        id: &str,
+        now: Instant,
+    ) -> Result<&Capture, String> {
         self.captures
             .iter()
             .find(|c| {
                 c.session_id == session
                     && Path::new(&c.worktree) == root
                     && c.snapshot_id == id
-                    && c.created
-                        .is_some_and(|t| t.elapsed() < Duration::from_secs(300))
+                    && c.created.is_some_and(|t| {
+                        now.saturating_duration_since(t) < Duration::from_secs(300)
+                    })
             })
             .ok_or("Inspection expired or source changed; refresh.".into())
     }

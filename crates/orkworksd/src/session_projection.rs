@@ -185,6 +185,7 @@ pub(crate) struct GitContextCache {
     generation: u64,
     pub(crate) changes: Arc<std::sync::Mutex<crate::git_changes::CaptureStore>>,
     pub(crate) changes_busy: Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) changes_owner: Arc<std::sync::Mutex<crate::git_changes_owner::GitChangesOwner>>,
 }
 
 impl GitContextCache {
@@ -281,6 +282,7 @@ impl GitContextCache {
         self.generation = self.generation.wrapping_add(1);
         self.changes = Default::default();
         self.changes_busy = Default::default();
+        self.changes_owner.lock().unwrap().invalidate_workspace();
     }
 }
 
