@@ -3,7 +3,10 @@
 use super::brain_analysis_store::{
     validate_and_score, BackgroundUsageStore, BrainAnalysisFile, BrainAnalysisRunRecord,
     BrainAnalysisRunState, BrainAnalysisSnapshot, BrainAnalysisStore,
-    DEFAULT_MAX_BACKGROUND_RUNS_PER_DAY,
+    DEFAULT_MAX_BACKGROUND_RUNS_PER_DAY, MAX_EVIDENCE_PATHS, MAX_EVIDENCE_PATH_BYTES,
+    MAX_EXPECTED_BENEFIT_CHARS, MAX_NEXT_STEP_CHARS, MAX_PROPOSED_IMPROVEMENT_CHARS,
+    MAX_RATIONALE_CHARS, MAX_REC_SUMMARY_CHARS, MAX_SUMMARY_CHARS, MAX_TITLE_CHARS,
+    MAX_VERIFICATION_HINT_CHARS,
 };
 use super::knowledge::{KnowledgeBundle, KnowledgePage};
 use super::readiness_rubric::{ReadinessRubric, CONCEPT_IDS};
@@ -2089,7 +2092,8 @@ fn brain_analysis_output_schema() -> Value {
     let nullable_string = json!({"anyOf": [{"type": "string"}, {"type": "null"}]});
     let nullable_maturity =
         json!({"anyOf": [{"type": "integer", "minimum": 0, "maximum": 4}, {"type": "null"}]});
-    let string_array = json!({"type": "array", "items": {"type": "string"}});
+    let evidence_paths =
+        json!({"type": "array", "maxItems": MAX_EVIDENCE_PATHS, "items": {"type": "string"}});
 
     json!({
         "type": "object",
@@ -2110,7 +2114,7 @@ fn brain_analysis_output_schema() -> Value {
                         "maturity": nullable_maturity,
                         "rationale": {"type": "string"},
                         "nextStep": nullable_string,
-                        "evidencePaths": string_array
+                        "evidencePaths": evidence_paths
                     }
                 }
             },
@@ -2150,7 +2154,7 @@ fn brain_analysis_output_schema() -> Value {
                             "maxItems": 3,
                             "items": {"type": "string", "enum": concept_enum}
                         },
-                        "evidencePaths": string_array,
+                        "evidencePaths": evidence_paths,
                         "verificationHint": nullable_string
                     }
                 }
@@ -2232,6 +2236,14 @@ fn build_prompt(
          - Use repo-relative POSIX `evidencePaths` (no leading `/`, no `..`, no backslashes).\n\
          - Return ONLY valid JSON matching the required schema.\n\n",
     );
+
+    out.push_str(&format!(
+        "Output limits:\n\
+         - Select at most {MAX_EVIDENCE_PATHS} evidencePaths per concept and recommendation, strongest first, with at most {MAX_EVIDENCE_PATH_BYTES} bytes per path.\n\
+         - Top-level summary: {MAX_SUMMARY_CHARS} chars.\n\
+         - Concept rationale: {MAX_RATIONALE_CHARS} chars; nextStep: {MAX_NEXT_STEP_CHARS} chars.\n\
+         - Recommendation title: {MAX_TITLE_CHARS} chars; summary: {MAX_REC_SUMMARY_CHARS} chars; proposedImprovement: {MAX_PROPOSED_IMPROVEMENT_CHARS} chars; expectedBenefit: {MAX_EXPECTED_BENEFIT_CHARS} chars; verificationHint: {MAX_VERIFICATION_HINT_CHARS} chars.\n\n",
+    ));
 
     out.push_str(&format!(
         "## Brain Readiness Rubric (`{}` rev {}, bundle `{}`)\n",
@@ -3162,6 +3174,36 @@ mod tests {
             !schema_path.exists(),
             "temp schema file must be cleaned up on drop"
         );
+    }
+
+    #[test]
+    fn brain_analysis_prompt_and_schema_describe_output_bounds() {
+        let bundle: KnowledgeBundle =
+            serde_json::from_value(make_signed_bundle("brain-5", 1, vec![])).unwrap();
+        let rubric = bundle.readiness_rubric.as_ref().unwrap();
+        let prompt = build_prompt(NativeProfile::Codex, &bundle, rubric, &[], None);
+        for guidance in [
+            "summary: 1000 chars",
+            "rationale: 1000 chars",
+            "nextStep: 500 chars",
+            "title: 160 chars",
+            "summary: 600 chars",
+            "proposedImprovement: 1500 chars",
+            "expectedBenefit: 400 chars",
+            "verificationHint: 400 chars",
+            "at most 8 evidencePaths",
+            "512 bytes per path",
+        ] {
+            assert!(prompt.contains(guidance), "missing guidance: {guidance}");
+        }
+        let schema = brain_analysis_output_schema();
+        for collection in ["concepts", "recommendations"] {
+            assert_eq!(
+                schema["properties"][collection]["items"]["properties"]["evidencePaths"]
+                    ["maxItems"],
+                8
+            );
+        }
     }
 
     #[test]
