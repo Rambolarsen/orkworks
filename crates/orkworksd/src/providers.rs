@@ -5855,45 +5855,82 @@ exit 17
 
     #[cfg(windows)]
     #[test]
+    #[ignore = "spawned by the native provider timeout test"]
+    fn windows_provider_timeout_wrapper_fixture_child() {
+        assert!(std::env::var_os("ORKWORKS_PROVIDER_TIMEOUT_FIXTURE_PID").is_some());
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "providers::tests::windows_provider_timeout_descendant_fixture_child",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .unwrap();
+        assert!(child.wait().unwrap().success());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "spawned by the native provider timeout wrapper"]
+    fn windows_provider_timeout_descendant_fixture_child() {
+        let receipt = std::env::var_os("ORKWORKS_PROVIDER_TIMEOUT_FIXTURE_PID").unwrap();
+        std::fs::write(receipt, std::process::id().to_string()).unwrap();
+        // Hold the inherited capture writers open, but exit naturally if the
+        // runner's cleanup regresses. Never kill an unrelated PID on failure.
+        std::thread::sleep(Duration::from_secs(30));
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn process_runner_timeout_kills_descendants_holding_pipes() {
         let dir = tempfile::tempdir().unwrap();
         let pid_file = dir.path().join("descendant.pid");
-        let pid_path = pid_file.to_string_lossy().replace('\'', "''");
-        let script = format!(
-            "$p = Start-Process -FilePath ping.exe -ArgumentList @('-n','30','127.0.0.1') -PassThru -WindowStyle Hidden; Set-Content -LiteralPath '{pid_path}' -Value $p.Id; Wait-Process -Id $p.Id"
-        );
-        let result = ProcessRunner.run(
-            "test",
-            "powershell.exe",
-            &[
-                "-NoProfile".to_string(),
-                "-NonInteractive".to_string(),
-                "-Command".to_string(),
-                script,
-            ],
-            "",
-            1,
-            None,
-        );
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--ignored",
+                "--exact",
+                "providers::tests::windows_provider_timeout_wrapper_fixture_child",
+            ])
+            .env("ORKWORKS_PROVIDER_TIMEOUT_FIXTURE_PID", &pid_file)
+            .current_dir(dir.path());
+        let started = std::time::Instant::now();
+        let result = ProcessRunner.run_prepared("test", &mut command, "", 1, None);
 
         assert!(!result.success);
         assert_eq!(result.stderr, "timed out");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "timeout must terminate the descendant rather than wait for its natural exit"
+        );
 
-        let descendant_pid = std::fs::read_to_string(&pid_file)
-            .unwrap()
+        let descendant_pid: u32 = std::fs::read_to_string(&pid_file)
+            .expect("native descendant must publish its own PID before timeout")
             .trim()
-            .to_string();
+            .parse()
+            .unwrap();
         let task_list = Command::new("tasklist")
-            .args(["/FI", &format!("PID eq {descendant_pid}"), "/NH"])
+            .args([
+                "/FI",
+                &format!("PID eq {descendant_pid}"),
+                "/NH",
+                "/FO",
+                "CSV",
+            ])
             .output()
             .unwrap();
+        assert!(
+            task_list.status.success(),
+            "query fixture process after timeout"
+        );
         let task_list = String::from_utf8_lossy(&task_list.stdout);
-        if task_list.contains(&descendant_pid) {
-            let _ = Command::new("taskkill")
-                .args(["/PID", &descendant_pid, "/T", "/F"])
-                .output();
-            panic!("provider descendant {descendant_pid} survived timeout cleanup");
-        }
+        assert!(
+            !task_list.contains(&format!(",\"{descendant_pid}\",")),
+            "provider descendant {descendant_pid} survived timeout cleanup"
+        );
     }
 
     #[cfg(unix)]
