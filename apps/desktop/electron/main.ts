@@ -48,6 +48,7 @@ import { createPeonSelectionTransaction, normalizePeonSelectionInput, type PeonS
 import { buildMenuTemplate } from "./menuTemplate";
 import { getSessionPlanContent, requestSessionPlanReview, selectTerminalPlan, useLatestPlanDocument, resetSavedPlanDocuments, validatePlanRecoveryId, validatePlanDocumentKind, validatePlanSelectionId } from "./planOpener";
 import { configureExternalLinks, openExternalLink } from "./externalLinks";
+import { installPeonCaptureIpc } from "./peonCaptureIpc";
 import type { SidecarProcess } from "./sidecarLifecycle";
 import { sidecarSend, sidecarUrl, parseErrorBody, parsePeonError, errorFromBody, setSidecarRendererToken } from "./sidecarClient";
 import { createUpdateService, type UpdateService } from "./updateService";
@@ -95,6 +96,8 @@ if (!app.isPackaged && (process.env.ORKWORKS_DEV_PORT ?? "").trim() !== "") {
 
 let mainWindow: BrowserWindow | null = null;
 let workspaceRuntime: WorkspaceRuntime | null = null;
+let invalidatePeonCapture = () => {};
+let captureDocumentUrl = "";
 let updateService: UpdateService | null = null;
 let quitInProgress = false;
 let quitBypass = false;
@@ -229,6 +232,7 @@ function createWindow(clearSessionNotifications: () => void): void {
 
   const originalUrl = process.env.VITE_DEV_SERVER_URL
     || pathToFileURL(path.join(__dirname, "..", "dist", "index.html")).toString();
+  captureDocumentUrl = originalUrl;
   configureExternalLinks(mainWindow.webContents, shell.openExternal, process.env.VITE_DEV_SERVER_URL, originalUrl);
   const recoveryUrl = recoveryDocumentUrl(originalUrl);
 
@@ -245,6 +249,7 @@ function createWindow(clearSessionNotifications: () => void): void {
 
   mainWindow.webContents.on("did-start-navigation", (_event, url, _isInPlace, isMainFrame) => {
     if (!isMainFrame) return;
+    invalidatePeonCapture();
     if (!_isInPlace) clearSessionNotifications();
     recoveryDocumentGuard.beginOriginalDocumentNavigation(url);
   });
@@ -269,6 +274,7 @@ function createWindow(clearSessionNotifications: () => void): void {
   });
 
   mainWindow.webContents.on("render-process-gone", (_event, details) => {
+    invalidatePeonCapture();
     clearSessionNotifications();
     console.error("[main] renderer diagnostic", {
       type: "render-process-gone",
@@ -292,6 +298,7 @@ function createWindow(clearSessionNotifications: () => void): void {
   }
 
   mainWindow.on("closed", () => {
+    invalidatePeonCapture();
     clearSessionNotifications();
     mainWindow = null;
   });
@@ -446,6 +453,7 @@ app.whenReady().then(async () => {
     },
     initialHistoryDiagnostic,
     onLifecycleChange: (event) => {
+      invalidatePeonCapture();
       clearSessionNotifications();
       mainWindow?.webContents.send("orkworks:backend-lifecycle", event);
     },
@@ -454,6 +462,16 @@ app.whenReady().then(async () => {
     },
   });
   workspaceRuntime = runtime;
+  invalidatePeonCapture = installPeonCaptureIpc({
+    ipc: ipcMain,
+    runtime,
+    getWindow: () => mainWindow,
+    documentUrl: () => captureDocumentUrl,
+    // ADR 0131: no runtime toggle or exposure until desktop/export/privacy qualification.
+    qualified: () => false,
+    debugEnabled: () => currentSettings?.debug.showSessionIds === true,
+    confirm: async (window, options) => (await dialog.showMessageBox(window, options)).response === 1,
+  }).invalidate;
 
   function assertPeonSettingsRestored(): void {
     settingsOwner.assertWritable();
@@ -1029,6 +1047,7 @@ app.whenReady().then(async () => {
       };
       settingsOwner.write(nextSettings);
       currentSettings = nextSettings;
+      if (!nextSettings.debug.showSessionIds) invalidatePeonCapture();
       return nextSettings;
     });
     return { ok: true, settings: projectSettings(nextSettings) };
@@ -1593,6 +1612,7 @@ function killSidecar(): void {
 }
 
 function requestQuit(): void {
+  invalidatePeonCapture();
   void (workspaceRuntime?.quit() ?? Promise.resolve({ ok: true as const, state: "picker" as const, generation: 0 }))
     .then((result) => {
       if (!result.ok) {

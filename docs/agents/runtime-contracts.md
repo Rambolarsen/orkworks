@@ -180,11 +180,24 @@ and atomic consume return at most the existing 64 KiB exact packet as JSON
 with `Cache-Control: no-store`. Consume never writes a file. Every access
 rechecks original grant, route, workspace, creation/runtime identity and expiry;
 local grant removal and bounded maintenance revoke stale slots. Transient
-application-lock contention denies access without discarding a capture. No renderer or
-session-report token access, extra provider dispatch, normal store write or
-raw diagnostic logging is added. Desktop native confirmation, selection/window
-lifecycle, private export and privacy/platform qualification remain activation
-gates; the endpoint alone is not a usable user capture feature.
+application-lock contention denies access without discarding a capture. No
+renderer or session-report token HTTP access, extra provider dispatch, normal
+store write or raw diagnostic logging is added.
+
+Electron's `peonCaptureIpc.ts` main owner is wired to the real native
+confirmation and lifecycle invalidation hooks but its qualification gate is
+closed in production. It denies foreign windows/frames/documents and disabled
+debug settings, accepts only a selected workspace/session/creation identity,
+requires affirmatively active runtime and organization state before and after
+confirmation, and keeps the sidecar's
+opaque ID main-only. Reads have bounded responses and discard/selection/window/
+workspace loss invalidate pending results. A returned late arm ID is revoked,
+not attached to the new selection. A lost arm acknowledgement or failed revoke
+does not establish sidecar removal; sidecar expiry/lifecycle fences remain a
+backstop, and cancellation transport qualification remains an activation gate.
+No capture preload methods, debug inspector UI, filesystem export or
+production capture activation are added. Private export and privacy/platform
+qualification remain required.
 
 ## Explicit task-worktree reporting
 
