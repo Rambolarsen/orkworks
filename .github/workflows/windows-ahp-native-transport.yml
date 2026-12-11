@@ -1,0 +1,51 @@
+name: Windows AHP native transport qualification
+
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Exact owner-authorized workflow revision on main
+        required: true
+        type: string
+      fixture_sha256:
+        description: Exact reviewed native fixture SHA-256
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ahp-runner-readiness
+  cancel-in-progress: false
+
+jobs:
+  native-transport:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'Rambolarsen/orkworks' &&
+      github.actor == 'Rambolarsen' &&
+      github.triggering_actor == 'Rambolarsen' &&
+      github.ref == 'refs/heads/main' &&
+      github.run_attempt == 1
+    runs-on: windows-2025
+    timeout-minutes: 10
+    env:
+      EXPECTED_REVISION: ${{ inputs.revision }}
+      EXPECTED_FIXTURE_SHA256: ${{ inputs.fixture_sha256 }}
+    steps:
+      - name: Refuse an unapproved revision or runner before checkout
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_SHA -cne $env:EXPECTED_REVISION -or
+              $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64' -or
+              $env:EXPECTED_FIXTURE_SHA256 -cnotmatch '^[a-f0-9]{64}$') {
+            throw 'Unapproved native fixture revision or runner.'
+          }
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Stage and conditionally observe one isolated pinned host
+        shell: pwsh
+        run: ./scripts/qualification/ahp_hosted_native.ps1 -Mode Host

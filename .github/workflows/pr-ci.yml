@@ -217,6 +217,13 @@ jobs:
             python3 -I -S -B scripts/qualification/pair-windows-sdk-positive-record.test.py
           }
           exit $LASTEXITCODE
+      - name: AHP native packet synthetic refusal and wire-shape tests
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          ./scripts/qualification/ahp_hosted_native.test.ps1
+          powershell.exe -NoProfile -NonInteractive -File scripts/qualification/ahp_hosted_native.test.ps1
+          exit $LASTEXITCODE
       - name: Test Windows inventory reader with synthetic data only
         if: runner.os == 'Windows'
         shell: pwsh

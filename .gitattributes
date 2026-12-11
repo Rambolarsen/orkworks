@@ -164,3 +164,6 @@ scripts/qualification/pair-root-diagnostic-windows-build.inputs.json text eol=lf
 scripts/qualification/pair-root-diagnostic-windows-build-sdk.py text eol=lf
 scripts/qualification/pair-root-diagnostic-windows-build.test.mjs text eol=lf
 scripts/qualification/pair-root-diagnostic-windows-build-fixtures.ps1 text eol=lf
+
+# Exact reviewed native qualification fixture SHA-256 is a dispatch input.
+scripts/qualification/ahp_hosted_native.ps1 text eol=lf
