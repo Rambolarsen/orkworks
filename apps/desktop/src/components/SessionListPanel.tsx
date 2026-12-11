@@ -366,13 +366,19 @@ function SessionListPanel({
 
   const filtered = useMemo(() => filterSessionsForList(sessions, filter), [sessions, filter]);
   const grouped = useMemo(() => groupSessionList(filtered, now), [filtered, now]);
-  const activityTimes = useMemo(
-    () => new Map(filtered.map(session => {
-      const activityTimestamp = lastActivityTimestamp(session);
-      return [session, { activityTime: relativeTime(activityTimestamp, now), activityTimestamp }];
-    })),
-    [filtered, now],
-  );
+  // Label time depends only on the immutable row and clock, not handlers or harnesses.
+  const getActivityTime = useMemo(() => {
+    const cache = new WeakMap<SessionInfo, { activityTime: string; activityTimestamp: string | undefined }>();
+    return (session: SessionInfo) => {
+      let activity = cache.get(session);
+      if (!activity) {
+        const activityTimestamp = lastActivityTimestamp(session);
+        activity = { activityTime: relativeTime(activityTimestamp, now), activityTimestamp };
+        cache.set(session, activity);
+      }
+      return activity;
+    };
+  }, [now]);
   const dismissMenu = useCallback(() => {
     const current = menuRef.current;
     menuRef.current = null;
@@ -421,19 +427,34 @@ function SessionListPanel({
     listRef.current?.focus();
   }, [onSelectSession]);
 
-  // Keep the default elements stable across selection and attention updates.
+  // Stream deltas retain immutable unchanged session objects. Reuse their
+  // default elements and labels until the clock or other row inputs change.
+  const getDefaultRow = useMemo(() => {
+    const createRow = (session: SessionInfo) => {
+      return {
+        session,
+        historical: isHistoricalSession(session),
+        element: <SessionListRow key={session.id} session={session} selected={false}
+          isUnread={false} acknowledged={false} pendingAction={undefined} resuming={false}
+          menuOpen={false} harnesses={harnesses} {...getActivityTime(session)}
+          archiveCountdown={null} itemRefs={itemRefs.current} onSelect={handleSelect} onOpenMenu={openMenu} />,
+      };
+    };
+    const cache = new WeakMap<SessionInfo, ReturnType<typeof createRow>>();
+    return (session: SessionInfo) => {
+      let row = cache.get(session);
+      if (!row) {
+        row = createRow(session);
+        cache.set(session, row);
+      }
+      return row;
+    };
+  }, [getActivityTime, harnesses, handleSelect, openMenu]);
   const renderedGroups = useMemo(() => grouped.map(group => ({
     key: group.key,
     label: group.label,
-    rows: group.items.map(session => ({
-      session,
-      historical: isHistoricalSession(session),
-      element: <SessionListRow key={session.id} session={session} selected={false}
-        isUnread={false} acknowledged={false} pendingAction={undefined} resuming={false}
-        menuOpen={false} harnesses={harnesses} {...activityTimes.get(session)!}
-        archiveCountdown={null} itemRefs={itemRefs.current} onSelect={handleSelect} onOpenMenu={openMenu} />,
-    })),
-  })), [grouped, activityTimes, harnesses, handleSelect, openMenu]);
+    rows: group.items.map(getDefaultRow),
+  })), [grouped, getDefaultRow]);
 
   if (!workspace) {
     return (
