@@ -223,8 +223,11 @@ when its row is hidden. The compact **Live sessions** overview above State
 shows loaded live counts for Working, Needs attention, Idle, Capped, and Other
 (including unknown statuses). Needs attention includes input, blocked, and failed
 sessions; select its count to toggle the filter. Recommendations stay separate
-in Actions. Partial lists are explicitly marked; loading or unavailable sources
-show no numeric totals.
+in Actions. The current ordinary session source reports ready, loading, or
+unavailable; loading or unavailable sources show no numeric totals. If a list
+source explicitly reports partial data through the shared shell contract, the
+overview labels its loaded counts as partial; this change does not introduce
+such a production source signal.
 
 Right-click a row or choose its **More actions** button. With the Sessions list
 focused, use the context-menu key or **Shift+F10** for the selected row. Arrow
