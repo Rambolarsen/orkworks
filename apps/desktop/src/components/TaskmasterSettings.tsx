@@ -123,6 +123,10 @@ export default function TaskmasterSettings(_props: { currentWorkspacePath?: stri
     return <div className="settings-section" role="status">{error ?? "Loading recommendation settings…"}</div>;
   }
 
+  const dirty = (draft.backgroundBrainAnalysis ?? false) !== (status.settings.backgroundBrainAnalysis ?? false)
+    || draft.selection?.provider !== status.settings.selection?.provider
+    || draft.selection?.model !== status.settings.selection?.model
+    || draft.selection?.reasoningEffort !== status.settings.selection?.reasoningEffort;
   return <div className="settings-section taskmaster-settings">
     <h3>Recommendations</h3>
     <label className="taskmaster-checkbox">
@@ -133,7 +137,7 @@ export default function TaskmasterSettings(_props: { currentWorkspacePath?: stri
       />{" "}
       Run Brain analysis automatically in the background
     </label>
-    <p className="settings-section-copy">Uses the selected coding CLI to inspect the workspace read-only.</p>
+    <p className="settings-section-copy">Uses the selected coding CLI to inspect the workspace read-only. Changes take effect after Save recommendation settings.</p>
 
     <label>Provider
       <select aria-label="Provider" value={provider} onChange={(event) => changeProvider(event.target.value)}>
@@ -211,7 +215,9 @@ export default function TaskmasterSettings(_props: { currentWorkspacePath?: stri
     </>}
 
     {error && <p role="alert">{error}</p>}
-    {saved && <p role="status">Recommendation settings saved.</p>}
+    <p role="status" className="settings-save-feedback">{busy ? "Saving recommendation settings…"
+      : saved ? "Recommendation settings saved."
+      : dirty ? "Unsaved recommendation changes — Save to apply." : "No unsaved changes."}</p>
     <button type="button" disabled={busy} onClick={() => void save()}>
       {busy ? "Saving…" : "Save recommendation settings"}
     </button>

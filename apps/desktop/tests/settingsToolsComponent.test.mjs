@@ -49,7 +49,7 @@ function text(tree) {
 // Exercise the real modal's handlers, state and effects; native IPC and its
 // parent-owned save callback are the external dependencies. Child components
 // remain React elements, so detection is supplied through their real callback.
-async function fixture(t, { active = ["copilot"], detection, save, groupedStatus, section = "tools", settings = {}, saveRetention, verifyPeon } = {}) {
+async function fixture(t, { active = ["copilot"], detection, save, groupedStatus, section = "tools", settings = {}, saveRetention, verifyPeon, saveNotifications } = {}) {
   const tools = [harness("codex", "Codex"), harness("copilot", "Copilot"), harness("plain", "Plain", null)];
   const calls = [];
   const savedSettings = [];
@@ -86,9 +86,16 @@ async function fixture(t, { active = ["copilot"], detection, save, groupedStatus
     onCheckForUpdates() {}, onDownloadUpdate() {}, harnesses: tools, documentRevision: null,
     onRefreshHarnesses: async () => ({ documentRevision: null, harnesses: tools }),
     activeHarnessIds: active, providerRuntime: null, onSectionChange() {}, onClose() {}, onSaved(settings) { savedSettings.push(settings); },
+    onSaveDesktopSessionNotifications: async (enabled) => {
+      calls.push(["notifications", enabled]);
+      await saveNotifications?.(enabled);
+      props.initialSettings = { ...props.initialSettings, desktopSessionNotifications: enabled };
+    },
     onSaveActiveHarnesses: async (ids, scope) => {
       calls.push(["save", ids, scope]);
-      return save ? save(ids, scope) : { activeHarnesses: { outcome: "persisted" }, integrations: {} };
+      const result = await (save ? save(ids, scope) : { activeHarnesses: { outcome: "persisted" }, integrations: {} });
+      if (result.activeHarnesses.outcome === "persisted") props.activeHarnessIds = ids;
+      return result;
     },
   };
   const values = [], dependencies = [], cleanups = [], effects = [];
@@ -134,6 +141,75 @@ async function fixture(t, { active = ["copilot"], detection, save, groupedStatus
   const selectSection = (label) => nodes(render()).find((node) => node.props?.className?.startsWith("settings-nav-button") && text(node) === label).props.onClick();
   return { render, settle, calls, savedSettings, verifications, toggle, saveButton, close, unmount, selectSection, initialSettings: props.initialSettings };
 }
+
+test("coding tool feedback distinguishes pending selections, immediate enable, and saved selection", async (t) => {
+  const pending = deferred();
+  const view = await fixture(t, { save: () => pending.promise });
+  assert.match(text(view.render()), /Enabling.*immediately.*Turning off.*Save/);
+  const persistedStatus = view.toggle("Copilot").props.tooltip;
+  view.toggle("Copilot").props.onChange();
+  assert.ok(view.toggle("Copilot").props.tooltip.includes(persistedStatus), "pending selection preserves the actual integration status");
+  assert.match(text(view.render()), /Unsaved coding tool selection/);
+  assert.equal(view.saveButton().props.variant, "primary");
+  assert.match(text(view.render()), /Pending Save/);
+  assert.deepEqual(view.calls, []);
+  view.toggle("Codex").props.onChange();
+  await view.settle();
+  assert.match(text(view.render()), /Saving selection and checking integration/);
+  pending.resolve({ activeHarnesses: { outcome: "persisted" }, integrations: {} });
+  await view.settle();
+  assert.match(text(view.render()), /Coding tool selection saved/);
+  assert.doesNotMatch(text(view.render()), /Pending Save|Unsaved coding tool selection/);
+  assert.deepEqual(view.calls, [["detect", "codex"], ["save", ["codex"], { adapterId: "codex", targetId: "workspace" }]]);
+});
+
+test("hotkeys display draft, saving and validation feedback without extra writes", async (t) => {
+  const pending = deferred();
+  const view = await fixture(t, { section: "hotkeys", settings: { hotkeys: { newSession: "Ctrl+Shift+9" } } });
+  const button = (label) => nodes(view.render()).find((node) => node.type?.name === "Button" && text(node) === label);
+  button("Restore defaults").props.onClick();
+  assert.match(text(view.render()), /Unsaved hotkey changes/);
+  assert.deepEqual(view.calls, []);
+  window.orkworks.saveHotkeys = async (value) => { view.calls.push(value); return pending.promise; };
+  view.saveButton().props.onClick();
+  assert.match(text(view.render()), /Saving hotkeys/);
+  pending.resolve({ ok: false, errors: { newSession: ["Duplicate shortcut"] } });
+  await view.settle();
+  assert.match(text(view.render()), /Hotkeys were not saved/);
+  assert.match(text(view.render()), /Duplicate shortcut/);
+  button("Cancel").props.onClick();
+  assert.doesNotMatch(text(view.render()), /Unsaved hotkey changes|Duplicate shortcut|Hotkeys were not saved/);
+  assert.equal(view.calls.length, 1);
+});
+
+test("immediate notification toggle reports pending, saved and failed requests", async (t) => {
+  const saving = deferred();
+  let count = 0;
+  const view = await fixture(t, { section: "notifications", saveNotifications: () => ++count === 1 ? saving.promise : Promise.reject(new Error("failure")) });
+  const toggle = () => nodes(view.render()).find(node => node.props?.label === "Desktop session alerts");
+  toggle().props.onChange();
+  assert.match(text(view.render()), /Saving notification settings/);
+  assert.equal(toggle().props.disabled, true);
+  saving.resolve();
+  await view.settle();
+  assert.match(text(view.render()), /Notification settings saved/);
+  toggle().props.onChange();
+  await view.settle();
+  assert.ok(nodes(view.render()).some(node => node.props?.role === "alert" && text(node).includes("could not be saved")));
+  assert.deepEqual(view.calls, [["notifications", true], ["notifications", false]]);
+});
+
+test("debug metadata toggle reports a pending and failed save", async (t) => {
+  const saving = deferred();
+  const view = await fixture(t, { section: "debug" });
+  window.orkworks.saveDebugSettings = () => saving.promise;
+  nodes(view.render()).find(node => node.props?.label === "Show debug metadata").props.onChange();
+  assert.match(text(view.render()), /Saving debug settings/);
+  saving.reject(new Error("failure"));
+  await view.settle();
+  assert.ok(nodes(view.render()).some(node => node.props?.role === "alert" && text(node).includes("Debug settings could not be saved")));
+  assert.deepEqual(view.savedSettings, []);
+});
 
 test("turning off stays draft-only; immediate enable saves the live draft and scopes reconciliation", async (t) => {
   const view = await fixture(t);
@@ -324,6 +400,7 @@ for (const [field, label] of [["autoArchiveAfterDays", "Auto-archive inactive se
     const initial = input().props.value;
     input().props.onChange({ target: { value: "75" } });
     assert.equal(input().props.value, 75);
+    assert.match(text(view.render()), /Unsaved day value/);
     assert.deepEqual(view.calls, []);
     view.close();
     assert.equal(input().props.value, initial);
@@ -401,6 +478,17 @@ for (const [name, saveRetention, status, committed] of [
     assert.ok(!text(view.render()).includes(status));
   });
 }
+
+test("editing retention after local persistence does not hide a pending sidecar apply", async (t) => {
+  const view = await fixture(t, { section: "retention", saveRetention: async () => ({ ok: true, retentionApplyStatus: { lastApplyError: "offline" } }) });
+  const input = () => nodes(view.render()).find(node => node.props?.type === "number");
+  input().props.onBlur({ target: { value: "75" } });
+  await view.settle();
+  input().props.onChange({ target: { value: "76" } });
+  assert.match(text(view.render()), /Saved locally; sidecar pending/);
+  assert.match(text(view.render()), /Unsaved day value/);
+  assert.equal(view.calls.length, 1);
+});
 
 test("closing discards unsaved hotkeys and clears their saved status", async (t) => {
   const defaults = { newSession: "Ctrl+Shift+N", toggleSessionsPanel: "Ctrl+1", toggleDetailPanel: "Ctrl+2", toggleTerminalPanel: "Ctrl+3", toggleRecommendationsPanel: "Ctrl+5", resetLayout: null };
@@ -579,6 +667,76 @@ async function peonFixture(t) {
   window.orkworks.testAndApplyPeonProvider = async () => ({ ...selection, reasoningEffort: null, appliedAt: "now", connectionRevision: 1 });
   return { ...view, button };
 }
+
+test("Peon feedback distinguishes Apply, Save failure, and an edited selection", async (t) => {
+  const view = await peonFixture(t);
+  assert.match(text(view.render()), /No staged configuration applied/);
+  const applying = deferred();
+  window.orkworks.testAndApplyPeonProvider = () => applying.promise;
+  view.button("Apply").props.onClick();
+  assert.match(text(view.render()), /Applying Peon selection/);
+  applying.reject(new Error("Apply fixture failed"));
+  await view.settle();
+  assert.ok(nodes(view.render()).some(node => node.props?.role === "alert" && text(node).includes("Apply fixture failed")));
+  assert.equal(view.button("Save").props.disabled, true);
+  window.orkworks.testAndApplyPeonProvider = async () => ({ provider: "ollama", model: "chosen-model", reasoningEffort: null, ollamaBaseUrl: "http://localhost:11434" });
+  view.button("Apply").props.onClick();
+  await view.settle();
+  assert.match(text(view.render()), /Applied; save to persist/);
+  const saving = deferred();
+  window.orkworks.savePeonSelection = () => saving.promise;
+  view.button("Save").props.onClick();
+  assert.match(text(view.render()), /Saving Peon selection/);
+  saving.resolve({ ok: false, error: "Save fixture failed" });
+  await view.settle();
+  assert.ok(nodes(view.render()).some(node => node.props?.role === "alert" && text(node).includes("Save fixture failed")));
+  assert.match(text(view.render()), /Applied; save to persist/);
+  const model = nodes(view.render()).find(node => node.props?.id === "peon-model");
+  model.props.onChange({ target: { value: "changed-model" } });
+  assert.match(text(view.render()), /Unsaved Peon selection/);
+  assert.doesNotMatch(text(view.render()), /Applied; save to persist|Save fixture failed/);
+  assert.equal(view.button("Save").props.disabled, true);
+});
+
+for (const operation of ["Apply", "Save"]) {
+  test(`editing a Peon model hides a delayed ${operation} error for the superseded draft`, async (t) => {
+    const view = await peonFixture(t);
+    const pending = deferred();
+    if (operation === "Save") {
+      view.button("Apply").props.onClick();
+      await view.settle();
+      window.orkworks.savePeonSelection = () => pending.promise;
+    } else {
+      window.orkworks.testAndApplyPeonProvider = () => pending.promise;
+    }
+    view.button(operation).props.onClick();
+    nodes(view.render()).find(node => node.props?.id === "peon-model").props.onChange({ target: { value: "new-model" } });
+    pending.reject(new Error("superseded model error"));
+    await view.settle();
+    assert.equal(view.button("Refresh models").props.disabled, false);
+    assert.doesNotMatch(text(view.render()), /superseded model error|Applied; save to persist/);
+    assert.match(text(view.render()), /Unsaved Peon selection/);
+    assert.deepEqual(view.savedSettings, []);
+  });
+}
+
+test("refreshing Peon models invalidates Apply readiness without hiding the applied configuration", async (t) => {
+  const view = await peonFixture(t);
+  const model = nodes(view.render()).find(node => node.props?.id === "peon-model");
+  model.props.onChange({ target: { value: "changed-model" } });
+  window.orkworks.testAndApplyPeonProvider = async (selection) => ({ ...selection, reasoningEffort: null });
+  view.button("Apply").props.onClick();
+  await view.settle();
+  assert.equal(view.button("Save").props.disabled, false);
+  assert.match(text(view.render()), /Applied; save to persist/);
+  view.button("Refresh models").props.onClick();
+  await view.settle();
+  assert.equal(view.button("Save").props.disabled, true);
+  assert.doesNotMatch(text(view.render()), /Applied; save to persist/);
+  assert.match(text(view.render()), /Applied Peon configuration.*changed-model/);
+  assert.match(text(view.render()), /Unsaved Peon selection/);
+  assert.deepEqual(view.savedSettings, []);
+});
 
 test("editing the Ollama URL invalidates verification before the debounce starts", async (t) => {
   const view = await peonFixture(t);

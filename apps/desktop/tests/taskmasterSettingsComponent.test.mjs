@@ -130,6 +130,19 @@ function text(tree) {
   return tree == null || typeof tree === "boolean" ? "" : String(tree);
 }
 
+test("recommendation settings show unsaved changes until the explicit Save", async (t) => {
+  const view = await fixture(t, { provider: "codex", model: "saved-model" });
+  const checkbox = nodes(view.render()).find(node => node.type === "input" && node.props.type === "checkbox");
+  checkbox.props.onChange({ target: { checked: true } });
+  assert.match(text(view.render()), /Unsaved recommendation changes/);
+  assert.deepEqual(view.saves, []);
+  nodes(view.render()).find(node => node.type === "button" && text(node) === "Save recommendation settings").props.onClick();
+  await view.settle();
+  assert.match(text(view.render()), /Recommendation settings saved/);
+  assert.doesNotMatch(text(view.render()), /Unsaved recommendation changes/);
+  assert.equal(view.saves.length, 1);
+});
+
 test("minimal Recommendations form shows only toggle+disclosure, CLI providers, model, reasoning effort, and Save", async (t) => {
   const view = await fixture(t, { provider: "codex", supportsEffort: true });
   const tree = view.render();
