@@ -10,6 +10,8 @@ Dated design records; these do not establish current product behavior.
 
 - [Explicit Brain report expiry and recovery](2026-12-11-brain-report-expiry-recovery-design.md) — Proposed one-shot transaction, fenced custody, durable receipt and restore admission for #2173; owner review and mutation qualification remain gated.
 
+- [Explicit extended Uncommitted inspection](2026-12-11-explicit-extended-git-inspection-design.md) - Proposed owner decision on a separately requested, bounded and cancellable longer capture for #2989; native qualification and activation gated.
+
 - [Windows Brain retention preview qualification](2026-12-11-windows-brain-retention-preview-design.md) — Native x64 graph-writer sharing witness blocked; preserve Windows unavailability and require a revised design.
 
 - [Bounded dual-I/O capture scheduling disposition](2026-12-10-windows-dual-io-capture-design-disposition.md) - Native loose/packed and shared/independent-context stand-ins reject combined open and header batching as the #2989 remedy.
