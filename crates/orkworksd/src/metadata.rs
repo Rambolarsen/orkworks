@@ -3225,15 +3225,16 @@ mod tests {
         let store = MetadataStore::new(dir.path());
         let mut meta = test_metadata("owner-retry");
         let token = store.try_write_session_owned(&meta).unwrap().unwrap();
-        // Replace sessions directory temporarily; this exercises real file I/O
-        // failure without accepting a competing record mutation.
-        let moved = dir.path().join("held-sessions");
-        std::fs::rename(store.sessions_dir(), &moved).unwrap();
-        std::fs::write(store.sessions_dir(), b"block creation").unwrap();
+        // Temporarily obstruct the record itself: a file in place of the
+        // parent directory is reported as NotFound on Windows.
+        let path = store.sessions_dir().join(format!("{}.json", meta.id));
+        let moved = dir.path().join("held-session.json");
+        fs::rename(&path, &moved).unwrap();
+        fs::create_dir(&path).unwrap();
         meta.attention = Some("working".into());
         assert!(store.try_write_session_if_owned(&meta, &token).is_err());
-        std::fs::remove_file(store.sessions_dir()).unwrap();
-        std::fs::rename(moved, store.sessions_dir()).unwrap();
+        fs::remove_dir(&path).unwrap();
+        fs::rename(moved, path).unwrap();
         assert!(store.try_write_session_if_owned(&meta, &token).unwrap());
         assert!(!store.try_write_session_if_owned(&meta, &token).unwrap());
         assert_eq!(
@@ -3266,16 +3267,17 @@ mod tests {
         let store = MetadataStore::new(dir.path());
         let meta = test_metadata("owner-delete-retry");
         let token = store.try_write_session_owned(&meta).unwrap().unwrap();
-        let moved = dir.path().join("held-sessions");
-        std::fs::rename(store.sessions_dir(), &moved).unwrap();
-        std::fs::write(store.sessions_dir(), b"block directory access").unwrap();
+        let path = store.sessions_dir().join(format!("{}.json", meta.id));
+        let moved = dir.path().join("held-session.json");
+        fs::rename(&path, &moved).unwrap();
+        fs::create_dir(&path).unwrap();
 
         assert!(store.delete_session(&meta.id).is_err());
         assert!(store.session_writes.lock().unwrap().contains_key(&meta.id));
         assert!(!store.try_write_session_if_owned(&meta, &token).unwrap());
 
-        std::fs::remove_file(store.sessions_dir()).unwrap();
-        std::fs::rename(moved, store.sessions_dir()).unwrap();
+        fs::remove_dir(&path).unwrap();
+        fs::rename(moved, path).unwrap();
         store.delete_session(&meta.id).unwrap();
         assert!(!store.session_writes.lock().unwrap().contains_key(&meta.id));
     }
@@ -6256,6 +6258,7 @@ mod tests {
                 .set_modified(stale),
         )
         .unwrap();
+        drop(file);
 
         let outcome = store.merge_peon_inference_with_history(
             "peon-gate-stale-agent-test",
