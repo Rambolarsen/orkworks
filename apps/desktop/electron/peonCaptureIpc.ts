@@ -1,0 +1,239 @@
+import type { BrowserWindow, IpcMain, IpcMainInvokeEvent, MessageBoxOptions } from "electron";
+import { sidecarSend } from "./sidecarClient.ts";
+import type { ReadyBackendContext, ReadyNavigationIdentity, WorkspaceRuntime } from "./workspaceRuntime.ts";
+
+type Target = { workspaceIdentity: string; sessionId: string; createdAt: string };
+type Selection = { target: Target; ready: ReadyNavigationIdentity; frame: IpcMainInvokeEvent["senderFrame"] };
+type Slot = { selection: Selection; id: string };
+type View = { state: "armed" | "claimed" | "ready" | "unavailable"; reason: string | null };
+type Receipt = View & { captureId: string };
+type Request = { action: "arm" } | { action: "status" | "preview" | "revoke"; captureId: string };
+
+interface Dependencies {
+  ipc: Pick<IpcMain, "handle">;
+  runtime: Pick<WorkspaceRuntime, "getReadyNavigationIdentity" | "runReady">;
+  getWindow(): BrowserWindow | null;
+  documentUrl(): string;
+  qualified(): boolean;
+  debugEnabled(): boolean;
+  confirm(window: BrowserWindow, options: MessageBoxOptions): Promise<boolean>;
+  send?: typeof sidecarSend;
+}
+
+const statusLimit = 2048;
+const packetLimit = 64 * 1024;
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const reasons = new Set(["expired", "dispatchUnavailable", "sensitive", "tooLarge", "invalidProof"]);
+const unavailable = () => new Error("Peon evaluation capture unavailable.");
+function record(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+function bounded(value: unknown, limit: number): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= limit && !/[\p{Cc}\p{Cf}]/u.test(value);
+}
+function targetFrom(value: unknown): Target {
+  const input = record(value);
+  if (Object.keys(input).length !== 3 || !bounded(input.workspaceIdentity, 4096)
+    || !bounded(input.sessionId, 256) || !bounded(input.createdAt, 80)) throw unavailable();
+  return { workspaceIdentity: input.workspaceIdentity, sessionId: input.sessionId, createdAt: input.createdAt };
+}
+
+async function boundedJsonText(response: Response, limit: number): Promise<string> {
+  if (!response.ok || !response.body || response.headers.get("content-type")?.split(";")[0] !== "application/json") {
+    await response.body?.cancel().catch(() => {});
+    throw unavailable();
+  }
+  const reader = response.body.getReader();
+  try {
+    const bytes = new Uint8Array(limit);
+    let length = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (length + value.byteLength > limit) throw unavailable();
+      bytes.set(value, length);
+      length += value.byteLength;
+    }
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, length));
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
+function receiptFrom(text: string): Receipt {
+  const body = record(JSON.parse(text));
+  const { captureId, state, reason } = body;
+  if (typeof captureId !== "string" || !uuid.test(captureId)
+    || (state !== "armed" && state !== "claimed" && state !== "ready" && state !== "unavailable")
+    || (state === "unavailable" ? typeof reason !== "string" || !reasons.has(reason) : reason !== null)) throw unavailable();
+  return { captureId, state, reason: reason as string | null };
+}
+
+function confirmation(session: Record<string, unknown>, target: Target): MessageBoxOptions {
+  const label = typeof session.label === "string" ? session.label.replace(/[\p{Cc}\p{Cf}]/gu, " ").slice(0, 160) : "Session";
+  return {
+    type: "question", title: "Capture next Peon observation", message: "Capture one ordinary Peon observation?",
+    detail: `${label}\nSession: ${target.sessionId}\nCreated: ${target.createdAt}\n\nThe exact terminal rows and parsed candidates may contain sensitive text. Capture is local only and automatic screening is incomplete. A saved file would be outside OrkWorks history deletion. No additional inference will be requested.`,
+    buttons: ["Cancel", "Capture next observation"], defaultId: 0, cancelId: 0, noLink: true,
+  };
+}
+
+/** Main owns one selected, confirmed capture ID; renderer callers never supply it or a destination. */
+export function installPeonCaptureIpc(deps: Dependencies): { invalidate(): void } {
+  const send = deps.send ?? sidecarSend;
+  let selected: Selection | null = null;
+  let slot: Slot | null = null;
+  let arming = false;
+  let revoking = 0;
+
+  function trustedWindow(event: IpcMainInvokeEvent): BrowserWindow | null {
+    try {
+      const window = deps.getWindow();
+      if (!deps.qualified() || !deps.debugEnabled() || !window || window.isDestroyed()
+        || window.webContents.isDestroyed() || event.sender !== window.webContents
+        || event.senderFrame !== window.webContents.mainFrame
+        || new URL(event.senderFrame.url).href !== new URL(deps.documentUrl()).href) return null;
+      return window;
+    } catch { return null; }
+  }
+
+  function current(event: IpcMainInvokeEvent, selection: Selection): void {
+    if (selected !== selection || selection.frame !== event.senderFrame || !trustedWindow(event) || !selection.ready.isCurrent()) throw unavailable();
+  }
+
+  function run<T>(selection: Selection, operation: (context: ReadyBackendContext) => Promise<T>): Promise<T> {
+    if (!selection.ready.isCurrent()) throw unavailable();
+    return deps.runtime.runReady(ctx => {
+      if (ctx.generation !== selection.ready.generation || ctx.workspaceIdentity !== selection.target.workspaceIdentity) throw unavailable();
+      return operation(ctx);
+    }, { expectedWorkspaceIdentity: selection.target.workspaceIdentity });
+  }
+
+  function request(selection: Selection, body: Request): Promise<Response> {
+    return run(selection, ctx => send(ctx.port, `sessions/${encodeURIComponent(selection.target.sessionId)}/peon-evaluation-capture`, {
+      method: "POST", jsonBody: body, token: ctx.token, signal: ctx.signal, timeoutMs: 10_000,
+    }));
+  }
+
+  async function revoke(previous: Slot): Promise<void> {
+    revoking++;
+    try { await request(previous.selection, { action: "revoke", captureId: previous.id }); }
+    catch { /* A lost workspace/sidecar is independently revoked there. No content in errors. */ }
+    finally { revoking--; }
+  }
+
+  function clearSlot(): Promise<void> {
+    const previous = slot;
+    slot = null;
+    return previous ? revoke(previous) : Promise.resolve();
+  }
+
+  function invalidate(): void {
+    selected = null;
+    void clearSlot();
+  }
+
+  async function readLive(selection: Selection): Promise<Record<string, unknown>> {
+    return run(selection, async ctx => {
+      const response = await send(ctx.port, "sessions", { token: ctx.token, signal: ctx.signal, timeoutMs: 10_000 });
+      if (!response.ok) throw unavailable();
+      const sessions: unknown = await response.json();
+      if (!Array.isArray(sessions)) throw unavailable();
+      const session = record(sessions.find(entry => record(entry).id === selection.target.sessionId));
+      if (session.created_at !== selection.target.createdAt || session.lifecycle !== "alive"
+        || session.lifecyclePhase !== "active" || session.sessionState === "archived") throw unavailable();
+      return session;
+    });
+  }
+
+  async function arm(event: IpcMainInvokeEvent, window: BrowserWindow): Promise<View | null> {
+    const selection = selected;
+    if (!selection || slot || arming || revoking) throw unavailable();
+    current(event, selection);
+    arming = true;
+    try {
+      const session = await readLive(selection);
+      current(event, selection);
+      if (!await deps.confirm(window, confirmation(session, selection.target))) return null;
+      current(event, selection);
+      await readLive(selection);
+      current(event, selection);
+      const receipt = receiptFrom(await boundedJsonText(await request(selection, { action: "arm" }), statusLimit));
+      const created = { selection, id: receipt.captureId };
+      try {
+        current(event, selection);
+        if (receipt.state !== "armed") throw unavailable();
+      } catch {
+        // Do not abort an in-flight arm on local selection loss: a late ACK
+        // carries the exact ID needed to revoke the just-created sidecar slot.
+        await revoke(created);
+        throw unavailable();
+      }
+      slot = created;
+      return { state: receipt.state, reason: receipt.reason };
+    } finally { arming = false; }
+  }
+
+  async function selectedSlot<T>(event: IpcMainInvokeEvent, operation: (value: Slot) => Promise<T>): Promise<T> {
+    const captured = slot;
+    if (!captured) throw unavailable();
+    current(event, captured.selection);
+    const result = await operation(captured);
+    current(event, captured.selection);
+    if (slot !== captured) throw unavailable();
+    return result;
+  }
+
+  function handle(name: string, action: (event: IpcMainInvokeEvent, window: BrowserWindow, args: unknown[]) => unknown): void {
+    deps.ipc.handle(`peon-capture:${name}`, async (event, ...args: unknown[]) => {
+      try {
+        const window = trustedWindow(event);
+        if (!window) throw unavailable();
+        return await action(event, window, args);
+      } catch { throw unavailable(); } // Never propagate response bodies or native-path errors.
+    });
+  }
+  function noArgs(args: unknown[]): void { if (args.length) throw unavailable(); }
+
+  handle("select", async (event, _window, args) => {
+    if (args.length !== 1) throw unavailable();
+    if (args[0] === null) { selected = null; await clearSlot(); return; }
+    const target = targetFrom(args[0]);
+    const ready = deps.runtime.getReadyNavigationIdentity();
+    if (target.workspaceIdentity !== ready.workspaceIdentity || !ready.isCurrent()) throw unavailable();
+    if (selected?.ready.isCurrent() && selected.frame === event.senderFrame && selected.target.workspaceIdentity === target.workspaceIdentity
+      && selected.target.sessionId === target.sessionId && selected.target.createdAt === target.createdAt) return;
+    selected = { target, ready, frame: event.senderFrame };
+    await clearSlot();
+  });
+  handle("arm", (event, window, args) => { noArgs(args); return arm(event, window); });
+  handle("status", (event, _window, args) => {
+    noArgs(args);
+    return selectedSlot(event, async captured => {
+      const view = receiptFrom(await boundedJsonText(await request(captured.selection, { action: "status", captureId: captured.id }), statusLimit));
+      if (view.captureId !== captured.id) throw unavailable();
+      return { state: view.state, reason: view.reason };
+    });
+  });
+  handle("preview", (event, _window, args) => {
+    noArgs(args);
+    return selectedSlot(event, async captured => {
+      const text = await boundedJsonText(await request(captured.selection, { action: "preview", captureId: captured.id }), packetLimit);
+      // Return exact JSON text, not markup, transformed data, or renderer authority.
+      const packet: unknown = JSON.parse(text);
+      if (!packet || typeof packet !== "object" || Array.isArray(packet)) throw unavailable();
+      return text;
+    });
+  });
+  handle("discard", (event, _window, args) => {
+    noArgs(args);
+    if (selected) {
+      current(event, selected);
+      // Cancel pending confirmation/arm as well, without requiring a new selection.
+      selected = { ...selected };
+    }
+    return clearSlot();
+  });
+  return { invalidate };
+}

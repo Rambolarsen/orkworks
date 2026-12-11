@@ -877,10 +877,12 @@ grant, with volatile expiry and runtime/workspace/shutdown revocation. The
 narrow desktop-token-only capture control derives arm scope and attempt fence
 server-side and revalidates the original scope/grant before status, preview or
 atomic consume; local grant mutations and bounded currentness maintenance revoke
-stale slots. No desktop caller, native confirmation, renderer IPC, private file
-export or activated user feature exists yet. Desktop lifecycle/access and
-privacy/platform qualification remain pending. It changes no ordinary retention
-or provider grant.
+stale slots. The desktop-main controller now has native confirmation,
+selected-session and window/workspace fences, bounded status/preview and
+discard control, behind a closed production qualification gate. Renderer
+preload/inspector wiring, cancellation transport qualification, private file
+export and privacy/platform qualification remain pending; no activated user
+feature exists. It changes no ordinary retention or provider grant.
 
 ### Explicit agent reporting
 

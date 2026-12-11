@@ -237,3 +237,23 @@ production desktop caller, renderer IPC, native confirmation, selection/window
 revocation wiring, private file save or activated user feature yet. These and
 privacy/platform qualification remain required before owner captures. No real
 provider trial, actual user capture or semantic-quality claim.
+
+## Desktop-main owner prerequisite — 2026-12-11
+
+With trusted sidecar access merged in #3227, implement the native-confirmed
+main-only controller as a bounded prerequisite. Its assembly in Electron main
+keeps the qualification gate closed (no environment toggle or renderer
+preload exposure). Validate the active workspace generation, exact selected
+session creation identity, trusted top-level document and existing debug
+setting before native confirmation and revalidate after it. Keep the opaque
+capture ID main-owned, with content-free failures and bounded exact JSON reads.
+Selection/discard/window/navigation/debug/workspace/quit invalidation detaches
+local access immediately; a known or late acknowledged slot is revoked using
+its original ID/scope, never reattached. An ambiguous/lost acknowledgement or
+failed revoke cannot prove immediate remote cancellation; the expiry and
+sidecar lifecycle gates still apply, and this transport case must be qualified
+before activation. No export or actual capture is authorized in this slice.
+
+Next gates are renderer selection and inert preview/status lifetime, private
+no-clobber publication and save/consume races, transport cancellation
+qualification, processing inventory and supported-platform qualification.
