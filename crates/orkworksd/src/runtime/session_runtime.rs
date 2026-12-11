@@ -10727,15 +10727,19 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         .await
         .expect("flooding process should emit output quickly");
 
+        // Ended follows child exit, reader drain (up to one second), and
+        // Windows reader cancellation. Apply the existing kill budget to
+        // the entire sequence rather than starting a second one-second clock.
+        let kill_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
         let _ = kill_tx.send(true);
 
-        tokio::time::timeout(Duration::from_secs(3), runtime_task)
+        tokio::time::timeout_at(kill_deadline, runtime_task)
             .await
-            .expect("kill should stop a flooding runtime promptly")
+            .expect("runtime startup must complete within the kill budget")
             .unwrap()
             .unwrap();
 
-        let ended_status = tokio::time::timeout(Duration::from_secs(1), async {
+        let ended_status = tokio::time::timeout_at(kill_deadline, async {
             loop {
                 match events.recv().await {
                     Ok(RuntimeEvent::Ended { status }) => break status,
@@ -10746,7 +10750,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
             }
         })
         .await
-        .expect("ended event should be emitted after kill");
+        .expect("kill should stop a flooding runtime and emit Ended within the kill budget");
 
         assert_eq!(ended_status, "killed");
     }
