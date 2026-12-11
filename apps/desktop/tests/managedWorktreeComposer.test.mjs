@@ -108,6 +108,51 @@ if (process.versions.electron) {
       assert.equal(await evaluate(location + '.getAttribute("title")'), null);
       assert.equal(await evaluate('document.querySelector(".new-session-workspace-context")?.textContent'), "Base workspace: /tmp/selected-wt-workspace");
       assert.equal(await evaluate(startButton + '.textContent.trim()'), "Start in new worktree");
+      assert.deepEqual(await evaluate(`(() => {
+        const controls = [...document.querySelectorAll(".new-session-introduction select")];
+        const appearance = control => {
+          const { fontSize, fontWeight, lineHeight, backgroundColor, borderRadius } = getComputedStyle(control);
+          return [fontSize, fontWeight, lineHeight, backgroundColor, borderRadius, control.getBoundingClientRect().height].join("/");
+        };
+        const workspace = document.querySelector(".new-session-workspace-context");
+        return {
+          controlCount: controls.length,
+          consistent: new Set(controls.map(appearance)).size === 1,
+          workspaceSecondary: parseFloat(getComputedStyle(workspace).fontSize) < parseFloat(getComputedStyle(controls[0]).fontSize),
+        };
+      })()`), { controlCount: 4, consistent: true, workspaceSecondary: true });
+      // Hidden Electron windows may omit :focus-visible; force only its paint state.
+      const debuggerClient = win.webContents.debugger;
+      debuggerClient.attach("1.3");
+      try {
+        await debuggerClient.sendCommand("DOM.enable");
+        await debuggerClient.sendCommand("CSS.enable");
+        const { root } = await debuggerClient.sendCommand("DOM.getDocument");
+        const { nodeId } = await debuggerClient.sendCommand("DOM.querySelector", { nodeId: root.nodeId, selector: "#nsd-base-ref" });
+        assert.ok(nodeId);
+        await debuggerClient.sendCommand("CSS.forcePseudoState", { nodeId, forcedPseudoClasses: ["focus-visible"] });
+        assert.deepEqual(await evaluate(`(() => {
+          const select = document.querySelector("#nsd-base-ref");
+          const phrase = select.closest(".new-session-joined-phrase");
+          const range = document.createRange();
+          range.selectNodeContents(phrase.firstChild);
+          const prefix = range.getBoundingClientRect();
+          range.selectNodeContents(phrase.lastChild);
+          const suffix = range.getBoundingClientRect();
+          const bounds = select.getBoundingClientRect();
+          const style = getComputedStyle(select);
+          const ring = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+          return {
+            visibleFocus: style.outlineStyle === "solid" && ring > 0,
+            clearsPrefix: bounds.left - prefix.right >= ring,
+            clearsSuffix: suffix.left - bounds.right >= ring,
+          };
+        })()`), { visibleFocus: true, clearsPrefix: true, clearsSuffix: true });
+        await capture("managed-worktree-default-branch");
+        await debuggerClient.sendCommand("CSS.forcePseudoState", { nodeId, forcedPseudoClasses: [] });
+      } finally {
+        debuggerClient.detach();
+      }
       await evaluate('fixture.choose("#nsd-location", "current")');
       await wait(startButton + '.textContent.trim() === "Start session"');
       assert.equal(await evaluate(location + '.title'), "/tmp/selected-wt-workspace");
