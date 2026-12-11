@@ -134,6 +134,29 @@ export function createWorkspaceSwitchCoordinator<TWorkspace, THistoryDiagnostic 
     return { ok: true };
   }
 
+  async function finishFailedOpening(
+    nextGeneration: number,
+    failure: WorkspaceSwitchFailure,
+    onClean: "publish_picker" | "preserve_state",
+  ): Promise<WorkspaceSwitchResult<TWorkspace, THistoryDiagnostic>> {
+    try {
+      await options.cleanupAttemptedRuntime();
+    } catch (cleanupError: unknown) {
+      const cleanupFailure = failureFrom(cleanupError, "cleanup_failed");
+      attemptedRuntimeCleanupFailure = cleanupFailure;
+      publish({ state: "unresolved", generation: nextGeneration, failure: cleanupFailure });
+      return { ok: false, state: "unresolved", generation: nextGeneration, failure: cleanupFailure };
+    }
+    if (attemptedRuntimeCleanupFailure) {
+      publish({ state: "unresolved", generation, failure: attemptedRuntimeCleanupFailure });
+      return { ok: false, state: "unresolved", generation, failure: attemptedRuntimeCleanupFailure };
+    }
+    if (onClean === "publish_picker") {
+      publish({ state: "picker", generation: nextGeneration, failure });
+    }
+    return { ok: false, state: "picker", generation: nextGeneration, failure };
+  }
+
   async function switchWorkspaceInternal(path: string): Promise<WorkspaceSwitchResult<TWorkspace, THistoryDiagnostic>> {
     if (attemptedRuntimeCleanupFailure) {
       return {
@@ -171,20 +194,7 @@ export function createWorkspaceSwitchCoordinator<TWorkspace, THistoryDiagnostic 
       runtime = await options.startRuntime(validatedPath, nextGeneration);
     } catch (error: unknown) {
       const failure = failureFrom(error, "restoration_failed");
-      try {
-        await options.cleanupAttemptedRuntime();
-      } catch (cleanupError: unknown) {
-        const cleanupFailure = failureFrom(cleanupError, "cleanup_failed");
-        attemptedRuntimeCleanupFailure = cleanupFailure;
-        publish({ state: "unresolved", generation: nextGeneration, failure: cleanupFailure });
-        return { ok: false, state: "unresolved", generation: nextGeneration, failure: cleanupFailure };
-      }
-      if (attemptedRuntimeCleanupFailure) {
-        publish({ state: "unresolved", generation, failure: attemptedRuntimeCleanupFailure });
-        return { ok: false, state: "unresolved", generation, failure: attemptedRuntimeCleanupFailure };
-      }
-      publish({ state: "picker", generation: nextGeneration, failure });
-      return { ok: false, state: "picker", generation: nextGeneration, failure };
+      return finishFailedOpening(nextGeneration, failure, "publish_picker");
     }
 
     if (nextGeneration !== generation) {
@@ -192,19 +202,7 @@ export function createWorkspaceSwitchCoordinator<TWorkspace, THistoryDiagnostic 
         code: "restoration_failed",
         message: "Workspace opening was superseded before readiness was published.",
       };
-      try {
-        await options.cleanupAttemptedRuntime();
-      } catch (cleanupError: unknown) {
-        const cleanupFailure = failureFrom(cleanupError, "cleanup_failed");
-        attemptedRuntimeCleanupFailure = cleanupFailure;
-        publish({ state: "unresolved", generation: nextGeneration, failure: cleanupFailure });
-        return { ok: false, state: "unresolved", generation: nextGeneration, failure: cleanupFailure };
-      }
-      if (attemptedRuntimeCleanupFailure) {
-        publish({ state: "unresolved", generation, failure: attemptedRuntimeCleanupFailure });
-        return { ok: false, state: "unresolved", generation, failure: attemptedRuntimeCleanupFailure };
-      }
-      return { ok: false, state: "picker", generation: nextGeneration, failure };
+      return finishFailedOpening(nextGeneration, failure, "preserve_state");
     }
 
     let historyDiagnostic: THistoryDiagnostic | null = null;
@@ -219,19 +217,7 @@ export function createWorkspaceSwitchCoordinator<TWorkspace, THistoryDiagnostic 
         code: "restoration_failed" as const,
         message: "Workspace opening was superseded before readiness was published.",
       };
-      try {
-        await options.cleanupAttemptedRuntime();
-      } catch (cleanupError: unknown) {
-        const cleanupFailure = failureFrom(cleanupError, "cleanup_failed");
-        attemptedRuntimeCleanupFailure = cleanupFailure;
-        publish({ state: "unresolved", generation: nextGeneration, failure: cleanupFailure });
-        return { ok: false, state: "unresolved", generation: nextGeneration, failure: cleanupFailure };
-      }
-      if (attemptedRuntimeCleanupFailure) {
-        publish({ state: "unresolved", generation, failure: attemptedRuntimeCleanupFailure });
-        return { ok: false, state: "unresolved", generation, failure: attemptedRuntimeCleanupFailure };
-      }
-      return { ok: false, state: "picker", generation: nextGeneration, failure: staleFailure };
+      return finishFailedOpening(nextGeneration, staleFailure, "preserve_state");
     }
 
     currentWorkspacePath = validatedPath;

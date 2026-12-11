@@ -24,7 +24,7 @@ function createHarness(options: {
   close?: () => Promise<void>;
   onCloseAdmission?: () => void;
   cleanupAttempted?: () => Promise<void>;
-  remember?: (path: string, workspace: Workspace) => void;
+  remember?: (path: string, workspace: Workspace) => void | Promise<void>;
   initialWorkspacePath?: string | null;
   onQuit?: () => void;
 } = {}) {
@@ -55,7 +55,7 @@ function createHarness(options: {
     },
     rememberWorkspace: (path, workspace) => {
       actions.push(`history:${path}`);
-      options.remember?.(path, workspace);
+      return options.remember?.(path, workspace);
     },
     publish: (event) => events.push(event),
     onQuit: options.onQuit,
@@ -223,6 +223,7 @@ test("destination lease conflict enters picker after the old runtime is closed",
   assert.equal(harness.getCurrentPath(), null);
   assert.deepEqual(harness.actions, ["close-current", "path:none", "start:/next", "cleanup-attempted"]);
   assert.deepEqual(harness.events.map((event) => event.state), ["closing", "picker", "opening", "picker"]);
+  assert.deepEqual(harness.events.at(-1), { state: "picker", generation: 1, failure: result.failure });
 });
 
 test("readiness failure cleans only the attempted runtime", async () => {
@@ -300,33 +301,76 @@ test("successful restoration records history before publishing ready", async () 
   assert.equal(harness.events.at(-1)?.state, "ready");
 });
 
-test("a failure during awaited history persistence cannot publish a stale ready workspace", async () => {
-  const history = deferred<null>();
-  const historyStarted = deferred<void>();
+for (const stage of ["startup", "history persistence"] as const) {
+  for (const cleanupFails of [false, true]) {
+    test(`a failure during awaited ${stage} stays unresolved when cleanup ${cleanupFails ? "fails" : "succeeds"}`, async () => {
+      const started = deferred<void>();
+      const release = deferred<void>();
+      const pause = async () => {
+        started.resolve();
+        await release.promise;
+      };
+      const harness = createHarness({
+        initialWorkspacePath: null,
+        start: async (path) => {
+          if (stage === "startup") await pause();
+          return { workspace: { path }, port: 4000 };
+        },
+        remember: stage === "history persistence" ? pause : undefined,
+        cleanupAttempted: async () => {
+          if (cleanupFails) throw new SidecarCleanupError("cleanup_timeout", "Attempted cleanup timed out");
+        },
+      });
+
+      const opening = harness.coordinator.switchWorkspace("/next");
+      await started.promise;
+      // Drain the current turn to prove the coordinator really awaits the gate.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      assert.deepEqual(harness.events, [{ state: "opening", generation: 1, path: "/next" }]);
+      const failure = { code: "cleanup_failed", message: "Descendant exit is unproven." } as const;
+      harness.coordinator.markUnresolved(failure);
+      release.resolve();
+
+      const expectedFailure = cleanupFails ? { code: "cleanup_timeout", message: "Attempted cleanup timed out" } : failure;
+      const generation = cleanupFails ? 1 : 2;
+      assert.deepEqual(await opening, { ok: false, state: "unresolved", generation, failure: expectedFailure });
+      assert.deepEqual(harness.events, [
+        { state: "opening", generation: 1, path: "/next" },
+        { state: "unresolved", generation: 2, failure },
+        { state: "unresolved", generation, failure: expectedFailure },
+      ]);
+      assert.equal(harness.getCurrentPath(), null);
+      assert.equal(harness.actions.filter((action) => action === "cleanup-attempted").length, 1);
+      assert.equal(harness.actions.includes("path:/next"), false);
+      assert.deepEqual(await harness.coordinator.switchWorkspace("/third"), {
+        ok: false, state: "unresolved", generation: 2, failure: expectedFailure,
+      });
+    });
+  }
+}
+
+test("an unresolved signal during failed startup cleanup cannot publish picker", async () => {
+  const cleanupStarted = deferred<void>();
+  const cleanup = deferred<void>();
   const harness = createHarness({
     initialWorkspacePath: null,
-    remember: () => {
-      historyStarted.resolve();
-      return history.promise;
+    start: async () => { throw new WorkspaceSwitchError("readiness_failed", "Startup failed"); },
+    cleanupAttempted: async () => {
+      cleanupStarted.resolve();
+      await cleanup.promise;
     },
   });
 
   const opening = harness.coordinator.switchWorkspace("/next");
-  await historyStarted.promise;
-  harness.coordinator.markUnresolved({
-    code: "cleanup_failed",
-    message: "The sidecar descendants could not be proven stopped.",
-  });
-  history.resolve(null);
+  await cleanupStarted.promise;
+  const failure = { code: "cleanup_failed", message: "Descendant exit is unproven." } as const;
+  harness.coordinator.markUnresolved(failure);
+  cleanup.resolve();
 
-  const result = await opening;
-  assert.equal(result.ok, false);
-  if (result.ok) return;
-  assert.equal(result.state, "unresolved");
-  assert.equal(result.failure.code, "cleanup_failed");
+  assert.deepEqual(await opening, { ok: false, state: "unresolved", generation: 2, failure });
+  assert.deepEqual(harness.events.map((event) => event.state), ["opening", "unresolved", "unresolved"]);
+  assert.deepEqual(harness.actions, ["cleanup-attempted"]);
   assert.equal(harness.getCurrentPath(), null);
-  assert.equal(harness.actions.includes("path:/next"), false);
-  assert.equal(harness.events.some((event) => event.state === "ready"), false);
 });
 
 test("repeated switch and quit requests are serialized", async () => {
