@@ -207,9 +207,21 @@ claim/complete/read/consume even if remote revoke failed. The running expiry
 tick releases retained content; the existing five-/ten-minute absolute
 deadlines remain independent. This is not instantaneous remote deletion under
 transport loss or scheduler suspension.
-No capture preload methods, debug inspector UI, filesystem export or
-production capture activation are added. Private export and privacy/platform
-qualification remain required.
+The narrow `window.orkworks.peonCapture` preload exposes selection, arm,
+content-free status, explicit preview, discard and a content-free
+main-to-owning-frame invalidation notification; no capture ID, grant,
+protocol token, arbitrary path or generic invocation. In the expanded debug
+Session info inspector, only the exact selected active session/creation in
+a ready workspace can register; unqualified selection hides the control
+without sidecar traffic. Preview is opt-in, inert JSON text with literal
+controls visibly escaped, not HTML or Markdown. Status is polled serially
+while a capture is active, with a three-second local status deadline.
+Selection, disclosure closure, Activity navigation, lifecycle loss, timeout
+or discard clear the renderer view and cancel or deselect; epoch guards
+refuse late responses. Main also rechecks ownership at the actual status and
+preview send boundary. No filesystem export or production activation;
+private export, privacy/platform qualification and the processing inventory
+remain required.
 
 ## Explicit task-worktree reporting
 

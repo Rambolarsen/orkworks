@@ -467,10 +467,14 @@ app.whenReady().then(async () => {
     runtime,
     getWindow: () => mainWindow,
     documentUrl: () => captureDocumentUrl,
-    // ADR 0131: no runtime toggle or exposure until desktop/export/privacy qualification.
+    // ADR 0131: no activation or runtime toggle until export/privacy qualification.
     qualified: () => false,
     debugEnabled: () => currentSettings?.debug.showSessionIds === true,
     confirm: async (window, options) => (await dialog.showMessageBox(window, options)).response === 1,
+    notifyInvalidated: frame => {
+      if (frame && mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()
+        && frame === mainWindow.webContents.mainFrame) frame.send("peon-capture:invalidated");
+    },
   }).invalidate;
 
   function assertPeonSettingsRestored(): void {

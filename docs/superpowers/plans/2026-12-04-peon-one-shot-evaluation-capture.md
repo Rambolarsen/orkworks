@@ -305,3 +305,21 @@ lost acknowledgement is not evidence of cancellation. Bounded extra
 control traffic only while a confirmed slot is retained. Dependence 3/5,
 blast radius 3/5, state 2/5 (volatile only), reversibility 2/5, uncertainty
 3/5 (scheduler/transport timing tested, platform qualification still gated).
+
+## Gated debug inspector increment — 2026-12-11
+
+- Wire the narrow preload group to main-only selection/arm/status/preview/
+  discard; no capture ID, grant, token, arbitrary path or export. The
+  qualification gate remains closed in the real main assembly.
+- Mount only in expanded Session info, debug enabled, exact selected active
+  session/creation and ready workspace. Register selection on mount and
+  deselect on cleanup. Explicit owner arm and preview actions; render exact
+  JSON as inert text with visibly escaped controls. No automatic raw read.
+- Clear view and fence late async results on discard, selection, collapse,
+  Activity navigation, scope/lifecycle loss or status failure/expiry.
+  Content-free notification to original frame on main invalidation/lease
+  loss, serial status polling with three-second local deadline, exact main
+  currentness recheck before send and after receipt.
+- Synthetic controller/main IPC and Electron-rendered shell qualification
+  only. Private atomic save/consume and processing inventory/platform
+  qualification remain gates; no activation or actual capture.
