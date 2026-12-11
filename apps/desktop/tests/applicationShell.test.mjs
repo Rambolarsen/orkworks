@@ -3502,6 +3502,104 @@ if (process.versions.electron) {
         await waitFor('document.activeElement?.classList.contains("xterm-helper-textarea")');
         assert.deepEqual(await evaluate('fixture.errors'),[]);
         return;
+      } else if (scenario === 'app-review-short-chrome') {
+        // Match the production root, rather than the fixture's default 650px height.
+        await evaluate('document.getElementById("root").style.height="100%"');
+        const measurements = [];
+        const resize = async (width, height, zoom) => {
+          win.webContents.setZoomFactor(zoom);
+          win.setContentSize(width, height);
+          const cssWidth=width/zoom;
+          const mode=cssWidth>=1180?'wide':cssWidth>=860?'medium':'compact';
+          await waitFor(`innerWidth===${cssWidth} && innerHeight===${height/zoom} && document.querySelector('.shell-layout').clientWidth===${cssWidth} && document.querySelector('.shell-layout').dataset.mode===${javascriptLiteral(mode)}`);
+        };
+        const measure = async (surface, selector) => {
+          for (const [width, height, zoom] of [[1280,700,1],[640,700,1],[1000,570,2],[720,570,2]]) {
+            await resize(width,height,zoom);
+            const geometry = await evaluate(`(()=>{
+              const heightOf=selector=>Math.round(document.querySelector(selector)?.getBoundingClientRect().height??0);
+              const content=document.querySelector(${javascriptLiteral(selector)}), c=content.getBoundingClientRect(), region=content.closest('[data-shell-region]').getBoundingClientRect();
+              const visibleContent=Math.max(0,Math.round(Math.min(c.bottom,region.bottom,innerHeight)-Math.max(c.top,region.top,0)));
+              const bounds=el=>{const r=el.getBoundingClientRect();return r.width>0&&r.height>0&&r.left>=0&&r.right<=innerWidth+1&&r.top>=0&&r.bottom<=innerHeight+1};
+              const controls=[...document.querySelectorAll('.shell-preferences-notice button,.shell-toolbar button,.shell-toolbar summary')]
+                .filter(el=>el.checkVisibility()).map(el=>({label:el.getAttribute('aria-label')||el.textContent.trim(),inBounds:bounds(el)}));
+              const counts=[...document.querySelectorAll('.shell-toolbar [data-actions-source]')].map(el=>({text:el.textContent.trim(),inBounds:bounds(el)}));
+              return {viewport:[innerWidth,innerHeight],notice:heightOf('.shell-preferences-notice'),toolbar:heightOf('.shell-toolbar'),reviewHeader:heightOf('[data-shell-region=review] .shell-region-header'),reviewActions:heightOf('.review-actions'),content:heightOf(${javascriptLiteral(selector)}),visibleContent,controls,counts};
+            })()`);
+            const sample={surface,zoom,...geometry};
+            if(surface==='review') {
+              // Tabbing must reach every Review action and the existing scrollable document,
+              // even when the extra short viewport cannot show all chrome at once.
+              await evaluate('document.querySelector("[data-review-return]").focus()');
+              const reachable=[];
+              const tab = (shift=false) => {
+                const modifiers=shift?['shift']:[];
+                win.webContents.sendInputEvent({type:'keyDown',keyCode:'Tab',modifiers});
+                win.webContents.sendInputEvent({type:'keyUp',keyCode:'Tab',modifiers});
+              };
+              const recordFocus = async selector => {
+                await waitFor(`document.activeElement.matches(${javascriptLiteral(selector)})`);
+                reachable.push(await evaluate(`(()=>{const el=document.activeElement,r=el.getBoundingClientRect(),region=el.closest('[data-shell-region]').getBoundingClientRect();const visible=Math.max(0,Math.round(Math.min(r.bottom,region.bottom,innerHeight)-Math.max(r.top,region.top,0)));return {selector:${javascriptLiteral(selector)},height:Math.round(r.height),visible}})()`));
+              };
+              await recordFocus('[data-review-return]');
+              for(const selector of ['[data-review-refresh]','[data-review-request]','.review-plan-content']) {
+                tab();
+                await recordFocus(selector);
+              }
+              sample.independentDocumentScroll=await evaluate(`(()=>{const doc=document.querySelector('.review-plan-content'),outer=doc.closest('[data-shell-region]'),before=outer.scrollTop;doc.scrollTop=doc.scrollHeight;const ok=doc.scrollTop>0&&outer.scrollTop===before;doc.scrollTop=0;return ok})()`);
+              if(zoom===2) {
+                sample.reviewOverflow=await evaluate('getComputedStyle(document.querySelector("[data-shell-region=review]")).overflowY');
+                for(const selector of ['[data-review-request]','[data-review-refresh]','[data-review-return]']) {
+                  tab(true);
+                  await recordFocus(selector);
+                }
+              }
+              sample.reviewReachable=reachable;
+              await evaluate('document.querySelector("[data-shell-region=review]").scrollTop=0');
+            }
+            measurements.push(sample);
+          }
+          await resize(1280,700,1);
+        };
+        await waitFor('fixture.runtime()?.terminal.element?.isConnected');
+        await waitFor('document.querySelector(".shell-preferences-notice")');
+        await evaluate('fixture.originalRuntime=fixture.runtime();void 0');
+        await measure('terminal','.terminal-container');
+        await evaluate('fixture.menu({action:"new-session"})');
+        await waitFor('document.querySelector("[data-shell-region=new-session]:not([hidden]) .new-session-composer")');
+        await measure('composer','.new-session-composer');
+        await evaluate('document.querySelector(".new-session-cancel").focus();document.activeElement.click()');
+        await waitFor('fixture.runtime()?.terminal.element?.isConnected');
+        await evaluate('fixture.plan="# Current plan\\n\\n"+Array.from({length:70},(_,i)=>"Requirement "+(i+1)).join("\\n\\n")');
+        await click('review');
+        await waitFor('document.querySelector(".review-plan-content")?.textContent.includes("Current plan")');
+        await measure('review','.review-plan-content');
+        if (process.env.ORKWORKS_CAPTURE_SHORT_CHROME) {
+          const {writeFileSync}=await import('node:fs');
+          writeFileSync(process.env.ORKWORKS_CAPTURE_SHORT_CHROME,JSON.stringify(measurements,null,2));
+        }
+        for (const sample of measurements) {
+          const context=sample.surface+' '+sample.viewport.join('x')+' zoom '+sample.zoom;
+          assert.ok(sample.content>0,context+' has central content space: '+JSON.stringify(sample));
+          assert.ok(sample.controls.every(control=>control.inBounds),context+' toolbar and notice controls remain in bounds: '+JSON.stringify(sample.controls));
+          assert.equal(sample.counts.length,2,context+' keeps both Actions source counts');
+          assert.ok(sample.counts.every(count=>count.text&&count.inBounds),context+' keeps both source counts visible');
+          if(sample.zoom===2) assert.ok(sample.content>=40,context+' retains at least a small usable content scrollport');
+          if(sample.surface==='review') {
+            for(const control of sample.reviewReachable) assert.ok(control.height>0&&control.visible>=control.height-1,context+' keyboard focus reveals '+JSON.stringify(control));
+            assert.ok(sample.independentDocumentScroll,context+' document keeps its independent reading position');
+            if(sample.zoom===2) assert.equal(sample.reviewOverflow,'auto',context+' Review chrome can scroll when needed');
+          } else {
+            assert.ok(sample.visibleContent>=sample.content-1,context+' entire central viewport is available');
+          }
+        }
+        await evaluate('document.querySelector("[data-review-return]").focus();document.activeElement.click()');
+        await waitFor('fixture.runtime()?.terminal.element?.isConnected');
+        assert.equal(await evaluate('fixture.runtime()===fixture.originalRuntime'),true);
+        assert.equal(await evaluate('fixture.posts'),0);
+        assert.equal(await evaluate('fixture.prompts'),0);
+        assert.deepEqual(await evaluate('fixture.errors'),[]);
+        return;
       } else if (scenario === 'app-review') {
         const resizeReview = async width => {
           win.setContentSize(width,700);
@@ -6405,7 +6503,7 @@ if (process.versions.electron) {
   const { tmpdir } = await import('node:os');
   const { join, resolve } = await import('node:path');
   const { build } = await import('esbuild');
-  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-card-inbox','recommendation-evidence-detail','recommendation-outcome-history','recommendation-action-dismiss','recommendation-action-dismiss-failed','app-review-branch-documents','app-review-round-trip','jump-to-session','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','peon-capture-inspector','app-skills-picker','app-workspace-picker-connecting','app-workspace-hook-notice','app-session-attention-alerts','app-session-auto-archive-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-active-save-queue','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-replay-cancel','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','app-creation-draft-recovery','app-creation-draft-late','app-creation-draft-budget','app-creation-draft-selection','app-creation-draft-predispatch','app-creation-draft-invalid','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-browse','session-attention-filter','session-group-context','terminal-copy-context-menu','terminal-launch-color','terminal-warm-browse-fit','terminal-renderer-lifecycle','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','document-offline-switch','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
+  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-card-inbox','recommendation-evidence-detail','recommendation-outcome-history','recommendation-action-dismiss','recommendation-action-dismiss-failed','app-review-branch-documents','app-review-round-trip','jump-to-session','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','peon-capture-inspector','app-skills-picker','app-workspace-picker-connecting','app-workspace-hook-notice','app-session-attention-alerts','app-session-auto-archive-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-active-save-queue','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-short-chrome','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-replay-cancel','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','app-creation-draft-recovery','app-creation-draft-late','app-creation-draft-budget','app-creation-draft-selection','app-creation-draft-predispatch','app-creation-draft-invalid','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-browse','session-attention-filter','session-group-context','terminal-copy-context-menu','terminal-launch-color','terminal-warm-browse-fit','terminal-renderer-lifecycle','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','document-offline-switch','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
     const require = createRequire(import.meta.url);
     const root = fileURLToPath(new URL('../', import.meta.url));
     const directory = mkdtempSync(join(tmpdir(), 'orkworks-shell-'));
