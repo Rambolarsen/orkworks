@@ -414,3 +414,15 @@ or readiness. Existing input truth/no-resend/registration/bounds contracts stand
 No production constructor/caller, native RootKey/readiness, shipping defaults,
 native/SQL/model/resource experiment, maintenance/restore activation or complete
 physical/resource qualification is accepted by this private slice.
+
+## Amendment — 2026-12-11: replay eligibility qualification boundary
+
+Following the [pending replay technical proposal](../superpowers/specs/2026-11-30-terminal-replay-retention-design.md#technical-review-proposal--2026-12-11)
+and the owner's continuation for synthetic qualification, [#3285](https://github.com/Rambolarsen/orkworks/issues/3285)
+is limited to a test-only, non-effectful eligibility/age reference. It tests the
+proposed conservative cutoff on supplied owner facts; it does not establish
+actual authority, file identity, continuity, protection or clock provenance.
+The existing single-authority, preservation-first storage decision and off
+retention default stand. Format-2 organization parity, exact schema/native
+recovery, complete backup/restore and later owner activation gates remain;
+no runtime or data change follows from a passing synthetic fixture.

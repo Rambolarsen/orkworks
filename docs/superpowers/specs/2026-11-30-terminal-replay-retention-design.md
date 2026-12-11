@@ -352,3 +352,30 @@ and the preview lease needed monotonic validity. Those cases are now explicit
 and assigned to the qualification slices above. Source references and the
 existing policy/backup boundary were corroborated. This review is not owner
 acceptance or proof of a qualified implementation.
+
+## Scoped qualification continuation — 2026-12-11
+
+The owner replied "keep going" to the recommendation to approve the PR #3279
+technical direction **for qualification against synthetic workspaces, not live
+deletion**. [#3285](https://github.com/Rambolarsen/orkworks/issues/3285) tracks
+only the first, pure eligibility/age qualification slice. Keep the distinction
+between synthetic input claims and facts established by real owners. The test
+fixture uses a three-way qualified/protected/unavailable disposition for each
+required owner fact, a supplied (not discovered) qualified UTC clock, the
+proposed day bound, and conservative bounds from the technical proposal. A
+valid age maximum is inclusive at the exact elapsed-day cutoff and must include
+all supplied upper bounds. Absent optional last output or an empty known
+organization-transition list are distinct from missing/invalid required facts.
+An unavailable clock or owner fact cannot become eligible. The fixture emits
+observed candidate classifications only; no path, file effect, permission,
+settings persistence, SQL, runtime wiring, or callable production API.
+
+Qualification plan: first assert each positive/negative owner fact and policy
+boundary, then prove invalid/future/impossible timestamps, later finalization
+and mutation bounds, restored/unfavorited age, UTC offset/subsecond cutoff and
+unknown clock cases on deterministic inputs. Run the exact Rust integration
+fixture, formatting, docs checks and required hosted Rust/Docs CI; review the
+scope for accidental effect admission. Source mapping and actual owner/native
+clock/file/backup qualifications are deferred; the test does not supply those
+proofs. This scope records no accepted schema, implementation authority for
+pruning, new setting value or activation. #1249, #1244 and #1250 remain open.
