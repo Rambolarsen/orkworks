@@ -97,6 +97,7 @@ if (!app.isPackaged && (process.env.ORKWORKS_DEV_PORT ?? "").trim() !== "") {
 let mainWindow: BrowserWindow | null = null;
 let workspaceRuntime: WorkspaceRuntime | null = null;
 let invalidatePeonCapture = () => {};
+let captureDocumentUrl = "";
 let updateService: UpdateService | null = null;
 let quitInProgress = false;
 let quitBypass = false;
@@ -206,11 +207,6 @@ function windowIconPath(theme: ResolvedAppearance["resolvedTheme"]): string {
   return path.join(__dirname, "../build", name + "." + extension);
 }
 
-function applicationDocumentUrl(): string {
-  return process.env.VITE_DEV_SERVER_URL
-    || pathToFileURL(path.join(__dirname, "..", "dist", "index.html")).toString();
-}
-
 function createWindow(clearSessionNotifications: () => void): void {
   const initialAppearance = resolveCurrentAppearance();
   const chromeColors = getWindowChromeColors(initialAppearance.resolvedTheme, initialAppearance.palette);
@@ -234,7 +230,9 @@ function createWindow(clearSessionNotifications: () => void): void {
     installWindowsApplicationMenu(mainWindow, () => Menu.getApplicationMenu(), () => hotkeyCaptureActive);
   }
 
-  const originalUrl = applicationDocumentUrl();
+  const originalUrl = process.env.VITE_DEV_SERVER_URL
+    || pathToFileURL(path.join(__dirname, "..", "dist", "index.html")).toString();
+  captureDocumentUrl = originalUrl;
   configureExternalLinks(mainWindow.webContents, shell.openExternal, process.env.VITE_DEV_SERVER_URL, originalUrl);
   const recoveryUrl = recoveryDocumentUrl(originalUrl);
 
@@ -468,7 +466,7 @@ app.whenReady().then(async () => {
     ipc: ipcMain,
     runtime,
     getWindow: () => mainWindow,
-    documentUrl: applicationDocumentUrl,
+    documentUrl: () => captureDocumentUrl,
     // ADR 0131: no runtime toggle or exposure until desktop/export/privacy qualification.
     qualified: () => false,
     debugEnabled: () => currentSettings?.debug.showSessionIds === true,

@@ -142,7 +142,7 @@ export function installPeonCaptureIpc(deps: Dependencies): { invalidate(): void 
       if (!Array.isArray(sessions)) throw unavailable();
       const session = record(sessions.find(entry => record(entry).id === selection.target.sessionId));
       if (session.created_at !== selection.target.createdAt || session.lifecycle !== "alive"
-        || session.lifecyclePhase !== "active" || session.sessionState === "archived") throw unavailable();
+        || session.lifecyclePhase !== "active" || session.sessionState !== "active") throw unavailable();
       return session;
     });
   }

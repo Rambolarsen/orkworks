@@ -188,7 +188,8 @@ Electron's `peonCaptureIpc.ts` main owner is wired to the real native
 confirmation and lifecycle invalidation hooks but its qualification gate is
 closed in production. It denies foreign windows/frames/documents and disabled
 debug settings, accepts only a selected workspace/session/creation identity,
-rechecks a live session before and after confirmation, and keeps the sidecar's
+requires affirmatively active runtime and organization state before and after
+confirmation, and keeps the sidecar's
 opaque ID main-only. Reads have bounded responses and discard/selection/window/
 workspace loss invalidate pending results. A returned late arm ID is revoked,
 not attached to the new selection. A lost arm acknowledgement or failed revoke

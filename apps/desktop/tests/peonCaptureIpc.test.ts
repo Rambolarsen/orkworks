@@ -260,3 +260,19 @@ test("invalid target and raw response errors cannot authorize capture or leak co
   f.setPreview(async () => new Response(marker, { status: 503 }));
   await assert.rejects(f.call("preview"), (error: Error) => /unavailable/i.test(error.message) && !error.message.includes(marker));
 });
+
+test("capture requires affirmatively active organization state, including after confirmation", async () => {
+  for (const sessionState of [null, undefined, "closed", "archived"]) {
+    const f = fixture();
+    await f.select();
+    f.setSession({ ...live, sessionState });
+    await assert.rejects(f.call("arm"), /unavailable/i);
+    assert.equal(f.dialogs.length, 0);
+    assert.ok(!f.calls.includes("arm"));
+  }
+  const f = fixture();
+  await f.select();
+  f.setConfirm(async () => { f.setSession({ ...live, sessionState: "closed" }); return true; });
+  await assert.rejects(f.call("arm"), /unavailable/i);
+  assert.ok(!f.calls.includes("arm"));
+});
