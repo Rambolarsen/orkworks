@@ -97,11 +97,25 @@ if (process.versions.electron) {
             'selection-only renders reuse the default row JSX elements');
           assert.equal(await evaluate('fixture.activityReads'), readsBefore,
             'selection-only renders must reuse activity labels for the unchanged session data');
+          await evaluate('fixture.setRows(rows=>rows.map(r=>r.id==="live"?{...r,label:"Live updated",attention:"needs_you"}:r))');
+          await wait('document.querySelector("[data-session-id=live] .session-row-label").textContent==="Live updated"');
+          assert.equal(await evaluate('fixture.sessionRowElements'), elementsBefore + 1,
+            'a live status delta constructs only the changed default row element');
+          assert.equal(await evaluate('document.querySelector("[data-session-id=live]").dataset.attention'), 'needs-you');
+          assert.equal(await evaluate('document.querySelector("[data-session-id=live]").dataset.selected'), 'true');
+          assert.equal(await evaluate('document.activeElement.id'), 'sessions-list');
           assert.equal(await evaluate('document.querySelector("[data-session-id=closed] .session-row-time").title'),
             await evaluate('new Date("2026-10-18T10:00:00Z").toLocaleString()'),'the tooltip uses the existing creation-time fallback');
           await evaluate('fixture.setRows(rows=>rows.map(r=>r.id==="history-706"?{...r,lastOutputAt:"2026-10-30T10:00:00Z",lastActivityAt:"2026-10-30T09:00:00Z"}:r))');
           const age = 'document.querySelector("[data-session-id=history-706] .session-row-time")';
           await wait(age+'.textContent==="1d ago"');
+          assert.equal(await evaluate('fixture.sessionRowElements'), elementsBefore + 2,
+            'a history row regroup reuses every unchanged default row element');
+          assert.equal(await evaluate(`(() => {
+            let row=document.querySelector('[data-session-id=history-706]');
+            while(row && !row.classList.contains('session-group-header')) row=row.previousElementSibling;
+            return row?.textContent?.trim().startsWith("This week");
+          })()`), true,'updated history row moves to its current activity group');
           assert.equal(await evaluate(age+'.title'),await evaluate('new Date("2026-10-30T10:00:00Z").toLocaleString()'),'latest output drives both age and tooltip');
           await evaluate('fixture.setRows(rows=>rows.map(r=>r.id==="history-706"?{...r,lastOutputAt:"2026-10-30T10:01:00Z"}:r))');
           await wait(age+'.title===new Date("2026-10-30T10:01:00Z").toLocaleString()');
