@@ -515,3 +515,119 @@ mod tests {
         assert_eq!(fs::read(victim).unwrap(), bytes);
     }
 }
+
+// Qualification only: never enables the Windows production preview. Observe
+// the real graph writer with the candidate's permissive read handle held;
+// a blocked outcome is evidence against enabling it, not a passing product gate.
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+mod windows_qualification_probe {
+    use super::*;
+    use crate::taskmaster::store::{
+        transaction_staged_path, RollupTransactionManifest, StoreError, ROLLUP_TRANSACTION_DIR,
+        ROLLUP_TRANSACTION_MANIFEST,
+    };
+    use crate::windows_fs as native;
+    use std::{collections::BTreeMap, ffi::OsStr, fs, os::windows::fs::OpenOptionsExt};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+
+    #[test]
+    fn windows_retention_preview_graph_writer_sharing_witness() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(temp.path()).unwrap();
+        // Qualify the disposable test volume, then release the legacy anchor:
+        // its restrictive sharing must not confound the candidate witness.
+        drop(native::Anchor::open(&root).expect("native fixed NTFS test volume"));
+        let _lease = WorkspaceLease::acquire(&root).unwrap();
+        let store = RecommendationStore::open(root).unwrap();
+        let original = super::super::super::tests::recommendation("preview-fixture", "session-1");
+        store.put(&original).unwrap();
+        let (_, hashes) = store.list_with_hashes().unwrap();
+        let mut control = original.clone();
+        control.updated_at = "2026-08-21T12:00:00Z".into();
+        let expected = BTreeMap::from([(control.id.clone(), Some(hashes[&control.id].clone()))]);
+        store
+            .apply_recommendation_graph_transaction(&expected, &[control.clone()])
+            .expect("same graph writer must succeed without reader");
+        assert_eq!(store.get(&control.id).unwrap(), Some(control.clone()));
+
+        let (_, hashes) = store.list_with_hashes().unwrap();
+        let mut next = control.clone();
+        next.updated_at = "2026-08-22T12:00:00Z".into();
+        let expected = BTreeMap::from([(next.id.clone(), Some(hashes[&next.id].clone()))]);
+        let sharing = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+        let parent = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(sharing)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&store.dir)
+            .unwrap();
+        native::verify_kind(&parent, true).unwrap();
+        let name = OsStr::new("preview-fixture.json");
+        let target = store.dir.join(name);
+        let reader =
+            native::child_inherited(&parent, name, false, FILE_GENERIC_READ, false, sharing)
+                .unwrap();
+        native::verify_kind(&reader, false).unwrap();
+        let before = native::file_identity(&reader).unwrap();
+        let journal = store.dir.join(ROLLUP_TRANSACTION_DIR);
+        // Do not release the reader until the actual writer returns. The
+        // no-reader control proves this is a functioning writer and fixture.
+        let outcome = store.apply_recommendation_graph_transaction(&expected, &[next.clone()]);
+        let receipt = match outcome {
+            Ok(()) => {
+                let observed: crate::taskmaster::Recommendation =
+                    serde_json::from_slice(&fs::read(&target).unwrap()).unwrap();
+                assert_eq!(
+                    observed, next,
+                    "writer output visible before reader release"
+                );
+                "passed".to_owned()
+            }
+            Err(StoreError::Io(error)) => {
+                let code = error.raw_os_error().expect("native writer error code");
+                // Require committed intent, not an unrelated failure in input
+                // validation, preflight, staging or graph construction.
+                let transaction = fs::read_dir(&journal)
+                    .unwrap()
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap();
+                assert_eq!(transaction.len(), 1);
+                let transaction = transaction[0].path();
+                let manifest: RollupTransactionManifest = serde_json::from_slice(
+                    &fs::read(transaction.join(ROLLUP_TRANSACTION_MANIFEST)).unwrap(),
+                )
+                .unwrap();
+                assert!(manifest.committed);
+                assert_eq!(manifest.entries.len(), 1);
+                let entry = &manifest.entries[0];
+                let staged = transaction_staged_path(&next.id);
+                assert_eq!(entry.id, next.id);
+                assert_eq!(entry.target, "preview-fixture.json");
+                assert_eq!(entry.staged.as_deref(), Some(staged.as_str()));
+                assert_eq!(
+                    fs::read(transaction.join(staged)).unwrap(),
+                    serde_json::to_vec_pretty(&next).unwrap()
+                );
+                assert_eq!(
+                    fs::read(&target).unwrap(),
+                    serde_json::to_vec_pretty(&control).unwrap()
+                );
+                assert_eq!(native::file_identity(&reader).unwrap(), before);
+                format!("blocked-{code}")
+            }
+            Err(other) => panic!("unexpected graph writer witness result: {other:?}"),
+        };
+        drop(reader);
+        drop(parent);
+        // The ordinary owner, not the preview or witness, handles its own
+        // recovery on the synthetic store after the reader closes.
+        assert_eq!(store.get(&next.id).unwrap(), Some(next));
+        assert!(
+            matches!(fs::symlink_metadata(journal), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        );
+        println!("WINDOWS_RETENTION_PREVIEW_GRAPH_PROBE={receipt}");
+    }
+}

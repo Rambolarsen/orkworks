@@ -8,6 +8,8 @@ Dated design records; these do not establish current product behavior.
 
 ## Documents
 
+- [Windows Brain retention preview qualification](2026-12-11-windows-brain-retention-preview-design.md) — Native x64 graph-writer sharing witness blocked; preserve Windows unavailability and require a revised design.
+
 - [Bounded dual-I/O capture scheduling disposition](2026-12-10-windows-dual-io-capture-design-disposition.md) - Native loose/packed and shared/independent-context stand-ins reject combined open and header batching as the #2989 remedy.
 
 - [Live terminal image attachments and file drop](2026-12-06-live-terminal-image-attachments-design.md) — Owner-approved terminal-native file drop and private session-owned clipboard image paste across all harnesses for #3098.
