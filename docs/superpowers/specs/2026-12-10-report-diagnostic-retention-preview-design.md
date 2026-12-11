@@ -211,3 +211,9 @@ records the native read-sharing/lease boundary. The actual Windows x64 graph
 writer witness returned native access denied while the all-share preview reader
 was held; ordinary recovery succeeded after release. Keep Windows unavailable:
 no full reader or writer/recovery change is authorized by this negative evidence.
+
+## Follow-up design
+
+[Explicit Brain report expiry and recovery](2026-12-11-brain-report-expiry-recovery-design.md)
+proposes a separate owner-reviewed transaction and restore boundary. The
+accepted preview-only scope remains unchanged; expiry is not enabled.
