@@ -1,11 +1,14 @@
 import type { SessionInfo } from "./api.ts";
 import { groupSessionList } from "./sessionGroups.ts";
+import { isHistoricalSession } from "./sessionRuntimeState.ts";
+import { needsAttention, sessionAttentionStatus } from "./sessionSort.ts";
 
-export type SessionListFilter = "all" | "active" | "closed" | "archived" | "favorites";
+export type SessionListFilter = "all" | "active" | "closed" | "archived" | "favorites" | "attention";
 
 export const SESSION_LIST_FILTER_LABELS: Record<SessionListFilter, string> = {
   all: "All unarchived",
   active: "Active",
+  attention: "Needs attention",
   closed: "Closed",
   archived: "Archived",
   favorites: "Favorites",
@@ -14,6 +17,7 @@ export const SESSION_LIST_FILTER_LABELS: Record<SessionListFilter, string> = {
 export function filterSessionsForList(sessions: SessionInfo[], filter: SessionListFilter): SessionInfo[] {
   return sessions.filter(session => {
     if (filter === "favorites") return session.favorited === true;
+    if (filter === "attention") return !isHistoricalSession(session) && needsAttention(sessionAttentionStatus(session));
     const state = session.sessionState === undefined ? (session.lifecycle === "dead" ? "closed" : "active") : session.sessionState;
     return filter === "all" ? state !== "archived" : state === filter;
   });

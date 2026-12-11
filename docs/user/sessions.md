@@ -213,9 +213,12 @@ installers may lag these source changes.
 
 Current source builds have three session states—**Active**, **Closed**, and
 **Archived**—plus an explicit **Favorite** toggle. Use the Sessions **State**
-filter to show All unarchived (the default), Active, Closed, Archived, or
+filter to show All unarchived (the default), Active, Closed, Archived,
 **Favorites** (which shows all favorited sessions across Active, Closed, and
-Archived). Filtering preserves your selected terminal or saved history, even
+Archived), or **Needs attention** (loaded live sessions needing your input,
+blocked, or failed). This attention view excludes history and usage-limit-only
+states; it follows the same live session attention categories as Actions.
+Filtering preserves your selected terminal or saved history, even
 when its row is hidden.
 
 Right-click a row or choose its **More actions** button. With the Sessions list

@@ -276,8 +276,17 @@ function SessionListPanel({
   const workspaceIdentity = workspace?.workspaceIdentity ?? workspace?.path;
   useEffect(() => { workspaceGeneration.current += 1; actionInvoker.current = null; menuRef.current = null; setMenu(null); setLocalFilter("all"); setError(null); setPending(new Map()); }, [workspaceIdentity, workspaceEpoch]);
   const listRef = useRef<HTMLUListElement | null>(null);
+  const focusFilterOnEmpty = useRef(false);
+  const setListRef = useCallback((element: HTMLUListElement | null) => {
+    if (!element && listRef.current === document.activeElement) focusFilterOnEmpty.current = true;
+    listRef.current = element;
+  }, []);
   const itemRefs = useRef<Map<string, HTMLLIElement>>(new Map());
   useLayoutEffect(() => {
+    if (focusFilterOnEmpty.current) {
+      focusFilterOnEmpty.current = false;
+      if (filter === "attention" && !listRef.current && document.activeElement === document.body) filterRef.current?.focus();
+    }
     const invoker = actionInvoker.current;
     if (!invoker) return;
     if (!invoker.isConnected) {
@@ -433,11 +442,12 @@ function SessionListPanel({
       {error && <p role="alert" className="session-action-error">{error}</p>}
       {pending.size > 0 && <p role="status" className="session-action-progress">Finishing session action…</p>}
       {filtered.length === 0 ? (
-        <EmptyState message={sessions.length ? "No sessions in this state." : "No sessions yet. Select New session to get started."} />
+        <EmptyState message={filter === "attention" ? "No matching sessions in the loaded list."
+            : sessions.length ? "No sessions in this state." : "No sessions yet. Select New session to get started."} />
       ) : (
         <ul
           id="sessions-list"
-          ref={listRef}
+          ref={setListRef}
           className="session-list"
           role="list"
           aria-label="Sessions"

@@ -4983,6 +4983,57 @@ if (process.versions.electron) {
           await evaluate('document.querySelector("[data-shell-return]").click()');
           await waitFor('document.querySelector("[data-shell-region=terminal]")');
           assert.equal(await evaluate('document.activeElement.dataset.shellCommand'),'sessions','empty page returns to Sessions invoker');
+        } else if (scenario === 'session-attention-filter') {
+          await evaluate('fixture.setExtraActionCount(4);fixture.setSessionOverrides({other:{attention:"needs_you",attentionReason:"approval"},"extra-0":{attention:"blocked"},"extra-1":{attention:"failed"},"extra-2":{attention:"capped"},"extra-3":{lifecycle:"dead",sessionState:"closed",attention:"needs_you"}})');
+          await waitFor('document.querySelectorAll("#sessions-list [data-session-id]").length===6');
+          const filter = value => evaluate(`(()=>{const select=document.querySelector('.session-state-filter select');select.focus();select.value=${javascriptLiteral(value)};select.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+          const ids = () => evaluate('[...document.querySelectorAll("#sessions-list [data-session-id]")].map(row=>row.dataset.sessionId)');
+          assert.equal(await evaluate('document.querySelector(".session-state-filter option[value=attention]").textContent'), 'Needs attention');
+          await filter('attention');
+          await waitFor('document.querySelectorAll("#sessions-list [data-session-id]").length===3');
+          assert.deepEqual(await ids(), ['other','extra-0','extra-1']);
+          assert.equal(await evaluate('fixture.activeSessionId'), 'coding');
+          assert.equal(await evaluate('fixture.selections'), 0, 'filtering does not select or acknowledge a session');
+          assert.deepEqual(await evaluate('fixture.resumed'), []);
+          assert.equal(await evaluate('document.activeElement.getAttribute("aria-label")'), 'Session state');
+          assert.equal(await evaluate('!!document.querySelector("[data-shell-region=terminal]")'), true);
+          await click('jump-to-session');
+          await waitFor('document.querySelectorAll("#session-jump-results [role=option]").length===3');
+          assert.match(await evaluate('document.querySelector(".session-jump-scope").textContent'), /Needs attention/);
+          assert.deepEqual(await evaluate('[...document.querySelectorAll("#session-jump-results [role=option]")].map(row=>row.id)'), ['session-jump-other','session-jump-extra-0','session-jump-extra-1']);
+          await evaluate('fixture.command("terminal")');
+          await waitFor('!document.querySelector(".session-jump-dialog") && fixture.runtime()?.terminal.textarea===document.activeElement');
+          await evaluate('document.getElementById("sessions-list").focus()');
+          assert.equal(await evaluate('document.activeElement.id'), 'sessions-list');
+          await evaluate('fixture.setSessionSourceStatus("partial");fixture.setSessionOverrides({})');
+          await waitFor('!document.getElementById("sessions-list")');
+          assert.equal(await evaluate('document.activeElement.getAttribute("aria-label")'), 'Session state', 'losing the last matching row returns keyboard focus to State');
+          assert.match(await evaluate('document.querySelector(".session-list-panel").textContent'), /No matching sessions in the loaded list/);
+          assert.equal(await evaluate('fixture.activeSessionId'), 'coding');
+          await evaluate('fixture.setSessionSourceStatus("ready");fixture.setSessionOverrides({other:{attention:"blocked"}})');
+          await waitFor('document.querySelectorAll("#sessions-list [data-session-id]").length===1');
+          await evaluate('fixture.command("terminal")');
+          await waitFor('fixture.runtime()?.terminal.textarea===document.activeElement');
+          await evaluate('fixture.setSessionSourceStatus("unavailable");fixture.setSessionOverrides({})');
+          await waitFor('!document.getElementById("sessions-list")');
+          assert.equal(await evaluate('fixture.runtime()?.terminal.textarea===document.activeElement'), true, 'empty attention view never steals terminal focus');
+          await evaluate('fixture.setSessionSourceStatus("ready");fixture.setSessionOverrides({other:{attention:"blocked"}})');
+          await waitFor('document.querySelectorAll("#sessions-list [data-session-id]").length===1');
+          await win.setContentSize(1000,700);
+          await waitFor('document.querySelector(".shell-layout").dataset.mode==="medium"');
+          assert.deepEqual(await ids(), ['other']);
+          await win.setContentSize(640,700);
+          await waitFor('document.querySelector(".shell-layout").dataset.mode==="compact"');
+          await click('sessions');
+          await waitFor('document.querySelector(".session-state-filter select")?.value==="attention"');
+          assert.deepEqual(await ids(), ['other']);
+          assert.equal(await evaluate('fixture.selections'), 0);
+          await evaluate('fixture.advanceWorkspace()');
+          await waitFor('!document.querySelector("[data-shell-region=sessions]")');
+          await click('sessions');
+          await waitFor('document.querySelector(".session-state-filter select")?.value==="all"');
+          assert.equal(await evaluate('fixture.selections'), 0);
+          assert.deepEqual(await evaluate('fixture.errors'), []);
         } else if (scenario === 'sessions-browse') {
           const tab = (modifiers = []) => {
             win.webContents.sendInputEvent({type:'keyDown',keyCode:'Tab',modifiers});
@@ -5877,7 +5928,7 @@ if (process.versions.electron) {
   const { tmpdir } = await import('node:os');
   const { join, resolve } = await import('node:path');
   const { build } = await import('esbuild');
-  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-card-inbox','recommendation-evidence-detail','recommendation-outcome-history','recommendation-action-dismiss','recommendation-action-dismiss-failed','app-review-branch-documents','app-review-round-trip','jump-to-session','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','app-skills-picker','app-workspace-picker-connecting','app-workspace-hook-notice','app-session-attention-alerts','app-session-auto-archive-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-active-save-queue','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-replay-cancel','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','app-creation-draft-recovery','app-creation-draft-late','app-creation-draft-budget','app-creation-draft-selection','app-creation-draft-predispatch','app-creation-draft-invalid','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-browse','terminal-copy-context-menu','terminal-launch-color','terminal-renderer-lifecycle','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','document-offline-switch','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
+  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-card-inbox','recommendation-evidence-detail','recommendation-outcome-history','recommendation-action-dismiss','recommendation-action-dismiss-failed','app-review-branch-documents','app-review-round-trip','jump-to-session','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','app-skills-picker','app-workspace-picker-connecting','app-workspace-hook-notice','app-session-attention-alerts','app-session-auto-archive-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-active-save-queue','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-replay-cancel','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','app-creation-draft-recovery','app-creation-draft-late','app-creation-draft-budget','app-creation-draft-selection','app-creation-draft-predispatch','app-creation-draft-invalid','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-browse','session-attention-filter','terminal-copy-context-menu','terminal-launch-color','terminal-renderer-lifecycle','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','document-offline-switch','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
     const require = createRequire(import.meta.url);
     const root = fileURLToPath(new URL('../', import.meta.url));
     const directory = mkdtempSync(join(tmpdir(), 'orkworks-shell-'));
