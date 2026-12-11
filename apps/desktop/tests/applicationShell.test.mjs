@@ -4863,7 +4863,7 @@ if (process.versions.electron) {
           const pinnedHeading = async scroll => evaluate(`(()=>{
             const list=document.getElementById('sessions-list');list.scrollTop=${scroll};
             const r=list.getBoundingClientRect();
-            return document.elementFromPoint(r.left+10,r.top+8)?.closest('.session-group-header')?.textContent??null;
+            return document.elementFromPoint(r.left+10,r.top+8)?.closest('.session-group-header')?.querySelector('.session-group-heading-label')?.textContent??null;
           })()`);
           assert.equal(await pinnedHeading(200),'Active','the current group stays visible and shields the covered row');
           assert.equal(await pinnedHeading('list.scrollHeight'),'Earlier','the later group takes over as history scrolls');
@@ -4873,7 +4873,7 @@ if (process.versions.electron) {
           await evaluate('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowDown",bubbles:true}))');
           await waitFor('fixture.activeSessionId==="other"');
           assert.ok(await evaluate('document.querySelector("[data-session-id=other]").getBoundingClientRect().height>document.querySelector("[data-session-id=coding]").getBoundingClientRect().height'),'keyboard navigation reaches the expanded warning row');
-          await waitFor(`(()=>{const row=document.querySelector('#sessions-list [data-selected="true"]').getBoundingClientRect();const panel=document.getElementById('sessions-list').getBoundingClientRect();const heading=document.elementFromPoint(panel.left+10,panel.top+8)?.closest('.session-group-header');return heading?.textContent==='Active' && row.top>=heading.getBoundingClientRect().bottom && row.bottom<=panel.bottom})()`);
+          await waitFor(`(()=>{const row=document.querySelector('#sessions-list [data-selected="true"]').getBoundingClientRect();const panel=document.getElementById('sessions-list').getBoundingClientRect();const heading=document.elementFromPoint(panel.left+10,panel.top+8)?.closest('.session-group-header');return heading?.querySelector('.session-group-heading-label')?.textContent==='Active' && row.top>=heading.getBoundingClientRect().bottom && row.bottom<=panel.bottom})()`);
           await evaluate('document.querySelector("[data-shell-region=sessions] [data-shell-settings]").click()');
           assert.equal(await evaluate('fixture.settingsOpened'),1);
           await evaluate('document.querySelector("[data-shell-region=sessions] [data-shell-create]").click()');
@@ -5113,6 +5113,57 @@ if (process.versions.electron) {
           await evaluate('document.querySelector("[data-shell-return]").click()');
           await waitFor('document.querySelector("[data-shell-region=terminal]")');
           assert.equal(await evaluate('document.activeElement.dataset.shellCommand'),'sessions','empty page returns to Sessions invoker');
+        } else if (scenario === 'session-group-context') {
+          const ago = days => new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
+          const history = days => ({lifecycle:'dead',status:'ended',sessionState:'closed',lastActivityAt:ago(days)});
+          const initial = {
+            coding:{branch:'feature/first',worktreeBinding:{root:'/parent/task-tree',commonDir:'/repo/.git'}},
+            other:{attention:'needs_you',branch:'feature/second'},
+            'extra-0':history(0), 'extra-1':history(2), 'extra-2':history(3), 'extra-3':history(20),
+          };
+          await evaluate(`fixture.setExtraActionCount(4);fixture.setSessionOverrides(${javascriptLiteral(initial)})`);
+          await waitFor('document.querySelectorAll("#sessions-list [data-session-id]").length===6');
+          const counts = () => evaluate(`[...document.querySelectorAll('.session-group-heading')].map(h=>[h.getAttribute('aria-label'),h.querySelector('.session-group-count')?.textContent])`);
+          const allCounts = [['Active: 2 sessions shown','2 shown'],['Today: 1 session shown','1 shown'],['This week: 2 sessions shown','2 shown'],['Earlier: 1 session shown','1 shown']];
+          assert.deepEqual(await counts(), allCounts);
+          const rowIds = () => evaluate('[...document.querySelectorAll("#sessions-list [data-session-id]")].map(row=>row.dataset.sessionId)');
+          const initialOrder = await rowIds();
+          const initialHeight = await evaluate('document.querySelector("[data-session-id=coding]").getBoundingClientRect().height');
+          assert.equal(await evaluate('document.querySelector("[data-session-id=coding] .session-row-select").getAttribute("aria-description")'), 'Recorded branch: feature/first; Recorded worktree: task-tree');
+          assert.equal(await evaluate('document.querySelector("[data-session-id=coding] .session-row-label").title'), 'coding\nRecorded branch: feature/first; Recorded worktree: task-tree');
+          await evaluate('fixture.contextRow=document.querySelector("[data-session-id=coding]");document.getElementById("sessions-list").focus()');
+          await evaluate(`fixture.setSessionOverrides(${javascriptLiteral({...initial,coding:{branch:'feature/renamed',worktreeBinding:{root:'/parent/next-tree',commonDir:'/repo/.git'}}})})`);
+          await waitFor('document.querySelector("[data-session-id=coding] .session-row-select").getAttribute("aria-description")?.includes("next-tree")');
+          assert.equal(await evaluate('document.querySelector("[data-session-id=coding]")===fixture.contextRow'), true, 'location refresh preserves row identity');
+          assert.deepEqual(await rowIds(), initialOrder);
+          assert.equal(await evaluate('document.querySelector("[data-session-id=coding]").getBoundingClientRect().height'), initialHeight);
+          assert.equal(await evaluate('document.activeElement.id'), 'sessions-list');
+          assert.equal(await evaluate('fixture.activeSessionId'), 'coding');
+          assert.equal(await evaluate('fixture.selections'), 0);
+          const filter = value => evaluate(`(()=>{const select=document.querySelector('.session-state-filter select');select.focus();select.value=${javascriptLiteral(value)};select.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+          await filter('closed');
+          await waitFor('document.querySelectorAll("#sessions-list [data-session-id]").length===4');
+          assert.deepEqual(await counts(), allCounts.slice(1));
+          await evaluate('fixture.setSessionSourceStatus("partial")');
+          await waitFor('document.querySelector(".session-status-overview").textContent.includes("Partial")');
+          assert.deepEqual(await counts(), allCounts.slice(1), 'counts describe shown rows, never missing history');
+          assert.equal(await evaluate('fixture.activeSessionId'), 'coding');
+          await click('jump-to-session');
+          await waitFor('document.querySelectorAll("#session-jump-results [role=option]").length===4');
+          assert.equal(await evaluate('!!document.querySelector("#session-jump-coding")'), false);
+          await evaluate('fixture.command("terminal")');
+          await waitFor('!document.querySelector(".session-jump-dialog")');
+          await evaluate('fixture.setSessionSourceStatus("ready");fixture.setPreferences(old=>({...old,sessionsWidth:200}))');
+          await waitFor('document.querySelector("[data-shell-region=sessions]").getBoundingClientRect().width<=201');
+          assert.equal(await evaluate(`[...document.querySelectorAll('.session-group-heading')].every(h=>h.scrollWidth<=h.clientWidth && Math.abs(h.getBoundingClientRect().height-parseFloat(getComputedStyle(h).lineHeight))<1)`), true, 'compact counts keep the existing single-line header geometry');
+          await win.setContentSize(640,700);
+          await waitFor('document.querySelector(".shell-layout").dataset.mode==="compact"');
+          await click('sessions');
+          await waitFor('document.querySelector(".session-state-filter select")?.value==="closed"');
+          assert.deepEqual(await counts(), allCounts.slice(1));
+          assert.equal(await evaluate('fixture.selections'), 0);
+          assert.deepEqual(await evaluate('fixture.resumed'), []);
+          assert.deepEqual(await evaluate('fixture.errors'), []);
         } else if (scenario === 'session-attention-filter') {
           await evaluate('fixture.setExtraActionCount(4);fixture.setSessionOverrides({other:{attention:"needs_you",attentionReason:"approval"},"extra-0":{attention:"blocked"},"extra-1":{attention:"failed"},"extra-2":{attention:"capped"},"extra-3":{lifecycle:"dead",sessionState:"closed",attention:"needs_you"}})');
           await waitFor('document.querySelectorAll("#sessions-list [data-session-id]").length===6');
@@ -6197,7 +6248,7 @@ if (process.versions.electron) {
   const { tmpdir } = await import('node:os');
   const { join, resolve } = await import('node:path');
   const { build } = await import('esbuild');
-  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-card-inbox','recommendation-evidence-detail','recommendation-outcome-history','recommendation-action-dismiss','recommendation-action-dismiss-failed','app-review-branch-documents','app-review-round-trip','jump-to-session','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','peon-capture-inspector','app-skills-picker','app-workspace-picker-connecting','app-workspace-hook-notice','app-session-attention-alerts','app-session-auto-archive-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-active-save-queue','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-replay-cancel','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','app-creation-draft-recovery','app-creation-draft-late','app-creation-draft-budget','app-creation-draft-selection','app-creation-draft-predispatch','app-creation-draft-invalid','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-browse','session-attention-filter','terminal-copy-context-menu','terminal-launch-color','terminal-warm-browse-fit','terminal-renderer-lifecycle','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','document-offline-switch','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
+  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-card-inbox','recommendation-evidence-detail','recommendation-outcome-history','recommendation-action-dismiss','recommendation-action-dismiss-failed','app-review-branch-documents','app-review-round-trip','jump-to-session','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','peon-capture-inspector','app-skills-picker','app-workspace-picker-connecting','app-workspace-hook-notice','app-session-attention-alerts','app-session-auto-archive-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-active-save-queue','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-replay-cancel','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','app-creation-draft-recovery','app-creation-draft-late','app-creation-draft-budget','app-creation-draft-selection','app-creation-draft-predispatch','app-creation-draft-invalid','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-browse','session-attention-filter','session-group-context','terminal-copy-context-menu','terminal-launch-color','terminal-warm-browse-fit','terminal-renderer-lifecycle','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','document-offline-switch','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
     const require = createRequire(import.meta.url);
     const root = fileURLToPath(new URL('../', import.meta.url));
     const directory = mkdtempSync(join(tmpdir(), 'orkworks-shell-'));

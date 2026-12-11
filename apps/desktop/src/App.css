@@ -1940,6 +1940,9 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 
 
 
+.session-group-heading { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-2); margin: 0; font: inherit; }
+.session-group-count { font-weight: var(--weight-regular); color: var(--text-secondary); text-transform: none; letter-spacing: normal; white-space: nowrap; }
+
 .panel-content {
   height: 100%;
   overflow-y: auto;

@@ -232,6 +232,13 @@ source explicitly reports partial data through the shared shell contract, the
 overview labels its loaded counts as partial; this change does not introduce
 such a production source signal.
 
+Group headers show how many rows are shown in the current loaded State filter,
+not an independent total of all saved history. Hover over a session title to
+see its recorded branch and short worktree folder names when available; the
+same context is available in the row description and in Jump to Session. These
+are recorded location hints, not proof of current worktree availability or
+session authorship.
+
 Right-click a row or choose its **More actions** button. With the Sessions list
 focused, use the context-menu key or **Shift+F10** for the selected row. Arrow
 keys move through the menu; Escape returns focus. You can also toggle

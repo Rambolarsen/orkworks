@@ -8,7 +8,7 @@ import type { HarnessConfig } from "../harnessTypes";
 import { sessionAttentionStatus } from "../sessionSort";
 import { harnessDisplayName, sessionCodingTool } from "../sessionProviderContext";
 import { groupSessionList, nextSessionGroupRefreshMs } from "../sessionGroups";
-import { filterSessionsForList, SESSION_LIST_FILTER_LABELS, type SessionListFilter } from "../sessionJump";
+import { filterSessionsForList, SESSION_LIST_FILTER_LABELS, sessionJumpLocation, type SessionListFilter } from "../sessionJump";
 import {
   VOCAB,
   attentionAccessibleLabel,
@@ -75,6 +75,20 @@ interface SessionListRowProps {
   onOpenMenu: (sessionId: string, x: number, y: number, invoker: HTMLElement | null) => void;
 }
 
+function recordedLocationDescription(session: SessionInfo): string {
+  const { branch, worktrees } = sessionJumpLocation(session);
+  return [branch?.trim() && `Recorded branch: ${branch.trim()}`,
+    worktrees.length > 0 && `Recorded worktree${worktrees.length === 1 ? "" : "s"}: ${worktrees.join(", ")}`,
+  ].filter(Boolean).join("; ");
+}
+
+function sameRecordedLocation(a: SessionInfo, b: SessionInfo): boolean {
+  // Avoid splitting paths for enrichment-only updates; compare display text only when raw location changes.
+  return (a.branch === b.branch && a.worktreeBinding?.root === b.worktreeBinding?.root
+    && a.managedWorktree?.root === b.managedWorktree?.root)
+    || recordedLocationDescription(a) === recordedLocationDescription(b);
+}
+
 export function areSessionListRowPropsEqual(prev: SessionListRowProps, next: SessionListRowProps): boolean {
   if (
     prev.selected !== next.selected ||
@@ -99,6 +113,7 @@ export function areSessionListRowPropsEqual(prev: SessionListRowProps, next: Ses
   return (
     a.id === b.id &&
     a.label === b.label &&
+    sameRecordedLocation(a, b) &&
     a.lifecycle === b.lifecycle &&
     a.sessionState === b.sessionState &&
     a.favorited === b.favorited &&
@@ -114,7 +129,7 @@ export function areSessionListRowPropsEqual(prev: SessionListRowProps, next: Ses
   );
 }
 
-// Pushed deltas retain unchanged session objects, and enrichment/freshness churn
+// Pushed deltas retain unchanged session objects, and non-location enrichment/freshness churn
 // does not affect list row visuals. Keep unaffected rows out of background renders
 // so large histories do not delay terminal interaction.
 // Pass the displayed age text so clock ticks only redraw labels that changed.
@@ -137,6 +152,7 @@ const SessionListRow = memo(function SessionListRow({
   // Display name, never the raw harness id — ids leak into the
   // icon tooltip/aria-label otherwise.
   const tool = harnessDisplayName(harnesses, sessionCodingTool(s));
+  const locationDescription = recordedLocationDescription(s);
   const setItemRef = useCallback((el: HTMLLIElement | null) => {
     if (el) itemRefs.set(s.id, el);
     else itemRefs.delete(s.id);
@@ -164,7 +180,8 @@ const SessionListRow = memo(function SessionListRow({
         }
       }}
     >
-      <button type="button" className="session-row-select" tabIndex={-1} aria-pressed={selected}>
+      <button type="button" className="session-row-select" tabIndex={-1} aria-pressed={selected}
+        aria-description={locationDescription || undefined}>
       <span className="session-row-leading">
         <span className="session-row-primary">
           <StatusIndicator
@@ -172,7 +189,7 @@ const SessionListRow = memo(function SessionListRow({
             label={attentionAccessibleLabel(attn, waitReason)}
             variant={unread ? "unread" : "status"}
           />
-          <span className="session-row-label" title={s.label}>{s.label}</span>
+          <span className="session-row-label" title={locationDescription ? `${s.label}\n${locationDescription}` : s.label}>{s.label}</span>
           {s.favorited === true && (
             <Star size={12} className="session-row-favorite" aria-label="Favorited" />
           )}
@@ -496,8 +513,11 @@ function SessionListPanel({
         >
           {renderedGroups.map((group) => (
             <Fragment key={group.key}>
-              <li className="session-group-header" aria-hidden="true">
-                {group.label}
+              <li className="session-group-header" role="presentation">
+                <h3 className="session-group-heading" aria-label={`${group.label}: ${group.rows.length} ${group.rows.length === 1 ? "session" : "sessions"} shown`}>
+                  <span className="session-group-heading-label">{group.label}</span>
+                  <span className="session-group-count">{group.rows.length} shown</span>
+                </h3>
               </li>
               {group.rows.map(({ session: s, historical, element }) => {
                 const archiveCountdown = s.sessionState === "active" && !s.favorited && s.autoArchiveWarning
