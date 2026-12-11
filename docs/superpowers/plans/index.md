@@ -4,6 +4,8 @@ Dated implementation plans; consult authoritative specs and issues for current s
 
 ## Documents
 
+- [Implement explicit extended Uncommitted inspection](2026-12-11-explicit-extended-git-inspection.md) — Owner-approved Phase B dormant implementation, native qualification and separate activation gate for #2989.
+
 - [Live terminal image attachments and file drop implementation](2026-12-06-live-terminal-image-attachments.md) — Owner-approved #3098 terminal file drop, private clipboard image append, and expanded cleanup delivery plan.
 
 - [Qualify actual Ollama transport-write admission](2026-12-06-ollama-write-admission.md) — Owner-approved source-only #2174 strict direct transport prerequisite.

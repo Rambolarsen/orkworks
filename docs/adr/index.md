@@ -194,3 +194,5 @@ Decision records and their original rationale and consequences.
 - [Simplify Brain analysis to read-only CLI inspection](0133-simplified-read-only-brain-analysis.md) — Accepted staged clean-slate replacement unifying Brain repo scoring and improvements into one read-only CLI flow with minimal Settings and relocated privacy controls (#3045).
 
 - [Keep Agent Host observation synthetic until native qualification](0134-dormant-agent-host-observation.md) — Accepted test-only pinned protocol observer for #2495; no product or native activation.
+
+- [Keep extended Git inspection explicit and operation-scoped](0135-explicit-extended-git-inspection.md) — Accepted additive #2989 protocol; implementation approved, activation gated.

@@ -12,8 +12,10 @@ workflow_status: accepted
 Proposal for [#2989](https://github.com/Rambolarsen/orkworks/issues/2989).
 This is a product-contract review, not an accepted specification or
 implementation. The owner approved Phase A test-only feasibility and native qualification
-on 2026-12-11. Production protocol, accepted specification change and
-activation remain separate gates.
+on 2026-12-11. After the native evidence and editing/worker-cost decision, the owner
+approved Phase B on 2026-12-11. The authoritative specification and ADR
+now record that additive scope; implementation is approved, activation
+separately gated.
 
 ## Why this decision is needed
 
@@ -335,9 +337,9 @@ current truthful partial/unknown contract and leave #2989 open.
 
 ## Phase A native feasibility evidence (2026-12-11)
 
-The **direct-capture qualification gate passed**; owner acceptance of the
-measured editing interference and worker occupancy, Phase B implementation,
-and later activation are still pending. These are test-only results, not a
+The **direct-capture qualification gate passed**; at the time of the
+measurements, owner acceptance of the editing interference and worker
+occupancy, Phase B implementation, and later activation were pending. These are test-only results, not a
 claim that an authenticated job or the desktop action is implemented.
 
 Windows 10.0.26300.0, Rust 1.100.0, Git 2.56.1.windows.2, source based on
@@ -436,7 +438,8 @@ guarantee.
   These must still be qualified under Phase B, including end-to-end
   elapsed time and lifecycle races.
 
-The owner decision is whether to accept the measured pinned-directory
-interference and sole-worker occupancy for an explicit, bounded, cancellable
-operation, then approve Phase B. Passing this test-only timing gate does
-not establish end-to-end qualification or authorize shipping.
+The owner subsequently accepted the measured pinned-directory interference
+and sole-worker occupancy for the explicit operation and approved Phase B.
+The exact tested Phase A head is `0d4b688365703a22e3e3492ceaac727d0b1dd9df`.
+Passing this test-only timing gate does not establish end-to-end
+qualification or authorize shipping.
