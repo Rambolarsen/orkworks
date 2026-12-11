@@ -16,6 +16,7 @@ use notify::{EventKind, RecursiveMode, Watcher};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
+    borrow::Borrow,
     collections::HashMap,
     path::{Path, PathBuf},
     sync::Arc,
@@ -206,61 +207,33 @@ fn workspace_identity(state: &AppState) -> Option<(String, PathBuf)> {
     })
 }
 
-fn session_delta(old: &[Value], next: &[Value]) -> Option<Value> {
+fn session_delta<T: Borrow<Value>>(old: &[T], next: &[T]) -> Option<Value> {
+    let old = old.iter().map(Borrow::<Value>::borrow);
+    let next = next.iter().map(Borrow::<Value>::borrow);
     let previous: HashMap<&str, &Value> = old
-        .iter()
+        .clone()
         .filter_map(|row| Some((row["id"].as_str()?, row)))
         .collect();
     let current: HashMap<&str, &Value> = next
-        .iter()
+        .clone()
         .filter_map(|row| Some((row["id"].as_str()?, row)))
         .collect();
     let changed: Vec<&Value> = next
-        .iter()
-        .filter(|row| previous.get(row["id"].as_str().unwrap_or("")).copied() != Some(*row))
-        .collect();
-    let removed: Vec<&Value> = old
-        .iter()
-        .filter(|row| !current.contains_key(row["id"].as_str().unwrap_or("")))
-        .map(|row| &row["id"])
-        .collect();
-    let order: Vec<&Value> = next.iter().map(|row| &row["id"]).collect();
-    let reordered = old.iter().map(|row| &row["id"]).ne(order.iter().copied());
-    if changed.is_empty() && removed.is_empty() && !reordered {
-        return None;
-    }
-    let mut delta = json!({"changed": changed, "removed": removed});
-    if reordered {
-        delta["order"] = json!(order);
-    }
-    Some(delta)
-}
-
-fn session_delta_arcs(old: &[Arc<Value>], next: &[Arc<Value>]) -> Option<Value> {
-    let previous: HashMap<&str, &Arc<Value>> = old
-        .iter()
-        .filter_map(|row| Some((row["id"].as_str()?, row)))
-        .collect();
-    let current: HashMap<&str, &Arc<Value>> = next
-        .iter()
-        .filter_map(|row| Some((row["id"].as_str()?, row)))
-        .collect();
-    let changed: Vec<&Value> = next
-        .iter()
+        .clone()
         .filter(|row| {
+            // Reused shared rows still avoid a deep comparison.
             !previous
                 .get(row["id"].as_str().unwrap_or(""))
-                .is_some_and(|prev| Arc::ptr_eq(prev, row) || prev.as_ref() == row.as_ref())
+                .is_some_and(|prev| std::ptr::eq(*prev, *row) || *prev == *row)
         })
-        .map(Arc::as_ref)
         .collect();
     let removed: Vec<&Value> = old
-        .iter()
+        .clone()
         .filter(|row| !current.contains_key(row["id"].as_str().unwrap_or("")))
         .map(|row| &row["id"])
         .collect();
-    let order: Vec<&Value> = next.iter().map(|row| &row["id"]).collect();
-    let reordered = old.iter().map(|row| &row["id"]).ne(order.iter().copied());
+    let order: Vec<&Value> = next.map(|row| &row["id"]).collect();
+    let reordered = old.map(|row| &row["id"]).ne(order.iter().copied());
     if changed.is_empty() && removed.is_empty() && !reordered {
         return None;
     }
@@ -745,6 +718,34 @@ mod tests {
         let delta = session_delta(&old, &next).unwrap();
         assert_eq!(delta["changed"], json!([]));
         assert_eq!(delta["order"], json!(["b", "a"]));
+    }
+
+    #[test]
+    fn shared_delta_preserves_identity_content_equality_and_order() {
+        let old = [Arc::new(json!({"id":"a"})), Arc::new(json!({"id":"b"}))];
+        let equal = [Arc::clone(&old[0]), Arc::new(old[1].as_ref().clone())];
+        assert!(Arc::ptr_eq(&old[0], &equal[0]));
+        assert!(!Arc::ptr_eq(&old[1], &equal[1]));
+        assert!(session_delta(&old, &equal).is_none());
+
+        let reordered = [Arc::clone(&equal[1]), Arc::clone(&equal[0])];
+        assert_eq!(
+            session_delta(&old, &reordered),
+            Some(json!({"changed":[],"removed":[],"order":["b","a"]}))
+        );
+        let edited = [
+            Arc::clone(&equal[0]),
+            Arc::new(json!({"id":"b","label":"new"})),
+        ];
+        assert_eq!(
+            session_delta(&old, &edited),
+            Some(json!({"changed":[{"id":"b","label":"new"}],"removed":[]}))
+        );
+        let replaced = [Arc::clone(&equal[0]), Arc::new(json!({"id":"c"}))];
+        assert_eq!(
+            session_delta(&old, &replaced),
+            Some(json!({"changed":[{"id":"c"}],"removed":["b"],"order":["a","c"]}))
+        );
     }
 
     #[test]
