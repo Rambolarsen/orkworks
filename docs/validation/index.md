@@ -240,3 +240,5 @@ Capability research, validation results, and evidence fixtures.
 - [Offline Copilot plan-review comparison](copilot-plan-review-offline.md) — Pinned SDK client and synthetic CLI replay evidence for exact artifact delivery, result attribution, and cancellation.
 
 - [Terminal input bookkeeping fence timing](terminal-input-bookkeeping-timing.md) — Exact synthetic revision counts and lock hold timing by submitted-line and attention-transition case.
+
+- [Organization action-token fence timing](organization-action-token-timing.md) — Synthetic exact-token and shared-fence evidence for deferred cache-miss settlement.

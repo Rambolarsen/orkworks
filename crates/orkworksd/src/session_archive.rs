@@ -204,6 +204,35 @@ pub(crate) struct OrganizationDirectorySnapshot {
     existing: Option<HashSet<String>>,
 }
 
+/// Pure settlement of a cache miss captured by a successful list projection.
+#[must_use = "settle the captured action token before returning the projection"]
+pub(crate) struct DeferredActionToken {
+    store: Arc<OrganizationStore>,
+    id: String,
+    created_at: String,
+    revision: u64,
+    state: SessionState,
+    runtime_key: String,
+    cleanup_status: Option<ManagedWorktreeCleanupStatus>,
+}
+
+impl DeferredActionToken {
+    pub(crate) fn owner(&self) -> &Arc<OrganizationStore> {
+        &self.store
+    }
+
+    pub(crate) fn settle(self) -> String {
+        self.store.action_token(
+            &self.id,
+            &self.created_at,
+            self.revision,
+            self.state,
+            &self.runtime_key,
+            self.cleanup_status,
+        )
+    }
+}
+
 pub(crate) struct OrganizationStore {
     root: PathBuf,
     pub(crate) instance_id: String,
@@ -450,7 +479,28 @@ pub(crate) fn take_organization_file_opens() -> usize {
     ORG_FILE_OPENS.with(|count| count.replace(0))
 }
 
+#[cfg(test)]
+thread_local! {
+    static ACTION_TOKEN_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn install_action_token_hook(hook: impl FnOnce() + 'static) {
+    ACTION_TOKEN_HOOK.with(|slot| {
+        assert!(slot.replace(Some(Box::new(hook))).is_none());
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn take_action_token_hook() -> Option<Box<dyn FnOnce()>> {
+    ACTION_TOKEN_HOOK.with(|slot| slot.replace(None))
+}
+
 impl OrganizationStore {
+    #[cfg(test)]
+    pub(crate) fn reset_projection_cache_for_test(&self) {
+        *self.cache.lock().unwrap() = Default::default();
+    }
     pub(crate) fn new(root: &Path) -> Self {
         Self {
             root: root.join("session-state"),
@@ -903,6 +953,30 @@ impl OrganizationStore {
                 id: id.into(),
             })
     }
+    fn cached_action_token(
+        &self,
+        id: &str,
+        created_at: &str,
+        revision: u64,
+        state: SessionState,
+        runtime_key: &str,
+        cleanup_status: Option<ManagedWorktreeCleanupStatus>,
+    ) -> Option<String> {
+        self.cache
+            .lock()
+            .unwrap()
+            .tokens
+            .get(id)
+            .filter(|entry| {
+                entry.created_at == created_at
+                    && entry.revision == revision
+                    && entry.state == state
+                    && entry.runtime_key == runtime_key
+                    && entry.cleanup_status == cleanup_status
+            })
+            .map(|entry| entry.token.clone())
+    }
+
     fn action_token(
         &self,
         id: &str,
@@ -912,18 +986,14 @@ impl OrganizationStore {
         runtime_key: &str,
         cleanup_status: Option<ManagedWorktreeCleanupStatus>,
     ) -> String {
+        #[cfg(test)]
+        if let Some(hook) = take_action_token_hook() {
+            hook();
+        }
+        if let Some(token) =
+            self.cached_action_token(id, created_at, revision, state, runtime_key, cleanup_status)
         {
-            let cache = self.cache.lock().unwrap();
-            if let Some(entry) = cache.tokens.get(id) {
-                if entry.created_at == created_at
-                    && entry.revision == revision
-                    && entry.state == state
-                    && entry.runtime_key == runtime_key
-                    && entry.cleanup_status == cleanup_status
-                {
-                    return entry.token.clone();
-                }
-            }
+            return token;
         }
         // Length-delimited JSON avoids ambiguous concatenations. This is
         // a stale-action precondition, never a credential.
@@ -983,6 +1053,82 @@ impl OrganizationStore {
         snapshot: Option<&OrganizationDirectorySnapshot>,
         preparation: Option<&mut PreparedOrganization>,
     ) -> OrganizationProjection {
+        self.project_with_snapshot_using(
+            id,
+            created_at,
+            closed,
+            runtime_active,
+            snapshot,
+            preparation,
+            |revision, state, cleanup_status| {
+                Some(self.action_token(
+                    id,
+                    created_at,
+                    revision,
+                    state,
+                    runtime_key,
+                    cleanup_status,
+                ))
+            },
+        )
+    }
+
+    /// Only list/stream projection uses this path. Current authority is read
+    /// under the existing fence; a successful exact cache hit needs no receipt.
+    pub(crate) fn project_with_deferred_token(
+        self: &Arc<Self>,
+        id: &str,
+        created_at: &str,
+        closed: bool,
+        runtime_active: bool,
+        runtime_key: &str,
+        snapshot: Option<&OrganizationDirectorySnapshot>,
+        preparation: Option<&mut PreparedOrganization>,
+    ) -> (OrganizationProjection, Option<DeferredActionToken>) {
+        let mut pending = None;
+        let projection = self.project_with_snapshot_using(
+            id,
+            created_at,
+            closed,
+            runtime_active,
+            snapshot,
+            preparation,
+            |revision, state, cleanup_status| {
+                if let Some(token) = self.cached_action_token(
+                    id,
+                    created_at,
+                    revision,
+                    state,
+                    runtime_key,
+                    cleanup_status,
+                ) {
+                    return Some(token);
+                }
+                pending = Some(DeferredActionToken {
+                    store: self.clone(),
+                    id: id.to_owned(),
+                    created_at: created_at.to_owned(),
+                    revision,
+                    state,
+                    runtime_key: runtime_key.to_owned(),
+                    cleanup_status,
+                });
+                None
+            },
+        );
+        (projection, pending)
+    }
+
+    fn project_with_snapshot_using(
+        &self,
+        id: &str,
+        created_at: &str,
+        closed: bool,
+        runtime_active: bool,
+        snapshot: Option<&OrganizationDirectorySnapshot>,
+        preparation: Option<&mut PreparedOrganization>,
+        token: impl FnOnce(u64, SessionState, Option<ManagedWorktreeCleanupStatus>) -> Option<String>,
+    ) -> OrganizationProjection {
         match self.read_details_cached(
             id,
             created_at,
@@ -996,17 +1142,10 @@ impl OrganizationStore {
                     .managed_worktree
                     .as_ref()
                     .map(|wt| wt.cleanup_status);
-                let token = self.action_token(
-                    id,
-                    created_at,
-                    details.revision,
-                    details.state,
-                    runtime_key,
-                    cleanup_status,
-                );
+                let token = token(details.revision, details.state, cleanup_status);
                 OrganizationProjection {
                     session_state: Some(details.state),
-                    session_action_token: Some(token),
+                    session_action_token: token,
                     session_state_error: None,
                     favorited: details.favorited,
                     archived_at: details.archived_at,
@@ -1351,6 +1490,66 @@ mod tests {
             unfavorited.archived_at.as_deref(),
             Some("2026-02-20T12:00:00Z")
         );
+    }
+
+    #[test]
+    fn deferred_action_token_exact_managed_cleanup_tuple() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(OrganizationStore::new(dir.path()));
+        let id = "managed";
+        let created_at = "2026-12-11T00:00:00Z";
+        let key = "remembered";
+        for cleanup_status in [
+            ManagedWorktreeCleanupStatus::Active,
+            ManagedWorktreeCleanupStatus::RetainedDirty,
+            ManagedWorktreeCleanupStatus::RemovalFailed,
+            ManagedWorktreeCleanupStatus::Removed,
+        ] {
+            store
+                .set_managed_worktree(
+                    id,
+                    created_at,
+                    ManagedWorktreeRecord {
+                        root: dir.path().join("synthetic-worktree").display().to_string(),
+                        common_dir: dir.path().join("synthetic-git").display().to_string(),
+                        branch: "synthetic".into(),
+                        base_ref: "main".into(),
+                        cleanup_status,
+                        cleanup_note: None,
+                        hook_note: None,
+                        managed_hook_files: vec![],
+                    },
+                )
+                .unwrap();
+            let expected = store.project(id, created_at, true, false, key);
+            let details = store.read_details(id, created_at, true, false).unwrap();
+            let expected_bytes = serde_json::to_vec(&(
+                &store.instance_id,
+                id,
+                created_at,
+                details.revision,
+                details.state,
+                key,
+                Some(cleanup_status),
+            ))
+            .unwrap();
+            assert_eq!(
+                expected.session_action_token.as_deref(),
+                Some(hex::encode(Sha256::digest(expected_bytes)).as_str())
+            );
+            store.reset_projection_cache_for_test();
+            let (mut projection, receipt) =
+                store.project_with_deferred_token(id, created_at, true, false, key, None, None);
+            assert!(projection.session_action_token.is_none());
+            let receipt = receipt.unwrap();
+            assert!(Arc::ptr_eq(receipt.owner(), &store));
+            projection.session_action_token = Some(receipt.settle());
+            assert_eq!(projection, expected);
+            let (cached, receipt) =
+                store.project_with_deferred_token(id, created_at, true, false, key, None, None);
+            assert!(receipt.is_none());
+            assert_eq!(cached, expected);
+        }
     }
 
     #[test]
