@@ -479,11 +479,29 @@ function Assert-AhpGuestReceipt($Guest) {
 
 # Host-only commands use pwsh's argument list (no shell interpolation). Docker
 # commands are limited to the local engine and an empty, owned config directory.
-function Invoke-AhpCommand([string]$Executable,[string[]]$Arguments,[int]$Limit,[switch]$Capture) {
+# Retain only a coded description of the first bounded diagnostic chunk.
+# Matching a phrase is evidence of a reported error category, not proof of cause.
+function Get-AhpCommandDiagnostic([int]$ExitCode,[byte[]]$Prefix,[int]$Count) {
+    if ($ExitCode -eq 0 -or $Count -lt 0 -or $Count -gt 4096 -or $Count -gt $Prefix.Length) { throw 'diagnostic-shape' }
+    $text = [Text.Encoding]::UTF8.GetString($Prefix,0,$Count)
+    $category = switch -Regex ($text) {
+        'access is denied|permission denied|unauthorized:|authentication required|denied: requested access' { 'access-denied'; break }
+        'cannot connect to the docker daemon|error during connect|docker_engine.*(?:cannot find|not found)' { 'engine-unreachable'; break }
+        'no space left|not enough space on the disk|insufficient disk space' { 'storage-unavailable'; break }
+        'manifest unknown|manifest not found|no matching manifest' { 'manifest-unavailable'; break }
+        'dial tcp|no such host|i/o timeout|context deadline exceeded|proxyconnect|connection refused|connection reset|TLS handshake|certificate' { 'network-or-tls'; break }
+        'failed to register layer|failed to unpack|failed to extract layer' { 'layer-install'; break }
+        default { 'unclassified' }
+    }
+    [ordered]@{exitCode=$ExitCode;category=$category;prefixBytes=$Count}
+}
+
+function Invoke-AhpCommand([string]$Executable,[string[]]$Arguments,[int]$Limit,[switch]$Capture,[switch]$Diagnostic) {
     $remaining = 510 - [int]$script:HostTimer.Elapsed.TotalSeconds
     if ($script:CleaningUp) { $remaining = 30 }
     $seconds = [Math]::Min($remaining,$Limit)
     if ($seconds -le 0) { throw 'host-deadline' }
+    if ($Diagnostic) { $script:CommandDiagnostic = $null }
     $info = [Diagnostics.ProcessStartInfo]::new($Executable)
     $info.UseShellExecute = $false; $info.CreateNoWindow = $true
     $info.RedirectStandardOutput = $true; $info.RedirectStandardError = $true
@@ -491,19 +509,43 @@ function Invoke-AhpCommand([string]$Executable,[string[]]$Arguments,[int]$Limit,
     foreach ($name in 'DOCKER_HOST','DOCKER_CONTEXT','DOCKER_TLS_VERIFY','DOCKER_CERT_PATH','DOCKER_CONFIG') {
         $null = $info.Environment.Remove($name)
     }
+    $timer = [Diagnostics.Stopwatch]::StartNew()
     $p = [Diagnostics.Process]::Start($info)
     try {
         $out = if ($Capture) { $p.StandardOutput.ReadToEndAsync() } else { $p.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null) }
+        if ($Diagnostic) {
+            # Fill only the first 4KiB (or EOF), then discard the rest.
+            # Every read uses the same original command deadline.
+            $prefix = [byte[]]::new(4096)
+            $count = 0
+            while ($count -lt $prefix.Length) {
+                $read = $p.StandardError.BaseStream.ReadAsync($prefix,$count,$prefix.Length-$count)
+                if (-not $read.Wait([Math]::Max(0,$seconds*1000 - [int]$timer.ElapsedMilliseconds))) { throw 'command-timeout' }
+                $chunk = $read.GetAwaiter().GetResult()
+                if ($chunk -eq 0) { break }
+                $count += $chunk
+            }
+        }
         $null = $p.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
-        if (-not $p.WaitForExit($seconds*1000)) { $p.Kill($true); throw 'command-timeout' }
-        if ($p.ExitCode -ne 0) { throw 'command-failed' }
-        if ($Capture) { return $out.GetAwaiter().GetResult() }
+        if (-not $p.WaitForExit([Math]::Max(0,$seconds*1000 - [int]$timer.ElapsedMilliseconds))) { throw 'command-timeout' }
+        if ($p.ExitCode -ne 0) {
+            if ($Diagnostic) { $script:CommandDiagnostic = Get-AhpCommandDiagnostic $p.ExitCode $prefix $count }
+            throw 'command-failed'
+        }
+        if ($Capture) {
+            if (-not $out.Wait([Math]::Max(0,$seconds*1000 - [int]$timer.ElapsedMilliseconds))) { throw 'command-timeout' }
+            return $out.GetAwaiter().GetResult()
+        }
+    } catch {
+        if (-not $p.HasExited) { $p.Kill($true) }
+        throw
     } finally { $p.Dispose() }
 }
 
-function Invoke-AhpDocker([string[]]$Arguments,[int]$Limit=20,[switch]$Capture) {
-    Invoke-AhpCommand $script:Docker (@('--host','npipe:////./pipe/docker_engine','--config',$script:DockerConfig) + $Arguments) $Limit -Capture:$Capture
+function Invoke-AhpDocker([string[]]$Arguments,[int]$Limit=20,[switch]$Capture,[switch]$Diagnostic) {
+    Invoke-AhpCommand $script:Docker (@('--host','npipe:////./pipe/docker_engine','--config',$script:DockerConfig) + $Arguments) $Limit -Capture:$Capture -Diagnostic:$Diagnostic
 }
+
 
 function Get-AhpContainer([string]$Id,[string]$Name) {
     $record = @(Invoke-AhpDocker @('inspect','--type','container',$Id) 15 -Capture | ConvertFrom-Json)
@@ -520,7 +562,7 @@ function Select-AhpCleanupId([string[]]$Owned,[string]$Expected) {
 
 function Get-AhpFailureCode([string]$Message) {
     # Never copy arbitrary exception text into a receipt.
-    $known = @('runner-version','runner-disk','docker-engine','image-pin','file-pin','command-timeout','command-failed',
+    $known = @('runner-version','runner-disk','docker-unavailable','docker-engine','image-pin','file-pin','command-timeout','command-failed',
         'host-deadline','container-config','container-environment','container-network','container-inspect','container-id',
         'insufficient-run-budget','insufficient-guest-budget','guest-fixture-pin','guest-receipt-missing','guest-unqualified',
         'identity','profile-not-fresh','guest-environment','network-evidence','network-adapter','network-address','network-route',
@@ -546,6 +588,7 @@ function Invoke-AhpHost {
     $pins = Get-AhpPins
     $script:HostTimer = [Diagnostics.Stopwatch]::StartNew()
     $script:CleaningUp = $false
+    $script:CommandDiagnostic = $null
     $name = 'ahp-fixture-' + [guid]::NewGuid().ToString('N')
     $temp = [IO.Path]::GetFullPath($env:RUNNER_TEMP)
     $root = Join-Path $temp $name
@@ -553,12 +596,15 @@ function Invoke-AhpHost {
     $ps = 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
     $receipt = [ordered]@{
         revision=$env:GITHUB_SHA; imageVersion=$env:ImageVersion; candidateCommit=$pins.commit;
-        containerImage=$pins.image; containerImageId=$pins.imageId; stage='runner'; guest=$null; failure=$null; archives=@();
+        containerImage=$pins.image; containerImageId=$pins.imageId; stage='runner'; guest=$null; failure=$null; archives=@(); commandDiagnostic=$null;
         nativeHostStarted=$false; cleanupVerified=$false; elapsedSeconds=0; pass=$false
     }
     $created = $false; $id = $null
     try {
-        $script:Docker = (Get-Command docker.exe -CommandType Application | Select-Object -First 1).Source
+        $receipt.stage = 'docker-discovery'
+        $script:Docker = (Get-Command docker.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+        if (-not $script:Docker) { throw 'docker-unavailable' }
+        $receipt.stage = 'runner'
         $version = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
         $receipt.runnerBuild = "10.0.$($version.CurrentBuildNumber).$($version.UBR)"
         if ($version.CurrentBuildNumber -cne '26100' -or $version.UBR -lt 33828) { throw 'runner-version' }
@@ -566,11 +612,16 @@ function Invoke-AhpHost {
         $null = New-Item -ItemType Directory -Path $root
         $script:DockerConfig = Join-Path $root 'docker'
         $null = New-Item -ItemType Directory -Path $script:DockerConfig
-        $receipt.stage = 'image'
-        $engine = (Invoke-AhpDocker @('info','--format','{{.OSType}}') 15 -Capture).Trim()
+        $receipt.stage = 'docker-engine'
+        $service = Get-Service -Name docker -ErrorAction SilentlyContinue
+        $serviceState = [string]$service.Status
+        $receipt.dockerService = if ($serviceState -cin @('Running','Stopped','StartPending','StopPending','Paused','PausePending','ContinuePending')) { $serviceState } else { 'unreported' }
+        $engine = (Invoke-AhpDocker @('info','--format','{{.OSType}}') 15 -Capture -Diagnostic).Trim()
         if ($engine -cne 'windows') { throw 'docker-engine' }
-        Invoke-AhpDocker @('pull',$pins.image) 300
-        $image = @(Invoke-AhpDocker @('image','inspect',$pins.image) 15 -Capture | ConvertFrom-Json)
+        $receipt.stage = 'image-pull'
+        Invoke-AhpDocker @('pull',$pins.image) 300 -Diagnostic
+        $receipt.stage = 'image-inspect'
+        $image = @(Invoke-AhpDocker @('image','inspect',$pins.image) 15 -Capture -Diagnostic | ConvertFrom-Json)
         if ($image.Count -ne 1 -or $image[0].Id -cne $pins.imageId -or $image[0].Os -cne 'windows' -or
             $image[0].Architecture -cne 'amd64' -or $image[0].OsVersion -cne $pins.osVersion -or
             $image[0].RepoDigests -cnotcontains $pins.image) { throw 'image-pin' }
@@ -616,6 +667,12 @@ function Invoke-AhpHost {
         $receipt.stage = 'passed'
     } catch {
         $receipt.failure = Get-AhpFailureCode $_.Exception.Message
+        if ($receipt.stage -cin @('docker-engine','image-pull','image-inspect') -and $receipt.failure -ceq 'command-failed') {
+            if ($null -ne $script:CommandDiagnostic) {
+                $script:CommandDiagnostic.stage = $receipt.stage
+                $receipt.commandDiagnostic = $script:CommandDiagnostic
+            }
+        }
     } finally {
         $script:CleaningUp = $true
         $containerClean = $false
