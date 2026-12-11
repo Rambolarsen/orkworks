@@ -378,8 +378,19 @@ pub(crate) fn orkworks_workspaces_root() -> Option<PathBuf> {
     dirs::home_dir().map(|h| h.join(".orkworks").join("workspaces"))
 }
 
+/// Native installation home for managed-worktree storage and associated
+/// integration reporter paths. An exact high-level fixture child can bind
+/// only these lookups to its immutable, parent-owned synthetic root.
+pub(crate) fn worktree_and_reporter_home() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(home) = crate::managed_worktree::managed_fixture_home() {
+        return Some(home.to_path_buf());
+    }
+    dirs::home_dir()
+}
+
 pub(crate) fn orkworks_worktrees_root() -> Option<PathBuf> {
-    dirs::home_dir().map(|h| h.join(".orkworks").join("worktrees"))
+    worktree_and_reporter_home().map(|h| h.join(".orkworks").join("worktrees"))
 }
 
 pub(crate) fn orkworks_global_dir(workspace_path: &std::path::Path) -> Option<PathBuf> {

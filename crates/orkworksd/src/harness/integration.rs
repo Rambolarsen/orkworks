@@ -739,7 +739,7 @@ pub(crate) struct ReporterAssetResolver {
 }
 
 pub(crate) fn default_reporter_path() -> Option<PathBuf> {
-    dirs::home_dir().map(|home| {
+    crate::workspace_runtime::worktree_and_reporter_home().map(|home| {
         home.join(".orkworks")
             .join("hook-scripts")
             .join(crate::harness::integrations::ReporterPlatform::current().asset_name())

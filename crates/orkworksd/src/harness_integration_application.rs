@@ -442,7 +442,7 @@ impl HarnessIntegrationApplication {
         }
         let reporter_assets =
             reporter_assets().map_err(IntegrationApplicationError::Infrastructure)?;
-        let home = dirs::home_dir().ok_or_else(|| {
+        let home = crate::workspace_runtime::worktree_and_reporter_home().ok_or_else(|| {
             IntegrationApplicationError::Infrastructure("couldn't resolve home directory".into())
         })?;
         let orkworks_root = home.join(".orkworks");
@@ -624,7 +624,7 @@ impl HarnessIntegrationApplication {
         }
         let reporter_assets =
             reporter_assets().map_err(IntegrationApplicationError::Infrastructure)?;
-        let home = dirs::home_dir().ok_or_else(|| {
+        let home = crate::workspace_runtime::worktree_and_reporter_home().ok_or_else(|| {
             IntegrationApplicationError::Infrastructure("couldn't resolve home directory".into())
         })?;
         let ctx = IntegrationContext {
@@ -891,7 +891,8 @@ fn scripts_source_dir() -> PathBuf {
 }
 
 fn stable_hook_scripts_dir() -> Option<PathBuf> {
-    dirs::home_dir().map(|h| h.join(".orkworks").join("hook-scripts"))
+    crate::workspace_runtime::worktree_and_reporter_home()
+        .map(|h| h.join(".orkworks").join("hook-scripts"))
 }
 
 pub(crate) fn reporter_assets() -> Result<ReporterAssetResolver, String> {
@@ -938,7 +939,7 @@ fn prompt_attention_launch_ready(
     let Some(binding) = harness.definition.integration.as_ref() else {
         return false;
     };
-    let Some(home) = dirs::home_dir() else {
+    let Some(home) = crate::workspace_runtime::worktree_and_reporter_home() else {
         return false;
     };
     let Ok(reporter_assets) = reporter_assets() else {
