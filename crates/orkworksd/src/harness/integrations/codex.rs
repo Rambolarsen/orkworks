@@ -310,7 +310,72 @@ mod tests {
     use std::io::Write;
 
     fn reporter_path(home: &std::path::Path) -> std::path::PathBuf {
-        home.join(".orkworks/hook-scripts/report-harness-event.sh")
+        home.join(".orkworks/hook-scripts")
+            .join(ReporterPlatform::current().asset_name())
+    }
+
+    /// Resolve native reporter commands in an exact-test child with a private
+    /// HOME, rather than changing the test runner's process-global environment.
+    fn isolated_reporter_home(test: &str) -> Option<std::path::PathBuf> {
+        const CHILD: &str = "ORKWORKS_CODEX_REPORTER_FIXTURE_CHILD";
+        const RESTORED: &str = "codex reporter fixture home restored";
+        const PREFIX: &str = "orkworks-codex-reporter-";
+        if let Some(child_test) = std::env::var_os(CHILD) {
+            assert_eq!(child_test, test);
+            let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+            assert_eq!(home.parent(), Some(std::env::temp_dir().as_path()));
+            assert!(home
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(PREFIX));
+            let unrelated = tempfile::tempdir().unwrap();
+            let failure = std::panic::catch_unwind(|| {
+                let _home = FakeHome::set(unrelated.path());
+                panic!("intentional unrelated reporter fixture failure");
+            });
+            assert_eq!(
+                failure.unwrap_err().downcast_ref::<&str>().copied(),
+                Some("intentional unrelated reporter fixture failure")
+            );
+            assert_eq!(std::env::var_os("HOME").as_deref(), Some(home.as_os_str()));
+            println!("{RESTORED}");
+            return Some(home);
+        }
+
+        let home = tempfile::Builder::new().prefix(PREFIX).tempdir().unwrap();
+        let name = format!("harness::integrations::codex::tests::{test}");
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &name, "--nocapture"])
+            .env(CHILD, test)
+            .env("HOME", home.path())
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            if child.try_wait().unwrap().is_some() {
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                panic!("isolated Codex reporter fixture {test} timed out");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let output = child.wait_with_output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let restored = stdout.contains(RESTORED);
+        let poisoned = String::from_utf8_lossy(&output.stderr).contains("PoisonError");
+        assert!(
+            output.status.success() && restored && stdout.contains("test result: ok. 1 passed; 0 failed;"),
+            "isolated Codex reporter fixture {test} failed: {} (home restored: {restored}, poison error: {poisoned})",
+            output.status
+        );
+        None
     }
 
     // The manual consumers must copy the final producer result, never reassemble it.
@@ -344,10 +409,14 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn probe_keeps_bundle_resolution_lazy_for_absent_reporter_or_groups() {
-        let home = tempfile::tempdir().unwrap();
-        let _fake_home = FakeHome::set(home.path());
+        let Some(home) = isolated_reporter_home(
+            "probe_keeps_bundle_resolution_lazy_for_absent_reporter_or_groups",
+        ) else {
+            return;
+        };
         let outside = tempfile::tempdir().unwrap();
         let reporter = outside.path().join("reporter.sh");
+        assert!(!reporter.starts_with(&home));
         std::fs::write(&reporter, "fixture").unwrap();
         assert!(matches!(
             probe(&Map::new(), &reporter).unwrap(),
@@ -369,9 +438,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn manual_posix_bundle_matches_independent_source_fixture() {
-        let home = tempfile::tempdir().unwrap();
-        let _fake_home = FakeHome::set(home.path());
-        let reporter = reporter_path(home.path());
+        let Some(home) =
+            isolated_reporter_home("manual_posix_bundle_matches_independent_source_fixture")
+        else {
+            return;
+        };
+        let reporter = reporter_path(&home);
         let vectors: Value =
             serde_json::from_str(include_str!("codex_fragment_vectors.json")).unwrap();
         let expected: Value =
@@ -435,10 +507,13 @@ mod tests {
                 "Stop": [{"hooks": [{"type": "command", "command": "some-other-hook.sh"}]}]
             }),
         );
-        let home = tempfile::tempdir().unwrap();
-        let _fake_home = FakeHome::set(home.path());
+        let Some(home) = isolated_reporter_home(
+            "merge_writes_session_start_nested_under_hooks_object_matching_the_real_codex_schema",
+        ) else {
+            return;
+        };
 
-        merge(&mut document, &reporter_path(home.path())).unwrap();
+        merge(&mut document, &reporter_path(&home)).unwrap();
 
         let hooks = document
             .get("hooks")
@@ -470,10 +545,13 @@ mod tests {
                 }]
             }),
         );
-        let home = tempfile::tempdir().unwrap();
-        let _fake_home = FakeHome::set(home.path());
+        let Some(home) = isolated_reporter_home(
+            "merge_writes_the_codex_six_event_bundle_without_dropping_foreign_hooks",
+        ) else {
+            return;
+        };
 
-        merge(&mut document, &reporter_path(home.path())).unwrap();
+        merge(&mut document, &reporter_path(&home)).unwrap();
 
         let hooks = document["hooks"].as_object().unwrap();
         let (event_flag, fingerprint_flag) = if cfg!(windows) {
@@ -767,10 +845,12 @@ mod tests {
         // longer fires on startup/clear/compact even though the inner
         // command is byte-for-byte what we generate — it must not be
         // reported Installed.
-        let home = tempfile::tempdir().unwrap();
-        let _fake_home = FakeHome::set(home.path());
-        let invocation =
-            base_platform_invocation(&reporter_path(home.path()), "SessionStart").unwrap();
+        let Some(home) = isolated_reporter_home(
+            "marker_state_reports_drifted_when_a_matcher_narrows_which_sources_fire",
+        ) else {
+            return;
+        };
+        let invocation = base_platform_invocation(&reporter_path(&home), "SessionStart").unwrap();
         let group = json!({
             "matcher": "resume",
             "hooks": [
@@ -791,11 +871,14 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn merge_writes_a_home_relative_command_not_an_absolute_path() {
-        let home = tempfile::tempdir().unwrap();
-        let _fake_home = FakeHome::set(home.path());
+        let Some(home) =
+            isolated_reporter_home("merge_writes_a_home_relative_command_not_an_absolute_path")
+        else {
+            return;
+        };
         let mut document = Map::new();
 
-        merge(&mut document, &reporter_path(home.path())).unwrap();
+        merge(&mut document, &reporter_path(&home)).unwrap();
 
         let command = document["hooks"]["SessionStart"][0]["hooks"][0]["command"]
             .as_str()
@@ -806,7 +889,7 @@ mod tests {
             "expected a $HOME-relative command, got: {command}"
         );
         assert!(
-            !command.contains(home.path().to_str().unwrap()),
+            !command.contains(home.to_str().unwrap()),
             "command must not embed the real (machine-specific) home directory: {command}"
         );
         assert!(
@@ -817,10 +900,13 @@ mod tests {
 
     #[test]
     fn hook_fingerprint_changes_when_the_reporter_command_changes() {
-        let home = tempfile::tempdir().unwrap();
-        let _fake_home = FakeHome::set(home.path());
-        let first = hook_fingerprint(&reporter_path(home.path())).unwrap();
-        let second = hook_fingerprint(&home.path().join(".orkworks/other.sh")).unwrap();
+        let Some(home) =
+            isolated_reporter_home("hook_fingerprint_changes_when_the_reporter_command_changes")
+        else {
+            return;
+        };
+        let first = hook_fingerprint(&reporter_path(&home)).unwrap();
+        let second = hook_fingerprint(&reporter_path(&home.join("alternate"))).unwrap();
         assert_ne!(first, second);
         assert_eq!(first.len(), 64);
     }
@@ -828,9 +914,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn probe_reports_installed_after_merge_and_drifted_for_a_pre_portable_absolute_path_fragment() {
-        let home = tempfile::tempdir().unwrap();
-        let _fake_home = FakeHome::set(home.path());
-        let script = reporter_path(home.path());
+        let Some(home) = isolated_reporter_home("probe_reports_installed_after_merge_and_drifted_for_a_pre_portable_absolute_path_fragment") else { return; };
+        let script = reporter_path(&home);
         std::fs::create_dir_all(script.parent().unwrap()).unwrap();
         std::fs::write(&script, "#!/bin/sh\n").unwrap();
         let mut document = Map::new();
@@ -850,7 +935,7 @@ mod tests {
                         "type": "command",
                         "command": format!(
                             "{} --marker '{}'",
-                            reporter_path(home.path()).display(),
+                            reporter_path(&home).display(),
                             MARKER
                         )
                     }]
@@ -858,16 +943,19 @@ mod tests {
             }),
         );
         assert_eq!(
-            probe(&stale, &reporter_path(home.path())).unwrap(),
+            probe(&stale, &reporter_path(&home)).unwrap(),
             FragmentState::Drifted
         );
     }
 
     #[test]
     fn probe_reports_ambiguous_when_one_event_has_two_owned_groups() {
-        let home = tempfile::tempdir().unwrap();
-        let _fake_home = FakeHome::set(home.path());
-        let script = reporter_path(home.path());
+        let Some(home) =
+            isolated_reporter_home("probe_reports_ambiguous_when_one_event_has_two_owned_groups")
+        else {
+            return;
+        };
+        let script = reporter_path(&home);
         std::fs::create_dir_all(script.parent().unwrap()).unwrap();
         std::fs::write(&script, "#!/bin/sh\n").unwrap();
         let mut document = Map::new();
@@ -884,9 +972,12 @@ mod tests {
 
     #[test]
     fn probe_reports_ambiguous_when_duplicate_event_replaces_a_missing_event() {
-        let home = tempfile::tempdir().unwrap();
-        let _fake_home = FakeHome::set(home.path());
-        let script = reporter_path(home.path());
+        let Some(home) = isolated_reporter_home(
+            "probe_reports_ambiguous_when_duplicate_event_replaces_a_missing_event",
+        ) else {
+            return;
+        };
+        let script = reporter_path(&home);
         std::fs::create_dir_all(script.parent().unwrap()).unwrap();
         std::fs::write(&script, "#!/bin/sh\n").unwrap();
         let mut document = Map::new();
@@ -1101,15 +1192,18 @@ mod tests {
         // this Installed anyway, the UI would show "installed" for a hook
         // that can never actually run, with no install-time trigger left
         // to fix it. Building the document via merge() (rather than a
-        // second FakeHome-scoped tempdir) keeps the command text real
+        // second home-scoped tempdir) keeps the command text real
         // without ever writing the reporter script to disk.
-        let home = tempfile::tempdir().unwrap();
-        let _fake_home = FakeHome::set(home.path());
+        let Some(home) = isolated_reporter_home(
+            "probe_reports_drifted_not_installed_when_the_local_reporter_script_is_missing",
+        ) else {
+            return;
+        };
         let mut document = Map::new();
-        merge(&mut document, &reporter_path(home.path())).unwrap();
+        merge(&mut document, &reporter_path(&home)).unwrap();
 
         assert_eq!(
-            probe(&document, &reporter_path(home.path())).unwrap(),
+            probe(&document, &reporter_path(&home)).unwrap(),
             FragmentState::Drifted
         );
     }
