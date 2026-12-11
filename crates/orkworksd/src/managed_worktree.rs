@@ -2587,6 +2587,111 @@ mod tests {
     use crate::harness::integrations::ReporterPlatform;
     use crate::test_support::FakeHome;
 
+    /// Run only this fixture in an exact-test process with private Git and
+    /// HOME state. Its synthetic repository and reporter roots are never
+    /// resolved through the installation's managed-worktree directory.
+    async fn isolated_managed_hook_root(test: &str) -> Option<PathBuf> {
+        const CHILD: &str = "ORKWORKS_MANAGED_HOOK_FIXTURE_CHILD";
+        const RESTORED: &str = "managed hook fixture home restored";
+        const PREFIX: &str = "orkworks-managed-hook-";
+        if let Some(child_test) = std::env::var_os(CHILD) {
+            assert_eq!(child_test, test);
+            let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+            assert_eq!(home.parent(), Some(std::env::temp_dir().as_path()));
+            assert!(home
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(PREFIX));
+            let unrelated = tempfile::tempdir().unwrap();
+            let failure = std::panic::catch_unwind(|| {
+                let _home = FakeHome::set(unrelated.path());
+                panic!("intentional unrelated managed hook fixture failure");
+            });
+            assert_eq!(
+                failure.unwrap_err().downcast_ref::<&str>().copied(),
+                Some("intentional unrelated managed hook fixture failure")
+            );
+            assert_eq!(std::env::var_os("HOME").as_deref(), Some(home.as_os_str()));
+
+            // libgit2 does not honor all Git CLI configuration variables.
+            // SAFETY: this exact-test child has no other tests or Git callers;
+            // this runs before opening a repository or starting Git work.
+            for level in [
+                git2::ConfigLevel::System,
+                git2::ConfigLevel::Global,
+                git2::ConfigLevel::XDG,
+                git2::ConfigLevel::ProgramData,
+            ] {
+                unsafe { git2::opts::set_search_path(level, &home.join("empty-git")) }.unwrap();
+            }
+            println!("{RESTORED}");
+            return Some(home);
+        }
+
+        let home = tempfile::Builder::new().prefix(PREFIX).tempdir().unwrap();
+        let empty = home.path().join("empty-git");
+        fs::create_dir(&empty).unwrap();
+        let config = home.path().join("empty.gitconfig");
+        fs::write(&config, "").unwrap();
+        let name = format!("managed_worktree::tests::{test}");
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        // No inherited repository routing, Git config overrides or hooks.
+        for (key, _) in std::env::vars_os() {
+            if key
+                .to_string_lossy()
+                .to_ascii_uppercase()
+                .starts_with("GIT_")
+            {
+                command.env_remove(key);
+            }
+        }
+        command
+            .args(["--exact", &name, "--nocapture"])
+            .current_dir(home.path())
+            .env(CHILD, test)
+            .env("HOME", home.path())
+            .env("XDG_CONFIG_HOME", home.path().join("xdg"))
+            .env("GIT_CONFIG_GLOBAL", &config)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_TEMPLATE_DIR", &empty)
+            .env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", "core.hooksPath")
+            .env("GIT_CONFIG_VALUE_0", &empty);
+        #[cfg(windows)]
+        command
+            .env("USERPROFILE", home.path())
+            .env("APPDATA", home.path().join("appdata"))
+            .env("LOCALAPPDATA", home.path().join("localappdata"))
+            .env_remove("HOMEDRIVE")
+            .env_remove("HOMEPATH");
+
+        // The outer deadline bounds the fixture process. On Unix, inner Git
+        // probes use their own process groups and deadlines; an abrupt outer
+        // termination cannot guarantee cleanup of those separate groups.
+        let service = probe_process::ProbeService::new().unwrap();
+        let (output, ok) = service
+            .run_allowing_failure(
+                &mut command,
+                ProbePolicy {
+                    max_bytes: MAX_GIT_OUTPUT_BYTES,
+                    reject_overflow: true,
+                    require_success: false,
+                },
+                Duration::from_secs(180),
+            )
+            .await
+            .expect("bounded exact managed hook child");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let restored = stdout.contains(RESTORED);
+        let poisoned = String::from_utf8_lossy(&output.stderr).contains("PoisonError");
+        assert!(
+            ok && restored && stdout.contains("test result: ok. 1 passed; 0 failed;"),
+            "isolated managed hook fixture {test} failed (home restored: {restored}, poison error: {poisoned})"
+        );
+        None
+    }
+
     fn init_git_repo_with_commit(dir: &Path, initial_branch: &str) -> git2::Oid {
         let repo = git2::Repository::init(dir).unwrap();
         let mut config = repo.config().unwrap();
@@ -2805,12 +2910,17 @@ mod tests {
 
     #[tokio::test]
     async fn hook_reconciliation_installs_ignored_hooks_and_degrades_on_unignored_or_tracked() {
-        let tmp = tempfile::tempdir().unwrap();
-        let _fake_home = FakeHome::set(tmp.path());
-        let workspace = tmp.path().join("repo");
+        let Some(tmp) = isolated_managed_hook_root(
+            "hook_reconciliation_installs_ignored_hooks_and_degrades_on_unignored_or_tracked",
+        )
+        .await
+        else {
+            return;
+        };
+        let workspace = tmp.as_path().join("repo");
         fs::create_dir_all(&workspace).unwrap();
-        let worktrees_root = tmp.path().join("worktrees");
-        let assets = make_reporter_assets(tmp.path());
+        let worktrees_root = tmp.as_path().join("worktrees");
+        let assets = make_reporter_assets(tmp.as_path());
 
         // Commit `.gitignore` ignoring `.claude/settings.local.json`.
         init_git_repo_with_commit(&workspace, "main");
@@ -2844,7 +2954,7 @@ mod tests {
         let parent_ctx = IntegrationContext {
             workspace: &workspace,
             workspace_metadata: None,
-            orkworks_root: &tmp.path().join(".orkworks"),
+            orkworks_root: &tmp.as_path().join(".orkworks"),
             enabled: true,
             detected_tool: None,
             reporter_assets: &assets,
@@ -2865,7 +2975,7 @@ mod tests {
             &wt_path,
             &IntegrationBinding::Claude,
             true,
-            &tmp.path().join(".orkworks"),
+            &tmp.as_path().join(".orkworks"),
             &assets,
         )
         .unwrap();
@@ -2905,7 +3015,7 @@ mod tests {
             &wt2,
             &IntegrationBinding::Claude,
             true,
-            &tmp.path().join(".orkworks"),
+            &tmp.as_path().join(".orkworks"),
             &assets,
         )
         .unwrap();
@@ -2917,12 +3027,17 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn tracked_codex_hook_is_reused_when_owned_and_degraded_without_editing_when_foreign() {
-        let tmp = tempfile::tempdir().unwrap();
-        let _fake_home = FakeHome::set(tmp.path());
-        let workspace = tmp.path().join("repo");
+        let Some(tmp) = isolated_managed_hook_root(
+            "tracked_codex_hook_is_reused_when_owned_and_degraded_without_editing_when_foreign",
+        )
+        .await
+        else {
+            return;
+        };
+        let workspace = tmp.as_path().join("repo");
         fs::create_dir_all(&workspace).unwrap();
-        let worktrees_root = tmp.path().join("worktrees");
-        let assets = make_reporter_assets(tmp.path());
+        let worktrees_root = tmp.as_path().join("worktrees");
+        let assets = make_reporter_assets(tmp.as_path());
 
         init_git_repo_with_commit(&workspace, "main");
         let repo = git2::Repository::open(&workspace).unwrap();
@@ -2937,7 +3052,7 @@ mod tests {
         let parent_ctx = IntegrationContext {
             workspace: &workspace,
             workspace_metadata: None,
-            orkworks_root: &tmp.path().join(".orkworks"),
+            orkworks_root: &tmp.as_path().join(".orkworks"),
             enabled: true,
             detected_tool: None,
             reporter_assets: &assets,
@@ -2999,7 +3114,7 @@ mod tests {
             &wt1,
             &IntegrationBinding::Codex,
             true,
-            &tmp.path().join(".orkworks"),
+            &tmp.as_path().join(".orkworks"),
             &assets,
         )
         .unwrap();
@@ -3022,7 +3137,7 @@ mod tests {
             &wt2,
             &IntegrationBinding::Codex,
             true,
-            &tmp.path().join(".orkworks"),
+            &tmp.as_path().join(".orkworks"),
             &assets,
         )
         .unwrap();
@@ -3038,12 +3153,17 @@ mod tests {
     #[tokio::test]
     async fn cleanup_protects_env_and_edited_hooks_but_allows_disposable_caches_and_prunes_missing()
     {
-        let tmp = tempfile::tempdir().unwrap();
-        let _fake_home = FakeHome::set(tmp.path());
-        let workspace = tmp.path().join("repo");
+        let Some(tmp) = isolated_managed_hook_root(
+            "cleanup_protects_env_and_edited_hooks_but_allows_disposable_caches_and_prunes_missing",
+        )
+        .await
+        else {
+            return;
+        };
+        let workspace = tmp.as_path().join("repo");
         fs::create_dir_all(&workspace).unwrap();
-        let worktrees_root = tmp.path().join("worktrees");
-        let assets = make_reporter_assets(tmp.path());
+        let worktrees_root = tmp.as_path().join("worktrees");
+        let assets = make_reporter_assets(tmp.as_path());
 
         init_git_repo_with_commit(&workspace, "main");
         let repo = git2::Repository::open(&workspace).unwrap();
@@ -3071,7 +3191,7 @@ mod tests {
         let parent_ctx = IntegrationContext {
             workspace: &workspace,
             workspace_metadata: None,
-            orkworks_root: &tmp.path().join(".orkworks"),
+            orkworks_root: &tmp.as_path().join(".orkworks"),
             enabled: true,
             detected_tool: None,
             reporter_assets: &assets,
@@ -3090,7 +3210,7 @@ mod tests {
             &wt,
             &IntegrationBinding::Claude,
             true,
-            &tmp.path().join(".orkworks"),
+            &tmp.as_path().join(".orkworks"),
             &assets,
         )
         .unwrap();
@@ -3577,12 +3697,17 @@ mod tests {
 
     #[tokio::test]
     async fn cleanup_restores_managed_hooks_when_locked_worktree_removal_fails() {
-        let tmp = tempfile::tempdir().unwrap();
-        let _fake_home = FakeHome::set(tmp.path());
-        let workspace = tmp.path().join("repo");
+        let Some(tmp) = isolated_managed_hook_root(
+            "cleanup_restores_managed_hooks_when_locked_worktree_removal_fails",
+        )
+        .await
+        else {
+            return;
+        };
+        let workspace = tmp.as_path().join("repo");
         fs::create_dir_all(&workspace).unwrap();
-        let worktrees_root = tmp.path().join("worktrees");
-        let assets = make_reporter_assets(tmp.path());
+        let worktrees_root = tmp.as_path().join("worktrees");
+        let assets = make_reporter_assets(tmp.as_path());
 
         init_git_repo_with_commit(&workspace, "main");
         {
@@ -3608,7 +3733,7 @@ mod tests {
         let parent_ctx = IntegrationContext {
             workspace: &workspace,
             workspace_metadata: None,
-            orkworks_root: &tmp.path().join(".orkworks"),
+            orkworks_root: &tmp.as_path().join(".orkworks"),
             enabled: true,
             detected_tool: None,
             reporter_assets: &assets,
@@ -3627,7 +3752,7 @@ mod tests {
             &wt,
             &IntegrationBinding::Claude,
             true,
-            &tmp.path().join(".orkworks"),
+            &tmp.as_path().join(".orkworks"),
             &assets,
         )
         .unwrap();
