@@ -48,7 +48,8 @@ fn init_repo(dir: &Path) -> git2::Oid {
 }
 
 fn assert_fixture_worktree(root: &Path, worktree: &Path) {
-    let managed_root = fs::canonicalize(root.join(".orkworks/worktrees")).unwrap();
+    // The record stores the Git CLI representation (not Windows verbatim paths).
+    let managed_root = git_cli_path(&fs::canonicalize(root.join(".orkworks/worktrees")).unwrap());
     assert!(worktree != managed_root && worktree.starts_with(&managed_root));
 }
 

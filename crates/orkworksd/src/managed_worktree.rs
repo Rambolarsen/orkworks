@@ -2711,10 +2711,19 @@ async fn isolated_managed_fixture_root(test: &str, integration: bool) -> Option<
         .expect("bounded exact managed worktree child");
     let stdout = String::from_utf8_lossy(&output.stdout);
     let restored = stdout.contains(RESTORED);
-    let poisoned = String::from_utf8_lossy(&output.stderr).contains("PoisonError");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let poisoned = stderr.contains("PoisonError");
+    // Keep only a numeric source location, never raw child stderr or paths.
+    let fixture_line = stderr
+        .lines()
+        .filter_map(|line| {
+            let (_, location) = line.rsplit_once("managed_worktree_tests.rs:")?;
+            location.split(':').next()?.parse::<u32>().ok()
+        })
+        .last();
     assert!(
         ok && restored && stdout.contains("test result: ok. 1 passed; 0 failed;"),
-        "isolated managed worktree fixture {test} failed (home restored: {restored}, poison error: {poisoned})"
+        "isolated managed worktree fixture {test} failed (home restored: {restored}, poison error: {poisoned}, fixture line: {fixture_line:?})"
     );
     None
 }
