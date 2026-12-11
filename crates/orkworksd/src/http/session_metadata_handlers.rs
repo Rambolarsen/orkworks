@@ -920,6 +920,109 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn accepted_binding_change_back_expires_git_receipt_and_snapshot() {
+        use crate::git_changes::{Capture, Comparison, ExactHead};
+        use crate::git_changes_owner::{OwnerError, SubjectWitness};
+        use std::time::Instant;
+
+        let (state, id, launch) = fixture().await;
+        let repo = git2::Repository::init(launch.path()).unwrap();
+        repo.set_head("refs/heads/main").unwrap();
+        let sig = git2::Signature::now("test", "test@example.com").unwrap();
+        let tree = repo
+            .find_tree(repo.index().unwrap().write_tree().unwrap())
+            .unwrap();
+        let oid = repo
+            .commit(Some("HEAD"), &sig, &sig, "base", &tree, &[])
+            .unwrap();
+        let tasks = tempfile::tempdir().unwrap();
+        let a = tasks.path().join("feature");
+        let b = tasks.path().join("other");
+        repo.worktree("feature", &a, None).unwrap();
+        repo.worktree("other", &b, None).unwrap();
+
+        async fn bind(state: &Arc<AppState>, id: &str, path: &std::path::Path) {
+            let (status, initial) = request(state.clone(), id, "GET", None, "secret").await;
+            assert_eq!(status, StatusCode::OK);
+            let body = json!({"metadataRevision":initial["metadataRevision"],"patch":{"agentMetadata":{"worktreePath":path}}});
+            assert_eq!(
+                request(state.clone(), id, "PATCH", Some(body), "secret")
+                    .await
+                    .0,
+                StatusCode::OK
+            );
+        }
+        bind(&state, &id, &a).await;
+        let scope: SubjectWitness = crate::session_location::subject_witness(&state, &id).unwrap();
+        let owner = state.git_changes_owner();
+        let now = Instant::now();
+        let mut capture: Capture =
+            crate::git_changes::capture_commit(&scope.root, Comparison::Uncommitted, None, None)
+                .unwrap();
+        capture.session_id = id.clone();
+        capture.git_context_source = Some(scope.authority.source());
+        let snapshot_id = capture.snapshot_id.clone();
+        {
+            let mut owner = owner.lock().unwrap();
+            let admitted = owner.reserve_normal(&id, now).unwrap();
+            owner.bind_normal(admitted, scope.clone()).unwrap();
+            owner
+                .finish_normal(admitted, &scope, Some(capture), None, now)
+                .unwrap();
+        }
+        let receipt = {
+            let mut owner = owner.lock().unwrap();
+            let admitted = owner.reserve_normal(&id, now).unwrap();
+            owner.bind_normal(admitted, scope.clone()).unwrap();
+            owner
+                .finish_normal(
+                    admitted,
+                    &scope,
+                    None,
+                    Some(ExactHead {
+                        symbolic: Some("refs/heads/feature".into()),
+                        oid: Some(oid),
+                    }),
+                    now,
+                )
+                .unwrap()
+                .unwrap()
+        };
+        // A same-binding or unrelated attention patch must preserve the snapshot.
+        bind(&state, &id, &a).await;
+        let (status, initial) = request(state.clone(), &id, "GET", None, "secret").await;
+        assert_eq!(status, StatusCode::OK);
+        let body = json!({"metadataRevision":initial["metadataRevision"],"patch":{"attentionState":{
+            "observedStatus":"blocked","needsUserInput":true,"detectedQuestion":null,"suggestedOptions":[]}}});
+        assert_eq!(
+            request(state.clone(), &id, "PATCH", Some(body), "secret")
+                .await
+                .0,
+            StatusCode::OK
+        );
+        assert!(owner
+            .lock()
+            .unwrap()
+            .snapshot_scope(&id, &snapshot_id, Instant::now())
+            .is_some());
+        bind(&state, &id, &b).await;
+        bind(&state, &id, &a).await;
+        assert_eq!(
+            crate::session_location::subject_witness(&state, &id).unwrap(),
+            scope
+        );
+        let mut owner = owner.lock().unwrap();
+        assert!(owner
+            .snapshot_scope(&id, &snapshot_id, Instant::now())
+            .is_none());
+        assert!(matches!(
+            owner.start_extended(&id, receipt, Instant::now()),
+            Err(OwnerError::Stale)
+        ));
+        clear_workflow_report_token(&id);
+    }
+
+    #[tokio::test]
     async fn authenticated_patch_advances_revision_and_rejects_stale_write() {
         let (state, id, _dir) = fixture().await;
         let (status, initial) = request(state.clone(), &id, "GET", None, "secret").await;

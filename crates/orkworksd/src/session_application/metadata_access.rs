@@ -116,6 +116,18 @@ pub(crate) fn perform(
                     .metadata
                     .apply_agent_patch(id, &envelope.metadata_revision, &envelope.patch)
                     .map_err(map_patch_error)?;
+                // The workspace/session locks are still held across durable
+                // commit and live mirror; publication uses the same ordering.
+                if record.metadata.worktree_binding != updated.metadata.worktree_binding
+                    || sessions_guard.get(id).is_some_and(|handle| {
+                        handle.info.worktree_binding != updated.metadata.worktree_binding
+                    })
+                {
+                    state.invalidate_git_location(
+                        id,
+                        crate::git_changes_owner::LocationChange::Binding,
+                    );
+                }
                 let value =
                     serde_json::to_value(&updated).map_err(|_| MetadataAccessError::Internal)?;
                 let handle = sessions_guard

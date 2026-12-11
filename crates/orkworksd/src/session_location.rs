@@ -97,10 +97,25 @@ pub(crate) fn subject(
     state: &crate::AppState,
     id: &str,
 ) -> Result<(PathBuf, crate::session_location::GitLocationSource), String> {
+    subject_witness(state, id).map(|witness| (witness.root, witness.authority.source()))
+}
+
+/// Resolve the same registered subject and retain the raw selected authority
+/// input used by that resolution. All native checks run outside the owner lock.
+pub(crate) fn subject_witness(
+    state: &crate::AppState,
+    id: &str,
+) -> Result<crate::git_changes_owner::SubjectWitness, String> {
     let info = subject_info(state, id, None)?;
     ensure_managed_worktree_not_removed(state, id, &info.created_at)?;
-    let (cwd, source) = effective_directory(state, &info)?;
-    git_changes_root(&cwd).map(|root| (root, source))
+    let (cwd, authority) =
+        effective_directory_authority_with_probe(state, &info, crate::procfs::live_cwds)?;
+    Ok(crate::git_changes_owner::SubjectWitness {
+        session_id: id.to_owned(),
+        created_at: info.created_at,
+        root: git_changes_root(&cwd)?,
+        authority,
+    })
 }
 
 fn ensure_managed_worktree_not_removed_in(
@@ -179,10 +194,20 @@ fn effective_directory_with_probe(
     info: &crate::session_types::SessionInfo,
     live_cwds: impl FnOnce(&[u32]) -> std::collections::HashMap<u32, String>,
 ) -> Result<(PathBuf, GitLocationSource), String> {
+    effective_directory_authority_with_probe(state, info, live_cwds)
+        .map(|(cwd, authority)| (cwd, authority.source()))
+}
+
+fn effective_directory_authority_with_probe(
+    state: &crate::AppState,
+    info: &crate::session_types::SessionInfo,
+    live_cwds: impl FnOnce(&[u32]) -> std::collections::HashMap<u32, String>,
+) -> Result<(PathBuf, crate::git_changes_owner::LocationAuthority), String> {
+    use crate::git_changes_owner::LocationAuthority;
     if let Some(binding) = &info.worktree_binding {
         return binding
             .validate()
-            .map(|root| (root, crate::session_location::GitLocationSource::Agent))
+            .map(|root| (root, LocationAuthority::Agent(binding.clone())))
             .map_err(str::to_owned);
     }
     let reported_cwd: std::collections::HashMap<String, String> = state
@@ -211,7 +236,24 @@ fn effective_directory_with_probe(
         live_cwds,
     );
     let (cwd, source) = cwds.get(&info.id).ok_or("Session directory unavailable.")?;
-    Ok((PathBuf::from(cwd), *source))
+    let authority = match source {
+        GitLocationSource::Harness => LocationAuthority::Harness(
+            reported_cwd
+                .get(&info.id)
+                .cloned()
+                .ok_or("Reported directory unavailable.")?,
+        ),
+        GitLocationSource::Process => LocationAuthority::Process {
+            pid: session_pids
+                .get(&info.id)
+                .copied()
+                .ok_or("Session process unavailable.")?,
+            cwd: PathBuf::from(cwd),
+        },
+        GitLocationSource::Launch => LocationAuthority::Launch(info.cwd.clone()),
+        GitLocationSource::Agent => return Err("Reported task worktree unavailable.".into()),
+    };
+    Ok((PathBuf::from(cwd), authority))
 }
 
 /// Resolve from metadata without acquiring `state.workspace` (callers may

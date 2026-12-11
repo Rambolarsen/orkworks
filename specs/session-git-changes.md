@@ -358,7 +358,13 @@ owner generation/binding witness and cancellation under the shared
 invalidation fence. Known A-to-B-to-A binding changes invalidate even
 when paths match again; unrelated attention and ordinary worktree edits
 do not. Externally changed-and-restored refs between checks are not
-promised detectable.
+promised detectable. Managed-worktree removal is a known owner
+transition: retain its invalidation guard through actual off-lock
+mutations and supervised process cleanup, including caller cancellation.
+New inspection admission can report busy during that transition. An
+unconfirmed cleanup makes the matching root unavailable; fail closed
+if multiple unresolved roots exceed the bounded witness state. No
+native cleanup, removal authority or cancellation policy is changed.
 
 The current panel observes around once per second with at most one
 request in flight. Ten-second monotonic observation lease from admission

@@ -75,6 +75,7 @@ impl LocationChange {
 pub(crate) enum OwnerError {
     Busy,
     Stale,
+    Unavailable,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -169,6 +170,9 @@ struct Terminal {
 #[derive(Default)]
 pub(crate) struct GitChangesOwner {
     generation: u64,
+    pending_root_removals: usize,
+    unconfirmed_root: Option<PathBuf>,
+    unconfirmed_multiple: bool,
     active: Option<Active>,
     receipt: Option<Receipt>,
     terminal: Option<Terminal>,
@@ -198,7 +202,10 @@ impl GitChangesOwner {
         now: Instant,
     ) -> Result<Uuid, OwnerError> {
         self.prune(now);
-        if self.active.is_some() {
+        if self.unconfirmed_multiple {
+            return Err(OwnerError::Unavailable);
+        }
+        if self.active.is_some() || self.pending_root_removals != 0 {
             return Err(OwnerError::Busy);
         }
         self.receipt = None;
@@ -219,6 +226,9 @@ impl GitChangesOwner {
         id: Uuid,
         scope: SubjectWitness,
     ) -> Result<(), OwnerError> {
+        if !self.root_available(&scope.root) {
+            return Err(OwnerError::Unavailable);
+        }
         let active = self
             .active
             .as_mut()
@@ -313,13 +323,23 @@ impl GitChangesOwner {
         now: Instant,
     ) -> Result<Started, OwnerError> {
         self.prune(now);
-        if self.active.is_some() {
+        if self.unconfirmed_multiple {
+            return Err(OwnerError::Unavailable);
+        }
+        if self.active.is_some() || self.pending_root_removals != 0 {
             return Err(OwnerError::Busy);
         }
         if !self.receipt.as_ref().is_some_and(|receipt| {
             receipt.id == receipt_id && receipt.scope.session_id == session_id
         }) {
             return Err(OwnerError::Stale);
+        }
+        if self
+            .receipt
+            .as_ref()
+            .is_some_and(|r| !self.root_available(&r.scope.root))
+        {
+            return Err(OwnerError::Unavailable);
         }
         let receipt = self.receipt.take().expect("validated receipt");
         let id = Uuid::new_v4();
@@ -602,13 +622,192 @@ impl GitChangesOwner {
         });
     }
 
+    fn root_available(&self, root: &Path) -> bool {
+        !self.unconfirmed_multiple
+            && self
+                .unconfirmed_root
+                .as_ref()
+                .is_none_or(|blocked| !same_root(blocked, root))
+    }
+
+    fn unconfirmed_cleanup(&mut self, root: &Path) {
+        self.invalidate_root(root);
+        match &self.unconfirmed_root {
+            Some(blocked) if !same_root(blocked, root) => {
+                // Bounded fail-closed fallback for multiple unresolved roots.
+                self.unconfirmed_multiple = true;
+                self.invalidate_matching(|_, _| true);
+            }
+            None => self.unconfirmed_root = Some(root.to_owned()),
+            _ => {}
+        }
+    }
+
     pub(crate) fn invalidate_root(&mut self, root: &Path) {
-        self.invalidate_matching(|_, scope| scope.is_none_or(|scope| scope.root == root));
+        self.invalidate_matching(|_, scope| scope.is_none_or(|scope| same_root(&scope.root, root)));
+    }
+
+    fn invalidate_registered_inputs(&mut self, info: &crate::session_types::SessionInfo) {
+        self.invalidate_matching(|id, witness| {
+            id == info.id
+                && witness.is_none_or(|witness| {
+                    if witness.created_at != info.created_at {
+                        return true;
+                    }
+                    match &witness.authority {
+                        LocationAuthority::Agent(binding) => {
+                            info.worktree_binding.as_ref() != Some(binding)
+                        }
+                        LocationAuthority::Launch(cwd) => {
+                            info.worktree_binding.is_some() || cwd != &info.cwd
+                        }
+                        _ => info.worktree_binding.is_some(),
+                    }
+                })
+        });
     }
 
     pub(crate) fn invalidate_workspace(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.invalidate_matching(|_, _| true);
+    }
+}
+
+fn same_root(left: &Path, right: &Path) -> bool {
+    if left == right {
+        return true;
+    }
+    // Managed records and resolver roots can differ by the Windows verbatim
+    // prefix. Conservative case matching only affects invalidation, never access.
+    #[cfg(windows)]
+    if let (Some(left), Some(right)) = (left.to_str(), right.to_str()) {
+        return crate::session_location::normalize_windows_path(left)
+            .eq_ignore_ascii_case(&crate::session_location::normalize_windows_path(right));
+    }
+    false
+}
+
+pub(crate) type SharedOwner = Arc<std::sync::Mutex<GitChangesOwner>>;
+
+/// Guard held through actual off-lock managed-worktree mutation and the
+/// organization outcome. While any such transition is pending, no new
+/// inspection admission is safe before its subject has been resolved.
+pub(crate) struct ManagedRemovalGuard {
+    owner: SharedOwner,
+    root: PathBuf,
+    unconfirmed: AtomicBool,
+}
+impl crate::probe_process::ProbeCustody for ManagedRemovalGuard {
+    fn cleanup_unconfirmed(&self) {
+        self.unconfirmed.store(true, Ordering::Release);
+    }
+}
+impl Drop for ManagedRemovalGuard {
+    fn drop(&mut self) {
+        let mut owner = self.owner.lock().unwrap();
+        if self.unconfirmed.load(Ordering::Acquire) {
+            owner.unconfirmed_cleanup(&self.root);
+        }
+        owner.pending_root_removals -= 1;
+    }
+}
+
+impl crate::AppState {
+    pub(crate) fn git_changes_owner(&self) -> SharedOwner {
+        self.git_context_cache.lock().unwrap().changes_owner.clone()
+    }
+
+    pub(crate) fn invalidate_git_location(&self, id: &str, change: LocationChange) {
+        self.git_changes_owner()
+            .lock()
+            .unwrap()
+            .invalidate_session(id, change);
+    }
+
+    pub(crate) fn invalidate_git_registered_inputs(
+        &self,
+        info: &crate::session_types::SessionInfo,
+    ) {
+        self.git_changes_owner()
+            .lock()
+            .unwrap()
+            .invalidate_registered_inputs(info);
+    }
+
+    pub(crate) fn set_git_reported_cwd(&self, id: &str, cwd: String) -> bool {
+        let owner = self.git_changes_owner();
+        let mut reported = self.peon.reported_cwd.write().unwrap();
+        if reported.get(id) == Some(&cwd) {
+            return false;
+        }
+        let mut owner = owner.lock().unwrap();
+        owner.invalidate_session(id, LocationChange::ReportedCwd);
+        reported.insert(id.to_owned(), cwd);
+        true
+    }
+
+    pub(crate) fn set_git_location_pid(&self, id: &str, pid: u32) {
+        let owner = self.git_changes_owner();
+        let mut pids = self.session_pids.lock().unwrap();
+        if pids.get(id) != Some(&pid) {
+            let mut owner = owner.lock().unwrap();
+            owner.invalidate_session(id, LocationChange::Process);
+            pids.insert(id.to_owned(), pid);
+        }
+    }
+
+    pub(crate) fn clear_git_location_tracking(&self, id: &str) {
+        let owner = self.git_changes_owner();
+        {
+            let mut reported = self.peon.reported_cwd.write().unwrap();
+            if reported.contains_key(id) {
+                let mut owner = owner.lock().unwrap();
+                owner.invalidate_session(id, LocationChange::ReportedCwd);
+                reported.remove(id);
+            }
+        }
+        let mut pids = self.session_pids.lock().unwrap();
+        if pids.contains_key(id) {
+            let mut owner = owner.lock().unwrap();
+            owner.invalidate_session(id, LocationChange::Process);
+            pids.remove(id);
+        }
+    }
+
+    pub(crate) fn begin_git_worktree_removal(&self, root: &Path) -> Arc<ManagedRemovalGuard> {
+        let owner = self.git_changes_owner();
+        {
+            let mut owner = owner.lock().unwrap();
+            owner.pending_root_removals += 1;
+            owner.invalidate_root(root);
+        }
+        Arc::new(ManagedRemovalGuard {
+            owner,
+            root: root.to_owned(),
+            unconfirmed: AtomicBool::new(false),
+        })
+    }
+
+    /// Source-owner ordering: workspace, sessions, then the short operation
+    /// fence. No source or metadata I/O may run inside this closure.
+    pub(crate) fn with_git_changes_fence<T>(
+        &self,
+        owner: &SharedOwner,
+        action: impl FnOnce(&mut GitChangesOwner) -> T,
+    ) -> T {
+        let _workspace = self.workspace.lock().unwrap();
+        let _sessions = self.sessions.lock().unwrap();
+        action(&mut owner.lock().unwrap())
+    }
+}
+
+pub(crate) struct WorkerPermit {
+    pub(crate) owner: SharedOwner,
+    pub(crate) id: Uuid,
+}
+impl Drop for WorkerPermit {
+    fn drop(&mut self) {
+        self.owner.lock().unwrap().abandon(self.id, Instant::now());
     }
 }
 
@@ -994,5 +1193,117 @@ mod tests {
             ),
             Ok(None)
         );
+    }
+    #[test]
+    fn actual_location_input_updates_fence_known_scope_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(dir.path());
+        let now = Instant::now();
+        let owner = state.git_changes_owner();
+        let mut subject = scope("s");
+        subject.authority = LocationAuthority::Harness("A".into());
+        assert!(state.set_git_reported_cwd("s", "A".into()));
+        let receipt = eligible(&mut owner.lock().unwrap(), &subject, now);
+        assert!(!state.set_git_reported_cwd("s", "A".into()));
+        state.set_git_location_pid("s", 1234); // irrelevant while Harness wins
+        let started = owner
+            .lock()
+            .unwrap()
+            .start_extended("s", receipt, now)
+            .unwrap();
+        assert!(!started.cancel.load(Ordering::Acquire));
+        state.set_git_reported_cwd("s", "B".into());
+        state.set_git_reported_cwd("s", "A".into());
+        assert!(started.cancel.load(Ordering::Acquire));
+        owner
+            .lock()
+            .unwrap()
+            .finish_extended(started.id, Some(&operation(&subject)), None, now);
+        assert!(owner
+            .lock()
+            .unwrap()
+            .operation_scope("s", started.id, now)
+            .is_none());
+    }
+
+    #[test]
+    fn off_lock_managed_removal_keeps_new_admissions_busy_and_invalidates_existing_scope() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(dir.path());
+        let owner = state.git_changes_owner();
+        let now = Instant::now();
+        let subject = scope("s");
+        let receipt = eligible(&mut owner.lock().unwrap(), &subject, now);
+        let started = owner
+            .lock()
+            .unwrap()
+            .start_extended("s", receipt, now)
+            .unwrap();
+        let transition = state.begin_git_worktree_removal(&subject.root);
+        assert!(started.cancel.load(Ordering::Acquire));
+        owner.lock().unwrap().abandon(started.id, now);
+        assert_eq!(
+            owner.lock().unwrap().reserve_normal("other", now),
+            Err(OwnerError::Busy)
+        );
+        drop(transition);
+        assert!(owner.lock().unwrap().reserve_normal("other", now).is_ok());
+    }
+    #[test]
+    fn detached_cleanup_custody_blocks_until_last_hold_and_unconfirmed_root_stays_unavailable() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(dir.path());
+        let owner = state.git_changes_owner();
+        let now = Instant::now();
+        let subject = scope("s");
+        let caller = state.begin_git_worktree_removal(&subject.root);
+        let native = caller.clone();
+        drop(caller);
+        assert_eq!(
+            owner.lock().unwrap().reserve_normal("s", now),
+            Err(OwnerError::Busy)
+        );
+        crate::probe_process::ProbeCustody::cleanup_unconfirmed(native.as_ref());
+        drop(native);
+        let admitted = owner.lock().unwrap().reserve_normal("s", now).unwrap();
+        assert_eq!(
+            owner.lock().unwrap().bind_normal(admitted, subject),
+            Err(OwnerError::Unavailable)
+        );
+        owner.lock().unwrap().abandon(admitted, now);
+        let mut unrelated = scope("other");
+        unrelated.root = PathBuf::from("elsewhere");
+        let admitted = owner.lock().unwrap().reserve_normal("other", now).unwrap();
+        owner
+            .lock()
+            .unwrap()
+            .bind_normal(admitted, unrelated)
+            .unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn managed_root_invalidation_matches_canonical_and_ordinary_windows_spellings() {
+        assert!(same_root(
+            Path::new(r"\\?\C:\fixture\Root"),
+            Path::new(r"c:\fixture\root")
+        ));
+        assert!(!same_root(
+            Path::new(r"\\?\C:\fixture\Root"),
+            Path::new(r"C:\fixture\Root2")
+        ));
+    }
+
+    #[test]
+    fn multiple_unconfirmed_cleanup_roots_fail_closed_without_unbounded_records() {
+        let mut owner = GitChangesOwner::default();
+        owner.unconfirmed_cleanup(Path::new("first"));
+        owner.unconfirmed_cleanup(Path::new("second"));
+        assert_eq!(
+            owner.reserve_normal("other", Instant::now()),
+            Err(OwnerError::Unavailable)
+        );
+        assert!(owner.unconfirmed_multiple);
+        assert_eq!(owner.unconfirmed_root.as_deref(), Some(Path::new("first")));
     }
 }

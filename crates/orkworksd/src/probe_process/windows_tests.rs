@@ -426,3 +426,52 @@ async fn assignment_denial_never_runs_configured_code_and_reaps_suspended_child(
         super::OWNER_LIMIT
     );
 }
+
+#[tokio::test]
+async fn native_probe_retains_mutation_custody_until_supervised_reap() {
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+    struct Hold(AtomicBool);
+    impl ProbeCustody for Hold {
+        fn cleanup_unconfirmed(&self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+    let service = ProbeService::new().unwrap();
+    service.shared.faults.reap.store(true, Ordering::Relaxed);
+    service.shared.faults.cleanup.store(true, Ordering::Relaxed);
+    let hold = Arc::new(Hold(AtomicBool::new(false)));
+    let weak = Arc::downgrade(&hold);
+    let mut command = native_fixture_command("success");
+    let result = service
+        .run_allowing_failure_with_custody(
+            &mut command,
+            ProbePolicy {
+                max_bytes: 1024,
+                reject_overflow: true,
+                require_success: false,
+            },
+            Duration::from_secs(3),
+            Some(hold.clone()),
+        )
+        .await;
+    assert_eq!(result.unwrap_err(), ProbeError::CleanupUnconfirmed);
+    assert!(hold.0.load(Ordering::Acquire));
+    drop(hold);
+    assert!(
+        weak.upgrade().is_some(),
+        "unreaped process owner must retain custody"
+    );
+    service.shared.faults.reap.store(false, Ordering::Relaxed);
+    let until = std::time::Instant::now() + Duration::from_secs(5);
+    while weak.upgrade().is_some() && std::time::Instant::now() < until {
+        service.shared.sweep();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        weak.upgrade().is_none(),
+        "reaped process owner releases its hold"
+    );
+}

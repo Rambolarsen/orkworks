@@ -1,6 +1,8 @@
 //! Session-scoped authenticated Git inspection; no caller-supplied filesystem paths.
 use crate::{
     git_changes::{self, Comparison},
+    git_changes_owner::{OwnerError, SharedOwner, WorkerPermit},
+    session_location::subject_witness,
     AppState,
 };
 use axum::{
@@ -10,7 +12,7 @@ use axum::{
     Json,
 };
 use serde::Deserialize;
-use std::sync::{atomic::Ordering, Arc};
+use std::{sync::Arc, time::Instant};
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct CaptureQuery {
@@ -27,12 +29,27 @@ fn failure(status: StatusCode, message: impl Into<String>) -> Response {
     )
         .into_response()
 }
+#[cfg(test)]
 use crate::session_location::subject;
 enum Operation {
     Bases,
     Capture(CaptureQuery),
     File(String, String),
 }
+fn owner_failure(error: OwnerError) -> Response {
+    match error {
+        OwnerError::Busy => failure(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Inspection busy; retry shortly.",
+        ),
+        OwnerError::Stale => failure(StatusCode::CONFLICT, "Inspection source changed; refresh."),
+        OwnerError::Unavailable => failure(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Inspection unavailable; managed worktree cleanup remains unconfirmed.",
+        ),
+    }
+}
+
 async fn request(
     state: Arc<AppState>,
     id: String,
@@ -42,66 +59,153 @@ async fn request(
     if let Err(status) = super::session_handlers::authorize_plan_request(&headers) {
         return failure(status, "Desktop authorization required.");
     }
-    let (store, busy) = {
-        let cache = state.git_context_cache.lock().unwrap();
-        (cache.changes.clone(), cache.changes_busy.clone())
+    let owner = state.git_changes_owner();
+    // Request generation and reservation share a short in-memory cutoff.
+    // Never wait on source-owner locks on the async request thread.
+    let (generation, permit) = {
+        let mut guard = owner.lock().unwrap();
+        let generation = guard.generation();
+        let permit = if matches!(operation, Operation::Capture(_)) {
+            match guard.reserve_normal(&id, Instant::now()) {
+                Ok(id) => Some(WorkerPermit {
+                    id,
+                    owner: owner.clone(),
+                }),
+                Err(error) => return owner_failure(error),
+            }
+        } else {
+            None
+        };
+        (generation, permit)
     };
-    let capturing = matches!(operation, Operation::Capture(_));
-    if capturing
-        && busy
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-    {
-        return failure(
-            StatusCode::TOO_MANY_REQUESTS,
-            "Inspection busy; retry shortly.",
-        );
-    }
-    struct Admission(Arc<std::sync::atomic::AtomicBool>);
-    impl Drop for Admission {
-        fn drop(&mut self) {
-            self.0.store(false, Ordering::Release);
+    tokio::task::spawn_blocking(move || {
+        if !state.with_git_changes_fence(&owner, |owner| owner.generation() == generation) {
+            return owner_failure(OwnerError::Stale);
         }
-    }
-    let permit = capturing.then(|| Admission(busy));
-    tokio::task::spawn_blocking(move||{
-        let _permit=permit;
-        let (root,source)=match subject(&state,&id){Ok(r)=>r,Err(e)=>return failure(StatusCode::NOT_FOUND,e)};
-        let result:Result<serde_json::Value,String>=(||{
-            match operation{
-                Operation::Bases=>serde_json::to_value(git_changes::bases(&root)?).map_err(|e|e.to_string()),
-                Operation::Capture(q)=>{
-                    let mut capture=git_changes::capture_commit(&root,q.comparison,q.base_ref.as_deref(),q.commit_oid.as_deref())?;capture.session_id=id.clone();capture.git_context_source=Some(source);
-                    let value=serde_json::to_value(&capture).map_err(|e|e.to_string())?;
-                    store.lock().unwrap().insert(capture);Ok(value)
+        let scope = match subject_witness(&state, &id) {
+            Ok(scope) => scope,
+            Err(error) => return failure(StatusCode::NOT_FOUND, error),
+        };
+        match operation {
+            Operation::Bases => {
+                let result = git_changes::bases(&scope.root);
+                if !source_still_current(&state, &owner, generation, || {
+                    subject_witness(&state, &id).ok().as_ref() == Some(&scope)
+                }) {
+                    return owner_failure(OwnerError::Stale);
                 }
-                Operation::File(snapshot,file)=>{
-                    let store=store.lock().unwrap();let c=store.find(&id,&root,&snapshot)?;
-                    let f=c.files.iter().find(|f|f.id==file).ok_or("File unavailable; refresh.")?;
-                    Ok(serde_json::json!({"snapshotId":snapshot,"fileId":file,"patch":c.patches.get(&file).cloned().unwrap_or_default(),"notice":f.notice}))
+                match result {
+                    Ok(bases) => Json(bases).into_response(),
+                    Err(error) => failure(StatusCode::UNPROCESSABLE_ENTITY, error),
                 }
             }
-        })();
-        // Workspace adoption replaces the store Arc: even A→B→A invalidates prior requests.
-        if !source_still_current(&state, &store, || {
-            subject(&state, &id).ok() == Some((root.clone(), source))
-        }) {
-            return failure(StatusCode::CONFLICT, "Inspection source changed; refresh.");
+            Operation::Capture(q) => {
+                let permit = permit.expect("capture admission");
+                if let Err(error) = state.with_git_changes_fence(&owner, |owner| {
+                    owner.bind_normal(permit.id, scope.clone())
+                }) {
+                    return owner_failure(error);
+                }
+                let result = git_changes::capture_commit(
+                    &scope.root,
+                    q.comparison,
+                    q.base_ref.as_deref(),
+                    q.commit_oid.as_deref(),
+                )
+                .map(|mut capture| {
+                    capture.session_id = id.clone();
+                    capture.git_context_source = Some(scope.authority.source());
+                    capture
+                });
+                let value = match &result {
+                    Ok(capture) => serde_json::to_value(capture).map_err(|error| error.to_string()),
+                    Err(error) => Err(error.clone()),
+                };
+                let checked = match subject_witness(&state, &id) {
+                    Ok(checked) if checked == scope => checked,
+                    _ => return owner_failure(OwnerError::Stale),
+                };
+                let capture = result.ok().filter(|_| value.is_ok());
+                if let Err(error) = state.with_git_changes_fence(&owner, |owner| {
+                    owner.finish_normal(permit.id, &checked, capture, None, Instant::now())
+                }) {
+                    return owner_failure(error);
+                }
+                match value {
+                    Ok(value) => {
+                        crate::taskmaster::brain_analysis::spawn_background_on_git_head_change(
+                            state.clone(),
+                        );
+                        Json(value).into_response()
+                    }
+                    Err(error) => failure(StatusCode::UNPROCESSABLE_ENTITY, error),
+                }
+            }
+            Operation::File(snapshot, file) => {
+                if owner
+                    .lock()
+                    .unwrap()
+                    .snapshot_scope(&id, &snapshot, Instant::now())
+                    .as_ref()
+                    != Some(&scope)
+                {
+                    return failure(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        "Inspection expired or source changed; refresh.",
+                    );
+                }
+                let checked = match subject_witness(&state, &id) {
+                    Ok(checked) if checked == scope => checked,
+                    _ => return owner_failure(OwnerError::Stale),
+                };
+                state.with_git_changes_fence(&owner, |owner| {
+                    if owner.generation() != generation {
+                        return owner_failure(OwnerError::Stale);
+                    }
+                    let capture = match owner.snapshot(&checked, &snapshot, Instant::now()) {
+                        Ok(capture) => capture,
+                        Err(_) => {
+                            return failure(
+                                StatusCode::UNPROCESSABLE_ENTITY,
+                                "Inspection expired or source changed; refresh.",
+                            )
+                        }
+                    };
+                    let Some(entry) = capture.files.iter().find(|entry| entry.id == file) else {
+                        return failure(
+                            StatusCode::UNPROCESSABLE_ENTITY,
+                            "File unavailable; refresh.",
+                        );
+                    };
+                    Json(serde_json::json!({
+                        "snapshotId": snapshot, "fileId": file,
+                        "patch": capture.patches.get(&file).cloned().unwrap_or_default(),
+                        "notice": entry.notice,
+                    }))
+                    .into_response()
+                })
+            }
         }
-        if capturing && result.is_ok() {
-            crate::taskmaster::brain_analysis::spawn_background_on_git_head_change(state.clone());
-        }
-        match result{Ok(value)=>Json(value).into_response(),Err(e)=>failure(StatusCode::UNPROCESSABLE_ENTITY,e)}
-    }).await.unwrap_or_else(|_|failure(StatusCode::INTERNAL_SERVER_ERROR,"Inspection failed; retry."))
+    })
+    .await
+    .unwrap_or_else(|_| {
+        failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Inspection failed; retry.",
+        )
+    })
 }
 
 fn source_still_current(
     state: &AppState,
-    store: &Arc<std::sync::Mutex<git_changes::CaptureStore>>,
+    owner: &SharedOwner,
+    generation: u64,
     check_subject: impl FnOnce() -> bool,
 ) -> bool {
-    let same_store = Arc::ptr_eq(store, &state.git_context_cache.lock().unwrap().changes);
-    same_store && check_subject()
+    let same_generation = owner.lock().unwrap().generation() == generation;
+    same_generation
+        && check_subject()
+        && state.with_git_changes_fence(owner, |owner| owner.generation() == generation)
 }
 pub(crate) async fn get_bases(
     State(state): State<Arc<AppState>>,
@@ -225,8 +329,20 @@ mod tests {
             .await
             .unwrap();
         assert!(patch["patch"].as_str().unwrap().contains("+new content"));
-        let busy = state.git_context_cache.lock().unwrap().changes_busy.clone();
-        busy.store(true, Ordering::Release);
+        // Reserve the stable owner slot and invalidate the workspace cache
+        // while its worker remains occupied. New ordinary capture must be busy.
+        let owner = state
+            .git_context_cache
+            .lock()
+            .unwrap()
+            .changes_owner
+            .clone();
+        let occupied = owner
+            .lock()
+            .unwrap()
+            .reserve_normal("git-subject", std::time::Instant::now())
+            .unwrap();
+        state.git_context_cache.lock().unwrap().clear();
         assert_eq!(
             client
                 .get(&url)
@@ -237,8 +353,10 @@ mod tests {
                 .status(),
             reqwest::StatusCode::TOO_MANY_REQUESTS
         );
-        busy.store(false, Ordering::Release);
-        state.git_context_cache.lock().unwrap().clear();
+        owner
+            .lock()
+            .unwrap()
+            .abandon(occupied, std::time::Instant::now());
         assert_eq!(
             client
                 .get(&patch_url)
@@ -399,12 +517,13 @@ mod tests {
     fn source_still_current_releases_git_context_cache_before_checking_subject() {
         let tmp = tempfile::tempdir().unwrap();
         let state = crate::test_support::test_app_state_with_workspace(tmp.path());
-        let store = Arc::clone(&state.git_context_cache.lock().unwrap().changes);
+        let owner = state.git_changes_owner();
+        let generation = owner.lock().unwrap().generation();
         assert!(
-            source_still_current(&state, &store, || {
-                state.git_context_cache.try_lock().is_ok()
+            source_still_current(&state, &owner, generation, || {
+                state.git_context_cache.try_lock().is_ok() && owner.try_lock().is_ok()
             }),
-            "git_context_cache lock must be released before checking session subject (which locks workspace)"
+            "owner/cache lock must be released before checking session subject (which locks workspace)"
         );
     }
 }

@@ -3104,12 +3104,7 @@ impl SessionApplication {
         handle.runtime.last_hook_attention_at = queued.observed_at;
         handle.runtime.last_hook_attention_sequence = Some(queued.receipt_sequence);
         if let Some(cwd) = queued.cwd.as_deref() {
-            self.state
-                .peon
-                .reported_cwd
-                .write()
-                .unwrap()
-                .insert(id.to_string(), cwd.to_string());
+            self.state.set_git_reported_cwd(id, cwd.to_string());
         }
         true
     }
@@ -3360,8 +3355,7 @@ impl SessionApplication {
         self.state.peon.last_output.write().unwrap().remove(id);
         self.state.peon.last_inference.write().unwrap().remove(id);
         self.state.peon.input_buf.write().unwrap().remove(id);
-        self.state.peon.reported_cwd.write().unwrap().remove(id);
-        self.state.session_pids.lock().unwrap().remove(id);
+        self.state.clear_git_location_tracking(id);
         // ADR 0042: a dead session's reporting capability must stop working
         // immediately, even if a caller captured the token beforehand.
         crate::runtime::terminal_runtime::clear_workflow_report_token(id);
@@ -5371,15 +5365,22 @@ impl SessionApplication {
         {
             tracing::error!(session_id = %id, %error, "failed to delete session evidence");
             if error.record_removed {
+                self.state.invalidate_git_location(
+                    id,
+                    crate::git_changes_owner::LocationChange::Incarnation,
+                );
+                let removed = self.state.sessions.lock().unwrap().remove(id);
                 drop(workspace_guard);
-                self.state.sessions.lock().unwrap().remove(id);
+                drop(removed);
                 self.clear_forgotten_session_tracking(id);
             }
             return Err(SessionError::Internal("application operation failed"));
         }
+        self.state
+            .invalidate_git_location(id, crate::git_changes_owner::LocationChange::Incarnation);
+        let removed = self.state.sessions.lock().unwrap().remove(id);
         drop(workspace_guard);
-
-        self.state.sessions.lock().unwrap().remove(id);
+        drop(removed);
         self.clear_forgotten_session_tracking(id);
         Ok(())
     }
@@ -6421,9 +6422,7 @@ fn note_accepted_attention_buffers(state: &AppState, id: &str, cwd: Option<Strin
 }
 
 fn update_reported_attention_cwd(state: &AppState, id: &str, cwd: String) {
-    let mut reported = state.peon.reported_cwd.write().unwrap();
-    if reported.get(id) != Some(&cwd) {
-        reported.insert(id.to_string(), cwd);
+    if state.set_git_reported_cwd(id, cwd) {
         state.updates.session_inputs_changed();
     }
 }
@@ -6503,10 +6502,15 @@ impl Drop for ResumeAdmission {
                 match self.previous_handle.take() {
                     Some(previous) => {
                         let generation = previous.runtime.run_generation();
+                        self.state.invalidate_git_registered_inputs(&previous.info);
                         retired = sessions.insert(self.id.clone(), previous);
                         Some(Some(generation))
                     }
                     None => {
+                        self.state.invalidate_git_location(
+                            &self.id,
+                            crate::git_changes_owner::LocationChange::Incarnation,
+                        );
                         retired = sessions.remove(&self.id);
                         Some(None)
                     }
@@ -6658,6 +6662,7 @@ pub(crate) fn try_install_claimed_resume_handle(
     replacement.runtime.bind_output_recency_store(reader);
     replacement.resume_in_progress = true;
     let generation = replacement.runtime.run_generation();
+    state.invalidate_git_registered_inputs(&replacement.info);
     let previous_handle = sessions.insert(id.to_string(), replacement);
     Ok(ResumeAdmission {
         state: state.clone(),
@@ -7797,14 +7802,17 @@ async fn apply_create_launch_integration(
 }
 
 async fn rollback_provisioned_worktree_if_present(
+    state: &AppState,
     parent_ws: &Path,
     provisioned: Option<&crate::managed_worktree::ProvisionedWorktree>,
 ) {
     if let Some(provisioned) = provisioned {
+        let custody = state.begin_git_worktree_removal(Path::new(&provisioned.record.root));
         let _ = crate::managed_worktree::rollback_unused_worktree(
             parent_ws,
             &provisioned.record,
             &provisioned.base_oid,
+            custody.clone(),
         )
         .await;
     }
@@ -7892,7 +7900,7 @@ async fn provision_create_session_worktree(
     )
     .await
     {
-        rollback_provisioned_worktree_if_present(parent_ws, Some(&provisioned)).await;
+        rollback_provisioned_worktree_if_present(state, parent_ws, Some(&provisioned)).await;
         return Err(err);
     }
     resolved_launch.command.cwd = provisioned.record.root.clone();
@@ -8325,6 +8333,8 @@ fn retire_failed_created_session(
             .get(id)
             .is_some_and(|h| h.runtime.run_generation() == run_generation)
         {
+            state
+                .invalidate_git_location(id, crate::git_changes_owner::LocationChange::Incarnation);
             sessions.remove(id)
         } else {
             None
@@ -8539,10 +8549,12 @@ async fn rollback_managed_worktree_after_startup_failure(
     if peer_in_use {
         return;
     }
+    let custody = startup_state.begin_git_worktree_removal(Path::new(&rollback.record.root));
     let outcome = crate::managed_worktree::rollback_unused_worktree(
         &rollback.parent_ws,
         &rollback.record,
         &rollback.base_oid,
+        custody.clone(),
     )
     .await;
     let _projection = startup_state
@@ -8790,6 +8802,7 @@ async fn create_session_workflow(
         Ok(admitted) => admitted,
         Err(err) => {
             rollback_provisioned_worktree_if_present(
+                &state,
                 &workspace_ctx.parent_path,
                 provisioned_worktree.as_ref(),
             )

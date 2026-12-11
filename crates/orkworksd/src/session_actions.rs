@@ -176,7 +176,11 @@ impl SessionApplication {
                 )
             };
 
-        let outcome = inspect_and_remove_managed_worktree(&workspace_path, &wt_record).await;
+        let custody = self
+            .state
+            .begin_git_worktree_removal(Path::new(&wt_record.root));
+        let outcome =
+            inspect_and_remove_managed_worktree(&workspace_path, &wt_record, custody.clone()).await;
 
         let projection = {
             let _projection = self
@@ -524,6 +528,13 @@ impl SessionApplication {
             WorktreeCleanupStep::None
         };
 
+        let custody = match &worktree_step {
+            WorktreeCleanupStep::RunOffLock { record, .. } => Some(
+                self.state
+                    .begin_git_worktree_removal(Path::new(&record.root)),
+            ),
+            _ => None,
+        };
         let cleanup_result: Option<(ManagedWorktreeRecord, CleanupOutcome)> = match worktree_step {
             WorktreeCleanupStep::NotReady => return Ok(None),
             WorktreeCleanupStep::None => None,
@@ -539,7 +550,12 @@ impl SessionApplication {
             } => {
                 // Run Git status/remove strictly off locks (reservation prevents
                 // concurrent organization mutations on this session).
-                let outcome = inspect_and_remove_managed_worktree(&workspace_path, &record).await;
+                let outcome = inspect_and_remove_managed_worktree(
+                    &workspace_path,
+                    &record,
+                    custody.as_ref().expect("admitted cleanup custody").clone(),
+                )
+                .await;
                 Some((record, outcome))
             }
         };
@@ -655,6 +671,10 @@ impl SessionApplication {
                 // behavior: do not let the live mirror resurrect that record.
                 deleted = result.is_ok() || !ws.metadata.session_file_exists(id);
                 if deleted {
+                    self.state.invalidate_git_location(
+                        id,
+                        crate::git_changes_owner::LocationChange::Incarnation,
+                    );
                     sessions.remove(id);
                 }
                 if let Err(error) = result {

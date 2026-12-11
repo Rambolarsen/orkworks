@@ -735,12 +735,20 @@ async fn retention_cleanup_once_with_close_wait(
                                 "retention: failed to delete expired archived session"
                             );
                             if error.record_removed {
+                                state.invalidate_git_location(
+                                    &fresh_meta.id,
+                                    crate::git_changes_owner::LocationChange::Incarnation,
+                                );
                                 sessions.remove(&fresh_meta.id);
                                 all_deleted.push(fresh_meta.id);
                                 changed = true;
                             }
                             continue;
                         }
+                        state.invalidate_git_location(
+                            &fresh_meta.id,
+                            crate::git_changes_owner::LocationChange::Incarnation,
+                        );
                         sessions.remove(&fresh_meta.id);
                         all_deleted.push(fresh_meta.id);
                         changed = true;
@@ -842,13 +850,22 @@ async fn execute_closed_worktree_auto_archive(
         (reservation, step)
     };
 
+    let custody = match &cleanup_step {
+        Some(Ok((_, record))) => {
+            Some(state.begin_git_worktree_removal(std::path::Path::new(&record.root)))
+        }
+        _ => None,
+    };
     let cleanup = match cleanup_step {
         None => None,
         Some(Err(outcome)) => Some((outcome.status(), outcome.note())),
         Some(Ok((workspace_path, wt))) => {
-            let outcome =
-                crate::managed_worktree::inspect_and_remove_managed_worktree(&workspace_path, &wt)
-                    .await;
+            let outcome = crate::managed_worktree::inspect_and_remove_managed_worktree(
+                &workspace_path,
+                &wt,
+                custody.as_ref().expect("admitted cleanup custody").clone(),
+            )
+            .await;
             Some((outcome.status(), outcome.note()))
         }
     };
@@ -1073,15 +1090,24 @@ async fn try_finish_active_auto_archive(
         }
     };
 
+    let custody = match &step {
+        ActiveWorktreeCleanup::RunOffLock(_, record) => {
+            Some(state.begin_git_worktree_removal(std::path::Path::new(&record.root)))
+        }
+        _ => None,
+    };
     let cleanup = match step {
         ActiveWorktreeCleanup::NotReady => return None,
         ActiveWorktreeCleanup::Abort => return Some(false),
         ActiveWorktreeCleanup::None => None,
         ActiveWorktreeCleanup::Blocked(outcome) => Some((outcome.status(), outcome.note())),
         ActiveWorktreeCleanup::RunOffLock(workspace_path, wt) => {
-            let outcome =
-                crate::managed_worktree::inspect_and_remove_managed_worktree(&workspace_path, &wt)
-                    .await;
+            let outcome = crate::managed_worktree::inspect_and_remove_managed_worktree(
+                &workspace_path,
+                &wt,
+                custody.as_ref().expect("admitted cleanup custody").clone(),
+            )
+            .await;
             Some((outcome.status(), outcome.note()))
         }
     };

@@ -183,8 +183,6 @@ pub(crate) struct GitContextCache {
     entries: HashMap<PathBuf, CachedGitContext>,
     in_flight: HashMap<PathBuf, Weak<OnceLock<git::GitContext>>>,
     generation: u64,
-    pub(crate) changes: Arc<std::sync::Mutex<crate::git_changes::CaptureStore>>,
-    pub(crate) changes_busy: Arc<std::sync::atomic::AtomicBool>,
     pub(crate) changes_owner: Arc<std::sync::Mutex<crate::git_changes_owner::GitChangesOwner>>,
 }
 
@@ -280,8 +278,6 @@ impl GitContextCache {
         self.entries.clear();
         self.in_flight.clear();
         self.generation = self.generation.wrapping_add(1);
-        self.changes = Default::default();
-        self.changes_busy = Default::default();
         self.changes_owner.lock().unwrap().invalidate_workspace();
     }
 }

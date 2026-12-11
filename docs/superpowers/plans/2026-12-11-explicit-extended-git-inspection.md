@@ -146,6 +146,17 @@ transition before off-lock mutation and settle final organization state
 without holding capture fence during I/O. A removed managed root can be
 shared by more than one retained subject. Plain archive/favorite/restore
 without effective authority change is not a location transition.
+The managed-removal guard is also retained by actual mutating blocking
+stages and the existing supervised Git process owner, not just the
+awaiting caller, so cancellation does not release custody early or change
+the existing process cancellation policy. New capture admission is busy
+while any removal is pending before its root can be resolved; existing
+matching witnesses are invalidated. A genuinely unconfirmed mutation
+cleanup quarantines the matching root for this sidecar lifetime; a second
+distinct unresolved root uses the bounded global unavailable fallback.
+No automatic recovery claim or persisted authority is introduced.
+Registered startup rollback is covered; internal pre-record provisioning
+failure concerns a new, not-yet-registered worktree.
 Dormant SQL organization adapters are not the live production owner;
 do not extend the scope to them. Revalidate exact current source in the
 existing resolver on every status/file result and bind the owner

@@ -368,12 +368,7 @@ pub(crate) async fn report_harness_session_from_local_relay(
 
 fn store_authenticated_reported_cwd(state: &AppState, id: &str, cwd: Option<&str>) {
     if let Some(cwd) = cwd.filter(|cwd| !cwd.trim().is_empty()) {
-        state
-            .peon
-            .reported_cwd
-            .write()
-            .unwrap()
-            .insert(id.to_string(), cwd.to_string());
+        state.set_git_reported_cwd(id, cwd.to_string());
     }
 }
 
