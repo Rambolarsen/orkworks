@@ -166,3 +166,54 @@ no observer diagnostic (two narrow test callback allowances document the
 library's fixed error signature); docs build passed 2,365/2,365, 22 OKF
 and nine generic AHP tests passed, desktop type-check passed, unchanged
 reporter tests passed 57/59. No full-green local claim.
+
+
+## Hosted Windows readiness packet — 2026-12-11
+
+Local native qualification remains blocked: the preparation tool context is
+not an elevated Windows administrator and has no available disposable-VM
+tooling. The [refreshed candidate receipt](https://github.com/Rambolarsen/orkworks/issues/2495#issuecomment-7612300282)
+pins the candidate and proposes a hosted transport-only trial. Do not start a
+host merely because a hosted runner is disposable.
+
+The manual `Windows AHP runner readiness` workflow is the preparation step, not
+the native transport trial. It requires a separate owner-authorized dispatch
+of an exact revision on `main`, from the repository owner, on a GitHub-hosted
+Windows 2025 x64 runner, with one attempt and a ten-minute job ceiling. There
+is no checkout, action dependency, repository permission, secret input,
+account creation, firewall mutation, archive extraction, or downloaded executable launch.
+It downloads only the following fixed official archives into an owned
+temporary directory, verifies byte length and SHA-256, then removes them:
+
+| VS Code 1.149.0, commit `fd90a6deb021003d28f232fd2199a70348aa3d28` | Bytes | SHA-256 |
+| --- | ---: | --- |
+| [Standalone CLI ZIP](https://vscode.download.prss.microsoft.com/dbazure/download/stable/fd90a6deb021003d28f232fd2199a70348aa3d28/vscode_cli_win32_x64_cli.zip) | 6,847,519 | `18da48bb6bfb57bccada04524b34b9d8bbffe9528be2850ee19f6a506541a2d9` |
+| [Server ZIP](https://vscode.download.prss.microsoft.com/dbazure/download/stable/fd90a6deb021003d28f232fd2199a70348aa3d28/vscode-server-win32-x64.zip) | 207,764,044 | `476864183a9c72b3683e7f5461f95cc6f028e70bd55cbea6e99bcf1a71db75b4` |
+
+The sole success receipt is `AHP_RUNNER_READINESS`: revision, image/OS,
+architecture, administrator and local-user/firewall command availability,
+firewall service/profile state, verified archive digests and explicit
+`isolationVerified: false` / `nativeHostStarted: false`. A skipped job or
+missing receipt is not readiness evidence. No retries or alternative versions.
+The workflow has not been dispatched.
+
+[GitHub's hosted-runner reference](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
+describes Windows job identities as administrators. Command availability and
+enabled firewall profiles are not proof that a separate ordinary user's
+traffic is confined; in particular,
+[Windows Firewall's local-user matching contract](https://learn.microsoft.com/en-us/powershell/module/netsecurity/new-netfirewallrule#-localuser)
+alone does not qualify all traffic of a launched process tree.
+
+Before preparing a runnable native trial, review an exact containment design
+for a fresh ordinary identity, clean profile/registry/server/cache/COPILOT_HOME,
+no inherited runner or account credentials, verified loopback-only network
+access for the entire owned host process tree after staging, and bounded
+cleanup. Do not restrict the Actions control plane or change the preparation
+machine's policy. A whole-guest offline environment is an alternative if
+per-identity confinement cannot be established. The pinned CLI's update
+supervisor must not be allowed to substitute a build. The future trial is
+limited to one owned launch, rejected synthetic invalid token, exact 1.1.0
+root initialization and empty catalogue, disconnect/reconnect with another
+empty catalogue, unsubscribe and shutdown. No model, sign-in, session
+creation or product wiring. Freeze and review that packet separately before
+any native dispatch; readiness alone does not qualify native observation.

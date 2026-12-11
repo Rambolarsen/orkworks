@@ -1,0 +1,102 @@
+name: Windows AHP runner readiness
+
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Exact owner-authorized readiness revision on main
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: ahp-runner-readiness
+  cancel-in-progress: false
+
+jobs:
+  readiness:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'Rambolarsen/orkworks' &&
+      github.actor == 'Rambolarsen' &&
+      github.triggering_actor == 'Rambolarsen' &&
+      github.ref == 'refs/heads/main' &&
+      github.run_attempt == 1
+    runs-on: windows-2025
+    timeout-minutes: 10
+    env:
+      EXPECTED_REVISION: ${{ inputs.revision }}
+    steps:
+      - name: Verify runner capabilities and candidate archives without execution
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_SHA -cne $env:EXPECTED_REVISION -or
+              $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              $env:RUNNER_OS -cne 'Windows' -or
+              $env:RUNNER_ARCH -cne 'X64' -or
+              [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64') {
+            throw 'Unexpected readiness revision or runner.'
+          }
+
+          $principal = [Security.Principal.WindowsPrincipal]::new(
+            [Security.Principal.WindowsIdentity]::GetCurrent())
+          $os = Get-CimInstance Win32_OperatingSystem
+          $profiles = @(Get-NetFirewallProfile -PolicyStore ActiveStore)
+          $record = [ordered]@{
+            revision = $env:GITHUB_SHA
+            imageVersion = $env:ImageVersion
+            osVersion = $os.Version
+            osArchitecture = $env:RUNNER_ARCH
+            runnerAdministrator = $principal.IsInRole(
+              [Security.Principal.WindowsBuiltInRole]::Administrator)
+            localUserCommandAvailable = $null -ne (Get-Command New-LocalUser -ErrorAction SilentlyContinue)
+            firewallRuleCommandAvailable = $null -ne (Get-Command New-NetFirewallRule -ErrorAction SilentlyContinue)
+            firewallServiceRunning = (Get-Service MpsSvc).Status -eq 'Running'
+            allFirewallProfilesEnabled = $profiles.Count -eq 3 -and
+              @($profiles | Where-Object { $_.Enabled -ne 'True' }).Count -eq 0
+            candidateCommit = 'fd90a6deb021003d28f232fd2199a70348aa3d28'
+            archives = @()
+            isolationVerified = $false
+            nativeHostStarted = $false
+          }
+
+          # The entire archive digest binds every member to the previously
+          # inspected candidate. Do not extract or invoke any downloaded file.
+          $base = 'https://vscode.download.prss.microsoft.com/dbazure/download/stable/' +
+            $record.candidateCommit
+          $pins = @(
+            @{
+              name = 'vscode_cli_win32_x64_cli.zip'
+              size = 6847519
+              sha256 = '18da48bb6bfb57bccada04524b34b9d8bbffe9528be2850ee19f6a506541a2d9'
+            },
+            @{
+              name = 'vscode-server-win32-x64.zip'
+              size = 207764044
+              sha256 = '476864183a9c72b3683e7f5461f95cc6f028e70bd55cbea6e99bcf1a71db75b4'
+            }
+          )
+          $root = Join-Path $env:RUNNER_TEMP ('ahp-readiness-' + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $root | Out-Null
+          try {
+            foreach ($pin in $pins) {
+              $path = Join-Path $root $pin.name
+              & curl.exe --disable --fail --silent --show-error --proto '=https' --connect-timeout 15 --max-time 180 --max-filesize $pin.size --output $path "$base/$($pin.name)"
+              if ($LASTEXITCODE -ne 0) { throw 'Pinned archive download failed.' }
+              $size = (Get-Item -LiteralPath $path).Length
+              $sha = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+              if ($size -ne $pin.size -or $sha -cne $pin.sha256) {
+                throw 'Pinned archive integrity mismatch.'
+              }
+              $record.archives += @{ name = $pin.name; size = $size; sha256 = $sha }
+            }
+          } finally {
+            foreach ($pin in $pins) {
+              $path = Join-Path $root $pin.name
+              if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
+            }
+            Remove-Item -LiteralPath $root
+          }
+          Write-Output ('AHP_RUNNER_READINESS=' + ($record | ConvertTo-Json -Depth 4 -Compress))
