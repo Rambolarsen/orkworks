@@ -5808,6 +5808,75 @@ if (process.versions.electron) {
           await evaluate(`fixture.output(String.fromCharCode(27) + ']11;?' + String.fromCharCode(7))`);
           assert.equal(await evaluate('fixture.runtime().unavailable'), true);
           assert.equal(await evaluate('fixture.input.length'), inputBeforeOutOfOrder);
+        } else if (scenario === 'terminal-warm-browse-fit') {
+          const fittedGrid = '(() => {const h=fixture.runtime(), size=h?.fitAddon.proposeDimensions();return !!size && h.terminal.cols===size.cols && h.terminal.rows===size.rows})()';
+          await waitFor('fixture.runtime()?.terminal.element?.isConnected');
+          await waitFor(fittedGrid);
+          await evaluate('fixture.originalRuntime=fixture.runtime();fixture.originalSocket=fixture.originalRuntime.ws;fixture.originalGrid=[fixture.originalRuntime.terminal.cols,fixture.originalRuntime.terminal.rows];fixture.select("other")');
+          await waitFor('fixture.activeSessionId==="other" && fixture.runtime()?.terminal.element?.isConnected');
+          // Change the pane while the first, already-open terminal is detached.
+          await win.setContentSize(1080,700);
+          await waitFor('document.getElementById("sessions-list") && '+fittedGrid);
+          await evaluate(`(() => {
+            const h=fixture.originalRuntime;
+            fixture.attachObservations=0;fixture.immediateFits=0;fixture.detachedFits=0;
+            fixture.focusFits=0;fixture.holdBackgroundFits=true;
+            let attaching=false, focusing=false;
+            // Make immediate Enter deterministic even if observers deliver early.
+            document.addEventListener('focusin', event=>{
+              if(event.target!==h.terminal.textarea) return;
+              focusing=true;queueMicrotask(()=>focusing=false);
+            },true);
+            const observe=h.resizeObserver.observe.bind(h.resizeObserver);
+            h.resizeObserver.observe=(...args)=>{
+              fixture.attachObservations++;attaching=true;
+              // Observer delivery and queued fit frames occur after this turn.
+              queueMicrotask(()=>attaching=false);
+              return observe(...args);
+            };
+            const fit=h.fitAddon.fit.bind(h.fitAddon);
+            h.fitAddon.fit=(...args)=>{
+              if(attaching) fixture.immediateFits++;
+              if(focusing) fixture.focusFits++;
+              if(!h.wrapper.isConnected || h.wrapper.style.display==='none') fixture.detachedFits++;
+              if(fixture.holdBackgroundFits && !attaching && !focusing) return;
+              return fit(...args);
+            };
+            const list=document.getElementById('sessions-list');list.focus();
+            list.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp',bubbles:true,cancelable:true}));
+          })()`);
+          await waitFor('fixture.activeSessionId==="coding" && fixture.originalRuntime.wrapper.isConnected && fixture.attachObservations===1');
+          assert.equal(await evaluate('fixture.immediateFits'),0,'warm list-focused browsing skips the synchronous attach fit');
+          assert.equal(await evaluate('fixture.runtime()===fixture.originalRuntime && fixture.runtime().ws===fixture.originalSocket && fixture.socketCount===2'),true,'warm browse reuses the terminal and socket');
+          assert.equal(await evaluate('document.activeElement.id'),'sessions-list');
+          assert.equal(await evaluate(fittedGrid),false,'the selected warm terminal still has its previous grid with background fits held');
+          await evaluate('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}))');
+          await waitFor('fixture.runtime()?.terminal.textarea===document.activeElement');
+          // Hidden fixture windows update activeElement but do not dispatch
+          // native focus events. Exercise that event path without stealing OS focus.
+          await evaluate('if(!document.hasFocus()) document.activeElement.dispatchEvent(new FocusEvent("focusin",{bubbles:true}))');
+          assert.equal(await evaluate('fixture.focusFits'),1,'terminal focus fits before any background fit');
+          assert.equal(await evaluate(fittedGrid),true,'the newly focused terminal has its current grid');
+          await evaluate('fixture.holdBackgroundFits=false');
+          assert.ok(await evaluate('fixture.runtime().terminal.cols!==fixture.originalGrid[0]'),'the settled selected terminal fits the resized pane');
+          await evaluate('fixture.entryGrid=[fixture.runtime().terminal.cols,fixture.runtime().terminal.rows];fixture.select("other")');
+          await waitFor('fixture.activeSessionId==="other" && fixture.runtime()?.terminal.element?.isConnected');
+          await win.setContentSize(1300,700);
+          await waitFor(fittedGrid);
+          // Clicking a row is also list-focused browsing, not entering the terminal.
+          await evaluate('document.querySelector("[data-session-id=coding] .session-row-select").click()');
+          await waitFor('fixture.activeSessionId==="coding" && fixture.originalRuntime.wrapper.isConnected && fixture.attachObservations===2');
+          assert.equal(await evaluate('fixture.immediateFits'),0,'list-focused click also skips the synchronous attach fit');
+          assert.equal(await evaluate('document.activeElement.id'),'sessions-list');
+          await waitFor(fittedGrid);
+          assert.ok(await evaluate('fixture.runtime().terminal.cols!==fixture.entryGrid[0]'),'the selected terminal refits after layout even without entering it');
+          await evaluate('fixture.select("other")');
+          await waitFor('fixture.activeSessionId==="other" && fixture.runtime()?.terminal.element?.isConnected');
+          await evaluate('fixture.runtime().terminal.focus();fixture.select("coding")');
+          await waitFor('fixture.activeSessionId==="coding" && fixture.originalRuntime.wrapper.isConnected && fixture.attachObservations===3');
+          assert.equal(await evaluate('fixture.immediateFits'),1,'unfocused programmatic attachment retains immediate fit');
+          assert.equal(await evaluate('fixture.detachedFits'),0,'detached terminals are never fitted by stale work');
+          assert.equal(await evaluate('fixture.socketCount'),2);
         } else if (scenario === 'terminal-renderer-lifecycle') {
           // Only this scenario needs diagnostics; the headless replay image
           // intentionally includes only its own fixture dependencies.
@@ -6038,7 +6107,7 @@ if (process.versions.electron) {
   const { tmpdir } = await import('node:os');
   const { join, resolve } = await import('node:path');
   const { build } = await import('esbuild');
-  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-card-inbox','recommendation-evidence-detail','recommendation-outcome-history','recommendation-action-dismiss','recommendation-action-dismiss-failed','app-review-branch-documents','app-review-round-trip','jump-to-session','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','app-skills-picker','app-workspace-picker-connecting','app-workspace-hook-notice','app-session-attention-alerts','app-session-auto-archive-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-active-save-queue','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-replay-cancel','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','app-creation-draft-recovery','app-creation-draft-late','app-creation-draft-budget','app-creation-draft-selection','app-creation-draft-predispatch','app-creation-draft-invalid','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-browse','session-attention-filter','terminal-copy-context-menu','terminal-launch-color','terminal-renderer-lifecycle','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','document-offline-switch','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
+  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-card-inbox','recommendation-evidence-detail','recommendation-outcome-history','recommendation-action-dismiss','recommendation-action-dismiss-failed','app-review-branch-documents','app-review-round-trip','jump-to-session','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','app-skills-picker','app-workspace-picker-connecting','app-workspace-hook-notice','app-session-attention-alerts','app-session-auto-archive-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-active-save-queue','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-replay-cancel','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','app-creation-draft-recovery','app-creation-draft-late','app-creation-draft-budget','app-creation-draft-selection','app-creation-draft-predispatch','app-creation-draft-invalid','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-browse','session-attention-filter','terminal-copy-context-menu','terminal-launch-color','terminal-warm-browse-fit','terminal-renderer-lifecycle','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','document-offline-switch','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
     const require = createRequire(import.meta.url);
     const root = fileURLToPath(new URL('../', import.meta.url));
     const directory = mkdtempSync(join(tmpdir(), 'orkworks-shell-'));
