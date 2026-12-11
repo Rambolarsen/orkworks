@@ -11,7 +11,6 @@ use crate::session_archive::{ManagedWorktreeCleanupStatus, SessionState};
 use crate::session_projection::SessionProjection;
 use crate::test_support::{
     open_plan_token, test_app_state_with_workspace, test_session_info, test_session_metadata,
-    FakeHome,
 };
 use axum::{
     extract::{Path as AxumPath, State},
@@ -48,6 +47,18 @@ fn init_repo(dir: &Path) -> git2::Oid {
     oid
 }
 
+fn assert_fixture_worktree(root: &Path, worktree: &Path) {
+    // The record stores the Git CLI representation (not Windows verbatim paths).
+    let managed_root = git_cli_path(&fs::canonicalize(root.join(".orkworks/worktrees")).unwrap());
+    assert!(worktree != managed_root && worktree.starts_with(&managed_root));
+}
+
+fn missing_fixture_program(root: &Path, name: &str) -> String {
+    let path = root.join(name);
+    assert!(!path.exists());
+    path.to_string_lossy().into_owned()
+}
+
 fn desktop_headers(token: &str) -> HeaderMap {
     let mut headers = HeaderMap::new();
     headers.insert(
@@ -72,14 +83,36 @@ fn env_filter_strips_managed_worktree_markers_case_insensitively() {
 
 #[tokio::test]
 async fn create_session_requires_desktop_token_for_new_worktree_and_rolls_back_on_spawn_failure() {
+    let Some(tmp) = isolated_managed_fixture_root(
+        "create_session_requires_desktop_token_for_new_worktree_and_rolls_back_on_spawn_failure",
+        true,
+    )
+    .await
+    else {
+        return;
+    };
     let _token = open_plan_token::set("desktop-wt-token").await;
-    let tmp = tempfile::tempdir().unwrap();
-    let _fake_home = FakeHome::set(tmp.path());
-    let workspace = tmp.path().join("repo");
+    let workspace = tmp.as_path().join("repo");
     fs::create_dir_all(&workspace).unwrap();
     init_repo(&workspace);
 
     let state = test_app_state_with_workspace(&workspace);
+    state
+        .harness_store
+        .mutate(&state.harness_catalog, |document| {
+            document
+                .overrides
+                .entry("generic-shell".into())
+                .or_default()
+                .launch = Some(crate::harness::definition::LaunchPatch {
+                kind: Some("command-template".into()),
+                command: Some(missing_fixture_program(&tmp, "nonexistent-shell")),
+                args: Some(vec![]),
+                ..Default::default()
+            });
+            Ok(())
+        })
+        .unwrap();
 
     // 1) Branch endpoint reports eligible with defaultRef = "main".
     let branches_resp = get_workspace_git_branches(State(state.clone())).await;
@@ -127,7 +160,7 @@ async fn create_session_requires_desktop_token_for_new_worktree_and_rolls_back_o
         .mutate(&state.harness_catalog, |document| {
             let patch = document.overrides.entry("opencode".into()).or_default();
             patch.launch = Some(crate::harness::definition::LaunchPatch {
-                command: Some("orkworks-nonexistent-binary-for-wt-rollback".into()),
+                command: Some(missing_fixture_program(&tmp, "nonexistent-opencode")),
                 ..Default::default()
             });
             Ok(())
@@ -155,6 +188,7 @@ async fn create_session_requires_desktop_token_for_new_worktree_and_rolls_back_o
     assert_eq!(json["status"], "creating");
     let session_id = json["id"].as_str().unwrap().to_owned();
     let wt_root = PathBuf::from(json["managedWorktree"]["root"].as_str().unwrap());
+    assert_fixture_worktree(&tmp, &wt_root);
     let wt_branch = json["managedWorktree"]["branch"]
         .as_str()
         .unwrap()
@@ -205,15 +239,22 @@ async fn create_session_requires_desktop_token_for_new_worktree_and_rolls_back_o
 
 #[tokio::test]
 async fn active_managed_worktree_pins_worktree_binding_against_agent_patches() {
-    let tmp = tempfile::tempdir().unwrap();
-    let _fake_home = FakeHome::set(tmp.path());
-    let workspace = tmp.path().join("repo");
+    let Some(tmp) = isolated_managed_fixture_root(
+        "active_managed_worktree_pins_worktree_binding_against_agent_patches",
+        true,
+    )
+    .await
+    else {
+        return;
+    };
+    let workspace = tmp.as_path().join("repo");
     fs::create_dir_all(&workspace).unwrap();
     init_repo(&workspace);
 
     let provisioned = provision_managed_worktree(&workspace, "main", Some("pinned"))
         .await
         .unwrap();
+    assert_fixture_worktree(&tmp, Path::new(&provisioned.record.root));
     let state = test_app_state_with_workspace(&workspace);
     let mut meta = test_session_metadata(
         "pinned-session",
@@ -291,10 +332,16 @@ async fn active_managed_worktree_pins_worktree_binding_against_agent_patches() {
 
 #[tokio::test]
 async fn archive_retry_and_post_removal_resume_changes_and_review_fail_closed() {
+    let Some(tmp) = isolated_managed_fixture_root(
+        "archive_retry_and_post_removal_resume_changes_and_review_fail_closed",
+        true,
+    )
+    .await
+    else {
+        return;
+    };
     let _token = open_plan_token::set("desktop-retry-token").await;
-    let tmp = tempfile::tempdir().unwrap();
-    let _fake_home = FakeHome::set(tmp.path());
-    let workspace = tmp.path().join("repo");
+    let workspace = tmp.as_path().join("repo");
     fs::create_dir_all(&workspace).unwrap();
     init_repo(&workspace);
 
@@ -302,10 +349,22 @@ async fn archive_retry_and_post_removal_resume_changes_and_review_fail_closed() 
         .await
         .unwrap();
     let wt_root = PathBuf::from(&provisioned.record.root);
+    assert_fixture_worktree(&tmp, &wt_root);
     // Make worktree dirty with an untracked file.
     fs::write(wt_root.join("wip.txt"), "uncommitted\n").unwrap();
 
     let state = test_app_state_with_workspace(&workspace);
+    state
+        .harness_store
+        .mutate(&state.harness_catalog, |document| {
+            document.overrides.entry("codex".into()).or_default().launch =
+                Some(crate::harness::definition::LaunchPatch {
+                    command: Some(missing_fixture_program(&tmp, "nonexistent-codex")),
+                    ..Default::default()
+                });
+            Ok(())
+        })
+        .unwrap();
     let mut meta = test_session_metadata(
         "managed-1",
         "Managed 1",
@@ -469,9 +528,15 @@ async fn archive_retry_and_post_removal_resume_changes_and_review_fail_closed() 
 
 #[tokio::test]
 async fn delete_removes_clean_worktree_and_preserves_dirty_worktree_with_structured_notice() {
-    let tmp = tempfile::tempdir().unwrap();
-    let _fake_home = FakeHome::set(tmp.path());
-    let workspace = tmp.path().join("repo");
+    let Some(tmp) = isolated_managed_fixture_root(
+        "delete_removes_clean_worktree_and_preserves_dirty_worktree_with_structured_notice",
+        true,
+    )
+    .await
+    else {
+        return;
+    };
+    let workspace = tmp.as_path().join("repo");
     fs::create_dir_all(&workspace).unwrap();
     init_repo(&workspace);
 
@@ -482,6 +547,7 @@ async fn delete_removes_clean_worktree_and_preserves_dirty_worktree_with_structu
         .await
         .unwrap();
     let clean_root = PathBuf::from(&clean.record.root);
+    assert_fixture_worktree(&tmp, &clean_root);
     let clean_meta = test_session_metadata(
         "del-clean",
         "Clean Delete",
@@ -530,6 +596,7 @@ async fn delete_removes_clean_worktree_and_preserves_dirty_worktree_with_structu
         .await
         .unwrap();
     let dirty_root = PathBuf::from(&dirty.record.root);
+    assert_fixture_worktree(&tmp, &dirty_root);
     fs::write(dirty_root.join(".env.local"), "TOKEN=secret\n").unwrap();
     let dirty_meta = test_session_metadata(
         "del-dirty",
@@ -589,9 +656,15 @@ async fn delete_removes_clean_worktree_and_preserves_dirty_worktree_with_structu
 
 #[tokio::test]
 async fn archive_and_auto_archive_refuse_cleanup_while_another_live_session_uses_worktree() {
-    let tmp = tempfile::tempdir().unwrap();
-    let _fake_home = FakeHome::set(tmp.path());
-    let workspace = tmp.path().join("repo");
+    let Some(tmp) = isolated_managed_fixture_root(
+        "archive_and_auto_archive_refuse_cleanup_while_another_live_session_uses_worktree",
+        true,
+    )
+    .await
+    else {
+        return;
+    };
+    let workspace = tmp.as_path().join("repo");
     fs::create_dir_all(&workspace).unwrap();
     init_repo(&workspace);
 
@@ -599,6 +672,7 @@ async fn archive_and_auto_archive_refuse_cleanup_while_another_live_session_uses
         .await
         .unwrap();
     let wt_root = PathBuf::from(&prov.record.root);
+    assert_fixture_worktree(&tmp, &wt_root);
 
     let state = test_app_state_with_workspace(&workspace);
     let closed_meta = test_session_metadata(
@@ -678,10 +752,16 @@ async fn archive_and_auto_archive_refuse_cleanup_while_another_live_session_uses
 
 #[tokio::test]
 async fn degraded_worktree_hooks_disable_active_work_hook_for_pty_fallback() {
+    let Some(tmp) = isolated_managed_fixture_root(
+        "degraded_worktree_hooks_disable_active_work_hook_for_pty_fallback",
+        true,
+    )
+    .await
+    else {
+        return;
+    };
     let _token = open_plan_token::set("desktop-degraded-hook-token").await;
-    let tmp = tempfile::tempdir().unwrap();
-    let _fake_home = FakeHome::set(tmp.path());
-    let workspace = tmp.path().join("repo");
+    let workspace = tmp.as_path().join("repo");
     fs::create_dir_all(&workspace).unwrap();
     let initial_oid = init_repo(&workspace);
 
@@ -717,7 +797,7 @@ async fn degraded_worktree_hooks_disable_active_work_hook_for_pty_fallback() {
     let parent_ctx = crate::harness::integration::IntegrationContext {
         workspace: &workspace,
         workspace_metadata: None,
-        orkworks_root: &tmp.path().join(".orkworks"),
+        orkworks_root: &tmp.as_path().join(".orkworks"),
         enabled: true,
         detected_tool: None,
         reporter_assets: &assets,
@@ -736,7 +816,7 @@ async fn degraded_worktree_hooks_disable_active_work_hook_for_pty_fallback() {
         .mutate(&state.harness_catalog, |document| {
             let patch = document.overrides.entry("claude-code".into()).or_default();
             patch.launch = Some(crate::harness::definition::LaunchPatch {
-                command: Some("orkworks-nonexistent-claude-for-hook-fallback-test".into()),
+                command: Some(missing_fixture_program(&tmp, "nonexistent-claude")),
                 ..Default::default()
             });
             Ok(())
@@ -762,6 +842,10 @@ async fn degraded_worktree_hooks_disable_active_work_hook_for_pty_fallback() {
         .unwrap();
     let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     let session_id = json["id"].as_str().unwrap().to_owned();
+    assert_fixture_worktree(
+        &tmp,
+        Path::new(json["managedWorktree"]["root"].as_str().unwrap()),
+    );
     assert!(
         json["managedWorktree"]["hookNote"]
             .as_str()

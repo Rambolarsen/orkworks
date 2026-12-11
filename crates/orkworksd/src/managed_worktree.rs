@@ -2577,6 +2577,157 @@ pub(crate) fn other_live_session_uses_worktree(
     false
 }
 
+// Bound once, only by the exact high-level integration fixture's child.
+// Never change the OS home resolver or share a root across ordinary tests.
+#[cfg(test)]
+static MANAGED_FIXTURE_HOME: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+#[cfg(test)]
+pub(crate) fn managed_fixture_home() -> Option<&'static Path> {
+    MANAGED_FIXTURE_HOME.get().map(PathBuf::as_path)
+}
+
+#[cfg(test)]
+/// Run only this fixture in an exact-test process with private Git and
+/// HOME state. Its synthetic repository and reporter roots are never
+/// resolved through the installation's managed-worktree directory.
+async fn isolated_managed_fixture_root(test: &str, integration: bool) -> Option<PathBuf> {
+    use crate::test_support::FakeHome;
+
+    let module = if integration {
+        "managed_worktree::integration_tests"
+    } else {
+        "managed_worktree::tests"
+    };
+    let name = format!("{module}::{test}");
+    const CHILD: &str = "ORKWORKS_MANAGED_HOOK_FIXTURE_CHILD";
+    const RESTORED: &str = "managed worktree fixture home restored";
+    const PREFIX: &str = "orkworks-managed-hook-";
+    if let Some(child_test) = std::env::var_os(CHILD) {
+        assert_eq!(child_test, name.as_str());
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        assert_eq!(home.parent(), Some(std::env::temp_dir().as_path()));
+        assert!(home
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with(PREFIX));
+        let unrelated = tempfile::tempdir().unwrap();
+        let failure = std::panic::catch_unwind(|| {
+            let _home = FakeHome::set(unrelated.path());
+            panic!("intentional unrelated managed hook fixture failure");
+        });
+        assert_eq!(
+            failure.unwrap_err().downcast_ref::<&str>().copied(),
+            Some("intentional unrelated managed hook fixture failure")
+        );
+        assert_eq!(std::env::var_os("HOME").as_deref(), Some(home.as_os_str()));
+
+        // libgit2 does not honor all Git CLI configuration variables.
+        // SAFETY: this exact-test child has no other tests or Git callers;
+        // this runs before opening a repository or starting Git work.
+        for level in [
+            git2::ConfigLevel::System,
+            git2::ConfigLevel::Global,
+            git2::ConfigLevel::XDG,
+            git2::ConfigLevel::ProgramData,
+        ] {
+            unsafe { git2::opts::set_search_path(level, &home.join("empty-git")) }.unwrap();
+        }
+        // Scope the root binding to these exact high-level test children.
+        // The low-level cases continue to pass their explicit roots directly.
+        if integration {
+            MANAGED_FIXTURE_HOME.set(home.clone()).unwrap();
+            assert_eq!(
+                crate::workspace_runtime::orkworks_worktrees_root(),
+                Some(home.join(".orkworks/worktrees"))
+            );
+            let reporters = crate::harness_integration_application::reporter_assets().unwrap();
+            assert_eq!(reporters.stable_dir, home.join(".orkworks/hook-scripts"));
+            assert_eq!(
+                crate::harness::integration::default_reporter_path(),
+                Some(
+                    reporters.stable_dir.join(
+                        crate::harness::integrations::ReporterPlatform::current().asset_name()
+                    )
+                )
+            );
+        }
+        println!("{RESTORED}");
+        return Some(home);
+    }
+
+    let home = tempfile::Builder::new().prefix(PREFIX).tempdir().unwrap();
+    let empty = home.path().join("empty-git");
+    fs::create_dir(&empty).unwrap();
+    let config = home.path().join("empty.gitconfig");
+    fs::write(&config, "").unwrap();
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    // No inherited repository routing, Git config overrides or hooks.
+    for (key, _) in std::env::vars_os() {
+        if key
+            .to_string_lossy()
+            .to_ascii_uppercase()
+            .starts_with("GIT_")
+        {
+            command.env_remove(key);
+        }
+    }
+    command
+        .args(["--exact", &name, "--nocapture"])
+        .current_dir(home.path())
+        .env(CHILD, &name)
+        .env("HOME", home.path())
+        .env("XDG_CONFIG_HOME", home.path().join("xdg"))
+        .env("GIT_CONFIG_GLOBAL", &config)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_TEMPLATE_DIR", &empty)
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "core.hooksPath")
+        .env("GIT_CONFIG_VALUE_0", &empty);
+    #[cfg(windows)]
+    command
+        .env("USERPROFILE", home.path())
+        .env("APPDATA", home.path().join("appdata"))
+        .env("LOCALAPPDATA", home.path().join("localappdata"))
+        .env_remove("HOMEDRIVE")
+        .env_remove("HOMEPATH");
+
+    // The outer deadline bounds the fixture process. On Unix, inner Git
+    // probes use their own process groups and deadlines; an abrupt outer
+    // termination cannot guarantee cleanup of those separate groups.
+    let service = probe_process::ProbeService::new().unwrap();
+    let (output, ok) = service
+        .run_allowing_failure(
+            &mut command,
+            ProbePolicy {
+                max_bytes: MAX_GIT_OUTPUT_BYTES,
+                reject_overflow: true,
+                require_success: false,
+            },
+            Duration::from_secs(180),
+        )
+        .await
+        .expect("bounded exact managed worktree child");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let restored = stdout.contains(RESTORED);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let poisoned = stderr.contains("PoisonError");
+    // Keep only a numeric source location, never raw child stderr or paths.
+    let fixture_line = stderr
+        .lines()
+        .filter_map(|line| {
+            let (_, location) = line.rsplit_once("managed_worktree_tests.rs:")?;
+            location.split(':').next()?.parse::<u32>().ok()
+        })
+        .last();
+    assert!(
+        ok && restored && stdout.contains("test result: ok. 1 passed; 0 failed;"),
+        "isolated managed worktree fixture {test} failed (home restored: {restored}, poison error: {poisoned}, fixture line: {fixture_line:?})"
+    );
+    None
+}
+
 #[cfg(test)]
 #[path = "managed_worktree_tests.rs"]
 mod integration_tests;
@@ -2585,112 +2736,6 @@ mod integration_tests;
 mod tests {
     use super::*;
     use crate::harness::integrations::ReporterPlatform;
-    use crate::test_support::FakeHome;
-
-    /// Run only this fixture in an exact-test process with private Git and
-    /// HOME state. Its synthetic repository and reporter roots are never
-    /// resolved through the installation's managed-worktree directory.
-    async fn isolated_managed_hook_root(test: &str) -> Option<PathBuf> {
-        const CHILD: &str = "ORKWORKS_MANAGED_HOOK_FIXTURE_CHILD";
-        const RESTORED: &str = "managed hook fixture home restored";
-        const PREFIX: &str = "orkworks-managed-hook-";
-        if let Some(child_test) = std::env::var_os(CHILD) {
-            assert_eq!(child_test, test);
-            let home = PathBuf::from(std::env::var_os("HOME").unwrap());
-            assert_eq!(home.parent(), Some(std::env::temp_dir().as_path()));
-            assert!(home
-                .file_name()
-                .unwrap()
-                .to_string_lossy()
-                .starts_with(PREFIX));
-            let unrelated = tempfile::tempdir().unwrap();
-            let failure = std::panic::catch_unwind(|| {
-                let _home = FakeHome::set(unrelated.path());
-                panic!("intentional unrelated managed hook fixture failure");
-            });
-            assert_eq!(
-                failure.unwrap_err().downcast_ref::<&str>().copied(),
-                Some("intentional unrelated managed hook fixture failure")
-            );
-            assert_eq!(std::env::var_os("HOME").as_deref(), Some(home.as_os_str()));
-
-            // libgit2 does not honor all Git CLI configuration variables.
-            // SAFETY: this exact-test child has no other tests or Git callers;
-            // this runs before opening a repository or starting Git work.
-            for level in [
-                git2::ConfigLevel::System,
-                git2::ConfigLevel::Global,
-                git2::ConfigLevel::XDG,
-                git2::ConfigLevel::ProgramData,
-            ] {
-                unsafe { git2::opts::set_search_path(level, &home.join("empty-git")) }.unwrap();
-            }
-            println!("{RESTORED}");
-            return Some(home);
-        }
-
-        let home = tempfile::Builder::new().prefix(PREFIX).tempdir().unwrap();
-        let empty = home.path().join("empty-git");
-        fs::create_dir(&empty).unwrap();
-        let config = home.path().join("empty.gitconfig");
-        fs::write(&config, "").unwrap();
-        let name = format!("managed_worktree::tests::{test}");
-        let mut command = Command::new(std::env::current_exe().unwrap());
-        // No inherited repository routing, Git config overrides or hooks.
-        for (key, _) in std::env::vars_os() {
-            if key
-                .to_string_lossy()
-                .to_ascii_uppercase()
-                .starts_with("GIT_")
-            {
-                command.env_remove(key);
-            }
-        }
-        command
-            .args(["--exact", &name, "--nocapture"])
-            .current_dir(home.path())
-            .env(CHILD, test)
-            .env("HOME", home.path())
-            .env("XDG_CONFIG_HOME", home.path().join("xdg"))
-            .env("GIT_CONFIG_GLOBAL", &config)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_TEMPLATE_DIR", &empty)
-            .env("GIT_CONFIG_COUNT", "1")
-            .env("GIT_CONFIG_KEY_0", "core.hooksPath")
-            .env("GIT_CONFIG_VALUE_0", &empty);
-        #[cfg(windows)]
-        command
-            .env("USERPROFILE", home.path())
-            .env("APPDATA", home.path().join("appdata"))
-            .env("LOCALAPPDATA", home.path().join("localappdata"))
-            .env_remove("HOMEDRIVE")
-            .env_remove("HOMEPATH");
-
-        // The outer deadline bounds the fixture process. On Unix, inner Git
-        // probes use their own process groups and deadlines; an abrupt outer
-        // termination cannot guarantee cleanup of those separate groups.
-        let service = probe_process::ProbeService::new().unwrap();
-        let (output, ok) = service
-            .run_allowing_failure(
-                &mut command,
-                ProbePolicy {
-                    max_bytes: MAX_GIT_OUTPUT_BYTES,
-                    reject_overflow: true,
-                    require_success: false,
-                },
-                Duration::from_secs(180),
-            )
-            .await
-            .expect("bounded exact managed hook child");
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let restored = stdout.contains(RESTORED);
-        let poisoned = String::from_utf8_lossy(&output.stderr).contains("PoisonError");
-        assert!(
-            ok && restored && stdout.contains("test result: ok. 1 passed; 0 failed;"),
-            "isolated managed hook fixture {test} failed (home restored: {restored}, poison error: {poisoned})"
-        );
-        None
-    }
 
     fn init_git_repo_with_commit(dir: &Path, initial_branch: &str) -> git2::Oid {
         let repo = git2::Repository::init(dir).unwrap();
@@ -2910,8 +2955,9 @@ mod tests {
 
     #[tokio::test]
     async fn hook_reconciliation_installs_ignored_hooks_and_degrades_on_unignored_or_tracked() {
-        let Some(tmp) = isolated_managed_hook_root(
+        let Some(tmp) = isolated_managed_fixture_root(
             "hook_reconciliation_installs_ignored_hooks_and_degrades_on_unignored_or_tracked",
+            false,
         )
         .await
         else {
@@ -3027,8 +3073,9 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn tracked_codex_hook_is_reused_when_owned_and_degraded_without_editing_when_foreign() {
-        let Some(tmp) = isolated_managed_hook_root(
+        let Some(tmp) = isolated_managed_fixture_root(
             "tracked_codex_hook_is_reused_when_owned_and_degraded_without_editing_when_foreign",
+            false,
         )
         .await
         else {
@@ -3153,8 +3200,9 @@ mod tests {
     #[tokio::test]
     async fn cleanup_protects_env_and_edited_hooks_but_allows_disposable_caches_and_prunes_missing()
     {
-        let Some(tmp) = isolated_managed_hook_root(
+        let Some(tmp) = isolated_managed_fixture_root(
             "cleanup_protects_env_and_edited_hooks_but_allows_disposable_caches_and_prunes_missing",
+            false,
         )
         .await
         else {
@@ -3697,8 +3745,9 @@ mod tests {
 
     #[tokio::test]
     async fn cleanup_restores_managed_hooks_when_locked_worktree_removal_fails() {
-        let Some(tmp) = isolated_managed_hook_root(
+        let Some(tmp) = isolated_managed_fixture_root(
             "cleanup_restores_managed_hooks_when_locked_worktree_removal_fails",
+            false,
         )
         .await
         else {

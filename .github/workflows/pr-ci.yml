@@ -571,6 +571,12 @@ jobs:
             "managed_worktree::tests::hook_reconciliation_installs_ignored_hooks_and_degrades_on_unignored_or_tracked",
             "managed_worktree::tests::cleanup_protects_env_and_edited_hooks_but_allows_disposable_caches_and_prunes_missing",
             "managed_worktree::tests::cleanup_restores_managed_hooks_when_locked_worktree_removal_fails",
+            "managed_worktree::integration_tests::create_session_requires_desktop_token_for_new_worktree_and_rolls_back_on_spawn_failure",
+            "managed_worktree::integration_tests::active_managed_worktree_pins_worktree_binding_against_agent_patches",
+            "managed_worktree::integration_tests::archive_retry_and_post_removal_resume_changes_and_review_fail_closed",
+            "managed_worktree::integration_tests::delete_removes_clean_worktree_and_preserves_dirty_worktree_with_structured_notice",
+            "managed_worktree::integration_tests::archive_and_auto_archive_refuse_cleanup_while_another_live_session_uses_worktree",
+            "managed_worktree::integration_tests::degraded_worktree_hooks_disable_active_work_hook_for_pty_fallback",
             "harness::integrations::tests::report_harness_event_ps1_rejects_array_lifecycle_sources",
             "harness::integrations::tests::report_harness_event_ps1_native_scalar_success_fallback_and_secret_exclusion",
             "harness::integrations::tests::report_harness_event_ps1_plan_path_mode_uses_native_paths_and_only_the_plan_route",
@@ -803,6 +809,16 @@ jobs:
           managed_worktree::tests::hook_reconciliation_installs_ignored_hooks_and_degrades_on_unignored_or_tracked
           managed_worktree::tests::cleanup_protects_env_and_edited_hooks_but_allows_disposable_caches_and_prunes_missing
           managed_worktree::tests::cleanup_restores_managed_hooks_when_locked_worktree_removal_fails
+      - name: Test isolated managed-worktree session fixtures
+        run: >-
+          cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd
+          -- --exact
+          managed_worktree::integration_tests::create_session_requires_desktop_token_for_new_worktree_and_rolls_back_on_spawn_failure
+          managed_worktree::integration_tests::active_managed_worktree_pins_worktree_binding_against_agent_patches
+          managed_worktree::integration_tests::archive_retry_and_post_removal_resume_changes_and_review_fail_closed
+          managed_worktree::integration_tests::delete_removes_clean_worktree_and_preserves_dirty_worktree_with_structured_notice
+          managed_worktree::integration_tests::archive_and_auto_archive_refuse_cleanup_while_another_live_session_uses_worktree
+          managed_worktree::integration_tests::degraded_worktree_hooks_disable_active_work_hook_for_pty_fallback
       - name: Run Windows NTFS repository identity probes
         run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd repository_identity::platform::windows_tests -- --include-ignored
       - name: Test PowerShell hook lifecycle source validation
