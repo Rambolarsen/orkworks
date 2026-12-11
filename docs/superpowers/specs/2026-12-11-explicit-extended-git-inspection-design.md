@@ -4,16 +4,16 @@ title: Explicit extended Uncommitted inspection
 description: Proposed opt-in longer read-only capture and cooperative cancellation, retaining the ordinary five-second capture and object validation.
 tags: [orkworks, git, windows, capture, qualification, product-design]
 status: draft
-workflow_status: proposed
+workflow_status: accepted
 ---
 
 # Explicit extended Uncommitted inspection
 
 Proposal for [#2989](https://github.com/Rambolarsen/orkworks/issues/2989).
 This is a product-contract review, not an accepted specification or
-implementation. The owner must approve the concrete scope before even
-test-only capture changes. Production protocol and activation remain
-separate gates.
+implementation. The owner approved Phase A test-only feasibility and native qualification
+on 2026-12-11. Production protocol, accepted specification change and
+activation remain separate gates.
 
 ## Why this decision is needed
 
@@ -254,9 +254,9 @@ genuinely complete empty results remain distinct.
 
 ## Qualification plan and approval boundaries
 
-**Phase A — test-only feasibility, requested decision now**
+**Phase A — owner-approved test-only feasibility**
 
-After owner approval of this concrete proposal, introduce the minimal
+Introduce the minimal
 test-only serial budget/control seam in the actual capture path.
 Keep the existing normal path available and unchanged by default.
 No new route, renderer action, shipping mode, specification amendment
@@ -332,3 +332,111 @@ No activation follows from this proposal or test-only measurements.
 
 If the owner does not accept the explicit longer operation, retain the
 current truthful partial/unknown contract and leave #2989 open.
+
+## Phase A native feasibility evidence (2026-12-11)
+
+The **direct-capture qualification gate passed**; owner acceptance of the
+measured editing interference and worker occupancy, Phase B implementation,
+and later activation are still pending. These are test-only results, not a
+claim that an authenticated job or the desktop action is implemented.
+
+Windows 10.0.26300.0, Rust 1.100.0, Git 2.56.1.windows.2, source based on
+`9d94ba0545dcb374593dfc3c260c9a72a420feb4`.
+The same final source was compiled in native debug and optimized release.
+The ignored manual test
+`git_changes::tests::windows_explicit_extended_native_qualification`
+was run sequentially for each `ORKWORKS_EXTENDED_QUALIFY_CASE` value
+`size,layout,state,round` in both profiles; no competing build was run.
+Round 0 and 2 are dirty, round 1 is clean. Each case creates three
+independent disposable fixture clones of verified index size and storage
+layout: an ordinary pair, an extended pair, and a separate ordinary-stop
+then fresh extended sequence on the same fixture. Independent pair order
+alternates by round. Existing attribute/ignore rules and nested generated
+text files are exercised; dirty fixtures have staged plus unstaged changes,
+another modified file and an untracked file. No user repository is written
+or repacked. First-touch is not independently verified cold; no cache eviction,
+antivirus changes or controlled host-load assumptions were made.
+The preliminary runs used an earlier harness and are not counted here.
+
+Times below are seconds from the test admission through return and scratch
+cleanup, rounded to two decimal places. C = complete with verified expected
+result, P = explicitly partial, U = unavailable. OF/OS are independent
+ordinary first/subsequent captures, EF/ES independent extended
+first/subsequent captures, and SO/SE the separate same-subject ordinary
+stop and fresh extended capture. These are observations, not a latency
+guarantee.
+
+| Profile | Files | Layout | State | Round | OF | OS | EF | ES | SO | SE |
+| --- | ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| debug | 2995 | loose | dirty | 0 | 5.21 U | 5.05 U | 22.38 C | 1.75 C | 5.10 P | 13.76 C |
+| debug | 2995 | loose | clean | 1 | 5.32 P | 5.07 U | 29.22 C | 2.05 C | 5.26 U | 20.88 C |
+| debug | 2995 | loose | dirty | 2 | 5.15 U | 5.05 U | 18.09 C | 1.50 C | 5.06 P | 10.45 C |
+| debug | 2995 | packed | dirty | 0 | 5.07 U | 4.95 C | 14.13 C | 1.28 C | 5.07 U | 4.65 C |
+| debug | 2995 | packed | clean | 1 | 5.09 P | 5.05 U | 8.58 C | 1.17 C | 5.01 P | 4.28 C |
+| debug | 2995 | packed | dirty | 2 | 5.06 U | 2.63 C | 9.59 C | 1.04 C | 5.06 U | 2.26 C |
+| debug | 4403 | loose | dirty | 0 | 5.25 P | 5.07 U | 40.59 C | 2.47 C | 5.12 P | 23.94 C |
+| debug | 4403 | loose | clean | 1 | 5.36 U | 5.02 P | 41.56 C | 3.49 C | 5.02 P | 29.28 C |
+| debug | 4403 | loose | dirty | 2 | 5.41 U | 5.08 U | 47.05 C | 3.31 C | 5.14 P | 16.78 C |
+| debug | 4403 | packed | dirty | 0 | 5.08 P | 5.06 U | 18.99 C | 1.89 C | 5.08 U | 9.77 C |
+| debug | 4403 | packed | clean | 1 | 5.06 P | 5.06 U | 17.46 C | 2.18 C | 5.08 P | 12.89 C |
+| debug | 4403 | packed | dirty | 2 | 5.07 U | 5.05 U | 14.59 C | 1.60 C | 5.07 U | 8.43 C |
+| release | 2995 | loose | dirty | 0 | 5.18 U | 5.07 U | 28.08 C | 1.55 C | 5.07 P | 15.42 C |
+| release | 2995 | loose | clean | 1 | 5.07 P | 5.04 U | 20.59 C | 1.52 C | 5.17 U | 14.95 C |
+| release | 2995 | loose | dirty | 2 | 5.15 P | 5.04 P | 19.66 C | 1.48 C | 5.05 P | 9.96 C |
+| release | 2995 | packed | dirty | 0 | 5.06 U | 4.41 C | 10.33 C | 0.95 C | 5.07 U | 4.21 C |
+| release | 2995 | packed | clean | 1 | 5.06 U | 5.03 P | 8.32 C | 1.06 C | 5.05 U | 4.56 C |
+| release | 2995 | packed | dirty | 2 | 5.05 U | 1.60 C | 8.57 C | 0.87 C | 5.05 U | 2.14 C |
+| release | 4403 | loose | dirty | 0 | 5.23 P | 5.05 U | 35.80 C | 2.36 C | 5.16 U | 35.86 C |
+| release | 4403 | loose | clean | 1 | 5.02 P | 5.01 P | 32.18 C | 2.37 C | 5.32 P | 36.70 C |
+| release | 4403 | loose | dirty | 2 | 5.05 P | 5.04 U | 25.72 C | 1.87 C | 5.12 P | 20.42 C |
+| release | 4403 | packed | dirty | 0 | 5.07 U | 5.05 U | 24.30 C | 1.80 C | 5.08 P | 9.22 C |
+| release | 4403 | packed | clean | 1 | 5.06 U | 5.04 U | 13.72 C | 1.65 C | 5.07 U | 14.83 C |
+| release | 4403 | packed | dirty | 2 | 5.05 U | 5.03 P | 14.57 C | 1.38 C | 5.15 P | 7.19 C |
+
+- All 24 cases exited successfully: 144 actual capture observations,
+  72 extended complete (48 dirty with the expected three files, 24 clean
+  with zero). Complete captures match exact expected paths, statuses,
+  addition/deletion totals, known patch lines, and normalized full patch
+  parity within the case. No extended time stop, cancellation or partial
+  result. All 144 captures verified private scratch absent on return.
+- All 48 required ordinary first/sequence captures reproduced a typed
+  time stop from the actual source budget reason, not inferred from
+  elapsed time or notice text (23 partial, 25 unavailable). The ordinary
+  subsequent passes yielded 4 complete known results, 5 partial and 15
+  unavailable; 20 of those had a typed time stop.
+- Independent extended first-touch ranged 8.324–47.051 s, subsequent
+  0.869–3.487 s. Same-subject fresh captures after an ordinary stop
+  ranged 2.140–36.697 s, not a substitute for the independent first-touch
+  series. All met the fixed 60-second test-admission budget through cleanup.
+- Measured simultaneous ancestor-directory custody (from all pins acquired
+  to their release boundary) was 8.271–46.616 s on independent extended
+  first-touch, 0.819–3.323 s on subsequent passes and 2.077–36.621 s in
+  the sequence. This is a lower bound, not a measurement of each handle's
+  complete lifetime. A deterministic cancellation test also observed
+  a nested directory rename fail while its native visit held custody;
+  the directory and file could be renamed after return. Extended use
+  can therefore interfere with editing operations for tens of seconds
+  and occupy the proposed sole worker for the capture interval, potentially
+  longer during an uninterruptible native operation. No hard interruption
+  or harmless-editing promise is implied.
+- Focused `git_changes` tests in both profiles: 30 passed, 0 failed,
+  one manual qualification test ignored per profile. The deterministic
+  tests check the unchanged five-second path at an aged admission, one
+  60-second clock that cannot be reset by local stopwatches, rejection
+  before scanning when expired, continued candidate and oversized-input
+  limits, typed time versus non-time outcome, cooperative cancellation
+  during an actual native visit, scratch removal and subsequent normal
+  capture recovery. The initial aged-admission test failed before the
+  test-only seam was added, then passed.
+- The test-only budget/control is not reachable in a non-test build.
+  The production budget, authority, comparison and input/object limits
+  have not been changed. The observed native capture clock excludes
+  the not-yet-implemented authenticated job admission, subject resolver,
+  operation publication, observation lease and desktop transport.
+  These must still be qualified under Phase B, including end-to-end
+  elapsed time and lifecycle races.
+
+The owner decision is whether to accept the measured pinned-directory
+interference and sole-worker occupancy for an explicit, bounded, cancellable
+operation, then approve Phase B. Passing this test-only timing gate does
+not establish end-to-end qualification or authorize shipping.

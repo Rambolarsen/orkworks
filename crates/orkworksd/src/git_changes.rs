@@ -6,6 +6,231 @@ use std::{
     path::{Component, Path},
     time::{Duration, Instant},
 };
+/// Keep the ordinary deadline expression unchanged; the longer mode exists
+/// only inside the explicitly selected Windows unit-test probe.
+#[inline]
+pub(crate) fn capture_time_exceeded(start: Instant) -> bool {
+    #[cfg(all(test, windows))]
+    if let Some(exceeded) = extended_probe::check(start) {
+        return exceeded;
+    }
+    start.elapsed() > Duration::from_secs(5)
+}
+
+#[cfg(all(test, windows))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProbeStop {
+    Time,
+    Cancelled,
+}
+
+#[cfg(all(test, windows))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProbeFsStop {
+    Candidate,
+    Clock,
+}
+
+#[cfg(all(test, windows))]
+mod extended_probe {
+    use super::{Duration, Instant, ProbeFsStop, ProbeStop};
+    use std::{
+        cell::RefCell,
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        },
+    };
+
+    struct Control {
+        longer: bool,
+        admission: Instant,
+        cancel: Arc<AtomicBool>,
+        observed: Option<ProbeStop>,
+        fs_stop: Option<ProbeFsStop>,
+        scratch: Option<std::path::PathBuf>,
+        root_custody: Option<Duration>,
+        first_visit: Option<Box<dyn FnOnce()>>,
+    }
+
+    thread_local! {
+        static CONTROL: RefCell<Option<Control>> = const { RefCell::new(None) };
+    }
+
+    fn reason(control: &Control) -> Option<ProbeStop> {
+        if control.observed == Some(ProbeStop::Cancelled) || control.cancel.load(Ordering::Acquire)
+        {
+            Some(ProbeStop::Cancelled)
+        } else if control.admission.elapsed() >= Duration::from_secs(60) {
+            Some(ProbeStop::Time)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn run<T>(
+        longer: bool,
+        admission: Instant,
+        cancel: Arc<AtomicBool>,
+        first_visit: Option<Box<dyn FnOnce()>>,
+        operation: impl FnOnce() -> T,
+    ) -> T {
+        CONTROL.with(|slot| {
+            assert!(slot.borrow().is_none(), "nested capture probe");
+            *slot.borrow_mut() = Some(Control {
+                longer,
+                admission,
+                cancel,
+                observed: None,
+                fs_stop: None,
+                scratch: None,
+                root_custody: None,
+                first_visit,
+            });
+        });
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                CONTROL.with(|slot| {
+                    slot.borrow_mut().take();
+                });
+            }
+        }
+        let _reset = Reset;
+        operation()
+    }
+
+    pub(super) fn check(local_start: Instant) -> Option<bool> {
+        CONTROL.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            let control = slot.as_mut()?;
+            let stop = if control.longer {
+                reason(control)
+            } else {
+                (local_start.elapsed() > Duration::from_secs(5)).then_some(ProbeStop::Time)
+            };
+            if stop.is_some() {
+                control.observed = stop;
+            }
+            Some(stop.is_some())
+        })
+    }
+
+    pub(super) fn current_stop() -> Option<ProbeStop> {
+        CONTROL.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            let control = slot.as_mut()?;
+            if !control.longer {
+                return None;
+            }
+            let stop = reason(control);
+            if stop.is_some() {
+                control.observed = stop;
+            }
+            stop
+        })
+    }
+
+    pub(super) fn observed() -> Option<ProbeStop> {
+        CONTROL.with(|slot| slot.borrow().as_ref().and_then(|control| control.observed))
+    }
+
+    // probe_stop records an observed clock/cancel condition, not an
+    // exclusive cause. Record traversal's actual selected limit separately.
+    pub(super) fn note_fs_stop(candidate: bool) {
+        CONTROL.with(|slot| {
+            if let Some(control) = slot.borrow_mut().as_mut() {
+                control.fs_stop.get_or_insert(if candidate {
+                    ProbeFsStop::Candidate
+                } else {
+                    ProbeFsStop::Clock
+                });
+            }
+        });
+    }
+
+    pub(super) fn note_scratch(path: &std::path::Path) {
+        CONTROL.with(|slot| {
+            if let Some(control) = slot.borrow_mut().as_mut() {
+                control.scratch = Some(path.to_owned());
+            }
+        });
+    }
+
+    pub(super) fn finish_evidence() -> (Option<ProbeFsStop>, Option<bool>, Option<Duration>) {
+        CONTROL.with(|slot| {
+            let slot = slot.borrow();
+            let control = slot.as_ref().expect("active probe");
+            (
+                control.fs_stop,
+                control
+                    .scratch
+                    .as_ref()
+                    .map(|path| path.try_exists().is_ok_and(|exists| !exists)),
+                control.root_custody,
+            )
+        })
+    }
+
+    pub(super) fn custody_start() -> Option<Instant> {
+        CONTROL.with(|slot| slot.borrow().is_some().then(Instant::now))
+    }
+
+    pub(super) fn custody_finished(start: Instant) {
+        CONTROL.with(|slot| {
+            if let Some(control) = slot.borrow_mut().as_mut() {
+                control.root_custody = Some(start.elapsed());
+            }
+        });
+    }
+
+    pub(super) fn visit_checkpoint() {
+        let hook = CONTROL.with(|slot| {
+            slot.borrow_mut()
+                .as_mut()
+                .and_then(|control| control.first_visit.take())
+        });
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
+pub(crate) fn extended_probe_checkpoint() -> Result<(), String> {
+    match extended_probe::current_stop() {
+        Some(ProbeStop::Cancelled) => Err("Inspection cancelled (test-only).".into()),
+        Some(ProbeStop::Time) => {
+            Err("Extended capture time budget exhausted; comparison unavailable.".into())
+        }
+        None => Ok(()),
+    }
+}
+
+#[cfg(all(test, windows))]
+pub(crate) fn extended_probe_note_fs_stop(candidate: bool) {
+    extended_probe::note_fs_stop(candidate);
+}
+
+#[cfg(all(test, windows))]
+pub(crate) struct ProbeRootCustody(Option<Instant>);
+
+#[cfg(all(test, windows))]
+impl Drop for ProbeRootCustody {
+    fn drop(&mut self) {
+        if let Some(start) = self.0 {
+            extended_probe::custody_finished(start);
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
+// Measured after all ancestor pins are acquired and before their release:
+// a lower bound on the total root pin lifetime.
+pub(crate) fn extended_probe_root_custody() -> ProbeRootCustody {
+    ProbeRootCustody(extended_probe::custody_start())
+}
+
 pub const INPUT_LIMIT: usize = 1024 * 1024;
 const PATCH_LIMIT: usize = 256 * 1024;
 const TOTAL_LIMIT: usize = 4 * 1024 * 1024;
@@ -127,6 +352,14 @@ pub(crate) struct CaptureDiagnostics {
     pub(crate) partial_reasons: Vec<BudgetReason>,
     pub(crate) failure_stage: Option<CaptureStage>,
     pub(crate) failure_reason: Option<BudgetReason>,
+    #[cfg(windows)]
+    pub(crate) probe_stop: Option<ProbeStop>,
+    #[cfg(windows)]
+    pub(crate) probe_fs_stop: Option<ProbeFsStop>,
+    #[cfg(windows)]
+    pub(crate) probe_scratch_removed: Option<bool>,
+    #[cfg(windows)]
+    pub(crate) probe_root_custody: Option<Duration>,
 }
 #[cfg(test)]
 impl CaptureDiagnostics {
@@ -177,7 +410,7 @@ pub fn bases(cwd: &Path) -> Result<Bases, String> {
     let mut refs = Vec::new();
     let mut limited = false;
     for entry in repo.references().map_err(err)? {
-        if refs.len() == 500 || start.elapsed() > Duration::from_secs(5) {
+        if refs.len() == 500 || capture_time_exceeded(start) {
             limited = true;
             break;
         }
@@ -229,7 +462,7 @@ fn tree_files(
         let mut budget_reason = None;
         let walk_result = tree.walk(git2::TreeWalkMode::PreOrder, |prefix, e| {
             let over_count = out.len() >= CANDIDATES;
-            let over_time = start.elapsed() > Duration::from_secs(5);
+            let over_time = capture_time_exceeded(start);
             if over_count || over_time {
                 failure = Some("Repository exceeds inspection traversal budget.");
                 #[cfg(test)]
@@ -384,6 +617,8 @@ fn mirror_control_inputs(
         ("core.attributesfile", "global-attributes"),
         ("core.excludesfile", "global-excludes"),
     ] {
+        #[cfg(all(test, windows))]
+        extended_probe_checkpoint()?;
         let original = global_control_path(config, key);
         let data = if let Some(path) = original {
             crate::git_changes_fs::metadata_file(&if path.is_absolute() {
@@ -405,6 +640,8 @@ fn mirror_control_inputs(
             .map_err(err)?;
     }
     for name in ["attributes", "exclude"] {
+        #[cfg(all(test, windows))]
+        extended_probe_checkpoint()?;
         if let Some(data) =
             crate::git_changes_fs::metadata_file(&repo.commondir().join("info").join(name))
                 .map_err(err)?
@@ -513,6 +750,8 @@ impl<'a> CaptureSets<'a> {
                 if ![0o100644, 0o100755].contains(mode) {
                     return Err("Unsupported indexed Git control file.".into());
                 }
+                #[cfg(all(test, windows))]
+                extended_probe_checkpoint()?;
                 let data = blob(repo, *id, *mode)?;
                 control_size += data.len();
                 if control_size > 4 * 1024 * 1024 {
@@ -625,7 +864,7 @@ impl Staging<'_> {
         new: Result<Option<(Vec<u8>, i32)>, String>,
     ) -> Result<(), String> {
         let sets = self.sets;
-        if sets.start.elapsed() > Duration::from_secs(5) {
+        if capture_time_exceeded(sets.start) {
             #[cfg(test)]
             {
                 self.failure_reason = Some(BudgetReason::CompareTimeBudget);
@@ -690,7 +929,7 @@ fn compare_branch(
 ) -> Result<(), String> {
     let paths: HashSet<_> = sets.old.keys().chain(target.keys()).cloned().collect();
     for p in paths {
-        if sets.start.elapsed() > Duration::from_secs(5) {
+        if capture_time_exceeded(sets.start) {
             #[cfg(test)]
             {
                 staging.failure_reason = Some(BudgetReason::CompareTimeBudget);
@@ -734,7 +973,7 @@ impl WalkCells {
     fn over(&self, start: Instant) -> bool {
         self.count.set(self.count.get() + 1);
         let over_count = self.count.get() > CANDIDATES;
-        let over_time = start.elapsed() > Duration::from_secs(5);
+        let over_time = capture_time_exceeded(start);
         if !over_count && !over_time {
             return false;
         }
@@ -767,6 +1006,8 @@ fn visit_worktree_entry(
     seen_modules: &mut HashSet<String>,
     entry: crate::git_changes_fs::Entry,
 ) -> bool {
+    #[cfg(all(test, windows))]
+    extended_probe::visit_checkpoint();
     if cells.over(sets.start) {
         return false;
     }
@@ -889,6 +1130,8 @@ fn compare_submodule_states(
     seen_modules: &HashSet<String>,
 ) -> Result<(), String> {
     for path in &sets.gitlinks {
+        #[cfg(all(test, windows))]
+        extended_probe_checkpoint()?;
         if seen_modules.contains(path) {
             continue;
         }
@@ -932,6 +1175,8 @@ fn compare_remaining_staged(
         .into_iter()
         .collect();
     for path in remaining {
+        #[cfg(all(test, windows))]
+        extended_probe_checkpoint()?;
         if let Some((id, mode, true)) = sets.stage0.get(&path) {
             if sets.old.get(&path) == Some(&(*id, *mode)) {
                 continue;
@@ -1231,7 +1476,7 @@ fn render_changes(
     let mut output = 0;
     for (i, delta) in diff.deltas().enumerate() {
         let over_files = files.len() >= 500;
-        let over_time = start.elapsed() > Duration::from_secs(5);
+        let over_time = capture_time_exceeded(start);
         if over_files || over_time {
             staging.partial = true;
             #[cfg(test)]
@@ -1368,7 +1613,7 @@ fn enumerate_branch_commits(
     let mut commits = Vec::new();
     let mut limited = false;
     for item in walk {
-        if start.elapsed() > Duration::from_secs(5) {
+        if capture_time_exceeded(start) {
             limited = true;
             break;
         }
@@ -1430,6 +1675,60 @@ fn capture_commit_with_start(
         &mut diagnostics,
     );
     (result, diagnostics)
+}
+
+#[cfg(all(test, windows))]
+fn capture_probe(
+    cwd: &Path,
+    admission: Instant,
+    longer: bool,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    first_visit: Option<Box<dyn FnOnce()>>,
+) -> (Result<Capture, String>, CaptureDiagnostics) {
+    extended_probe::run(longer, admission, cancel, first_visit, || {
+        let (mut result, mut diagnostics) = match extended_probe_checkpoint() {
+            Ok(()) => {
+                capture_commit_with_start(cwd, Comparison::Uncommitted, None, None, admission)
+            }
+            Err(error) => (Err(error), CaptureDiagnostics::default()),
+        };
+        // The inner capture has returned, including scratch/handle cleanup.
+        // Verify private scratch removal before the final admission check.
+        (
+            diagnostics.probe_fs_stop,
+            diagnostics.probe_scratch_removed,
+            diagnostics.probe_root_custody,
+        ) = extended_probe::finish_evidence();
+        // Cancellation must never publish a result. A complete result that
+        // missed the admission deadline is not a qualifying complete result.
+        if longer {
+            match extended_probe::current_stop() {
+                Some(ProbeStop::Cancelled) => {
+                    result = Err("Inspection cancelled (test-only).".into())
+                }
+                Some(ProbeStop::Time) if result.as_ref().is_ok_and(|capture| !capture.partial) => {
+                    result = Err(
+                        "Extended capture time budget exhausted; comparison unavailable.".into(),
+                    );
+                }
+                _ => {}
+            }
+        }
+        diagnostics.probe_stop = extended_probe::observed();
+        if let Ok(capture) = &mut result {
+            capture.diagnostics = diagnostics.clone();
+        }
+        (result, diagnostics)
+    })
+}
+
+#[cfg(all(test, windows))]
+fn capture_extended_probe(
+    cwd: &Path,
+    admission: Instant,
+    cancel: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> (Result<Capture, String>, CaptureDiagnostics) {
+    capture_probe(cwd, admission, true, cancel.clone(), None)
 }
 
 pub fn capture_commit(
@@ -1502,6 +1801,8 @@ fn capture_commit_inner(
     diagnostics.record_stage(CaptureStage::Open, stage_start.elapsed());
     #[cfg(test)]
     let stage_start = Instant::now();
+    #[cfg(all(test, windows))]
+    extended_probe_checkpoint()?;
     let (head_id, head_tree) = match resolve_head(&repo) {
         Ok(head) => head,
         Err(error) => {
@@ -1517,6 +1818,8 @@ fn capture_commit_inner(
     diagnostics.record_stage(CaptureStage::ResolveHead, stage_start.elapsed());
     #[cfg(test)]
     let stage_start = Instant::now();
+    #[cfg(all(test, windows))]
+    extended_probe_checkpoint()?;
     let (baseline, base_oid, baseline_id) = match select_baseline(
         &repo,
         cwd,
@@ -1572,6 +1875,8 @@ fn capture_commit_inner(
     };
     #[cfg(test)]
     let stage_start = Instant::now();
+    #[cfg(all(test, windows))]
+    extended_probe_checkpoint()?;
     let tree_result = (|| -> Result<(Option<String>, TreeFiles, TreeFiles), String> {
         if let Some(ref chosen) = selected_commit {
             let oid = Oid::from_str(&chosen.oid).map_err(err)?;
@@ -1633,7 +1938,11 @@ fn capture_commit_inner(
     };
     #[cfg(test)]
     let stage_start = Instant::now();
+    #[cfg(all(test, windows))]
+    extended_probe_checkpoint()?;
     let temp = tempfile::tempdir().map_err(err)?;
+    #[cfg(all(test, windows))]
+    extended_probe::note_scratch(temp.path());
     let scratch = match Repository::init(temp.path()).map_err(err) {
         Ok(scratch) => scratch,
         Err(error) => {
@@ -1649,6 +1958,8 @@ fn capture_commit_inner(
     diagnostics.record_stage(CaptureStage::ScratchInit, stage_start.elapsed());
     #[cfg(test)]
     let stage_start = Instant::now();
+    #[cfg(all(test, windows))]
+    extended_probe_checkpoint()?;
     if let Err(error) =
         mirror_control_inputs(&repo, &scratch, &worktree, &repo.config().map_err(err)?)
     {
@@ -1663,6 +1974,8 @@ fn capture_commit_inner(
     diagnostics.record_stage(CaptureStage::MirrorControls, stage_start.elapsed());
     #[cfg(test)]
     let stage_start = Instant::now();
+    #[cfg(all(test, windows))]
+    extended_probe_checkpoint()?;
     let sets = match CaptureSets::new(&repo, &scratch, &worktree, comparison, start, old) {
         Ok(sets) => sets,
         Err(error) => {
@@ -1676,6 +1989,8 @@ fn capture_commit_inner(
     };
     #[cfg(test)]
     diagnostics.record_stage(CaptureStage::CaptureSets, stage_start.elapsed());
+    #[cfg(all(test, windows))]
+    extended_probe_checkpoint()?;
     let mut staging = Staging::new(&sets)?;
     #[cfg(test)]
     let stage_start = Instant::now();
@@ -1705,6 +2020,8 @@ fn capture_commit_inner(
     }
     #[cfg(test)]
     let stage_start = Instant::now();
+    #[cfg(all(test, windows))]
+    extended_probe_checkpoint()?;
     let (files, patches) = match render_changes(&mut staging) {
         Ok(rendered) => rendered,
         Err(error) => {
@@ -1837,6 +2154,428 @@ mod tests {
             capture.notice
         );
         capture
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn explicit_extended_capture_accepts_aged_admission_without_changing_normal_budget() {
+        let d = init();
+        std::fs::write(d.path().join("a.txt"), "changed\n").unwrap();
+        let admission = Instant::now().checked_sub(Duration::from_secs(6)).unwrap();
+        let (ordinary, diagnostics) =
+            capture_commit_with_start(d.path(), Comparison::Uncommitted, None, None, admission);
+        assert!(ordinary.is_err(), "ordinary aged capture must stop");
+        assert_eq!(
+            diagnostics.failure_reason,
+            Some(BudgetReason::TreeWalkTimeBudget)
+        );
+
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (extended, diag) = capture_extended_probe(d.path(), admission, &cancel);
+        let extended =
+            extended.unwrap_or_else(|err| panic!("extended capture failed: {err}; {diag:?}"));
+        assert!(!extended.partial);
+        assert_eq!(extended.files.len(), 1);
+        assert_eq!(extended.files[0].path, "a.txt");
+        assert_eq!(extended.files[0].status, "Modified");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn extended_capture_keeps_one_admission_clock_and_explicit_stop_type() {
+        use std::sync::{atomic::AtomicBool, Arc};
+        let d = init();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let expired = Instant::now().checked_sub(Duration::from_secs(61)).unwrap();
+        extended_probe::run(true, expired, cancel.clone(), None, || {
+            assert!(
+                capture_time_exceeded(Instant::now()),
+                "fresh local stopwatch cannot reset admission"
+            );
+            assert_eq!(extended_probe::observed(), Some(ProbeStop::Time));
+        });
+        let (result, diag) = capture_extended_probe(d.path(), expired, &cancel);
+        assert!(result.is_err());
+        assert_eq!(diag.probe_stop, Some(ProbeStop::Time));
+        assert!(
+            diag.stages.is_empty(),
+            "already expired operation must not begin a scan"
+        );
+
+        // A non-time limit is still governed by its own source counter.
+        extended_probe::run(true, Instant::now(), cancel.clone(), None, || {
+            let cells = WalkCells::new();
+            cells.count.set(CANDIDATES);
+            assert!(cells.over(Instant::now()));
+            assert_eq!(
+                cells.exceeded_reason.get(),
+                Some(BudgetReason::WalkCandidateLimit)
+            );
+            assert_eq!(extended_probe::observed(), None);
+        });
+        std::fs::write(d.path().join("large.txt"), vec![b'x'; INPUT_LIMIT + 1]).unwrap();
+        let (result, diag) = capture_extended_probe(d.path(), Instant::now(), &cancel);
+        let capture = result.unwrap();
+        assert!(capture.partial, "oversized input must stay incomplete");
+        assert_eq!(diag.probe_stop, None);
+        assert!(capture
+            .files
+            .iter()
+            .any(|f| f.path == "large.txt" && f.notice.is_some()));
+        assert!(
+            !capture_time_exceeded(Instant::now()),
+            "probe state must be removed"
+        );
+        let non_time = CaptureDiagnostics {
+            probe_stop: Some(ProbeStop::Time),
+            failure_reason: Some(BudgetReason::TreeWalkCandidateLimit),
+            ..Default::default()
+        };
+        assert!(!normal_time_stop(&non_time));
+        let traversal_limit = CaptureDiagnostics {
+            probe_stop: Some(ProbeStop::Time),
+            probe_fs_stop: Some(ProbeFsStop::Candidate),
+            failure_reason: Some(BudgetReason::FsWalkBudget),
+            ..Default::default()
+        };
+        assert!(!normal_time_stop(&traversal_limit));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn extended_capture_cancel_during_actual_visit_releases_custody() {
+        use std::{
+            sync::{
+                atomic::{AtomicBool, Ordering},
+                mpsc, Arc,
+            },
+            thread,
+        };
+        let d = tempfile::tempdir().unwrap();
+        git(d.path(), &["init", "-qb", "main"]);
+        std::fs::create_dir(d.path().join("nested")).unwrap();
+        std::fs::write(d.path().join("nested/leaf.txt"), "old\n").unwrap();
+        git(d.path(), &["add", "."]);
+        git(d.path(), &["commit", "-qm", "base"]);
+        std::fs::write(d.path().join("nested/leaf.txt"), "new\n").unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+        let (resume_tx, resume_rx) = mpsc::sync_channel(1);
+        thread::scope(|scope| {
+            let path = d.path().to_owned();
+            let worker_cancel = cancel.clone();
+            let worker = scope.spawn(move || {
+                capture_probe(
+                    &path,
+                    Instant::now(),
+                    true,
+                    worker_cancel,
+                    Some(Box::new(move || {
+                        ready_tx.send(()).unwrap();
+                        resume_rx.recv().unwrap();
+                    })),
+                )
+            });
+            let reached = ready_rx.recv_timeout(Duration::from_secs(20));
+            let rename_while_held = if reached.is_ok() {
+                Some(std::fs::rename(
+                    d.path().join("nested"),
+                    d.path().join("renamed"),
+                ))
+            } else {
+                None
+            };
+            cancel.store(true, Ordering::Release);
+            let _ = resume_tx.send(());
+            let (result, diag) = worker.join().unwrap();
+            reached.expect("capture must reach a native leaf visit");
+            assert!(result.is_err(), "cancelled capture must not publish");
+            assert_eq!(diag.probe_stop, Some(ProbeStop::Cancelled));
+            assert!(
+                rename_while_held.unwrap().is_err(),
+                "pinned fixture directory must reject rename while held"
+            );
+            assert_eq!(diag.probe_scratch_removed, Some(true));
+            assert!(diag.probe_root_custody.is_some());
+            assert!(diag
+                .stages
+                .iter()
+                .any(|(stage, _)| *stage == CaptureStage::InspectUncommitted));
+        });
+        std::fs::rename(d.path().join("nested"), d.path().join("renamed")).unwrap();
+        std::fs::rename(
+            d.path().join("renamed/leaf.txt"),
+            d.path().join("renamed/after.txt"),
+        )
+        .unwrap();
+        let (result, diagnostics) = capture_commit_with_start(
+            d.path(),
+            Comparison::Uncommitted,
+            None,
+            None,
+            Instant::now(),
+        );
+        assert!(
+            result.is_ok(),
+            "ordinary capture should still work: {diagnostics:?}"
+        );
+    }
+
+    #[cfg(windows)]
+    fn normal_time_stop(diagnostics: &CaptureDiagnostics) -> bool {
+        if diagnostics.probe_stop != Some(ProbeStop::Time) {
+            return false;
+        }
+        match diagnostics.failure_reason {
+            Some(BudgetReason::TreeWalkTimeBudget | BudgetReason::CompareTimeBudget) => true,
+            Some(BudgetReason::FsWalkBudget) => {
+                diagnostics.probe_fs_stop == Some(ProbeFsStop::Clock)
+            }
+            Some(_) => false,
+            None => diagnostics.partial_reasons.iter().any(|reason| {
+                matches!(
+                    reason,
+                    BudgetReason::WalkTimeBudget | BudgetReason::RenderTimeBudget
+                )
+            }),
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "explicit Phase A native Windows qualification on generated disposable clones"]
+    fn windows_explicit_extended_native_qualification() {
+        use std::sync::{atomic::AtomicBool, Arc};
+
+        let case = std::env::var("ORKWORKS_EXTENDED_QUALIFY_CASE")
+            .unwrap_or_else(|_| "4403,loose,dirty,0".into());
+        let parts: Vec<_> = case.split(',').collect();
+        assert_eq!(parts.len(), 4);
+        let count: usize = parts[0].parse().unwrap();
+        assert!([2995, 4403].contains(&count));
+        let packed = match parts[1] {
+            "loose" => false,
+            "packed" => true,
+            _ => panic!("invalid layout"),
+        };
+        let dirty = match parts[2] {
+            "dirty" => true,
+            "clean" => false,
+            _ => panic!("invalid fixture state"),
+        };
+        let round: usize = parts[3].parse().unwrap();
+        assert!(round < 3);
+
+        fn fixture_git(dir: &Path, args: &[&str]) {
+            let mut command = vec![
+                "-c",
+                "core.autocrlf=false",
+                "-c",
+                "core.hooksPath=NUL",
+                "-c",
+                "gc.auto=0",
+                "-c",
+                "maintenance.auto=false",
+            ];
+            command.extend_from_slice(args);
+            git(dir, &command);
+        }
+        let seed = tempfile::tempdir().unwrap();
+        fixture_git(seed.path(), &["init", "-qb", "main"]);
+        std::fs::write(seed.path().join("a.txt"), "one\ntwo\n").unwrap();
+        std::fs::write(seed.path().join(".gitignore"), "ignored.txt\n").unwrap();
+        std::fs::write(seed.path().join(".gitattributes"), "*.txt text eol=lf\n").unwrap();
+        for n in 0..count - 3 {
+            let directory = seed.path().join(format!("dir{:03}", n / 80));
+            if n % 80 == 0 {
+                std::fs::create_dir(&directory).unwrap();
+            }
+            let text = format!("generated line {n}\n").repeat(1 + n % 64);
+            std::fs::write(directory.join(format!("file{n:05}.txt")), text).unwrap();
+        }
+        fixture_git(seed.path(), &["add", "."]);
+        fixture_git(seed.path(), &["commit", "-qm", "disposable fixture"]);
+
+        let make_fixture = || {
+            let fixture = tempfile::tempdir().unwrap();
+            let clone_mode = if packed {
+                "--no-local"
+            } else {
+                "--no-hardlinks"
+            };
+            fixture_git(
+                fixture.path(),
+                &[
+                    "clone",
+                    "-q",
+                    clone_mode,
+                    seed.path().to_str().unwrap(),
+                    ".",
+                ],
+            );
+            let packs = std::fs::read_dir(fixture.path().join(".git/objects/pack"))
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "pack"))
+                .count();
+            assert_eq!(packed, packs > 0);
+            assert_eq!(
+                Repository::open(fixture.path())
+                    .unwrap()
+                    .index()
+                    .unwrap()
+                    .len(),
+                count
+            );
+            if dirty {
+                std::fs::write(fixture.path().join("a.txt"), "stage\n").unwrap();
+                fixture_git(fixture.path(), &["add", "a.txt"]);
+                std::fs::write(fixture.path().join("a.txt"), "final\n").unwrap();
+                std::fs::write(fixture.path().join("dir000/file00000.txt"), "changed\n").unwrap();
+                std::fs::write(fixture.path().join("new.txt"), "new\n").unwrap();
+            }
+            std::fs::write(fixture.path().join("ignored.txt"), "ignored\n").unwrap();
+            fixture
+        };
+
+        let mut reference = None;
+        let mut observe = |dir: &Path, phase: &str, longer: bool| {
+            let admission = Instant::now();
+            let (result, diagnostics) = capture_probe(
+                dir,
+                admission,
+                longer,
+                Arc::new(AtomicBool::new(false)),
+                None,
+            );
+            let elapsed = admission.elapsed();
+            let status = match &result {
+                Ok(capture) if capture.partial => "partial",
+                Ok(_) => "complete",
+                Err(_) => "unavailable",
+            };
+            println!(
+                "extended-qualification case={case} phase={phase} longer={longer} status={status} elapsed_ms={:.3} changed={} error={:?} diagnostics={:?}",
+                elapsed.as_secs_f64()*1000.0, result.as_ref().map(|capture|capture.files.len()).unwrap_or(0),
+                result.as_ref().err(), diagnostics,
+            );
+            if let Ok(capture) = &result {
+                if !capture.partial {
+                    let expected = if dirty {
+                        vec![
+                            ("a.txt", "Modified", Some(1), Some(2)),
+                            ("dir000/file00000.txt", "Modified", Some(1), Some(1)),
+                            ("new.txt", "New", Some(1), Some(0)),
+                        ]
+                    } else {
+                        vec![]
+                    };
+                    let summary: Vec<_> = capture
+                        .files
+                        .iter()
+                        .map(|file| {
+                            (
+                                file.path.as_str(),
+                                file.status.as_str(),
+                                file.additions,
+                                file.deletions,
+                            )
+                        })
+                        .collect();
+                    assert_eq!(summary, expected);
+                    assert!(capture.files.iter().all(|file| file.notice.is_none()));
+                    let normalized: Vec<_> = capture
+                        .files
+                        .iter()
+                        .map(|file| {
+                            (
+                                file.path.clone(),
+                                file.status.clone(),
+                                file.additions,
+                                file.deletions,
+                                file.notice.clone(),
+                                capture.patches.get(&file.id).cloned(),
+                            )
+                        })
+                        .collect();
+                    if let Some(expected) = &reference {
+                        assert_eq!(&normalized, expected);
+                    } else {
+                        reference = Some(normalized);
+                    }
+                    if dirty {
+                        for (path, lines) in [
+                            ("a.txt", vec!["+final", "-one", "-two"]),
+                            (
+                                "dir000/file00000.txt",
+                                vec!["+changed", "-generated line 0"],
+                            ),
+                            ("new.txt", vec!["+new"]),
+                        ] {
+                            let file = capture.files.iter().find(|file| file.path == path).unwrap();
+                            let patch = capture.patches.get(&file.id).unwrap();
+                            for line in lines {
+                                assert!(
+                                    patch.lines().any(|candidate| candidate == line),
+                                    "missing fixture patch line"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            if longer {
+                assert!(
+                    elapsed < Duration::from_secs(60)
+                        && result.as_ref().is_ok_and(|capture| !capture.partial)
+                        && diagnostics.probe_stop.is_none()
+                        && diagnostics.probe_scratch_removed == Some(true)
+                        && diagnostics.probe_root_custody.is_some(),
+                    "extended known-result/60-second gate failed for {case} {phase}; stop qualification"
+                );
+            }
+            (result, diagnostics)
+        };
+
+        // Pair independent ordinary and longer fixtures, including each
+        // strategy's subsequent pass. A third, independent clone supplies
+        // the product sequence after the ordinary typed time stop.
+        for longer_first in if round % 2 == 0 {
+            [true, false]
+        } else {
+            [false, true]
+        } {
+            let fixture = make_fixture();
+            if longer_first {
+                let _ = observe(fixture.path(), "independent-extended-first", true);
+                let _ = observe(fixture.path(), "independent-extended-subsequent", true);
+            } else {
+                let (ordinary, diag) = observe(fixture.path(), "independent-ordinary-first", false);
+                let _ = observe(fixture.path(), "independent-ordinary-subsequent", false);
+                assert!(
+                    normal_time_stop(&diag)
+                        && !ordinary.as_ref().is_ok_and(|capture| !capture.partial),
+                    "normal time stop not reproduced for {case}; qualification inconclusive"
+                );
+            }
+            std::fs::rename(
+                fixture.path().join("ignored.txt"),
+                fixture.path().join("ignored-renamed.txt"),
+            )
+            .unwrap();
+        }
+        let fixture = make_fixture();
+        let (ordinary, diag) = observe(fixture.path(), "sequence-ordinary-first", false);
+        assert!(
+            normal_time_stop(&diag) && !ordinary.as_ref().is_ok_and(|capture| !capture.partial),
+            "same-subject normal time stop not reproduced for {case}; qualification inconclusive"
+        );
+        let _ = observe(fixture.path(), "sequence-extended", true);
+        std::fs::rename(
+            fixture.path().join("ignored.txt"),
+            fixture.path().join("ignored-renamed.txt"),
+        )
+        .unwrap();
     }
 
     #[test]

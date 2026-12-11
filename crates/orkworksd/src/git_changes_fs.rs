@@ -103,7 +103,12 @@ pub(crate) fn read_regular(root: &Path, relative: &Path) -> io::Result<Vec<u8>> 
 /// Advance and test the per-traversal candidate and time budget.
 fn traversal_exceeded(count: &mut usize, start: std::time::Instant) -> bool {
     *count += 1;
-    *count > 10_000 || start.elapsed() > std::time::Duration::from_secs(5)
+    let stopped = *count > 10_000 || crate::git_changes::capture_time_exceeded(start);
+    #[cfg(all(test, windows))]
+    if stopped {
+        crate::git_changes::extended_probe_note_fs_stop(*count > 10_000);
+    }
+    stopped
 }
 
 /// Budget check as a result, for caller-local `?` propagation.
@@ -531,6 +536,8 @@ mod windows_walk {
         start: std::time::Instant,
         control_bytes: &mut usize,
     ) -> io::Result<Option<Vec<u8>>> {
+        #[cfg(test)]
+        crate::git_changes::extended_probe_checkpoint().map_err(io::Error::other)?;
         let file = match pin(&root.join(relative).join(name)) {
             Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -709,6 +716,8 @@ mod windows_walk {
         prepare: &mut impl FnMut(&Path, Option<Vec<u8>>, Option<Vec<u8>>) -> Result<(), String>,
         control_bytes: &mut usize,
     ) -> io::Result<bool> {
+        #[cfg(test)]
+        crate::git_changes::extended_probe_checkpoint().map_err(io::Error::other)?;
         let dir = pin(&root.join(relative))?;
         if dir.metadata()?.file_attributes() & 0x400 != 0 {
             return Err(io::Error::other("Reparse directory unavailable."));
@@ -829,6 +838,8 @@ mod windows_walk {
         prepare: &mut impl FnMut(&Path, Option<Vec<u8>>, Option<Vec<u8>>) -> Result<(), String>,
     ) -> io::Result<()> {
         let _pinned = pin_ancestors(root)?;
+        #[cfg(test)]
+        let _custody = crate::git_changes::extended_probe_root_custody();
         recurse(
             root,
             Path::new(""),
@@ -863,6 +874,8 @@ fn bounded(
     hash_bytes: &mut usize,
     start: std::time::Instant,
 ) -> Result<Option<Vec<u8>>, String> {
+    #[cfg(all(test, windows))]
+    crate::git_changes::extended_probe_checkpoint()?;
     let size = f.metadata().map_err(|_| "Unreadable file.")?.len();
     if size > INPUT_LIMIT as u64 {
         let expected = expected.ok_or("File exceeds 1 MiB; patch unavailable.")?;
@@ -912,7 +925,7 @@ fn raw_blob_digest(
     let mut stats = Stats::default();
     let mut read = 0u64;
     loop {
-        if start.elapsed() > std::time::Duration::from_secs(5) {
+        if crate::git_changes::capture_time_exceeded(start) {
             return Err("Capture budget exceeded; content unavailable.".into());
         }
         let n = f.read(&mut buf).map_err(|_| "Unreadable file.")?;
@@ -973,7 +986,7 @@ fn normalized_blob_matches(
     let mut raw = 0u64;
     let mut buf = [0u8; 65536];
     loop {
-        if start.elapsed() > std::time::Duration::from_secs(5) {
+        if crate::git_changes::capture_time_exceeded(start) {
             return Err("Capture budget exceeded; content unavailable.".into());
         }
         let n = f.read(&mut buf).map_err(|_| "Unreadable file.")?;
