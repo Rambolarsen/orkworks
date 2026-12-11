@@ -30,6 +30,7 @@ interface CenterPanelProps {
 function CenterPanel({ backendStatus, sessionId, workspaceIdentity = null, starting, onBackendUnavailable, onRetryBackend, onSelectPlan }: CenterPanelProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const activeIdRef = useRef<string | null>(null);
+  const fitOnFocus = useRef<ReturnType<typeof getTerminal>>(undefined);
   const startingRef = useRef(starting);
   startingRef.current = starting;
   const workspaceIdentityRef = useRef<string | null>(workspaceIdentity);
@@ -190,6 +191,12 @@ function CenterPanel({ backendStatus, sessionId, workspaceIdentity = null, start
     if (handle.wrapper.parentElement !== container) {
       container.appendChild(handle.wrapper);
     }
+    // Warm live terminals retain their grid while hidden. During list browsing,
+    // let the existing host ResizeObserver refit after layout instead of
+    // forcing a synchronous measurement for every intermediate selection.
+    const deferFit = !!handle.terminal.element && !handle.ended && !handle.unavailable
+      && document.activeElement?.id === "sessions-list";
+    fitOnFocus.current = deferFit ? handle : undefined;
     showTerminal(handle);
     syncTerminalSurface(handle);
 
@@ -203,10 +210,12 @@ function CenterPanel({ backendStatus, sessionId, workspaceIdentity = null, start
     handle.terminal.options.disableStdin = disableStdin;
     handle.terminal.options.cursorBlink = cursorBlink;
 
-    try {
-      handle.fitAddon.fit();
-    } catch {
-      /* xterm not yet measured */
+    if (!deferFit) {
+      try {
+        handle.fitAddon.fit();
+      } catch {
+        /* xterm not yet measured */
+      }
     }
     const focused = document.activeElement;
     // Shell navigation focuses this safe heading before the passive DOM attachment.
@@ -263,6 +272,7 @@ function CenterPanel({ backendStatus, sessionId, workspaceIdentity = null, start
       cancelled = true;
       planLinks?.dispose();
       if (attachedHandle) {
+        if (fitOnFocus.current === attachedHandle) fitOnFocus.current = undefined;
         hideTerminal(attachedHandle);
         if (activeIdRef.current === attachedHandle.id) {
           activeIdRef.current = null;
@@ -370,6 +380,20 @@ function CenterPanel({ backendStatus, sessionId, workspaceIdentity = null, start
       <div
         ref={containerRef}
         className={`terminal-container${ended ? " terminal-container--ended" : ""}`}
+        onFocusCapture={(event) => {
+          const handle = fitOnFocus.current;
+          if (!handle || !handle.terminalHost.contains(event.target)) return;
+          fitOnFocus.current = undefined;
+          // A fast Enter or click may precede the queued observer fit. Settle
+          // the grid once on terminal entry before the first keystroke.
+          if (handle.disposed || handle.ended || handle.unavailable || handle.recordedReplayGrid
+            || !handle.terminalHost.isConnected) return;
+          try {
+            handle.fitAddon.fit();
+          } catch {
+            /* xterm not yet measured; observer still refits after layout */
+          }
+        }}
         onPasteCapture={(event) => {
           const classified = classifyTerminalPaste(event.clipboardData, resolveFilePath);
           if (classified.kind === "passthrough") return;
