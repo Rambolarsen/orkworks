@@ -300,6 +300,12 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   color: var(--text-muted);
 }
 
+.settings-save-feedback {
+  margin: 0 0 8px;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
 .settings-section-copy {
   margin: 0 0 16px;
   color: var(--text-muted);

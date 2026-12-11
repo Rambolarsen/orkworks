@@ -48,7 +48,7 @@ const NAV_ITEMS: Array<{ key: SettingsSection; label: string }> = [
   { key: "retention", label: "Session retention" },
   { key: "notifications", label: "Notifications" },
   { key: "updates", label: "Updates" },
-  { key: "debug", label: "Debug" },
+  { key: "debug", label: "Debug & diagnostics" },
 ];
 
 interface SettingsModalProps {
@@ -185,9 +185,9 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
     return unsubscribe;
   }, []);
   const [savingNotifications, setSavingNotifications] = useState(false);
-  const [notificationSaveError, setNotificationSaveError] = useState(false);
+  const [notificationSaveStatus, setNotificationSaveStatus] = useState<string | null>(null);
   const [providerDraft, setProviderDraft] = useState<ProviderSettings>(initialSettings.providers);
-  const [providerSaveStatus, setProviderSaveStatus] = useState<string | null>(null);
+  const [providerSaveStatus, setProviderSaveStatus] = useState<"Applying Peon selection…" | "Saving Peon selection…" | "Saved" | null>(null);
   const initialPeonSelection = peonSelectionFromProviders(initialSettings.providers);
   const [peonSelection, setPeonSelection] = useState<PeonSelection>(initialPeonSelection);
   const [peonVerification, setPeonVerification] = useState<PeonProviderVerificationResponse | null>(null);
@@ -200,6 +200,7 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
   const [manualModelOverride, setManualModelOverride] = useState(false);
   const peonVerificationGeneration = useRef(0);
   const peonMutationGeneration = useRef(0);
+  const peonModelDraftRevision = useRef(0);
   const modalLifecycleGeneration = useRef(0);
   const currentToolSaveRef = useRef<ToolSaveRequest | null>(null);
   const integrationStatusRequestGeneration = useRef(0);
@@ -481,7 +482,7 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
     }
     const request = sectionSaves.current.retention.begin();
     retentionSaveInFlightRef.current += 1;
-    setRetentionSaveStatus(null);
+    setRetentionSaveStatus("Saving retention settings…");
     try {
       const result = await window.orkworks.saveRetention(rt);
       if (!result.ok) throw new Error("save-retention failed");
@@ -497,12 +498,13 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
   async function saveDesktopSessionNotifications() {
     const enabled = initialSettings.desktopSessionNotifications !== true;
     setSavingNotifications(true);
-    setNotificationSaveError(false);
+    setNotificationSaveStatus(null);
     try {
       await onSaveDesktopSessionNotifications(enabled);
       savedSettingsRef.current.desktopSessionNotifications = enabled;
+      setNotificationSaveStatus("Notification settings saved.");
     } catch {
-      setNotificationSaveError(true);
+      setNotificationSaveStatus("Desktop notification settings could not be saved.");
     } finally {
       setSavingNotifications(false);
     }
@@ -517,7 +519,7 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
       : next.mode === "dark"
         ? "dark"
         : getCurrentResolvedAppearance().resolvedTheme;
-    setAppearanceSaveStatus(null);
+    setAppearanceSaveStatus("Saving appearance settings…");
     const finishPreview = previewAppearance({ ...next, resolvedTheme: optimisticTheme });
     try {
       const saveFn = window.orkworks.saveAppearance;
@@ -561,7 +563,7 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
 
   async function saveDebugSettings(debug: DebugSettings) {
     const request = sectionSaves.current.debug.begin();
-    setDebugSaveStatus(null);
+    setDebugSaveStatus("Saving debug settings…");
     setDebugSettings(debug);
     try {
       const result = await window.orkworks.saveDebugSettings(debug);
@@ -582,6 +584,7 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
     const turningOn = !activeDraft.includes(h.id);
     if (turningOn && !isHarnessDetected(h.id)) return;
     const nextDraft = turningOn ? [...activeDraft, h.id] : activeDraft.filter((x) => x !== h.id);
+    setActiveSaveStatus(null);
     setActiveDraft(nextDraft);
     if (!turningOn) return;
     const key = integrationKeyForHarness(h);
@@ -643,12 +646,15 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
     const request = sectionSaves.current.hotkeys.begin();
     const draftRevision = hotkeyDraftRevision.current;
     const isCurrentDraft = () => request.isCurrent() && draftRevision === hotkeyDraftRevision.current;
-    setHotkeySaveStatus(null);
+    setHotkeySaveStatus("Saving hotkeys…");
     setErrors({});
     try {
       const result = await window.orkworks.saveHotkeys(draft);
       if (!result.ok) {
-        if (isCurrentDraft()) setErrors(result.errors);
+        if (isCurrentDraft()) {
+          setErrors(result.errors);
+          setHotkeySaveStatus("Hotkeys were not saved. Fix the highlighted shortcuts.");
+        }
         return;
       }
       request.commit(() => {
@@ -674,8 +680,10 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
     setErrors({});
   }
 
+  const savedToolIds = normalizeActiveHarnessIds(harnesses, activeHarnessIds);
+  const toolsDirty = activeDraft.length !== savedToolIds.length || activeDraft.some(id => !savedToolIds.includes(id));
   function toolDisplayState(harness: HarnessConfig): IntegrationDisplayState {
-    const enabled = activeDraft.includes(harness.id);
+    const enabled = savedToolIds.includes(harness.id);
     if (harness.integration === null) {
       if (rowBusy(harness.id)) {
         return {
@@ -724,6 +732,9 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
   }
 
   const hotkeysDirty = hotkeyRows.some(({ action }) => draft[action] !== savedHotkeys[action]);
+  const retentionDayDirty = retentionInputs.autoArchiveAfterDays !== savedSettingsRef.current.retention.autoArchiveAfterDays
+    || retentionInputs.deleteArchivedAfterDays !== savedSettingsRef.current.retention.deleteArchivedAfterDays;
+  const retentionFeedback = retentionDayDirty && retentionSaveStatus === "Saved" ? null : retentionSaveStatus;
 
   const peonProviders = providerDraft.providers.filter((entry) => entry.enabled).map((entry) => entry.id).filter((id, index, all) => all.indexOf(id) === index);
   const providerLabels = new Map<string, string>((providerRuntime?.providers ?? []).map((provider) => [provider.id, provider.label]));
@@ -733,8 +744,24 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
     && (peonApplied.reasoningEffort ?? null) === (peonSelection.reasoningEffort ?? null)
     && (peonSelection.provider !== "ollama" || peonApplied.ollamaBaseUrl === peonSelection.ollamaBaseUrl)
     && peonLocallyApplied;
+  const savedPeonSelection = canonicalPeonSelection(peonSelectionFromProviders(savedSettingsRef.current.providers));
+  const currentPeonSelection = canonicalPeonSelection(peonSelection);
+  const peonDirty = savedPeonSelection.provider !== currentPeonSelection.provider
+    || savedPeonSelection.model !== currentPeonSelection.model
+    || savedPeonSelection.reasoningEffort !== currentPeonSelection.reasoningEffort
+    || (currentPeonSelection.provider === "ollama" && savedPeonSelection.ollamaBaseUrl !== currentPeonSelection.ollamaBaseUrl);
+  const providerFeedback = peonApplyMatches ? "Applied; save to persist"
+    : peonDirty ? "Unsaved Peon selection — Apply before Save."
+    : providerSaveStatus === "Saved" ? "Saved" : "No unsaved Peon selection changes.";
+  const peonOperationStatus = providerSaveStatus === "Saved" ? null : providerSaveStatus;
   const peonModelOptions = peonVerification?.modelOptions
     ?? (peonVerification?.models ?? []).map((id) => ({ id, displayName: id, reasoningEfforts: [], defaultReasoningEffort: null }));
+
+  function editPeonModel() {
+    peonModelDraftRevision.current += 1;
+    setPeonLocallyApplied(false);
+    if (peonVerification?.ok) setPeonError(null);
+  }
 
   function canonicalPeonSelection(selection: PeonSelection): PeonSelection {
     return { ...selection, model: selection.model.trim(), reasoningEffort: selection.reasoningEffort?.trim() || null };
@@ -746,6 +773,9 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
       verificationTimer.current = null;
     }
     const requestGeneration = ++peonVerificationGeneration.current;
+    // A fresh verification invalidates the transaction's matching Apply record.
+    setPeonLocallyApplied(false);
+    setProviderSaveStatus(status => status === "Saved" ? status : null);
     if (peonSettingsBlocked) {
       setPeonBusy(false);
       return;
@@ -803,18 +833,25 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
     const requiresExplicitModel = peonSelection.provider !== "codex" || manualModelOverride;
     if (!peonVerification?.ok || (requiresExplicitModel && !peonSelection.model.trim())) return;
     const isCurrent = beginPeonMutation();
+    const submittedDraftRevision = peonModelDraftRevision.current;
     const selection = canonicalPeonSelection(peonSelection);
     setPeonSelection(selection);
     setPeonBusy(true);
+    setProviderSaveStatus("Applying Peon selection…");
     setPeonError(null);
     try {
       const applied = await window.orkworks.testAndApplyPeonProvider(selection);
       if (!isCurrent()) return;
       setPeonApplied(applied);
       setPeonLocallyApplied(true);
-      setProviderSaveStatus("Applied; save to persist");
+      setProviderSaveStatus(null);
     } catch (error) {
-      if (isCurrent()) setPeonError(error instanceof Error ? error.message : "Peon Apply failed.");
+      if (isCurrent()) {
+        setProviderSaveStatus(null);
+        if (submittedDraftRevision === peonModelDraftRevision.current) {
+          setPeonError(error instanceof Error ? error.message : "Peon Apply failed.");
+        }
+      }
     } finally {
       if (isCurrent()) setPeonBusy(false);
     }
@@ -824,8 +861,11 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
     if (!peonApplyMatches) return;
     const request = sectionSaves.current.providers.begin();
     const isCurrentMutation = beginPeonMutation();
+    const submittedDraftRevision = peonModelDraftRevision.current;
     const isCurrent = () => request.isCurrent() && isCurrentMutation();
     setPeonBusy(true);
+    setProviderSaveStatus("Saving Peon selection…");
+    setPeonError(null);
     try {
       const result = await window.orkworks.savePeonSelection(peonSelection);
       if (!result.ok) throw new Error(result.error);
@@ -835,7 +875,12 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
       setPeonLocallyApplied(false);
       setProviderSaveStatus("Saved");
     } catch (error) {
-      if (isCurrent()) setPeonError(error instanceof Error ? error.message : "Peon Save failed.");
+      if (isCurrent()) {
+        setProviderSaveStatus(null);
+        if (submittedDraftRevision === peonModelDraftRevision.current) {
+          setPeonError(error instanceof Error ? error.message : "Peon Save failed.");
+        }
+      }
     } finally {
       if (isCurrent()) setPeonBusy(false);
     }
@@ -938,7 +983,7 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
         <header className="settings-modal-header">
           <div>
             <h2 id="settings-title">Settings</h2>
-            <p>Configure OrkWorks desktop preferences.</p>
+            <p>Each section saves or applies its own changes. Closing does not undo completed actions.</p>
           </div>
           <button className="settings-icon-button" type="button" onClick={discardDraftsAndClose} aria-label="Close settings">
             ×
@@ -957,12 +1002,13 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
           </div>
         )}
         <div className="settings-body">
-          <nav className="settings-nav">
+          <nav className="settings-nav" aria-label="Settings sections">
             {NAV_ITEMS.map((item) => (
               <button
                 key={item.key}
                 type="button"
                 className={`settings-nav-button${activeSection === item.key ? " settings-nav-button--active" : ""}`}
+                aria-current={activeSection === item.key ? "page" : undefined}
                 onClick={() => {
                   // Leaving the Hotkeys tab mid-capture would otherwise leave the
                   // window-level keydown listener armed with no visible target row,
@@ -995,11 +1041,22 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
                   <h3>Active coding tools</h3>
                   <p className="settings-section-copy">
                     Select which coding tools are available in this workspace. Shell is always available.
+                    Enabling an integration-capable tool saves the merged selection immediately and checks that tool. Planned integration changes require native confirmation. Turning off a tool or enabling one without integration stays draft until Save (or another immediate enable). Cleanup waits for Save.
                   </p>
+                  <p className="settings-save-feedback">Expand a tool for integration diagnostics, configuration and executable path options. Save also retries integration changes that still need attention.</p>
+                  <p className="settings-save-feedback" role="status">
+                    {toolSave?.kind === "tool" ? "Saving selection and checking integration…"
+                      : toolSave?.kind === "modal" ? "Saving coding tool selection…"
+                      : toolsDirty ? "Unsaved coding tool selection — Save to persist."
+                      : "Coding tool selection saved. Expand tools for integration status."}
+                  </p>
+                  {activeSaveStatus && <p className="settings-config-status" role="alert">{activeSaveStatus}</p>}
 
                   <div className="settings-config-list">
                     {toolHarnesses.map((h) => {
                       const display = toolDisplayState(h);
+                      const pending = !rowBusy(h.id) && activeDraft.includes(h.id) !== savedToolIds.includes(h.id);
+                      const description = pending ? `Pending Save. Current integration: ${display.description}` : display.description;
                       const launch = h.launch.kind === "command-template" ? h.launch : undefined;
                       const isCommandTemplate = launch !== undefined;
                       const hasCustomPath = launch !== undefined && looksAbsolute(launch.command);
@@ -1021,6 +1078,7 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
                               <HarnessIcon tool={h.name} size={16} />
                               <span>{h.name}</span>
                               <span className={`harness-origin-badge harness-origin-badge--${h.origin}`}>{h.origin}</span>
+                              {pending && <span className="settings-config-status">Pending Save</span>}
                               {hasCustomPath && (
                                 <span className="settings-config-custom-path-tell" title="This coding tool launches from a custom path.">
                                   custom path
@@ -1044,15 +1102,15 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
                                 onChange={() => handleToolToggle(h)}
                                 ariaLabel={h.name}
                                 disabled={rowBusy(h.id) || (!activeDraft.includes(h.id) && !isHarnessDetected(h.id))}
-                                visualState={display.appearance}
+                                visualState={pending ? "neutral" : display.appearance}
                                 describedById={statusId}
-                                tooltip={display.tooltip}
+                                tooltip={pending ? `Pending Save. ${display.tooltip}` : display.tooltip}
                               />
                               {/* Always in the accessibility tree, even while the
                                   visible copy below sits behind the collapsed
                                   subsection's native `hidden` attribute. */}
                               <span className="sr-only">
-                                <ToggleStatusText id={statusId} description={display.description} glyph={display.glyph} />
+                                <ToggleStatusText id={statusId} description={description} glyph={display.glyph} />
                               </span>
                             </div>
                             <button
@@ -1080,7 +1138,7 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
                               conditional rendering) so an in-progress, unsaved path edit
                               survives collapsing the disclosure instead of being discarded. */}
                           <div className="settings-config-item-subsection" hidden={!expanded}>
-                            <ToggleStatusText description={display.description} glyph={display.glyph} />
+                            <ToggleStatusText description={description} glyph={display.glyph} />
                             <div className="settings-config-item-subsection-actions">
                               {h.origin !== "builtin" || h.id !== "generic-shell" ? (
                                 <button type="button" onClick={() => openHarnessEditor(h)}>
@@ -1111,21 +1169,16 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
 
                   <div className="settings-config-footer">
                     <Button
-                      variant="secondary"
+                      variant={toolsDirty ? "primary" : "secondary"}
                       size="sm"
                       onClick={() => void saveTools({ kind: "modal", ids: activeDraft })}
                       disabled={toolSave?.kind === "modal"}
                     >
                       {toolSave?.kind === "modal" ? "Saving..." : "Save"}
                     </Button>
-                    <Button variant="primary" size="sm" onClick={openNewHarnessEditor}>
+                    <Button variant={toolsDirty ? "secondary" : "primary"} size="sm" onClick={openNewHarnessEditor}>
                       Add custom coding tool
                     </Button>
-                    {activeSaveStatus && (
-                      <span className="settings-config-status">
-                        {activeSaveStatus}
-                      </span>
-                    )}
                     {harnessActionStatus && (
                       <span className="settings-config-status">{harnessActionStatus}</span>
                     )}
@@ -1151,14 +1204,15 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
             {activeSection === "notifications" && (
               <div className="settings-section">
                 <h3>Notifications</h3>
-                <p className="settings-section-copy">Get a desktop alert when a session needs you while OrkWorks is in the background.</p>
+                <p className="settings-section-copy">Get a desktop alert when a session needs you while OrkWorks is in the background. The toggle saves immediately.</p>
                 <Toggle
                   checked={initialSettings.desktopSessionNotifications === true}
                   onChange={() => void saveDesktopSessionNotifications()}
                   disabled={savingNotifications}
                   label="Desktop session alerts"
                 />
-                {notificationSaveError && <p role="alert">Desktop notification settings could not be saved.</p>}
+                {savingNotifications ? <p role="status" className="settings-save-feedback">Saving notification settings…</p>
+                  : notificationSaveStatus && <p role={notificationSaveStatus === "Notification settings saved." ? "status" : "alert"} className="settings-save-feedback">{notificationSaveStatus}</p>}
               </div>
             )}
 
@@ -1174,9 +1228,9 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
 
             {activeSection === "debug" && (
               <div className="settings-section">
-                <h3>Debug</h3>
+                <h3>Debug &amp; diagnostics</h3>
                 <p className="settings-section-copy">
-                  Reveal internal metadata in session details when you need to debug session state.
+                  Reveal internal metadata and Peon diagnostics in session details when you need to debug session state. The toggle saves immediately.
                 </p>
 
                 <Toggle
@@ -1190,7 +1244,7 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
                 />
 
                 {debugSaveStatus && (
-                  <div className={`retention-status ${debugSaveStatus === "Saved" ? "retention-status--ok" : ""}`}>
+                  <div role={debugSaveStatus === "Debug settings could not be saved." ? "alert" : "status"} className={`retention-status ${debugSaveStatus === "Saved" ? "retention-status--ok" : ""}`}>
                     {debugSaveStatus}
                   </div>
                 )}
@@ -1201,7 +1255,7 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
               <div className="settings-section">
                 <h3>Model providers</h3>
                 <p className="settings-section-copy">
-                  Choose the one provider and model Peon should use. Selecting a provider verifies it before models are shown.
+                  Choose the one provider and model Peon should use. Selecting a provider verifies it before models are shown. Apply tests and changes the running configuration; Save persists the applied selection. Refreshing models requires Apply again. Privacy &amp; Authority controls below have their own actions.
                 </p>
 
                 <div className="provider-list">
@@ -1229,10 +1283,11 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
                       setPeonLocallyApplied(false);
                       scheduleVerifyPeonSelection(next);
                     }} placeholder="http://127.0.0.1:11434" />}
-                    <div role="status" aria-live="polite" className="provider-verify-status">{peonBusy ? <><span className="provider-verify-spinner" aria-hidden="true" />Verifying provider…<span aria-hidden="true">{peonBusyElapsedSeconds > 0 ? ` ${peonBusyElapsedSeconds}s elapsed` : ""}{peonBusyElapsedSeconds >= 15 ? " — can take up to a minute" : ""}</span></> : peonVerification?.ok ? "Provider verified." : peonError ?? "Choose a provider to verify it."}</div>
+                    <div role="status" aria-live="polite" className="provider-verify-status">{peonBusy ? <><span className="provider-verify-spinner" aria-hidden="true" />{peonOperationStatus ?? "Verifying provider…"}<span aria-hidden="true">{peonBusyElapsedSeconds > 0 ? ` ${peonBusyElapsedSeconds}s elapsed` : ""}{peonBusyElapsedSeconds >= 15 ? " — can take up to a minute" : ""}</span></> : peonVerification?.ok ? "Provider verified." : peonError ? "Provider not verified." : "Choose a provider to verify it."}</div>
+                    {peonError && <p role="alert" className="provider-verify-status">{peonError}</p>}
                     <Button variant="secondary" size="sm" disabled={peonBusy} onClick={() => scheduleVerifyPeonSelection(peonSelection, true)}>Refresh models</Button>
                     <label className="provider-label" htmlFor="peon-model">Peon model</label>
-                    <select id="peon-model" className="provider-model-select" disabled={manualModelOverride || !peonVerification?.ok} value={manualModelOverride ? "" : peonSelection.model} onChange={(event) => { const model = event.target.value; const option = peonModelOptions.find((candidate) => candidate.id === model); setPeonSelection({ ...peonSelection, model, reasoningEffort: option?.defaultReasoningEffort ?? null }); setPeonLocallyApplied(false); }}>
+                    <select id="peon-model" className="provider-model-select" disabled={manualModelOverride || !peonVerification?.ok} value={manualModelOverride ? "" : peonSelection.model} onChange={(event) => { const model = event.target.value; const option = peonModelOptions.find((candidate) => candidate.id === model); setPeonSelection({ ...peonSelection, model, reasoningEffort: option?.defaultReasoningEffort ?? null }); editPeonModel(); }}>
                       <option value="">Select a verified model</option>
                       {peonModelOptions.map((model) => <option key={model.id} value={model.id}>{model.displayName}</option>)}
                     </select>
@@ -1240,16 +1295,16 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
                       const selectedModel = peonModelOptions.find((model) => model.id === peonSelection.model);
                       return selectedModel && selectedModel.reasoningEfforts.length > 0 ? <>
                         <label className="provider-label" htmlFor="peon-reasoning-effort">Reasoning effort</label>
-                        <select id="peon-reasoning-effort" className="provider-model-select" disabled={manualModelOverride} value={peonSelection.reasoningEffort ?? selectedModel.defaultReasoningEffort ?? ""} onChange={(event) => { setPeonSelection({ ...peonSelection, reasoningEffort: event.target.value || null }); setPeonLocallyApplied(false); }}>
+                        <select id="peon-reasoning-effort" className="provider-model-select" disabled={manualModelOverride} value={peonSelection.reasoningEffort ?? selectedModel.defaultReasoningEffort ?? ""} onChange={(event) => { setPeonSelection({ ...peonSelection, reasoningEffort: event.target.value || null }); editPeonModel(); }}>
                           {selectedModel.reasoningEfforts.map((effort) => <option key={effort.id} value={effort.id}>{effort.id}{effort.description ? ` — ${effort.description}` : ""}</option>)}
                         </select>
                       </> : null;
                     })()}
-                    <label><input type="checkbox" checked={manualModelOverride} onChange={(event) => { setManualModelOverride(event.target.checked); setPeonLocallyApplied(false); if (!event.target.checked) setPeonSelection({ ...peonSelection, model: "", reasoningEffort: null }); }} /> Enter model manually</label>
-                    {manualModelOverride && <input className="provider-model-select" type="text" aria-label="Peon model name" value={peonSelection.model} onChange={(event) => { setPeonSelection({ ...peonSelection, model: event.target.value }); setPeonLocallyApplied(false); }} placeholder="Enter model name" />}
+                    <label><input type="checkbox" checked={manualModelOverride} onChange={(event) => { setManualModelOverride(event.target.checked); editPeonModel(); if (!event.target.checked) setPeonSelection({ ...peonSelection, model: "", reasoningEffort: null }); }} /> Enter model manually</label>
+                    {manualModelOverride && <input className="provider-model-select" type="text" aria-label="Peon model name" value={peonSelection.model} onChange={(event) => { setPeonSelection({ ...peonSelection, model: event.target.value }); editPeonModel(); }} placeholder="Enter model name" />}
                     <datalist id="peon-selected-models">{peonModelOptions.map((model) => <option key={model.id} value={model.id} />)}</datalist>
                     <div className="provider-label">Applied Peon configuration</div>
-                    <div role="status">{peonApplied ? `${peonApplied.provider} · ${peonApplied.model ?? "Codex default"}${peonApplied.reasoningEffort ? ` · ${peonApplied.reasoningEffort}` : ""}${peonApplied.ollamaBaseUrl ? ` · ${peonApplied.ollamaBaseUrl}` : ""}` : "No staged configuration applied."}</div>
+                    <div role="status">{peonApplied?.provider ? `${peonApplied.provider} · ${peonApplied.model ?? "Codex default"}${peonApplied.reasoningEffort ? ` · ${peonApplied.reasoningEffort}` : ""}${peonApplied.ollamaBaseUrl ? ` · ${peonApplied.ollamaBaseUrl}` : ""}` : "No staged configuration applied."}</div>
                     {peonVerification?.catalogStale && <div className="provider-verify-status">Using the last known model catalog from {peonVerification.catalogObservedAt ? new Date(peonVerification.catalogObservedAt).toLocaleString() : "an earlier check"}; refresh when the coding tool is updated.</div>}
                     {peonVerification?.ok && peonVerification.capabilities.modelDiscovery && peonVerification.models.length === 0 && <div className="provider-verify-status">Live model discovery is unavailable. You can use the coding tool’s default model or enter one manually.</div>}
                     <Button variant="secondary" size="sm" disabled={peonBusy || !peonVerification?.ok || ((peonSelection.provider !== "codex" || manualModelOverride) && !peonSelection.model.trim())} onClick={() => void applyPeonSelection()}>Apply</Button>
@@ -1257,9 +1312,9 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
                   </div>
                 </div>
 
-                {providerSaveStatus && (
-                  <div className={`retention-status ${providerSaveStatus === "Saved" ? "retention-status--ok" : ""}`}>
-                    {providerSaveStatus}
+                {!peonBusy && providerFeedback && (
+                  <div role="status" className={`retention-status ${providerFeedback === "Saved" ? "retention-status--ok" : ""}`}>
+                    {providerFeedback}
                   </div>
                 )}
               </div>
@@ -1276,7 +1331,7 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
                       <div className="hotkey-row-label">
                         <div className="hotkey-label">{row.label}</div>
                         {errors[row.action]?.map((error) => (
-                          <div className="hotkey-error" key={error}>{error}</div>
+                          <div role="alert" className="hotkey-error" key={error}>{error}</div>
                         ))}
                       </div>
                       <div className="hotkey-row-controls">
@@ -1304,11 +1359,10 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
                   <Button variant="primary" size="sm" onClick={() => void saveHotkeysHandler()} disabled={!hotkeysDirty || capturing !== null}>
                     Save
                   </Button>
-                  {hotkeySaveStatus && (
-                    <span className={`settings-subsection-status ${hotkeySaveStatus === "Saved" ? "settings-subsection-status--ok" : ""}`}>
-                      {hotkeySaveStatus}
-                    </span>
-                  )}
+                  <span role={hotkeySaveStatus && (hotkeySaveStatus.includes("not saved") || hotkeySaveStatus.includes("could not")) ? "alert" : "status"}
+                    className={`settings-subsection-status ${hotkeySaveStatus === "Saved" ? "settings-subsection-status--ok" : ""}`}>
+                    {hotkeySaveStatus ?? (hotkeysDirty ? "Unsaved hotkey changes — Save to apply." : "No unsaved changes.")}
+                  </span>
                 </div>
               </div>
             )}
@@ -1317,7 +1371,7 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
               <div className="settings-section">
                 <h3>Session Retention</h3>
                 <p className="settings-section-copy">
-                  Automatically archive inactive sessions and clean up older archived history. Changes take effect within 5 minutes.
+                  Automatically archive inactive sessions and clean up older archived history. Day values save when you leave the field; the toggle saves immediately. Changes take effect within 5 minutes.
                 </p>
 
                 <div className="retention-list">
@@ -1418,9 +1472,12 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
                   Favorited sessions and archived sessions with dirty managed worktrees are protected from automatic archiving and deletion.
                 </p>
 
-                {retentionSaveStatus && (
-                  <div className={`retention-status ${retentionSaveStatus === "Saved" ? "retention-status--ok" : ""}`}>
-                    {retentionSaveStatus}
+                {retentionDayDirty && retentionSaveStatus !== "Saving retention settings…" &&
+                  <p role="status" className="settings-save-feedback">Unsaved day value — saves when you leave the field.</p>}
+                {retentionFeedback && (
+                  <div role={retentionFeedback === "Session retention could not be saved." ? "alert" : "status"}
+                    className={`retention-status ${retentionFeedback === "Saved" ? "retention-status--ok" : ""}`}>
+                    {retentionFeedback}
                   </div>
                 )}
               </div>

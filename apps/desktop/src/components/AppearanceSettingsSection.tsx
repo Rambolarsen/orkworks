@@ -32,7 +32,7 @@ export default function AppearanceSettingsSection({
     <div className="settings-section appearance-settings">
       <h3>Appearance</h3>
       <p className="settings-section-copy">
-        Choose Light, Dark, or System mode and pick a color palette. Layout, typography, and controls stay consistent across presets.
+        Choose Light, Dark, or System mode and pick a color palette. Layout, typography, and controls stay consistent across presets. Changes preview and save immediately.
       </p>
 
       <div className="appearance-group">
@@ -102,7 +102,7 @@ export default function AppearanceSettingsSection({
 
       {saveStatus && (
         <div
-          role={saveStatus === "Saved" ? "status" : "alert"}
+          role={saveStatus === "Appearance settings could not be saved." ? "alert" : "status"}
           className={`retention-status ${saveStatus === "Saved" ? "retention-status--ok" : ""}`}
         >
           {saveStatus}

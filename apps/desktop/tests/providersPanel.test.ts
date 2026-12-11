@@ -58,9 +58,11 @@ test("SettingsModal derives active coding tool toggle presentation from per-tool
 
   assert.match(source, /deriveIntegrationDisplayState/);
   assert.match(source, /getGroupedHarnessIntegrationStatus/);
-  assert.match(source, /tooltip=\{display\.tooltip\}/);
-  assert.match(source, /visualState=\{display\.appearance\}/);
-  assert.match(source, /<ToggleStatusText[^>]*description=\{display\.description\}[^>]*glyph=\{display\.glyph\}/);
+  assert.match(source, /const enabled = savedToolIds\.includes\(harness\.id\)/);
+  assert.match(source, /tooltip=\{pending \? [^\n]*display\.tooltip[^\n]* : display\.tooltip\}/);
+  assert.match(source, /visualState=\{pending \? "neutral" : display\.appearance\}/);
+  assert.match(source, /const description = pending \? [^\n]*display\.description[^\n]* : display\.description/);
+  assert.match(source, /<ToggleStatusText[^>]*description=\{description\}[^>]*glyph=\{display\.glyph\}/);
 });
 
 test("SettingsModal uses a stable integration status effect dependency instead of the integration harness array identity", () => {

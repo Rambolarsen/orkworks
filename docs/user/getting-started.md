@@ -105,6 +105,31 @@ when the workspace has no sessions. Published installers may still use a popup.
 Add another session when you have separate work. Select a session to focus
 its terminal; switching does not stop the others while the backend is alive.
 
+## How Settings changes are saved
+
+In current source builds, Settings distinguishes changes that need **Save**
+from immediate actions and displays pending, saved, or failed outcomes:
+
+- **Coding tools**: enabling an integration-capable tool immediately saves
+  the merged selection and checks that tool's integration. Install or repair
+  requires native confirmation when a mutation is planned. Turning a tool off
+  or enabling a tool without an integration remains a draft until Save (or
+  another immediate enable saves the merged selection). Integration cleanup
+  waits for Save; declining confirmation can leave a saved selection with an
+  integration still needing attention. Expand individual tools for diagnostics,
+  executable paths and configuration.
+- **Model providers**: verification discovers available Peon models; **Apply**
+  tests and applies the selection, and **Save** persists that matching applied
+  selection. Changing the selection or refreshing models requires a fresh
+  Apply. Privacy & Authority actions have their own controls.
+- **Recommendations** and **Hotkeys**: use their own Save buttons.
+- **Appearance**, **Notifications**, and **Debug & diagnostics**: changes save
+  immediately; Session retention day values save when you leave their fields,
+  and its active-session toggle saves immediately.
+
+Closing Settings does not undo operations that already applied or saved.
+Updates and retention previews use their own explicit actions.
+
 ## Your data and model providers
 
 OrkWorks stores session metadata and recent terminal history locally under

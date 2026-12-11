@@ -116,6 +116,9 @@ if (process.versions.electron) {
         await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
         assert.equal(await evaluate('!!document.querySelector(".shell-inspector-host--overlay")'),true,'a pointer click inside Settings leaves the inspector open');
         await evaluate('Array.from(document.querySelectorAll(".settings-nav-button")).find(button=>button.textContent==="Coding tools").click()');
+        assert.equal(await evaluate('document.querySelector(".settings-nav-button--active")?.getAttribute("aria-current")'), 'page');
+        assert.match(await evaluate('document.querySelector(".settings-nav")?.textContent'), /Debug & diagnostics/);
+        assert.match(await evaluate('document.querySelector(".settings-modal .settings-section-copy")?.textContent'), /Enabling.*immediately.*Turning off.*Save/);
         const healthySwitch = '.settings-modal [role="switch"][aria-label="Codex"].ui-toggle--healthy.ui-toggle--on';
         await waitFor('document.querySelector(' + javascriptLiteral(healthySwitch) + ')');
         const healthyPaint = await evaluate(`(() => {
@@ -165,6 +168,13 @@ if (process.versions.electron) {
           assert.deepEqual(sample.geometry, ['34px', '20px', '16px', '16px', 'matrix(1, 0, 0, 1, 14, 0)']);
           assert.ok(sample.ratio >= 3, `${sample.palette} ${sample.mode} healthy switch contrast ${sample.ratio.toFixed(2)} < 3`);
         }
+        await evaluate('fixture.toolSaves=[];window.orkworks.saveActiveHarnessesWithIntegrations=async (...args)=>{fixture.toolSaves.push(args);return {activeHarnesses:{outcome:"persisted"},integrations:{}}};window.orkworks.enableHarnessIntegrationImmediate=window.orkworks.saveActiveHarnessesWithIntegrations');
+        await evaluate('document.querySelector(' + javascriptLiteral(healthySwitch) + ').click()');
+        await waitFor('document.querySelector(".settings-modal .settings-save-feedback[role=status]")?.textContent.includes("Unsaved coding tool selection")');
+        assert.equal(await evaluate('document.querySelector(".settings-modal [role=switch][aria-label=Codex]").getAttribute("aria-checked")'), 'false');
+        assert.match(await evaluate('document.querySelector(".settings-modal .settings-config-status")?.textContent'), /Pending Save/);
+        assert.deepEqual(await evaluate('fixture.toolSaves'), []);
+        await captureReplay('settings-coding-tools-pending');
         await evaluate('Array.from(document.querySelectorAll(".settings-nav-button")).find(button=>button.textContent==="Model providers").click()');
         const peonDropdowns = '.provider-card select.provider-model-select';
         await waitFor('document.querySelectorAll(' + javascriptLiteral(peonDropdowns) + ').length === 3');
@@ -258,6 +268,7 @@ if (process.versions.electron) {
         }
         await evaluate('Array.from(document.querySelectorAll(".settings-nav-button")).find(button=>button.textContent==="Session retention").click()');
         await waitFor('document.querySelector("#retention-delete-archived-days")');
+        assert.match(await evaluate('document.querySelector(".settings-modal .settings-section-copy")?.textContent'), /save when you leave the field/);
         await evaluate('document.querySelector("#retention-delete-archived-days").focus()');
         debuggerClient.attach('1.3');
         try {
@@ -328,6 +339,9 @@ if (process.versions.electron) {
 
         await evaluate('fixture.settingsOpener=document.activeElement;document.activeElement.click()');
         await waitFor(inSettings);
+        await evaluate('Array.from(document.querySelectorAll(".settings-nav-button")).find(button=>button.textContent==="Coding tools").click()');
+        await waitFor('document.querySelector(' + javascriptLiteral(healthySwitch) + ')');
+        assert.deepEqual(await evaluate('fixture.toolSaves'), [], 'closing Settings discarded the draft-only tool disable');
         await win.setContentSize(640,700);
         await waitFor('!fixture.settingsOpener.isConnected && document.querySelector(".shell-navigation-menu > summary")');
         win.webContents.sendInputEvent({type:'keyDown',keyCode:'Escape'});
@@ -5933,7 +5947,7 @@ if (process.versions.electron) {
     const root = fileURLToPath(new URL('../', import.meta.url));
     const directory = mkdtempSync(join(tmpdir(), 'orkworks-shell-'));
     const replayArtifacts = ['app-review-replay','app-review-terminal-fill'].includes(scenario)
-      || (scenario === 'jump-to-session' && !!process.env.ORKWORKS_REPLAY_ARTIFACT_DIR)
+      || (['jump-to-session','app-settings-keyboard'].includes(scenario) && !!process.env.ORKWORKS_REPLAY_ARTIFACT_DIR)
       ? (process.env.ORKWORKS_REPLAY_ARTIFACT_DIR ? resolve(process.env.ORKWORKS_REPLAY_ARTIFACT_DIR) : mkdtempSync(join(tmpdir(), 'orkworks-replay-artifacts-')))
       : scenario === 'app-review-terminal-links'
         ? mkdtempSync(join(tmpdir(), 'orkworks-terminal-links-artifacts-'))
