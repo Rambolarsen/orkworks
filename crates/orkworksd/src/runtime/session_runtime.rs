@@ -7499,6 +7499,10 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let output_tx = runtime.output_tx.clone();
         let mut events = output_tx.subscribe();
 
+        #[cfg(windows)]
+        let command =
+            windows_startup_fixture(dir.path(), "windows_submitted_attention_fixture_child");
+        #[cfg(not(windows))]
         let command = harness::CommandSpec {
             program: "/bin/sh".into(),
             args: vec![
@@ -8749,6 +8753,10 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         // start_session_runtime waits INITIAL_RESIZE_GRACE before it spawns the
         // child. This emits 1.9 seconds after spawn: within the full two-second
         // grace, but after the old deadline that started before the resize wait.
+        #[cfg(windows)]
+        let command =
+            windows_startup_fixture(dir.path(), "windows_startup_grace_attention_fixture_child");
+        #[cfg(not(windows))]
         let command = harness::CommandSpec {
             program: "/bin/sh".into(),
             args: vec![
@@ -8871,6 +8879,10 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
             SessionRuntime::live(DEFAULT_TERMINAL_ROWS, DEFAULT_TERMINAL_COLS);
         let output_tx = runtime.output_tx.clone();
         let mut events = output_tx.subscribe();
+        #[cfg(windows)]
+        let command =
+            windows_startup_fixture(dir.path(), "windows_partial_attention_fixture_child");
+        #[cfg(not(windows))]
         let command = harness::CommandSpec {
             program: "/bin/sh".into(),
             args: vec![
@@ -9001,6 +9013,10 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
             SessionRuntime::live(DEFAULT_TERMINAL_ROWS, DEFAULT_TERMINAL_COLS);
         let output_tx = runtime.output_tx.clone();
         let mut events = output_tx.subscribe();
+        #[cfg(windows)]
+        let command =
+            windows_startup_fixture(dir.path(), "windows_capable_attention_fixture_child");
+        #[cfg(not(windows))]
         let command = harness::CommandSpec {
             program: "/bin/sh".into(),
             args: vec![
@@ -9831,6 +9847,64 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
             ],
             cwd: cwd.display().to_string(),
         }
+    }
+
+    #[cfg(windows)]
+    fn windows_attention_write_marker(marker: &str) {
+        // Write directly to the spawned child's console, bypassing libtest's
+        // print capture so the parent observes the real PTY output.
+        use std::io::Write;
+        let mut stdout = std::io::stdout().lock();
+        writeln!(stdout, "{marker}").unwrap();
+        stdout.flush().unwrap();
+    }
+
+    #[cfg(windows)]
+    fn windows_attention_read_submission() {
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line).unwrap();
+        assert_eq!(line.trim_end(), "work now");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "spawned by the native terminal attention test"]
+    fn windows_submitted_attention_fixture_child() {
+        std::thread::sleep(Duration::from_millis(2200));
+        windows_attention_write_marker("model-output-after-single-key");
+        std::thread::sleep(Duration::from_secs(1));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "spawned by the native terminal attention test"]
+    fn windows_startup_grace_attention_fixture_child() {
+        // Separate ConPTY's initial console-title sequence (which can contain
+        // a long executable path) from the timed payload's logical row.
+        windows_attention_write_marker("fixture-ready");
+        std::thread::sleep(Duration::from_millis(1900));
+        windows_attention_write_marker("startup-grace-output");
+        std::thread::sleep(Duration::from_secs(1));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "spawned by the native terminal attention test"]
+    fn windows_partial_attention_fixture_child() {
+        std::thread::sleep(Duration::from_millis(2200));
+        windows_attention_write_marker("unsolicited-output");
+        windows_attention_read_submission();
+        windows_attention_write_marker("qualifying-output");
+        std::thread::sleep(Duration::from_secs(1));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "spawned by the native terminal attention test"]
+    fn windows_capable_attention_fixture_child() {
+        windows_attention_read_submission();
+        windows_attention_write_marker("capable-output");
+        std::thread::sleep(Duration::from_secs(1));
     }
 
     #[cfg(windows)]
