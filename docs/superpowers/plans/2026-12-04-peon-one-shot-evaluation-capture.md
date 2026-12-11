@@ -356,3 +356,61 @@ blast radius 3/5, state 2/5 (volatile only), reversibility 2/5, uncertainty
   invalidation at the actual publication boundary, native Save dialog,
   processing inventory and activation remain explicit gates. Synthetic
   file fixtures only; no actual capture, provider dispatch or prompt change.
+
+## Owner-approved native export handoff — 2026-12-11
+
+Bound the next slice to a one-shot native helper and desktop-main-only pipe
+client. Do not wire the inspector Save dialog or sidecar consume call until
+this transport is proven. The owner approved final main commit dispatch as
+the local publication cutoff; no later invalidation can retract that copy.
+
+- Existing packaged sidecar binary has a distinct exact
+  `--peon-capture-export-v1` worker branch before ordinary daemon/runtime
+  initialization; unsupported platforms and extra arguments fail closed.
+  No new network listener, provider, storage or token path. Desktop client
+  launches the resolved binary with empty environment, no shell, stdout
+  as control-only pipe, stdin as private input pipe, stderr discarded.
+- Fixed versioned stdio sequence: big-endian u32 path length (1–4096) +
+  exact UTF-8 destination; native preflight privately creates empty stage and
+  sends one byte P. Big-endian u32 length (1–65536) + exact UTF-8 JSON object;
+  native stages, syncs and sends R only when eligible to authorize. Main
+  synchronously rechecks local currentness, dispatches exactly one byte C
+  and closes input in the same turn.
+  EOF without C, extra commit bytes, malformed/oversized input or helper
+  input deadline denies publication; no retry. Native rechecks after C/EOF
+  before atomic no-replace rename. S is sent only after successful publish
+  (zero exit); F means a pre-publication failure. Main reports confirmed
+  saved only on the complete P/R/S sequence and clean exit with drained
+  streams; any other post-dispatch outcome unknown.
+  Raw path and bytes are never in argv/env/stdout/stderr, logs or errors.
+- Native input is an inherited pipe or connected local stream socket
+  (Node/libuv stdio), not a file or TTY, with a single 30-second monotonic
+  read deadline from worker start, independent of parent timer and partial
+  input. Desktop waits at most 35 seconds for the one shot. Pre-commit abort
+  closes its input rather than killing the helper, allowing normal cleanup;
+  after commit, later abort does not retract. An OS-level block or abrupt
+  process/power loss may outlive these input/wait deadlines or leave private
+  stage residue; activation review must account for this, not promise
+  physical erasure or deadline-bounded filesystem operations.
+- TDD: native protocol failure/commit/EOF/bounds/timeout (including C without
+  EOF, partial frames and one deadline across phases) and real helper
+  subprocess synthetic fixture; main client state machine tests including
+  silent/invalid output, cancellation during handshake and after readiness,
+  duplicate commit, lost post-commit ACK and exact bytes; real pipe
+  interoperability with the native helper on macOS. Exercise native proof
+  in existing macOS job with exact test inventory. No actual session data,
+  path from renderer, new dispatch, prompt tuning or activation.
+- Once transport is verified, separate selected-session Save/consume IPC and
+  renderer wiring reuses this client, not a new general export API. Before
+  activation, qualify the actual native Save/consume/currentness/races,
+  processing inventory, crash-residue and packaged platform behavior.
+
+Plan review: scope bounded to inert local writer transport; one-shot receipt
+sequence without capture/renderer/provider authority, independently bounded
+input and explicit local commit cutoff. Failure cases distinguish no-commit
+from unknown post-commit. Compatibility: daemon invocation unchanged,
+unsupported helper mode refuses before startup; no active legacy caller.
+Risk is filesystem privacy and publication ownership, not capture activation.
+Independent plan review Ready after local-stream/EOF clarification:
+dependencies 3/5, blast radius 2/5, state 3/5, reversibility 2/5,
+uncertainty 3/5 (native transport evidence required).

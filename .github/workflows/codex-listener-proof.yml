@@ -12,6 +12,8 @@ name: Codex listener proof
       - 'apps/desktop/electron/privacyAuthority.ts'
       - 'apps/desktop/electron/sidecarClient.ts'
       - 'apps/desktop/electron/peonSelectionTransaction.ts'
+      - 'apps/desktop/electron/privateCaptureExport.ts'
+      - 'apps/desktop/tests/fixtures/privateCaptureExportNative.ts'
       - 'apps/desktop/electron/providerTypes.ts'
       - 'apps/desktop/electron/appearance.ts'
       - 'apps/desktop/tests/fixtures/peonSettingsRecovery.ts'
@@ -29,6 +31,8 @@ name: Codex listener proof
       - 'apps/desktop/electron/privacyAuthority.ts'
       - 'apps/desktop/electron/sidecarClient.ts'
       - 'apps/desktop/electron/peonSelectionTransaction.ts'
+      - 'apps/desktop/electron/privateCaptureExport.ts'
+      - 'apps/desktop/tests/fixtures/privateCaptureExportNative.ts'
       - 'apps/desktop/electron/providerTypes.ts'
       - 'apps/desktop/electron/appearance.ts'
       - 'apps/desktop/tests/fixtures/peonSettingsRecovery.ts'
@@ -123,6 +127,31 @@ jobs:
             printf '%s\n' "$listed" | grep -Fqx "${filter}::$test: test" || exit 1
           done
           cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd "$filter"
+
+      - name: Require native private export worker and actual Node pipe proof
+        run: |
+          filter=peon_evaluation_capture::export_worker::macos::tests
+          listed="$(cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd "$filter" -- --list)"
+          for test in \
+            commits_exact_bytes_once_only_after_complete_sequence \
+            eof_or_wrong_or_extra_commit_abandons_stage \
+            refused_destination_never_accepts_packet \
+            malformed_and_oversize_frames_are_refused_without_copy \
+            one_deadline_refuses_partial_length_and_commit_without_eof \
+            actual_local_stream_is_eligible_but_regular_file_is_not \
+            successful_input_does_not_extend_the_absolute_deadline \
+            lost_success_receipt_does_not_claim_failure_or_retract_publication; do
+            printf '%s\n' "$listed" | grep -Fqx "$filter::$test: test" || exit 1
+          done
+          cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd "$filter"
+          listed="$(cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --test peon_capture_export_helper -- --list)"
+          for test in \
+            helper_mode_with_extra_arguments_refuses_before_daemon_startup \
+            worker_without_private_input_refuses_before_daemon_startup \
+            real_node_main_client_and_native_worker_complete_private_pipe_protocol; do
+            printf '%s\n' "$listed" | grep -Fqx "$test: test" || exit 1
+          done
+          cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --test peon_capture_export_helper
 
       - name: Check Ollama route policy graph on macOS
         run: bash scripts/check-ollama-route-policy.sh
