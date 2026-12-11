@@ -10605,14 +10605,11 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let output_tx = runtime.output_tx.clone();
         let mut events = output_tx.subscribe();
 
-        let command = harness::CommandSpec {
-            program: "/bin/sh".into(),
-            args: vec![
-                "-c".into(),
-                "i=0; while :; do printf 'flood%06d\\n' \"$i\"; i=$((i+1)); done".into(),
-            ],
-            cwd: dir.path().display().to_string(),
-        };
+        #[cfg(windows)]
+        let script = "for /L %i in (1,1,100000) do @echo flood%i";
+        #[cfg(not(windows))]
+        let script = "i=0; while :; do printf 'flood%06d\\n' \"$i\"; i=$((i+1)); done";
+        let command = terminal_fixture_command(dir.path(), script);
 
         {
             let mut sessions = state.sessions.lock().unwrap();
@@ -10640,7 +10637,13 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         tokio::time::timeout(Duration::from_secs(2), async {
             loop {
                 match events.recv().await {
-                    Ok(RuntimeEvent::Output { .. }) => break,
+                    Ok(RuntimeEvent::Output { chunk, .. })
+                        if chunk.windows(6).any(|bytes| {
+                            bytes.starts_with(b"flood") && bytes[5].is_ascii_digit()
+                        }) =>
+                    {
+                        break;
+                    }
                     Ok(_) => {}
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                     Err(err) => panic!("unexpected runtime event error before kill: {err}"),
