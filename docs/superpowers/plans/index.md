@@ -4,6 +4,8 @@ Dated implementation plans; consult authoritative specs and issues for current s
 
 ## Documents
 
+- [Brain report run-admission coordination prerequisite](2026-12-11-brain-run-admission.md) — #2173 dormant run-side reservation witness and later logical writer/cleanup/privacy boundaries; no expiry activation.
+
 - [Brain expiry custody prerequisites](2026-12-11-brain-expiry-custody.md) — Owner-authorized non-destructive admission map and first reserved-reader witness for #2173; no expiry activation.
 
 - [Live terminal image attachments and file drop implementation](2026-12-06-live-terminal-image-attachments.md) — Owner-approved #3098 terminal file drop, private clipboard image append, and expanded cleanup delivery plan.
