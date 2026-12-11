@@ -60,7 +60,7 @@ subscribeAppearance((appearance) => {
   }
 });
 
-export function showTerminal(handle: TerminalHandle): void {
+export function showTerminal(handle: TerminalHandle, webglDelayMs?: number): void {
   handle.wrapper.style.display = "";
   handle.wrapper.style.visibility = "visible";
   if (!handle.terminal.element) {
@@ -79,7 +79,7 @@ export function showTerminal(handle: TerminalHandle): void {
       }
     }
     return release;
-  });
+  }, webglDelayMs);
 }
 
 export function hideTerminal(handle: TerminalHandle): void {

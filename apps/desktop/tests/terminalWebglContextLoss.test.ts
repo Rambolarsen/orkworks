@@ -148,3 +148,24 @@ test("settled WebGL promotion attaches once and releases immediately", ({ mock }
   release();
   assert.equal(releases, 1);
 });
+
+test("warm session browsing avoids WebGL churn across slower repeated arrow taps", ({ mock }) => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  let attachments = 0;
+  let releases = 0;
+  const attach = () => {
+    attachments++;
+    return () => { releases++; };
+  };
+  const first = deferWebglPromotion(attach, 250);
+  mock.timers.tick(125);
+  assert.equal(attachments, 0, "an intermediate browse selection does not promote");
+  first();
+  const final = deferWebglPromotion(attach, 250);
+  mock.timers.tick(249);
+  assert.equal(attachments, 0);
+  mock.timers.tick(1);
+  assert.equal(attachments, 1, "the settled selection promotes exactly once");
+  final();
+  assert.equal(releases, 1);
+});

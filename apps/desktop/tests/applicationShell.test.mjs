@@ -5953,8 +5953,19 @@ if (process.versions.electron) {
           const fittedGrid = '(() => {const h=fixture.runtime(), size=h?.fitAddon.proposeDimensions();return !!size && h.terminal.cols===size.cols && h.terminal.rows===size.rows})()';
           await waitFor('fixture.runtime()?.terminal.element?.isConnected');
           await waitFor(fittedGrid);
+          await evaluate(`fixture.startPromotionProbe=()=>{
+            fixture.promotionDelays=[];
+            const schedule=window.setTimeout;
+            window.setTimeout=(callback,delay,...args)=>{
+              if(new Error().stack?.includes("deferWebglPromotion")) fixture.promotionDelays.push(delay);
+              return schedule(callback,delay,...args);
+            };
+            fixture.restorePromotionProbe=()=>{window.setTimeout=schedule;};
+          };fixture.startPromotionProbe()`);
           await evaluate('fixture.originalRuntime=fixture.runtime();fixture.originalSocket=fixture.originalRuntime.ws;fixture.originalGrid=[fixture.originalRuntime.terminal.cols,fixture.originalRuntime.terminal.rows];fixture.select("other")');
           await waitFor('fixture.activeSessionId==="other" && fixture.runtime()?.terminal.element?.isConnected');
+          await evaluate('fixture.restorePromotionProbe()');
+          assert.deepEqual(await evaluate('fixture.promotionDelays'),[80], 'cold attachment keeps the default WebGL delay');
           // Change the pane while the first, already-open terminal is detached.
           await win.setContentSize(1080,700);
           await waitFor('document.getElementById("sessions-list") && '+fittedGrid);
@@ -5983,10 +5994,14 @@ if (process.versions.electron) {
               if(fixture.holdBackgroundFits && !attaching && !focusing) return;
               return fit(...args);
             };
+            fixture.startPromotionProbe();
             const list=document.getElementById('sessions-list');list.focus();
             list.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp',bubbles:true,cancelable:true}));
           })()`);
           await waitFor('fixture.activeSessionId==="coding" && fixture.originalRuntime.wrapper.isConnected && fixture.attachObservations===1');
+          await evaluate('fixture.restorePromotionProbe()');
+          assert.deepEqual(await evaluate('fixture.promotionDelays'),[250],
+            'warm list browsing waits for slower arrow taps to settle before promoting WebGL');
           assert.equal(await evaluate('fixture.immediateFits'),0,'warm list-focused browsing skips the synchronous attach fit');
           assert.equal(await evaluate('fixture.runtime()===fixture.originalRuntime && fixture.runtime().ws===fixture.originalSocket && fixture.socketCount===2'),true,'warm browse reuses the terminal and socket');
           assert.equal(await evaluate('document.activeElement.id'),'sessions-list');
@@ -6013,8 +6028,10 @@ if (process.versions.electron) {
           assert.ok(await evaluate('fixture.runtime().terminal.cols!==fixture.entryGrid[0]'),'the selected terminal refits after layout even without entering it');
           await evaluate('fixture.select("other")');
           await waitFor('fixture.activeSessionId==="other" && fixture.runtime()?.terminal.element?.isConnected');
-          await evaluate('fixture.runtime().terminal.focus();fixture.select("coding")');
+          await evaluate('fixture.runtime().terminal.focus();fixture.startPromotionProbe();fixture.select("coding")');
           await waitFor('fixture.activeSessionId==="coding" && fixture.originalRuntime.wrapper.isConnected && fixture.attachObservations===3');
+          await evaluate('fixture.restorePromotionProbe()');
+          assert.deepEqual(await evaluate('fixture.promotionDelays'),[80], 'non-list attachment keeps the default WebGL delay');
           assert.equal(await evaluate('fixture.immediateFits'),1,'unfocused programmatic attachment retains immediate fit');
           assert.equal(await evaluate('fixture.detachedFits'),0,'detached terminals are never fitted by stale work');
           assert.equal(await evaluate('fixture.socketCount'),2);
