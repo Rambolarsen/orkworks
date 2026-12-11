@@ -297,10 +297,38 @@ function SessionListPanel({
     }
   });
 
+  const revealInsets = useRef<{ list: HTMLUListElement; rootMargin: string } | null>(null);
   useEffect(() => {
     if (!activeSessionId) return;
     const el = itemRefs.current.get(activeSessionId);
-    el?.scrollIntoView({ block: "nearest" });
+    const list = listRef.current;
+    if (!el || !list) return;
+    // Match the short-sidebar media rule in App.css: both the sidebar and
+    // list can scroll, so visibility inside the list alone is insufficient.
+    const shortSidebar = matchMedia("(max-height: 480px)");
+    // Outside list-focused browsing, keep the original reveal (including
+    // initial selection and restore) so surrounding shell layout settles.
+    if (document.activeElement !== list || shortSidebar.matches) {
+      el.scrollIntoView({ block: "nearest" });
+      return;
+    }
+    // The list's fixed CSS scroll insets protect the sticky heading and row margin.
+    // Read them once per scrollport, not on every keyboard selection.
+    if (revealInsets.current?.list !== list) {
+      const top = parseFloat(getComputedStyle(list).scrollPaddingTop) || 0;
+      const bottom = parseFloat(getComputedStyle(el).scrollMarginBottom) || 0;
+      revealInsets.current = { list, rootMargin: `${-top}px 0px ${-bottom}px 0px` };
+    }
+    // Let the browser report visibility after layout rather than forcing a
+    // synchronous scroll/layout for every already-visible selected row.
+    const observer = new IntersectionObserver(([entry]) => {
+      observer.disconnect();
+      if (entry && (entry.intersectionRatio < 1 || shortSidebar.matches) && el.isConnected && el.dataset.selected === "true") {
+        el.scrollIntoView({ block: "nearest" });
+      }
+    }, { root: list, rootMargin: revealInsets.current.rootMargin, threshold: 1 });
+    observer.observe(el);
+    return () => { observer.disconnect(); observer.takeRecords(); };
   }, [activeSessionId]);
 
   const now = useStableRelativeTimeNow(useCallback((currentNow: Date) => {
