@@ -31,7 +31,11 @@ parsed candidates, 64 KiB maximum, five-minute arm and ten-minute preview.
 Do not capture raw provider stdout or change normal model dispatch, session
 retention or workflow observation eligibility. Preserve ADR 0117 authority;
 native confirmation and main-owned local preview/export, atomic
-consume-for-export relative to revocation. Save only explicitly to a qualified
+consume-for-export relative to revocation. The owner approved the
+2026-12-11 transport amendment: inert server-ID reservation, exact-ID arm,
+eight-second sidecar continuation lease renewed serially every two seconds;
+local cancellation is immediate and remote eligibility is bounded to sixteen
+seconds after renewals stop if cancellation acknowledgement is lost. Save only explicitly to a qualified
 private owner-selected file, no automatic upload or shared-store writes.
 
 ## Consequences

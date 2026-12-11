@@ -880,9 +880,11 @@ atomic consume; local grant mutations and bounded currentness maintenance revoke
 stale slots. The desktop-main controller now has native confirmation,
 selected-session and window/workspace fences, bounded status/preview and
 discard control, behind a closed production qualification gate. Renderer
-preload/inspector wiring, cancellation transport qualification, private file
-export and privacy/platform qualification remain pending; no activated user
-feature exists. It changes no ordinary retention or provider grant.
+preload/inspector wiring, private file export and privacy/platform
+qualification remain pending. The approved inert reservation/exact-ID arm
+and sequenced eight-second owner lease bound uncertain transport cancellation
+without extending the absolute capture deadline. No activated user feature
+exists. It changes no ordinary retention or provider grant.
 
 ### Explicit agent reporting
 

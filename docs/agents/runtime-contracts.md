@@ -172,10 +172,14 @@ archive synchronization is outside this increment.
 
 Under [ADR 0131](../adr/0131-ephemeral-peon-evaluation-capture.md),
 `POST /sessions/:id/peon-evaluation-capture` requires the privileged Electron
-main desktop token. Request JSON is limited to 2 KiB and accepts only `action`
-(`arm`, `status`, `preview`, `consumeForExport`, `revoke`) and, except for arm,
-opaque `captureId`. The sidecar derives the scope from the live session and
-current admitted Peon grant, not request data. Status is content-free; preview
+main desktop token. Request JSON is limited to 2 KiB. `reserve` creates an
+inert, server-ID reservation; `arm`, `status`, `preview`, `consumeForExport`,
+`revoke`, and `renew` require its opaque `captureId`; renew also requires the
+next `leaseSequence` (starting at 1). Unbound arm is refused. Reserve derives
+scope from the live session and current admitted Peon grant; exact-ID arm
+revalidates that scope and records the actual attempt fence. Renew returns
+204 only on successful continuation and cannot activate or re-create an
+expired slot. Status is content-free; preview
 and atomic consume return at most the existing 64 KiB exact packet as JSON
 with `Cache-Control: no-store`. Consume never writes a file. Every access
 rechecks original grant, route, workspace, creation/runtime identity and expiry;
@@ -189,12 +193,19 @@ confirmation and lifecycle invalidation hooks but its qualification gate is
 closed in production. It denies foreign windows/frames/documents and disabled
 debug settings, accepts only a selected workspace/session/creation identity,
 requires affirmatively active runtime and organization state before and after
-confirmation, and keeps the sidecar's
-opaque ID main-only. Reads have bounded responses and discard/selection/window/
-workspace loss invalidate pending results. A returned late arm ID is revoked,
-not attached to the new selection. A lost arm acknowledgement or failed revoke
-does not establish sidecar removal; sidecar expiry/lifecycle fences remain a
-backstop, and cancellation transport qualification remains an activation gate.
+confirmation, and keeps the sidecar's opaque ID main-only. Reads have bounded
+responses. After reserve acknowledgement the ID can be revoked even before
+arm acknowledgement. Only an acknowledged current arm starts one serialized
+renewal every two seconds, with no retries. Discard/selection/window/workspace
+loss immediately clears local access, stops renewal, and requests exact-ID
+revoke. A lost reserve response never enables capture; failed arm/renew
+acknowledgement stops continuation. An eight-second monotonic sidecar lease
+caps remote eligibility to sixteen seconds after renewal issuance stops
+(including one already-in-flight renewal); expiration rejects redelivery,
+claim/complete/read/consume even if remote revoke failed. The running expiry
+tick releases retained content; the existing five-/ten-minute absolute
+deadlines remain independent. This is not instantaneous remote deletion under
+transport loss or scheduler suspension.
 No capture preload methods, debug inspector UI, filesystem export or
 production capture activation are added. Private export and privacy/platform
 qualification remain required.

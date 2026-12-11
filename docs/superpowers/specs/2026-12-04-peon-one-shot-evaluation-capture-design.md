@@ -52,9 +52,13 @@ enable setting, consent or packet across app restarts. The session/harness
 cannot arm capture, choose the target, inspect the preview or export it.
 
 One slot per running application/workspace instance, no queue or concurrent
-capture. The sidecar creates an opaque capture ID and binds an armed slot to
-the exact existing workspace instance, session creation identity, runtime
-instance/run generation and an arm-time attempt fence. Only the next newly
+capture. Owner-approved cancellation amendment (2026-12-11): after native
+confirmation the sidecar creates an inert reservation and opaque capture ID,
+bound to the exact current workspace, session creation/runtime identity and
+Peon grant. Only an exact-ID arm of that still-live reservation can enable
+capture; the arm rechecks scope and records the actual arm-time attempt fence.
+An unrecognized, revoked, duplicate or expired ID cannot arm a replacement.
+Reservation and arm request loss never trigger an automatic retry. Only the next newly
 prepared, eligible **output** attempt for that identity can claim the slot;
 never an already in-flight attempt, input-label or final scan. Arm waits at
 most **five minutes** on a monotonic clock, including the claimed attempt.
@@ -66,8 +70,22 @@ or fallback. The owner can explicitly arm a fresh shot.
 A valid success becomes a preview for at most **ten minutes** after
 completion, with a maximum total lifetime of fifteen minutes from arm.
 Expiry is enforced on every claim/read/export and by an expiry task, not
-just a UI timer. Cancel or discard removes eligibility and content immediately
-from application-owned state. Selection change (including deselection),
+just a UI timer. Independently, reservation and active capture require an
+eight-second monotonic sidecar owner lease. Arm does not extend the lease.
+Electron main sends at most one sequence-bound renewal in flight, waiting two
+seconds between renewals, only for acknowledged armed/current ownership;
+each successful renewal advances the lease to eight seconds from acceptance.
+Duplicate, skipped, stale, terminal or expired renewals are refused; no
+automatic retry or rearm. Absolute arm/preview deadlines are unchanged.
+Cancel or discard immediately removes local eligibility and preview, stops
+renewals, and requests exact-ID revocation. When acknowledgement is lost or
+revocation cannot reach the sidecar, no subsequent renewal is issued. The
+initial lease or at most one already-in-flight renewal bounds remaining
+remote eligibility to sixteen seconds from stopping renewal; every
+claim/complete/read/consume checks expiry, and the running expiry task releases
+content on its next tick. This is not a guarantee of instantaneous remote
+deletion across a transport failure or scheduler suspension. Selection change
+(including deselection),
 workspace switch, session Archive/Delete/Forget/end, runtime replacement,
 generation change, relevant provider/grant change, app shutdown or renderer
 window loss revoke the slot. Never reattach, restore or resume a capture.

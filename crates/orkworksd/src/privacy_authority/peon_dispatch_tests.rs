@@ -603,7 +603,7 @@ fn peon_capture_access_child() {
         assert_eq!(
             request(
                 sid,
-                json!({"action":"arm"}),
+                json!({"action":"reserve"}),
                 crate::http::api_auth::RENDERER_TOKEN_HEADER,
                 "capture-renderer-test-token"
             )
@@ -619,7 +619,7 @@ fn peon_capture_access_child() {
         assert_eq!(
             request(
                 sid,
-                json!({"action":"arm"}),
+                json!({"action":"reserve"}),
                 "authorization",
                 "Bearer test-reporter-capture-token"
             )
@@ -630,14 +630,20 @@ fn peon_capture_access_child() {
         );
         crate::runtime::terminal_runtime::clear_workflow_report_token(sid);
         assert_eq!(
-            main(sid, json!({"action":"arm"})).await.unwrap().status(),
-            StatusCode::SERVICE_UNAVAILABLE
-        );
-        assert_eq!(
-            main(sid, json!({"action":"arm","grantRevision":"not-authority"}))
+            main(sid, json!({"action":"reserve"}))
                 .await
                 .unwrap()
                 .status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(
+            main(
+                sid,
+                json!({"action":"reserve","grantRevision":"not-authority"})
+            )
+            .await
+            .unwrap()
+            .status(),
             StatusCode::BAD_REQUEST
         );
         let binding = PreparedPeonRoute::capture(&state)
@@ -645,13 +651,165 @@ fn peon_capture_access_child() {
             .binding()
             .unwrap();
         store.approve(None, binding.clone()).unwrap();
-        let arm = main(sid, json!({"action":"arm"})).await.unwrap();
+        assert_eq!(
+            main(sid, json!({"action":"arm"})).await.unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
+        // Actual loopback HTTP listener: lose the arm receipt without losing the
+        // server-side mutation. Known-ID revoke works even without the receipt.
+        // Then close the listener before revoke and prove expiry without any
+        // provider dispatch, renewal, or renderer request.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let capture_url = format!(
+            "http://{}/sessions/{sid}/peon-evaluation-capture",
+            listener.local_addr().unwrap()
+        );
+        // Test-only impairment: the real handler commits the arm, but
+        // the transport withholds all response bytes until the client times out.
+        let http_router = router.clone().layer(axum::middleware::from_fn(
+            |request: axum::extract::Request, next: axum::middleware::Next| async move {
+                let withhold = request.headers().contains_key("x-synthetic-drop-arm-ack");
+                let response = next.run(request).await;
+                if withhold && response.status() == StatusCode::OK {
+                    std::future::pending::<()>().await;
+                }
+                response
+            },
+        ));
+        let mut listener_task = tokio::spawn(async move {
+            axum::serve(listener, http_router).await.unwrap();
+        });
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .pool_max_idle_per_host(0)
+            .timeout(Duration::from_secs(2))
+            .build()
+            .unwrap();
+        let send = |body: Value| {
+            client
+                .post(&capture_url)
+                .header("x-orkworks-open-plan-token", "capture-main-test-token")
+                .json(&body)
+                .send()
+        };
+        for revoke_reachable in [true, false] {
+            let reserved = send(json!({"action":"reserve"})).await.unwrap();
+            assert_eq!(reserved.status(), StatusCode::OK);
+            let body: Value = reserved.json().await.unwrap();
+            let id = body["captureId"].as_str().unwrap();
+            let lost_ack = client
+                .post(&capture_url)
+                .header("x-orkworks-open-plan-token", "capture-main-test-token")
+                .header("x-synthetic-drop-arm-ack", "1")
+                .json(&json!({"action":"arm","captureId":id}))
+                .send()
+                .await;
+            assert!(
+                lost_ack.is_err_and(|error| error.is_timeout()),
+                "client must time out before any arm response is received"
+            );
+            let status = main(sid, json!({"action":"status","captureId":id}))
+                .await
+                .unwrap();
+            let status: Value =
+                serde_json::from_slice(&to_bytes(status.into_body(), 2048).await.unwrap()).unwrap();
+            assert_eq!(status["state"], "armed");
+            if revoke_reachable {
+                assert_eq!(
+                    send(json!({"action":"revoke","captureId":id}))
+                        .await
+                        .unwrap()
+                        .status(),
+                    StatusCode::NO_CONTENT
+                );
+                assert_eq!(
+                    send(json!({"action":"arm","captureId":id}))
+                        .await
+                        .unwrap()
+                        .status(),
+                    StatusCode::CONFLICT
+                );
+            } else {
+                listener_task.abort();
+                let _ = (&mut listener_task).await;
+                assert!(send(json!({"action":"revoke","captureId":id}))
+                    .await
+                    .is_err());
+                tokio::time::sleep(Duration::from_secs(8)).await;
+                let _ = state.peon.evaluation_capture.expire().unwrap();
+                let status = main(sid, json!({"action":"status","captureId":id}))
+                    .await
+                    .unwrap();
+                let status: Value =
+                    serde_json::from_slice(&to_bytes(status.into_body(), 2048).await.unwrap())
+                        .unwrap();
+                assert_eq!(status["state"], "unavailable");
+                assert_eq!(status["reason"], "expired");
+                assert_eq!(
+                    main(
+                        sid,
+                        json!({"action":"renew","captureId":id,"leaseSequence":1})
+                    )
+                    .await
+                    .unwrap()
+                    .status(),
+                    StatusCode::CONFLICT
+                );
+            }
+        }
+        assert_eq!(server.hits(), 0);
+
+        let reserve = main(sid, json!({"action":"reserve"})).await.unwrap();
+        assert_eq!(reserve.status(), StatusCode::OK);
+        let body: Value =
+            serde_json::from_slice(&to_bytes(reserve.into_body(), 2048).await.unwrap()).unwrap();
+        let id = body["captureId"].as_str().unwrap().to_owned();
+        assert_eq!(body["state"], "reserved");
+        assert!(state
+            .peon
+            .evaluation_capture
+            .armed_for_output(sid, u64::MAX)
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            main(
+                sid,
+                json!({"action":"renew","captureId":id,"leaseSequence":1})
+            )
+            .await
+            .unwrap()
+            .status(),
+            StatusCode::CONFLICT
+        );
+        let arm = main(sid, json!({"action":"arm","captureId":id}))
+            .await
+            .unwrap();
         assert_eq!(arm.status(), StatusCode::OK);
         let body: Value =
             serde_json::from_slice(&to_bytes(arm.into_body(), 2048).await.unwrap()).unwrap();
-        let id = body["captureId"].as_str().unwrap().to_owned();
+        assert_eq!(body["captureId"], id);
         assert_eq!(body["state"], "armed");
-        assert_eq!(server.hits(), 0, "arm must not dispatch");
+        assert_eq!(
+            main(
+                sid,
+                json!({"action":"renew","captureId":id,"leaseSequence":1})
+            )
+            .await
+            .unwrap()
+            .status(),
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            main(
+                sid,
+                json!({"action":"renew","captureId":id,"leaseSequence":1})
+            )
+            .await
+            .unwrap()
+            .status(),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(server.hits(), 0, "reserve/arm/renew must not dispatch");
         crate::runtime::peon_runtime::run_single_peon_pass_for_tests(state.clone(), |_, _| {})
             .await;
         assert_eq!(server.hits(), 1);
@@ -744,11 +902,20 @@ fn peon_capture_access_child() {
             sid.into(),
             tokio::time::Instant::now() - Duration::from_secs(3600),
         );
-        let arm = main(sid, json!({"action":"arm"})).await.unwrap();
+        let reserve = main(sid, json!({"action":"reserve"})).await.unwrap();
+        assert_eq!(reserve.status(), StatusCode::OK);
+        let body: Value =
+            serde_json::from_slice(&to_bytes(reserve.into_body(), 2048).await.unwrap()).unwrap();
+        let id = body["captureId"].as_str().unwrap().to_owned();
+        assert_eq!(body["state"], "reserved");
+        let arm = main(sid, json!({"action":"arm","captureId":id}))
+            .await
+            .unwrap();
         assert_eq!(arm.status(), StatusCode::OK);
         let body: Value =
             serde_json::from_slice(&to_bytes(arm.into_body(), 2048).await.unwrap()).unwrap();
-        let id = body["captureId"].as_str().unwrap().to_owned();
+        assert_eq!(body["captureId"], id);
+        assert_eq!(body["state"], "armed");
         crate::runtime::peon_runtime::run_single_peon_pass_for_tests(state.clone(), |_, _| {})
             .await;
         assert_eq!(server.hits(), 2);
@@ -796,11 +963,20 @@ fn peon_capture_access_child() {
         })
         .await
         .unwrap();
-        let arm = main(sid, json!({"action":"arm"})).await.unwrap();
+        let reserve = main(sid, json!({"action":"reserve"})).await.unwrap();
+        assert_eq!(reserve.status(), StatusCode::OK);
+        let body: Value =
+            serde_json::from_slice(&to_bytes(reserve.into_body(), 2048).await.unwrap()).unwrap();
+        let id = body["captureId"].as_str().unwrap().to_owned();
+        assert_eq!(body["state"], "reserved");
+        let arm = main(sid, json!({"action":"arm","captureId":id}))
+            .await
+            .unwrap();
         assert_eq!(arm.status(), StatusCode::OK);
         let body: Value =
             serde_json::from_slice(&to_bytes(arm.into_body(), 2048).await.unwrap()).unwrap();
-        let id = body["captureId"].as_str().unwrap().to_owned();
+        assert_eq!(body["captureId"], id);
+        assert_eq!(body["state"], "armed");
         hold.store(false, Ordering::Release);
         running.await.unwrap();
         let status = main(sid, json!({"action":"status","captureId":id}))
@@ -852,7 +1028,7 @@ fn peon_capture_access_child() {
 
         // A revoke unable to acquire the already-held admission owner sets a
         // local global denial. Even if it clears the previously empty slot
-        // before the admitted arm callback creates it, no slot may survive.
+        // before the admitted reservation callback creates it, no slot may survive.
         let binding = PreparedPeonRoute::capture(&state)
             .unwrap()
             .binding()
@@ -867,7 +1043,7 @@ fn peon_capture_access_child() {
                 store.revoke_purpose(approved.revision, Purpose::Peon),
                 Err(super::Error::Unavailable)
             );
-            state.peon.evaluation_capture.arm(scope, 0).unwrap()
+            state.peon.evaluation_capture.reserve(scope).unwrap()
         });
         assert!(result.is_err());
         assert!(state
@@ -909,7 +1085,7 @@ fn peon_runtime_capture_binding_child() {
         let rows = ["cargo test repeated without changes", "no files changed"];
         insert_test_session(&state, sid, "active", &rows);
         let scope = runtime_capture_scope(&state, sid, grant);
-        let id = state.peon.evaluation_capture.arm(scope.clone(), 0).unwrap();
+        let id = state.peon.evaluation_capture.arm_for_tests(scope.clone(), 0).unwrap();
         crate::runtime::peon_runtime::run_single_peon_pass_for_tests(state.clone(), |_, _| {}).await;
         assert_eq!(server.hits(), 1, "capture must use the scheduled attempt only");
         assert_eq!(state.peon.evaluation_capture.status(&scope, id), Ok(Status::Ready));
@@ -927,7 +1103,7 @@ fn peon_runtime_capture_binding_child() {
         let sid = "capture-runtime-2";
         insert_test_session(&state, sid, "active", &rows);
         let scope = runtime_capture_scope(&state, sid, grant);
-        let id = state.peon.evaluation_capture.arm(scope.clone(), 0).unwrap();
+        let id = state.peon.evaluation_capture.arm_for_tests(scope.clone(), 0).unwrap();
         let snap = store.inspect().unwrap();
         let revoked = store.revoke_purpose(snap.revision, Purpose::Peon).unwrap();
         store.approve(revoked.revision, binding.clone()).unwrap();
@@ -942,7 +1118,7 @@ fn peon_runtime_capture_binding_child() {
         insert_test_session(&state, sid, "active", &rows);
         let grant = store.capture(&binding).unwrap().unwrap();
         let scope = runtime_capture_scope(&state, sid, grant);
-        let id = state.peon.evaluation_capture.arm(scope.clone(), 0).unwrap();
+        let id = state.peon.evaluation_capture.arm_for_tests(scope.clone(), 0).unwrap();
         store.revoke_purpose(store.inspect().unwrap().revision, Purpose::Peon).unwrap();
         crate::runtime::peon_runtime::run_single_peon_pass_for_tests(state.clone(), |_, _| {}).await;
         assert_eq!(server.hits(), 2, "blocked capture must not dispatch or retry");

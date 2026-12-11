@@ -22,6 +22,7 @@ pub(crate) mod access;
 mod tests;
 
 const MAX_PACKET_BYTES: usize = 64 * 1024;
+const OWNER_LEASE: Duration = Duration::from_secs(8);
 const ARM_TTL: Duration = Duration::from_secs(5 * 60);
 const PREVIEW_TTL: Duration = Duration::from_secs(10 * 60);
 
@@ -80,6 +81,7 @@ pub(crate) enum Error {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Status {
+    Reserved,
     Armed,
     Claimed,
     Ready,
@@ -111,10 +113,13 @@ struct Entry {
     id: CaptureId,
     scope: Scope,
     deadline: Instant,
+    lease_deadline: Instant,
+    renewal_sequence: u64,
     phase: Phase,
 }
 
 enum Phase {
+    Reserved,
     Armed {
         after_attempt: u64,
     },
@@ -128,7 +133,9 @@ enum Phase {
 
 impl Entry {
     fn expire(&mut self, now: Instant) -> bool {
-        if now >= self.deadline && !matches!(self.phase, Phase::Unavailable(_)) {
+        if (now >= self.deadline || now >= self.lease_deadline)
+            && !matches!(self.phase, Phase::Unavailable(_))
+        {
             self.phase = Phase::Unavailable(Unavailable::Expired);
             true
         } else {
@@ -166,7 +173,7 @@ impl CaptureOwner {
         Ok(slot)
     }
 
-    pub(crate) fn arm(&self, scope: Scope, after_attempt: u64) -> Result<CaptureId, Error> {
+    pub(crate) fn reserve(&self, scope: Scope) -> Result<CaptureId, Error> {
         let mut slot = self.lock()?;
         if slot
             .as_ref()
@@ -186,12 +193,64 @@ impl CaptureOwner {
         let mut random = [0u8; 16];
         getrandom::fill(&mut random).map_err(|_| Error::Unavailable(Unavailable::InvalidProof))?;
         let id = CaptureId(uuid::Builder::from_random_bytes(random).into_uuid());
+        let deadline = Instant::now() + OWNER_LEASE;
         *slot = Some(Entry {
             id,
             scope,
-            deadline: Instant::now() + ARM_TTL,
-            phase: Phase::Armed { after_attempt },
+            deadline,
+            lease_deadline: deadline,
+            renewal_sequence: 0,
+            phase: Phase::Reserved,
         });
+        Ok(id)
+    }
+
+    /// Only the exact live reservation can become eligible; activation never
+    /// extends the reservation's lease or recreates a revoked/expired ID.
+    pub(crate) fn arm_reserved(
+        &self,
+        scope: &Scope,
+        id: CaptureId,
+        after_attempt: u64,
+    ) -> Result<(), Error> {
+        let mut slot = self.lock()?;
+        let entry = slot.as_mut().ok_or(Error::NotCurrent)?;
+        entry.check(scope, id)?;
+        let now = Instant::now();
+        if entry.expire(now) || !matches!(entry.phase, Phase::Reserved) {
+            return Err(Error::NotCurrent);
+        }
+        entry.deadline = now + ARM_TTL;
+        entry.phase = Phase::Armed { after_attempt };
+        Ok(())
+    }
+
+    /// At most one accepted renewal per sequence; neither replay nor a late
+    /// request after expiry can prolong or resurrect a capture.
+    pub(crate) fn renew(&self, scope: &Scope, id: CaptureId, sequence: u64) -> Result<(), Error> {
+        let mut slot = self.lock()?;
+        let entry = slot.as_mut().ok_or(Error::NotCurrent)?;
+        entry.check(scope, id)?;
+        let now = Instant::now();
+        if entry.expire(now)
+            || matches!(entry.phase, Phase::Reserved | Phase::Unavailable(_))
+            || entry.renewal_sequence.checked_add(1) != Some(sequence)
+        {
+            return Err(Error::NotCurrent);
+        }
+        entry.renewal_sequence = sequence;
+        entry.lease_deadline = now + OWNER_LEASE;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn arm_for_tests(
+        &self,
+        scope: Scope,
+        after_attempt: u64,
+    ) -> Result<CaptureId, Error> {
+        let id = self.reserve(scope.clone())?;
+        self.arm_reserved(&scope, id, after_attempt)?;
         Ok(id)
     }
 
@@ -325,6 +384,7 @@ impl CaptureOwner {
         let entry = slot.as_ref().ok_or(Error::NotCurrent)?;
         entry.check(scope, id)?;
         Ok(match &entry.phase {
+            Phase::Reserved => Status::Reserved,
             Phase::Armed { .. } => Status::Armed,
             Phase::Claimed { .. } => Status::Claimed,
             Phase::Ready(_) => Status::Ready,

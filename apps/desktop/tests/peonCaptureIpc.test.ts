@@ -28,7 +28,13 @@ function fixture() {
   let confirm = async (_options: MessageBoxOptions) => true;
   const dialogs: MessageBoxOptions[] = [];
   const calls: string[] = [];
+  let reserve = async () => Response.json(receipt("reserved"));
   let arm = async () => Response.json(receipt("armed"));
+  let renew = async () => new Response(null, { status: 204 });
+  let revoke = async () => new Response(null, { status: 204 });
+  let scheduled: (() => Promise<void>) | null = null;
+  let pauseNextReady: (() => Promise<void>) | null = null;
+  const renewalSequences: number[] = [];
   let preview = async () => Response.json({ payload: { preparedRows: [marker] } });
   let status = async () => Response.json(receipt("ready"));
   const context: ReadyBackendContext = {
@@ -39,23 +45,42 @@ function fixture() {
   };
   const runtime = {
     getReadyNavigationIdentity: () => ({ workspaceIdentity: target.workspaceIdentity, generation, isCurrent: () => generation === 1 }),
-    runReady: async (op: (ctx: ReadyBackendContext) => Promise<unknown>) => op(context),
+    runReady: async (op: (ctx: ReadyBackendContext) => Promise<unknown>) => {
+      const pause = pauseNextReady;
+      pauseNextReady = null;
+      if (pause) await pause();
+      return op(context);
+    },
   } as Pick<WorkspaceRuntime, "getReadyNavigationIdentity" | "runReady">;
   const owner = installPeonCaptureIpc({
     ipc, runtime, getWindow: () => window, documentUrl: () => url, qualified: () => qualified, debugEnabled: () => debug,
     confirm: async (_window, options) => { dialogs.push(options); return confirm(options); },
+    schedule: (callback: () => Promise<void>, delayMs: number) => {
+      assert.equal(delayMs, 2000);
+      assert.equal(scheduled, null, "one timer only");
+      scheduled = callback;
+      return () => { if (scheduled === callback) scheduled = null; };
+    },
     send: async (port, resource, options) => {
       assert.equal(port, context.port);
       assert.equal(options?.token, context.token);
       if (resource === "sessions") { calls.push("sessions"); return Response.json([session]); }
       assert.equal(resource, "sessions/s1/peon-evaluation-capture");
-      const body = options?.jsonBody as { action: string; captureId?: string };
-      assert.deepEqual(body, body.action === "arm" ? { action: "arm" } : { action: body.action, captureId });
+      const body = options?.jsonBody as { action: string; captureId?: string; leaseSequence?: number };
+      assert.deepEqual(body, body.action === "reserve" ? { action: "reserve" }
+        : body.action === "renew" ? { action: "renew", captureId, leaseSequence: body.leaseSequence }
+        : { action: body.action, captureId });
       calls.push(body.action);
+      if (body.action === "reserve") return reserve();
       if (body.action === "arm") return arm();
+      if (body.action === "renew") {
+        assert.equal(typeof body.leaseSequence, "number");
+        renewalSequences.push(body.leaseSequence!);
+        return renew();
+      }
       if (body.action === "status") return status();
       if (body.action === "preview") return preview();
-      if (body.action === "revoke") return new Response(null, { status: 204 });
+      if (body.action === "revoke") return revoke();
       throw new Error("Unexpected action");
     },
   });
@@ -71,7 +96,19 @@ function fixture() {
     },
     setSession: (value: unknown) => { session = value; },
     setConfirm: (next: typeof confirm) => { confirm = next; },
+    pauseNextReady: (pause: () => Promise<void>) => { pauseNextReady = pause; },
+    setReserve: (next: typeof reserve) => { reserve = next; },
     setArm: (next: typeof arm) => { arm = next; },
+    setRenew: (next: typeof renew) => { renew = next; },
+    setRevoke: (next: typeof revoke) => { revoke = next; },
+    hasRenewal: () => scheduled !== null,
+    fireRenewal: async () => {
+      const callback = scheduled;
+      assert.ok(callback);
+      scheduled = null;
+      await callback();
+    },
+    renewalSequences,
     setPreview: (next: typeof preview) => { preview = next; },
     setStatus: (next: typeof status) => { status = next; },
   };
@@ -115,7 +152,7 @@ test("native confirmation revalidates the selected session and owns the opaque c
   const f = fixture();
   await f.select();
   assert.deepEqual(await f.call("arm"), { state: "armed", reason: null });
-  assert.deepEqual(f.calls, ["sessions", "sessions", "arm"]);
+  assert.deepEqual(f.calls, ["sessions", "sessions", "reserve", "arm"]);
   await assert.rejects(f.call("arm"), /unavailable/i);
   assert.deepEqual(await f.call("status"), { state: "ready", reason: null });
   assert.equal(await f.call("preview"), JSON.stringify({ payload: { preparedRows: [marker] } }));
@@ -275,4 +312,88 @@ test("capture requires affirmatively active organization state, including after 
   f.setConfirm(async () => { f.setSession({ ...live, sessionState: "closed" }); return true; });
   await assert.rejects(f.call("arm"), /unavailable/i);
   assert.ok(!f.calls.includes("arm"));
+});
+
+test("lost arm acknowledgement revokes the already known ID without renewal", async () => {
+  const f = fixture();
+  await f.select();
+  f.setArm(async () => { throw new Error("synthetic ACK lost"); });
+  f.setRevoke(async () => new Response(null, { status: 503 }));
+  await assert.rejects(f.call("arm"), /unavailable/i);
+  assert.deepEqual(f.calls, ["sessions", "sessions", "reserve", "arm", "revoke"]);
+  assert.equal(f.hasRenewal(), false);
+  await assert.rejects(f.call("preview"), /unavailable/i);
+});
+
+test("late reservation acknowledgement cannot arm an obsolete selection", async () => {
+  const f = fixture();
+  await f.select();
+  const start = deferred<void>(), response = deferred<Response>();
+  f.setReserve(async () => { start.resolve(); return response.promise; });
+  const pending = f.call("arm");
+  await start.promise;
+  await f.call("select", null);
+  response.resolve(Response.json(receipt("reserved")));
+  await assert.rejects(pending, /unavailable/i);
+  assert.equal(f.calls.at(-1), "revoke");
+  assert.ok(!f.calls.includes("arm"));
+  assert.equal(f.hasRenewal(), false);
+});
+
+test("renewal is serialized, sequenced and stopped on failed renewal or revoke", async () => {
+  const f = fixture();
+  await f.select();
+  await f.call("arm");
+  assert.equal(f.hasRenewal(), true);
+  await f.fireRenewal();
+  assert.deepEqual(f.renewalSequences, [1]);
+  assert.equal(f.hasRenewal(), true);
+  f.setRenew(async () => new Response(null, { status: 503 }));
+  f.setRevoke(async () => { throw new Error("synthetic revoke lost"); });
+  await f.fireRenewal();
+  assert.deepEqual(f.renewalSequences, [1, 2]);
+  assert.equal(f.hasRenewal(), false);
+  assert.equal(f.calls.at(-1), "revoke");
+  await assert.rejects(f.call("preview"), /unavailable/i);
+});
+
+test("one late in-flight renewal cannot restore ownership or schedule another", async () => {
+  const f = fixture();
+  await f.select();
+  await f.call("arm");
+  const start = deferred<void>(), response = deferred<Response>();
+  f.setRenew(async () => { start.resolve(); return response.promise; });
+  const pending = f.fireRenewal();
+  await start.promise;
+  assert.equal(f.hasRenewal(), false, "no concurrent timer");
+  await f.call("discard");
+  response.resolve(new Response(null, { status: 204 }));
+  await pending;
+  assert.equal(f.hasRenewal(), false);
+  assert.deepEqual(f.renewalSequences, [1]);
+  await assert.rejects(f.call("preview"), /unavailable/i);
+});
+
+test("cancel while renewal waits for backend readiness prevents the send", async () => {
+  const f = fixture();
+  await f.select();
+  await f.call("arm");
+  const start = deferred<void>(), resume = deferred<void>();
+  f.pauseNextReady(async () => { start.resolve(); await resume.promise; });
+  const pending = f.fireRenewal();
+  await start.promise;
+  await f.call("discard");
+  resume.resolve();
+  await pending;
+  assert.deepEqual(f.renewalSequences, []);
+  assert.equal(f.hasRenewal(), false);
+});
+
+test("lost reservation receipt never issues an arm or renewal", async () => {
+  const f = fixture();
+  await f.select();
+  f.setReserve(async () => { throw new Error("synthetic reservation ACK lost"); });
+  await assert.rejects(f.call("arm"), /unavailable/i);
+  assert.deepEqual(f.calls, ["sessions", "sessions", "reserve"]);
+  assert.equal(f.hasRenewal(), false);
 });

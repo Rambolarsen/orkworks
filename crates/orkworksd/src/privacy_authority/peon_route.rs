@@ -431,9 +431,9 @@ pub(crate) fn with_peon_capture_grant<T>(
                     }
                     let result = operation(route.workspace_instance(), grant, route.selection());
                     // A failed same-store revoke can set global denial while
-                    // this admitted arm still owns the storage lock. If its
-                    // invalidation ran before arm created the slot, clear the
-                    // newly armed slot before acknowledging it. Later denial
+                    // this admitted reservation still owns the storage lock. If its
+                    // invalidation ran before reservation created the slot, clear the
+                    // newly reserved slot before acknowledging it. Later denial
                     // sees the already-registered owner and revokes directly.
                     if expected.is_none() && store.locally_denied() {
                         let _ = state.peon.evaluation_capture.revoke_all();
