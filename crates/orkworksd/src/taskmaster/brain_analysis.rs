@@ -23,7 +23,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc, Mutex,
+    Arc, Mutex, Weak,
 };
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
@@ -367,11 +367,34 @@ struct PreparedCliInvocation {
     _temp_files: RunTempFiles,
 }
 
+// A process-local run-side lane, not a full expiry admission. Only synthetic
+// fixtures mint it until worker settlement, graph and account custody qualify.
+struct RetentionRunLane {
+    workspace_path: PathBuf,
+    metadata_root: PathBuf,
+}
+
 #[derive(Default)]
 struct RunRegistry {
     preview_generation: u64,
     active: HashMap<String, Arc<ActiveRun>>,
     in_flight: Vec<Arc<ActiveRun>>,
+    retention_lane: Weak<RetentionRunLane>,
+}
+
+impl RunRegistry {
+    fn has_unsettled_run(&self, path: &Path, root: &Path) -> bool {
+        self.active
+            .values()
+            .chain(self.in_flight.iter())
+            .any(|run| run.workspace_path == path || run.metadata_root == root)
+    }
+
+    fn retention_lane_matches(&self, path: &Path, root: &Path) -> bool {
+        self.retention_lane
+            .upgrade()
+            .is_some_and(|lane| lane.workspace_path == path || lane.metadata_root == root)
+    }
 }
 
 #[derive(Default)]
@@ -406,12 +429,7 @@ impl BrainAnalysisManager {
     /// Never wait under workspace or store locks, and do not perform IO while inspecting this registry.
     pub(crate) fn retention_preview_generation(&self, path: &Path, root: &Path) -> Option<u64> {
         let registry = self.runs.try_lock().ok()?;
-        (!registry
-            .active
-            .values()
-            .chain(registry.in_flight.iter())
-            .any(|run| run.workspace_path == path || run.metadata_root == root)
-            && registry.preview_generation != u64::MAX)
+        (!registry.has_unsettled_run(path, root) && registry.preview_generation != u64::MAX)
             .then_some(registry.preview_generation)
     }
 
@@ -907,6 +925,12 @@ impl BrainAnalysisManager {
             let Ok(mut registry) = self.runs.lock() else {
                 return blocked(unavailable("Brain analysis runner lock unavailable"));
             };
+            // A reserved lane refuses admission before any report or usage
+            // effect. No production caller can mint a lane in this slice.
+            if registry.retention_lane_matches(&workspace.workspace_path, &workspace.metadata_root)
+            {
+                return blocked(unavailable("Brain report custody is temporarily busy"));
+            }
             if let Some(existing) = registry.active.get(&workspace.workspace_key) {
                 return blocked(BrainAnalysisAdmission {
                     outcome: "already_running".into(),
@@ -2756,6 +2780,329 @@ mod tests {
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn run_lane_fixture() -> (tempfile::TempDir, Arc<AppState>, PathBuf, PathBuf, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("repo");
+        fs::create_dir_all(&workspace).unwrap();
+        init_git_repo(&workspace);
+        let runtime_root = dir.path().join("runtime");
+        setup_runtime_with_bundle(&runtime_root, "codex", "gpt-5.4", true, "brain-5", 1);
+        let payload = dir.path().join("synthetic.jsonl");
+        fs::write(
+            &payload,
+            format!(
+                "{}\n{}\n",
+                json!({"type":"item.completed","item":{"type":"agent_message","text":valid_analysis_json(&[Some(3); 14], "Run lane witness")}}),
+                json!({"type":"turn.completed"}),
+            ),
+        )
+        .unwrap();
+        let marker = dir.path().join("stub-launches");
+        let stub = dir.path().join("harmless-codex");
+        crate::test_support::write_test_executable(
+            &stub,
+            &format!(
+                "#!/bin/sh\nset -eu\ncat > /dev/null\nprintf 'launch\\n' >> '{}'\ncat '{}'\n",
+                marker.display(),
+                payload.display(),
+            ),
+        );
+        let state = test_state(&workspace);
+        state.brain_analysis.set_test_executable("codex", stub);
+        state
+            .brain_analysis
+            .set_test_timeout(Some(Duration::from_secs(10)));
+        (dir, state, workspace, runtime_root, marker)
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    async fn wait_for_run_registry_idle(manager: &BrainAnalysisManager, path: &Path, root: &Path) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while manager.retention_preview_generation(path, root).is_none() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("ordinary run registry did not settle");
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn run_lane_graph_bytes(
+        root: &Path,
+    ) -> std::collections::BTreeMap<std::ffi::OsString, Option<Vec<u8>>> {
+        fs::read_dir(root.join("recommendations"))
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                let kind = entry.file_type().unwrap();
+                let bytes = if kind.is_file() {
+                    Some(fs::read(entry.path()).unwrap())
+                } else {
+                    assert!(kind.is_dir());
+                    assert_eq!(fs::read_dir(entry.path()).unwrap().count(), 0);
+                    None
+                };
+                (entry.file_name(), bytes)
+            })
+            .collect()
+    }
+
+    // Synthetic-only admission uses the exact registry lock that registers
+    // actual runs. The worker's strong ownership retains it without Drop I/O.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn reserve_run_lane(
+        manager: &BrainAnalysisManager,
+        path: &Path,
+        root: &Path,
+    ) -> Option<Arc<RetentionRunLane>> {
+        let mut registry = manager.runs.try_lock().ok()?;
+        if registry.retention_lane.upgrade().is_some()
+            || registry.has_unsettled_run(path, root)
+            || registry.preview_generation == u64::MAX
+        {
+            return None;
+        }
+        let lane = Arc::new(RetentionRunLane {
+            workspace_path: path.to_path_buf(),
+            metadata_root: root.to_path_buf(),
+        });
+        registry.retention_lane = Arc::downgrade(&lane);
+        Some(lane)
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    async fn assert_lane_manual_refusal(
+        state: &Arc<AppState>,
+        runtime_root: &Path,
+        workspace: &Path,
+        root: &Path,
+    ) {
+        let manager = &state.brain_analysis;
+        let denied = manager.trigger_manual(state.clone(), runtime_root.to_path_buf());
+        if denied.outcome == "started" {
+            // A misbehaving build may admit, but only the harmless fixture.
+            manager.cancel(state, workspace);
+            wait_for_run_registry_idle(manager, workspace, root).await;
+        }
+        assert_eq!(
+            denied.outcome, "unavailable",
+            "held run lane must refuse actual manual admission"
+        );
+        assert_eq!(
+            denied.reason.as_deref(),
+            Some("Brain report custody is temporarily busy")
+        );
+        assert!(denied.run_id.is_none() && denied.blocked_reason.is_none());
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test(flavor = "current_thread")]
+    async fn retention_run_lane_blocks_real_admission_without_effects_and_allows_retry() {
+        let (dir, state, workspace, runtime_root, marker) = run_lane_fixture();
+        let manager = &state.brain_analysis;
+        let root = state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .root_path();
+        let store = BrainAnalysisStore::open(&root);
+        // Both keys differ: an independent reservation must not refuse the actual run.
+        let unrelated = reserve_run_lane(
+            manager,
+            &dir.path().join("other-repo"),
+            &dir.path().join("other-root"),
+        )
+        .unwrap();
+        assert_eq!(
+            manager
+                .trigger_manual(state.clone(), runtime_root.clone())
+                .outcome,
+            "started"
+        );
+        let old = wait_for_run_terminal(&state, &runtime_root, Duration::from_secs(10)).await;
+        assert_eq!(old.run.unwrap().state, BrainAnalysisRunState::Succeeded);
+        wait_for_run_registry_idle(manager, &workspace, &root).await;
+        drop(unrelated);
+        let mut saved = store.load().unwrap();
+        assert_eq!(saved.snapshots.len(), 1);
+        assert!(!saved.snapshots[0].recommendation_ids.is_empty());
+        let old_start = (chrono::Utc::now() - chrono::Duration::hours(3)).to_rfc3339();
+        let old_completion = (chrono::Utc::now() - chrono::Duration::hours(2)).to_rfc3339();
+        let prior_run = saved.current_run.as_mut().unwrap();
+        prior_run.started_at = old_start.clone();
+        prior_run.completed_at = Some(old_completion.clone());
+        saved.snapshots[0].started_at = old_start;
+        saved.snapshots[0].completed_at = old_completion;
+        fs::write(store.path(), serde_json::to_vec_pretty(&saved).unwrap()).unwrap();
+        let new_head = commit_file(&workspace, "new.txt", "synthetic", "changed head");
+        assert_ne!(
+            saved.snapshots[0].git_head.as_deref(),
+            Some(new_head.as_str())
+        );
+        let report_before = fs::read(store.path()).unwrap();
+        let graph_before = run_lane_graph_bytes(&root);
+        assert!(graph_before.values().any(Option::is_some));
+        let launches_before = fs::read(&marker).unwrap();
+        assert_eq!(launches_before, b"launch\n");
+        let usage_path = runtime_root.join("brain-analysis-usage.json");
+        let usage_lock = runtime_root.join("brain-analysis-usage.lock");
+        assert!(!usage_path.exists() && !usage_lock.exists());
+        let generation = manager
+            .retention_preview_generation(&workspace, &root)
+            .unwrap();
+
+        let caller = reserve_run_lane(manager, &workspace, &root).unwrap();
+        let worker = caller.clone();
+        drop(caller);
+        assert_lane_manual_refusal(&state, &runtime_root, &workspace, &root).await;
+        assert!(reserve_run_lane(
+            manager,
+            &dir.path().join("other-repo"),
+            &dir.path().join("other-root")
+        )
+        .is_none());
+        let denied_background =
+            manager.maybe_trigger_background(state.clone(), runtime_root.clone());
+        if matches!(denied_background, BackgroundTriggerOutcome::Started { .. }) {
+            manager.cancel(&state, &workspace);
+            wait_for_run_registry_idle(manager, &workspace, &root).await;
+        }
+        assert_eq!(denied_background, BackgroundTriggerOutcome::Blocked);
+        let observed_started =
+            manager.observe_workspace_git_head(state.clone(), runtime_root.clone());
+        if observed_started {
+            manager.cancel(&state, &workspace);
+            wait_for_run_registry_idle(manager, &workspace, &root).await;
+        }
+        assert!(!observed_started);
+        assert!(!manager
+            .observed_background_inputs
+            .lock()
+            .unwrap()
+            .contains_key(&workspace_key(&workspace)));
+        {
+            let registry = manager.runs.lock().unwrap();
+            assert!(registry.active.is_empty() && registry.in_flight.is_empty());
+            assert_eq!(registry.preview_generation, generation);
+        }
+        assert_eq!(fs::read(store.path()).unwrap(), report_before);
+        assert_eq!(run_lane_graph_bytes(&root), graph_before);
+        assert_eq!(fs::read(&marker).unwrap(), launches_before);
+        assert!(!usage_path.exists() && !usage_lock.exists());
+
+        drop(worker);
+        // Independently exercise both matching keys at the actual admission gate.
+        let alternate_path = dir.path().join("other-repo");
+        let alternate_root = dir.path().join("other-root");
+        for (path, metadata) in [(&workspace, &alternate_root), (&alternate_path, &root)] {
+            let reservation = reserve_run_lane(manager, path, metadata).unwrap();
+            assert_lane_manual_refusal(&state, &runtime_root, &workspace, &root).await;
+            drop(reservation);
+        }
+        assert_eq!(fs::read(store.path()).unwrap(), report_before);
+        assert_eq!(run_lane_graph_bytes(&root), graph_before);
+        assert_eq!(fs::read(&marker).unwrap(), launches_before);
+        assert!(!usage_path.exists() && !usage_lock.exists());
+        // The same new HEAD really was admissible; no cooldown or latched false result.
+        assert!(manager.observe_workspace_git_head(state.clone(), runtime_root.clone()));
+        let background =
+            wait_for_run_terminal(&state, &runtime_root, Duration::from_secs(10)).await;
+        assert_eq!(
+            background.run.as_ref().unwrap().state,
+            BrainAnalysisRunState::Succeeded
+        );
+        assert!(!background.run.as_ref().unwrap().is_manual);
+        assert_eq!(background.snapshots.len(), 2);
+        assert_eq!(
+            background
+                .latest_snapshot
+                .as_ref()
+                .unwrap()
+                .git_head
+                .as_deref(),
+            Some(new_head.as_str())
+        );
+        let usage: Value = serde_json::from_slice(&fs::read(&usage_path).unwrap()).unwrap();
+        assert_eq!(usage["count"], 1);
+        wait_for_run_registry_idle(manager, &workspace, &root).await;
+        let usage_before_manual = fs::read(&usage_path).unwrap();
+        assert_eq!(
+            manager
+                .trigger_manual(state.clone(), runtime_root.clone())
+                .outcome,
+            "started"
+        );
+        let manual = wait_for_run_terminal(&state, &runtime_root, Duration::from_secs(10)).await;
+        assert_eq!(
+            manual.run.as_ref().unwrap().state,
+            BrainAnalysisRunState::Succeeded
+        );
+        assert!(manual.run.as_ref().unwrap().is_manual);
+        wait_for_run_registry_idle(manager, &workspace, &root).await;
+        assert_eq!(fs::read(usage_path).unwrap(), usage_before_manual);
+        assert_eq!(fs::read(marker).unwrap(), b"launch\nlaunch\nlaunch\n");
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test(flavor = "current_thread")]
+    async fn retention_run_lane_refuses_active_and_cancelled_but_draining_registry() {
+        let (dir, state, workspace, runtime_root, marker) = run_lane_fixture();
+        let manager = &state.brain_analysis;
+        let root = state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .root_path();
+        let other_path = dir.path().join("other-repo");
+        let other_root = dir.path().join("other-root");
+        // Contended registry refusal must not wait; release even on regression.
+        let lock = manager.runs.lock().unwrap();
+        std::thread::scope(|scope| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (path, metadata) = (&workspace, &root);
+            scope.spawn(move || {
+                let _ = tx.send(reserve_run_lane(manager, path, metadata).is_none());
+            });
+            let result = rx.recv_timeout(Duration::from_secs(5));
+            drop(lock);
+            assert_eq!(result, Ok(true));
+        });
+        // No await before cancel: the ordinary current-thread task cannot settle yet.
+        let started = manager.trigger_manual(state.clone(), runtime_root.clone());
+        assert_eq!(started.outcome, "started");
+        assert!(reserve_run_lane(manager, &workspace, &root).is_none());
+        assert!(reserve_run_lane(manager, &workspace, &other_root).is_none());
+        assert!(reserve_run_lane(manager, &other_path, &root).is_none());
+        drop(reserve_run_lane(manager, &other_path, &other_root).unwrap());
+        assert!(manager.cancel(&state, &workspace).cancelled);
+        {
+            let registry = manager.runs.lock().unwrap();
+            assert!(registry.active.is_empty());
+            assert_eq!(registry.in_flight.len(), 1);
+        }
+        assert!(reserve_run_lane(manager, &workspace, &other_root).is_none());
+        assert!(reserve_run_lane(manager, &other_path, &root).is_none());
+        let store = BrainAnalysisStore::open(&root);
+        let before = fs::read(store.path()).unwrap();
+        assert_eq!(
+            store.load().unwrap().current_run.unwrap().state,
+            BrainAnalysisRunState::Cancelled
+        );
+        wait_for_run_registry_idle(manager, &workspace, &root).await;
+        let reservation = reserve_run_lane(manager, &workspace, &root).unwrap();
+        drop(reservation);
+        assert_eq!(fs::read(store.path()).unwrap(), before);
+        assert!(!marker.exists());
+        assert!(!runtime_root.join("brain-analysis-usage.json").exists());
     }
 
     #[test]
