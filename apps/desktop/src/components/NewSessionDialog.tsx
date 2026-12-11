@@ -616,7 +616,7 @@ export default function NewSessionDialog({
               <ChevronDown size={16} aria-hidden="true" />
             </span>{selectionPunctuation}</span></>}
             {branchCatalog?.eligible ? (
-              <>
+              <span className="new-session-location-context">
                 {" "}
                 <span className="new-session-phrase new-session-joined-phrase" data-worktree-controls>
                   {"working\u00a0in\u00a0"}<span className="new-session-choice">
@@ -661,11 +661,14 @@ export default function NewSessionDialog({
                     </span>
                   </>
                 )}
-              </>
+              </span>
             ) : workspacePath && (
-              <>{" "}<span className="new-session-phrase" title={workspaceDisplayPath}>working in the current workspace.</span></>
+              <span className="new-session-location-context">{" "}<span className="new-session-phrase" title={workspaceDisplayPath}>working in the current workspace.</span></span>
             )}
           </p>
+          {workspacePath && (
+            <p className="new-session-workspace-context">{startInWorktree ? "Base workspace: " : "Workspace: "}{workspaceDisplayPath || workspacePath}</p>
+          )}
           <p id="nsd-model-status" className="new-session-lookup-status" role="status">
             {modelLookupPending ? "Checking available models…" : ""}
           </p>

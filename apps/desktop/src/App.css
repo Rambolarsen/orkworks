@@ -3805,11 +3805,13 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   min-height: 0;
   overflow: auto;
   display: flex;
-  padding: clamp(20px, 5vw, 64px);
+  padding: clamp(12px, 3vh, 28px) clamp(12px, 4%, 36px);
 }
 .new-session-composer-card { width: 100%; min-width: 0; max-width: 760px; margin: auto; }
-.new-session-composer .new-session-header { padding: 0 0 28px; border: 0; }
-.new-session-introduction { margin: 0 0 16px; color: var(--text-secondary); font-size: clamp(18px, 2vw, 24px); line-height: 1.9; }
+.new-session-composer .new-session-header { padding: 0 0 16px; border: 0; }
+.new-session-introduction { margin: 0 0 4px; color: var(--text-secondary); font-size: clamp(16px, 1.5vw, 20px); line-height: 1.7; }
+.new-session-location-context { display: block; margin-top: 4px; font-size: var(--text-md); line-height: 1.7; }
+.new-session-workspace-context { margin: 0 0 12px; color: var(--text-muted); font-size: var(--text-xs); overflow-wrap: anywhere; }
 .new-session-lookup-status { margin: 0; color: var(--text-secondary); font-size: var(--text-sm); }
 .new-session-lookup-status:not(:empty) { margin-bottom: var(--space-3); }
 .new-session-phrase { display: inline-block; max-width: 100%; }
@@ -3822,6 +3824,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 }
 .new-session-joined-phrase { display: inline-flex; align-items: baseline; vertical-align: baseline; }
 .new-session-select--truncate { text-overflow: ellipsis; }
+.new-session-composer .new-session-location-context .new-session-select { background: var(--surface-2); }
 .new-session-composer .new-session-select:hover:not(:disabled) { border-color: var(--accent-strong); }
 .new-session-composer .new-session-select:disabled { cursor: default; color: var(--text-secondary); }
 .new-session-composer .new-session-choice > select:only-child { padding-inline-end: 10px; }
@@ -3838,7 +3841,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 }
 .new-session-composer .new-session-row { min-width: 0; flex-direction: column; align-items: stretch; }
 .new-session-composer .new-session-textarea {
-  min-width: 0; width: 100%; min-height: 180px; box-sizing: border-box; padding: 20px;
+  min-width: 0; width: 100%; height: clamp(160px, 27vh, 220px); min-height: 160px; box-sizing: border-box; padding: 16px;
   border: 0; border-radius: 16px 16px 0 0; background: transparent; font-size: var(--text-lg); line-height: 1.6; resize: vertical;
 }
 .new-session-composer .new-session-textarea::placeholder { color: var(--text-muted); }
@@ -3857,16 +3860,22 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .new-session-footer .new-session-draft-recovery { width: 100%; padding: 0; border: 0; }
 
 .new-session-prompt-hint { color: var(--text-muted); font-size: var(--text-xs); max-width: 30ch; line-height: 1.5; }
-.new-session-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.new-session-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; max-width: 100%; margin-left: auto; }
 .new-session-composer .new-session-cancel { border-color: transparent; padding: 9px 12px; }
 .new-session-composer .new-session-cancel:hover { background: var(--surface-active); color: var(--text-primary); }
-.new-session-composer .new-session-confirm { display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 9px 14px; font-weight: 500; }
+.new-session-composer .new-session-confirm { display: inline-flex; align-items: center; justify-content: center; gap: 8px; max-width: 100%; white-space: normal; padding: 9px 14px; font-weight: 500; }
+.new-session-composer .new-session-confirm svg { flex-shrink: 0; }
 .new-session-composer :is(select, button):focus-visible { outline: var(--focus-ring); outline-offset: 3px; }
 .shell-main[hidden], .shell-composer-region[hidden] { display: none; }
 @media (max-width: 600px) {
-  .new-session-composer { padding: 24px 16px; }
-  .new-session-composer .new-session-header { padding-bottom: 20px; }
-  .new-session-composer .new-session-textarea { padding: 16px; min-height: 150px; }
+  .new-session-composer { padding-inline: 12px; }
+  .new-session-composer .new-session-header { padding-bottom: 12px; }
+  .new-session-composer .new-session-textarea { padding: 12px; }
+}
+@media (max-height: 480px) {
+  .new-session-composer { padding-block: 10px; }
+  .new-session-composer .new-session-header { padding-bottom: 10px; }
+  .new-session-composer .new-session-textarea { height: clamp(96px, 36vh, 150px); min-height: 96px; }
 }
 
 .review-actions { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 12px; flex-shrink: 0; }

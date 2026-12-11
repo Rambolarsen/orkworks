@@ -14,9 +14,11 @@ you work in one terminal at a time.
 ## Create a session
 
 In current source builds, **New session** opens a composer in the main pane.
-Choose a coding tool and optional model in the introduction. Enter an optional
-initial prompt, then choose **Start session** or press **Enter** in the prompt to
-open the terminal. Press **Shift+Enter** to add a line to the prompt. When the
+Choose a coding tool and optional model in the introduction, with reasoning
+effort when supported. The location and workspace path appear beneath the
+tool choices. Enter an optional initial prompt, then choose **Start session**
+or press **Enter** in the prompt to open the terminal. Press **Shift+Enter**
+to add a line to the prompt. When the
 launch button is disabled, **Enter** adds a line if the prompt is editable.
 Empty workspaces show the composer automatically. **Cancel** returns to the previous
 view. Existing sessions keep running while you compose.
@@ -27,10 +29,11 @@ a workspace on a local drive.
 
 In current source builds, Git workspaces with at least one commit show a
 **Location** picker in the introductory sentence. It starts at
-**the current workspace** every time you open the composer. Hover over
-**Location** while this option is selected to see the full workspace path. Choose
-**a new worktree** to reveal the **Base branch** picker after “from” in the same
-sentence. The picker starts at the repository’s default branch when available,
+**the current workspace** every time you open the composer. The full display
+path is visible below the location choice. Choose **a new worktree** to reveal
+the **Base branch** picker after “from” in the same sentence and identify the
+selected workspace as the base workspace. The picker starts at the repository’s
+default branch when available,
 falling back to the current branch. Hover over **Base branch** to reveal the full
 name when the selection is shortened to fit. OrkWorks uses locally available refs and
 leaves your primary checkout on its current branch. Non-Git and bare
