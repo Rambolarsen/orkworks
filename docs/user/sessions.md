@@ -445,11 +445,15 @@ Pinned inspectors stay open. Narrow windows keep the temporary inspector page.
 This describes current source builds; published installers may differ.
 
 Details starts with a session menu: **Changes** and any legacy **Plan** open in the main
-view, while **Activity** shows recent checkpoints inside the panel. Choose
-**Session menu** to return from Activity. Expand **Design & plan** to find branch
-documents, or **Session info** for metadata,
-title editing, Git facts, and independent review. Changing the inspected session
-returns to the menu with Session info collapsed.
+view, while **Activity** shows recent checkpoints inside the panel. The Activity
+entry labels the most recent available activity, output, or recorded observation.
+Choose **Session menu** to return from Activity. Expand **Design & plan** to find
+branch documents, or **Session info** to see attention and its source, the
+recorded task summary with its own provenance, and the recorded Git location
+before session metadata, title editing, and diagnostics. Worktree change totals
+describe the worktree shared by sessions, not edits attributable to this session;
+unavailable totals are omitted and older Git facts are labeled as recorded.
+Changing the inspected session returns to the menu with Session info collapsed.
 
 If saved layout preferences cannot be read, the shell uses defaults and offers
 **Reset Layout…**. Its native confirmation dialog asks before rebuilding those
