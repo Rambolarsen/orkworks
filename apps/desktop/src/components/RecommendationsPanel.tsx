@@ -679,8 +679,9 @@ function RecommendationCard({
     || ([2, 3].includes(readImprovementReference(recommendation.assessment)?.version ?? 0)
       && Boolean(recommendation.completionPacket));
   const redacted = recommendation.assessment?.accessRedacted === true;
-  const summaryText = recommendation.summary?.trim() || improvement.expectedBenefit?.trim() || "";
   const benefitText = improvement.expectedBenefit?.trim() || "";
+  const summaryText = recommendation.summary?.trim() || benefitText;
+  const disclosureLabel = expanded ? "Hide details" : "Show details";
   const showNonProposedStatus = recommendation.status !== "proposed";
   const isInProgress = recommendation.status === "accepted" || recommendation.status === "executing";
   const hasRichEvidence = recommendation.evidence.length > 0
@@ -778,12 +779,10 @@ function RecommendationCard({
           type="button"
           aria-expanded={expanded}
           aria-controls={detailId}
-          aria-label={refreshing
-            ? `${expanded ? "Hide" : "Show"} details`
-            : `${expanded ? "Hide" : "Show"} details for ${recommendation.title}`}
+          aria-label={refreshing ? disclosureLabel : `${disclosureLabel} for ${recommendation.title}`}
           onClick={onToggle}
         >
-          {expanded ? "Hide details" : "Show details"}
+          {disclosureLabel}
         </button>
 
         {recommendation.status === "proposed" && !redacted && (

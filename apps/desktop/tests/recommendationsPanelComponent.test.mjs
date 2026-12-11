@@ -1130,6 +1130,7 @@ test("cards mark aria-busy and disable Fix with AI and Dismiss during background
   let holdToReview = false;
   let releaseToReview = null;
   const view = await mountPanel(t, {
+    toReview: [makeBrainRecommendation({ summary: "   " })],
     onGetInboxView: async (viewName) => {
       if (viewName === "to-review" && holdToReview) {
         holdToReview = false;
@@ -1167,11 +1168,30 @@ test("cards mark aria-busy and disable Fix with AI and Dismiss during background
   assert.equal(fixBtn?.props.disabled, true, "Fix with AI must be disabled during background refresh");
   assert.equal(dismissBtn?.props.disabled, true, "Dismiss must be disabled during background refresh");
   assert.equal(Boolean(expandBtn?.props.disabled), false, "Show details toggle stays enabled during refresh");
+  assert.equal(expandBtn.props["aria-label"], "Show details");
+  assert.equal(text(expandBtn), "Show details");
+  assert.equal(
+    text(nodes(card).find((n) => n.props?.className === "recommendation-summary")),
+    "Consistent pre-commit checks across coding sessions.",
+  );
+
+  expandBtn.props.onClick();
+  const expandedRefresh = nodes(view.render()).find((n) => n.type === "button" && n.props.className === "recommendation-expand");
+  assert.equal(expandedRefresh.props["aria-label"], "Hide details");
+  assert.equal(text(expandedRefresh), "Hide details");
 
   releaseToReview();
   await view.settle();
   const settledCard = nodes(view.render()).find((n) => n.type === "article" && n.props["data-recommendation-id"] === "rec-brain-1");
   assert.equal(settledCard?.props["aria-busy"], false);
+  const settledExpand = nodes(settledCard).find((n) => n.type === "button" && n.props.className === "recommendation-expand");
+  assert.equal(settledExpand.props["aria-label"], "Hide details for Add deterministic verification script");
+  assert.equal(text(settledExpand), "Hide details");
+  assert.doesNotMatch(text(settledCard), /Expected benefit/);
+  settledExpand.props.onClick();
+  const collapsedExpand = nodes(view.render()).find((n) => n.type === "button" && n.props.className === "recommendation-expand");
+  assert.equal(collapsedExpand.props["aria-label"], "Show details for Add deterministic verification script");
+  assert.equal(text(collapsedExpand), "Show details");
 
   const css = readFileSync(new URL("../src/App.css", import.meta.url), "utf8");
   assert.doesNotMatch(
