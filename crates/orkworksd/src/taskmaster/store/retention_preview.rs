@@ -194,15 +194,43 @@ mod capture {
         deadline: Instant,
         current: impl FnOnce() -> bool,
     ) -> io::Result<(BrainAnalysisFile, HashSet<String>)> {
+        // Observe the idle epoch without claiming BUSY. A legitimate owner
+        // operation (including recovery or publication) invalidates the result.
+        let epoch = store.retention_preview_epoch().ok_or_else(unavailable)?;
+        read_inventory(store, root, lease, workspace_id, deadline, || {
+            current() && store.retention_preview_epoch() == Some(epoch)
+        })
+    }
+
+    // A synthetic witness, not expiry admission: a process-local graph owner
+    // does not fence report writers, other processes, or workspace lifecycle.
+    #[cfg(test)]
+    pub(super) fn capture_under_owner(
+        store: &RecommendationStore,
+        root: &Path,
+        lease: &WorkspaceLease,
+        workspace_id: &str,
+        deadline: Instant,
+        current: impl FnOnce() -> bool,
+    ) -> io::Result<(BrainAnalysisFile, HashSet<String>)> {
+        let _operation = store.try_operation().map_err(|_| unavailable())?;
+        read_inventory(store, root, lease, workspace_id, deadline, current)
+    }
+
+    fn read_inventory(
+        store: &RecommendationStore,
+        root: &Path,
+        lease: &WorkspaceLease,
+        workspace_id: &str,
+        deadline: Instant,
+        current: impl FnOnce() -> bool,
+    ) -> io::Result<(BrainAnalysisFile, HashSet<String>)> {
         let mut budget = Budget {
             deadline,
             entries: ENTRIES,
             bytes: TOTAL_BYTES,
         };
         budget.check()?;
-        // Observe the idle epoch without claiming BUSY. A legitimate owner
-        // operation (including recovery or publication) invalidates the result.
-        let epoch = store.retention_preview_epoch().ok_or_else(unavailable)?;
         let expected = store.dir.parent().ok_or_else(unavailable)?;
         if fs::canonicalize(root)? != expected {
             return Err(unavailable());
@@ -264,10 +292,7 @@ mod capture {
         budget.check()?;
         anchor.revalidate(expected, lease)?;
         budget.check()?;
-        if fs::canonicalize(root)? != expected
-            || !current()
-            || store.retention_preview_epoch() != Some(epoch)
-        {
+        if fs::canonicalize(root)? != expected || !current() {
             return Err(unavailable());
         }
         budget.check()?;
@@ -403,6 +428,121 @@ mod tests {
             || true,
         )
     }
+    // Synthetic witness only: scope the actual recommendation owner through
+    // capture, never route a production preview through this reservation.
+    fn capture_under_owner(
+        store: &RecommendationStore,
+        root: &Path,
+        lease: &WorkspaceLease,
+        current: impl FnOnce() -> bool,
+    ) -> Result<(BrainAnalysisFile, HashSet<String>), ()> {
+        super::capture::capture_under_owner(
+            store,
+            root,
+            lease,
+            "workspace",
+            Instant::now() + Duration::from_secs(5),
+            current,
+        )
+        .map_err(|_| ())
+    }
+
+    #[test]
+    fn retention_preview_reserved_reader_keeps_real_owner_and_exact_inventory() {
+        use crate::taskmaster::{brain_analysis_store::BrainAnalysisSnapshot, store::StoreError};
+        let (_temp, root, lease, store) = fixture();
+        let id = format!("brain-snapshot-{}", uuid::Uuid::new_v4());
+        let next_id = format!("brain-snapshot-{}", uuid::Uuid::new_v4());
+        let mut rec = super::super::super::tests::recommendation("fixture", "session-1");
+        rec.workspace_id = "workspace".into();
+        rec.brain_analysis = Some(BrainAnalysisRecommendationMeta {
+            snapshot_id: id.clone(),
+            git_head: None,
+            concept_ids: vec!["verification".into()],
+            verification_hint: None,
+        });
+        store.put(&rec).unwrap();
+        let mut changed = rec.clone();
+        changed.brain_analysis.as_mut().unwrap().snapshot_id = next_id.clone();
+        let report = BrainAnalysisFile {
+            snapshots: vec![BrainAnalysisSnapshot {
+                id: id.clone(),
+                started_at: "2026-01-01T00:00:00Z".into(),
+                completed_at: "2026-01-01T00:01:00Z".into(),
+                provider: "codex".into(),
+                model: "synthetic".into(),
+                reasoning_effort: None,
+                git_head: None,
+                bundle_version: "fixture".into(),
+                summary: "synthetic report".into(),
+                concepts: vec![],
+                coverage: 0,
+                overall_score: None,
+                recommendation_ids: vec![rec.id.clone()],
+            }],
+            ..BrainAnalysisFile::default()
+        };
+        let report_path = root.join("brain-analysis.json");
+        let report_bytes = serde_json::to_vec_pretty(&report).unwrap();
+        fs::write(&report_path, &report_bytes).unwrap();
+        let rec_path = root.join("recommendations/fixture.json");
+        let rec_bytes = fs::read(&rec_path).unwrap();
+        let expected = (report, HashSet::from([id]));
+        assert_eq!(capture(&store, &root, &lease).unwrap(), expected);
+
+        let competing = store.clone();
+        let (held_report, held_pins) = capture_under_owner(&store, &root, &lease, || {
+            assert!(matches!(competing.put(&changed), Err(StoreError::Busy)));
+            assert!(capture(&competing, &root, &lease).is_err());
+            true
+        })
+        .expect("strict reader must accept the explicitly held owner in this synthetic witness");
+        assert_eq!((held_report, held_pins), expected);
+        assert_eq!(fs::read(&report_path).unwrap(), report_bytes);
+        assert_eq!(fs::read(&rec_path).unwrap(), rec_bytes);
+
+        competing.put(&changed).unwrap();
+        assert_ne!(fs::read(rec_path).unwrap(), rec_bytes);
+        assert_eq!(
+            capture(&store, &root, &lease).unwrap().1,
+            HashSet::from([next_id])
+        );
+        assert_eq!(fs::read(report_path).unwrap(), report_bytes);
+    }
+
+    #[test]
+    fn retention_preview_reserved_reader_refusals_release_owner_without_recovery() {
+        let (_temp, root, lease, store) = fixture();
+        let (_other, _other_root, other_lease, _) = fixture();
+        let report_path = root.join("brain-analysis.json");
+        assert!(capture(&store, &root, &lease).is_ok());
+        assert!(capture_under_owner(&store, &root, &other_lease, || true).is_err());
+        drop(store.try_operation().unwrap());
+        let mut checked_current = false;
+        assert!(capture_under_owner(&store, &root, &lease, || {
+            checked_current = true;
+            false
+        })
+        .is_err());
+        assert!(checked_current);
+        drop(store.try_operation().unwrap());
+        let operation = store.try_operation().unwrap();
+        assert!(
+            capture_under_owner(&store, &root, &lease, || panic!("busy owner admitted")).is_err()
+        );
+        drop(operation);
+        assert!(capture(&store, &root, &lease).is_ok());
+        let journal = root.join("recommendations/.rollup-transactions");
+        fs::create_dir(&journal).unwrap();
+        let pending = journal.join("pending");
+        fs::write(&pending, b"unsettled synthetic journal").unwrap();
+        assert!(capture_under_owner(&store, &root, &lease, || true).is_err());
+        drop(store.try_operation().unwrap());
+        assert_eq!(fs::read(&pending).unwrap(), b"unsettled synthetic journal");
+        assert_eq!(fs::read_dir(&journal).unwrap().count(), 1);
+        assert!(!report_path.exists());
+    }
+
     #[test]
     fn retention_preview_capture_reads_complete_refs_and_preserves_store_bytes() {
         let (_temp, root, lease, store) = fixture();

@@ -4,7 +4,7 @@ title: Explicit Brain report expiry and recovery
 description: Proposed one-shot report expiry transaction, custody fencing, durable recovery and restore admission for the qualified macOS and Linux preview boundary.
 tags: [orkworks, privacy, retention, taskmaster, storage, recovery]
 status: draft
-workflow_status: owner-review-required
+workflow_status: accepted-prerequisite-only
 ---
 
 # Explicit Brain report expiry and recovery
@@ -335,3 +335,13 @@ explicit unresolved prerequisites, not runtime guarantees.
 Decision requested: accept this conservative transaction and receipt boundary
 for the next non-destructive prerequisite slice, or retain preview-only until
 another recovery/backup design is agreed. No actual expiry is approved here.
+
+## Scoped owner acceptance — 2026-12-11
+
+The owner responded “Lets keep going” to the request to approve this design
+so non-destructive custody prerequisite work could begin. Only prerequisite
+source mapping and isolated synthetic safeguards are authorized. No deletion,
+receipt/enrollment persistence, activation, settings, backup rotation, or
+unsupported-platform expansion is approved. Actual expiry remains under the
+separate qualification and activation gates above. Track the
+[custody prerequisite plan](../plans/2026-12-11-brain-expiry-custody.md).

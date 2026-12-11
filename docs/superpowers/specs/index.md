@@ -8,7 +8,7 @@ Dated design records; these do not establish current product behavior.
 
 ## Documents
 
-- [Explicit Brain report expiry and recovery](2026-12-11-brain-report-expiry-recovery-design.md) — Proposed one-shot transaction, fenced custody, durable receipt and restore admission for #2173; owner review and mutation qualification remain gated.
+- [Explicit Brain report expiry and recovery](2026-12-11-brain-report-expiry-recovery-design.md) — Proposed one-shot transaction, fenced custody, durable receipt and restore admission for #2173; owner accepted non-destructive prerequisites only; mutation and activation remain gated.
 
 - [Windows Brain retention preview qualification](2026-12-11-windows-brain-retention-preview-design.md) — Native x64 graph-writer sharing witness blocked; preserve Windows unavailability and require a revised design.
 
