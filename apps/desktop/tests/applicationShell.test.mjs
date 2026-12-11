@@ -4623,12 +4623,12 @@ if (process.versions.electron) {
                 const selected=document.querySelector('[data-action-key="session:coding"]');
                 const peer=document.querySelector('[data-action-key="session:extra-0"]');
                 const a=getComputedStyle(selected),b=getComputedStyle(peer);
-                return {pressed:selected.getAttribute('aria-pressed'),selectedFill:a.backgroundColor,peerFill:b.backgroundColor,selectedBorder:a.borderColor,peerBorder:b.borderColor};
+                return {pressed:selected.getAttribute('aria-pressed'),selectedFill:a.backgroundColor,peerFill:b.backgroundColor,selectedBorder:a.borderColor,peerBorder:b.borderColor,hoverCapable:matchMedia('(hover: hover)').matches};
               })()`);
               assert.equal(cues.pressed,'true','inspection remains selected when keyboard focus moves to Open');
               assert.notEqual(cues.selectedFill,cues.peerFill,'inspected row retains a distinct fill without keyboard focus');
               assert.equal(cues.selectedBorder,cues.peerBorder,'inspection retains the same neutral border as other action rows');
-              // The hidden window does not activate native pointer hover; exercise its computed styles explicitly.
+              // Force the pseudo-state in the hidden window, without assuming the host has a hover-capable pointer.
               win.webContents.debugger.attach('1.3');
               try {
                 await win.webContents.debugger.sendCommand('DOM.enable');
@@ -4641,7 +4641,11 @@ if (process.versions.electron) {
                   const peer=document.querySelector('[data-action-key="session:extra-0"]');
                   return {selectedFill:getComputedStyle(selected).backgroundColor,peerFill:getComputedStyle(peer).backgroundColor,pressed:peer.getAttribute('aria-pressed'),openFocused:document.activeElement===document.querySelector('[data-actions-detail] button')};
                 })()`);
-                assert.notEqual(hovered.peerFill,cues.peerFill,'hover gives an uninspected action visible feedback');
+                if (cues.hoverCapable) {
+                  assert.notEqual(hovered.peerFill,cues.peerFill,'hover gives an uninspected action visible feedback on hover-capable hosts');
+                } else {
+                  assert.equal(hovered.peerFill,cues.peerFill,'no-hover hosts do not acquire a sticky hover fill');
+                }
                 assert.notEqual(hovered.peerFill,cues.selectedFill,'hover remains distinct from the inspected row');
                 assert.equal(hovered.selectedFill,cues.selectedFill);
                 assert.equal(hovered.pressed,'false','hover does not inspect an action');
