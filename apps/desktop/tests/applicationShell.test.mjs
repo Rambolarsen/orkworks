@@ -5119,6 +5119,13 @@ if (process.versions.electron) {
           assert.equal(await evaluate('fixture.summaryReads'), readsBeforeBrowsing, 'browsing reuses the Actions overview for unchanged workspace data');
           assert.equal(await evaluate('fixture.historyTimestampReads'), historyReadsBeforeBrowsing,
             'ordinary arrows skip grouping the closed Jump to Session picker');
+          // Restoring a selection outside list-focused browsing retains the
+          // original synchronous reveal for the surrounding shell layout.
+          await evaluate('document.querySelector("[data-shell-settings]").focus({preventScroll:true});fixture.select("other")');
+          await waitFor('fixture.activeSessionId==="other" && fixture.revealCalls.includes("other")');
+          await evaluate('fixture.select("coding")');
+          await waitFor('fixture.activeSessionId==="coding" && fixture.revealCalls.includes("coding")');
+          assert.deepEqual(await evaluate('fixture.revealCalls'), ['other', 'coding']);
           await click('jump-to-session');
           await waitFor('document.querySelectorAll("#session-jump-results [role=option]").length===82');
           assert.ok(await evaluate('fixture.historyTimestampReads') > historyReadsBeforeBrowsing,

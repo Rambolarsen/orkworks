@@ -297,7 +297,9 @@ function SessionListPanel({
     // Match the short-sidebar media rule in App.css: both the sidebar and
     // list can scroll, so visibility inside the list alone is insufficient.
     const shortSidebar = matchMedia("(max-height: 480px)");
-    if (shortSidebar.matches) {
+    // Outside list-focused browsing, keep the original reveal (including
+    // initial selection and restore) so surrounding shell layout settles.
+    if (document.activeElement !== list || shortSidebar.matches) {
       el.scrollIntoView({ block: "nearest" });
       return;
     }
