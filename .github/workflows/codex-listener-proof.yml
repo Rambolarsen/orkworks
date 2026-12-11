@@ -118,6 +118,7 @@ jobs:
             replaced_parent_does_not_publish_in_either_directory \
             tampered_stage_is_not_a_valid_packet_destination \
             replaced_stage_is_not_removed_or_published \
+            stage_identity_must_still_match_after_authorization \
             exact_packet_bound_is_accepted; do
             printf '%s\n' "$listed" | grep -Fqx "${filter}::$test: test" || exit 1
           done

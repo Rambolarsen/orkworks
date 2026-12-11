@@ -192,8 +192,10 @@ impl PreparedExport {
     }
 
     /// Write exact bounded bytes only after preflight; authorize synchronously
-    /// at the last local boundary before the atomic no-replace publication.
-    /// The caller is responsible for the separate one-shot packet consumption.
+    /// at the last local boundary before the final identity check and atomic
+    /// no-replace publication. The caller is responsible for the separate
+    /// one-shot packet consumption. This is not isolation from another
+    /// process with the owner's own account privileges.
     pub(crate) fn publish(
         mut self,
         bytes: &[u8],
@@ -212,6 +214,9 @@ impl PreparedExport {
         if !authorize() {
             return Err(unavailable());
         }
+        // Authorization can involve caller work. Reject observable stage
+        // or directory changes during that decision before attempting rename.
+        self.verify(bytes.len() as u64)?;
         // SAFETY: both names are single NUL-terminated basenames under the
         // same retained private directory. RENAME_EXCL refuses every occupied
         // destination atomically, including symlinks; there is no fallback.

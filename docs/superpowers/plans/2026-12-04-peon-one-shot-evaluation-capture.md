@@ -336,14 +336,18 @@ blast radius 3/5, state 2/5 (volatile only), reversibility 2/5, uncertainty
   link count and absence of extended ACL before accepting bytes. Revalidate
   the pinned destination, stage identity and length before write and before
   the publication boundary. Bound exact packet bytes to 64 KiB; sync the
-  complete stage; require caller-local authorization; atomically rename with
-  Darwin RENAME_EXCL. No overwrite, cross-volume copy or weaker fallback.
+  complete stage; require caller-local authorization; recheck privacy,
+  destination and staging identity/length again after that decision; atomically
+  rename with Darwin RENAME_EXCL. No overwrite, cross-volume copy or weaker
+  fallback.
 - On an abandoned or failed stage, attempt truncation of the original open
   inode and identity-checked unlink; never remove a substituted entry.
   Cleanup is not secure erasure or a guarantee against sudden process/power
-  loss. Explicit owner-save staging and possible crash residue must be
-  included in platform/privacy qualification before activation.
-- The existing macOS native-proof CI job must list the ten named private
+  loss. Filesystem permissions do not isolate the file from processes running
+  with the owner's own account or elevated privileges. Explicit owner-save
+  staging and possible crash residue must be included in platform/privacy
+  qualification before activation.
+- The existing macOS native-proof CI job must list the eleven named private
   publication tests and run their filter; an empty or missing test selection
   fails the job. This adds native runtime evidence without a new runner.
 - This is a dormant native primitive, not a desktop export route or overall

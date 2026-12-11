@@ -214,3 +214,23 @@ fn exact_packet_bound_is_accepted() {
     assert_eq!(fs::read(&target).unwrap(), packet);
     assert_eq!(entries(dir.path()), vec![target]);
 }
+
+#[test]
+fn stage_identity_must_still_match_after_authorization() {
+    let (dir, target) = destination();
+    let prepared = PreparedExport::prepare(&target).unwrap();
+    let staged = entries(dir.path()).pop().unwrap();
+    let detached = dir.path().join("detached-stage");
+    let result = prepared.publish(PACKET, || {
+        // Synthetic owner-local filesystem change while the callback runs.
+        fs::rename(&staged, &detached).unwrap();
+        fs::write(&staged, b"unrelated fixture").unwrap();
+        true
+    });
+    assert!(result.is_err());
+    assert!(!target.exists());
+    assert_eq!(fs::read(&staged).unwrap(), b"unrelated fixture");
+    // The exact retained inode was cleared on failure; the unrelated entry
+    // is not touched by cleanup.
+    assert_eq!(fs::metadata(&detached).unwrap().len(), 0);
+}
