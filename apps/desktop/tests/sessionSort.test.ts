@@ -2,12 +2,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  countLiveSessionStatuses,
   mergeSessionsById,
   needsAttention,
   sessionAttentionStatus,
   sortSessions,
 } from "../src/sessionSort.ts";
 import type { SessionInfo } from "../src/api.ts";
+import { buildActionsOverview } from "../src/actionsOverview.ts";
 
 function session(
   id: string,
@@ -185,4 +187,27 @@ test("mergeSessionsById bypasses throttle when a session disappears from the pol
   const at5s = new Date("2026-08-15T12:00:05.000Z"); // throttle not expired
   const [second] = mergeSessionsById(first, [a], lastResortAt1, at5s);
   assert.deepEqual(second.map((item) => item.id), ["a"]); // dropped + re-sorted
+});
+
+
+test("live status counts use exclusive buckets and the same distinct attention IDs as Actions", () => {
+  const rows = [
+    session("working", "alive", "working"), session("creating", "creating", "failed"),
+    session("stopping", "stopping", "blocked"), session("idle", "alive", "idle"),
+    session("unreported-alive", "alive"), session("input", "alive", "needs_you"),
+    session("legacy", "alive", "waiting_for_input" as SessionInfo["attention"]),
+    session("blocked", "alive", "blocked"), session("failed", "alive", "failed"),
+    session("capped", "alive", "capped"), { ...session("unknown", "alive"), lifecycle: undefined },
+    { ...session("archived", "alive", "failed"), sessionState: "archived" as const },
+    session("dead", "dead", "needs_you"),
+    session("input", "alive", "working"), session("capped", "alive", "blocked"),
+  ];
+  const counts = countLiveSessionStatuses(rows);
+  assert.deepEqual(counts, {
+    working: 3, idle: 2, attention: 4, capped: 1, other: 1,
+    needsInput: 2, blocked: 1, failed: 1,
+  });
+  assert.equal(counts.attention, buildActionsOverview(rows, "ready", [], "ready").sessionCount);
+  assert.equal(counts.working + counts.idle + counts.attention + counts.capped + counts.other, 11);
+  assert.deepEqual(countLiveSessionStatuses([]), {working: 0, idle: 0, attention: 0, capped: 0, other: 0, needsInput: 0, blocked: 0, failed: 0});
 });

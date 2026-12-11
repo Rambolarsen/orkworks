@@ -5003,6 +5003,37 @@ if (process.versions.electron) {
           const filter = value => evaluate(`(()=>{const select=document.querySelector('.session-state-filter select');select.focus();select.value=${javascriptLiteral(value)};select.dispatchEvent(new Event('change',{bubbles:true}));})()`);
           const ids = () => evaluate('[...document.querySelectorAll("#sessions-list [data-session-id]")].map(row=>row.dataset.sessionId)');
           assert.equal(await evaluate('document.querySelector(".session-state-filter option[value=attention]").textContent'), 'Needs attention');
+          const overviewCounts = () => evaluate(`Object.fromEntries([...document.querySelectorAll('.session-status-overview [data-session-status] strong')].map(el=>[el.parentElement.dataset.sessionStatus,Number(el.textContent)]))`);
+          assert.deepEqual(await overviewCounts(), {working:0,attention:3,idle:1,capped:1,other:0});
+          await captureReplay('session-overview-wide');
+          const overviewButton = 'button[data-session-status=attention]';
+          assert.match(await evaluate(`document.querySelector(${javascriptLiteral(overviewButton)}).getAttribute('aria-label')`), /1 needing input.*1 blocked.*1 failed/);
+          await evaluate(`document.querySelector(${javascriptLiteral(overviewButton)}).focus()`);
+          assert.equal(await evaluate(`document.querySelector(${javascriptLiteral(overviewButton)}).tabIndex`), 0, 'native filter button participates in keyboard traversal');
+          assert.equal(await evaluate(`document.querySelector(${javascriptLiteral(overviewButton)})===document.activeElement`), true);
+          await evaluate(`document.querySelector(${javascriptLiteral(overviewButton)}).click()`);
+          await waitFor('document.querySelector(".session-state-filter select").value==="attention"');
+          assert.equal(await evaluate(`document.querySelector(${javascriptLiteral(overviewButton)})===document.activeElement`), true);
+          assert.equal(await evaluate(`document.querySelector(${javascriptLiteral(overviewButton)}).getAttribute('aria-pressed')`), 'true');
+          await evaluate(`document.querySelector(${javascriptLiteral(overviewButton)}).click()`);
+          await waitFor('document.querySelector(".session-state-filter select").value==="all"');
+          assert.equal(await evaluate('fixture.selections'), 0);
+          await evaluate('fixture.setSessionSourceStatus("partial")');
+          await waitFor('document.querySelector(".session-status-overview").textContent.includes("Partial")');
+          assert.deepEqual(await overviewCounts(), {working:0,attention:3,idle:1,capped:1,other:0});
+          assert.match(await evaluate(`document.querySelector(${javascriptLiteral(overviewButton)}).getAttribute('aria-label')`), /partial/i);
+          for (const status of ['loading','unavailable']) {
+            await evaluate(`fixture.setSessionSourceStatus(${javascriptLiteral(status)})`);
+            await waitFor(`document.querySelector('.session-status-overview').textContent.toLowerCase().includes(${javascriptLiteral(status)})`);
+            assert.deepEqual(await overviewCounts(), {}, 'unknown source must not invent counts');
+            assert.match(await evaluate(`document.querySelector(${javascriptLiteral(overviewButton)}).getAttribute('aria-label')`), /^Needs attention\b/, 'accessible name retains the visible button label');
+            assert.equal(await evaluate(`document.querySelector(${javascriptLiteral(overviewButton)})===document.activeElement`), true, 'readiness does not remove focused filter shortcut');
+          }
+          await evaluate('fixture.setSessionSourceStatus("ready");fixture.setBackendStatus("unreachable")');
+          await waitFor('document.querySelector(".session-status-overview").textContent.includes("unavailable")');
+          assert.deepEqual(await overviewCounts(), {});
+          await evaluate('fixture.setBackendStatus("connected")');
+          await waitFor('document.querySelector("button[data-session-status=attention] strong")?.textContent==="3"');
           await filter('attention');
           await waitFor('document.querySelectorAll("#sessions-list [data-session-id]").length===3');
           assert.deepEqual(await ids(), ['other','extra-0','extra-1']);
@@ -5036,17 +5067,27 @@ if (process.versions.electron) {
           await win.setContentSize(1000,700);
           await waitFor('document.querySelector(".shell-layout").dataset.mode==="medium"');
           assert.deepEqual(await ids(), ['other']);
+          assert.equal((await overviewCounts()).attention, 1);
+          assert.equal(await evaluate('(()=>{const el=document.querySelector(".session-status-overview");return el.scrollWidth<=el.clientWidth})()'), true);
           await win.setContentSize(640,700);
           await waitFor('document.querySelector(".shell-layout").dataset.mode==="compact"');
           await click('sessions');
           await waitFor('document.querySelector(".session-state-filter select")?.value==="attention"');
           assert.deepEqual(await ids(), ['other']);
+          assert.equal((await overviewCounts()).attention, 1);
+          await captureReplay('session-overview-compact');
           assert.equal(await evaluate('fixture.selections'), 0);
           await evaluate('fixture.advanceWorkspace()');
           await waitFor('!document.querySelector("[data-shell-region=sessions]")');
           await click('sessions');
           await waitFor('document.querySelector(".session-state-filter select")?.value==="all"');
           assert.equal(await evaluate('fixture.selections'), 0);
+          await evaluate('fixture.setEmpty(true)');
+          await waitFor('document.querySelector("button[data-session-status=attention] strong")?.textContent==="0"');
+          assert.deepEqual(await overviewCounts(), {working:0,attention:0,idle:0,capped:0,other:0});
+          await evaluate('fixture.setSessionSourceStatus("partial")');
+          await waitFor('document.querySelector(".session-status-overview").textContent.includes("Partial")');
+          assert.equal((await overviewCounts()).attention, 0, 'zero known only in explicitly partial data');
           assert.deepEqual(await evaluate('fixture.errors'), []);
         } else if (scenario === 'sessions-browse') {
           const tab = (modifiers = []) => {
@@ -5947,7 +5988,7 @@ if (process.versions.electron) {
     const root = fileURLToPath(new URL('../', import.meta.url));
     const directory = mkdtempSync(join(tmpdir(), 'orkworks-shell-'));
     const replayArtifacts = ['app-review-replay','app-review-terminal-fill'].includes(scenario)
-      || (['jump-to-session','app-settings-keyboard'].includes(scenario) && !!process.env.ORKWORKS_REPLAY_ARTIFACT_DIR)
+      || (['jump-to-session','app-settings-keyboard','session-attention-filter'].includes(scenario) && !!process.env.ORKWORKS_REPLAY_ARTIFACT_DIR)
       ? (process.env.ORKWORKS_REPLAY_ARTIFACT_DIR ? resolve(process.env.ORKWORKS_REPLAY_ARTIFACT_DIR) : mkdtempSync(join(tmpdir(), 'orkworks-replay-artifacts-')))
       : scenario === 'app-review-terminal-links'
         ? mkdtempSync(join(tmpdir(), 'orkworks-terminal-links-artifacts-'))

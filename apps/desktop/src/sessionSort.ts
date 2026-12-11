@@ -25,6 +25,25 @@ export function sessionAttentionStatus(session: SessionInfo): string {
   return session.attention ?? "idle";
 }
 
+/** Count each loaded live identity once, using the same attention categories as Actions. */
+export function countLiveSessionStatuses(sessions: readonly SessionInfo[]) {
+  const counts = { working: 0, idle: 0, attention: 0, capped: 0, other: 0, needsInput: 0, blocked: 0, failed: 0 };
+  const seen = new Set<string>();
+  for (const session of sessions) {
+    if (isHistoricalSession(session) || seen.has(session.id)) continue;
+    seen.add(session.id);
+    const status = sessionAttentionStatus(session);
+    if (needsAttention(status)) {
+      counts.attention++;
+      if (status === "blocked") counts.blocked++;
+      else if (status === "failed") counts.failed++;
+      else counts.needsInput++;
+    } else if (status === "working" || status === "idle" || status === "capped") counts[status]++;
+    else counts.other++;
+  }
+  return counts;
+}
+
 export function sortSessions(list: SessionInfo[]): SessionInfo[] {
   return [...list].sort((a, b) => {
     const ta = Date.parse(lastActivityTimestamp(a) ?? "");

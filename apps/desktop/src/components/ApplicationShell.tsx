@@ -863,6 +863,7 @@ export default function ApplicationShell(props: Props) {
           {showSessionsPage && <button type="button" data-shell-command="sessions" data-shell-return onClick={closePage}>{reviewing ? "Back to Review" : "Back to Terminal"}</button>}
         </header>
         <SessionListPanel workspaceGeneration={workspaceGeneration} workspace={workspace.info} sessions={sessions.items} activeSessionId={sessions.activeId}
+          sourceStatus={sourcesReady ? sessions.sourceStatus ?? "loading" : "unavailable"}
           unreadIds={sessions.unreadIds} acknowledgedIds={sessions.acknowledgedIds} harnesses={sessions.harnesses}
           onSelectSession={selectSession} filter={sessionFilter} onFilterChange={setSessionFilter}
           resumingSessionIds={sessions.resumingIds}
