@@ -195,7 +195,7 @@ architecture, administrator and local-user/firewall command availability,
 firewall service/profile state, verified archive digests and explicit
 `isolationVerified: false` / `nativeHostStarted: false`. A skipped job or
 missing receipt is not readiness evidence. No retries or alternative versions.
-The workflow has not been dispatched.
+At packet preparation time the workflow had not been dispatched.
 
 [GitHub's hosted-runner reference](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
 describes Windows job identities as administrators. Command availability and
@@ -217,3 +217,61 @@ root initialization and empty catalogue, disconnect/reconnect with another
 empty catalogue, unsubscribe and shutdown. No model, sign-in, session
 creation or product wiring. Freeze and review that packet separately before
 any native dispatch; readiness alone does not qualify native observation.
+
+## Offline-container native transport packet — 2026-12-11
+
+[Hosted readiness run 48734879719](https://github.com/Rambolarsen/orkworks/actions/runs/48734879719)
+completed once in 20 seconds on image 20261207.335.1, Windows x64 build
+26100. Both candidate archive pins matched; administrator and firewall
+capability flags were true, with isolation and native startup explicitly false.
+The [receipt](https://github.com/Rambolarsen/orkworks/issues/2495#issuecomment-7613118170)
+does not establish credential or network confinement.
+
+The owner accepted the [native qualification design](https://github.com/Rambolarsen/orkworks/issues/2495#issuecomment-7613369703)
+([scope receipt](https://github.com/Rambolarsen/orkworks/issues/2495#issuecomment-7613671328)).
+Use one Windows 2025 hosted runner, one manually dispatched attempt, at the
+reviewed exact main revision and fixture SHA-256, within ten minutes. The
+manual workflow `Windows AHP native transport qualification` checks the
+owner and revision, then runs the qualification script
+`scripts/qualification/ahp_hosted_native.ps1`. Its Library mode is the
+default; the regression suite uses only synthetic inputs. No native
+qualification is part of PR CI.
+
+The candidate is the official [Server Core 10.0.26100.33828 amd64 manifest](https://mcr.microsoft.com/v2/windows/servercore/manifests/10.0.26100.33828-amd64)
+digest `sha256:e3945d74c66f90f05c156bf32ad22f6642f27166a090cbd45a2035aab054c83e`.
+The config ID is
+`sha256:793f7bf4733a1846f4c7f31c14dff835a8ad348613e979c943cd804c54a3ba16`.
+Manifest and config were read without pulling layers (2,345,455,894 compressed
+bytes). The fixture checks build, disk, local Windows Docker engine and
+image identity; bounded staging failure does not allow a substitute.
+
+Container process isolation is an operating-system namespace for this trusted
+pinned vendor fixture, not a hostile-code security boundary. No host mounts,
+credential specification, Docker engine access, network attachment or
+published ports are permitted. Run the fixture as non-admin ContainerUser
+with fresh container-local profile and data roots. Before launch, require
+effective disconnected-container inspection, loopback-only interfaces and
+routes and a successful owned loopback round trip. Verify archive and
+executed member hashes, source-derived single-version CLI cache and a
+minimal child environment. Unqualified evidence stops the launch; no
+fallback to an online or privileged host.
+
+The conditional transport trial uses one newly started foreground CLI with
+a private synthetic token file, numeric loopback and ephemeral port, no
+tunnel, credential forwarding or session commands. Require the exact
+standalone registry/PID/listener and staged backend identity; one denied
+synthetic token, two independent AHP 1.1.0 initializations and complete
+empty catalogues, explicit disconnect/reconnect, root unsubscribe and a
+normal WebSocket close. Bound messages to 1 MiB, socket operations to five
+seconds and the guest invocation to 90 seconds. Stop only the owned
+instance; removal of the owned container and staging directory is required
+for a successful sanitized `AHP_NATIVE_TRANSPORT` receipt. Failure or timeout
+must not be interpreted as successful qualification; missing guest evidence
+leaves native start unknown.
+
+The native workflow is implemented for separate review and dispatch approval;
+it has not been dispatched. The source and synthetic checks do not qualify
+Docker availability/network semantics on the selected runner or a native
+Agent Host handshake. A passing transport receipt would still not qualify
+ordinary desktop sessions, real Copilot attention/status semantics, the
+scope of a live connection token, or production integration.
