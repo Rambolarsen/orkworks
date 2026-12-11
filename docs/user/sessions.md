@@ -691,8 +691,10 @@ In current source builds, select a session with an associated readable plan or
 specification, then choose **Review** in the content header or View menu, or
 the matching document step in Details (**Plan** for a legacy association). The document replaces the terminal in the main work
 area. **Back to Terminal** returns to the same session's terminal or saved
-history, including in narrow windows. Escape also returns when focus is in the
-Review document or its navigation controls. Focus returns to the opening
+history, including in narrow windows. In short or enlarged windows, the Review
+heading and controls can scroll out of the way while the document retains its
+own scroll position. Escape also returns when focus is in the Review document
+or its navigation controls. Focus returns to the opening
 control when it is still available, or to the terminal when Review was restored
 or opened from terminal input through the View menu. Cancelling workspace
 selection or failing to open a remembered path preserves the current plan;

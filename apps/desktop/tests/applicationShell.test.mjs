@@ -3329,6 +3329,18 @@ if (process.versions.electron) {
         assert.deepEqual(await evaluate('fixture.activeWriteIds.slice(' + baseline + ')'), [selected[0], selected[2]],
           "obsolete queued background writes are skipped, and the final selection is saved");
         assert.equal(await evaluate('document.activeElement.id'), "sessions-list");
+        // The real App/controller must remember only the burst's final selection,
+        // rather than saving or mounting each intermediate destination.
+        const writesBeforeBurst = await evaluate('fixture.activeWriteIds.length');
+        await evaluate(`(async()=>{
+          const list=document.getElementById('sessions-list');
+          for(let i=0;i<3;i++){
+            list.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp',bubbles:true,cancelable:true}));
+            await Promise.resolve();
+          }
+        })()`);
+        await waitFor('fixture.rememberedId==="created" && fixture.runtime()?.wrapper.style.visibility==="visible"');
+        assert.deepEqual(await evaluate('fixture.activeWriteIds.slice('+writesBeforeBurst+')'),['created'],'only the final queued arrow destination is persisted');
         assert.deepEqual(await evaluate('fixture.errors'), []);
         return;
       } else if (scenario === 'app-review-native-focus') {
@@ -3620,6 +3632,104 @@ if (process.versions.electron) {
         await evaluate('document.querySelector("[data-review-return]").click()');
         await waitFor('document.querySelector("[data-shell-region=terminal]")');
         await waitFor('document.activeElement?.classList.contains("xterm-helper-textarea")');
+        assert.deepEqual(await evaluate('fixture.errors'),[]);
+        return;
+      } else if (scenario === 'app-review-short-chrome') {
+        // Match the production root, rather than the fixture's default 650px height.
+        await evaluate('document.getElementById("root").style.height="100%"');
+        const measurements = [];
+        const resize = async (width, height, zoom) => {
+          win.webContents.setZoomFactor(zoom);
+          win.setContentSize(width, height);
+          const cssWidth=width/zoom;
+          const mode=cssWidth>=1180?'wide':cssWidth>=860?'medium':'compact';
+          await waitFor(`innerWidth===${cssWidth} && innerHeight===${height/zoom} && document.querySelector('.shell-layout').clientWidth===${cssWidth} && document.querySelector('.shell-layout').dataset.mode===${javascriptLiteral(mode)}`);
+        };
+        const measure = async (surface, selector) => {
+          for (const [width, height, zoom] of [[1280,700,1],[640,700,1],[1000,570,2],[720,570,2]]) {
+            await resize(width,height,zoom);
+            const geometry = await evaluate(`(()=>{
+              const heightOf=selector=>Math.round(document.querySelector(selector)?.getBoundingClientRect().height??0);
+              const content=document.querySelector(${javascriptLiteral(selector)}), c=content.getBoundingClientRect(), region=content.closest('[data-shell-region]').getBoundingClientRect();
+              const visibleContent=Math.max(0,Math.round(Math.min(c.bottom,region.bottom,innerHeight)-Math.max(c.top,region.top,0)));
+              const bounds=el=>{const r=el.getBoundingClientRect();return r.width>0&&r.height>0&&r.left>=0&&r.right<=innerWidth+1&&r.top>=0&&r.bottom<=innerHeight+1};
+              const controls=[...document.querySelectorAll('.shell-preferences-notice button,.shell-toolbar button,.shell-toolbar summary')]
+                .filter(el=>el.checkVisibility()).map(el=>({label:el.getAttribute('aria-label')||el.textContent.trim(),inBounds:bounds(el)}));
+              const counts=[...document.querySelectorAll('.shell-toolbar [data-actions-source]')].map(el=>({text:el.textContent.trim(),inBounds:bounds(el)}));
+              return {viewport:[innerWidth,innerHeight],notice:heightOf('.shell-preferences-notice'),toolbar:heightOf('.shell-toolbar'),reviewHeader:heightOf('[data-shell-region=review] .shell-region-header'),reviewActions:heightOf('.review-actions'),content:heightOf(${javascriptLiteral(selector)}),visibleContent,controls,counts};
+            })()`);
+            const sample={surface,zoom,...geometry};
+            if(surface==='review') {
+              // Tabbing must reach every Review action and the existing scrollable document,
+              // even when the extra short viewport cannot show all chrome at once.
+              await evaluate('document.querySelector("[data-review-return]").focus()');
+              const reachable=[];
+              const tab = (shift=false) => {
+                const modifiers=shift?['shift']:[];
+                win.webContents.sendInputEvent({type:'keyDown',keyCode:'Tab',modifiers});
+                win.webContents.sendInputEvent({type:'keyUp',keyCode:'Tab',modifiers});
+              };
+              const recordFocus = async selector => {
+                await waitFor(`document.activeElement.matches(${javascriptLiteral(selector)})`);
+                reachable.push(await evaluate(`(()=>{const el=document.activeElement,r=el.getBoundingClientRect(),region=el.closest('[data-shell-region]').getBoundingClientRect();const visible=Math.max(0,Math.round(Math.min(r.bottom,region.bottom,innerHeight)-Math.max(r.top,region.top,0)));return {selector:${javascriptLiteral(selector)},height:Math.round(r.height),visible}})()`));
+              };
+              await recordFocus('[data-review-return]');
+              for(const selector of ['[data-review-refresh]','[data-review-request]','.review-plan-content']) {
+                tab();
+                await recordFocus(selector);
+              }
+              sample.independentDocumentScroll=await evaluate(`(()=>{const doc=document.querySelector('.review-plan-content'),outer=doc.closest('[data-shell-region]'),before=outer.scrollTop;doc.scrollTop=doc.scrollHeight;const ok=doc.scrollTop>0&&outer.scrollTop===before;doc.scrollTop=0;return ok})()`);
+              if(zoom===2) {
+                sample.reviewOverflow=await evaluate('getComputedStyle(document.querySelector("[data-shell-region=review]")).overflowY');
+                for(const selector of ['[data-review-request]','[data-review-refresh]','[data-review-return]']) {
+                  tab(true);
+                  await recordFocus(selector);
+                }
+              }
+              sample.reviewReachable=reachable;
+              await evaluate('document.querySelector("[data-shell-region=review]").scrollTop=0');
+            }
+            measurements.push(sample);
+          }
+          await resize(1280,700,1);
+        };
+        await waitFor('fixture.runtime()?.terminal.element?.isConnected');
+        await waitFor('document.querySelector(".shell-preferences-notice")');
+        await evaluate('fixture.originalRuntime=fixture.runtime();void 0');
+        await measure('terminal','.terminal-container');
+        await evaluate('fixture.menu({action:"new-session"})');
+        await waitFor('document.querySelector("[data-shell-region=new-session]:not([hidden]) .new-session-composer")');
+        await measure('composer','.new-session-composer');
+        await evaluate('document.querySelector(".new-session-cancel").focus();document.activeElement.click()');
+        await waitFor('fixture.runtime()?.terminal.element?.isConnected');
+        await evaluate('fixture.plan="# Current plan\\n\\n"+Array.from({length:70},(_,i)=>"Requirement "+(i+1)).join("\\n\\n")');
+        await click('review');
+        await waitFor('document.querySelector(".review-plan-content")?.textContent.includes("Current plan")');
+        await measure('review','.review-plan-content');
+        if (process.env.ORKWORKS_CAPTURE_SHORT_CHROME) {
+          const {writeFileSync}=await import('node:fs');
+          writeFileSync(process.env.ORKWORKS_CAPTURE_SHORT_CHROME,JSON.stringify(measurements,null,2));
+        }
+        for (const sample of measurements) {
+          const context=sample.surface+' '+sample.viewport.join('x')+' zoom '+sample.zoom;
+          assert.ok(sample.content>0,context+' has central content space: '+JSON.stringify(sample));
+          assert.ok(sample.controls.every(control=>control.inBounds),context+' toolbar and notice controls remain in bounds: '+JSON.stringify(sample.controls));
+          assert.equal(sample.counts.length,2,context+' keeps both Actions source counts');
+          assert.ok(sample.counts.every(count=>count.text&&count.inBounds),context+' keeps both source counts visible');
+          if(sample.zoom===2) assert.ok(sample.content>=40,context+' retains at least a small usable content scrollport');
+          if(sample.surface==='review') {
+            for(const control of sample.reviewReachable) assert.ok(control.height>0&&control.visible>=control.height-1,context+' keyboard focus reveals '+JSON.stringify(control));
+            assert.ok(sample.independentDocumentScroll,context+' document keeps its independent reading position');
+            if(sample.zoom===2) assert.equal(sample.reviewOverflow,'auto',context+' Review chrome can scroll when needed');
+          } else {
+            assert.ok(sample.visibleContent>=sample.content-1,context+' entire central viewport is available');
+          }
+        }
+        await evaluate('document.querySelector("[data-review-return]").focus();document.activeElement.click()');
+        await waitFor('fixture.runtime()?.terminal.element?.isConnected');
+        assert.equal(await evaluate('fixture.runtime()===fixture.originalRuntime'),true);
+        assert.equal(await evaluate('fixture.posts'),0);
+        assert.equal(await evaluate('fixture.prompts'),0);
         assert.deepEqual(await evaluate('fixture.errors'),[]);
         return;
       } else if (scenario === 'app-review') {
@@ -5516,6 +5626,126 @@ if (process.versions.electron) {
           await waitFor('document.querySelector(".session-status-overview").textContent.includes("Partial")');
           assert.equal((await overviewCounts()).attention, 0, 'zero known only in explicitly partial data');
           assert.deepEqual(await evaluate('fixture.errors'), []);
+        } else if (scenario === 'sessions-queued-arrows') {
+          await evaluate('fixture.setExtraActionCount(6);fixture.setSessionState({sessionState:"active",sessionActionToken:"fixture-token"})');
+          await waitFor('document.querySelectorAll("#sessions-list [data-session-id]").length===8');
+          const ids = await evaluate('[...document.querySelectorAll("#sessions-list [data-session-id]")].map(row=>row.dataset.sessionId)');
+          const selected = id => 'fixture.activeSessionId===' + JSON.stringify(id);
+          const select = async id => {
+            await evaluate('fixture.select('+JSON.stringify(id)+')');
+            await waitFor(selected(id)+' && fixture.runtime()?.wrapper.style.visibility==="visible"');
+            await evaluate('fixture.selections=0');
+          };
+          const burst = (keys, tail = '') => evaluate(`(async()=>{
+            const list=document.getElementById('sessions-list');list.focus();
+            for(const key of ${JSON.stringify(keys)}) {
+              list.dispatchEvent(new KeyboardEvent('keydown',{key:key==='ShiftF10'?'F10':key,shiftKey:key==='ShiftF10',bubbles:true,cancelable:true}));
+              // Chromium can run discrete-event microtasks between keydowns in one input task.
+              await Promise.resolve();
+            }
+            ${tail}
+          })()`);
+          const settle = () => evaluate('new Promise(resolve=>setTimeout(resolve,0))');
+          await select(ids[0]);
+          const sockets = await evaluate('fixture.socketCount');
+          await burst(['ArrowUp','ArrowDown','ArrowDown','ArrowDown','ArrowUp']);
+          await waitFor(selected(ids[2])+' && fixture.runtime()?.wrapper.style.visibility==="visible"');
+          assert.equal(await evaluate('fixture.selections'),1,'queued arrows commit only the final clamped destination');
+          assert.equal(await evaluate('fixture.socketCount'),sockets+1,'intermediate live terminals are not attached');
+          assert.equal(await evaluate('document.activeElement.id'),'sessions-list');
+          await evaluate('fixture.selections=0');
+          await burst(['ArrowDown','ArrowUp']);
+          await settle();
+          assert.equal(await evaluate('fixture.selections'),0,'opposite queued movements cancel without a selection');
+
+          await select(ids.at(-1));
+          await burst(['ArrowDown','ArrowUp','ArrowUp','ArrowDown']);
+          await waitFor(selected(ids.at(-2)));
+          assert.equal(await evaluate('fixture.selections'),1,'movement clamps at the lower boundary too');
+
+          await select(ids[0]);
+          await burst(['ArrowDown','Tab']);
+          await waitFor(selected(ids[1]));
+          assert.equal(await evaluate('fixture.selections'),1,'Tab commits the pending destination before leaving the list');
+
+          await select(ids[2]);
+          await burst(['ArrowDown','Enter']);
+          await waitFor(selected(ids[3])+' && document.activeElement===fixture.runtime()?.terminal.textarea');
+          assert.equal(await evaluate('fixture.selections'),1,'Enter flushes the intended destination before focusing its terminal');
+
+          await evaluate('fixture.selections=0');
+          await burst(['ArrowDown','ShiftF10']);
+          await waitFor(selected(ids[4])+' && document.querySelector("[role=menu]")?.getAttribute("aria-label")==='+JSON.stringify('Actions for '+ids[4]));
+          assert.equal(await evaluate('fixture.selections'),1,'keyboard menu targets the pending destination');
+          await evaluate('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))');
+          await waitFor('!document.querySelector("[role=menu]")');
+
+          await select(ids[0]);
+          await burst(['ArrowDown'], 'document.querySelector("#sessions-list [data-session-id='+ids[3]+'] .session-row-select").click()');
+          await waitFor(selected(ids[3]));
+          await settle();
+          assert.equal(await evaluate('fixture.selections'),1,'a direct row click supersedes pending arrows');
+
+          await select(ids[0]);
+          await burst(['ArrowDown'], 'document.querySelector("[data-shell-settings]").focus()');
+          assert.equal(await evaluate('document.activeElement.hasAttribute("data-shell-settings")'),true);
+          await settle();
+          assert.equal(await evaluate(selected(ids[0])),true,'a pending arrow must not select after focus leaves Sessions');
+          assert.equal(await evaluate('fixture.selections'),0);
+
+          await select(ids[0]);
+          await burst(['ArrowDown'], 'fixture.flushBoundary(()=>fixture.advanceWorkspace())');
+          await settle();
+          assert.equal(await evaluate(selected(ids[0])),true,'workspace generation change cancels pending movement');
+          assert.equal(await evaluate('fixture.selections'),0);
+
+          await select(ids[0]);
+          await burst(['ArrowDown'], 'fixture.flushBoundary(()=>fixture.select('+JSON.stringify(ids[4])+'))');
+          await waitFor(selected(ids[4]));
+          await settle();
+          assert.equal(await evaluate('fixture.selections'),0,'an external selection supersedes pending arrows');
+
+          await select(ids[0]);
+          await burst(['ArrowDown'], 'fixture.flushBoundary(()=>{const f=document.querySelector(\'select[aria-label="Session state"]\');f.value="attention";f.dispatchEvent(new Event("change",{bubbles:true}))})');
+          await waitFor('!document.getElementById("sessions-list")');
+          await settle();
+          assert.equal(await evaluate(selected(ids[0])),true,'filter change cancels pending movement');
+          assert.equal(await evaluate('fixture.selections'),0);
+          await evaluate('(()=>{const f=document.querySelector(\'select[aria-label="Session state"]\');f.value="all";f.dispatchEvent(new Event("change",{bubbles:true}))})()');
+          await waitFor('!!document.getElementById("sessions-list")');
+
+          const historical = ids.at(-1);
+          await evaluate('fixture.setSessionOverrides('+JSON.stringify({[historical]:{lifecycle:'dead',status:'ended',sessionState:'closed',memoryState:'resumable',resumeStrategy:'exact',resumeOptions:[{strategy:'exact',available:true,label:'Exact',preferred:true}]}})+')');
+          await waitFor('document.querySelector("#sessions-list [data-session-id='+historical+']").classList.contains("session-row--remembered")');
+          await select(ids.at(-2));
+          await burst(['ArrowDown','Tab']);
+          await waitFor(selected(historical)+' && document.activeElement.matches("button[data-shell-resume]:enabled")');
+          assert.deepEqual(await evaluate('fixture.resumed'),[],'Tab focuses the newly selected Resume action without resuming');
+          await evaluate('fixture.setSessionOverrides({})');
+          await waitFor('!document.querySelector("[data-shell-resume]")');
+
+          await select(ids[0]);
+          await burst(['ArrowDown','ArrowDown','ArrowDown','ArrowDown'],
+            'fixture.flushBoundary(()=>fixture.setExtraActionCount(2));list.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowDown",bubbles:true,cancelable:true}))');
+          await settle();
+          assert.equal(await evaluate(selected(ids[1])),true,'after a committed removal, the next arrow starts from the committed selection');
+          assert.equal(await evaluate('fixture.selections'),1);
+          await evaluate('fixture.setExtraActionCount(6)');
+          await waitFor('document.querySelectorAll("#sessions-list [data-session-id]").length===8');
+
+          await select(ids[0]);
+          await burst(['ArrowDown','ArrowDown','ArrowDown','ArrowDown'],
+            'fixture.flushBoundary(()=>fixture.setExtraActionCount(2));fixture.flushBoundary(()=>fixture.setExtraActionCount(6))');
+          await settle();
+          assert.equal(await evaluate(selected(ids[0])),true,'a removed target does not revive its old pending selection when reinserted');
+          assert.equal(await evaluate('fixture.selections'),0);
+
+          await select(ids[0]);
+          await burst(['ArrowDown','ArrowDown','ArrowDown'], 'fixture.flushBoundary(()=>fixture.setExtraActionCount(0))');
+          await waitFor('document.querySelectorAll("#sessions-list [data-session-id]").length===2');
+          await settle();
+          assert.equal(await evaluate(selected(ids[0])),true,'a removed pending target cannot become selected');
+          assert.equal(await evaluate('fixture.selections'),0);
         } else if (scenario === 'sessions-browse') {
           const tab = (modifiers = []) => {
             win.webContents.sendInputEvent({type:'keyDown',keyCode:'Tab',modifiers});
@@ -6525,7 +6755,7 @@ if (process.versions.electron) {
   const { tmpdir } = await import('node:os');
   const { join, resolve } = await import('node:path');
   const { build } = await import('esbuild');
-  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-card-inbox','recommendation-evidence-detail','recommendation-outcome-history','recommendation-action-dismiss','recommendation-action-dismiss-failed','app-review-branch-documents','app-review-round-trip','jump-to-session','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','peon-capture-inspector','app-skills-picker','app-workspace-picker-connecting','app-workspace-hook-notice','app-session-attention-alerts','app-session-auto-archive-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','app-review-extended-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-active-save-queue','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-replay-cancel','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','app-creation-draft-recovery','app-creation-draft-late','app-creation-draft-budget','app-creation-draft-selection','app-creation-draft-predispatch','app-creation-draft-invalid','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-browse','session-attention-filter','session-group-context','terminal-copy-context-menu','terminal-launch-color','terminal-warm-browse-fit','terminal-renderer-lifecycle','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','document-offline-switch','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope', ...(process.env.ORKWORKS_EXTENDED_NATIVE_BASE ? ['app-review-extended-native'] : [])]) test('fixed shell: '+scenario, async () => {
+  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-card-inbox','recommendation-evidence-detail','recommendation-outcome-history','recommendation-action-dismiss','recommendation-action-dismiss-failed','app-review-branch-documents','app-review-round-trip','jump-to-session','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','peon-capture-inspector','app-skills-picker','app-workspace-picker-connecting','app-workspace-hook-notice','app-session-attention-alerts','app-session-auto-archive-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','app-review-extended-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-active-save-queue','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-short-chrome','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-replay-cancel','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','app-creation-draft-recovery','app-creation-draft-late','app-creation-draft-budget','app-creation-draft-selection','app-creation-draft-predispatch','app-creation-draft-invalid','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-queued-arrows','sessions-browse','session-attention-filter','session-group-context','terminal-copy-context-menu','terminal-launch-color','terminal-warm-browse-fit','terminal-renderer-lifecycle','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','document-offline-switch','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope', ...(process.env.ORKWORKS_EXTENDED_NATIVE_BASE ? ['app-review-extended-native'] : [])]) test('fixed shell: '+scenario, async () => {
     const require = createRequire(import.meta.url);
     const root = fileURLToPath(new URL('../', import.meta.url));
     const directory = mkdtempSync(join(tmpdir(), 'orkworks-shell-'));
@@ -6541,6 +6771,7 @@ if (process.versions.electron) {
         stdin: { contents: `
           import React, {useCallback, useMemo, useRef, useState} from 'react';
           import {createRoot} from 'react-dom/client';
+          import {flushSync} from 'react-dom';
           import ApplicationShell from './src/components/ApplicationShell';
           import App from './src/App';
           import NewSessionDialog from './src/components/NewSessionDialog';
@@ -6554,6 +6785,7 @@ if (process.versions.electron) {
           import {APPEARANCE_PALETTE_OPTIONS, applyAppearance} from './src/theme';
           import {Terminal as FixtureTerminal} from '@xterm/xterm';
           const fixture = window.fixture = {selections:0,prompts:0,settingsOpened:0,sessionsCreated:0,errors:[],ready:true};
+          if (${javascriptLiteral(scenario)} === 'sessions-queued-arrows') fixture.flushBoundary=flushSync;
           if (${javascriptLiteral(scenario)} === 'app-review-terminal-links') {
             fixture.linkTrace=[];
             fixture.traceLink=value=>{fixture.linkTrace.push({at:performance.now(),...value});fixture.linkTrace=fixture.linkTrace.slice(-32)};

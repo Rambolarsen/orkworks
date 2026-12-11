@@ -469,3 +469,228 @@ startup merge, overwrite, post-activation adoption or live recovery. The dated
 [ADR 0103 amendment](../../adr/0103-sqlite-session-storage.md) records the decision;
 the [qualification plan](../plans/2026-11-07-legacy-source-adoption-qualification.md)
 and unchanged #1244/#1250 dependencies gate dependent implementation.
+
+## Pending ordinary organization parity proposal — 2026-12-11
+
+Tracking [#1244](https://github.com/Rambolarsen/orkworks/issues/1244), with
+[#1243](https://github.com/Rambolarsen/orkworks/issues/1243) and the
+[#1249 replay retention qualification](2026-11-30-terminal-replay-retention-design.md).
+**For owner review, not a schema or migration approval.** The existing accepted
+storage architecture is unchanged. [ADR 0124](../../adr/0124-staged-session-retention-and-favorites.md)
+expressly defers dormant SQLite organization updates to #1244. Its later,
+accepted staged whole-session retention and Favorite decisions take precedence
+over this document's historical references to the previous 0/0 whole-session
+limits. Preserve the current applied-settings gate and staged defaults; the
+separate proposed raw-replay expiry remains off and is not implemented here.
+
+### Source gap and evidence
+
+Inspected source at `7f371225` (organization/SQL sources unchanged at
+`37d989d129ca53c98a58ee13301a367ca605795b`):
+
+| Source owner | Current evidence and consequence |
+| --- | --- |
+| [Legacy organization](../../../crates/orkworksd/src/session_archive.rs) | Bounded 4 KiB v1/v2, strict parsing, creation-bound identity, checked `u64` revision. V1 Archived records are promoted on read to Favorite with `archivedAt = changedAt`; v2 carries Favorite, nullable archive/restore times and the complete managed-worktree record. `read_details` separates stored choice from live state. Favorite is cross-state; it is not a third stored organization choice. |
+| [Private SQL store](../../../crates/orkworksd/src/session_store.rs) | `organization` has only `id, created_at, choice, revision, changed_at`; `organization_state` returns metadata, index state and org revision. `organize` requires a finalized Closed/Archived target and checked revision (actual Close-first orchestration stays outside SQL); it cannot represent or preserve Favorite, actual restore/archive grace timestamps or worktree custody. `begin_delete` is not a staged automatic-retention admission. `create`, `open` and `opening_identity` recognize schema 1 only. |
+| [SQL queries](../../../crates/orkworksd/src/session_store/queries.rs) | Summary/history joins organization revision only; current candidate read scans old Closed rows by `retention_at` from lastActivity. This is not the later staged policy, a Favorite filter, or a replay-expiry proof. |
+| [Current retention](../../../crates/orkworksd/src/runtime/retention.rs) and [workspace GC](../../../crates/orkworksd/src/runtime/workspace_gc.rs) | Stage 1A uses `max(lastActivity, restoredAt)` and skips Favorite; Stage 1B uses runtime warning/Close-first ownership; Stage 2 uses archivedAt and excludes Favorite/non-removed managed worktree and unavailable state. GC protects Favorites, v1 Archived, worktree custody and uncertain records. Preserve those different predicates; one scalar age or an empty result is insufficient. |
+
+To corroborate representability without consulting any real workspace, extracted
+literal `SCHEMA` and the `retention` SELECT from the two SQL source files and ran
+them using Python's SQLite 3.50.4 in an in-memory database. The actual catalog
+contained just the five organization columns above. Two fabricated old Closed
+rows (`synthetic-favorite`, `synthetic-restored`), whose hypothetical protection
+facts cannot be expressed in that table, both appeared in the old candidate
+query at the chosen cutoff. This demonstrates the **representation/query gap**,
+not an observed deletion or a test of the bundled Rust adapter/application.
+No real session files, live settings, or workspace database were read or changed.
+
+### Proposed representation and compatibility
+
+Prefer extending the existing single identity-bound `organization` row rather
+than a second table/file/JSON authority, or storing an entire duplicate JSON
+record with independently writable SQL protection projections. Keep its existing
+`(id, created_at)` foreign key, closed/archived choice, checked canonical decimal
+TEXT `revision` and `changed_at`. Add:
+
+| Canonical field | Proposed logical SQL representation |
+| --- | --- |
+| Favorite | `favorited INTEGER NOT NULL CHECK(favorited IN (0,1))`; explicit value on every inserted row, no implicit `false` on upgrade. |
+| Archive/restore history | Nullable `archived_at TEXT`, `restored_at TEXT`; store recorded values, not a derived last-activity time. A known null differs from an unreadable record. |
+| Managed worktree custody | Nullable `managed_worktree TEXT`, the entire typed `ManagedWorktreeRecord` encoded as bounded JSON; SQL NULL alone represents known absence. Validate the nested record and strict enum/identity/path semantics through its existing owner; do not recover raw paths as new filesystem authority. |
+
+Reconstruct/validate the normalized typed v2 organization record from that
+row, including matching identity, nonzero canonical `u64` revision, strict
+codec and total existing 4 KiB record limit (not four independent limits).
+Use the same legacy typed decode and effective-record semantics, refactoring
+a small pure codec if necessary rather than running a file writer or duplicating
+the promotion rule in SQL. Preserve original source version and complete source
+bytes in the retained import inventory/backup; do not write the legacy record
+back just to promote it. The legacy input byte cap does not prove that normalized
+v2 serialization fits: v1 promotion or expanded optional/default keys can grow
+it. A valid but nonrepresentable near-limit row must be reported with its retained
+source, and activation blocked pending resolution; never truncate, silently
+skip it or treat it as absent. Qualify both original and normalized size bounds.
+
+Legacy typed decoding checks shape, identity, version and revision, not all
+clock chronology or native path custody. SQL NULL for optional timestamps
+remains explicit: a known null restoredAt is normal and Stage 1A uses valid
+lastActivity alone; missing archivedAt supplies no Stage 2 age proof. A present
+malformed/future/contradictory timestamp cannot become age zero or be swapped
+for the scan clock. Preserve the source value and report unavailable age. This
+proposal deliberately blocks activation on incompatible/unqualified present age
+evidence pending reviewed import resolution; it is a stricter proposed cutover
+gate, not a claim that the legacy codec rejects such strings. Native path and
+custody validation remains a separate owner proof, not implied by typed JSON.
+
+**Version decision for review:** reserve ordinary schema **3** for the new
+unlinked private schema, leaving schema 2 reserved by the accepted linked-profile
+lineage contract in [ADR 0106](../../adr/0106-joint-child-preparation.md). This
+number is a database schema version, not workspace format 3 or a JSON organization
+record version. Keep the accepted workspace layout and marker authority. The
+new private staging creation/open and opening-identity checks must agree on
+`user_version`, store header, and actual supported schema shape, with existing
+application ID, workspace/epoch, integrity and bounded worker constraints. The
+old opener must refuse the new version. A new opener must refuse v1, reserved
+linked schema 2, unknown or mismatched header/layout; do not open an old v1
+SQL database as parity-qualified or fill missing Favorite with false. No in-place
+SQL upgrade, linked activation, or rewrite of retained original databases is
+proposed. Since existing private v1 SQL lacks the source facts, a future recovery
+of such a database needs separately reviewed evidence, not inference from its
+missing columns. New synthetic staging may be created from complete qualified
+format-1 source; preserve originals. Reconcile the linked profile's later schema
+compatibility with its owners before any paired activation. This proposal does
+not supersede its accepted structure or admit its reserved schema.
+
+### Exact import, reads and mutation semantics
+
+- Use the existing maintenance lease/complete manifest; associate every source
+  organization record by exact session ID and immutable creation identity. V1
+  Archived retains the promoted Favorite and original changed/archive age; v1
+  Closed has the legacy known unfavorited choice; v2 preserves all fields and
+  exact revision, including worktree cleanup details. Retained/orphan or mismatched
+  creation records never attach to a reused ID. Account for them in the manifest,
+  and treat any unresolved protection association as unavailable. Absent row
+  means default organization only after complete, readable source inventory has
+  established absence for that creation, or for a newly created private session
+  with a known initial state. Proven absence projects organization revision 0,
+  not-Favorite, null archive/restore/worktree and no stored choice; effective
+  state still derives from lifecycle/runtime. The first admitted mutation with
+  expected revision 0 creates the exact row at revision 1. A stale absent
+  expectation fails after a row appears. Absence is not the fallback for failed
+  lookup/import, unsupported schema, corrupt bytes or lost owner. Import cannot
+  skip a row or silently convert a missing proof to unfavorited. No mixed JSON/SQL
+  authority.
+- Separate the canonical stored choice from effective recorded/history state and
+  actual runtime-derived Active. Keep producer updates incapable of overwriting
+  the organization record; an Archived choice remains durable across producer
+  lifecycle regressions. A verified live runtime is authoritative for the active
+  view, not an indexed SQL state alone. Keep stored archive/restore fields even
+  when the effective state is Active; project archivedAt only when effective
+  state is Archived, as in `read_details`. Return exact org revision, Favorite,
+  archive/restore timestamps, `changed_at` and worktree state to the internal
+  detail/retention owner. Preserve the permitted bounded worktree UI projection
+  (root, branch, base ref, cleanup state/notes); never newly expose raw custody
+  records (commonDir/hook file evidence) or treat any recorded path as authority.
+  Keep bounded summaries (Favorite/known state and checked revision only
+  where needed); current cross-state Favorites filter and existing history paging
+  semantics must be covered before UI adoption. Do not add an all-history cache.
+- Keep separate typed organization intents. Archive and Restore use exact
+  creation, expected organization revision, current finalized state and existing
+  action admission; Archive stamps archivedAt and clears restoredAt, Restore
+  clears archivedAt and stamps restoredAt, preserving Favorite and worktree
+  binding. In an admitted Archive with managed worktree cleanup, atomically
+  store the validated cleanup status/note together with the archival transition
+  (including retained_dirty/removal_failed), not a later independent write.
+  Stage 1A routes non-removed managed worktrees to that existing deferred cleanup
+  owner; it does not exclude all worktrees from Archive. Separate attach and
+  cleanup-only intents preserve choice, Favorite, archive and restore dates and
+  the remaining worktree/custody fields while advancing revision/changedAt.
+  Favorite/Unfavorite is a distinct action allowed by the existing cross-state
+  contract (including verified Active), not a relaxation of close-first Archive
+  or Delete. Preserve current behavior: unfavoriting Archived resets archivedAt
+  to now; favoriting Archived preserves a known archival date or supplies now
+  under the existing transition, and every valid mutation increments exact
+  checked revision/stamps changedAt. Retain managed worktree and other unrelated
+  fields. Later application wiring must preserve warning cancellation and action
+  token/operation gate semantics, not manufacture active authority from SQL.
+- Reuse exact current owner/workspace/epoch/creation/action lanes. Store mutation
+  checks run in one short SQL transaction; conditional writes, derived state and
+  visible history revision advance together. Reject stale revision, deleted or
+  reused creation, invalid intent and counter exhaustion without partial effects.
+  Do not hold shared input locks across storage work. Explicit manual Delete of
+  a Favorite still requires current exact action confirmation and close-first
+  admission; the Favorite gate is for **automatic** effects, not a blanket
+  prohibition of manual Delete. Preserve the [managed-worktree owner contract](2026-11-28-new-session-worktree-design.md):
+  manual Delete only attempts clean, qualified worktree removal, keeps dirty or
+  failed directories with explicit preserved-directory notice, and uses existing
+  exact recovery/settlement ordering. SQL mutation is not evidence of Git removal.
+  No old generic candidate/read grants automatic deletion. Automatic discovery
+  and effect admission must be separate and typed.
+
+### Retention, recovery and qualification sequence
+
+The raw-replay qualifier [#3285](https://github.com/Rambolarsen/orkworks/issues/3285)
+tests only synthetic assertions. An exact parity row supplies some organization
+facts, not writer/pin/clock/file/lease/time or backup proof. Do not wire it or
+any new automatic retention in the first slice. Preserve the separate ADR 0124
+whole-session stage rules (including current grace, applied settings, active
+warning and worktree protection) and #1249's stricter replay protection of all
+Archived sessions. Format-2 workspace GC must obtain a complete current store
+protection decision under its accepted owner before any collection; old JSON
+inspection or missing rows may not establish safety. Unknown state blocks.
+Capture/restore must bind the supported new schema/epoch, complete normalized
+organization state and existing external/manifest protections at the accepted
+#1250 consistency point; refusal of old/mismatched schema applies to backup
+validators and recovery as well as openers. Never restore a past action grant.
+
+Proposed delivery slices, each privately tested and reviewed after approval:
+
+1. **Schema and codec parity, no consumers.** Fresh private unlinked staging
+   format with explicit version refusal and typed round trip of valid legacy
+   v1/v2 source fixtures, exact `u64` maximum/overflow, Favorite/default/restore
+   dates and complete worktree details (including all cleanup statuses and
+   hook records); proven absence vs missing evidence and first revision 0→1;
+   unknown version, bad/missing association, near-limit v1/v2 original versus
+   normalized record growth, malformed optional and identity/time negatives. Compare known values/read semantics
+   to the real legacy codec and owner fixtures; reopen exact rows, prove
+   original bytes unchanged and old/mismatched schema refused. No migration
+   of existing SQL/JSON or runtime adoption.
+2. **Private exact mutations and bounded reads.** Exercise current action
+   owner's closed/archive/restore/favorite/worktree transitions including
+   Active Favorite without changing lifecycle, stored Archived plus live runtime
+   or producer regression, effective archive date projection, atomic archival
+   with cleanup result and separate attach/cleanup-only mutation, stale/deleted/
+   reused identity, no-op/error/counter behavior against legacy, checked revision and
+   rollback/reopen. Qualify bounded detail, Favorites and known-absence views
+   before enabling any consumer. Test current/previous revision after canceled
+   or failed operations; no broad runtime refactor or new action authority.
+3. **Dependent owners, no production activation.** Only after parity, wire and
+   qualify staging import manifest, automatic stage classifiers and actual
+   owner reservations and interrupted worktree cleanup/manual Delete custody,
+   GC, backup/restore and historical reads under their
+   existing separate issues/contracts; reuse accepted 724/10k/100k history
+   and input budgets. Show protection ordering, no stale/unknown automatic
+   admission, backup shape verification/old-binary refusal and no payload
+   mutation by import. No live cutover until all previous producer, migration,
+   native, complete backup and explicit owner rollout gates pass. Replay
+   preview/effects still require #1249's independent qualification.
+
+Review checkpoint: dependencies 5 (multiple owners and schema/linked/backup
+contracts), blast radius 3 (private storage/read boundary), state changes 4
+(new private incompatible schema; no live conversion), reversibility 3 (fresh
+synthetic staging, production rollback expressly deferred), uncertainty 5
+(exact native/import/backup and application evidence absent). Ready only for
+review of the proposed version/row/compatibility boundary; not for dependent
+code. Record owner decision in ADR 0103/0124 and update the accepted storage
+contract/plan before implementation; no duplicate approval of the unchanged
+Favorite and preservation-first product policy is needed.
+
+Independent correctness/completeness review disposition: clarified legacy
+known-null restoration versus missing archive age, distinguished typed decoding
+from the proposed stricter activation/owner proof, added nonrepresentable
+normalized records and proven-absence revision-zero controls, and made the
+stored/effective projections, atomic Archive/worktree outcome and manual Delete
+custody ordering explicit. All are qualification requirements above, not new
+accepted runtime behavior. Source facts were corroborated; no schema or code
+was changed by this review.

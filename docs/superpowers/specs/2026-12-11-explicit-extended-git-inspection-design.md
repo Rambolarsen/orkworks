@@ -571,3 +571,82 @@ modified to bypass them.
 This completes the native qualification evidence for the dormant
 candidate. The separate owner activation decision, applicable current
 diff review, required CI and merge gates remain outstanding.
+
+## Reconciled Phase B native matrix
+
+Current-main reconciliation against
+`7f37122553423742b9c975ab4c5642bf2f87abc8` produced the exact measured
+dormant code head `389ea51b3ed00d6e5e913b66d6ecdf309a82dcc3`.
+The previous qualification tag retains 8c58c558; the additional local
+reconciled qualification tag retains 389ea51b. Independent merge reviews
+confirmed that main's test-only managed-worktree home isolation and runtime
+test deadlines preserve the task's production source/custody fences; both
+the upstream and extended shell scenarios and documentation index entries
+were retained.
+
+The complete native matrix was repeated at the reconciled head, using the
+same disposable fixture, explicit UI action, actual Electron transport and
+authenticated router, and the same definitions of ordinary transport wall
+time, extended admission through publication and simultaneous root custody.
+Times are seconds; P = partial, U = unavailable, all longer results complete.
+
+| Profile | Files | Layout | State | Round | Ordinary | Extended admission | Root custody |
+| --- | ---: | --- | --- | ---: | ---: | ---: | ---: |
+| debug | 2995 | loose | dirty | 0 | 5.263 U | 33.887 | 33.763 |
+| debug | 2995 | loose | clean | 1 | 5.294 P | 31.809 | 31.699 |
+| debug | 2995 | loose | dirty | 2 | 5.130 P | 18.046 | 17.966 |
+| debug | 2995 | packed | dirty | 0 | 5.109 U | 23.223 | 22.990 |
+| debug | 2995 | packed | clean | 1 | 5.212 U | 11.824 | 11.736 |
+| debug | 2995 | packed | dirty | 2 | 5.090 P | 7.913 | 7.818 |
+| debug | 4403 | loose | dirty | 0 | 5.277 P | 40.007 | 39.907 |
+| debug | 4403 | loose | clean | 1 | 5.323 U | 28.691 | 28.606 |
+| debug | 4403 | loose | dirty | 2 | 5.094 P | 33.011 | 32.890 |
+| debug | 4403 | packed | dirty | 0 | 5.128 U | 29.249 | 29.040 |
+| debug | 4403 | packed | clean | 1 | 5.107 U | 18.638 | 18.563 |
+| debug | 4403 | packed | dirty | 2 | 5.106 U | 15.134 | 15.034 |
+| release | 2995 | loose | dirty | 0 | 5.229 P | 15.188 | 15.123 |
+| release | 2995 | loose | clean | 1 | 5.201 P | 16.633 | 16.578 |
+| release | 2995 | loose | dirty | 2 | 5.158 P | 12.207 | 12.150 |
+| release | 2995 | packed | dirty | 0 | 5.040 P | 4.593 | 4.541 |
+| release | 2995 | packed | clean | 1 | 5.048 P | 4.602 | 4.555 |
+| release | 2995 | packed | dirty | 2 | 5.066 P | 5.647 | 5.580 |
+| release | 4403 | loose | dirty | 0 | 5.234 U | 25.303 | 25.100 |
+| release | 4403 | loose | clean | 1 | 5.195 P | 20.399 | 20.350 |
+| release | 4403 | loose | dirty | 2 | 5.188 P | 24.599 | 24.500 |
+| release | 4403 | packed | dirty | 0 | 5.076 U | 18.894 | 18.823 |
+| release | 4403 | packed | clean | 1 | 5.036 P | 10.140 | 10.095 |
+| release | 4403 | packed | dirty | 2 | 5.122 P | 9.552 | 9.413 |
+
+- **24/24** reconciled native cases passed. 24 genuine ordinary typed time
+  stops (15 partial, nine unavailable); 24 complete longer operations
+  (16 expected dirty three-file +3/-3 and eight clean zero-file captures).
+  All 48 scratches verified absent, all 24 real root rename attempts
+  rejected while held and succeeded after release, raw HEAD/index unchanged.
+- Ordinary transport wall 5.036-5.323 s; extended owner admission through
+  publication 4.593-40.007 s. Fully-held root custody lower bound
+  4.541-39.907 s extended, 4.534-5.009 s ordinary. The longest extended
+  operation was debug, 4,403 loose, dirty round zero, within sixty seconds.
+  No partial/failure/time stop in an extended result. The second matrix
+  was slower than the first, but independent disposable fixtures and
+  uncontrolled environmental/cache variation prevent a causal comparison.
+  Phase A independent first-touch evidence still applies. No cap increase.
+- Independent log audit independently confirmed all case identities,
+  counts, timing ranges, cleanup/rename evidence and known results.
+  The same test-only bridge, warmed same-subject sequence and synthetic
+  terminal limitations apply; no packaged activation is claimed.
+- Focused merged Rust checks: 50 git_changes (two ignored), 29 managed
+  worktree, 2 session location, 14 actions, 13 metadata, 27 retention,
+  55 branch documents (one ignored) and 13 probes passed (203 total).
+  Release Changes suite 50 passed/two ignored; cargo fmt/check, 25 desktop
+  unit checks, both type boundaries, six actual shell scenarios (including
+  upstream session-group and terminal lifecycle) and docs build passed.
+  The Windows full verifier again stopped at the same five unchanged
+  Codex-native protocol fixture failures, with 3,283 passes and 67 ignored;
+  no full green result. The canonical architecture guide now reflects the
+  stable owner and dormant routes; README's overall claims remain accurate.
+
+Main advanced again after this exact run. Its newer overlapping Rust
+changes are test-only fixture isolation; renderer changes concern short
+window chrome and session-navigation scheduling. Subsequent targeted
+requalification must distinguish its own head and results from the two
+full matrices. Neither measured code head was activated or merged.

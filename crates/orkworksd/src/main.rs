@@ -751,6 +751,7 @@ fn session_metadata_serializes_connectivity_terminal_outcome_and_last_activity()
 
 #[cfg(test)]
 pub(crate) mod test_support {
+    pub(crate) mod isolated_git_fixture;
     pub(crate) mod native_inference;
     pub(crate) mod open_plan_token;
     use super::*;

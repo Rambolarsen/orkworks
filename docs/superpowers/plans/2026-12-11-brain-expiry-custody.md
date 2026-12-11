@@ -152,3 +152,9 @@ locks; only then design independent receipt witness/enrollment/restore and
 separately reviewed synthetic durability transaction. Owner approval of the
 prerequisites is not approval to implement a live destructive path or apply
 expiry to any real store. Keep #2173 open.
+
+## Follow-up
+
+[Brain report run-admission coordination prerequisite](2026-12-11-brain-run-admission.md)
+continues the accepted non-destructive work with a bounded real run admission
+witness. The complete account fence and expiry activation remain gated.

@@ -3001,11 +3001,17 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 @media (max-height: 480px) {
   .shell-region--sessions { overflow-y: auto; }
   .shell-region--sessions > .panel-content { min-height: 120px; }
-  /* Keep a usable Actions scrollport when the compact toolbar wraps. */
-  .shell-layout[data-mode="compact"] .shell-main:has(> [data-shell-region="utility"] > .actions-overview) > .shell-toolbar {
+  /* Reclaim vertical chrome space without shrinking the controls themselves. */
+  .shell-main > .shell-toolbar {
     row-gap: var(--space-1);
     padding-block: var(--space-1);
   }
+  .app-shell .shell-preferences-notice { gap: var(--space-1); padding-block: var(--space-1); }
+  [data-shell-region="review"] > .shell-region-header,
+  [data-shell-region="review"] > .review-actions { padding-block: var(--space-1); }
+  /* Let Review chrome scroll out of the way, retaining the document's own scrollport. */
+  [data-shell-region="review"] { overflow-y: auto; }
+  [data-shell-region="review"] > .review-plan-content { flex: 1 0 min(120px, 100%); height: auto; padding-block: var(--space-2); }
   /* Let the Actions heading scroll away when it would squeeze out its controls. */
   [data-shell-region="utility"]:has(> .actions-overview) { overflow-y: auto; }
   [data-shell-region="utility"] > .actions-overview { flex-shrink: 0; overflow: visible; }
@@ -3802,6 +3808,8 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   background: var(--surface-1);
   border-bottom: 1px solid var(--border-default);
 }
+.shell-preferences-notice > span { flex: 1 1 180px; min-width: 0; overflow-wrap: anywhere; }
+.shell-preferences-notice > button { flex: 0 0 auto; }
 
 .workspace-alerts {
   margin: var(--space-2) var(--space-3);
