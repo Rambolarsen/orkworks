@@ -18,6 +18,9 @@ use tokio::time::Instant;
 
 pub(crate) mod access;
 
+#[cfg(target_os = "macos")]
+pub(crate) mod private_export;
+
 #[cfg(test)]
 mod tests;
 

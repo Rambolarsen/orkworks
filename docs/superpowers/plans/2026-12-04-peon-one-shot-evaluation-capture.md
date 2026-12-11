@@ -323,3 +323,29 @@ blast radius 3/5, state 2/5 (volatile only), reversibility 2/5, uncertainty
 - Synthetic controller/main IPC and Electron-rendered shell qualification
   only. Private atomic save/consume and processing inventory/platform
   qualification remain gates; no activation or actual capture.
+
+## Dormant macOS private publication substrate — 2026-12-11
+
+- Limit the first native filesystem mechanism to local APFS with ownership
+  enforcement, an already existing effective-user-owned mode-0700 destination
+  directory, and no extended ACL. Refuse links at the destination directory
+  or basename, existing files, unavailable ACL evidence and unsupported
+  mounts. Do not alter owner ACLs or choose/create a destination for them.
+- Preflight creates only an empty exclusive mode-0600 same-directory stage,
+  pins the directory and file identities, and verifies actual owner, mode,
+  link count and absence of extended ACL before accepting bytes. Revalidate
+  the pinned destination, stage identity and length before write and before
+  the publication boundary. Bound exact packet bytes to 64 KiB; sync the
+  complete stage; require caller-local authorization; atomically rename with
+  Darwin RENAME_EXCL. No overwrite, cross-volume copy or weaker fallback.
+- On an abandoned or failed stage, attempt truncation of the original open
+  inode and identity-checked unlink; never remove a substituted entry.
+  Cleanup is not secure erasure or a guarantee against sudden process/power
+  loss. Explicit owner-save staging and possible crash residue must be
+  included in platform/privacy qualification before activation.
+- This is a dormant native primitive, not a desktop export route or overall
+  macOS feature qualification. Windows and other filesystems/platforms are
+  unqualified. Native-to-main preflight/consume/publication handoff, local
+  invalidation at the actual publication boundary, native Save dialog,
+  processing inventory and activation remain explicit gates. Synthetic
+  file fixtures only; no actual capture, provider dispatch or prompt change.
