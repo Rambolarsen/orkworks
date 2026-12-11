@@ -2029,7 +2029,25 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .session-info { margin: 8px 16px 16px; border-top: 1px solid var(--border-subtle); }
 .session-info > summary { padding: 17px 4px; color: var(--text-muted); font-size: var(--text-sm); cursor: pointer; }
 .session-info .detail-facts { border-top: 0; padding: 4px; }
-.session-info .detail-provenance { padding: 14px 4px; }
+.session-info .detail-provenance { padding: 0; border-top: 0; }
+.detail-attention-context, .detail-task-summary, .detail-git-context {
+  display: flex; flex-direction: column; gap: 6px; min-width: 0; overflow-wrap: anywhere;
+}
+.detail-context-heading, .detail-task-summary p, .detail-git-context p { margin: 0; }
+.detail-attention-context .detail-muted { margin: 0; }
+.detail-attention-context .detail-situation-top { flex-wrap: wrap; margin-bottom: 0; }
+.detail-attention-context .detail-badge {
+  height: auto; min-height: 22px; padding-block: 3px; max-width: 100%; overflow-wrap: anywhere;
+}
+.detail-attention-context .detail-badge > .status-indicator { flex-shrink: 0; }
+.detail-attention-context .detail-badge > span:last-child { min-width: 0; }
+.detail-attention-context .detail-situation-time { white-space: normal; }
+.detail-summary-text { color: var(--text-primary); line-height: 1.55; white-space: pre-wrap; }
+.detail-git-path { font-family: var(--font-mono); font-size: var(--text-sm); color: var(--text-primary); }
+.detail-git-context .git-branch-chip { max-width: 100%; min-width: 0; }
+.detail-git-context .git-branch-chip > svg { flex-shrink: 0; }
+.detail-git-context .git-branch-chip > span { min-width: 0; overflow-wrap: anywhere; }
+.detail-metadata-heading { padding-top: 12px; border-top: 1px solid var(--border-subtle); }
 .session-menu-back {
   display: flex; align-items: center; gap: 8px; align-self: flex-start; margin: 16px;
   border: 0; border-radius: var(--radius-sm); padding: 6px; background: transparent;
@@ -2434,9 +2452,10 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .session-title-help { font-size: 12px; color: var(--text-muted); }
 .detail-facts-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--space-4);
 }
+.detail-facts-grid .session-detail-value { overflow-wrap: anywhere; }
 
 /* Session/harness IDs are long enough to wrap their eyebrow label at 2-col
    width — give them their own full-width row and set them in the mono

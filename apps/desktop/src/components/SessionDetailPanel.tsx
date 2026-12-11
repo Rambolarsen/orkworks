@@ -18,6 +18,7 @@ import {
   attentionTone,
   detailActionZone,
   lifecyclePhaseLabel,
+  lastActivityTimestamp,
   liveAttentionReason,
   memoryStateLabel,
   minDelay,
@@ -109,6 +110,8 @@ function SessionDetailPanel({ sessions, visibleSessionId, captureSelectionId, ha
     if (!active) return null;
     let nextRefresh = nextRelativeTimeRefreshMs(active.peonLastInference, currentNow);
     nextRefresh = minDelay(nextRefresh, nextRelativeTimeRefreshMs(active.lastActivityAt, currentNow));
+    nextRefresh = minDelay(nextRefresh, nextRelativeTimeRefreshMs(active.lastOutputAt, currentNow));
+    nextRefresh = minDelay(nextRefresh, nextRelativeTimeRefreshMs(active.summaryObservedAt, currentNow));
     nextRefresh = minDelay(nextRefresh, nextRelativeTimeRefreshMs(active.created_at, currentNow));
     nextRefresh = minDelay(nextRefresh, nextRelativeTimeRefreshMs(active.archivedAt ?? undefined, currentNow));
     // The aged Capped display (#1082) must advance at its own boundaries —
@@ -116,7 +119,7 @@ function SessionDetailPanel({ sessions, visibleSessionId, captureSelectionId, ha
     nextRefresh = minDelay(nextRefresh, nextRelativeTimeRefreshMs(active.usageLimitLatchedAt, currentNow));
     nextRefresh = minDelay(nextRefresh, nextRelativeTimeRefreshMs(active.usageLimitEvidence?.observedAt, currentNow));
     return nextRefresh;
-  }, [active?.id, active?.peonLastInference, active?.lastActivityAt, active?.created_at, active?.archivedAt, active?.usageLimitLatchedAt, active?.usageLimitEvidence?.observedAt]));
+  }, [active?.id, active?.peonLastInference, active?.lastActivityAt, active?.lastOutputAt, active?.summaryObservedAt, active?.created_at, active?.archivedAt, active?.usageLimitLatchedAt, active?.usageLimitEvidence?.observedAt]));
 
   // Only the Activity subpage uses checkpoints. Reset synchronously when
   // opening, leaving, or switching subjects so no old history can paint.
@@ -219,6 +222,25 @@ function SessionDetailPanel({ sessions, visibleSessionId, captureSelectionId, ha
   const sourceConfidence = suppressUserCappedSource
     ? undefined
     : (active.attentionSource === undefined ? active.metadataConfidence : active.attentionConfidence);
+  const activityAt = lastActivityTimestamp(active);
+  const activityLabel = activityAt === active.lastOutputAt ? "Last output"
+    : activityAt === active.lastActivityAt ? "Last activity"
+    : activityAt === active.peonLastInference ? "Last Peon observation" : "Created";
+  const activityText = activityAt ? `${activityLabel} ${relativeTime(activityAt, now)}` : "Activity unavailable";
+  const summaryTime = relativeTime(active.summaryObservedAt, now);
+  const summaryConfidence = active.summaryConfidence != null && active.summaryConfidence >= 0 && active.summaryConfidence <= 1
+    ? active.summaryConfidence : undefined;
+  const recordedGitPath = active.managedWorktree?.cleanupStatus === "removed" ? active.managedWorktree.root
+    : active.worktreeBinding?.root || active.repoRoot || active.managedWorktree?.root;
+  const gitPath = recordedGitPath || active.cwd;
+  // A failed Git lookup can retain its effective-directory source but omit the
+  // resolved root. Never attribute the launch-directory fallback to that source.
+  const gitSourceLabel = !recordedGitPath ? "Launch directory (Git location unavailable)"
+    : active.worktreeBinding ? (active.gitContextSource === "agent" ? gitLocationLabel("agent") : "Recorded worktree binding")
+    : active.repoRoot ? (active.gitContextSource ? `Git root from ${gitLocationLabel(active.gitContextSource).toLowerCase()}` : "Repository location")
+    : "Recorded managed worktree";
+  const hasGitContext = !!(active.repoRoot || active.branch);
+  const gitDetailsCurrent = !active.enrichment || active.enrichment.state === "ready";
   const providerContext = sessionProviderContext(active);
   const voice = nativeVoicePresentation(sessionCodingTool(active), harnesses);
   const folder = active.cwd.split("/").pop() || active.cwd;
@@ -262,18 +284,12 @@ function SessionDetailPanel({ sessions, visibleSessionId, captureSelectionId, ha
   if (active.peonLastInference) {
     provenanceItems.push(
       <span key="peon" className="peon-value">
-        Observed {relativeTime(active.peonLastInference, now) || active.peonLastInference}
+        Peon observed {relativeTime(active.peonLastInference, now) || active.peonLastInference}
       </span>,
     );
   }
-  if (showDebugMetadata && active.finalObservedStatus) {
-    provenanceItems.push(
-      <span key="final-attention" className="peon-value">
-        Final attention: {attentionLabel(active.finalObservedStatus)}
-      </span>,
-    );
-  }
-  provenanceItems.push(<span key="memory">{memoryStateLabel(active.memoryState)}</span>);
+  const memoryState = memoryStateLabel(active.memoryState);
+  if (memoryState) provenanceItems.push(<span key="memory">{memoryState}</span>);
 
   const isPendingForActive = pendingActionSessionIds.has(active.id);
   const isRemovingWorktreeForActive = removingWorktreeSessionIds.has(active.id);
@@ -471,14 +487,14 @@ function SessionDetailPanel({ sessions, visibleSessionId, captureSelectionId, ha
             <span className="session-menu-icon"><GitBranch size={16} aria-hidden="true" /></span>
             <span className="session-menu-text"><span className="session-menu-label">Changes</span>
               <span className="session-menu-description">{managedWorktreeRemoved ? "Worktree removed on archive" : active.repoRoot || active.branch ? "Worktree and branch diff" : "Git context unavailable"}</span></span>
-            {active.changedFiles != null && !managedWorktreeRemoved && <span className="session-menu-count">{active.changedFiles} {active.changedFiles === 1 ? "file" : "files"}</span>}
+            {active.changedFiles != null && !managedWorktreeRemoved && <span className="session-menu-count" title={gitDetailsCurrent ? "Uncommitted files in this worktree, shared by its sessions" : "Recorded uncommitted files in this worktree; may be out of date"}>{active.changedFiles} {active.changedFiles === 1 ? "file" : "files"}</span>}
             <ChevronRight size={14} aria-hidden="true" />
           </button>
           <button type="button" className="session-menu-item" data-session-activity ref={activityButton}
             onClick={() => { menuFocus.current = "back"; setActivitySessionId(active.id); }}>
             <span className="session-menu-icon"><History size={16} aria-hidden="true" /></span>
             <span className="session-menu-text"><span className="session-menu-label">Activity</span>
-              <span className="session-menu-description">Recent session checkpoints</span></span>
+              <span className="session-menu-description">Recent session checkpoints · {activityText}</span></span>
             <ChevronRight size={14} aria-hidden="true" />
           </button>
         </nav>
@@ -528,14 +544,66 @@ function SessionDetailPanel({ sessions, visibleSessionId, captureSelectionId, ha
         onToggle={event => setOpenInfoId(event.currentTarget.open ? active.id : null)}>
         <summary>Session info</summary>
       <div className="detail-facts">
-        <div className="detail-situation-top">
-          <span className="detail-badge" data-attention={tone}>
-            <StatusIndicator tone={tone} label={attentionAccessibleLabel(attn, waitReason)} />{badgeText}
-          </span>
-          <span className="detail-situation-time">{relativeTime(active.lastActivityAt, now) || relativeTime(active.created_at, now)}</span>
+        <div className="detail-attention-context">
+          <div className="detail-situation-top">
+            <span className="detail-badge" data-attention={tone}>
+              <StatusIndicator tone={tone} label={attentionAccessibleLabel(attn, waitReason)} /><span>{badgeText}</span>
+            </span>
+            <span className="detail-situation-time" title={activityAt}>{activityText}</span>
+          </div>
+          {/* Keep attention authority separate from the current-summary snapshot. */}
+          <div className="detail-provenance">
+            {provenanceItems.map((item, i) => (
+              <Fragment key={i}>
+                {i > 0 && <span className="detail-provenance-sep">·</span>}
+                {item}
+              </Fragment>
+            ))}
+          </div>
+          {active.recommendation && <p className="detail-muted">{active.recommendation}</p>}
+          {actionZone.kind === "cue" && <p className="detail-muted">{actionZone.text}</p>}
         </div>
-        {active.recommendation && <p className="detail-muted">{active.recommendation}</p>}
-        {actionZone.kind === "cue" && <p className="detail-muted">{actionZone.text}</p>}
+        <section className="detail-task-summary" aria-label="Recorded task summary">
+          <h3 className="session-detail-label detail-context-heading">Recorded task summary</h3>
+          {active.summary?.trim() ? <>
+            <p className="detail-summary-text">{active.summary}</p>
+            <div className="detail-provenance">
+              {active.summarySource
+                ? <SourceBadge source={active.summarySource}>{sourceWithConfidence(active.summarySource, summaryConfidence)}</SourceBadge>
+                : <span>Source unavailable</span>}
+              {summaryTime && <span title={active.summaryObservedAt}>Observed {summaryTime}</span>}
+            </div>
+          </> : <p className="detail-muted">No task summary recorded.</p>}
+        </section>
+        <section className="detail-git-context" aria-label="Git location">
+          <h3 className="session-detail-label detail-context-heading">Git location</h3>
+          <p className="detail-muted">{managedWorktreeRemoved ? "Recorded worktree (removed)" : gitSourceLabel}</p>
+          <p className="detail-git-path" title={gitPath}>{gitPath}</p>
+          {hasGitContext && (
+            <div className="detail-fact-git">
+              <span className="git-branch-chip">
+                <GitBranch size={11} aria-hidden="true" />
+                <span>{active.branch || "Git repository"}</span>
+              </span>
+              {active.isWorktree && <span className="git-worktree-tag">worktree</span>}
+              {!managedWorktreeRemoved && (
+                <span className="git-state" data-state={!gitDetailsCurrent || active.dirty == null ? "unknown" : active.dirty ? "dirty" : "clean"}>
+                  {active.dirty == null ? "Status unavailable" : <>{!gitDetailsCurrent && "Last recorded "}{active.dirty ? "dirty" : "clean"}</>}
+                </span>
+              )}
+            </div>
+          )}
+          {managedWorktreeRemoved ? <p className="detail-muted">Worktree removed; no live Git totals.</p>
+            : !hasGitContext ? <p className="detail-muted">Git context unavailable.</p>
+            : active.changedFiles != null && (
+              <p className="git-changed" title={gitDetailsCurrent
+                ? "Live uncommitted changes in this worktree, including staged edits and new files. Shared by sessions using this worktree."
+                : "Last recorded uncommitted changes in this worktree. May be out of date; shared by sessions using this worktree."}>
+                {gitDetailsCurrent ? "Worktree changes:" : "Recorded worktree changes:"} {active.changedFiles} {active.changedFiles === 1 ? "file" : "files"}
+                {active.lineChanges && ` · +${active.lineChanges.additions} −${active.lineChanges.deletions}`}
+              </p>
+            )}
+        </section>
         {active.hasOpenablePlan && onReviewPlan && !active.planDocuments?.steps.some(step => step.available) && (
           <div className="detail-actions">
               {isSessionAlive(active) && (
@@ -566,6 +634,7 @@ function SessionDetailPanel({ sessions, visibleSessionId, captureSelectionId, ha
               )}
           </div>
         )}
+        <h3 className="session-detail-label detail-context-heading detail-metadata-heading">Session metadata</h3>
         {workspaceIdentity && isSessionAlive(active) && (
           <SessionAttentionOverrideControl
             key={`status-override:${active.id}`}
@@ -629,6 +698,9 @@ function SessionDetailPanel({ sessions, visibleSessionId, captureSelectionId, ha
               <DetailField className="detail-fact" label="Lifecycle">
                 {lifecyclePhaseLabel(active.lifecyclePhase)}
               </DetailField>
+              {active.finalObservedStatus && <DetailField className="detail-fact" label="Final attention">
+                {attentionLabel(active.finalObservedStatus)}
+              </DetailField>}
               <DetailField className="detail-fact detail-fact--id" label="OrkWorks session ID">
                 {active.id}
               </DetailField>
@@ -737,37 +809,6 @@ function SessionDetailPanel({ sessions, visibleSessionId, captureSelectionId, ha
           )}
         </div>
 
-        {(active.repoRoot || active.branch) && (
-          <div className="detail-fact-git">
-            <span className="git-branch-chip">
-              <GitBranch size={11} />
-              {active.branch || "Git repository"}
-            </span>
-            {active.isWorktree && <span className="git-worktree-tag">worktree</span>}
-            <span className="git-state" data-state={active.dirty ? "dirty" : "clean"}>
-              {active.dirty ? "dirty" : "clean"}
-            </span>
-            {active.changedFiles != null && (
-              <span className="git-changed" title="Live uncommitted changes in this worktree, including staged edits and new files. Shared by sessions using this worktree.">
-                {`${active.changedFiles} ${active.changedFiles === 1 ? "file" : "files"}`}
-                {active.lineChanges && ` · +${active.lineChanges.additions} −${active.lineChanges.deletions}`}
-              </span>
-            )}
-          </div>
-        )}
-      </div>
-
-      {(active.gitContextSource || active.worktreeBinding) && <p className="detail-muted">
-        {gitLocationLabel(active.gitContextSource)}{active.worktreeBinding && !active.repoRoot && !active.branch ? " unavailable" : ""}
-      </p>}
-      {/* Keep observation authority alongside the inspected session facts. */}
-      <div className="detail-provenance">
-        {provenanceItems.map((item, i) => (
-          <Fragment key={i}>
-            {i > 0 && <span className="detail-provenance-sep">·</span>}
-            {item}
-          </Fragment>
-        ))}
       </div>
       </details>
       </>}

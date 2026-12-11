@@ -1070,6 +1070,76 @@ if (process.versions.electron) {
           const {writeFileSync}=await import('node:fs');
           writeFileSync(process.env.ORKWORKS_CAPTURE_SESSION_MENU,(await win.webContents.capturePage()).toPNG());
         }
+        await evaluate(`fixture.contextOverrides={
+          coding: {attention:"needs_you",attentionReason:"approval",attentionSource:"agent",attentionConfidence:0.94,
+            summary:"Review the recorded test failures before continuing.",summarySource:"peon",summaryConfidence:0.81,
+            summaryObservedAt:"2026-10-10T09:00:00Z",lastActivityAt:"2026-10-10T10:00:00Z",
+            lastOutputAt:"2026-10-10T10:01:00Z",repoRoot:"/tmp/project",branch:"feature/very-long-branch-name-for-the-selected-session",
+            worktreeBinding:{root:"/tmp/reported-task-worktree",commonDir:"/tmp/project/.git"},gitContextSource:"agent",
+            dirty:true,changedFiles:3,lineChanges:{additions:11,deletions:4},isWorktree:true},
+          other: {summary:"Legacy summary",summarySource:undefined,summaryConfidence:undefined,summaryObservedAt:undefined,
+            metadataSource:"peon",metadataConfidence:0.99,repoRoot:undefined,branch:undefined,
+            worktreeBinding:{root:"/tmp/unavailable-reported-worktree",commonDir:"/tmp/project/.git"},gitContextSource:"agent",
+            dirty:undefined,changedFiles:undefined,lineChanges:undefined,enrichment:{state:"unavailable",checkedAt:null}}
+        };fixture.setSessionOverrides(fixture.contextOverrides)`);
+        await evaluate('document.querySelector(".session-info summary").click()');
+        await waitFor('document.querySelector(".detail-badge")?.textContent.includes("Needs you")');
+        if (process.env.ORKWORKS_CAPTURE_SESSION_MENU) {
+          const {writeFileSync}=await import('node:fs');
+          await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+          writeFileSync(process.env.ORKWORKS_CAPTURE_SESSION_MENU+".info.png",(await win.webContents.capturePage()).toPNG());
+        }
+        const context = await evaluate(`(() => {
+          const task=document.querySelector(".detail-task-summary");
+          const location=document.querySelector(".detail-git-context");
+          const facts=document.querySelector(".detail-facts-grid");
+          return {
+            task:task?.textContent, location:location?.textContent,
+            summaryBeforeFacts:!!task && Boolean(task.compareDocumentPosition(facts)&Node.DOCUMENT_POSITION_FOLLOWING),
+            locationBeforeFacts:!!location && Boolean(location.compareDocumentPosition(facts)&Node.DOCUMENT_POSITION_FOLLOWING),
+            attention:document.querySelector(".detail-badge")?.textContent,
+            attentionSource:document.querySelector(".detail-provenance")?.textContent,
+            activity:document.querySelector(".detail-situation-time")?.textContent,
+            menuActivity:document.querySelector("[data-session-activity] .session-menu-description")?.textContent,
+            fits:document.querySelector(".session-detail").scrollWidth<=document.querySelector(".session-detail").clientWidth+1,
+          };
+        })()`);
+        assert.match(context.task, /Review the recorded test failures/);
+        assert.match(context.task, /Peon.*81% confidence/);
+        assert.doesNotMatch(context.task, /94% confidence/);
+        assert.match(context.attention, /Needs you.*Approval/);
+        assert.match(context.attentionSource, /Agent.*94% confidence/);
+        assert.match(context.location, /Reported task worktree/);
+        assert.match(context.location, /\/tmp\/reported-task-worktree/);
+        assert.match(context.location, /Worktree changes: 3 files.*\+11.*−4/);
+        assert.match(context.activity, /Last output/);
+        assert.match(context.menuActivity, /Last output/);
+        assert.equal(context.summaryBeforeFacts && context.locationBeforeFacts && context.fits, true);
+        await evaluate('fixture.setSessionOverrides({...fixture.contextOverrides,coding:{...fixture.contextOverrides.coding,enrichment:{state:"stale",checkedAt:1}}})');
+        assert.match(await evaluate('document.querySelector(".detail-git-context").textContent'), /Recorded worktree changes: 3 files/);
+        assert.match(await evaluate('document.querySelector(".detail-git-context").textContent'), /Last recorded dirty/);
+        assert.match(await evaluate('document.querySelector(".detail-git-context .git-changed").title'), /may be out of date/i);
+        await evaluate('fixture.setSessionOverrides({...fixture.contextOverrides,coding:{...fixture.contextOverrides.coding,dirty:undefined,changedFiles:undefined,lineChanges:undefined}})');
+        assert.match(await evaluate('document.querySelector(".detail-git-context").textContent'), /Status unavailable/);
+        assert.doesNotMatch(await evaluate('document.querySelector(".detail-git-context").textContent'), /clean|Worktree changes: 0/);
+        assert.equal(await evaluate('fixture.summaryLogRequests.length'), 0, 'expanding session context must not fetch Activity');
+        await evaluate('fixture.select("other")');
+        await waitFor('fixture.activeSessionId==="other" && !document.querySelector(".session-info").open');
+        await evaluate('document.querySelector(".session-info summary").click()');
+        await waitFor('document.querySelector(".detail-task-summary")?.textContent.includes("Legacy summary")');
+        assert.match(await evaluate('document.querySelector(".detail-task-summary").textContent'), /Source unavailable/);
+        assert.doesNotMatch(await evaluate('document.querySelector(".detail-task-summary").textContent'), /99% confidence|Review the recorded test failures/);
+        assert.match(await evaluate('document.querySelector(".detail-git-context").textContent'), /\/tmp\/unavailable-reported-worktree.*Git context unavailable/);
+        assert.doesNotMatch(await evaluate('document.querySelector(".detail-git-context").textContent'), /clean|Worktree changes: 0/);
+        await evaluate('fixture.setSessionOverrides({other:{summary:undefined,repoRoot:undefined,branch:undefined,worktreeBinding:undefined,dirty:undefined,changedFiles:undefined,gitContextSource:"harness",cwd:"/tmp/launch-only"}})');
+        await waitFor('document.querySelector(".detail-task-summary")?.textContent.includes("No task summary recorded")');
+        assert.match(await evaluate('document.querySelector(".detail-git-context").textContent'), /Launch directory.*Git location unavailable.*\/tmp\/launch-only/);
+        assert.doesNotMatch(await evaluate('document.querySelector(".detail-git-context").textContent'), /Harness-reported directory/);
+        await evaluate('fixture.setSessionOverrides({other:{repoRoot:"/tmp/resolved-process-root",gitContextSource:"process",cwd:"/tmp/launch-only"}})');
+        assert.match(await evaluate('document.querySelector(".detail-git-context").textContent'), /Git root from process directory.*\/tmp\/resolved-process-root/);
+        await evaluate('fixture.setSessionOverrides({});fixture.select("coding")');
+        await waitFor('fixture.activeSessionId==="coding" && !document.querySelector(".session-info").open');
+        assert.equal(await evaluate('fixture.summaryLogRequests.length'),0);
         await evaluate('document.querySelector("[data-session-activity]").click()');
         await waitFor('document.querySelector("[data-session-menu-back]")===document.activeElement');
         await waitFor('document.querySelectorAll(".detail-task-history-item").length===3');
