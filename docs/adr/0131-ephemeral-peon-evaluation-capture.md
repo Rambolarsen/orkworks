@@ -47,3 +47,19 @@ and platform privacy must be verified before activation; owner-exported
 copies are outside automatic history deletion. #2174 dispatch integration is
 a prerequisite for live binding. Source-only mechanics may be built with
 synthetic tests while that integration remains unavailable.
+
+## Amendment — 2026-12-11: local export commit boundary
+
+The owner approved explicit final main-to-native commit authorization as the
+local point of no return. The helper uses private stdio pipes and the existing
+qualified native writer, with no inherited credentials, session lookup,
+provider dispatch, HTTP route or renderer filesystem authority. A private
+empty-stage preflight precedes sidecar consumption. The consumed packet is
+staged and synced; only a fresh synchronous main currentness check followed
+by the one-shot commit signal authorizes publication. Earlier invalidation
+closes the pipe without commit; subsequent invalidation does not retract the
+already-authorized copy. Native revalidation and atomic no-clobber still
+decide whether a file can be published. Lost post-commit acknowledgement is
+an unknown outcome, not proof of failure or permission to retry. This
+operationalizes the existing explicit owner-copy decision; production
+activation still requires end-to-end privacy and supported-platform proof.

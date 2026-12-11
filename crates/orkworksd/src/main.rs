@@ -291,6 +291,9 @@ impl AppState {
 }
 
 fn main() {
+    if peon_evaluation_capture::export_worker::run_if_requested() {
+        return;
+    }
     if git::run_scan_worker() {
         return;
     }

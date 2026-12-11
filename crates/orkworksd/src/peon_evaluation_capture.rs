@@ -17,6 +17,7 @@ use std::{io, io::Write, sync::Mutex, time::Duration};
 use tokio::time::Instant;
 
 pub(crate) mod access;
+pub(crate) mod export_worker;
 
 #[cfg(target_os = "macos")]
 pub(crate) mod private_export;

@@ -173,13 +173,27 @@ selection and calls a sidecar **consume-for-export** operation. Under the
 capture owner's synchronization, this is the linearization point: recheck
 slot identity, currentness and expiry, then atomically consume the exact
 packet. Revocation/expiry that wins first releases it without export bytes.
-If consumption wins, publication is the already-authorized owner copy; a
-later lifecycle event cannot retract it. Main aborts before publication on a
-local selection/window invalidation. A cancelled dialog leaves the unexpired
-preview available; a failed write after consumption publishes no file and
-does not restore the packet. No implicit export retry. No default path into
-a repo, app store, or sync location; owner chooses the private destination
-and is warned not to share raw captures.
+If consumption wins, the packet is irreversibly consumed, not yet published.
+Owner-approved local publication amendment (2026-12-11): use a one-shot
+native helper with private main-owned pipes, no inherited credentials, and
+no provider, session, network or capture-read authority. Main preflights the
+owner-selected destination before consumption; the helper holds the verified
+empty private stage and accepts the exact bounded packet after consumption.
+Only after native staging and sync are acknowledged does main revalidate
+local selection/window ownership and synchronously send the final one-shot
+commit signal. That dispatch is the local point of no return: cancellation
+before it closes the pipe without a commit, and the helper fails closed
+on EOF before commit, malformed messages or its own bounded input deadline. Once the
+commit is dispatched, a later local or sidecar lifecycle change cannot
+retract the explicitly authorized owner copy. Native privacy, identity and
+atomic no-clobber checks still apply before rename. A confirmed native
+success is distinct from a missing/ambiguous acknowledgement after commit:
+report the latter content-free as an unknown save outcome, with no retry or
+packet restoration. A cancelled save dialog or refused preflight leaves the
+unexpired preview available; failed or cancelled work after consumption never
+restores it. No implicit export retry. No default path into a repo, app store,
+or sync location; owner chooses the private destination and is warned not
+to share raw captures.
 
 Armed/preview storage is in-memory only. No session SQLite/JSON metadata,
 replay, recommendations, telemetry, regular logging, crash-report payload or
