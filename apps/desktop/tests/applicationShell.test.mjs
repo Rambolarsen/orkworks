@@ -4182,7 +4182,28 @@ if (process.versions.electron) {
           await waitFor('document.querySelector("[data-shell-terminal-focus]")?.textContent==="coding"');
           assert.equal(await evaluate('document.querySelector("[data-shell-terminal-focus]").title'), 'coding', 'the whole selected session title remains available');
           assert.ok(await evaluate(surface('Terminal')), 'initial central surface is explicit');
-          assert.equal(await evaluate('document.querySelector(".shell-context-scope").textContent.trim()'), 'Terminal \u00b7 codex');
+          const scope = () => evaluate('document.querySelector(".shell-context-scope").textContent.trim()');
+          const waitForTool = name => waitFor(`document.querySelector(".shell-context-scope")?.textContent.trim()===${javascriptLiteral('Terminal \u00b7 '+name)}`);
+          assert.equal(await scope(), 'Terminal \u00b7 Codex', 'registered tool name replaces the backend id');
+          for (const [fields, label] of [
+            ['{harness:undefined,harnessId:"generic-shell"}', 'Shell'],
+            ['{harness:"custom-tool",harnessId:"custom-tool"}', 'My Coding Tool'],
+            ['{harness:undefined,harnessId:"not-registered"}', 'not-registered'],
+            ['{harness:undefined,harnessId:undefined}', 'Unknown coding tool'],
+          ]) {
+            await evaluate(`fixture.setSessionState(${fields})`);
+            await waitForTool(label);
+          }
+          const longName = 'LongCustomToolName'.repeat(16);
+          await win.setContentSize(360,700);
+          await waitFor('document.querySelector(".shell-layout").dataset.mode==="compact"');
+          await evaluate('fixture.setSessionState({harness:"long-custom",harnessId:"long-custom"})');
+          await waitForTool(longName);
+          const longScope = await evaluate(`(()=>{const el=document.querySelector('.shell-context-scope');return {title:el.title,overflow:getComputedStyle(el).overflowX,wrap:getComputedStyle(el).whiteSpace}})()`);
+          assert.deepEqual(longScope, {title:longName,overflow:'hidden',wrap:'nowrap'}, 'long registry names are bounded and fully recoverable');
+          await evaluate('fixture.setSessionState({})');
+          await waitForTool('Codex');
+          await win.setContentSize(1280,700);
           assert.ok(await evaluate('parseFloat(getComputedStyle(document.querySelector(".shell-session-controls")).borderTopWidth)>0'), 'session commands are visually grouped apart from workspace controls');
           await evaluate('fixture.setSessionState({hasOpenablePlan:true,branch:"feature"})');
           await waitFor('document.querySelector("[data-shell-command=review]:enabled")');
@@ -4267,6 +4288,8 @@ if (process.versions.electron) {
           assert.equal(await evaluate('fixture.selections'),0);
           assert.equal(await evaluate('fixture.input.length'),0);
           assert.deepEqual(await evaluate('fixture.errors'),[]);
+          await evaluate('fixture.setEmpty(true)');
+          await waitForTool('No session selected');
         } else if (scenario === 'actions-sources') {
           await waitFor('document.querySelector("[data-shell-command=actions]")?.getAttribute("aria-description").includes("Recommendations: 2")');
           await click('actions');
@@ -7107,7 +7130,10 @@ if (process.versions.electron) {
                 activeId:activeSessionId,
                 unreadIds:new Set(${javascriptLiteral(scenario)}==='actions'?['other']:[]),
                 acknowledgedIds:new Set(),
-                harnesses:[],
+                harnesses:${javascriptLiteral(scenario)}==='toolbar-summary' ? [
+                  {id:'codex',name:'Codex'}, {id:'generic-shell',name:'Shell'}, {id:'custom-tool',name:'My Coding Tool'},
+                  {id:'long-custom',name:'LongCustomToolName'.repeat(16)},
+                ] : [],
                 resumeTick:0,
                 resumingIds:resumingSessionIds,
                 onSelect:id=>{fixture.selections++;if(${javascriptLiteral(scenario)}.endsWith('-main'))setInspector(null);setActiveSessionId(id)},

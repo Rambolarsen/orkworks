@@ -151,9 +151,10 @@ installers may not include this bug-report draft yet.
 
 ## Switch without stopping the work
 
-On session views, the header shows the selected session title and current
-central view. Hover over a truncated title to see it in full. Session controls
-are grouped separately from workspace Actions and contextual Details.
+In current source builds, the header shows the selected session title,
+current central view and coding tool (using its registered name when available).
+Hover over a truncated title or coding-tool name to see it in full. Session
+controls are grouped separately from workspace Actions and contextual Details.
 
 Select a session to return to its terminal. Switching away does not stop its
 process: other sessions keep running while the backend remains alive. Recent

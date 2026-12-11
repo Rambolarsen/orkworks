@@ -17,6 +17,7 @@ import type { HarnessConfig } from "../harnessTypes";
 import type { DebugSettings } from "../appSettingsTypes";
 import type { ShellPreferences } from "../orkworksWindow";
 import { resumeChoices } from "../labels";
+import { harnessDisplayName, sessionCodingTool } from "../sessionProviderContext";
 import { computeShellLayout } from "../fixedShellLayout";
 import {
   clearRoundTrip,
@@ -818,6 +819,8 @@ export default function ApplicationShell(props: Props) {
   </>;
   const toolbarTitle = showComposer ? "New agent session" : skillsPage ? "Skills" : recommendationsPage ? "Recommendations" : session?.label || "Terminal";
   const toolbarSurface = temporaryUtility && inspector ? TITLES[inspector] : showReview ? "Review" : "Terminal";
+  const toolbarToolLabel = session ? harnessDisplayName(sessions.harnesses, sessionCodingTool(session)) || "Unknown coding tool" : "No session selected";
+  const toolbarScopeLabel = temporaryUtility && inspector === "actions" ? "Workspace" : toolbarToolLabel;
   return <div ref={rootRef} className="shell-layout" inert={props.inert} data-mode={layout.mode} data-density={preferences.value.density}
     onKeyDown={event => {
       if (event.defaultPrevented || event.key !== "Escape") return;
@@ -897,8 +900,8 @@ export default function ApplicationShell(props: Props) {
           </details>}
           <div className="shell-context">
             <h1 data-shell-terminal-focus tabIndex={-1} title={toolbarTitle}>{toolbarTitle}</h1>
-            <span className="shell-context-scope">{showComposer ? "Start a session in this workspace" : skillsPage ? "Workspace and personal skills" : recommendationsPage ? "Workspace recommendations" : <>
-              <strong className="shell-context-surface">{toolbarSurface}</strong>{" \u00b7 "}{temporaryUtility && inspector === "actions" ? "Workspace" : session?.harness || "No session selected"}
+            <span className="shell-context-scope" title={showComposer || skillsPage || recommendationsPage ? undefined : toolbarScopeLabel}>{showComposer ? "Start a session in this workspace" : skillsPage ? "Workspace and personal skills" : recommendationsPage ? "Workspace recommendations" : <>
+              <strong className="shell-context-surface">{toolbarSurface}</strong>{" \u00b7 "}{toolbarScopeLabel}
             </>}</span>
           </div>
           <div className="shell-session-controls" role="group" aria-label="Session controls">
