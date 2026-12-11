@@ -205,3 +205,8 @@ and explicit Settings preview; observe the finite input/budget/custody
 constraints. This does not approve expiry, deletion, settings writes, backup
 rotation, legacy or diagnostic ownership expansion, or storage activation.
 See the [preview-only implementation plan](../plans/2026-12-10-brain-retention-preview.md).
+
+The [proposed Windows qualification design](2026-12-11-windows-brain-retention-preview-design.md)
+records the native read-sharing/lease boundary and evidence still required on
+Windows x64; the existing Windows path remains unavailable pending approval
+and qualification.
