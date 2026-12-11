@@ -1,5 +1,6 @@
 import { isHistoricalSession } from "../sessionRuntimeState";
 import { Fragment, cloneElement, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { Clock, LoaderCircle, MoreHorizontal, Star } from "lucide-react";
 import type { SessionAction, SessionInfo, WorkspaceInfo } from "../api";
 import type { ActionsSourceStatus } from "../actionsOverview";
@@ -297,11 +298,23 @@ function SessionListPanel({
   const workspaceIdentity = workspace?.workspaceIdentity ?? workspace?.path;
   useEffect(() => { workspaceGeneration.current += 1; actionInvoker.current = null; menuRef.current = null; setMenu(null); setLocalFilter("all"); setError(null); setPending(new Map()); }, [workspaceIdentity, workspaceEpoch]);
   const listRef = useRef<HTMLUListElement | null>(null);
+  const pendingArrow = useRef<{ id: string; timer: number } | null>(null);
+  const takePendingArrow = useCallback(() => {
+    const pending = pendingArrow.current;
+    if (!pending) return undefined;
+    pendingArrow.current = null;
+    window.clearTimeout(pending.timer);
+    return pending.id;
+  }, []);
+  useLayoutEffect(() => () => { takePendingArrow(); }, [workspaceIdentity, workspaceEpoch, filter, activeSessionId, takePendingArrow]);
   const focusFilterOnEmpty = useRef(false);
   const setListRef = useCallback((element: HTMLUListElement | null) => {
-    if (!element && listRef.current === document.activeElement) focusFilterOnEmpty.current = true;
+    if (!element) {
+      takePendingArrow();
+      if (listRef.current === document.activeElement) focusFilterOnEmpty.current = true;
+    }
     listRef.current = element;
-  }, []);
+  }, [takePendingArrow]);
   const itemRefs = useRef<Map<string, HTMLLIElement>>(new Map());
   useLayoutEffect(() => {
     if (focusFilterOnEmpty.current) {
@@ -392,12 +405,13 @@ function SessionListPanel({
   const sessionsRef = useRef(sessions);
   sessionsRef.current = sessions;
   const openMenu = useCallback((sessionId: string, x: number, y: number, invoker: HTMLElement | null) => {
+    takePendingArrow();
     const session = sessionsRef.current.find((item) => item.id === sessionId);
     if (!session) return;
     setError(null);
     menuRef.current = { session, x, y, invoker };
     setMenu(menuRef.current);
-  }, []);
+  }, [takePendingArrow]);
   const runAction = async (action: SessionAction | "resume") => {
     const target = menu?.session;
     if (!target || !target.sessionActionToken || pending.has(target.id) || resumingSessionIds?.has(target.id)) return;
@@ -422,10 +436,27 @@ function SessionListPanel({
     [grouped],
   );
 
+  const arrowContext = useRef({ activeSessionId, orderedSessions, onSelectSession, onActivateSession });
+  useLayoutEffect(() => {
+    arrowContext.current = { activeSessionId, orderedSessions, onSelectSession, onActivateSession };
+    const pending = pendingArrow.current;
+    if (pending && !orderedSessions.some(session => session.id === pending.id)) takePendingArrow();
+  }, [activeSessionId, orderedSessions, onSelectSession, onActivateSession, takePendingArrow]);
+  const commitPendingArrow = useCallback(() => {
+    const id = takePendingArrow();
+    const current = arrowContext.current;
+    if (!id || id === current.activeSessionId || !listRef.current || document.activeElement !== listRef.current
+      || !current.orderedSessions.some(session => session.id === id)) return;
+    // Publish before a following keyboard command or input batch can read the
+    // old selection. Only this final destination attaches a terminal.
+    flushSync(() => current.onSelectSession(id));
+  }, [takePendingArrow]);
+
   const handleSelect = useCallback((id: string) => {
+    takePendingArrow();
     onSelectSession(id);
     listRef.current?.focus();
-  }, [onSelectSession]);
+  }, [onSelectSession, takePendingArrow]);
 
   // Stream deltas retain immutable unchanged session objects. Reuse their
   // default elements and labels until the clock or other row inputs change.
@@ -469,8 +500,11 @@ function SessionListPanel({
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLUListElement>) => {
     if (e.target !== e.currentTarget) return;
-    if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
-      const target = orderedSessions.find(session => session.id === activeSessionId);
+    const menuKey = e.key === "ContextMenu" || (e.shiftKey && e.key === "F10");
+    if (menuKey || e.key === "Enter" || e.key === "Tab") commitPendingArrow();
+    if (menuKey) {
+      const current = arrowContext.current;
+      const target = current.orderedSessions.find(session => session.id === current.activeSessionId);
       if (target) {
         e.preventDefault();
         const row = itemRefs.current.get(target.id)?.getBoundingClientRect();
@@ -480,13 +514,16 @@ function SessionListPanel({
     }
     if (e.key === "Enter") {
       e.preventDefault();
-      if (!e.repeat) onActivateSession(orderedSessions.find(session => session.id === activeSessionId)?.id);
+      if (!e.repeat) {
+        const current = arrowContext.current;
+        current.onActivateSession(current.orderedSessions.find(session => session.id === current.activeSessionId)?.id);
+      }
       return;
     }
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
     if (orderedSessions.length === 0) return;
     e.preventDefault();
-    const idx = orderedSessions.findIndex((s) => s.id === activeSessionId);
+    const idx = orderedSessions.findIndex((s) => s.id === (pendingArrow.current?.id ?? activeSessionId));
     let next: number;
     if (idx === -1) {
       next = 0;
@@ -495,14 +532,21 @@ function SessionListPanel({
     } else {
       next = Math.max(0, idx - 1);
     }
-    if (orderedSessions[next].id !== activeSessionId) {
-      onSelectSession(orderedSessions[next].id);
+    const id = orderedSessions[next].id;
+    if (pendingArrow.current) {
+      pendingArrow.current.id = id;
+    } else if (id !== activeSessionId) {
+      // Native input can deliver several queued keydowns in one task, with
+      // React flushing between them. Count each move but commit only once
+      // after the input task yields, without a debounce delay for single keys.
+      pendingArrow.current = { id, timer: window.setTimeout(commitPendingArrow, 0) };
     }
   };
 
 
 
   const changeFilter = (next: SessionListFilter) => {
+    takePendingArrow();
     (onFilterChange ?? setLocalFilter)(next);
     menuRef.current = null;
     setMenu(null);
@@ -531,6 +575,7 @@ function SessionListPanel({
           aria-keyshortcuts="Shift+F10"
           tabIndex={0}
           onKeyDown={handleKeyDown}
+          onBlur={() => { takePendingArrow(); }}
         >
           {renderedGroups.map((group) => (
             <Fragment key={group.key}>
