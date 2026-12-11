@@ -290,7 +290,6 @@ mod tests {
         IntegrationContext, IntegrationRegistration, ReporterAssetResolver,
     };
     use crate::harness::integrations::handler;
-    use crate::test_support::FakeHome;
 
     #[test]
     fn merge_installs_a_working_pre_tool_hook() {
@@ -447,42 +446,47 @@ mod tests {
     /// re-install Installed — exercising the third event through the same
     /// round-trip that the cross-handler conformance test would otherwise
     /// not be sensitive to.
-    #[test]
-    fn post_tool_use_round_trips_through_probe_and_remove() {
-        let workspace = tempfile::tempdir().unwrap();
-        git2::Repository::init(workspace.path()).unwrap();
+    #[tokio::test]
+    async fn post_tool_use_round_trips_through_probe_and_remove() {
+        let Some(home) = crate::test_support::isolated_git_fixture::home(
+            "harness::integrations::claude::tests::post_tool_use_round_trips_through_probe_and_remove",
+            "orkworks-reporter-git-",
+            "claude.rs",
+        ).await else { return; };
+        let workspace = home.join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        git2::Repository::init(workspace.as_path()).unwrap();
         std::fs::write(
-            workspace.path().join(".gitignore"),
+            workspace.as_path().join(".gitignore"),
             ".claude/settings.local.json\n",
         )
         .unwrap();
-        let target = workspace.path().join(".claude/settings.local.json");
+        let target = workspace.as_path().join(".claude/settings.local.json");
         std::fs::create_dir_all(target.parent().unwrap()).unwrap();
         std::fs::write(&target, "{}").unwrap();
 
-        let assets = tempfile::tempdir().unwrap();
+        let assets = home.join("assets");
+        std::fs::create_dir(&assets).unwrap();
         std::fs::write(
-            assets.path().join(ReporterPlatform::Posix.asset_name()),
+            assets.as_path().join(ReporterPlatform::Posix.asset_name()),
             "#!/bin/sh\n",
         )
         .unwrap();
         std::fs::write(
             assets
-                .path()
+                .as_path()
                 .join(super::ReporterPlatform::WindowsPowerShell.asset_name()),
             "# noop\n",
         )
         .unwrap();
-        let stable = tempfile::tempdir().unwrap();
-        let _fake_home = FakeHome::set(stable.path());
         let reporter = ReporterAssetResolver {
-            source_dir: assets.path().to_path_buf(),
-            stable_dir: stable.path().join(".orkworks").join("hook-scripts"),
+            source_dir: assets.as_path().to_path_buf(),
+            stable_dir: home.as_path().join(".orkworks").join("hook-scripts"),
         };
         let ctx = IntegrationContext {
-            workspace: workspace.path(),
+            workspace: workspace.as_path(),
             workspace_metadata: None,
-            orkworks_root: stable.path(),
+            orkworks_root: home.as_path(),
             enabled: true,
             detected_tool: None,
             reporter_assets: &reporter,
