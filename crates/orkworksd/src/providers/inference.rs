@@ -1008,11 +1008,94 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn profiles_preserve_auth_and_never_reuse_interactive_arguments() {
-        // Keep HOME stable from environment capture through both comparisons.
-        let home = tempfile::tempdir().unwrap();
-        let _home = crate::test_support::FakeHome::set(home.path());
+    #[tokio::test]
+    async fn profiles_preserve_auth_and_never_reuse_interactive_arguments() {
+        const NAME: &str = "providers::inference::tests::profiles_preserve_auth_and_never_reuse_interactive_arguments";
+        const CHILD: &str = "ORKWORKS_INFERENCE_PROFILE_FIXTURE_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let home = tempfile::Builder::new()
+                .prefix("orkworks-inference-profile-")
+                .tempdir()
+                .unwrap();
+            let mut command = Command::new(std::env::current_exe().unwrap());
+            command
+                .args(["--exact", NAME, "--nocapture"])
+                .current_dir(home.path())
+                .env_clear()
+                .env(CHILD, NAME)
+                .env("HOME", home.path())
+                .env("CODEX_HOME", home.path().join("codex"))
+                .env("CLAUDE_CONFIG_DIR", home.path().join("claude"))
+                .env("ANTHROPIC_API_KEY", "synthetic-anthropic")
+                .env("OPENAI_API_KEY", "synthetic-openai")
+                .env("TMPDIR", home.path())
+                .env("TEMP", home.path())
+                .env("TMP", home.path());
+            #[cfg(windows)]
+            command.env("SystemRoot", std::env::var_os("SystemRoot").unwrap());
+            let (output, ok) = crate::probe_process::ProbeService::new()
+                .unwrap()
+                .run_allowing_failure(
+                    &mut command,
+                    crate::probe_process::ProbePolicy {
+                        max_bytes: 1024 * 1024,
+                        reject_overflow: true,
+                        require_success: false,
+                    },
+                    std::time::Duration::from_secs(30),
+                )
+                .await
+                .expect("bounded exact inference profile child");
+            let restored = String::from_utf8_lossy(&output.stdout)
+                .contains("inference profile fixture home restored");
+            let poisoned = String::from_utf8_lossy(&output.stderr).contains("PoisonError");
+            assert!(
+                ok && restored && String::from_utf8_lossy(&output.stdout).contains("test result: ok. 1 passed; 0 failed;"),
+                "isolated inference profile fixture failed (home restored: {restored}, poison error: {poisoned})"
+            );
+            return;
+        }
+        assert_eq!(std::env::var(CHILD).as_deref(), Ok(NAME));
+        let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+        assert!(home.is_absolute());
+        assert!(home
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("orkworks-inference-profile-"));
+        // The OS may resolve a temporary-directory alias (e.g. /var) in cwd.
+        let canonical_home = home.canonicalize().unwrap();
+        assert_eq!(
+            std::env::current_dir().unwrap().canonicalize().unwrap(),
+            canonical_home
+        );
+        assert_eq!(std::env::temp_dir().canonicalize().unwrap(), canonical_home);
+        let login_env = [
+            ("HOME", home.clone().into_os_string()),
+            ("CODEX_HOME", home.join("codex").into_os_string()),
+            ("CLAUDE_CONFIG_DIR", home.join("claude").into_os_string()),
+            ("ANTHROPIC_API_KEY", "synthetic-anthropic".into()),
+            ("OPENAI_API_KEY", "synthetic-openai".into()),
+        ];
+        for (key, expected) in &login_env {
+            assert!(
+                std::env::var_os(key).as_deref() == Some(expected.as_os_str()),
+                "expected synthetic login environment"
+            );
+        }
+        // Poison only the dedicated child's guard to show that the fixture
+        // neither reacquires the lock nor relies on a test-runner HOME change.
+        let unrelated = tempfile::tempdir().unwrap();
+        let failure = std::panic::catch_unwind(|| {
+            let _home = crate::test_support::FakeHome::set(unrelated.path());
+            panic!("intentional unrelated inference profile fixture failure");
+        });
+        assert_eq!(
+            failure.unwrap_err().downcast_ref::<&str>().copied(),
+            Some("intentional unrelated inference profile fixture failure")
+        );
+        assert_eq!(std::env::var_os("HOME").as_deref(), Some(home.as_os_str()));
+        println!("inference profile fixture home restored");
         for id in ["codex", "claude-code"] {
             let mut definition = definition(id);
             definition.default_args = vec![
@@ -1036,22 +1119,23 @@ mod tests {
                 .any(|arg| arg.contains("dangerously") || arg.contains("resume")));
             assert!(args.contains(&"--model=chosen-model"));
             assert_eq!(invocation.stdin, "supplied context");
-            assert!(invocation.command.get_current_dir().unwrap().is_dir());
-            for (key, value) in invocation.command.get_envs() {
-                if [
-                    "HOME",
-                    "CODEX_HOME",
-                    "CLAUDE_CONFIG_DIR",
-                    "ANTHROPIC_API_KEY",
-                    "OPENAI_API_KEY",
-                ]
-                .contains(&key.to_str().unwrap())
-                {
-                    assert!(
-                        value == std::env::var_os(key).as_deref(),
-                        "login environment changed"
-                    );
-                }
+            let working_dir = invocation.command.get_current_dir().unwrap();
+            assert!(working_dir.is_dir());
+            assert!(
+                working_dir
+                    .canonicalize()
+                    .unwrap()
+                    .starts_with(&canonical_home),
+                "invocation must stay inside synthetic fixture"
+            );
+            for (key, expected) in &login_env {
+                assert!(
+                    invocation
+                        .command
+                        .get_envs()
+                        .any(|(name, value)| name == *key && value == Some(expected.as_os_str())),
+                    "synthetic login environment missing or changed"
+                );
             }
             if id == "claude-code" {
                 assert!(args.contains(&"--safe-mode"));
