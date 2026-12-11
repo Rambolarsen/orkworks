@@ -443,3 +443,131 @@ and sole-worker occupancy for the explicit operation and approved Phase B.
 The exact tested Phase A head is `0d4b688365703a22e3e3492ceaac727d0b1dd9df`.
 Passing this test-only timing gate does not establish end-to-end
 qualification or authorize shipping.
+
+## Phase B native desktop/sidecar qualification (2026-12-11)
+
+Exact measured candidate: `8c58c558fb998a5905b96afcb4413b98d8e588be`
+([draft PR #3243](https://github.com/Rambolarsen/orkworks/pull/3243)).
+The production capability gate remains false; this evidence is for the
+separate activation decision, not a shipping or merge authorization.
+
+The ignored Windows `windows_explicit_extended_desktop_qualification`
+fixture creates a new disposable repository and verified independent clone
+for each case using the Phase A generator. The test-only router authorizes
+the synthetic registered subject with a fresh token. An actual Electron
+shell runs the existing renderer and production main transport through
+test-only, sender-bound IPC; the token is not exposed to the renderer.
+Ordinary age is zero (no synthetic elapsed time). The UI explicitly
+selects the offered action after a genuine typed ordinary time stop,
+observes its operation, and reads each published snapshot/file patch.
+Node v22.24.0 and Electron 45.5 were scoped to the worktree.
+
+Ordinary wall time is measured by the Electron main transport, including
+request/response overhead; extended admission is the owner-reported
+monotonic interval from admission through worker cleanup and publication,
+not the polling delay or the renderer wall time. Custody is the measured
+simultaneous root-ancestor hold interval (a lower bound on individual
+handle lifetimes) during extended traversal. P = partial, U = unavailable;
+all extended results below are complete. Times are in seconds.
+
+| Profile | Files | Layout | State | Round | Ordinary | Extended admission | Root custody |
+| --- | ---: | --- | --- | ---: | ---: | ---: | ---: |
+| debug | 2995 | loose | dirty | 0 | 5.235 U | 15.004 | 14.935 |
+| debug | 2995 | loose | clean | 1 | 5.032 P | 13.272 | 13.214 |
+| debug | 2995 | loose | dirty | 2 | 5.046 P | 12.971 | 12.907 |
+| debug | 2995 | packed | dirty | 0 | 5.083 U | 4.917 | 4.848 |
+| debug | 2995 | packed | clean | 1 | 5.044 P | 3.934 | 3.884 |
+| debug | 2995 | packed | dirty | 2 | 5.065 U | 4.719 | 4.655 |
+| debug | 4403 | loose | dirty | 0 | 5.030 P | 23.843 | 23.768 |
+| debug | 4403 | loose | clean | 1 | 5.224 U | 20.992 | 20.929 |
+| debug | 4403 | loose | dirty | 2 | 5.044 P | 20.557 | 20.484 |
+| debug | 4403 | packed | dirty | 0 | 5.083 U | 8.762 | 8.691 |
+| debug | 4403 | packed | clean | 1 | 5.070 U | 8.986 | 8.925 |
+| debug | 4403 | packed | dirty | 2 | 5.079 U | 9.351 | 9.284 |
+| release | 2995 | loose | dirty | 0 | 5.127 P | 12.319 | 12.263 |
+| release | 2995 | loose | clean | 1 | 5.156 P | 11.428 | 11.383 |
+| release | 2995 | loose | dirty | 2 | 5.152 U | 12.215 | 12.161 |
+| release | 2995 | packed | dirty | 0 | 5.062 U | 3.713 | 3.660 |
+| release | 2995 | packed | clean | 1 | 5.057 U | 4.079 | 4.042 |
+| release | 2995 | packed | dirty | 2 | 5.064 U | 4.408 | 4.353 |
+| release | 4403 | loose | dirty | 0 | 5.192 P | 20.231 | 20.132 |
+| release | 4403 | loose | clean | 1 | 5.206 U | 19.539 | 19.491 |
+| release | 4403 | loose | dirty | 2 | 5.228 U | 20.199 | 20.041 |
+| release | 4403 | packed | dirty | 0 | 5.045 P | 8.631 | 8.568 |
+| release | 4403 | packed | clean | 1 | 5.061 U | 9.284 | 9.240 |
+| release | 4403 | packed | dirty | 2 | 5.063 P | 9.340 | 9.287 |
+
+- **24/24** expected cases passed the Rust and real Electron shell fixture
+  (both profiles, both sizes, both layouts, three independent rounds).
+  All 24 ordinary captures reproduced a real typed time stop: 10 partial,
+  14 unavailable; none were presented as clean. All 24 longer operations
+  completed within the fixed 60-second admission budget: 16 dirty fixtures
+  matched three exact files/statuses and total +3/-3, with per-file line
+  counts, known patch lines and the published opaque snapshot/file IDs
+  verified on the renderer path; eight clean fixtures matched zero files.
+- Ordinary transport wall time: 5.030-5.235 s. Extended admission through
+  publication: 3.713-23.843 s (maximum debug, 4,403 loose, dirty round 0).
+  Extended root custody: 3.660-23.768 s lower bound; ordinary root custody
+  4.705-5.003 s. Actual native root rename failed during the held traversal
+  and succeeded after return in all 24 cases; raw HEAD and index bytes were
+  unchanged. All 48 ordinary/extended scratches verified absent on return.
+  Extended diagnostics recorded no time, partial or failure stop.
+- These are same-subject sequences after the ordinary capture; neither
+  first-touch nor independently cold. Phase A's separate independent
+  series remains the conservative evidence of possible longer occupancy.
+  No cache eviction, antivirus changes, hard interruption guarantee or
+  guarantee of harmless editing. No user repository was mutated.
+- Native route regressions exercise cancellation during real held native
+  work, shared slot busy until cleanup, independent 10-second lease
+  supervision without status traffic, one-use receipt, stale exact-ref
+  and foreign-session rejection, old ordinary shape and non-time limits.
+  The real shell regression uses a synthetic bridge to exercise older
+  backend absence, ordinary partial/unavailable eligibility, exact
+  generation/scope, cancelling, late start disposal, source-only
+  invalidation requiring Refresh, and terminal attachment/reading behavior.
+  Both TypeScript boundaries, 25 focused desktop tests and three real
+  shell regression scenarios passed; focused Rust debug/release suites
+  each 50 passed, two manual qualifications ignored. Non-test cargo
+  check, formatting and diff checks passed.
+- Independent fixture review and independent log audit confirmed all 24
+  case identities, outcomes, timing ranges, 48 cleanup checks, 24
+  editing-interference checks and known clean/dirty results; no material
+  discrepancy. This exercised actual authenticated routing, native
+  Windows capture/cleanup, Electron transport and renderer, not a packaged
+  installer, production main/preload registration, or a physical coding
+  terminal. Shell terminal continuity uses the synthetic session/socket
+  fixture. Raw HEAD/index equality is a narrower read-only observation
+  than an exhaustive repository mutation audit.
+
+Earlier test-driver setup failures were resolved before any qualifying
+capture (missing test import, incorrect synthetic launch CWD); they are
+not counted as matrix results. No cap was increased.
+
+### Broader candidate verification
+
+The candidate passed the pinned native Windows prerequisites, Rust build,
+Rust formatting and Ollama route-policy dependency check. The complete
+`scripts/verify-repo.sh` run was not green: its Rust binary suite stopped
+at 3,280 passed, five failed, 65 ignored. The five failures occur in the
+unchanged Codex-native protocol fixtures at connection/shape validation
+and reproduced in a serial focused run (five passed, five failed);
+no baseline rebuild was performed. The seven remaining Rust integration
+targets were run separately: two applicable tests passed, two manual
+tests remained ignored and four targets had no Windows tests.
+
+The unaffected later verifier steps were attempted separately. OpenCode
+reporter: 57 passed, two failed (the existing launch-selected and legacy
+capture context recipient assertions reproduced on Windows and WSL).
+Electron native ABI repair: one passed; desktop production build passed.
+The full native Windows desktop test run reported 2,074 passed, 19 failed,
+10 skipped (2,103 tests); the three Changes/round-trip scenarios passed
+in that run as well. Failures covered other surfaces (Actions hover,
+navigation identity, file custody/cache, packaged-path resolution,
+APM install/inventory and Peon debug metadata); the Actions hover failure
+also reproduced alone. These are not claimed to be a full green
+repository or established baseline failures. No unrelated subsystem was
+modified to bypass them.
+
+This completes the native qualification evidence for the dormant
+candidate. The separate owner activation decision, applicable current
+diff review, required CI and merge gates remain outstanding.
