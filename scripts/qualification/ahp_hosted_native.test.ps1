@@ -161,3 +161,58 @@ $oversize = @(1..129 | ForEach-Object { @{bytes=[byte[]]::new(8192);type=$textTy
 Reject { Receive-AhpReply (New-SyntheticSocket $oversize) 2 'listSessions' }
 if ((Get-AhpFailureCode 'private-token-bearing-error') -cne 'fixture-error') { throw 'Raw failure leaked.' }
 'AHP synthetic frame aggregate and binary refusal checks passed.'
+
+# Docker failure evidence is a closed category and numeric exit code, never
+# daemon stderr, URLs, paths, headers, or secret-bearing arbitrary strings.
+foreach ($case in @(
+    @{text='error during connect: open //./pipe/docker_engine: The system cannot find the file specified.';category='engine-unreachable'},
+    @{text='open //./pipe/docker_engine: Access is denied.';category='access-denied'},
+    @{text='unauthorized: authentication required';category='access-denied'},
+    @{text='manifest unknown: manifest not found';category='manifest-unavailable'},
+    @{text='dial tcp: lookup mcr.microsoft.com: no such host';category='network-or-tls'},
+    @{text='failed to register layer: no space left on device';category='storage-unavailable'},
+    @{text='failed to register layer: synthetic detail';category='layer-install'},
+    @{text='synthetic unknown error containing private-marker-9876';category='unclassified'}
+)) {
+    $bytes = [Text.Encoding]::UTF8.GetBytes($case.text + ' private-marker-9876')
+    $record = Get-AhpCommandDiagnostic 7 $bytes $bytes.Length
+    if ($record.category -cne $case.category -or $record.exitCode -ne 7 -or
+        ($record | ConvertTo-Json -Compress) -match 'private-marker|mcr.microsoft.com|docker_engine') {
+        throw 'Incorrect or unsafe Docker diagnostic.'
+    }
+}
+$empty = Get-AhpCommandDiagnostic 1 ([byte[]]::new(4096)) 0
+if ($empty.category -cne 'unclassified' -or $empty.prefixBytes -ne 0) { throw 'Empty stderr diagnostic.' }
+Reject { Get-AhpCommandDiagnostic 1 ([byte[]]::new(4097)) 4097 }
+Reject { Get-AhpCommandDiagnostic 1 ([byte[]]::new(2)) 3 }
+'Docker diagnostic classification tests passed.'
+
+# The host command wrapper uses .NET's ArgumentList on PowerShell 7. Exercise
+# it with only the current shell writing synthetic stderr, never Docker.
+if ($PSVersionTable.PSVersion.Major -ge 7) {
+    $script:HostTimer = [Diagnostics.Stopwatch]::StartNew()
+    $script:CleaningUp = $false
+    $shell = Join-Path $PSHOME 'pwsh.exe'
+    $argsFail = @('-NoProfile','-NonInteractive','-Command',
+        '[Console]::Error.Write("manifest unknown: private-marker-9876 " + ("x" * 131072)); exit 7')
+    $failed = $false
+    try { Invoke-AhpCommand $shell $argsFail 15 -Diagnostic }
+    catch { $failed = $_.Exception.Message -ceq 'command-failed' }
+    if (-not $failed -or $script:CommandDiagnostic.exitCode -ne 7 -or
+        $script:CommandDiagnostic.category -cne 'manifest-unavailable' -or
+        $script:CommandDiagnostic.prefixBytes -ne 4096) { throw 'Bounded failing command evidence was not retained.' }
+    # A phrase fragmented across writes must still be found within the prefix.
+    $split = @('-NoProfile','-NonInteractive','-Command',
+        '[Console]::Error.Write("manifest "); [Console]::Error.Flush(); Start-Sleep -Milliseconds 200; [Console]::Error.Write("unknown: private-marker-9876"); exit 8')
+    Reject { Invoke-AhpCommand $shell $split 15 -Diagnostic }
+    if ($script:CommandDiagnostic.exitCode -ne 8 -or $script:CommandDiagnostic.category -cne 'manifest-unavailable') {
+        throw 'Fragmented diagnostic phrase was lost.'
+    }
+    Invoke-AhpCommand $shell @('-NoProfile','-NonInteractive','-Command','exit 0') 15 -Diagnostic
+    if ($null -ne $script:CommandDiagnostic) { throw 'Prior command diagnostic was retained after success.' }
+    $timedOut = $false
+    try { Invoke-AhpCommand $shell @('-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 30') 2 -Diagnostic }
+    catch { $timedOut = $_.Exception.Message -ceq 'command-timeout' }
+    if (-not $timedOut -or $null -ne $script:CommandDiagnostic) { throw 'Diagnostic read did not respect deadline.' }
+    'Synthetic bounded command wrapper checks passed.'
+}

@@ -270,8 +270,39 @@ must not be interpreted as successful qualification; missing guest evidence
 leaves native start unknown.
 
 The native workflow is implemented for separate review and dispatch approval;
-it has not been dispatched. The source and synthetic checks do not qualify
+at the time of packet preparation it had not been dispatched. The source and synthetic checks do not qualify
 Docker availability/network semantics on the selected runner or a native
 Agent Host handshake. A passing transport receipt would still not qualify
 ordinary desktop sessions, real Copilot attention/status semantics, the
 scope of a live connection token, or production integration.
+
+## Native attempt 1 and diagnostic follow-up — 2026-12-11
+
+[Run 48765560386, job 149916264994](https://github.com/Rambolarsen/orkworks/actions/runs/48765560386/job/149916264994)
+used the reviewed packet from #3263, exact main revision
+`bab9688c0d7c6c9d7d6d927fa35e54e73b26a1a1`, attempt 1.
+The 17-second job reached the image stage on Windows x64 build
+10.0.26100.33828, runner image 20261129.326.1. Its sole sanitized receipt
+reported `stage=image`, `failure=command-failed`, six seconds of fixture
+execution, no staged VS Code archives, no guest, `nativeHostStarted=false`,
+`cleanupVerified=true`, and `pass=false`. See the
+[issue receipt](https://github.com/Rambolarsen/orkworks/issues/2495#issuecomment-7617753623).
+No isolation or protocol compatibility was established.
+
+The original image stage grouped Docker info, exact-digest pull and image
+inspection under one generic command failure. The diagnostic-only follow-up
+separates discovery, engine access, pull and inspection, records the
+reported local Docker service state (or unreported), and on a nonzero
+Docker image-stage exit emits a numeric exit code and a closed category
+derived from at most the first 4 KiB of stderr. Additional bytes are drained
+without retention; the prefix and raw output are never included in the
+receipt. Match categories are diagnostic hints, not proof of a root cause.
+A shared operation deadline still bounds the first read and process wait.
+The tests use synthetic text and a harmless PowerShell subprocess, not
+Docker or Agent Host.
+
+The exact image and archive pins, network and ordinary-identity gates,
+method allowlist, cleanup, owner/dispatch and time limits are unchanged.
+This change requires a new reviewed fixture SHA-256 and separate owner
+approval before any further one-shot attempt. No retry or replacement
+image was used to obtain the first result.
