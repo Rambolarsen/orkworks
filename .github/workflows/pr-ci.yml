@@ -805,6 +805,11 @@ jobs:
           harness::integrations::codex::tests::probe_reports_ambiguous_when_one_event_has_two_owned_groups
           harness::integrations::codex::tests::probe_reports_ambiguous_when_duplicate_event_replaces_a_missing_event
           harness::integrations::codex::tests::probe_reports_drifted_not_installed_when_the_local_reporter_script_is_missing
+      - name: Test isolated inference profile fixture
+        run: >-
+          cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd
+          -- --exact
+          providers::inference::tests::profiles_preserve_auth_and_never_reuse_interactive_arguments
       - name: Test isolated Git reporter fixtures
         run: >-
           cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd
