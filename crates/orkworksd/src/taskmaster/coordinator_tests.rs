@@ -164,14 +164,29 @@ fn stored_path(root: &std::path::Path, revision: u64) -> std::path::PathBuf {
         .join(format!("{revision}.json"))
 }
 
+// Keep the root binding alive for the lifetime of the store.
+#[track_caller]
+fn fresh_coordinator_store() -> (CoordinatorTestRoot, CoordinatorStore) {
+    let root = coordinator_root();
+    let store =
+        CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
+    (root, store)
+}
+
+#[track_caller]
+fn proposed_coordinator_store() -> (CoordinatorTestRoot, CoordinatorStore, PlanProposalInput) {
+    let (root, store) = fresh_coordinator_store();
+    let input = plan();
+    store.put_proposed(&approved_plan(&input)).unwrap();
+    (root, store, input)
+}
+
 #[test]
 fn plan_ids_must_be_lowercase_to_avoid_case_insensitive_directory_aliases() {
     let mut input = plan();
     input.plan_id = "Plan-1".into();
     assert!(input.validate().is_err());
-    let root = coordinator_root();
-    let store =
-        CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
+    let (_root, store) = fresh_coordinator_store();
     assert!(matches!(
         store.get("Plan-1", 1),
         Err(CoordinatorStoreError::Invalid(_))
@@ -180,11 +195,7 @@ fn plan_ids_must_be_lowercase_to_avoid_case_insensitive_directory_aliases() {
 
 #[test]
 fn activation_rejects_approval_after_live_revocation_generation_advances() {
-    let root = coordinator_root();
-    let store =
-        CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
-    let input = plan();
-    store.put_proposed(&approved_plan(&input)).unwrap();
+    let (_root, store, input) = proposed_coordinator_store();
     let old = approval(&input);
     assert!(matches!(
         store.activate(&old, 1),
@@ -229,11 +240,7 @@ fn store_rejects_foreign_proposals_and_records_on_read_and_reopen() {
 
 #[test]
 fn paused_plan_resumes_only_with_renewed_current_approval() {
-    let root = coordinator_root();
-    let store =
-        CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
-    let input = plan();
-    store.put_proposed(&approved_plan(&input)).unwrap();
+    let (_root, store, input) = proposed_coordinator_store();
     let original = approval(&input);
     store.activate(&original, 0).unwrap();
     let digest = input.compute_plan_digest().unwrap();
@@ -267,11 +274,7 @@ fn paused_plan_resumes_only_with_renewed_current_approval() {
 
 #[test]
 fn activation_retry_reflushes_record_after_post_publication_sync_failure() {
-    let root = coordinator_root();
-    let store =
-        CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
-    let input = plan();
-    store.put_proposed(&approved_plan(&input)).unwrap();
+    let (_root, store, input) = proposed_coordinator_store();
     let approval = approval(&input);
     store.fail_after_publication_once();
     assert!(matches!(
@@ -285,11 +288,7 @@ fn activation_retry_reflushes_record_after_post_publication_sync_failure() {
 
 #[test]
 fn resume_retry_reflushes_published_approval_after_sync_failure() {
-    let root = coordinator_root();
-    let store =
-        CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
-    let input = plan();
-    store.put_proposed(&approved_plan(&input)).unwrap();
+    let (_root, store, input) = proposed_coordinator_store();
     let original = approval(&input);
     store.activate(&original, 0).unwrap();
     store
@@ -339,11 +338,7 @@ fn resume_retry_reflushes_published_approval_after_sync_failure() {
 
 #[test]
 fn resume_retry_after_failed_publication_rejects_superseded_revision() {
-    let root = coordinator_root();
-    let store =
-        CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
-    let first = plan();
-    store.put_proposed(&approved_plan(&first)).unwrap();
+    let (root, store, first) = proposed_coordinator_store();
     let original = approval(&first);
     store.activate(&original, 0).unwrap();
     store
@@ -381,11 +376,7 @@ fn resume_retry_after_failed_publication_rejects_superseded_revision() {
 
 #[test]
 fn resume_retry_waits_for_recovery_reflush_barrier() {
-    let root = coordinator_root();
-    let store =
-        CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
-    let input = plan();
-    store.put_proposed(&approved_plan(&input)).unwrap();
+    let (_root, store, input) = proposed_coordinator_store();
     let original = approval(&input);
     store.activate(&original, 0).unwrap();
     store
@@ -419,11 +410,7 @@ fn resume_retry_waits_for_recovery_reflush_barrier() {
 
 #[test]
 fn exact_resume_retry_samples_expiry_after_recovery() {
-    let root = coordinator_root();
-    let store =
-        CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
-    let input = plan();
-    store.put_proposed(&approved_plan(&input)).unwrap();
+    let (root, store, input) = proposed_coordinator_store();
     let original = approval(&input);
     store.activate(&original, 0).unwrap();
     store
@@ -469,11 +456,7 @@ fn exact_resume_retry_samples_expiry_after_recovery() {
 
 #[test]
 fn renewed_approvals_round_trip_as_immutable_history() {
-    let root = coordinator_root();
-    let store =
-        CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
-    let input = plan();
-    store.put_proposed(&approved_plan(&input)).unwrap();
+    let (root, store, input) = proposed_coordinator_store();
     let original = approval(&input);
     store.activate(&original, 0).unwrap();
     let digest = input.compute_plan_digest().unwrap();
@@ -506,11 +489,7 @@ fn renewed_approvals_round_trip_as_immutable_history() {
 
 #[test]
 fn legacy_record_without_history_gains_original_approval_on_resume() {
-    let root = coordinator_root();
-    let store =
-        CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
-    let input = plan();
-    store.put_proposed(&approved_plan(&input)).unwrap();
+    let (root, store, input) = proposed_coordinator_store();
     let original = approval(&input);
     store.activate(&original, 0).unwrap();
     let path = stored_path(root.path(), 1);
@@ -542,11 +521,7 @@ fn legacy_record_without_history_gains_original_approval_on_resume() {
 
 #[test]
 fn present_empty_approval_history_is_rejected_without_mutating_record() {
-    let root = coordinator_root();
-    let store =
-        CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
-    let input = plan();
-    store.put_proposed(&approved_plan(&input)).unwrap();
+    let (root, store, input) = proposed_coordinator_store();
     store.activate(&approval(&input), 0).unwrap();
 
     let path = stored_path(root.path(), 1);
@@ -565,11 +540,7 @@ fn present_empty_approval_history_is_rejected_without_mutating_record() {
 
 #[test]
 fn present_null_approval_history_rejects_reopen_and_mutation_without_changing_bytes() {
-    let root = coordinator_root();
-    let store =
-        CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
-    let input = plan();
-    store.put_proposed(&approved_plan(&input)).unwrap();
+    let (root, store, input) = proposed_coordinator_store();
     let original = approval(&input);
     store.activate(&original, 0).unwrap();
 
@@ -599,11 +570,7 @@ fn present_null_approval_history_rejects_reopen_and_mutation_without_changing_by
 
 #[test]
 fn expired_historical_approval_remains_readable_but_tampering_fails_closed() {
-    let root = coordinator_root();
-    let store =
-        CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
-    let input = plan();
-    store.put_proposed(&approved_plan(&input)).unwrap();
+    let (root, store, input) = proposed_coordinator_store();
     let original = approval(&input);
     store.activate(&original, 0).unwrap();
     store
@@ -645,11 +612,7 @@ fn expired_historical_approval_remains_readable_but_tampering_fails_closed() {
 
 #[test]
 fn transition_retry_reflushes_record_after_post_publication_sync_failure() {
-    let root = coordinator_root();
-    let store =
-        CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
-    let input = plan();
-    store.put_proposed(&approved_plan(&input)).unwrap();
+    let (_root, store, input) = proposed_coordinator_store();
     store.activate(&approval(&input), 0).unwrap();
     let digest = input.compute_plan_digest().unwrap();
     store.fail_after_publication_once();
@@ -668,9 +631,7 @@ fn transition_retry_reflushes_record_after_post_publication_sync_failure() {
 
 #[test]
 fn coordinator_store_rejects_stale_activation() {
-    let root = coordinator_root();
-    let store =
-        CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
+    let (_root, store) = fresh_coordinator_store();
     let input = plan();
     let revision = approved_plan(&input);
     store.put_proposed(&revision).unwrap();
@@ -696,9 +657,7 @@ fn coordinator_store_rejects_stale_activation() {
 
 #[test]
 fn coordinator_store_round_trips_and_rejects_conflicting_revision() {
-    let root = coordinator_root();
-    let store =
-        CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
+    let (root, store) = fresh_coordinator_store();
     let input = plan();
     let revision = approved_plan(&input);
     store.put_proposed(&revision).unwrap();
@@ -718,9 +677,7 @@ fn coordinator_store_round_trips_and_rejects_conflicting_revision() {
 
 #[test]
 fn coordinator_store_rejects_corrupt_records_without_deleting_them() {
-    let root = coordinator_root();
-    let store =
-        CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
+    let (root, store) = fresh_coordinator_store();
     store.put_proposed(&approved_plan(&plan())).unwrap();
     let path = stored_path(root.path(), 1);
     let original = std::fs::read(&path).unwrap();
@@ -740,11 +697,7 @@ fn coordinator_store_rejects_corrupt_records_without_deleting_them() {
 
 #[test]
 fn coordinator_store_rejects_inconsistent_approval_state() {
-    let root = coordinator_root();
-    let store =
-        CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
-    let input = plan();
-    store.put_proposed(&approved_plan(&input)).unwrap();
+    let (root, store, input) = proposed_coordinator_store();
     store.activate(&approval(&input), 0).unwrap();
     let path = stored_path(root.path(), 1);
     let mut value: serde_json::Value =
@@ -761,9 +714,7 @@ fn coordinator_store_rejects_inconsistent_approval_state() {
 
 #[test]
 fn coordinator_store_recovers_abandoned_temp_without_publishing_it() {
-    let root = coordinator_root();
-    let store =
-        CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
+    let (root, store) = fresh_coordinator_store();
     store.put_proposed(&approved_plan(&plan())).unwrap();
     let path = stored_path(root.path(), 1);
     let before = std::fs::read(&path).unwrap();
@@ -780,11 +731,7 @@ fn coordinator_store_recovers_abandoned_temp_without_publishing_it() {
 
 #[test]
 fn coordinator_store_stale_transition_preserves_external_record() {
-    let root = coordinator_root();
-    let store =
-        CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
-    let input = plan();
-    store.put_proposed(&approved_plan(&input)).unwrap();
+    let (root, store, input) = proposed_coordinator_store();
     let path = stored_path(root.path(), 1);
     let mut value: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -806,11 +753,7 @@ fn coordinator_store_stale_transition_preserves_external_record() {
 
 #[test]
 fn coordinator_store_superseded_approval_and_revoked_transition_fail_closed() {
-    let root = coordinator_root();
-    let store =
-        CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
-    let first = plan();
-    store.put_proposed(&approved_plan(&first)).unwrap();
+    let (root, store, first) = proposed_coordinator_store();
     let mut second = first.clone();
     second.revision = 2;
     second.supersedes = Some("approval-1".into());
@@ -838,11 +781,7 @@ fn coordinator_store_superseded_approval_and_revoked_transition_fail_closed() {
 
 #[test]
 fn coordinator_store_rejects_superseded_progress_but_allows_cancellation() {
-    let root = coordinator_root();
-    let store =
-        CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
-    let first = plan();
-    store.put_proposed(&approved_plan(&first)).unwrap();
+    let (root, store, first) = proposed_coordinator_store();
     store.activate(&approval(&first), 0).unwrap();
     let mut second = first.clone();
     second.revision = 2;
@@ -882,11 +821,7 @@ fn coordinator_store_rejects_superseded_progress_but_allows_cancellation() {
 
 #[test]
 fn coordinator_store_rejects_expired_approval_progress_but_allows_expiry() {
-    let root = coordinator_root();
-    let store =
-        CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
-    let input = plan();
-    store.put_proposed(&approved_plan(&input)).unwrap();
+    let (root, store, input) = proposed_coordinator_store();
     store.activate(&approval(&input), 0).unwrap();
     let path = stored_path(root.path(), 1);
     let mut record: serde_json::Value =
@@ -917,11 +852,7 @@ fn coordinator_store_rejects_expired_approval_progress_but_allows_expiry() {
 
 #[test]
 fn coordinator_store_rejects_live_transition_after_revocation_generation_advances() {
-    let root = coordinator_root();
-    let store =
-        CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
-    let input = plan();
-    store.put_proposed(&approved_plan(&input)).unwrap();
+    let (_root, store, input) = proposed_coordinator_store();
     store.activate(&approval(&input), 0).unwrap();
     let digest = input.compute_plan_digest().unwrap();
 
@@ -981,11 +912,7 @@ fn coordinator_store_recovery_waits_for_external_writer_lease() {
 
 #[test]
 fn coordinator_store_revalidates_after_temp_sync_before_publication() {
-    let root = coordinator_root();
-    let store =
-        CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
-    let input = plan();
-    store.put_proposed(&approved_plan(&input)).unwrap();
+    let (root, store, input) = proposed_coordinator_store();
     let path = stored_path(root.path(), 1);
     let original = std::fs::read(&path).unwrap();
     let mut value: serde_json::Value = serde_json::from_slice(&original).unwrap();
@@ -1005,9 +932,7 @@ fn coordinator_store_revalidates_after_temp_sync_before_publication() {
 
 #[test]
 fn coordinator_store_rejects_duplicate_plan_and_node_fields_without_mutation() {
-    let root = coordinator_root();
-    let store =
-        CoordinatorStore::open(root.path().to_path_buf(), "instance-1", "workspace-1").unwrap();
+    let (root, store) = fresh_coordinator_store();
     store.put_proposed(&approved_plan(&plan())).unwrap();
     let path = stored_path(root.path(), 1);
     let original = String::from_utf8(std::fs::read(&path).unwrap()).unwrap();
