@@ -46,16 +46,11 @@ fn with_live_scope<T>(
     )
 }
 
-pub(crate) fn arm(state: &AppState, session_id: &str) -> Result<CaptureId, Error> {
+pub(crate) fn reserve(state: &AppState, session_id: &str) -> Result<CaptureId, Error> {
     privacy_authority::with_peon_capture_grant(state, None, |instance, grant, selection| {
-        with_live_scope(
-            state,
-            session_id,
-            instance,
-            grant,
-            selection,
-            |scope, after_attempt| state.peon.evaluation_capture.arm(scope, after_attempt),
-        )?
+        with_live_scope(state, session_id, instance, grant, selection, |scope, _| {
+            state.peon.evaluation_capture.reserve(scope)
+        })?
     })
     .map_err(|_| unavailable())?
 }
@@ -64,7 +59,7 @@ fn access<T>(
     state: &AppState,
     session_id: &str,
     id: CaptureId,
-    operation: impl FnOnce(&Scope) -> Result<T, Error>,
+    operation: impl FnOnce(&Scope, u64) -> Result<T, Error>,
 ) -> Result<T, Error> {
     let owner = &state.peon.evaluation_capture;
     let stored = owner.scope_for_id(session_id, id)?;
@@ -72,9 +67,14 @@ fn access<T>(
         state,
         Some(stored.grant_revision),
         |instance, grant, selection| {
-            with_live_scope(state, session_id, instance, grant, selection, |scope, _| {
-                (scope == stored).then(|| operation(&scope))
-            })
+            with_live_scope(
+                state,
+                session_id,
+                instance,
+                grant,
+                selection,
+                |scope, after_attempt| (scope == stored).then(|| operation(&scope, after_attempt)),
+            )
         },
     );
     match current {
@@ -90,13 +90,33 @@ fn access<T>(
     }
 }
 
+pub(crate) fn arm(state: &AppState, session_id: &str, id: CaptureId) -> Result<(), Error> {
+    access(state, session_id, id, |scope, after_attempt| {
+        state
+            .peon
+            .evaluation_capture
+            .arm_reserved(scope, id, after_attempt)
+    })
+}
+
+pub(crate) fn renew(
+    state: &AppState,
+    session_id: &str,
+    id: CaptureId,
+    sequence: u64,
+) -> Result<(), Error> {
+    access(state, session_id, id, |scope, _| {
+        state.peon.evaluation_capture.renew(scope, id, sequence)
+    })
+}
+
 pub(crate) fn status(state: &AppState, session_id: &str, id: CaptureId) -> Result<Status, Error> {
-    access(state, session_id, id, |scope| {
+    access(state, session_id, id, |scope, _| {
         state.peon.evaluation_capture.status(scope, id)
     })
 }
 pub(crate) fn preview(state: &AppState, session_id: &str, id: CaptureId) -> Result<Vec<u8>, Error> {
-    access(state, session_id, id, |scope| {
+    access(state, session_id, id, |scope, _| {
         state.peon.evaluation_capture.preview(scope, id)
     })
 }
@@ -105,7 +125,7 @@ pub(crate) fn consume_for_export(
     session_id: &str,
     id: CaptureId,
 ) -> Result<Vec<u8>, Error> {
-    access(state, session_id, id, |scope| {
+    access(state, session_id, id, |scope, _| {
         state.peon.evaluation_capture.consume_for_export(scope, id)
     })
 }

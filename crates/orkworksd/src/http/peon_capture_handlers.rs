@@ -22,11 +22,26 @@ use std::sync::Arc;
     deny_unknown_fields
 )]
 enum Request {
-    Arm {},
-    Status { capture_id: CaptureId },
-    Preview { capture_id: CaptureId },
-    ConsumeForExport { capture_id: CaptureId },
-    Revoke { capture_id: CaptureId },
+    Reserve {},
+    Arm {
+        capture_id: CaptureId,
+    },
+    Renew {
+        capture_id: CaptureId,
+        lease_sequence: u64,
+    },
+    Status {
+        capture_id: CaptureId,
+    },
+    Preview {
+        capture_id: CaptureId,
+    },
+    ConsumeForExport {
+        capture_id: CaptureId,
+    },
+    Revoke {
+        capture_id: CaptureId,
+    },
 }
 
 fn content_free_error(error: Error) -> Response {
@@ -39,6 +54,7 @@ fn content_free_error(error: Error) -> Response {
 
 fn view(id: CaptureId, status: Status) -> Response {
     let (state, reason) = match status {
+        Status::Reserved => ("reserved", None),
         Status::Armed => ("armed", None),
         Status::Claimed => ("claimed", None),
         Status::Ready => ("ready", None),
@@ -75,7 +91,16 @@ pub(crate) async fn capture_control(
     };
     let response = tokio::task::spawn_blocking(move || {
         let result = match request {
-            Request::Arm {} => access::arm(&state, &session_id).map(|id| view(id, Status::Armed)),
+            Request::Reserve {} => {
+                access::reserve(&state, &session_id).map(|id| view(id, Status::Reserved))
+            }
+            Request::Arm { capture_id } => access::arm(&state, &session_id, capture_id)
+                .map(|()| view(capture_id, Status::Armed)),
+            Request::Renew {
+                capture_id,
+                lease_sequence,
+            } => access::renew(&state, &session_id, capture_id, lease_sequence)
+                .map(|()| StatusCode::NO_CONTENT.into_response()),
             Request::Status { capture_id } => access::status(&state, &session_id, capture_id)
                 .map(|status| view(capture_id, status)),
             Request::Preview { capture_id } => {

@@ -6,8 +6,9 @@ type Target = { workspaceIdentity: string; sessionId: string; createdAt: string 
 type Selection = { target: Target; ready: ReadyNavigationIdentity; frame: IpcMainInvokeEvent["senderFrame"] };
 type Slot = { selection: Selection; id: string };
 type View = { state: "armed" | "claimed" | "ready" | "unavailable"; reason: string | null };
-type Receipt = View & { captureId: string };
-type Request = { action: "arm" } | { action: "status" | "preview" | "revoke"; captureId: string };
+type Receipt = Omit<View, "state"> & { captureId: string; state: View["state"] | "reserved" };
+type Request = { action: "reserve" } | { action: "arm" | "status" | "preview" | "revoke"; captureId: string }
+  | { action: "renew"; captureId: string; leaseSequence: number };
 
 interface Dependencies {
   ipc: Pick<IpcMain, "handle">;
@@ -18,8 +19,10 @@ interface Dependencies {
   debugEnabled(): boolean;
   confirm(window: BrowserWindow, options: MessageBoxOptions): Promise<boolean>;
   send?: typeof sidecarSend;
+  schedule?: (callback: () => Promise<void>, delayMs: number) => () => void;
 }
 
+const renewalIntervalMs = 2000;
 const statusLimit = 2048;
 const packetLimit = 64 * 1024;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -65,7 +68,7 @@ function receiptFrom(text: string): Receipt {
   const body = record(JSON.parse(text));
   const { captureId, state, reason } = body;
   if (typeof captureId !== "string" || !uuid.test(captureId)
-    || (state !== "armed" && state !== "claimed" && state !== "ready" && state !== "unavailable")
+    || (state !== "reserved" && state !== "armed" && state !== "claimed" && state !== "ready" && state !== "unavailable")
     || (state === "unavailable" ? typeof reason !== "string" || !reasons.has(reason) : reason !== null)) throw unavailable();
   return { captureId, state, reason: reason as string | null };
 }
@@ -82,24 +85,40 @@ function confirmation(session: Record<string, unknown>, target: Target): Message
 /** Main owns one selected, confirmed capture ID; renderer callers never supply it or a destination. */
 export function installPeonCaptureIpc(deps: Dependencies): { invalidate(): void } {
   const send = deps.send ?? sidecarSend;
+  const schedule = deps.schedule ?? ((callback: () => Promise<void>, delayMs: number) => {
+    const timer = setTimeout(() => { void callback(); }, delayMs);
+    timer.unref();
+    return () => clearTimeout(timer);
+  });
   let selected: Selection | null = null;
+  let pending: Slot | null = null;
   let slot: Slot | null = null;
+  let cancelRenewal: (() => void) | null = null;
   let arming = false;
   let revoking = 0;
 
-  function trustedWindow(event: IpcMainInvokeEvent): BrowserWindow | null {
+  function trustedFrame(frame: Selection["frame"]): BrowserWindow | null {
     try {
       const window = deps.getWindow();
       if (!deps.qualified() || !deps.debugEnabled() || !window || window.isDestroyed()
-        || window.webContents.isDestroyed() || event.sender !== window.webContents
-        || event.senderFrame !== window.webContents.mainFrame
-        || new URL(event.senderFrame.url).href !== new URL(deps.documentUrl()).href) return null;
+        || window.webContents.isDestroyed() || !frame || frame !== window.webContents.mainFrame
+        || new URL(frame.url).href !== new URL(deps.documentUrl()).href) return null;
       return window;
     } catch { return null; }
   }
 
+  function trustedWindow(event: IpcMainInvokeEvent): BrowserWindow | null {
+    const window = trustedFrame(event.senderFrame);
+    return window && event.sender === window.webContents ? window : null;
+  }
+
+  function currentSelection(selection: Selection): void {
+    if (selected !== selection || !trustedFrame(selection.frame) || !selection.ready.isCurrent()) throw unavailable();
+  }
+
   function current(event: IpcMainInvokeEvent, selection: Selection): void {
-    if (selected !== selection || selection.frame !== event.senderFrame || !trustedWindow(event) || !selection.ready.isCurrent()) throw unavailable();
+    if (selection.frame !== event.senderFrame || !trustedWindow(event)) throw unavailable();
+    currentSelection(selection);
   }
 
   function run<T>(selection: Selection, operation: (context: ReadyBackendContext) => Promise<T>): Promise<T> {
@@ -110,10 +129,16 @@ export function installPeonCaptureIpc(deps: Dependencies): { invalidate(): void 
     }, { expectedWorkspaceIdentity: selection.target.workspaceIdentity });
   }
 
-  function request(selection: Selection, body: Request): Promise<Response> {
-    return run(selection, ctx => send(ctx.port, `sessions/${encodeURIComponent(selection.target.sessionId)}/peon-evaluation-capture`, {
-      method: "POST", jsonBody: body, token: ctx.token, signal: ctx.signal, timeoutMs: 10_000,
-    }));
+  function request(selection: Selection, body: Request, authorize?: () => void): Promise<Response> {
+    return run(selection, ctx => {
+      // runReady can yield before entering this callback. Recheck local
+      // ownership at the actual send boundary, not only on timer entry.
+      authorize?.();
+      return send(ctx.port, `sessions/${encodeURIComponent(selection.target.sessionId)}/peon-evaluation-capture`, {
+        method: "POST", jsonBody: body, token: ctx.token, signal: ctx.signal,
+        timeoutMs: body.action === "renew" ? renewalIntervalMs : 10_000,
+      });
+    });
   }
 
   async function revoke(previous: Slot): Promise<void> {
@@ -124,9 +149,36 @@ export function installPeonCaptureIpc(deps: Dependencies): { invalidate(): void 
   }
 
   function clearSlot(): Promise<void> {
-    const previous = slot;
+    const previous = slot ?? pending;
     slot = null;
+    pending = null;
+    cancelRenewal?.();
+    cancelRenewal = null;
     return previous ? revoke(previous) : Promise.resolve();
+  }
+
+  function scheduleRenewal(captured: Slot, sequence: number): void {
+    cancelRenewal = schedule(async () => {
+      if (slot !== captured) return;
+      cancelRenewal = null;
+      const authorize = () => {
+        currentSelection(captured.selection);
+        if (slot !== captured) throw unavailable();
+      };
+      try {
+        authorize();
+        const response = await request(captured.selection, {
+          action: "renew", captureId: captured.id, leaseSequence: sequence,
+        }, authorize);
+        if (response.status !== 204) throw unavailable();
+        authorize();
+        // One request at a time; an ambiguous ACK stops the chain, never
+        // retries a sequence. The sidecar owns the expiry deadline.
+        scheduleRenewal(captured, sequence + 1);
+      } catch {
+        if (slot === captured) await clearSlot();
+      }
+    }, renewalIntervalMs);
   }
 
   function invalidate(): void {
@@ -159,19 +211,33 @@ export function installPeonCaptureIpc(deps: Dependencies): { invalidate(): void 
       current(event, selection);
       await readLive(selection);
       current(event, selection);
-      const receipt = receiptFrom(await boundedJsonText(await request(selection, { action: "arm" }), statusLimit));
-      const created = { selection, id: receipt.captureId };
-      try {
+      const reservation = receiptFrom(await boundedJsonText(await request(selection, { action: "reserve" },
+        () => current(event, selection)), statusLimit));
+      const created = { selection, id: reservation.captureId };
+      // The known ID is cancellable before the arm request is sent.
+      pending = created;
+      const authorize = () => {
         current(event, selection);
-        if (receipt.state !== "armed") throw unavailable();
+        if (pending !== created) throw unavailable();
+      };
+      try {
+        authorize();
+        if (reservation.state !== "reserved") throw unavailable();
+        const receipt = receiptFrom(await boundedJsonText(await request(selection, {
+          action: "arm", captureId: created.id,
+        }, authorize), statusLimit));
+        authorize();
+        if (receipt.captureId !== created.id || receipt.state !== "armed") throw unavailable();
+        pending = null;
+        slot = created;
+        scheduleRenewal(created, 1);
+        return { state: receipt.state, reason: receipt.reason };
       } catch {
-        // Do not abort an in-flight arm on local selection loss: a late ACK
-        // carries the exact ID needed to revoke the just-created sidecar slot.
-        await revoke(created);
+        // On local cancellation clearSlot already tried the known ID. A
+        // failed revoke cannot restore access; the owner lease expires.
+        if (pending === created || slot === created) await clearSlot();
         throw unavailable();
       }
-      slot = created;
-      return { state: receipt.state, reason: receipt.reason };
     } finally { arming = false; }
   }
 
@@ -212,7 +278,7 @@ export function installPeonCaptureIpc(deps: Dependencies): { invalidate(): void 
     noArgs(args);
     return selectedSlot(event, async captured => {
       const view = receiptFrom(await boundedJsonText(await request(captured.selection, { action: "status", captureId: captured.id }), statusLimit));
-      if (view.captureId !== captured.id) throw unavailable();
+      if (view.captureId !== captured.id || view.state === "reserved") throw unavailable();
       return { state: view.state, reason: view.reason };
     });
   });

@@ -257,3 +257,51 @@ before activation. No export or actual capture is authorized in this slice.
 Next gates are renderer selection and inert preview/status lifetime, private
 no-clobber publication and save/consume races, transport cancellation
 qualification, processing inventory and supported-platform qualification.
+
+## Approved cancellation transport amendment — 2026-12-11
+
+The owner approved this concrete change after #3232: an eight-second
+monotonic lease renewed every two seconds, with inert reservation then arm.
+The previous lost-ACK gap is structural: the sidecar generated the ID only
+on arm; Electron could not name it when the response disappeared. Failed
+revoke also left the absolute five-/ten-minute expiry as the only backstop.
+
+- Sidecar: extend the synchronized single slot with Reserved, an independent
+  lease deadline and strict increasing renewal sequence. Reserve derives
+  the existing exact live/grant scope and allocates the ID; arm must match
+  that reserved ID/scope, be unexpired, and record the current attempt fence.
+  No old ID recreation or unbound arm. Renew only a matching active phase
+  under current grant/scope, once per sequence; never extends absolute TTL.
+  Existing owner expiry/claim/complete/read/consume and runtime maintenance
+  enforce both deadlines. All cancellation remains ID-specific.
+- Desktop main: after native confirmation reserve, retain ID before dispatching
+  arm, and keep the pending ID cancellable even while arm is in flight.
+  On lost reservation ACK no eligible capture exists. On failed/late arm,
+  invalidate locally and best-effort revoke the known ID. Only successful
+  acknowledged arm starts a single chained renewal timer, no overlapping
+  requests or retries; on failure, cancellation, debug/window/generation/
+  selection loss stop renewal and clear access. A late response cannot renew
+  again or restore access. A single already-sent renew accepted just before
+  the old deadline can extend by at most eight more seconds; target bound is
+  sixteen seconds after stopping issuance, conditional on monotonic time,
+  with physical release on the next running expiry tick.
+- TDD: paused-clock owner tests (reservation inert, cancel-before-arm,
+  reservation expiry, late arm ACK, stale/duplicate/skip renewal, lease
+  bound and no resurrection, absolute TTL); trusted route synthetic fixture
+  reserving then arming, same scope/auth and no added provider calls;
+  main controller fixture lost arm ACK, late reserve/arm, renewal failure,
+  failed revoke, one pending renew and late renewal success, selection loss.
+  Exercise real loopback control request/response-loss where possible using
+  synthetic data only. Keep source/IPC production qualification false.
+- Verification: focused owner/dispatch and desktop tests; full verifier,
+  exact current-diff independent review and hosted checks. No new provider
+  dispatch, real capture, user-facing UI, export, storage or prompt edits.
+
+Plan review: **Ready**. Cross-component wire format is coordinated in one
+unactivated change; no legacy production caller (old arm is rejected).
+Scope/lease admission uses existing owner fences, not a second capture or
+new grant path. Expiry is enforced independently of HTTP response handling;
+lost acknowledgement is not evidence of cancellation. Bounded extra
+control traffic only while a confirmed slot is retained. Dependence 3/5,
+blast radius 3/5, state 2/5 (volatile only), reversibility 2/5, uncertainty
+3/5 (scheduler/transport timing tested, platform qualification still gated).

@@ -72,7 +72,7 @@ fn output<'a>(
 }
 
 fn arm_claim(owner: &CaptureOwner, s: &Scope) -> (CaptureId, Claim) {
-    let id = owner.arm(s.clone(), 4).unwrap();
+    let id = owner.arm_for_tests(s.clone(), 4).unwrap();
     let (a, r) = attempt(s, 5);
     let claim = owner.claim_output(s, id, &a, &r).unwrap();
     (id, claim)
@@ -82,9 +82,9 @@ fn arm_claim(owner: &CaptureOwner, s: &Scope) -> (CaptureId, Claim) {
 async fn one_armed_next_attempt_can_publish_exact_packet_and_export_once() {
     let owner = CaptureOwner::default();
     let s = scope();
-    let id = owner.arm(s.clone(), 4).unwrap();
+    let id = owner.arm_for_tests(s.clone(), 4).unwrap();
     assert_eq!(owner.status(&s, id), Ok(Status::Armed));
-    assert_eq!(owner.arm(s.clone(), 4), Err(Error::Busy));
+    assert_eq!(owner.arm_for_tests(s.clone(), 4), Err(Error::Busy));
     let mut other = s.clone();
     other.session_id = "other".into();
     let (a, r) = attempt(&other, 5);
@@ -151,7 +151,11 @@ async fn expiry_consumes_attempt_and_late_result_cannot_restore_it() {
     let owner = CaptureOwner::default();
     let s = scope();
     let (id, claim) = arm_claim(&owner, &s);
-    tokio::time::advance(Duration::from_secs(300)).await;
+    for sequence in 1..150 {
+        tokio::time::advance(Duration::from_secs(2)).await;
+        owner.renew(&s, id, sequence).unwrap();
+    }
+    tokio::time::advance(Duration::from_secs(2)).await;
     assert!(owner.expire().unwrap());
     assert_eq!(
         owner.status(&s, id),
@@ -176,7 +180,11 @@ async fn expiry_consumes_attempt_and_late_result_cannot_restore_it() {
         .unwrap();
     let value: Value = serde_json::from_slice(&owner.preview(&s, new_id).unwrap()).unwrap();
     assert_eq!(value["payload"]["parsedCandidates"], json!([]));
-    tokio::time::advance(Duration::from_secs(600)).await;
+    for sequence in 1..300 {
+        tokio::time::advance(Duration::from_secs(2)).await;
+        owner.renew(&s, new_id, sequence).unwrap();
+    }
+    tokio::time::advance(Duration::from_secs(2)).await;
     assert_eq!(
         owner.consume_for_export(&s, new_id),
         Err(Error::Unavailable(Unavailable::Expired))
@@ -286,7 +294,7 @@ async fn sensitive_or_oversized_content_is_refused_intact() {
 async fn invalid_ranges_and_wrong_attempt_identity_do_not_claim() {
     let owner = CaptureOwner::default();
     let s = scope();
-    let id = owner.arm(s.clone(), 4).unwrap();
+    let id = owner.arm_for_tests(s.clone(), 4).unwrap();
     let (a, mut r) = attempt(&s, 5);
     r.first_revision = r.min_revision;
     assert!(matches!(
@@ -414,7 +422,7 @@ async fn expiry_task_releases_ready_content_without_a_preview_read() {
             output(&["test failed".into()], &[], &provider()),
         )
         .unwrap();
-    tokio::time::advance(Duration::from_secs(600)).await;
+    tokio::time::advance(Duration::from_secs(8)).await;
     assert!(owner.expire().unwrap());
     assert_eq!(
         owner.status(&s, id),
@@ -424,7 +432,7 @@ async fn expiry_task_releases_ready_content_without_a_preview_read() {
         owner.preview(&s, id),
         Err(Error::Unavailable(Unavailable::Expired))
     );
-    assert!(owner.arm(s, 5).is_ok());
+    assert!(owner.arm_for_tests(s, 5).is_ok());
 }
 
 #[tokio::test(start_paused = true)]
@@ -467,7 +475,7 @@ async fn credential_env_names_and_quoted_keys_are_refused_in_rows_and_candidates
 async fn armed_snapshot_cannot_claim_rearmed_slot_and_revocation_is_runtime_scoped() {
     let owner = CaptureOwner::default();
     let s = scope();
-    let old = owner.arm(s.clone(), 4).unwrap();
+    let old = owner.arm_for_tests(s.clone(), 4).unwrap();
     assert!(owner.armed_for_output("other", 5).unwrap().is_none());
     assert!(owner.armed_for_output(&s.session_id, 4).unwrap().is_none());
     assert_eq!(
@@ -475,7 +483,7 @@ async fn armed_snapshot_cannot_claim_rearmed_slot_and_revocation_is_runtime_scop
         old
     );
     owner.revoke(old).unwrap();
-    let new = owner.arm(s.clone(), 4).unwrap();
+    let new = owner.arm_for_tests(s.clone(), 4).unwrap();
     let (a, r) = attempt(&s, 5);
     assert!(matches!(
         owner.claim_output(&s, old, &a, &r),
@@ -490,4 +498,100 @@ async fn armed_snapshot_cannot_claim_rearmed_slot_and_revocation_is_runtime_scop
     owner.claim_output(&s, new, &a, &r).unwrap();
     owner.revoke_all().unwrap();
     assert_eq!(owner.status(&s, new), Err(Error::NotCurrent));
+}
+
+#[tokio::test(start_paused = true)]
+async fn reservation_is_inert_revocable_and_never_recreated_by_late_arm() {
+    let owner = CaptureOwner::default();
+    let s = scope();
+    let id = owner.reserve(s.clone()).unwrap();
+    assert_eq!(owner.status(&s, id), Ok(Status::Reserved));
+    assert_eq!(
+        owner
+            .armed_for_output(&s.session_id, 5)
+            .unwrap()
+            .map(|x| x.0),
+        None
+    );
+    assert_eq!(owner.renew(&s, id, 1), Err(Error::NotCurrent));
+    assert_eq!(owner.preview(&s, id), Err(Error::NotCurrent));
+    assert!(owner.revoke(id).unwrap());
+    assert_eq!(owner.arm_reserved(&s, id, 4), Err(Error::NotCurrent));
+    let next = owner.reserve(s.clone()).unwrap();
+    assert_ne!(next, id);
+    let mut changed = s.clone();
+    changed.connection_revision += 1;
+    assert_eq!(
+        owner.arm_reserved(&changed, next, 4),
+        Err(Error::NotCurrent)
+    );
+    assert_eq!(owner.arm_reserved(&s, id, 4), Err(Error::NotCurrent));
+    tokio::time::advance(Duration::from_secs(8)).await;
+    assert_eq!(owner.arm_reserved(&s, next, 4), Err(Error::NotCurrent));
+}
+
+#[tokio::test(start_paused = true)]
+async fn lease_renewal_is_single_use_and_cannot_restore_expired_ready_bytes() {
+    let owner = CaptureOwner::default();
+    let s = scope();
+    let id = owner.reserve(s.clone()).unwrap();
+    tokio::time::advance(Duration::from_secs(7)).await;
+    owner.arm_reserved(&s, id, 4).unwrap();
+    // Arm must not extend the reservation's lease.
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert!(owner.expire().unwrap());
+    assert_eq!(owner.renew(&s, id, 1), Err(Error::NotCurrent));
+
+    let id = owner.reserve(s.clone()).unwrap();
+    owner.arm_reserved(&s, id, 4).unwrap();
+    let (a, r) = attempt(&s, 5);
+    let claim = owner.claim_output(&s, id, &a, &r).unwrap();
+    owner
+        .complete_success(
+            &s,
+            &claim,
+            output(&["test failed".into()], &[], &provider()),
+        )
+        .unwrap();
+    tokio::time::advance(Duration::from_secs(7)).await;
+    assert_eq!(owner.renew(&s, id, 2), Err(Error::NotCurrent));
+    owner.renew(&s, id, 1).unwrap();
+    tokio::time::advance(Duration::from_secs(7)).await;
+    assert_eq!(owner.renew(&s, id, 1), Err(Error::NotCurrent));
+    assert!(owner.preview(&s, id).is_ok());
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert!(owner.expire().unwrap());
+    assert_eq!(owner.renew(&s, id, 2), Err(Error::NotCurrent));
+    assert_eq!(
+        owner.preview(&s, id),
+        Err(Error::Unavailable(Unavailable::Expired))
+    );
+    assert_eq!(
+        owner.consume_for_export(&s, id),
+        Err(Error::Unavailable(Unavailable::Expired))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn claimed_lease_expiry_rejects_late_completion_even_before_absolute_deadline() {
+    let owner = CaptureOwner::default();
+    let s = scope();
+    let (id, claim) = arm_claim(&owner, &s);
+    tokio::time::advance(Duration::from_secs(8)).await;
+    assert!(owner
+        .complete_success(
+            &s,
+            &claim,
+            output(&["test failed".into()], &[], &provider())
+        )
+        .is_err());
+    assert_eq!(
+        owner.status(&s, id),
+        Ok(Status::Unavailable(Unavailable::Expired))
+    );
+    assert_eq!(
+        owner.preview(&s, id),
+        Err(Error::Unavailable(Unavailable::Expired))
+    );
+    assert!(owner.armed_for_output(&s.session_id, 6).unwrap().is_none());
 }
