@@ -28,7 +28,7 @@ function renderRow(overrides = {}, { unread = true, acknowledged = false } = {})
   }));
   const row = html.match(/<li class="([^"]*)" data-session-id="row"[^>]*>(.*?)<\/li>/s);
   assert.ok(row, "the real Sessions panel must render the fixture row");
-  return { classes: row[1].split(" "), html: row[0] };
+  return { classes: row[1].split(" "), html: row[0], panelHtml: html };
 }
 
 test("dead error rows stay remembered without loud or unread treatment and retain the failed icon", () => {
@@ -111,13 +111,12 @@ test("areSessionListRowPropsEqual ignores enrichment-only churn and detects rend
     onOpenMenu,
   };
 
-  // Enrichment / stale / Git / summary-only updates must NOT trigger a row re-render.
+  // Non-location enrichment / stale / Git counts / summary-only updates must NOT trigger a row re-render.
   assert.equal(
     areEqual(baseProps, {
       ...baseProps,
       session: {
         ...baseSession,
-        branch: "feature",
         dirty: true,
         changedFiles: 5,
         summary: "Updated summary",
@@ -132,6 +131,8 @@ test("areSessionListRowPropsEqual ignores enrichment-only churn and detects rend
   // Every rendered session field change MUST trigger a row re-render.
   for (const [field, value] of [
     ["label", "Renamed"],
+    ["branch", "feature"],
+    ["worktreeBinding", { root: "/repo/task-tree", commonDir: "/repo/.git" }],
     ["lifecycle", "dead"],
     ["sessionState", "archived"],
     ["favorited", true],
@@ -149,6 +150,12 @@ test("areSessionListRowPropsEqual ignores enrichment-only churn and detects rend
       `changing rendered session field ${field} must re-render SessionListRow`,
     );
   }
+
+  const bound = { ...baseProps, session: { ...baseSession, worktreeBinding: { root: "/parent-a/task-tree", commonDir: "/repo/.git" } } };
+  assert.equal(areEqual(bound, { ...bound, session: { ...bound.session, worktreeBinding: { root: "/parent-b/task-tree", commonDir: "/other/.git" } } }), true,
+    "different full roots with identical displayed folder names do not re-render the row");
+  assert.equal(areEqual(bound, { ...bound, session: { ...bound.session, worktreeBinding: { root: "/parent-b/other-tree", commonDir: "/other/.git" } } }), false,
+    "changed displayed worktree name re-renders the row");
 
   // Non-session row props must trigger a re-render.
   for (const [prop, value] of [
@@ -198,4 +205,25 @@ test("live Needs You rows display compact verified wait reasons and keep generic
     memoryState: "remembered", terminalOutcome: "ended",
   });
   assert.doesNotMatch(historical.html, /Needs approval/);
+});
+
+
+test("recorded Git context enriches an existing title tooltip and accessible description without exposing full paths", () => {
+  const { html } = renderRow({
+    branch: "feature/another-task",
+    worktreeBinding: { root: "/parent/task-tree", commonDir: "/repo/.git" },
+    managedWorktree: { root: "/another/task-tree", branch: "feature/another-task", cleanupStatus: "removed" },
+  });
+  assert.match(html, /aria-description="Recorded branch: feature\/another-task; Recorded worktree: task-tree"/);
+  assert.match(html, /class="session-row-label" title="Session[\s\S]*Recorded branch: feature\/another-task; Recorded worktree: task-tree">Session<\/span>/);
+  assert.doesNotMatch(html, /\/parent\/|\/another\/task-tree|\/repo\/\.git/);
+  const noLocation = renderRow().html;
+  assert.match(noLocation, /class="session-row-label" title="Session">Session<\/span>/);
+  assert.doesNotMatch(noLocation, /aria-description=/);
+});
+
+test("group title exposes a semantic heading and explicitly shown row count", () => {
+  const { panelHtml } = renderRow({ lifecycle: "alive", status: "running", attention: "working", terminalOutcome: undefined });
+  assert.match(panelHtml, /<li class="session-group-header" role="presentation"><h3[^>]+aria-label="Active: 1 session shown"/);
+  assert.match(panelHtml, /class="session-group-count">1 shown<\/span>/);
 });

@@ -954,7 +954,8 @@ if (process.versions.electron) {
         await captureReplay('jump-picker-default');
         await win.setContentSize(1000,570);
         win.webContents.setZoomFactor(2);
-        await waitFor('innerWidth===500 && innerHeight===285');
+        // Viewport dimensions can change before ResizeObserver commits the shell layout.
+        await waitFor(`innerWidth===500 && innerHeight===285 && document.querySelector(".shell-layout")?.dataset.mode==="compact" && !document.querySelector(${JSON.stringify(opener)})`);
         assert.ok(await evaluate(`(()=>{const list=document.querySelector("#session-jump-results");
           const row=list.querySelector("[role=option]");const input=document.querySelector(".session-jump-dialog input").getBoundingClientRect();
           return !!row && list.clientHeight>=row.offsetHeight && input.bottom<innerHeight;
@@ -962,10 +963,20 @@ if (process.versions.electron) {
         await captureReplay('jump-picker-compact');
         win.webContents.setZoomFactor(1);
         await win.setContentSize(1280,700);
-        await waitFor(`innerWidth===1280 && document.querySelector(${JSON.stringify(opener)})`);
-        await evaluate(`document.querySelector(${JSON.stringify(opener)}).focus()`);
-        assert.equal(await evaluate('document.activeElement?.getAttribute("aria-label")'), 'Search sessions',
+        // Wait for the committed wide layout and attempt focus on its real, connected
+        // button in the same renderer turn. Record the result, never retry a focus escape.
+        await waitFor(`(() => {
+          const shell = document.querySelector(".shell-layout");
+          const button = document.querySelector(${JSON.stringify(opener)});
+          if (innerWidth!==1280 || innerHeight!==700 || shell?.dataset.mode!=="wide"
+            || !(button instanceof HTMLButtonElement) || !button.isConnected) return false;
+          button.focus();
+          fixture.jumpResizeFocus = document.activeElement?.getAttribute("aria-label");
+          return true;
+        })()`);
+        assert.equal(await evaluate('fixture.jumpResizeFocus'), 'Search sessions',
           'background focus requests cannot escape the picker');
+        assert.equal(await evaluate('document.activeElement?.getAttribute("aria-label")'), 'Search sessions');
         assert.equal(await evaluate('fixture.selections || 0'), 0);
         await evaluate('fixture.setSessionOverrides({other:{branch:"feature/shared-name",worktreeBinding:{root:"/tmp/release-worktree",commonDir:"/tmp/repo/.git"}}})');
         const query = async value => evaluate(`(() => { const input = document.activeElement;
@@ -1089,6 +1100,76 @@ if (process.versions.electron) {
           const {writeFileSync}=await import('node:fs');
           writeFileSync(process.env.ORKWORKS_CAPTURE_SESSION_MENU,(await win.webContents.capturePage()).toPNG());
         }
+        await evaluate(`fixture.contextOverrides={
+          coding: {attention:"needs_you",attentionReason:"approval",attentionSource:"agent",attentionConfidence:0.94,
+            summary:"Review the recorded test failures before continuing.",summarySource:"peon",summaryConfidence:0.81,
+            summaryObservedAt:"2026-10-10T09:00:00Z",lastActivityAt:"2026-10-10T10:00:00Z",
+            lastOutputAt:"2026-10-10T10:01:00Z",repoRoot:"/tmp/project",branch:"feature/very-long-branch-name-for-the-selected-session",
+            worktreeBinding:{root:"/tmp/reported-task-worktree",commonDir:"/tmp/project/.git"},gitContextSource:"agent",
+            dirty:true,changedFiles:3,lineChanges:{additions:11,deletions:4},isWorktree:true},
+          other: {summary:"Legacy summary",summarySource:undefined,summaryConfidence:undefined,summaryObservedAt:undefined,
+            metadataSource:"peon",metadataConfidence:0.99,repoRoot:undefined,branch:undefined,
+            worktreeBinding:{root:"/tmp/unavailable-reported-worktree",commonDir:"/tmp/project/.git"},gitContextSource:"agent",
+            dirty:undefined,changedFiles:undefined,lineChanges:undefined,enrichment:{state:"unavailable",checkedAt:null}}
+        };fixture.setSessionOverrides(fixture.contextOverrides)`);
+        await evaluate('document.querySelector(".session-info summary").click()');
+        await waitFor('document.querySelector(".detail-badge")?.textContent.includes("Needs you")');
+        if (process.env.ORKWORKS_CAPTURE_SESSION_MENU) {
+          const {writeFileSync}=await import('node:fs');
+          await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+          writeFileSync(process.env.ORKWORKS_CAPTURE_SESSION_MENU+".info.png",(await win.webContents.capturePage()).toPNG());
+        }
+        const context = await evaluate(`(() => {
+          const task=document.querySelector(".detail-task-summary");
+          const location=document.querySelector(".detail-git-context");
+          const facts=document.querySelector(".detail-facts-grid");
+          return {
+            task:task?.textContent, location:location?.textContent,
+            summaryBeforeFacts:!!task && Boolean(task.compareDocumentPosition(facts)&Node.DOCUMENT_POSITION_FOLLOWING),
+            locationBeforeFacts:!!location && Boolean(location.compareDocumentPosition(facts)&Node.DOCUMENT_POSITION_FOLLOWING),
+            attention:document.querySelector(".detail-badge")?.textContent,
+            attentionSource:document.querySelector(".detail-provenance")?.textContent,
+            activity:document.querySelector(".detail-situation-time")?.textContent,
+            menuActivity:document.querySelector("[data-session-activity] .session-menu-description")?.textContent,
+            fits:document.querySelector(".session-detail").scrollWidth<=document.querySelector(".session-detail").clientWidth+1,
+          };
+        })()`);
+        assert.match(context.task, /Review the recorded test failures/);
+        assert.match(context.task, /Peon.*81% confidence/);
+        assert.doesNotMatch(context.task, /94% confidence/);
+        assert.match(context.attention, /Needs you.*Approval/);
+        assert.match(context.attentionSource, /Agent.*94% confidence/);
+        assert.match(context.location, /Reported task worktree/);
+        assert.match(context.location, /\/tmp\/reported-task-worktree/);
+        assert.match(context.location, /Worktree changes: 3 files.*\+11.*−4/);
+        assert.match(context.activity, /Last output/);
+        assert.match(context.menuActivity, /Last output/);
+        assert.equal(context.summaryBeforeFacts && context.locationBeforeFacts && context.fits, true);
+        await evaluate('fixture.setSessionOverrides({...fixture.contextOverrides,coding:{...fixture.contextOverrides.coding,enrichment:{state:"stale",checkedAt:1}}})');
+        assert.match(await evaluate('document.querySelector(".detail-git-context").textContent'), /Recorded worktree changes: 3 files/);
+        assert.match(await evaluate('document.querySelector(".detail-git-context").textContent'), /Last recorded dirty/);
+        assert.match(await evaluate('document.querySelector(".detail-git-context .git-changed").title'), /may be out of date/i);
+        await evaluate('fixture.setSessionOverrides({...fixture.contextOverrides,coding:{...fixture.contextOverrides.coding,dirty:undefined,changedFiles:undefined,lineChanges:undefined}})');
+        assert.match(await evaluate('document.querySelector(".detail-git-context").textContent'), /Status unavailable/);
+        assert.doesNotMatch(await evaluate('document.querySelector(".detail-git-context").textContent'), /clean|Worktree changes: 0/);
+        assert.equal(await evaluate('fixture.summaryLogRequests.length'), 0, 'expanding session context must not fetch Activity');
+        await evaluate('fixture.select("other")');
+        await waitFor('fixture.activeSessionId==="other" && !document.querySelector(".session-info").open');
+        await evaluate('document.querySelector(".session-info summary").click()');
+        await waitFor('document.querySelector(".detail-task-summary")?.textContent.includes("Legacy summary")');
+        assert.match(await evaluate('document.querySelector(".detail-task-summary").textContent'), /Source unavailable/);
+        assert.doesNotMatch(await evaluate('document.querySelector(".detail-task-summary").textContent'), /99% confidence|Review the recorded test failures/);
+        assert.match(await evaluate('document.querySelector(".detail-git-context").textContent'), /\/tmp\/unavailable-reported-worktree.*Git context unavailable/);
+        assert.doesNotMatch(await evaluate('document.querySelector(".detail-git-context").textContent'), /clean|Worktree changes: 0/);
+        await evaluate('fixture.setSessionOverrides({other:{summary:undefined,repoRoot:undefined,branch:undefined,worktreeBinding:undefined,dirty:undefined,changedFiles:undefined,gitContextSource:"harness",cwd:"/tmp/launch-only"}})');
+        await waitFor('document.querySelector(".detail-task-summary")?.textContent.includes("No task summary recorded")');
+        assert.match(await evaluate('document.querySelector(".detail-git-context").textContent'), /Launch directory.*Git location unavailable.*\/tmp\/launch-only/);
+        assert.doesNotMatch(await evaluate('document.querySelector(".detail-git-context").textContent'), /Harness-reported directory/);
+        await evaluate('fixture.setSessionOverrides({other:{repoRoot:"/tmp/resolved-process-root",gitContextSource:"process",cwd:"/tmp/launch-only"}})');
+        assert.match(await evaluate('document.querySelector(".detail-git-context").textContent'), /Git root from process directory.*\/tmp\/resolved-process-root/);
+        await evaluate('fixture.setSessionOverrides({});fixture.select("coding")');
+        await waitFor('fixture.activeSessionId==="coding" && !document.querySelector(".session-info").open');
+        assert.equal(await evaluate('fixture.summaryLogRequests.length'),0);
         await evaluate('document.querySelector("[data-session-activity]").click()');
         await waitFor('document.querySelector("[data-session-menu-back]")===document.activeElement');
         await waitFor('document.querySelectorAll(".detail-task-history-item").length===3');
@@ -1160,6 +1241,7 @@ if (process.versions.electron) {
         `);
         await waitFor(`document.querySelector("${button}")`);
         assert.equal(await evaluate(`document.querySelector("${button}").getAttribute("aria-label")`), "Copy continuation prompt");
+        assert.equal(await evaluate(`document.querySelector("${button}").innerText.trim()`), "Copy continuation", "clipboard-only action has a visible text label");
         await evaluate(`fixture.clipboardUnavailable = true;document.querySelector("[data-shell-terminal-focus]").focus();document.querySelector("${button}").click()`);
         await waitFor(`document.querySelector("${button}")?.nextElementSibling?.textContent.includes("Could not copy")`);
         assert.equal(await evaluate('document.activeElement.matches("[data-shell-terminal-focus]")'), true,
@@ -4216,16 +4298,68 @@ if (process.versions.electron) {
           await waitFor('!document.querySelector("[data-shell-region=inspector]")');
           assert.equal(await evaluate('document.activeElement.dataset.shellCommand'),'details');
         } else if (scenario === 'toolbar-summary') {
+          const surface = name => `document.querySelector(".shell-context-surface")?.textContent===${javascriptLiteral(name)}`;
+          await waitFor('document.querySelector("[data-shell-terminal-focus]")?.textContent==="coding"');
+          assert.equal(await evaluate('document.querySelector("[data-shell-terminal-focus]").title'), 'coding', 'the whole selected session title remains available');
+          assert.ok(await evaluate(surface('Terminal')), 'initial central surface is explicit');
+          const scope = () => evaluate('document.querySelector(".shell-context-scope").textContent.trim()');
+          const waitForTool = name => waitFor(`document.querySelector(".shell-context-scope")?.textContent.trim()===${javascriptLiteral('Terminal \u00b7 '+name)}`);
+          assert.equal(await scope(), 'Terminal \u00b7 Codex', 'registered tool name replaces the backend id');
+          for (const [fields, label] of [
+            ['{harness:undefined,harnessId:"generic-shell"}', 'Shell'],
+            ['{harness:"custom-tool",harnessId:"custom-tool"}', 'My Coding Tool'],
+            ['{harness:undefined,harnessId:"not-registered"}', 'not-registered'],
+            ['{harness:undefined,harnessId:undefined}', 'Unknown coding tool'],
+          ]) {
+            await evaluate(`fixture.setSessionState(${fields})`);
+            await waitForTool(label);
+          }
+          const longName = 'LongCustomToolName'.repeat(16);
+          await win.setContentSize(360,700);
+          await waitFor('document.querySelector(".shell-layout").dataset.mode==="compact"');
+          await evaluate('fixture.setSessionState({harness:"long-custom",harnessId:"long-custom"})');
+          await waitForTool(longName);
+          const longScope = await evaluate(`(()=>{const el=document.querySelector('.shell-context-scope');return {title:el.title,overflow:getComputedStyle(el).overflowX,wrap:getComputedStyle(el).whiteSpace}})()`);
+          assert.deepEqual(longScope, {title:longName,overflow:'hidden',wrap:'nowrap'}, 'long registry names are bounded and fully recoverable');
+          await evaluate('fixture.setSessionState({})');
+          await waitForTool('Codex');
+          await win.setContentSize(1280,700);
+          assert.ok(await evaluate('parseFloat(getComputedStyle(document.querySelector(".shell-session-controls")).borderTopWidth)>0'), 'session commands are visually grouped apart from workspace controls');
+          await evaluate('fixture.setSessionState({hasOpenablePlan:true,branch:"feature"})');
+          await waitFor('document.querySelector("[data-shell-command=review]:enabled")');
+          await click('review');
+          await waitFor('document.querySelector("[data-shell-region=review]")');
+          assert.ok(await evaluate(surface('Review')));
+          const reviewBackground = () => evaluate('getComputedStyle(document.querySelector("[data-shell-command=review]")).backgroundColor');
+          const selectedReviewBackground = await reviewBackground();
+          assert.notEqual(selectedReviewBackground, 'rgba(0, 0, 0, 0)', 'visible Review is highlighted');
+          await win.setContentSize(640,700);
+          await waitFor('document.querySelector(".shell-layout").dataset.mode==="compact"');
+          await click('actions');
+          await waitFor(surface('Actions'));
+          assert.equal(await reviewBackground(), 'rgba(0, 0, 0, 0)', 'retained Review is not highlighted behind a compact Actions page');
+          await evaluate('document.querySelector("[data-shell-return]").click()');
+          await waitFor(surface('Review'));
+          assert.equal(await reviewBackground(), selectedReviewBackground, 'return restores the visible Review highlight');
+          await click('terminal');
+          await waitFor(surface('Terminal'));
+          await click('changes');
+          await waitFor(surface('Changes'));
+          await click('terminal');
+          await waitFor(surface('Terminal'));
+          await evaluate('fixture.setSessionState({})');
           await win.setContentSize(640,700);
           await waitFor('document.querySelector(".shell-layout").dataset.mode==="compact"');
           const summaryPoint = await evaluate('(()=>{const group=document.querySelector(".shell-actions-controls").getBoundingClientRect();const next=document.querySelector("[data-shell-command=next-action]").getBoundingClientRect();return {x:Math.round(group.right-next.width-12),y:Math.round(group.top+group.height/2)}})()');
           win.webContents.sendInputEvent({type:'mouseDown',button:'left',clickCount:1,...summaryPoint});
           win.webContents.sendInputEvent({type:'mouseUp',button:'left',clickCount:1,...summaryPoint});
           await waitFor('document.querySelector(".actions-overview")');
+          assert.ok(await evaluate(surface('Actions')), 'compact utility page is named as the central surface');
           assert.equal(await evaluate('fixture.selections'),0,'opening the summary does not select a session');
           assert.equal(await evaluate('fixture.input.length'),0,'opening the summary never sends terminal input');
           await evaluate('document.querySelector("[data-shell-return]").click()');
           await waitFor('document.activeElement.dataset.shellCommand==="actions"');
+          assert.ok(await evaluate(surface('Terminal')));
           win.webContents.sendInputEvent({type:'keyDown',keyCode:'Tab'});
           win.webContents.sendInputEvent({type:'keyUp',keyCode:'Tab'});
           await waitFor('document.activeElement.dataset.shellCommand==="next-action"');
@@ -4274,6 +4408,8 @@ if (process.versions.electron) {
           assert.equal(await evaluate('fixture.selections'),0);
           assert.equal(await evaluate('fixture.input.length'),0);
           assert.deepEqual(await evaluate('fixture.errors'),[]);
+          await evaluate('fixture.setEmpty(true)');
+          await waitForTool('No session selected');
         } else if (scenario === 'actions-sources') {
           await waitFor('document.querySelector("[data-shell-command=actions]")?.getAttribute("aria-description").includes("Recommendations: 2")');
           await click('actions');
@@ -4630,12 +4766,12 @@ if (process.versions.electron) {
                 const selected=document.querySelector('[data-action-key="session:coding"]');
                 const peer=document.querySelector('[data-action-key="session:extra-0"]');
                 const a=getComputedStyle(selected),b=getComputedStyle(peer);
-                return {pressed:selected.getAttribute('aria-pressed'),selectedFill:a.backgroundColor,peerFill:b.backgroundColor,selectedBorder:a.borderColor,peerBorder:b.borderColor};
+                return {pressed:selected.getAttribute('aria-pressed'),selectedFill:a.backgroundColor,peerFill:b.backgroundColor,selectedBorder:a.borderColor,peerBorder:b.borderColor,hoverCapable:matchMedia('(hover: hover)').matches};
               })()`);
               assert.equal(cues.pressed,'true','inspection remains selected when keyboard focus moves to Open');
               assert.notEqual(cues.selectedFill,cues.peerFill,'inspected row retains a distinct fill without keyboard focus');
               assert.equal(cues.selectedBorder,cues.peerBorder,'inspection retains the same neutral border as other action rows');
-              // The hidden window does not activate native pointer hover; exercise its computed styles explicitly.
+              // Force the pseudo-state in the hidden window, without assuming the host has a hover-capable pointer.
               win.webContents.debugger.attach('1.3');
               try {
                 await win.webContents.debugger.sendCommand('DOM.enable');
@@ -4648,7 +4784,11 @@ if (process.versions.electron) {
                   const peer=document.querySelector('[data-action-key="session:extra-0"]');
                   return {selectedFill:getComputedStyle(selected).backgroundColor,peerFill:getComputedStyle(peer).backgroundColor,pressed:peer.getAttribute('aria-pressed'),openFocused:document.activeElement===document.querySelector('[data-actions-detail] button')};
                 })()`);
-                assert.notEqual(hovered.peerFill,cues.peerFill,'hover gives an uninspected action visible feedback');
+                if (cues.hoverCapable) {
+                  assert.notEqual(hovered.peerFill,cues.peerFill,'hover gives an uninspected action visible feedback on hover-capable hosts');
+                } else {
+                  assert.equal(hovered.peerFill,cues.peerFill,'no-hover hosts do not acquire a sticky hover fill');
+                }
                 assert.notEqual(hovered.peerFill,cues.selectedFill,'hover remains distinct from the inspected row');
                 assert.equal(hovered.selectedFill,cues.selectedFill);
                 assert.equal(hovered.pressed,'false','hover does not inspect an action');
@@ -4983,7 +5123,7 @@ if (process.versions.electron) {
           const pinnedHeading = async scroll => evaluate(`(()=>{
             const list=document.getElementById('sessions-list');list.scrollTop=${scroll};
             const r=list.getBoundingClientRect();
-            return document.elementFromPoint(r.left+10,r.top+8)?.closest('.session-group-header')?.textContent??null;
+            return document.elementFromPoint(r.left+10,r.top+8)?.closest('.session-group-header')?.querySelector('.session-group-heading-label')?.textContent??null;
           })()`);
           assert.equal(await pinnedHeading(200),'Active','the current group stays visible and shields the covered row');
           assert.equal(await pinnedHeading('list.scrollHeight'),'Earlier','the later group takes over as history scrolls');
@@ -4993,7 +5133,7 @@ if (process.versions.electron) {
           await evaluate('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowDown",bubbles:true}))');
           await waitFor('fixture.activeSessionId==="other"');
           assert.ok(await evaluate('document.querySelector("[data-session-id=other]").getBoundingClientRect().height>document.querySelector("[data-session-id=coding]").getBoundingClientRect().height'),'keyboard navigation reaches the expanded warning row');
-          await waitFor(`(()=>{const row=document.querySelector('#sessions-list [data-selected="true"]').getBoundingClientRect();const panel=document.getElementById('sessions-list').getBoundingClientRect();const heading=document.elementFromPoint(panel.left+10,panel.top+8)?.closest('.session-group-header');return heading?.textContent==='Active' && row.top>=heading.getBoundingClientRect().bottom && row.bottom<=panel.bottom})()`);
+          await waitFor(`(()=>{const row=document.querySelector('#sessions-list [data-selected="true"]').getBoundingClientRect();const panel=document.getElementById('sessions-list').getBoundingClientRect();const heading=document.elementFromPoint(panel.left+10,panel.top+8)?.closest('.session-group-header');return heading?.querySelector('.session-group-heading-label')?.textContent==='Active' && row.top>=heading.getBoundingClientRect().bottom && row.bottom<=panel.bottom})()`);
           await evaluate('document.querySelector("[data-shell-region=sessions] [data-shell-settings]").click()');
           assert.equal(await evaluate('fixture.settingsOpened'),1);
           await evaluate('document.querySelector("[data-shell-region=sessions] [data-shell-create]").click()');
@@ -5233,6 +5373,57 @@ if (process.versions.electron) {
           await evaluate('document.querySelector("[data-shell-return]").click()');
           await waitFor('document.querySelector("[data-shell-region=terminal]")');
           assert.equal(await evaluate('document.activeElement.dataset.shellCommand'),'sessions','empty page returns to Sessions invoker');
+        } else if (scenario === 'session-group-context') {
+          const ago = days => new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
+          const history = days => ({lifecycle:'dead',status:'ended',sessionState:'closed',lastActivityAt:ago(days)});
+          const initial = {
+            coding:{branch:'feature/first',worktreeBinding:{root:'/parent/task-tree',commonDir:'/repo/.git'}},
+            other:{attention:'needs_you',branch:'feature/second'},
+            'extra-0':history(0), 'extra-1':history(2), 'extra-2':history(3), 'extra-3':history(20),
+          };
+          await evaluate(`fixture.setExtraActionCount(4);fixture.setSessionOverrides(${javascriptLiteral(initial)})`);
+          await waitFor('document.querySelectorAll("#sessions-list [data-session-id]").length===6');
+          const counts = () => evaluate(`[...document.querySelectorAll('.session-group-heading')].map(h=>[h.getAttribute('aria-label'),h.querySelector('.session-group-count')?.textContent])`);
+          const allCounts = [['Active: 2 sessions shown','2 shown'],['Today: 1 session shown','1 shown'],['This week: 2 sessions shown','2 shown'],['Earlier: 1 session shown','1 shown']];
+          assert.deepEqual(await counts(), allCounts);
+          const rowIds = () => evaluate('[...document.querySelectorAll("#sessions-list [data-session-id]")].map(row=>row.dataset.sessionId)');
+          const initialOrder = await rowIds();
+          const initialHeight = await evaluate('document.querySelector("[data-session-id=coding]").getBoundingClientRect().height');
+          assert.equal(await evaluate('document.querySelector("[data-session-id=coding] .session-row-select").getAttribute("aria-description")'), 'Recorded branch: feature/first; Recorded worktree: task-tree');
+          assert.equal(await evaluate('document.querySelector("[data-session-id=coding] .session-row-label").title'), 'coding\nRecorded branch: feature/first; Recorded worktree: task-tree');
+          await evaluate('fixture.contextRow=document.querySelector("[data-session-id=coding]");document.getElementById("sessions-list").focus()');
+          await evaluate(`fixture.setSessionOverrides(${javascriptLiteral({...initial,coding:{branch:'feature/renamed',worktreeBinding:{root:'/parent/next-tree',commonDir:'/repo/.git'}}})})`);
+          await waitFor('document.querySelector("[data-session-id=coding] .session-row-select").getAttribute("aria-description")?.includes("next-tree")');
+          assert.equal(await evaluate('document.querySelector("[data-session-id=coding]")===fixture.contextRow'), true, 'location refresh preserves row identity');
+          assert.deepEqual(await rowIds(), initialOrder);
+          assert.equal(await evaluate('document.querySelector("[data-session-id=coding]").getBoundingClientRect().height'), initialHeight);
+          assert.equal(await evaluate('document.activeElement.id'), 'sessions-list');
+          assert.equal(await evaluate('fixture.activeSessionId'), 'coding');
+          assert.equal(await evaluate('fixture.selections'), 0);
+          const filter = value => evaluate(`(()=>{const select=document.querySelector('.session-state-filter select');select.focus();select.value=${javascriptLiteral(value)};select.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+          await filter('closed');
+          await waitFor('document.querySelectorAll("#sessions-list [data-session-id]").length===4');
+          assert.deepEqual(await counts(), allCounts.slice(1));
+          await evaluate('fixture.setSessionSourceStatus("partial")');
+          await waitFor('document.querySelector(".session-status-overview").textContent.includes("Partial")');
+          assert.deepEqual(await counts(), allCounts.slice(1), 'counts describe shown rows, never missing history');
+          assert.equal(await evaluate('fixture.activeSessionId'), 'coding');
+          await click('jump-to-session');
+          await waitFor('document.querySelectorAll("#session-jump-results [role=option]").length===4');
+          assert.equal(await evaluate('!!document.querySelector("#session-jump-coding")'), false);
+          await evaluate('fixture.command("terminal")');
+          await waitFor('!document.querySelector(".session-jump-dialog")');
+          await evaluate('fixture.setSessionSourceStatus("ready");fixture.setPreferences(old=>({...old,sessionsWidth:200}))');
+          await waitFor('document.querySelector("[data-shell-region=sessions]").getBoundingClientRect().width<=201');
+          assert.equal(await evaluate(`[...document.querySelectorAll('.session-group-heading')].every(h=>h.scrollWidth<=h.clientWidth && Math.abs(h.getBoundingClientRect().height-parseFloat(getComputedStyle(h).lineHeight))<1)`), true, 'compact counts keep the existing single-line header geometry');
+          await win.setContentSize(640,700);
+          await waitFor('document.querySelector(".shell-layout").dataset.mode==="compact"');
+          await click('sessions');
+          await waitFor('document.querySelector(".session-state-filter select")?.value==="closed"');
+          assert.deepEqual(await counts(), allCounts.slice(1));
+          assert.equal(await evaluate('fixture.selections'), 0);
+          assert.deepEqual(await evaluate('fixture.resumed'), []);
+          assert.deepEqual(await evaluate('fixture.errors'), []);
         } else if (scenario === 'session-attention-filter') {
           await evaluate('fixture.setExtraActionCount(4);fixture.setSessionOverrides({other:{attention:"needs_you",attentionReason:"approval"},"extra-0":{attention:"blocked"},"extra-1":{attention:"failed"},"extra-2":{attention:"capped"},"extra-3":{lifecycle:"dead",sessionState:"closed",attention:"needs_you"}})');
           await waitFor('document.querySelectorAll("#sessions-list [data-session-id]").length===6');
@@ -6022,8 +6213,19 @@ if (process.versions.electron) {
           const fittedGrid = '(() => {const h=fixture.runtime(), size=h?.fitAddon.proposeDimensions();return !!size && h.terminal.cols===size.cols && h.terminal.rows===size.rows})()';
           await waitFor('fixture.runtime()?.terminal.element?.isConnected');
           await waitFor(fittedGrid);
+          await evaluate(`fixture.startPromotionProbe=()=>{
+            fixture.promotionDelays=[];
+            const schedule=window.setTimeout;
+            window.setTimeout=(callback,delay,...args)=>{
+              if(new Error().stack?.includes("deferWebglPromotion")) fixture.promotionDelays.push(delay);
+              return schedule(callback,delay,...args);
+            };
+            fixture.restorePromotionProbe=()=>{window.setTimeout=schedule;};
+          };fixture.startPromotionProbe()`);
           await evaluate('fixture.originalRuntime=fixture.runtime();fixture.originalSocket=fixture.originalRuntime.ws;fixture.originalGrid=[fixture.originalRuntime.terminal.cols,fixture.originalRuntime.terminal.rows];fixture.select("other")');
           await waitFor('fixture.activeSessionId==="other" && fixture.runtime()?.terminal.element?.isConnected');
+          await evaluate('fixture.restorePromotionProbe()');
+          assert.deepEqual(await evaluate('fixture.promotionDelays'),[80], 'cold attachment keeps the default WebGL delay');
           // Change the pane while the first, already-open terminal is detached.
           await win.setContentSize(1080,700);
           await waitFor('document.getElementById("sessions-list") && '+fittedGrid);
@@ -6052,10 +6254,14 @@ if (process.versions.electron) {
               if(fixture.holdBackgroundFits && !attaching && !focusing) return;
               return fit(...args);
             };
+            fixture.startPromotionProbe();
             const list=document.getElementById('sessions-list');list.focus();
             list.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp',bubbles:true,cancelable:true}));
           })()`);
           await waitFor('fixture.activeSessionId==="coding" && fixture.originalRuntime.wrapper.isConnected && fixture.attachObservations===1');
+          await evaluate('fixture.restorePromotionProbe()');
+          assert.deepEqual(await evaluate('fixture.promotionDelays'),[250],
+            'warm list browsing waits for slower arrow taps to settle before promoting WebGL');
           assert.equal(await evaluate('fixture.immediateFits'),0,'warm list-focused browsing skips the synchronous attach fit');
           assert.equal(await evaluate('fixture.runtime()===fixture.originalRuntime && fixture.runtime().ws===fixture.originalSocket && fixture.socketCount===2'),true,'warm browse reuses the terminal and socket');
           assert.equal(await evaluate('document.activeElement.id'),'sessions-list');
@@ -6082,8 +6288,10 @@ if (process.versions.electron) {
           assert.ok(await evaluate('fixture.runtime().terminal.cols!==fixture.entryGrid[0]'),'the selected terminal refits after layout even without entering it');
           await evaluate('fixture.select("other")');
           await waitFor('fixture.activeSessionId==="other" && fixture.runtime()?.terminal.element?.isConnected');
-          await evaluate('fixture.runtime().terminal.focus();fixture.select("coding")');
+          await evaluate('fixture.runtime().terminal.focus();fixture.startPromotionProbe();fixture.select("coding")');
           await waitFor('fixture.activeSessionId==="coding" && fixture.originalRuntime.wrapper.isConnected && fixture.attachObservations===3');
+          await evaluate('fixture.restorePromotionProbe()');
+          assert.deepEqual(await evaluate('fixture.promotionDelays'),[80], 'non-list attachment keeps the default WebGL delay');
           assert.equal(await evaluate('fixture.immediateFits'),1,'unfocused programmatic attachment retains immediate fit');
           assert.equal(await evaluate('fixture.detachedFits'),0,'detached terminals are never fitted by stale work');
           assert.equal(await evaluate('fixture.socketCount'),2);
@@ -6317,7 +6525,7 @@ if (process.versions.electron) {
   const { tmpdir } = await import('node:os');
   const { join, resolve } = await import('node:path');
   const { build } = await import('esbuild');
-  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-card-inbox','recommendation-evidence-detail','recommendation-outcome-history','recommendation-action-dismiss','recommendation-action-dismiss-failed','app-review-branch-documents','app-review-round-trip','jump-to-session','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','peon-capture-inspector','app-skills-picker','app-workspace-picker-connecting','app-workspace-hook-notice','app-session-attention-alerts','app-session-auto-archive-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','app-review-extended-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-active-save-queue','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-replay-cancel','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','app-creation-draft-recovery','app-creation-draft-late','app-creation-draft-budget','app-creation-draft-selection','app-creation-draft-predispatch','app-creation-draft-invalid','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-browse','session-attention-filter','terminal-copy-context-menu','terminal-launch-color','terminal-warm-browse-fit','terminal-renderer-lifecycle','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','document-offline-switch','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope', ...(process.env.ORKWORKS_EXTENDED_NATIVE_BASE ? ['app-review-extended-native'] : [])]) test('fixed shell: '+scenario, async () => {
+  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-card-inbox','recommendation-evidence-detail','recommendation-outcome-history','recommendation-action-dismiss','recommendation-action-dismiss-failed','app-review-branch-documents','app-review-round-trip','jump-to-session','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','peon-capture-inspector','app-skills-picker','app-workspace-picker-connecting','app-workspace-hook-notice','app-session-attention-alerts','app-session-auto-archive-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','app-review-extended-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-active-save-queue','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-replay-cancel','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','app-creation-draft-recovery','app-creation-draft-late','app-creation-draft-budget','app-creation-draft-selection','app-creation-draft-predispatch','app-creation-draft-invalid','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-browse','session-attention-filter','session-group-context','terminal-copy-context-menu','terminal-launch-color','terminal-warm-browse-fit','terminal-renderer-lifecycle','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','document-offline-switch','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope', ...(process.env.ORKWORKS_EXTENDED_NATIVE_BASE ? ['app-review-extended-native'] : [])]) test('fixed shell: '+scenario, async () => {
     const require = createRequire(import.meta.url);
     const root = fileURLToPath(new URL('../', import.meta.url));
     const directory = mkdtempSync(join(tmpdir(), 'orkworks-shell-'));
@@ -7075,7 +7283,10 @@ if (process.versions.electron) {
                 activeId:activeSessionId,
                 unreadIds:new Set(${javascriptLiteral(scenario)}==='actions'?['other']:[]),
                 acknowledgedIds:new Set(),
-                harnesses:[],
+                harnesses:${javascriptLiteral(scenario)}==='toolbar-summary' ? [
+                  {id:'codex',name:'Codex'}, {id:'generic-shell',name:'Shell'}, {id:'custom-tool',name:'My Coding Tool'},
+                  {id:'long-custom',name:'LongCustomToolName'.repeat(16)},
+                ] : [],
                 resumeTick:0,
                 resumingIds:resumingSessionIds,
                 onSelect:id=>{fixture.selections++;if(${javascriptLiteral(scenario)}.endsWith('-main'))setInspector(null);setActiveSessionId(id)},

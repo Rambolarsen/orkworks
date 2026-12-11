@@ -207,15 +207,7 @@ function validateCompleteDefinition(
     diagnostics.push({ code: "invalid_name", message: "Harness name is required.", path: "$.name" });
   }
   validateBooleanIfPresent(object.retired, "$.retired", diagnostics);
-  validateLaunch(object.launch, "$.launch", true, diagnostics);
-  validateNullableStringIfPresent(object.defaultModel, "$.defaultModel", diagnostics);
-  validateResume(object.resume, "$.resume", true, diagnostics);
-  validateModels(object.models, "$.models", diagnostics);
-  validatePeon(object.peon, "$.peon", true, diagnostics);
-  validateCapacity(object.capacity, "$.capacity", true, diagnostics);
-  validateVoice(object.voice, "$.voice", true, diagnostics);
-  validateMinVersion(object.minVersion, "$.minVersion", true, diagnostics);
-  validateStringArrayIfPresent(object.labelResetCommands, "$.labelResetCommands", diagnostics);
+  validateSharedDefinitionFields(object, true, diagnostics);
 
   if (isRecord(object.peon)) {
     const commandOverride = object.peon.commandOverride;
@@ -236,18 +228,24 @@ function validatePatch(
   diagnostics: HarnessValidationDiagnostic[],
 ) {
   if ("name" in object) validateString(object.name, "$.name", diagnostics, "invalid_schema");
-  if ("launch" in object) validateLaunch(object.launch, "$.launch", false, diagnostics);
-  if ("defaultModel" in object) validateNullableStringIfPresent(object.defaultModel, "$.defaultModel", diagnostics);
-  if ("resume" in object) validateResume(object.resume, "$.resume", true, diagnostics);
-  if ("models" in object) validateModels(object.models, "$.models", diagnostics);
-  if ("peon" in object) validatePeon(object.peon, "$.peon", false, diagnostics);
-  if ("capacity" in object) validateCapacity(object.capacity, "$.capacity", true, diagnostics);
-  if ("voice" in object) validateVoice(object.voice, "$.voice", false, diagnostics);
-  if ("minVersion" in object) validateMinVersion(object.minVersion, "$.minVersion", true, diagnostics);
-  if ("labelResetCommands" in object) {
-    if (object.labelResetCommands !== null) {
-      validateStringArrayIfPresent(object.labelResetCommands, "$.labelResetCommands", diagnostics);
-    }
+  validateSharedDefinitionFields(object, false, diagnostics);
+}
+
+function validateSharedDefinitionFields(
+  object: Record<string, unknown>,
+  complete: boolean,
+  diagnostics: HarnessValidationDiagnostic[],
+) {
+  if (complete || "launch" in object) validateLaunch(object.launch, "$.launch", complete, diagnostics);
+  validateNullableStringIfPresent(object.defaultModel, "$.defaultModel", diagnostics);
+  validateResume(object.resume, "$.resume", true, diagnostics);
+  validateModels(object.models, "$.models", diagnostics);
+  validatePeon(object.peon, "$.peon", complete, diagnostics);
+  validateCapacity(object.capacity, "$.capacity", true, diagnostics);
+  validateVoice(object.voice, "$.voice", complete, diagnostics);
+  validateMinVersion(object.minVersion, "$.minVersion", true, diagnostics);
+  if (complete || ("labelResetCommands" in object && object.labelResetCommands !== null)) {
+    validateStringArrayIfPresent(object.labelResetCommands, "$.labelResetCommands", diagnostics);
   }
 }
 

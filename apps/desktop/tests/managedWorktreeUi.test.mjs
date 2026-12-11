@@ -153,7 +153,7 @@ test("SessionDetailPanel renders dirty recovery controls, degraded hook note, an
   assert.match(dirtyHtml, /Peon fallback/);
 
   const removedHtml = renderDetail(makeSession({
-    sessionState: "archived",
+    sessionState: "archived", changedFiles: 7, lineChanges: { additions: 12, deletions: 3 }, dirty: true,
     managedWorktree: {
       root: "/tmp/wt/sess-1",
       branch: "orkworks/worktree-task-a1b2c3",
@@ -165,6 +165,8 @@ test("SessionDetailPanel renders dirty recovery controls, degraded hook note, an
   assert.match(removedHtml, /Managed worktree removed/);
   assert.match(removedHtml, /orkworks\/worktree-task-a1b2c3/);
   assert.match(removedHtml, /data-review-changes[^>]*disabled/);
+  assert.match(removedHtml, /Worktree removed; no live Git totals/);
+  assert.doesNotMatch(removedHtml, /Worktree changes: 7|class="git-state"/);
 });
 
 test("api client routes worktreeMode='new' through desktop IPC, parses branch list, and reads preservedWorktreePath on Delete", async () => {

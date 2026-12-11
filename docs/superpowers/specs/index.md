@@ -8,7 +8,7 @@ Dated design records; these do not establish current product behavior.
 
 ## Documents
 
-- [Explicit Brain report expiry and recovery](2026-12-11-brain-report-expiry-recovery-design.md) — Proposed one-shot transaction, fenced custody, durable receipt and restore admission for #2173; owner review and mutation qualification remain gated.
+- [Explicit Brain report expiry and recovery](2026-12-11-brain-report-expiry-recovery-design.md) — Proposed one-shot transaction, fenced custody, durable receipt and restore admission for #2173; owner accepted non-destructive prerequisites only; mutation and activation remain gated.
 
 - [Explicit extended Uncommitted inspection](2026-12-11-explicit-extended-git-inspection-design.md) - Phase A native feasibility passed and owner approved Phase B for #2989; end-to-end qualification and activation remain gated.
 

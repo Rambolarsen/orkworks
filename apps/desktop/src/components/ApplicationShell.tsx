@@ -17,6 +17,7 @@ import type { HarnessConfig } from "../harnessTypes";
 import type { DebugSettings } from "../appSettingsTypes";
 import type { ShellPreferences } from "../orkworksWindow";
 import { resumeChoices } from "../labels";
+import { harnessDisplayName, sessionCodingTool } from "../sessionProviderContext";
 import { computeShellLayout } from "../fixedShellLayout";
 import {
   clearRoundTrip,
@@ -82,6 +83,7 @@ function CopyContinuationPrompt({ onCopied }: { onCopied: () => void }) {
     <button type="button" data-copy-continuation-prompt aria-label="Copy continuation prompt"
       title={notice || "Copy continuation prompt"} disabled={status === "copying"} onClick={event => void copyPrompt(event.currentTarget)}>
       <Icon size={16} aria-hidden="true" />
+      <span>Copy continuation</span>
     </button>
     <span className="sr-only" role="status">{notice}</span>
   </>;
@@ -816,6 +818,10 @@ export default function ApplicationShell(props: Props) {
     <button type="button" data-shell-settings onClick={() => preferences.onOpenSettings()}><Settings size={16} aria-hidden="true" />Settings</button>
     {backendStatus !== "picker" && <span className={`shell-connection ${backendStatus === "connected" ? "ok" : "warn"}`}><span aria-hidden="true" />{backendStatus}</span>}
   </>;
+  const toolbarTitle = showComposer ? "New agent session" : skillsPage ? "Skills" : recommendationsPage ? "Recommendations" : session?.label || "Terminal";
+  const toolbarSurface = temporaryUtility && inspector ? TITLES[inspector] : showReview ? "Review" : "Terminal";
+  const toolbarToolLabel = session ? harnessDisplayName(sessions.harnesses, sessionCodingTool(session)) || "Unknown coding tool" : "No session selected";
+  const toolbarScopeLabel = temporaryUtility && inspector === "actions" ? "Workspace" : toolbarToolLabel;
   return <div ref={rootRef} className="shell-layout" inert={props.inert} data-mode={layout.mode} data-density={preferences.value.density}
     onKeyDown={event => {
       if (event.defaultPrevented || event.key !== "Escape") return;
@@ -893,7 +899,12 @@ export default function ApplicationShell(props: Props) {
             <summary>Workspace<ChevronDown size={14} aria-hidden="true" /></summary>
             <div ref={navigationPopoverRef} className="shell-navigation-popover">{workspaceNavigation}<footer className="shell-sidebar-footer">{settingsAndStatus}</footer></div>
           </details>}
-          <div className="shell-context"><h1 data-shell-terminal-focus tabIndex={-1}>{showComposer ? "New agent session" : skillsPage ? "Skills" : recommendationsPage ? "Recommendations" : session?.label || "Terminal"}</h1><span className="shell-context-scope">{showComposer ? "Start a session in this workspace" : skillsPage ? "Workspace and personal skills" : recommendationsPage ? "Workspace recommendations" : session?.harness || "No session selected"}</span></div>
+          <div className="shell-context">
+            <h1 data-shell-terminal-focus tabIndex={-1} title={toolbarTitle}>{toolbarTitle}</h1>
+            <span className="shell-context-scope" title={showComposer || skillsPage || recommendationsPage ? undefined : toolbarScopeLabel}>{showComposer ? "Start a session in this workspace" : skillsPage ? "Workspace and personal skills" : recommendationsPage ? "Workspace recommendations" : <>
+              <strong className="shell-context-surface">{toolbarSurface}</strong>{" \u00b7 "}{toolbarScopeLabel}
+            </>}</span>
+          </div>
           <div className="shell-session-controls" role="group" aria-label="Session controls">
           {!showComposer && session && workspace.info && <SessionAppMenu key={`${workspaceGeneration}:${session.id}:${sourcesReady}`}
             workspacePath={workspace.info.workspaceIdentity || workspace.info.path} session={session} disabled={!sourcesReady} compact={compact} />}

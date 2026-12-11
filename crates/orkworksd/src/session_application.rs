@@ -7848,7 +7848,7 @@ async fn reconcile_provisioned_worktree_hooks(
         return Ok(());
     }
     let (Some(home), Ok(reporter_assets)) = (
-        dirs::home_dir(),
+        crate::workspace_runtime::worktree_and_reporter_home(),
         crate::harness_integration_application::reporter_assets(),
     ) else {
         return Ok(());

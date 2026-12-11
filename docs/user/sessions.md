@@ -151,6 +151,11 @@ installers may not include this bug-report draft yet.
 
 ## Switch without stopping the work
 
+In current source builds, the header shows the selected session title,
+current central view and coding tool (using its registered name when available).
+Hover over a truncated title or coding-tool name to see it in full. Session
+controls are grouped separately from workspace Actions and contextual Details.
+
 Select a session to return to its terminal. Switching away does not stop its
 process: other sessions keep running while the backend remains alive. Recent
 terminal history is replayed when you return. Closing the application is
@@ -231,6 +236,13 @@ unavailable; loading or unavailable sources show no numeric totals. If a list
 source explicitly reports partial data through the shared shell contract, the
 overview labels its loaded counts as partial; this change does not introduce
 such a production source signal.
+
+Group headers show how many rows are shown in the current loaded State filter,
+not an independent total of all saved history. Hover over a session title to
+see its recorded branch and short worktree folder names when available; the
+same context is available in the row description and in Jump to Session. These
+are recorded location hints, not proof of current worktree availability or
+session authorship.
 
 Right-click a row or choose its **More actions** button. With the Sessions list
 focused, use the context-menu key or **Shift+F10** for the selected row. Arrow
@@ -317,8 +329,8 @@ Current source builds no longer include the redundant title-only
 ## Continue an idle session
 
 In current source builds, the Terminal header for a live session shown as
-Idle offers **Copy continuation prompt**. It copies “Keep going with the
-current task.” and focuses the selected terminal after a successful copy.
+Idle offers **Copy continuation** (Copy continuation prompt). It copies
+“Keep going with the current task.” and focuses the selected terminal after a successful copy.
 Paste the prompt and submit when ready. Published installers may lag this
 source behavior.
 
@@ -438,11 +450,15 @@ Pinned inspectors stay open. Narrow windows keep the temporary inspector page.
 This describes current source builds; published installers may differ.
 
 Details starts with a session menu: **Changes** and any legacy **Plan** open in the main
-view, while **Activity** shows recent checkpoints inside the panel. Choose
-**Session menu** to return from Activity. Expand **Design & plan** to find branch
-documents, or **Session info** for metadata,
-title editing, Git facts, and independent review. Changing the inspected session
-returns to the menu with Session info collapsed.
+view, while **Activity** shows recent checkpoints inside the panel. The Activity
+entry labels the most recent available activity, output, or recorded observation.
+Choose **Session menu** to return from Activity. Expand **Design & plan** to find
+branch documents, or **Session info** to see attention and its source, the
+recorded task summary with its own provenance, and the recorded Git location
+before session metadata, title editing, and diagnostics. Worktree change totals
+describe the worktree shared by sessions, not edits attributable to this session;
+unavailable totals are omitted and older Git facts are labeled as recorded.
+Changing the inspected session returns to the menu with Session info collapsed.
 
 If saved layout preferences cannot be read, the shell uses defaults and offers
 **Reset Layout…**. Its native confirmation dialog asks before rebuilding those
