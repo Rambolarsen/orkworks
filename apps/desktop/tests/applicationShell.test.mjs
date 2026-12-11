@@ -3593,6 +3593,47 @@ if (process.versions.electron) {
           await waitFor('document.querySelector("#nsd-effort")');
           await choose('#nsd-effort','high');
           await setPrompt(prompt);
+          await captureReplay('composer-wide');
+          const wideStartVisible = await evaluate('(()=>{const frame=document.querySelector(".new-session-composer").getBoundingClientRect();const button=document.querySelector(".new-session-confirm").getBoundingClientRect();return button.top>=Math.max(0,frame.top)-1&&button.bottom<=Math.min(frame.bottom,innerHeight)+1})()');
+          await win.setContentSize(1000,570);
+          win.webContents.setZoomFactor(2);
+          await waitFor('innerWidth===500 && innerHeight===285');
+          await evaluate('document.querySelector(".new-session-composer").scrollTop=0');
+          await captureReplay('composer-compact');
+          await evaluate('document.querySelector("#nsd-prompt").focus();document.querySelector("#nsd-prompt").scrollIntoView({block:"nearest"})');
+          await captureReplay('composer-compact-prompt');
+          const composerLayout = await evaluate(`(() => {
+            const composer = document.querySelector(".new-session-composer");
+            const title = document.querySelector("#new-session-title");
+            const intro = document.querySelector(".new-session-introduction");
+            const location = document.querySelector(".new-session-location-context");
+            const workspace = document.querySelector(".new-session-workspace-context");
+            const textarea = document.querySelector("#nsd-prompt");
+            const start = document.querySelector(".new-session-confirm");
+            const frame = composer.getBoundingClientRect();
+            const prompt = textarea.getBoundingClientRect();
+            const visiblePrompt = Math.min(prompt.bottom, frame.bottom, innerHeight) - Math.max(prompt.top, frame.top, 0);
+            start.scrollIntoView({block:"nearest"});
+            const button = start.getBoundingClientRect();
+            return {
+              promptPrimary: parseFloat(getComputedStyle(title).fontSize)>parseFloat(getComputedStyle(intro).fontSize),
+              separateLocation: location && getComputedStyle(location).display==="block",
+              workspace: workspace?.textContent,
+              noHorizontalOverflow: composer.scrollWidth <= composer.clientWidth + 1,
+              visiblePrompt: visiblePrompt >= Math.min(90, prompt.height),
+              startReachable: button.left >= frame.left && button.right <= frame.right + 1 && button.top >= Math.max(frame.top,0) - 1 && button.bottom <= Math.min(frame.bottom,innerHeight) + 1,
+            };
+          })()`);
+          await captureReplay("composer-compact-start");
+          assert.deepEqual(composerLayout, {
+            promptPrimary:true, separateLocation:true, workspace:"Workspace: /tmp/test",
+            noHorizontalOverflow:true, visiblePrompt:true, startReachable:true,
+          });
+          assert.equal(wideStartVisible,true,'Start is visible at the ordinary desktop size without scrolling');
+          assert.equal(await evaluate('fixture.posts'),0, 'resizing and viewing choices do not start a session');
+          win.webContents.setZoomFactor(1);
+          await win.setContentSize(1280,700);
+          await waitFor('innerWidth===1280 && document.querySelector("#nsd-prompt")');
           await evaluate('fixture.failCreation=true;fixture.creationStatus=409;document.querySelector(".new-session-confirm").click()');
           await waitFor('fixture.posts===1&&!document.querySelector(".new-session-confirm").disabled');
           assert.equal(await evaluate('fixture.creationRequest.reasoningEffort'),'high');
@@ -6043,7 +6084,7 @@ if (process.versions.electron) {
     const root = fileURLToPath(new URL('../', import.meta.url));
     const directory = mkdtempSync(join(tmpdir(), 'orkworks-shell-'));
     const replayArtifacts = ['app-review-replay','app-review-terminal-fill'].includes(scenario)
-      || (['jump-to-session','app-settings-keyboard','session-attention-filter'].includes(scenario) && !!process.env.ORKWORKS_REPLAY_ARTIFACT_DIR)
+      || (['jump-to-session','app-settings-keyboard','session-attention-filter','app-creation-draft-selection'].includes(scenario) && !!process.env.ORKWORKS_REPLAY_ARTIFACT_DIR)
       ? (process.env.ORKWORKS_REPLAY_ARTIFACT_DIR ? resolve(process.env.ORKWORKS_REPLAY_ARTIFACT_DIR) : mkdtempSync(join(tmpdir(), 'orkworks-replay-artifacts-')))
       : scenario === 'app-review-terminal-links'
         ? mkdtempSync(join(tmpdir(), 'orkworks-terminal-links-artifacts-'))

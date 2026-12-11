@@ -26,6 +26,15 @@ if (process.versions.electron) {
       }
       throw new Error(`Timed out: ${source}\n${await evaluate("document.body.innerText")}`);
     };
+    const capture = async (name) => {
+      const folder = process.env.ORKWORKS_COMPOSER_ARTIFACT_DIR;
+      if (!folder) return;
+      const { mkdirSync, writeFileSync } = await import("node:fs");
+      const { join } = await import("node:path");
+      mkdirSync(folder, { recursive: true });
+      await evaluate("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))");
+      writeFileSync(join(folder, name + ".png"), (await win.webContents.capturePage()).toPNG());
+    };
     try {
       await win.loadFile(`${process.env.ORKWORKS_WT_UI_DIR}/index.html`);
       const eligibleBranches = await evaluate("fixture.branchResponse");
@@ -58,6 +67,7 @@ if (process.versions.electron) {
       assert.equal(await evaluate(branchStatus + '.textContent'), "");
       assert.equal(await evaluate('document.querySelector(".new-session-introduction select[aria-label=Location]")?.value'), "current");
       assert.equal(await evaluate(location + '.title'), "/tmp/selected-wt-workspace");
+      assert.equal(await evaluate('document.querySelector(".new-session-workspace-context")?.textContent'), "Workspace: /tmp/selected-wt-workspace");
       assert.equal(await evaluate('!!(' + staticLocation + ')'), false);
       assert.equal(await evaluate('!!document.querySelector("#nsd-base-ref")'), false);
       assert.equal(await evaluate(startButton + '.textContent.trim()'), "Start session");
@@ -96,6 +106,7 @@ if (process.versions.electron) {
       });
       await evaluate('document.querySelector(".new-session-composer-card").style.maxWidth = ""');
       assert.equal(await evaluate(location + '.getAttribute("title")'), null);
+      assert.equal(await evaluate('document.querySelector(".new-session-workspace-context")?.textContent'), "Base workspace: /tmp/selected-wt-workspace");
       assert.equal(await evaluate(startButton + '.textContent.trim()'), "Start in new worktree");
       await evaluate('fixture.choose("#nsd-location", "current")');
       await wait(startButton + '.textContent.trim() === "Start session"');
@@ -127,8 +138,16 @@ if (process.versions.electron) {
         };
       })()`);
       assert.deepEqual(branchDisplay, { fits: true, wholePhrase: true, overflow: "ellipsis", label: `${longBranchName} (remote)` });
+      assert.equal(await evaluate(`(() => {
+        const card = document.querySelector(".new-session-composer-card");
+        const body = document.querySelector(".new-session-body").getBoundingClientRect();
+        const start = document.querySelector(".new-session-confirm").getBoundingClientRect();
+        return card.scrollWidth <= card.clientWidth+1 && start.left>=body.left && start.right<=body.right+1;
+      })()`), true, "long worktree branch and start action fit the narrow composer");
+      await capture("managed-worktree-narrow");
       win.setContentSize(1200, 860);
       await wait("innerWidth === 1200");
+      await capture("managed-worktree-wide");
       await evaluate('fixture.choose("#nsd-base-ref", "refs/heads/origin/main")');
       await evaluate('fixture.setPrompt("Investigate bug in isolated worktree")');
 
