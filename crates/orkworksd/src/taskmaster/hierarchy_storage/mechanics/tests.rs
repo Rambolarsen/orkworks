@@ -2,7 +2,8 @@
 //! does not qualify a catalog, source command or accepted production store.
 use super::connection::Connection;
 use serde_json::{json, Value};
-use tempfile::tempdir;
+use std::path::PathBuf;
+use tempfile::{tempdir, TempDir};
 
 /// Golden fixture of record: merged child-source component vectors.
 const VECTORS: &str = include_str!("../../../../../../docs/validation/child-source-vectors.json");
@@ -25,11 +26,23 @@ fn golden(id: &str) -> Vec<u8> {
     canonical.as_bytes().to_vec()
 }
 
+// Keep the directory binding alive until after the connection is dropped.
+#[track_caller]
+fn fresh_store(filename: &str) -> (TempDir, PathBuf, Connection) {
+    let root = tempdir().unwrap();
+    let path = root.path().join(filename);
+    let store = Connection::open(&path, "workspace-1").unwrap();
+    (root, path, store)
+}
+
+#[track_caller]
+fn journal_golden(store: &Connection, kind: ObjectKind, id: &str) -> publication::JournalOutcome {
+    publication::journal_object(store, kind, &source_context(), &golden(id)).unwrap()
+}
+
 #[test]
 fn partial_mechanical_catalog_column_shape_verifies() {
-    let root = tempdir().unwrap();
-    let path = root.path().join("catalog.sqlite");
-    let store = Connection::open(&path, "workspace-1").unwrap();
+    let (_root, path, store) = fresh_store("catalog.sqlite");
     assert_eq!(store.unavailable_reason(), None);
     drop(store);
     super::schema::verify_catalog_shape(&path)
@@ -175,9 +188,7 @@ fn golden_metadata_wrapper_rows_verify_and_fit_the_cap() {
 /// check; the four accepted golden wrappers each measure under the cap.
 #[test]
 fn corrupted_reserved_field_refuses_the_delta() {
-    let root = tempdir().unwrap();
-    let path = root.path().join("reserved.sqlite");
-    let store = Connection::open(&path, "workspace-1").unwrap();
+    let (_root, path, store) = fresh_store("reserved.sqlite");
     establish_pool(&store);
     drop(store);
     // Corrupt one quota row's reserved field directly; the primitive path
@@ -247,9 +258,7 @@ fn large_valid_source_body_over_16kib_is_an_acceptance_case() {
         bytes.len() > 16 * 1024,
         "the acceptance case is above 16 KiB"
     );
-    let root = tempdir().unwrap();
-    let path = root.path().join("large_configuration.sqlite");
-    let store = Connection::open(&path, "workspace-1").unwrap();
+    let (_root, path, store) = fresh_store("large_configuration.sqlite");
     establish_pool(&store);
     publication::journal_object(&store, ObjectKind::Configuration, &source_context(), &bytes)
         .unwrap();
@@ -267,9 +276,7 @@ fn large_valid_source_body_over_16kib_is_an_acceptance_case() {
 fn deleted_change_entry_row_fences_reopen() {
     // Reload sweep: every change entry across the chain must still have its
     // stored row; deleting an established quota row behind the journal fences.
-    let root = tempdir().unwrap();
-    let path = root.path().join("deleted_row.sqlite");
-    let store = Connection::open(&path, "workspace-1").unwrap();
+    let (_root, path, store) = fresh_store("deleted_row.sqlite");
     establish_pool(&store);
     drop(store);
     {
@@ -377,24 +384,10 @@ fn store_bytes(path: &std::path::Path) -> Vec<u8> {
 
 #[test]
 fn reopen_after_full_chain_verifies_and_continues() {
-    let root = tempdir().unwrap();
-    let path = root.path().join("chain.sqlite");
-    let store = Connection::open(&path, "workspace-1").unwrap();
+    let (_root, path, store) = fresh_store("chain.sqlite");
     establish_pool(&store);
-    publication::journal_object(
-        &store,
-        ObjectKind::Plan,
-        &source_context(),
-        &golden("worker-plan"),
-    )
-    .unwrap();
-    publication::journal_object(
-        &store,
-        ObjectKind::Configuration,
-        &source_context(),
-        &golden("worker-configuration"),
-    )
-    .unwrap();
+    journal_golden(&store, ObjectKind::Plan, "worker-plan");
+    journal_golden(&store, ObjectKind::Configuration, "worker-configuration");
     let consumer_ref = {
         let admitted = super::rows::admit_source_object(
             ObjectKind::Configuration,
@@ -413,13 +406,7 @@ fn reopen_after_full_chain_verifies_and_continues() {
             &golden("worker-evidence-0"),
         )
         .unwrap();
-        publication::journal_object(
-            &store,
-            ObjectKind::Evidence,
-            &source_context(),
-            &golden("worker-evidence-0"),
-        )
-        .unwrap();
+        journal_golden(&store, ObjectKind::Evidence, "worker-evidence-0");
         json!({"digest": admitted.digest, "key": admitted.key})
     };
     publication::journal_dependency(&store, &consumer_ref, &target_ref).unwrap();
@@ -432,17 +419,9 @@ fn reopen_after_full_chain_verifies_and_continues() {
 
 #[test]
 fn deleted_commit_proof_opens_unavailable_and_leaves_bytes() {
-    let root = tempdir().unwrap();
-    let path = root.path().join("missing_proof.sqlite");
-    let store = Connection::open(&path, "workspace-1").unwrap();
+    let (_root, path, store) = fresh_store("missing_proof.sqlite");
     establish_pool(&store);
-    publication::journal_object(
-        &store,
-        ObjectKind::Plan,
-        &source_context(),
-        &golden("worker-plan"),
-    )
-    .unwrap();
+    journal_golden(&store, ObjectKind::Plan, "worker-plan");
     drop(store);
     {
         let raw = rusqlite::Connection::open(&path).unwrap();
@@ -461,17 +440,9 @@ fn deleted_commit_proof_opens_unavailable_and_leaves_bytes() {
 
 #[test]
 fn mutated_proof_body_opens_unavailable_and_leaves_bytes() {
-    let root = tempdir().unwrap();
-    let path = root.path().join("mutated_manifest.sqlite");
-    let store = Connection::open(&path, "workspace-1").unwrap();
+    let (_root, path, store) = fresh_store("mutated_manifest.sqlite");
     establish_pool(&store);
-    publication::journal_object(
-        &store,
-        ObjectKind::Plan,
-        &source_context(),
-        &golden("worker-plan"),
-    )
-    .unwrap();
+    journal_golden(&store, ObjectKind::Plan, "worker-plan");
     drop(store);
     {
         let raw = rusqlite::Connection::open(&path).unwrap();
@@ -503,9 +474,7 @@ fn mutated_proof_body_opens_unavailable_and_leaves_bytes() {
 
 #[test]
 fn mutated_row_body_opens_unavailable() {
-    let root = tempdir().unwrap();
-    let path = root.path().join("mutated_row.sqlite");
-    let store = Connection::open(&path, "workspace-1").unwrap();
+    let (_root, path, store) = fresh_store("mutated_row.sqlite");
     establish_pool(&store);
     drop(store);
     {
@@ -534,17 +503,9 @@ fn mutated_row_body_opens_unavailable() {
 
 #[test]
 fn mismatched_epoch_opens_unavailable() {
-    let root = tempdir().unwrap();
-    let path = root.path().join("epoch.sqlite");
-    let store = Connection::open(&path, "workspace-1").unwrap();
+    let (_root, path, store) = fresh_store("epoch.sqlite");
     establish_pool(&store);
-    publication::journal_object(
-        &store,
-        ObjectKind::Plan,
-        &source_context(),
-        &golden("worker-plan"),
-    )
-    .unwrap();
+    journal_golden(&store, ObjectKind::Plan, "worker-plan");
     drop(store);
     {
         let raw = rusqlite::Connection::open(&path).unwrap();
@@ -689,57 +650,30 @@ use super::publication;
 
 #[test]
 fn golden_worker_source_chain_journals_row_by_row() {
-    let root = tempdir().unwrap();
-    let path = root.path().join("journals.sqlite");
-    let store = Connection::open(&path, "workspace-1").unwrap();
+    let (_root, path, store) = fresh_store("journals.sqlite");
     establish_pool(&store);
     // The plan first: the run identity comes from the plan binding itself.
-    let plan = publication::journal_object(
-        &store,
-        ObjectKind::Plan,
-        &source_context(),
-        &golden("worker-plan"),
-    )
-    .unwrap();
+    let plan = journal_golden(&store, ObjectKind::Plan, "worker-plan");
     // Establishes land as commands first; the plan's row journal carries its
     // two quota charges in the same transaction (init, 2 establishes, row).
     assert_eq!(plan.commit().sequence, 4);
     // The same body journals as an exact retry with no new commit.
-    let retry = publication::journal_object(
-        &store,
-        ObjectKind::Plan,
-        &source_context(),
-        &golden("worker-plan"),
-    )
-    .unwrap();
+    let retry = journal_golden(&store, ObjectKind::Plan, "worker-plan");
     assert_eq!(
         retry.commit(),
         plan.commit(),
         "exact retries leave links unchanged"
     );
     // The configuration joins the frozen run id through the same context.
-    publication::journal_object(
-        &store,
-        ObjectKind::Configuration,
-        &source_context(),
-        &golden("worker-configuration"),
-    )
-    .unwrap();
-    publication::journal_object(
-        &store,
-        ObjectKind::AssignmentSource,
-        &source_context(),
-        &golden("worker-source"),
-    )
-    .unwrap();
+    journal_golden(&store, ObjectKind::Configuration, "worker-configuration");
+    journal_golden(&store, ObjectKind::AssignmentSource, "worker-source");
     for id in [
         "worker-evidence-0",
         "worker-evidence-1",
         "worker-evidence-2",
         "worker-evidence-3",
     ] {
-        publication::journal_object(&store, ObjectKind::Evidence, &source_context(), &golden(id))
-            .unwrap();
+        journal_golden(&store, ObjectKind::Evidence, id);
     }
     // The out-of-scope catalog tables stay untouched by producer commands.
     assert_eq!(
@@ -750,9 +684,7 @@ fn golden_worker_source_chain_journals_row_by_row() {
 
 #[test]
 fn established_child_metadata_conflicts_on_same_key_change() {
-    let root = tempdir().unwrap();
-    let path = root.path().join("immutable_row.sqlite");
-    let store = Connection::open(&path, "workspace-1").unwrap();
+    let (_root, _path, store) = fresh_store("immutable_row.sqlite");
     establish_pool(&store);
     let admitted = super::rows::admit_meta_record(
         super::rows::MetaKind::Attachment,
@@ -799,17 +731,9 @@ fn established_child_metadata_conflicts_on_same_key_change() {
 
 #[test]
 fn mid_command_failure_rolls_back_every_row() {
-    let root = tempdir().unwrap();
-    let path = root.path().join("rollback.sqlite");
-    let store = Connection::open(&path, "workspace-1").unwrap();
+    let (_root, _path, store) = fresh_store("rollback.sqlite");
     establish_pool(&store);
-    let _ = publication::journal_object(
-        &store,
-        ObjectKind::Plan,
-        &source_context(),
-        &golden("worker-plan"),
-    )
-    .unwrap();
+    let _ = journal_golden(&store, ObjectKind::Plan, "worker-plan");
     super::connection::arm_test_seam();
     let rejection = publication::journal_object(
         &store,
@@ -833,24 +757,10 @@ fn mid_command_failure_rolls_back_every_row() {
 
 #[test]
 fn provenance_edges_journal_with_retained_join() {
-    let root = tempdir().unwrap();
-    let path = root.path().join("edges.sqlite");
-    let store = Connection::open(&path, "workspace-1").unwrap();
+    let (_root, _path, store) = fresh_store("edges.sqlite");
     establish_pool(&store);
-    let configuration = publication::journal_object(
-        &store,
-        ObjectKind::Configuration,
-        &source_context(),
-        &golden("worker-configuration"),
-    )
-    .unwrap();
-    let _evidence = publication::journal_object(
-        &store,
-        ObjectKind::Evidence,
-        &source_context(),
-        &golden("worker-evidence-0"),
-    )
-    .unwrap();
+    let configuration = journal_golden(&store, ObjectKind::Configuration, "worker-configuration");
+    let _evidence = journal_golden(&store, ObjectKind::Evidence, "worker-evidence-0");
     let consumer_ref = {
         let admitted = super::rows::admit_source_object(
             ObjectKind::Configuration,
@@ -886,17 +796,9 @@ fn provenance_edges_journal_with_retained_join() {
 
 #[test]
 fn format_four_manifest_digest_recomputes_from_stored_proof() {
-    let root = tempdir().unwrap();
-    let path = root.path().join("manifest.sqlite");
-    let store = Connection::open(&path, "workspace-1").unwrap();
+    let (_root, _path, store) = fresh_store("manifest.sqlite");
     establish_pool(&store);
-    publication::journal_object(
-        &store,
-        ObjectKind::Plan,
-        &source_context(),
-        &golden("worker-plan"),
-    )
-    .unwrap();
+    journal_golden(&store, ObjectKind::Plan, "worker-plan");
     let connection = store.raw();
     let (sequence, body, change_digest): (i64, Vec<u8>, String) = connection
         .query_row(
@@ -939,9 +841,7 @@ fn workspace_owner() -> Value {
 
 #[test]
 fn quota_delta_applies_checked_counters() {
-    let root = tempdir().unwrap();
-    let path = root.path().join("delta.sqlite");
-    let store = Connection::open(&path, "workspace-1").unwrap();
+    let (_root, _path, store) = fresh_store("delta.sqlite");
     quota::establish(&store, &run_owner()).unwrap();
     let used = quota::apply_delta(&store, &run_owner(), 4096).unwrap();
     assert_eq!(used["used"], "4096");
@@ -959,9 +859,7 @@ fn quota_delta_applies_checked_counters() {
 
 #[test]
 fn quota_run_cap_rejects_with_complete_old_state() {
-    let root = tempdir().unwrap();
-    let path = root.path().join("runcap.sqlite");
-    let store = Connection::open(&path, "workspace-1").unwrap();
+    let (_root, _path, store) = fresh_store("runcap.sqlite");
     quota::establish(&store, &run_owner()).unwrap();
     let before = json!({"reserved": "0", "used": "0"});
     // Two-step: one increment to the cap boundary is accepted...
@@ -986,9 +884,7 @@ fn quota_run_cap_rejects_with_complete_old_state() {
 
 #[test]
 fn quota_workspace_cap_rejects_with_complete_old_state() {
-    let root = tempdir().unwrap();
-    let path = root.path().join("wscap.sqlite");
-    let store = Connection::open(&path, "workspace-1").unwrap();
+    let (_root, _path, store) = fresh_store("wscap.sqlite");
     quota::establish(&store, &workspace_owner()).unwrap();
     quota::apply_delta(&store, &workspace_owner(), 64 * 1024 * 1024).unwrap();
     assert_eq!(
@@ -1002,9 +898,7 @@ fn quota_workspace_cap_rejects_with_complete_old_state() {
 
 #[test]
 fn missing_quota_row_fences_the_delta() {
-    let root = tempdir().unwrap();
-    let path = root.path().join("fence.sqlite");
-    let store = Connection::open(&path, "workspace-1").unwrap();
+    let (_root, _path, store) = fresh_store("fence.sqlite");
     assert_eq!(
         quota::apply_delta(&store, &run_owner(), 1)
             .err()
@@ -1021,9 +915,7 @@ fn missing_quota_row_fences_the_delta() {
 
 #[test]
 fn assignment_scope_rows_are_not_part_of_the_retained_pool() {
-    let root = tempdir().unwrap();
-    let path = root.path().join("scope.sqlite");
-    let store = Connection::open(&path, "workspace-1").unwrap();
+    let (_root, _path, store) = fresh_store("scope.sqlite");
     let assignment_owner = json!({"assignmentIdentity": {"childSessionId": "worker-session", "configurationDigest": "08d017be21a687f290d084ac99eaca328ea8478fb477eedf82fde4170a04b00f", "configurationId": "worker-configuration", "kind": "child", "parentSessionId": "parent-1", "planId": "worker-plan", "planRevision": 1, "reservationId": "worker-reservation", "runId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1", "taskId": "worker-task", "taskVersion": 2, "workspaceId": "workspace-1"}, "kind": "assignment"});
     assert_eq!(
         quota::establish(&store, &assignment_owner)
@@ -1036,9 +928,7 @@ fn assignment_scope_rows_are_not_part_of_the_retained_pool() {
 
 #[test]
 fn unknown_resource_rejects() {
-    let root = tempdir().unwrap();
-    let path = root.path().join("unknown_resource.sqlite");
-    let store = Connection::open(&path, "workspace-1").unwrap();
+    let (_root, _path, store) = fresh_store("unknown_resource.sqlite");
     assert_eq!(
         quota::establish_resource(&store, &run_owner(), "reporting-receipt-bytes")
             .err()
@@ -1050,9 +940,7 @@ fn unknown_resource_rejects() {
 
 #[test]
 fn fresh_quota_row_establishes_zero() {
-    let root = tempdir().unwrap();
-    let path = root.path().join("quota.sqlite");
-    let store = Connection::open(&path, "workspace-1").unwrap();
+    let (_root, _path, store) = fresh_store("quota.sqlite");
     let first = quota::establish(&store, &run_owner()).unwrap();
     assert_eq!(
         first["used"], "0",
@@ -1182,9 +1070,7 @@ fn golden_assignment_source_row_parses_and_reconstructs_identity() {
 
 #[test]
 fn out_of_scope_tables_stay_empty() {
-    let root = tempdir().unwrap();
-    let path = root.path().join("empty_out_of_scope.sqlite");
-    let store = Connection::open(&path, "workspace-1").unwrap();
+    let (_root, path, store) = fresh_store("empty_out_of_scope.sqlite");
     assert_eq!(store.unavailable_reason(), None);
     drop(store);
     assert_eq!(
@@ -1270,9 +1156,7 @@ fn foreign_table_is_unavailable() {
 
 #[test]
 fn superseded_quota_row_opens_unavailable_without_repair() {
-    let root = tempdir().unwrap();
-    let path = root.path().join("superseded_quota.sqlite");
-    let store = Connection::open(&path, "workspace-1").unwrap();
+    let (_root, path, store) = fresh_store("superseded_quota.sqlite");
     quota::establish(&store, &run_owner()).unwrap();
     let original: (Vec<u8>, Vec<u8>, i64) = store
         .raw()
@@ -1317,9 +1201,7 @@ fn superseded_quota_row_opens_unavailable_without_repair() {
 
 #[test]
 fn extreme_quota_deltas_refuse_without_mutation_or_poisoning() {
-    let root = tempdir().unwrap();
-    let path = root.path().join("extreme_quota.sqlite");
-    let store = Connection::open(&path, "workspace-1").unwrap();
+    let (_root, path, store) = fresh_store("extreme_quota.sqlite");
     quota::establish(&store, &run_owner()).unwrap();
     quota::apply_delta(&store, &run_owner(), 1).unwrap();
     let before = store_bytes(&path);
