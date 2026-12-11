@@ -258,38 +258,38 @@ function validateLaunch(
   const object = expectObject(value, path, diagnostics);
   if (!object) return;
   rejectUnknown(object, path, new Set(["kind", "command", "args", "modelPrefix", "login"]), diagnostics);
-  if (!complete && object.kind === undefined) {
-    validateCommandFields(object, path, diagnostics, {
-      code: "invalid_command", message: "Launch command is required.",
+  const kind = object.kind;
+  if (kind === "platform-shell") {
+    validatePlatformShellLaunch(object, path, complete, diagnostics);
+    return;
+  }
+  const sparse = !complete && kind === undefined;
+  if (kind !== "command-template" && !sparse) {
+    diagnostics.push({
+      code: "invalid_schema",
+      message: typeof kind === "string" ? "Launch kind must be command-template or platform-shell." : "Expected a string.",
+      path: `${path}.kind`,
     });
-    validateNullableStringIfPresent(object.modelPrefix, `${path}.modelPrefix`, diagnostics);
-    if ("login" in object) validateBoolean(object.login, `${path}.login`, diagnostics);
     return;
   }
-  if (typeof object.kind !== "string") {
-    diagnostics.push({ code: "invalid_schema", message: "Expected a string.", path: `${path}.kind` });
-    return;
+  if (complete) {
+    requireNestedField(object, "command", path, diagnostics);
+    requireNestedField(object, "args", path, diagnostics);
   }
-  if (object.kind !== "command-template" && object.kind !== "platform-shell") {
-    diagnostics.push({ code: "invalid_schema", message: "Launch kind must be command-template or platform-shell.", path: `${path}.kind` });
-    return;
-  }
-  if (object.kind === "command-template") {
-    if (complete) {
-      requireNestedField(object, "command", path, diagnostics);
-      requireNestedField(object, "args", path, diagnostics);
-    }
-    validateCommandFields(object, path, diagnostics, {
-      code: "invalid_command", message: "Launch command is required.",
-    });
-    validateNullableStringIfPresent(object.modelPrefix, `${path}.modelPrefix`, diagnostics);
-    if ("login" in object) diagnostics.push({ code: "invalid_capability_combination", message: "Field login is not valid for command-template launch.", path: `${path}.login` });
-  } else {
-    if (complete) requireNestedField(object, "login", path, diagnostics);
-    if ("login" in object) validateBoolean(object.login, `${path}.login`, diagnostics);
-    for (const field of ["command", "args", "modelPrefix"]) {
-      if (field in object) diagnostics.push({ code: "invalid_capability_combination", message: `Field ${field} is not valid for platform-shell launch.`, path: `${path}.${field}` });
-    }
+  validateCommandFields(object, path, diagnostics, {
+    code: "invalid_command", message: "Launch command is required.",
+  });
+  validateNullableStringIfPresent(object.modelPrefix, `${path}.modelPrefix`, diagnostics);
+  if (!("login" in object)) return;
+  if (sparse) validateBoolean(object.login, `${path}.login`, diagnostics);
+  else diagnostics.push({ code: "invalid_capability_combination", message: "Field login is not valid for command-template launch.", path: `${path}.login` });
+}
+
+function validatePlatformShellLaunch(object: Record<string, unknown>, path: string, complete: boolean, diagnostics: HarnessValidationDiagnostic[]) {
+  if (complete) requireNestedField(object, "login", path, diagnostics);
+  if ("login" in object) validateBoolean(object.login, `${path}.login`, diagnostics);
+  for (const field of ["command", "args", "modelPrefix"]) {
+    if (field in object) diagnostics.push({ code: "invalid_capability_combination", message: `Field ${field} is not valid for platform-shell launch.`, path: `${path}.${field}` });
   }
 }
 
