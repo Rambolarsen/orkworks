@@ -647,7 +647,7 @@ pub(super) async fn run(
         }) {
             let mut messages = Vec::new();
             if let Some(old) = &baseline {
-                if let Some(mut delta) = session_delta_arcs(&old.status, &next.status) {
+                if let Some(mut delta) = session_delta(&old.status, &next.status) {
                     delta["type"] = json!("session-status-delta");
                     messages.push(delta);
                 }
@@ -1864,7 +1864,7 @@ mod tests {
         assert!(Arc::ptr_eq(&first_snapshot.status[0], &display.status[0]));
         assert!(!Arc::ptr_eq(&first_snapshot.status[1], &display.status[1]));
 
-        let delta_arcs = session_delta_arcs(&first_snapshot.status, &display.status).unwrap();
+        let delta_arcs = session_delta(&first_snapshot.status, &display.status).unwrap();
         let old_values: Vec<Value> = first_snapshot
             .status
             .iter()
