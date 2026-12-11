@@ -935,7 +935,8 @@ if (process.versions.electron) {
         await captureReplay('jump-picker-default');
         await win.setContentSize(1000,570);
         win.webContents.setZoomFactor(2);
-        await waitFor('innerWidth===500 && innerHeight===285');
+        // Viewport dimensions can change before ResizeObserver commits the shell layout.
+        await waitFor(`innerWidth===500 && innerHeight===285 && document.querySelector(".shell-layout")?.dataset.mode==="compact" && !document.querySelector(${JSON.stringify(opener)})`);
         assert.ok(await evaluate(`(()=>{const list=document.querySelector("#session-jump-results");
           const row=list.querySelector("[role=option]");const input=document.querySelector(".session-jump-dialog input").getBoundingClientRect();
           return !!row && list.clientHeight>=row.offsetHeight && input.bottom<innerHeight;
@@ -943,10 +944,20 @@ if (process.versions.electron) {
         await captureReplay('jump-picker-compact');
         win.webContents.setZoomFactor(1);
         await win.setContentSize(1280,700);
-        await waitFor(`innerWidth===1280 && document.querySelector(${JSON.stringify(opener)})`);
-        await evaluate(`document.querySelector(${JSON.stringify(opener)}).focus()`);
-        assert.equal(await evaluate('document.activeElement?.getAttribute("aria-label")'), 'Search sessions',
+        // Wait for the committed wide layout and attempt focus on its real, connected
+        // button in the same renderer turn. Record the result, never retry a focus escape.
+        await waitFor(`(() => {
+          const shell = document.querySelector(".shell-layout");
+          const button = document.querySelector(${JSON.stringify(opener)});
+          if (innerWidth!==1280 || innerHeight!==700 || shell?.dataset.mode!=="wide"
+            || !(button instanceof HTMLButtonElement) || !button.isConnected) return false;
+          button.focus();
+          fixture.jumpResizeFocus = document.activeElement?.getAttribute("aria-label");
+          return true;
+        })()`);
+        assert.equal(await evaluate('fixture.jumpResizeFocus'), 'Search sessions',
           'background focus requests cannot escape the picker');
+        assert.equal(await evaluate('document.activeElement?.getAttribute("aria-label")'), 'Search sessions');
         assert.equal(await evaluate('fixture.selections || 0'), 0);
         await evaluate('fixture.setSessionOverrides({other:{branch:"feature/shared-name",worktreeBinding:{root:"/tmp/release-worktree",commonDir:"/tmp/repo/.git"}}})');
         const query = async value => evaluate(`(() => { const input = document.activeElement;
