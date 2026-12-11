@@ -11,6 +11,7 @@ import { contextBridge, ipcRenderer, webUtils } from "electron";
 import { subscribeBackendLifecycle, type BackendLifecycleEvent, type BackendRetryResult, type InitialWorkspaceSnapshot } from "./backendLifecycleEvent";
 import type { UpdateStatus } from "./updateService";
 import type { PeonSelectionSaveResult } from "./providerTypes";
+import type { PeonCaptureTarget, PeonCaptureView } from "./peonCaptureIpc";
 
 import type { ActiveHarnessSaveResult, GroupedIntegrationStatusResult } from "./activeHarnessIntegration";
 import type { TaskmasterAcceptOptions } from "./taskmasterIpc";
@@ -112,6 +113,18 @@ contextBridge.exposeInMainWorld("orkworks", {
   getAdviceRecommendation: (workspacePath: string, expectedBackendUrl: string, id: string): Promise<Record<string, unknown>> => ipcRenderer.invoke("get-advice-recommendation", workspacePath, expectedBackendUrl, id),
   dismissAdviceRecommendation: (workspacePath: string, id: string, reason?: string): Promise<Record<string, unknown>> => ipcRenderer.invoke("dismiss-advice-recommendation", workspacePath, id, reason),
   acceptAdviceRecommendation: (workspacePath: string, id: string, options: TaskmasterAcceptOptions): Promise<Record<string, unknown>> => ipcRenderer.invoke("accept-advice-recommendation", workspacePath, id, options),
+  peonCapture: {
+    select: (subject: PeonCaptureTarget | null): Promise<void> => ipcRenderer.invoke("peon-capture:select", subject),
+    arm: (): Promise<PeonCaptureView | null> => ipcRenderer.invoke("peon-capture:arm"),
+    status: (): Promise<PeonCaptureView> => ipcRenderer.invoke("peon-capture:status"),
+    preview: (): Promise<string> => ipcRenderer.invoke("peon-capture:preview"),
+    discard: (): Promise<void> => ipcRenderer.invoke("peon-capture:discard"),
+    onInvalidated: (callback: () => void): (() => void) => {
+      const handler = () => callback();
+      ipcRenderer.on("peon-capture:invalidated", handler);
+      return () => ipcRenderer.removeListener("peon-capture:invalidated", handler);
+    },
+  },
   applyDebugAttention: (id: string, attention: string, message?: string): Promise<void> =>
     ipcRenderer.invoke("apply-debug-attention", id, attention, message),
   getPrivacyAuthority: (): Promise<import("./privacyAuthority").PrivacyAuthorityView> => ipcRenderer.invoke("get-privacy-authority"),

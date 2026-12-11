@@ -6,6 +6,7 @@ type Target = { workspaceIdentity: string; sessionId: string; createdAt: string 
 type Selection = { target: Target; ready: ReadyNavigationIdentity; frame: IpcMainInvokeEvent["senderFrame"] };
 type Slot = { selection: Selection; id: string };
 type View = { state: "armed" | "claimed" | "ready" | "unavailable"; reason: string | null };
+export type { Target as PeonCaptureTarget, View as PeonCaptureView };
 type Receipt = Omit<View, "state"> & { captureId: string; state: View["state"] | "reserved" };
 type Request = { action: "reserve" } | { action: "arm" | "status" | "preview" | "revoke"; captureId: string }
   | { action: "renew"; captureId: string; leaseSequence: number };
@@ -18,6 +19,7 @@ interface Dependencies {
   qualified(): boolean;
   debugEnabled(): boolean;
   confirm(window: BrowserWindow, options: MessageBoxOptions): Promise<boolean>;
+  notifyInvalidated?(frame: Selection["frame"]): void;
   send?: typeof sidecarSend;
   schedule?: (callback: () => Promise<void>, delayMs: number) => () => void;
 }
@@ -176,14 +178,26 @@ export function installPeonCaptureIpc(deps: Dependencies): { invalidate(): void 
         // retries a sequence. The sidecar owns the expiry deadline.
         scheduleRenewal(captured, sequence + 1);
       } catch {
-        if (slot === captured) await clearSlot();
+        if (slot === captured) {
+          const cleanup = clearSlot();
+          notifyInvalidated(captured.selection);
+          await cleanup;
+        }
       }
     }, renewalIntervalMs);
   }
 
+  function notifyInvalidated(selection: Selection): void {
+    // Content-free notification to the original frame; destruction must not
+    // prevent local clearing or remote best-effort revoke.
+    try { deps.notifyInvalidated?.(selection.frame); } catch { /* frame gone */ }
+  }
+
   function invalidate(): void {
+    const previous = selected;
     selected = null;
     void clearSlot();
+    if (previous) notifyInvalidated(previous);
   }
 
   async function readLive(selection: Selection): Promise<Record<string, unknown>> {
@@ -241,13 +255,16 @@ export function installPeonCaptureIpc(deps: Dependencies): { invalidate(): void 
     } finally { arming = false; }
   }
 
-  async function selectedSlot<T>(event: IpcMainInvokeEvent, operation: (value: Slot) => Promise<T>): Promise<T> {
+  async function selectedSlot<T>(event: IpcMainInvokeEvent, operation: (value: Slot, authorize: () => void) => Promise<T>): Promise<T> {
     const captured = slot;
     if (!captured) throw unavailable();
-    current(event, captured.selection);
-    const result = await operation(captured);
-    current(event, captured.selection);
-    if (slot !== captured) throw unavailable();
+    const authorize = () => {
+      current(event, captured.selection);
+      if (slot !== captured) throw unavailable();
+    };
+    authorize();
+    const result = await operation(captured, authorize);
+    authorize();
     return result;
   }
 
@@ -276,16 +293,16 @@ export function installPeonCaptureIpc(deps: Dependencies): { invalidate(): void 
   handle("arm", (event, window, args) => { noArgs(args); return arm(event, window); });
   handle("status", (event, _window, args) => {
     noArgs(args);
-    return selectedSlot(event, async captured => {
-      const view = receiptFrom(await boundedJsonText(await request(captured.selection, { action: "status", captureId: captured.id }), statusLimit));
+    return selectedSlot(event, async (captured, authorize) => {
+      const view = receiptFrom(await boundedJsonText(await request(captured.selection, { action: "status", captureId: captured.id }, authorize), statusLimit));
       if (view.captureId !== captured.id || view.state === "reserved") throw unavailable();
       return { state: view.state, reason: view.reason };
     });
   });
   handle("preview", (event, _window, args) => {
     noArgs(args);
-    return selectedSlot(event, async captured => {
-      const text = await boundedJsonText(await request(captured.selection, { action: "preview", captureId: captured.id }), packetLimit);
+    return selectedSlot(event, async (captured, authorize) => {
+      const text = await boundedJsonText(await request(captured.selection, { action: "preview", captureId: captured.id }, authorize), packetLimit);
       // Return exact JSON text, not markup, transformed data, or renderer authority.
       const packet: unknown = JSON.parse(text);
       if (!packet || typeof packet !== "object" || Array.isArray(packet)) throw unavailable();

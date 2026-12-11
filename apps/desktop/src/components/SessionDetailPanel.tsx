@@ -37,6 +37,7 @@ import StatusIndicator from "./StatusIndicator";
 import ResumeChooser from "./ResumeChooser";
 import SessionTitleEditor from "./SessionTitleEditor";
 import SessionAttentionOverrideControl from "./SessionAttentionOverrideControl";
+import PeonCaptureInspector from "./PeonCaptureInspector";
 import BranchDocumentSteps from "./BranchDocumentSteps";
 import type { PlanDocumentKind } from "../api";
 
@@ -45,6 +46,7 @@ const DEBUG_ATTENTION_OPTIONS: SessionAttention[] = ["working", "idle", "needs_y
 interface SessionDetailPanelProps {
   sessions: SessionInfo[];
   visibleSessionId: string | null;
+  captureSelectionId?: string | null;
   harnesses: HarnessConfig[];
   resumingSessionIds?: ReadonlySet<string>;
   onResumeSession: (id: string, strategy?: import("../api").ResumeStrategy) => void;
@@ -64,7 +66,7 @@ interface SessionDetailPanelProps {
   onRemoveManagedWorktree?: (id: string, token: string) => Promise<ManagedWorktreeRemoveResult | void>;
 }
 
-function SessionDetailPanel({ sessions, visibleSessionId, harnesses, resumingSessionIds, onResumeSession, onResumeWarningOpenChange, onApplyDebugAttention, onOpenSettings, showDebugMetadata, onReviewChanges, onReviewPlan, onPreviewPlan, onRequestPlanReview, onOpenRecommendation, workspaceIdentity, onTitleUpdated, actionsEnabled = true, onSessionAction, onRemoveManagedWorktree }: SessionDetailPanelProps) {
+function SessionDetailPanel({ sessions, visibleSessionId, captureSelectionId, harnesses, resumingSessionIds, onResumeSession, onResumeWarningOpenChange, onApplyDebugAttention, onOpenSettings, showDebugMetadata, onReviewChanges, onReviewPlan, onPreviewPlan, onRequestPlanReview, onOpenRecommendation, workspaceIdentity, onTitleUpdated, actionsEnabled = true, onSessionAction, onRemoveManagedWorktree }: SessionDetailPanelProps) {
   const [debugAttention, setDebugAttention] = useState<SessionAttention>("working");
   const [debugMessage, setDebugMessage] = useState("");
   const pendingReviews = useRef(new Set<string>());
@@ -84,6 +86,8 @@ function SessionDetailPanel({ sessions, visibleSessionId, harnesses, resumingSes
   const backButton = useRef<HTMLButtonElement>(null);
   const menuFocus = useRef<"activity" | "back" | null>(null);
   const active = sessions.find((s) => s.id === visibleSessionId);
+  const [openInfoId, setOpenInfoId] = useState<string | null>(null);
+  if (openInfoId !== null && openInfoId !== active?.id) setOpenInfoId(null);
   // Keep the disclosure mounted through a pending refresh without retaining old document data.
   const showDocumentSteps = !!active && (
     !!active.planDocuments || (active.enrichment?.state === "pending" && documentStepsSessionId === active.id)
@@ -93,6 +97,7 @@ function SessionDetailPanel({ sessions, visibleSessionId, harnesses, resumingSes
     setDocumentStepsSessionId(nextDocumentStepsSessionId);
   }
   const showingActivity = !!active && activitySessionId === active.id;
+  if (showingActivity && openInfoId !== null) setOpenInfoId(null);
   // An inspected subject change must never restore the previous subject's subpage.
   if (activitySessionId !== null && activitySessionId !== active?.id) setActivitySessionId(null);
   useLayoutEffect(() => {
@@ -519,7 +524,8 @@ function SessionDetailPanel({ sessions, visibleSessionId, harnesses, resumingSes
             <button type="button" onClick={onOpenSettings}>Open provider settings</button>
           </div>
         )}
-      <details className="session-info" key={active.id}>
+      <details className="session-info" key={active.id}
+        onToggle={event => setOpenInfoId(event.currentTarget.open ? active.id : null)}>
         <summary>Session info</summary>
       <div className="detail-facts">
         <div className="detail-situation-top">
@@ -701,6 +707,12 @@ function SessionDetailPanel({ sessions, visibleSessionId, harnesses, resumingSes
                   </div>
                 </dl>
               </div>
+              {openInfoId === active.id && actionsEnabled && workspaceIdentity && captureSelectionId === active.id
+                && active.lifecycle === "alive" && active.lifecyclePhase === "active" && active.sessionState === "active"
+                && active.created_at && (
+                  <PeonCaptureInspector key={JSON.stringify([workspaceIdentity, active.id, active.created_at])}
+                    subject={{ workspaceIdentity, sessionId: active.id, createdAt: active.created_at }} />
+              )}
               {workflowObservations.length > 0 && (
                 <div className="detail-workflow-observations">
                   <div className="detail-workflow-observations-title">Workflow observations</div>

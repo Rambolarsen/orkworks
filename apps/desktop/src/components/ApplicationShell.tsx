@@ -720,7 +720,7 @@ export default function ApplicationShell(props: Props) {
       onScopeInvalidated={handleChangesScopeInvalidated} />;
     if (inspector === "details") return <SessionDetailPanel key={workspaceGeneration} sessions={sessions.items}
       workspaceIdentity={isSwitchingWorkspace ? undefined : workspace.info?.workspaceIdentity} onTitleUpdated={sessions.onTitleUpdated}
-      visibleSessionId={navigation.visibleSubjectId} harnesses={sessions.harnesses}
+      visibleSessionId={navigation.visibleSubjectId} captureSelectionId={sessions.activeId} harnesses={sessions.harnesses}
       onResumeWarningOpenChange={setDetailsResumeWarningOpen}
       onReviewChanges={() => runCommand("changes", true, false, false)}
       onReviewPlan={kind => {

@@ -205,6 +205,7 @@ declare global {
       dismissAdviceRecommendation: (workspacePath: string, id: string, reason?: string) => Promise<Record<string, unknown>>;
       acceptAdviceRecommendation: (workspacePath: string, id: string, options: AcceptRecommendationOptions) => Promise<Record<string, unknown>>;
       applyDebugAttention: (id: string, attention: SessionAttention, message?: string) => Promise<void>;
+      peonCapture?: import("./peonCaptureInspector").CaptureBridge;
       getPrivacyAuthority: () => Promise<import("./privacyAuthority").PrivacyAuthorityView>;
       getPeonDisclosure: () => Promise<import("./privacyAuthority").PeonDisclosurePreview>;
       preparePeonDisclosureReview: () => Promise<import("./privacyAuthority").PeonDisclosureReview>;

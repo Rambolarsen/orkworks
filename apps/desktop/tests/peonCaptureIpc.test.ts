@@ -27,6 +27,7 @@ function fixture() {
   let session: unknown = live;
   let confirm = async (_options: MessageBoxOptions) => true;
   const dialogs: MessageBoxOptions[] = [];
+  const invalidations: unknown[] = [];
   const calls: string[] = [];
   let reserve = async () => Response.json(receipt("reserved"));
   let arm = async () => Response.json(receipt("armed"));
@@ -55,6 +56,7 @@ function fixture() {
   const owner = installPeonCaptureIpc({
     ipc, runtime, getWindow: () => window, documentUrl: () => url, qualified: () => qualified, debugEnabled: () => debug,
     confirm: async (_window, options) => { dialogs.push(options); return confirm(options); },
+    notifyInvalidated: (frame: unknown) => { invalidations.push(frame); },
     schedule: (callback: () => Promise<void>, delayMs: number) => {
       assert.equal(delayMs, 2000);
       assert.equal(scheduled, null, "one timer only");
@@ -85,7 +87,7 @@ function fixture() {
     },
   });
   const call = (action: string, ...args: unknown[]) => Promise.resolve(handlers.get("peon-capture:" + action)!(invoke, ...args));
-  return { call, owner, frame, invoke, handlers, calls, dialogs,
+  return { call, owner, frame, invoke, handlers, calls, dialogs, invalidations,
     select: () => call("select", target),
     disable: () => { qualified = false; },
     hideDebug: () => { debug = false; },
@@ -396,4 +398,48 @@ test("lost reservation receipt never issues an arm or renewal", async () => {
   await assert.rejects(f.call("arm"), /unavailable/i);
   assert.deepEqual(f.calls, ["sessions", "sessions", "reserve"]);
   assert.equal(f.hasRenewal(), false);
+});
+
+test("lease loss notifies only the owning frame immediately before revoke settles", async () => {
+  const f = fixture();
+  await f.select();
+  await f.call("arm");
+  f.setRenew(async () => new Response(null, { status: 503 }));
+  const started = deferred<void>(), response = deferred<Response>();
+  f.setRevoke(async () => { started.resolve(); return response.promise; });
+  const pending = f.fireRenewal();
+  await started.promise;
+  assert.deepEqual(f.invalidations, [f.frame]);
+  assert.equal(f.hasRenewal(), false);
+  await assert.rejects(f.call("preview"), /unavailable/i);
+  response.resolve(new Response(null, { status: 204 }));
+  await pending;
+});
+
+test("main lifecycle loss notifies selected frame even while confirmation is pending", async () => {
+  const f = fixture();
+  await f.select();
+  const started = deferred<void>(), answer = deferred<boolean>();
+  f.setConfirm(async () => { started.resolve(); return answer.promise; });
+  const pending = f.call("arm");
+  await started.promise;
+  f.owner.invalidate();
+  assert.deepEqual(f.invalidations, [f.frame]);
+  answer.resolve(true);
+  await assert.rejects(pending, /unavailable/i);
+  assert.ok(!f.calls.includes("reserve"));
+});
+
+test("deselect while preview waits for backend readiness prevents raw request", async () => {
+  const f = fixture();
+  await f.select();
+  await f.call("arm");
+  const start = deferred<void>(), resume = deferred<void>();
+  f.pauseNextReady(async () => { start.resolve(); await resume.promise; });
+  const pending = f.call("preview");
+  await start.promise;
+  await f.call("select", null);
+  resume.resolve();
+  await assert.rejects(pending, /unavailable/i);
+  assert.ok(!f.calls.includes("preview"), "obsolete renderer must not request packet bytes");
 });

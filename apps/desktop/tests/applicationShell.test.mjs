@@ -1469,6 +1469,55 @@ if (process.versions.electron) {
         assert.match(await evaluate('document.querySelector(".detail-badge").textContent'), /Capped · resets 3pm/);
         assert.deepEqual(await evaluate('fixture.errors'), []);
         return;
+      } else if (scenario === 'peon-capture-inspector') {
+        const clickCapture = label => evaluate(`[...document.querySelectorAll(".peon-capture-inspector button")].find(button=>button.textContent===${JSON.stringify(label)}).click()`);
+        await click('details');
+        await evaluate('document.querySelector(".session-info summary").click()');
+        await waitFor('fixture.captureEvents.includes("select:coding")');
+        assert.equal(await evaluate('!!document.querySelector(".peon-capture-inspector")'), false, 'closed qualification hides capture');
+        await evaluate('document.querySelector("[data-session-activity]").click()');
+        await waitFor('!document.querySelector(".session-info") && fixture.captureEvents.includes("deselect")');
+        const priorSelections = await evaluate('fixture.captureEvents.filter(event=>event==="select:coding").length');
+        await evaluate('fixture.captureQualified=true;document.querySelector("[data-session-menu-back]").click()');
+        await waitFor('document.querySelector(".session-info") && !document.querySelector(".session-info").open');
+        await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+        assert.equal(await evaluate('fixture.captureEvents.filter(event=>event==="select:coding").length'), priorSelections,
+          'returning from Activity must not select a collapsed capture inspector');
+        await evaluate('document.querySelector(".session-info summary").click()');
+        await waitFor('document.querySelector(".peon-capture-inspector button")?.textContent==="Capture next Peon observation"');
+        assert.ok(!await evaluate('fixture.captureEvents.includes("arm")'), 'opening is never arming');
+        await clickCapture("Capture next Peon observation");
+        await waitFor('fixture.captureEvents.includes("arm")');
+        await evaluate('fixture.captureState="ready"');
+        await waitFor('[...document.querySelectorAll(".peon-capture-inspector button")].some(button=>button.textContent==="Preview capture")');
+        assert.ok(!await evaluate('fixture.captureEvents.includes("preview")'), 'status never requests raw preview');
+        await clickCapture("Preview capture");
+        await waitFor('document.querySelector(".peon-capture-preview")?.textContent.includes("<script>synthetic inert</script>")');
+        assert.equal(await evaluate('document.querySelector(".peon-capture-preview").childElementCount'), 0, 'literal markup is inert text');
+        assert.equal(await evaluate('!!document.querySelector(".peon-capture-preview script")'), false);
+        await evaluate('document.querySelector(".session-info summary").click()');
+        await waitFor('!document.querySelector(".peon-capture-preview") && fixture.captureEvents.at(-1)==="deselect"');
+        await evaluate('document.querySelector(".session-info summary").click()');
+        await waitFor('document.querySelector(".peon-capture-inspector button")?.textContent==="Capture next Peon observation"');
+        await clickCapture("Capture next Peon observation");
+        await waitFor('fixture.captureEvents.filter(event=>event==="arm").length===2');
+        await evaluate('fixture.captureState="ready"');
+        await waitFor('[...document.querySelectorAll(".peon-capture-inspector button")].some(button=>button.textContent==="Preview capture")');
+        await clickCapture("Preview capture");
+        await waitFor('document.querySelector(".peon-capture-preview")');
+        await evaluate('fixture.invalidateCapture()');
+        await waitFor('!document.querySelector(".peon-capture-preview") && document.querySelector(".peon-capture-inspector [role=status]")?.textContent==="Capture unavailable."');
+        await clickCapture("Capture next Peon observation");
+        await waitFor('fixture.captureEvents.filter(event=>event==="arm").length===3');
+        await evaluate('fixture.captureState="ready"');
+        await waitFor('[...document.querySelectorAll(".peon-capture-inspector button")].some(button=>button.textContent==="Preview capture")');
+        await clickCapture("Preview capture");
+        await waitFor('document.querySelector(".peon-capture-preview")');
+        await evaluate('fixture.select("other")');
+        await waitFor('fixture.activeSessionId==="other" && !document.querySelector(".peon-capture-preview") && fixture.captureEvents.at(-1)==="deselect"');
+        assert.equal(await evaluate('fixture.captureEvents.filter(event=>event==="arm").length'), 3);
+        assert.deepEqual(await evaluate('fixture.errors'), []);
+        return;
       } else if (scenario === 'session-capped-evidence') {
         // Issue #465: a capped session with its own latch provenance shows
         // the matched row, pattern, scan source, and timestamp in Session
@@ -6148,7 +6197,7 @@ if (process.versions.electron) {
   const { tmpdir } = await import('node:os');
   const { join, resolve } = await import('node:path');
   const { build } = await import('esbuild');
-  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-card-inbox','recommendation-evidence-detail','recommendation-outcome-history','recommendation-action-dismiss','recommendation-action-dismiss-failed','app-review-branch-documents','app-review-round-trip','jump-to-session','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','app-skills-picker','app-workspace-picker-connecting','app-workspace-hook-notice','app-session-attention-alerts','app-session-auto-archive-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-active-save-queue','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-replay-cancel','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','app-creation-draft-recovery','app-creation-draft-late','app-creation-draft-budget','app-creation-draft-selection','app-creation-draft-predispatch','app-creation-draft-invalid','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-browse','session-attention-filter','terminal-copy-context-menu','terminal-launch-color','terminal-warm-browse-fit','terminal-renderer-lifecycle','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','document-offline-switch','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
+  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-card-inbox','recommendation-evidence-detail','recommendation-outcome-history','recommendation-action-dismiss','recommendation-action-dismiss-failed','app-review-branch-documents','app-review-round-trip','jump-to-session','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','peon-capture-inspector','app-skills-picker','app-workspace-picker-connecting','app-workspace-hook-notice','app-session-attention-alerts','app-session-auto-archive-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-active-save-queue','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-replay-cancel','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','app-creation-draft-recovery','app-creation-draft-late','app-creation-draft-budget','app-creation-draft-selection','app-creation-draft-predispatch','app-creation-draft-invalid','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-browse','session-attention-filter','terminal-copy-context-menu','terminal-launch-color','terminal-warm-browse-fit','terminal-renderer-lifecycle','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','document-offline-switch','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
     const require = createRequire(import.meta.url);
     const root = fileURLToPath(new URL('../', import.meta.url));
     const directory = mkdtempSync(join(tmpdir(), 'orkworks-shell-'));
@@ -6779,6 +6828,20 @@ if (process.versions.electron) {
               return response;
             };
           }
+          if (${javascriptLiteral(scenario)}==='peon-capture-inspector') {
+            fixture.captureEvents=[];fixture.captureQualified=false;fixture.captureState='armed';
+            window.orkworks.peonCapture={
+              select:async subject=>{
+                fixture.captureEvents.push(subject?'select:'+subject.sessionId:'deselect');
+                if(subject&&!fixture.captureQualified)throw Error('Unqualified');
+              },
+              arm:async()=>{fixture.captureEvents.push('arm');fixture.captureState='armed';return {state:'armed',reason:null}},
+              status:async()=>({state:fixture.captureState,reason:null}),
+              preview:async()=>{fixture.captureEvents.push('preview');return JSON.stringify({payload:'<script>synthetic inert</script>'})},
+              discard:async()=>{fixture.captureEvents.push('discard')},
+              onInvalidated:callback=>{fixture.invalidateCapture=callback;return ()=>{fixture.invalidateCapture=()=>{}}},
+            };
+          }
           // Default synthetic advice IPC replies for scenarios that do not override them.
           const adviceReply=async value=>({...await value,protocolVersion:3});
           const adviceFetch=async path=>{const response=await window.fetch('http://127.0.0.1:12345'+path);if(!response.ok)throw Error('Fixture request failed '+response.status);return adviceReply(response.json());};
@@ -6822,6 +6885,9 @@ if (process.versions.electron) {
                   ...(keepOtherLive && id==='other' ? {lifecycle:'alive',status:'running',sessionState:'active'} : {}),
                   label:${javascriptLiteral(scenario)}==='actions' && id==='other' ? 'Inspect a long action title '+'UnbrokenActionTitle'.repeat(8) : id,
                   createdAt:'2026-10-10T10:00:00Z',
+                  ...(${javascriptLiteral(scenario)}==='peon-capture-inspector'
+                    ? {created_at:'2026-10-10T10:00:00Z',lifecyclePhase:'active',sessionState:'active'}
+                    : {}),
                   lastActivityAt:override?.lastActivityAt ?? (i ? '2026-10-10T09:00:00Z' : '2026-10-10T10:00:00Z'),
                 };
                 if (${javascriptLiteral(scenario)} === 'sessions-browse' && id === 'extra-0') {
@@ -6868,7 +6934,7 @@ if (process.versions.electron) {
               navigation={{
                 centralSurface:reviewing ? {kind:"review",sessionId:activeSessionId,artifactId:"plan"} : {kind:"terminal",sessionId:activeSessionId},
                 inspector,
-                visibleSubjectId:['resume-session','session-title','session-menu','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence'].includes(${javascriptLiteral(scenario)})?activeSessionId:null,
+                visibleSubjectId:['resume-session','session-title','session-menu','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','peon-capture-inspector'].includes(${javascriptLiteral(scenario)})?activeSessionId:null,
                 onInspect:setInspector,
                 onRegisterCommand,
               }}
@@ -6901,7 +6967,7 @@ if (process.versions.electron) {
               preferences={{
                 value:preferences,
                 jumpToSessionShortcut:jumpShortcut,
-                debugSettings:{showSessionIds:false},
+                debugSettings:{showSessionIds:${javascriptLiteral(scenario)}==="peon-capture-inspector"},
                 onChange:setPreferences,
                 onReset:()=>new Promise(resolve=>{fixture.finishReset=resolve}),
                 onOpenSettings:section=>{fixture.settingsOpened++;(fixture.settingsSections??=[]).push(section)},
@@ -6919,7 +6985,7 @@ if (process.versions.electron) {
           builder.onLoad({filter:/.*/,namespace:'no-gpu'},()=>({contents:'export class WebglAddon { constructor(){throw new Error("GPU unavailable in headless fixture")} }',loader:'js'}));
           // Panel bodies connect to the backend/PTY; retain real React shell and terminal ownership.
           builder.onResolve({ filter: /^\.\/(SessionDetailPanel|RecommendationsPanel)$/ },
-            args => ((scenario.startsWith('app-review') || ['resume-session','session-title','session-menu','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence'].includes(scenario)) && args.path === './SessionDetailPanel') || ((scenario.startsWith('recommendation-action-') || ['app-review-inert-improvement','inspector-overlay','recommendation-status-error','recommendations-inbox','recommendation-card-inbox','recommendation-evidence-detail','recommendation-outcome-history'].includes(scenario)) && args.path === './RecommendationsPanel') ? undefined : ({ path: args.path, namespace: 'empty-panel' }));
+            args => ((scenario.startsWith('app-review') || ['resume-session','session-title','session-menu','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','peon-capture-inspector'].includes(scenario)) && args.path === './SessionDetailPanel') || ((scenario.startsWith('recommendation-action-') || ['app-review-inert-improvement','inspector-overlay','recommendation-status-error','recommendations-inbox','recommendation-card-inbox','recommendation-evidence-detail','recommendation-outcome-history'].includes(scenario)) && args.path === './RecommendationsPanel') ? undefined : ({ path: args.path, namespace: 'empty-panel' }));
           builder.onLoad({ filter: /.*/, namespace: 'empty-panel' },
             () => ({ contents: 'export default function Panel(){return null}', loader: 'tsx', resolveDir: root }));
 

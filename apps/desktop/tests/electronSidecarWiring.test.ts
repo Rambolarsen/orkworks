@@ -645,3 +645,16 @@ test("preload, renderer declarations, and App agree on lifecycle, retry, and his
   assert.equal(appSource.match(/<WorkspaceHistoryDropdown/g)?.length, 1);
   assert.match(appSource, /<WorkspaceHistoryList\s+currentWorkspacePath=\{null\}/);
 });
+
+test("capture preload is narrow and production activation remains closed", () => {
+  const group = preloadSource.split("  peonCapture: {")[1]?.split("  applyDebugAttention:")[0];
+  assert.ok(group);
+  assert.deepEqual([...group.matchAll(/ipcRenderer\.invoke\("peon-capture:([^"]+)"/g)].map(match => match[1]),
+    ["select", "arm", "status", "preview", "discard"]);
+  assert.match(group, /onInvalidated: \(callback: \(\) => void\)/);
+  assert.match(group, /removeListener\("peon-capture:invalidated", handler\)/);
+  assert.doesNotMatch(group, /captureId|grantRevision|consumeForExport|token|path/);
+  assert.match(mainSource, /qualified: \(\) => false/);
+  assert.match(mainSource, /frame === mainWindow\.webContents\.mainFrame\) frame\.send\("peon-capture:invalidated"\)/);
+  assert.match(rendererTypes, /peonCapture\?: import\("\.\/peonCaptureInspector"\)\.CaptureBridge/);
+});
