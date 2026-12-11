@@ -288,16 +288,18 @@ function BrainReadinessCard({
   const selectedIndex = useMemo(() => {
     if (!selectedSnapshotId) return 0;
     const found = orderedSnapshots.findIndex((item) => item.id === selectedSnapshotId);
-    return found >= 0 ? found : 0;
+    return Math.max(0, found);
   }, [orderedSnapshots, selectedSnapshotId]);
 
   const activeSnapshot = orderedSnapshots[selectedIndex] ?? null;
   const isViewingLatest = selectedIndex === 0;
-  const comparisonSnapshot = activeSnapshot
-    ? findPreviousScoredSnapshot(orderedSnapshots, selectedIndex, status?.previousSnapshot)
-    : null;
+  const overallScore = activeSnapshot?.overallScore ?? null;
   const deltaText = activeSnapshot
-    ? formatScoreDelta(activeSnapshot, comparisonSnapshot, isViewingLatest)
+    ? formatScoreDelta(
+      activeSnapshot,
+      findPreviousScoredSnapshot(orderedSnapshots, selectedIndex, status?.previousSnapshot),
+      isViewingLatest,
+    )
     : null;
 
   const conceptMap = useMemo(() => {
@@ -321,12 +323,10 @@ function BrainReadinessCard({
     <section className="brain-readiness-card" aria-label="Agent readiness">
       <div className="brain-readiness-main">
         <div
-          className={`brain-readiness-score${activeSnapshot && activeSnapshot.overallScore !== null ? "" : " brain-readiness-score--empty"}`}
+          className={`brain-readiness-score${overallScore !== null ? "" : " brain-readiness-score--empty"}`}
         >
           <strong>
-            {activeSnapshot && activeSnapshot.overallScore !== null
-              ? `${activeSnapshot.overallScore} / 100`
-              : "—"}
+            {overallScore !== null ? `${overallScore} / 100` : "—"}
           </strong>
         </div>
 
@@ -356,17 +356,17 @@ function BrainReadinessCard({
 
           {deltaText && <p className="brain-readiness-delta">{deltaText}</p>}
 
-          {activeSnapshot ? (
-            activeSnapshot.summary ? (
-              <p className="brain-readiness-summary">{activeSnapshot.summary}</p>
-            ) : null
-          ) : !loading && !isRunning ? (
+          {activeSnapshot?.summary && (
+            <p className="brain-readiness-summary">{activeSnapshot.summary}</p>
+          )}
+          {!activeSnapshot && !loading && !isRunning && (
             <p className="brain-readiness-summary">
               No repo analysis yet. Run Analyze repo to score agent readiness and get improvement suggestions.
             </p>
-          ) : loading ? (
+          )}
+          {!activeSnapshot && loading && (
             <p className="brain-readiness-summary" role="status">Loading agent readiness…</p>
-          ) : null}
+          )}
         </div>
 
         {activeSnapshot && (
