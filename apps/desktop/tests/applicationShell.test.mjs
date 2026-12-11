@@ -4952,6 +4952,32 @@ if (process.versions.electron) {
             assert.ok(visible,'short zoomed sidebar keeps '+selector+' reachable');
           }
           assert.ok(await evaluate('document.querySelector("[data-shell-region=sessions]").scrollTop>0'),'footer reached by scrolling sidebar');
+          await evaluate('fixture.setPreferences(old=>({...old,density:"high"}))');
+          await waitFor('document.querySelector(".shell-layout").dataset.density==="high"');
+          await evaluate('document.querySelector("[data-session-id=other] .session-row-select").click()');
+          await waitFor('fixture.activeSessionId==="other"');
+          const clipped = await evaluate(`(() => {
+            const sidebar = document.querySelector('[data-shell-region=sessions]');
+            const list = document.getElementById('sessions-list');
+            // Stress the nested scrollports with enough inner height for a whole row.
+            list.parentElement.style.minHeight = '180px';
+            list.focus({ preventScroll: true });
+            list.scrollTop = 0;
+            sidebar.scrollTop = 0;
+            const row = list.querySelector('[data-session-id=coding]');
+            const r = row.getBoundingClientRect(), l = list.getBoundingClientRect(), s = sidebar.getBoundingClientRect();
+            return { inList: r.top >= l.top + parseFloat(getComputedStyle(list).scrollPaddingTop) &&
+              r.bottom + parseFloat(getComputedStyle(row).scrollMarginBottom) <= l.bottom,
+              clipped: r.top < s.top || r.bottom > Math.min(s.bottom, innerHeight), row: r.toJSON(), list: l.toJSON(), sidebar: s.toJSON() };
+          })()`);
+          assert.ok(clipped.inList && clipped.clipped, 'selected target must be inside list but outside sidebar: ' + JSON.stringify(clipped));
+          await evaluate('document.getElementById("sessions-list").dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowUp",bubbles:true,cancelable:true}))');
+          await waitFor(`(() => {
+            const row = document.querySelector('[data-session-id=coding][data-selected=true]');
+            const sidebar = document.querySelector('[data-shell-region=sessions]');
+            const r = row?.getBoundingClientRect(), s = sidebar.getBoundingClientRect();
+            return r && r.top >= s.top && r.bottom <= Math.min(s.bottom, innerHeight);
+          })()`);
         } else if (scenario === 'sessions-toggle') {
           await click('sessions');
           await waitFor('!document.querySelector("[data-shell-region=sessions]")');
@@ -5064,10 +5090,32 @@ if (process.versions.electron) {
           assert.ok(readsBeforeBrowsing > 0, 'the initial Actions overview read the probe');
           const historyReadsBeforeBrowsing = await evaluate('fixture.historyTimestampReads');
           assert.ok(historyReadsBeforeBrowsing >= 79, 'the initial list read the recorded-session timestamps');
+          await evaluate(`(() => {
+            const list = document.getElementById('sessions-list');
+            list.scrollTop = 0;
+            fixture.revealCalls = [];
+            const reveal = HTMLElement.prototype.scrollIntoView;
+            HTMLElement.prototype.scrollIntoView = function (...args) {
+              if (this.matches('#sessions-list [data-session-id]')) fixture.revealCalls.push(this.dataset.sessionId);
+              return reveal.apply(this, args);
+            };
+          })()`);
+          await waitFor(`(() => {
+            const list = document.getElementById('sessions-list');
+            const bounds = list.getBoundingClientRect();
+            const top = bounds.top + parseFloat(getComputedStyle(list).scrollPaddingTop);
+            return ['coding', 'other'].every(id => {
+              const row = list.querySelector('[data-session-id=' + id + ']');
+              const rect = row.getBoundingClientRect();
+              return rect.top >= top && rect.bottom + parseFloat(getComputedStyle(row).scrollMarginBottom) <= bounds.bottom;
+            });
+          })()`);
           await key('ArrowDown');
           await waitFor('fixture.selections===1 && fixture.activeSessionId==="other"');
           await key('ArrowUp');
           await waitFor('fixture.selections===2 && fixture.activeSessionId==="coding"');
+          await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+          assert.deepEqual(await evaluate('fixture.revealCalls'), [], 'visible rows require no synchronous scrollIntoView during arrow navigation');
           assert.equal(await evaluate('fixture.summaryReads'), readsBeforeBrowsing, 'browsing reuses the Actions overview for unchanged workspace data');
           assert.equal(await evaluate('fixture.historyTimestampReads'), historyReadsBeforeBrowsing,
             'ordinary arrows skip grouping the closed Jump to Session picker');
