@@ -208,9 +208,9 @@ tick releases retained content; the existing five-/ten-minute absolute
 deadlines remain independent. This is not instantaneous remote deletion under
 transport loss or scheduler suspension.
 The narrow `window.orkworks.peonCapture` preload exposes selection, arm,
-content-free status, explicit preview, discard and a content-free
-main-to-owning-frame invalidation notification; no capture ID, grant,
-protocol token, arbitrary path or generic invocation. In the expanded debug
+content-free status, explicit preview, discard, export and a content-free
+main-to-owning-frame invalidation notification. Capture IDs, grants, protocol
+tokens and paths stay in trusted processes. In the expanded debug
 Session info inspector, only the exact selected active session/creation in
 a ready workspace can register; unqualified selection hides the control
 without sidecar traffic. Preview is opt-in, inert JSON text with literal
@@ -219,9 +219,13 @@ while a capture is active, with a three-second local status deadline.
 Selection, disclosure closure, Activity navigation, lifecycle loss, timeout
 or discard clear the renderer view and cancel or deselect; epoch guards
 refuse late responses. Main also rechecks ownership at the actual status and
-preview send boundary. No filesystem export or production activation;
-private export, privacy/platform qualification and the processing inventory
-remain required.
+preview send boundary. Export takes no renderer arguments. Main opens native
+Save, preflights the selected destination with the private macOS worker, then
+consumes the exact capture. After staging, main rechecks local ownership
+immediately before dispatching the one-shot commit. A missing postcommit
+receipt produces a content-free unknown outcome without automatic retry.
+See the [capture inventory and qualification evidence](../validation/peon-capture-export-qualification.md)
+for stage custody and the remaining activation gates.
 
 ## Explicit task-worktree reporting
 

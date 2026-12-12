@@ -16,6 +16,9 @@ Trace fresh installs and upgrades on both platforms using synthetic data. Invent
 
 For each flow, identify purpose, data and people affected, trigger and default, owner, storage and retention, access, recipients and region, rights handling, and evidence. Record the applicable roles and lawful basis where OrkWorks determines the purpose and means, and review processor terms, subprocessors, and international transfers where applicable. Distinguish vendor-managed copies and customer-directed use in the inventory. Put sensitive vendor and operational records in a restricted location and publish a sanitized summary. Qualify the configurations with evidence and record exclusions and open decisions. The first [source inventory](https://github.com/Rambolarsen/orkworks/issues/2172#issuecomment-7229208946) and [installer baseline](https://github.com/Rambolarsen/orkworks/issues/2172#issuecomment-7229281248) cover current source and the published v0.2.0 artifacts separately.
 
+The [one-shot Peon evaluation capture inventory](../docs/validation/peon-capture-export-qualification.md)
+covers dormant source processing, owner exports and the separate synthetic macOS package evidence.
+
 ## 2. Specify what content can leave the device
 
 [Accepted provider dispatch technical design](gdpr-provider-controls.md) —
