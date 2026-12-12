@@ -23,6 +23,25 @@ test("Windows and Linux use readable names for their modifiers", () => {
   assert.equal(formatHotkeyLabel("Control+Plus", "linux").visible, "Ctrl+Plus");
 });
 
+test("macOS navigation keys use menu symbols and readable names", () => {
+  for (const [key, symbol, name] of [
+    ["Home", "↖", "Home"],
+    ["End", "↘", "End"],
+    ["PageUp", "⇞", "Page Up"],
+    ["PageDown", "⇟", "Page Down"],
+  ]) {
+    assert.deepEqual(formatHotkeyLabel(`Cmd+${key}`, "darwin"), {
+      visible: `⌘${symbol}`, spoken: `Command plus ${name}`,
+    });
+  }
+});
+
+test("macOS Plus uses the shifted character as the menu key", () => {
+  assert.deepEqual(formatHotkeyLabel("CmdOrCtrl+Shift+Plus", "darwin"), {
+    visible: "⌘+", spoken: "Command plus Plus",
+  });
+});
+
 test("function keys and invalid drafts remain inspectable", () => {
   assert.deepEqual(formatHotkeyLabel("F12", "darwin"), { visible: "F12", spoken: "F12" });
   assert.equal(formatHotkeyLabel("CmdOrCtrl++", "darwin").visible, "CmdOrCtrl++");

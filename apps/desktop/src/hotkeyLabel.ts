@@ -21,6 +21,10 @@ const keyLabels = new Map<string, [mac: string, text: string, spoken?: string]>(
   ["Down", ["↓", "Down", "Down Arrow"]],
   ["Left", ["←", "Left", "Left Arrow"]],
   ["Right", ["→", "Right", "Right Arrow"]],
+  ["Home", ["↖", "Home"]],
+  ["End", ["↘", "End"]],
+  ["PageUp", ["⇞", "Page Up"]],
+  ["PageDown", ["⇟", "Page Down"]],
   ["Return", ["↩", "Enter"]],
   ["Enter", ["↩", "Enter"]],
   ["Tab", ["⇥", "Tab"]],
@@ -45,6 +49,8 @@ export function formatHotkeyLabel(accelerator: string, platform: string | undefi
     if (mac && part === "Super") return "Command";
     return part;
   }));
+  // Electron's macOS menu takes an explicit Plus as the shifted character.
+  if (mac && key === "Plus") modifiers.delete("Shift");
   const order = mac ? [...macModifierSymbols.keys()] : textModifierOrder;
   const ordered = order.filter((part) => modifiers.has(part));
   const spokenModifiers = ordered.map((part) => {
