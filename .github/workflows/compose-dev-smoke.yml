@@ -1,0 +1,44 @@
+name: Compose dev smoke
+
+"on":
+  schedule:
+    - cron: '23 6 * * 1'
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/compose-dev-smoke.yml
+      - .dockerignore
+      - Containerfile
+      - compose.yaml
+
+permissions:
+  contents: read
+
+jobs:
+  dev:
+    name: Compose dev service (Linux Docker)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      COMPOSE_PROJECT_NAME: orkworks-dev-smoke-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build the Compose dev image
+        run: docker compose build --pull dev
+      - name: Install desktop dependencies from the lockfile
+        run: docker compose run --rm -T dev pnpm --dir apps/desktop install --frozen-lockfile
+      - name: Type-check the desktop
+        run: docker compose run --rm -T dev pnpm --dir apps/desktop exec tsc --noEmit
+      - name: Run the locked Rust smoke test
+        run: >-
+          docker compose run --rm -T -e CARGO_INCREMENTAL=0 -e CARGO_PROFILE_TEST_DEBUG=0
+          dev cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --test live_paste_transport
+      - name: Remove the smoke project's containers and volumes
+        if: always()
+        run: docker compose down --volumes
+      - name: Verify tracked files are unchanged
+        if: always()
+        run: git diff --exit-code

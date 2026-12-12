@@ -307,13 +307,23 @@ provider it fails with `looking up compose provider failed`. Install
 `podman-compose` (for example, with `brew install podman-compose`) or configure
 Podman to use `docker-compose`.
 
-```bash
-# Build the toolchain image
-podman compose build
+The [Compose dev smoke workflow](https://github.com/Rambolarsen/orkworks/blob/main/.github/workflows/compose-dev-smoke.yml)
+runs on hosted Linux Docker once a week, on manual dispatch, and when a pull
+request changes the Compose setup. Each run creates its own Compose project
+with fresh named volumes. Run the same sequence from the repository root with
+Podman and choose a new Compose project name to start with empty volumes.
 
-# Non-GUI tasks (each runs in a throwaway container)
-podman compose run --rm dev bash -lc "cd apps/desktop && pnpm install"
-podman compose run --rm dev bash -lc "cd apps/desktop && npx tsc --noEmit"
+```bash
+podman compose build --pull dev
+podman compose run --rm -T dev pnpm --dir apps/desktop install --frozen-lockfile
+podman compose run --rm -T dev pnpm --dir apps/desktop exec tsc --noEmit
+podman compose run --rm -T -e CARGO_INCREMENTAL=0 -e CARGO_PROFILE_TEST_DEBUG=0 \
+  dev cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --test live_paste_transport
+```
+
+For more extensive non-GUI checks, reuse the project volumes after installation.
+
+```bash
 podman compose run --rm dev bash -lc "cd apps/desktop && node --experimental-strip-types --test tests/*.test.ts tests/*.test.mjs"
 podman compose run --rm dev cargo build  --manifest-path crates/orkworksd/Cargo.toml
 podman compose run --rm dev cargo clippy --manifest-path crates/orkworksd/Cargo.toml
