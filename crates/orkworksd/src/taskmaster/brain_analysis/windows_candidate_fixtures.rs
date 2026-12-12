@@ -60,6 +60,7 @@ struct CandidateFixture {
     _temp: tempfile::TempDir,
     state: Arc<AppState>,
     store: Arc<Store>,
+    selected: Arc<AtomicBool>,
     root: PathBuf,
     runtime: PathBuf,
     workspace: PathBuf,
@@ -93,9 +94,11 @@ impl CandidateFixture {
             .unwrap()
             .providers
             .set_privacy_authority_for_tests(store.clone());
+        let selected = Arc::new(AtomicBool::new(true));
+        let current = selected.clone();
         let binding = RegisteredCodexBinding::fixture_with_selection(
             &std::env::current_exe().unwrap(),
-            || true,
+            move || current.load(Ordering::Acquire),
         )
         .unwrap();
         let executable = ResolvedCliExecutable::from_registered_codex(binding);
@@ -142,6 +145,7 @@ impl CandidateFixture {
             _temp: temp,
             state,
             store,
+            selected,
             root,
             runtime,
             workspace,
@@ -197,6 +201,7 @@ fn pause() -> (
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[ignore = "requires the isolated serialized Windows candidate suite"]
 async fn windows_candidate_cancel_first_refuses_execution() {
     let _fixture_owner = FIXTURE_OWNER.lock().await;
     let mut fixture = CandidateFixture::new(false);
@@ -227,6 +232,7 @@ async fn windows_candidate_cancel_first_refuses_execution() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[ignore = "requires the isolated serialized Windows candidate suite"]
 async fn windows_candidate_abandoned_waiter_keeps_the_retired_lease() {
     let _fixture_owner = FIXTURE_OWNER.lock().await;
     let mut fixture = CandidateFixture::new(true);
@@ -274,6 +280,7 @@ async fn windows_candidate_abandoned_waiter_keeps_the_retired_lease() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[ignore = "requires the isolated serialized Windows candidate suite"]
 async fn windows_candidate_publishes_after_positive_settlement() {
     let _fixture_owner = FIXTURE_OWNER.lock().await;
     let mut fixture = CandidateFixture::new(false);
@@ -290,28 +297,30 @@ async fn windows_candidate_publishes_after_positive_settlement() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[ignore = "requires the isolated serialized Windows candidate suite"]
 async fn windows_candidate_failed_assignment_and_panic_never_execute() {
     let _fixture_owner = FIXTURE_OWNER.lock().await;
-    for hooks in [
-        windows_candidate::Hooks {
-            fail_assignment: true,
-            ..Default::default()
-        },
-        windows_candidate::Hooks {
-            panic_after_create: true,
-            ..Default::default()
-        },
+    for (fail_assignment, expected) in [
+        (true, "assign Brain candidate Job"),
+        (false, "panicked before handoff"),
     ] {
         let mut fixture = CandidateFixture::new(false);
-        let task = fixture.start(hooks);
+        let (settled, observed) = oneshot::channel();
+        let task = fixture.start(windows_candidate::Hooks {
+            fail_assignment,
+            panic_after_create: !fail_assignment,
+            settled: Some(settled),
+            ..Default::default()
+        });
         tokio::time::timeout(WAIT, task).await.unwrap().unwrap();
+        let (_, members) = tokio::time::timeout(WAIT, observed).await.unwrap().unwrap();
+        assert_eq!(members, 0);
         fixture.registry_idle().await;
         assert!(!fixture.marker.exists());
         let report = BrainAnalysisStore::open(&fixture.root).load().unwrap();
-        assert_eq!(
-            report.current_run.unwrap().state,
-            BrainAnalysisRunState::Failed
-        );
+        let run = report.current_run.unwrap();
+        assert_eq!(run.state, BrainAnalysisRunState::Failed);
+        assert!(run.error.unwrap().contains(expected));
         assert!(report.snapshots.is_empty());
         // A candidate panic must leave shared route locks usable.
         prepare_taskmaster_review(&fixture.state, Purpose::TaskmasterManual).unwrap();
@@ -319,6 +328,7 @@ async fn windows_candidate_failed_assignment_and_panic_never_execute() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[ignore = "requires the isolated serialized Windows candidate suite"]
 async fn windows_candidate_unconfirmed_job_retains_admission_and_suppresses_output() {
     struct ReleaseQuery(Arc<AtomicBool>);
     impl Drop for ReleaseQuery {
@@ -343,6 +353,17 @@ async fn windows_candidate_unconfirmed_job_retains_admission_and_suppresses_outp
     });
     tokio::time::timeout(WAIT, started).await.unwrap().unwrap();
 
+    resume.send(()).unwrap();
+    tokio::time::timeout(WAIT, query_refused)
+        .await
+        .unwrap()
+        .unwrap();
+    let running = BrainAnalysisStore::open(&fixture.root).load().unwrap();
+    assert_eq!(
+        running.current_run.unwrap().state,
+        BrainAnalysisRunState::Running
+    );
+
     let mut competing = CandidateFixture::new(false);
     *competing
         .state
@@ -366,11 +387,6 @@ async fn windows_candidate_unconfirmed_job_retains_admission_and_suppresses_outp
         report_before.current_run
     );
 
-    resume.send(()).unwrap();
-    tokio::time::timeout(WAIT, query_refused)
-        .await
-        .unwrap()
-        .unwrap();
     assert!(!task.is_finished());
     assert!(fixture
         .state
@@ -381,11 +397,14 @@ async fn windows_candidate_unconfirmed_job_retains_admission_and_suppresses_outp
     tokio::time::timeout(WAIT, task).await.unwrap().unwrap();
     fixture.registry_idle().await;
     let report = BrainAnalysisStore::open(&fixture.root).load().unwrap();
-    assert!(report.current_run.unwrap().state != BrainAnalysisRunState::Succeeded);
+    let run = report.current_run.unwrap();
+    assert_eq!(run.state, BrainAnalysisRunState::Failed);
+    assert!(run.error.unwrap().contains("query Brain candidate Job"));
     assert!(report.snapshots.is_empty());
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[ignore = "requires the isolated serialized Windows candidate suite"]
 async fn windows_candidate_settles_descendants_after_the_leader_exits() {
     struct Sentinel(std::process::Child);
     impl Drop for Sentinel {
@@ -435,6 +454,7 @@ async fn windows_candidate_settles_descendants_after_the_leader_exits() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[ignore = "requires the isolated serialized Windows candidate suite"]
 async fn windows_candidate_privacy_gate_orders_revocation_and_resume() {
     let _fixture_owner = FIXTURE_OWNER.lock().await;
     for resume_first in [false, true] {
@@ -465,10 +485,17 @@ async fn windows_candidate_privacy_gate_orders_revocation_and_resume() {
             BrainAnalysisRunState::Blocked
         );
         assert!(report.snapshots.is_empty());
+        assert_eq!(
+            fs::read_dir(fixture.root.join("recommendations"))
+                .unwrap()
+                .count(),
+            0
+        );
     }
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[ignore = "requires the isolated serialized Windows candidate suite"]
 async fn windows_candidate_deadline_expiring_while_suspended_refuses_resume() {
     let _fixture_owner = FIXTURE_OWNER.lock().await;
     let mut fixture = CandidateFixture::new(false);
@@ -479,7 +506,10 @@ async fn windows_candidate_deadline_expiring_while_suspended_refuses_resume() {
         before_resume: Some(gate),
         ..Default::default()
     });
-    tokio::time::timeout(WAIT, reached).await.unwrap().unwrap();
+    assert_eq!(
+        tokio::time::timeout(WAIT, reached).await.unwrap().unwrap(),
+        1
+    );
     tokio::time::sleep(timeout).await;
     release.send(()).unwrap();
     tokio::time::timeout(WAIT, task).await.unwrap().unwrap();
@@ -491,4 +521,46 @@ async fn windows_candidate_deadline_expiring_while_suspended_refuses_resume() {
         BrainAnalysisRunState::Failed
     );
     assert!(report.snapshots.is_empty());
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires the isolated serialized Windows candidate suite"]
+async fn windows_candidate_stale_image_resume_and_wait_failures_settle() {
+    let _fixture_owner = FIXTURE_OWNER.lock().await;
+    for expected in [
+        "verify Brain candidate image",
+        "candidate resume failure",
+        "wait for Brain candidate",
+    ] {
+        let mut fixture = CandidateFixture::new(expected == "wait for Brain candidate");
+        let (gate, reached, release) = pause();
+        let (settled, evidence) = oneshot::channel();
+        let task = fixture.start(windows_candidate::Hooks {
+            before_resume: Some(gate),
+            fail_resume: expected == "candidate resume failure",
+            fail_wait: expected == "wait for Brain candidate",
+            settled: Some(settled),
+            ..Default::default()
+        });
+        assert_eq!(
+            tokio::time::timeout(WAIT, reached).await.unwrap().unwrap(),
+            1
+        );
+        if expected == "verify Brain candidate image" {
+            fixture.selected.store(false, Ordering::Release);
+        }
+        release.send(()).unwrap();
+        tokio::time::timeout(WAIT, task).await.unwrap().unwrap();
+        let (_, members) = tokio::time::timeout(WAIT, evidence).await.unwrap().unwrap();
+        assert_eq!(members, 0);
+        fixture.registry_idle().await;
+        if expected != "wait for Brain candidate" {
+            assert!(!fixture.marker.exists());
+        }
+        let report = BrainAnalysisStore::open(&fixture.root).load().unwrap();
+        let run = report.current_run.unwrap();
+        assert_eq!(run.state, BrainAnalysisRunState::Failed);
+        assert!(run.error.unwrap().contains(expected));
+        assert!(report.snapshots.is_empty());
+    }
 }

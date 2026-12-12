@@ -687,6 +687,7 @@ jobs:
             "taskmaster::brain_analysis::tests::windows_candidate_fixtures::windows_candidate_settles_descendants_after_the_leader_exits",
             "taskmaster::brain_analysis::tests::windows_candidate_fixtures::windows_candidate_privacy_gate_orders_revocation_and_resume",
             "taskmaster::brain_analysis::tests::windows_candidate_fixtures::windows_candidate_deadline_expiring_while_suspended_refuses_resume",
+            "taskmaster::brain_analysis::tests::windows_candidate_fixtures::windows_candidate_stale_image_resume_and_wait_failures_settle",
             "taskmaster::store::deletion_journal::retention_preview::windows_qualification_probe::windows_retention_preview_graph_writer_sharing_witness"
           )
           foreach ($test in $required) {
@@ -777,8 +778,11 @@ jobs:
         run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd image_context
       - name: Test Windows registered Codex custody in Brain analysis
         run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd taskmaster::brain_analysis::tests::windows_ -- --test-threads=1
-      - name: Test Windows Brain candidate native primitives
-        run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd taskmaster::brain_analysis::windows_candidate::
+      - name: Test Windows Brain candidate under isolated launch
+        run: |
+          cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd taskmaster::brain_analysis::windows_candidate:: -- --include-ignored --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd taskmaster::brain_analysis::tests::windows_candidate_fixtures -- --include-ignored --test-threads=1
       - name: Test native PTY startup fixtures
         run: >-
           cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd
@@ -996,7 +1000,7 @@ jobs:
         run: >-
           cargo test --locked --release --manifest-path crates/orkworksd/Cargo.toml
           --bin orkworksd taskmaster::brain_analysis::tests::windows_candidate_fixtures
-          -- --test-threads=1 --nocapture
+          -- --include-ignored --test-threads=1 --nocapture
 
       - name: Build desktop application
         working-directory: apps/desktop

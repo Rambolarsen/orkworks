@@ -14,27 +14,30 @@ use process::NativeProcess;
 static OWNED: AtomicBool = AtomicBool::new(false);
 const POLL: Duration = Duration::from_millis(10);
 
-pub(super) struct Pause {
-    pub(super) started: oneshot::Sender<()>,
+pub(super) struct Pause<T> {
+    pub(super) started: oneshot::Sender<T>,
     pub(super) resume: mpsc::Receiver<()>,
 }
 
-impl Pause {
-    fn wait(self) {
-        let _ = self.started.send(());
+impl<T> Pause<T> {
+    fn wait(self, observation: T) {
+        let _ = self.started.send(observation);
         let _ = self.resume.recv_timeout(Duration::from_secs(20));
     }
 }
 
 #[derive(Default)]
 pub(super) struct Hooks {
-    pub(super) before_start: Option<Pause>,
-    pub(super) before_resume: Option<Pause>,
-    pub(super) after_resume: Option<Pause>,
+    pub(super) before_start: Option<Pause<()>>,
+    pub(super) before_resume: Option<Pause<u32>>,
+    pub(super) after_resume: Option<Pause<()>>,
     pub(super) fail_assignment: bool,
     pub(super) panic_after_create: bool,
+    pub(super) fail_resume: bool,
+    pub(super) fail_wait: bool,
     pub(super) hold_job_query: Option<JobQueryGate>,
     pub(super) remaining_job_members: Option<oneshot::Sender<u32>>,
+    pub(super) settled: Option<oneshot::Sender<(u32, u32)>>,
 }
 
 pub(super) struct JobQueryGate {
@@ -126,14 +129,14 @@ fn execute(
             "Candidate fixture differs from the registered executable".into(),
         );
     }
+    if let Some(pause) = hooks.before_start.take() {
+        pause.wait(());
+    }
     let input = std::mem::take(&mut work.prepared.prompt).into_bytes();
     let mut pipes = match NativePipes::new(input, MAX_CLI_STDOUT_BYTES, MAX_CLI_STDERR_BYTES) {
         Ok(pipes) => pipes,
         Err(error) => return native_failure("create Brain candidate pipes", error),
     };
-    if let Some(pause) = hooks.before_start.take() {
-        pause.wait();
-    }
 
     let active = &work.custody.active;
     let privacy = &work.privacy;
@@ -159,15 +162,13 @@ fn execute(
                     // Keep ownership in the caller across any panic and return through
                     // the admission closure without unwinding its shared locks.
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        if let Some(pause) = hooks.before_resume.take() {
-                            pause.wait();
-                        }
                         check_start(control.cancelled, result.is_closed(), deadline)?;
                         child = Some(
                             NativeProcess::create(&launch, pipes.child_handles()).map_err(
                                 |error| native_failure("create suspended Brain candidate", error),
                             )?,
                         );
+                        pipes.close_child_ends();
                         assert!(
                             !hooks.panic_after_create,
                             "injected panic after native creation"
@@ -176,6 +177,12 @@ fn execute(
                         child
                             .assign_job()
                             .map_err(|error| native_failure("assign Brain candidate Job", error))?;
+                        if let Some(pause) = hooks.before_resume.take() {
+                            let members = child.active_processes().map_err(|error| {
+                                native_failure("observe suspended Brain candidate", error)
+                            })?;
+                            pause.wait(members);
+                        }
                         let binding =
                             work.executable.registered_codex.as_ref().ok_or_else(|| {
                                 CliOutcome::Failed(
@@ -187,6 +194,11 @@ fn execute(
                             |error| native_failure("verify Brain candidate image", error),
                         )?;
                         check_start(control.cancelled, result.is_closed(), deadline)?;
+                        if hooks.fail_resume {
+                            return Err(CliOutcome::Failed(
+                                "Injected Brain candidate resume failure".into(),
+                            ));
+                        }
                         child
                             .resume()
                             .map_err(|error| native_failure("resume Brain candidate", error))
@@ -203,7 +215,7 @@ fn execute(
     let failure = match start {
         Ok(Ok(())) => {
             if let Some(pause) = hooks.after_resume.take() {
-                pause.wait();
+                pause.wait(());
             }
             None
         }
@@ -250,7 +262,12 @@ fn settle(
         }
 
         if exit_code.is_none() {
-            match child.exit_code() {
+            let status = if std::mem::take(&mut hooks.fail_wait) {
+                Err(std::io::Error::other("injected candidate wait failure"))
+            } else {
+                child.exit_code()
+            };
+            match status {
                 Ok(Some(code)) => {
                     exit_code = Some(code);
                     // Release our references before relying on Job accounting.
@@ -263,7 +280,7 @@ fn settle(
                 }
             }
         }
-        let mut job_empty = false;
+        let mut job_count = None;
         if exit_code.is_some() {
             let active_processes = match &mut hooks.hold_job_query {
                 Some(gate) if gate.hold.load(Ordering::Acquire) => {
@@ -276,7 +293,7 @@ fn settle(
             };
             match active_processes {
                 Ok(count) => {
-                    job_empty = count == 0;
+                    job_count = Some(count);
                     if count > 0 {
                         if let Some(observer) = hooks.remaining_job_members.take() {
                             let _ = observer.send(count);
@@ -291,7 +308,7 @@ fn settle(
         }
 
         // A Job member can retain a pipe after the leader exits.
-        if !termination_sent && !job_empty && (failure.is_some() || exit_code.is_some()) {
+        if !termination_sent && job_count != Some(0) && (failure.is_some() || exit_code.is_some()) {
             match child.terminate() {
                 Ok(()) => termination_sent = true,
                 Err(error) => {
@@ -325,13 +342,19 @@ fn settle(
             }
         }
 
-        if job_empty && streams_settled {
+        if let (Some(exit_code), Some(0), true) = (exit_code, job_count, streams_settled) {
+            if let Some(settled) = hooks.settled.take() {
+                let _ = settled.send((exit_code, 0));
+            }
             if let Some(failure) = failure {
                 return failure;
             }
+            if let Err(outcome) = check_start(active.is_cancelled(), result.is_closed(), deadline) {
+                return outcome;
+            }
             let (stdout, stderr) = output.expect("normal settlement requires captured output");
             return CliOutcome::Completed {
-                exit_code: exit_code.map(|code| code as i32),
+                exit_code: Some(exit_code as i32),
                 stdout: String::from_utf8_lossy(&stdout).into_owned(),
                 stderr: String::from_utf8_lossy(&stderr).into_owned(),
             };

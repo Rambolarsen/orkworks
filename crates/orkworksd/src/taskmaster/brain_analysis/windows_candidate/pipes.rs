@@ -436,6 +436,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires the isolated serialized Windows candidate suite"]
     fn capture_completes_and_closes_stdin_after_writing() {
         let mut pipes = NativePipes::new(b"prompt".to_vec(), 3, 3).unwrap();
         let [stdin, stdout, stderr] = pipes.child_handles();
@@ -458,6 +459,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires the isolated serialized Windows candidate suite"]
     fn rejects_output_over_the_capture_limit() {
         let mut pipes = NativePipes::new(Vec::new(), 3, 0).unwrap();
         File::from(pipes.child_handles()[1].try_clone().unwrap())
@@ -470,6 +472,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires the isolated serialized Windows candidate suite"]
     fn cancellation_completes_pending_io_with_live_peers() {
         let mut pipes = NativePipes::new(vec![b'x'; 1024 * 1024], 8, 8).unwrap();
         let peers = pipes
