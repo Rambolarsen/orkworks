@@ -499,16 +499,19 @@ async fn grouped_uninstall_reports_manual_cleanup_for_foreign_copilot_hook() {
 
 #[tokio::test]
 async fn ambiguous_foreign_codex_hooks_are_preserved_on_uninstall() {
-    let dir = tempfile::tempdir().unwrap();
-    git2::Repository::init(dir.path()).unwrap();
-    std::fs::write(dir.path().join(".gitignore"), ".codex/hooks.json\n").unwrap();
-    let hooks = dir.path().join(".codex/hooks.json");
+    let Some(workspace) =
+        isolated_application_workspace("ambiguous_foreign_codex_hooks_are_preserved_on_uninstall")
+            .await
+    else {
+        return;
+    };
+    git2::Repository::init(&workspace).unwrap();
+    std::fs::write(workspace.join(".gitignore"), ".codex/hooks.json\n").unwrap();
+    let hooks = workspace.join(".codex/hooks.json");
     std::fs::create_dir_all(hooks.parent().unwrap()).unwrap();
     let foreign = r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"/path/to/report-harness-event.sh --marker 'orkworks:harness-integration:v2:claude-code'"}]}]}}"#;
     std::fs::write(&hooks, foreign).unwrap();
-    let home = tempfile::tempdir().unwrap();
-    let _fake_home = FakeHome::set(home.path());
-    let state = test_app_state_with_workspace(dir.path());
+    let state = application_fixture_state(&workspace, &["codex"]);
     {
         let mut workspace = state.workspace.lock().unwrap();
         let ws = workspace.as_mut().unwrap();
@@ -1030,18 +1033,22 @@ async fn install_revokes_authority_that_predates_an_unready_hook_repair() {
 
 #[tokio::test]
 async fn unreferenced_cleanup_retains_complete_outcome_for_untracked_target() {
-    let dir = tempfile::tempdir().unwrap();
-    init_git_workspace_with_copilot_settings_ignored(dir.path());
-    let home = tempfile::tempdir().unwrap();
-    let _fake_home = FakeHome::set(home.path());
-    let state = test_app_state_with_workspace(dir.path());
+    let Some(workspace) = isolated_application_workspace(
+        "unreferenced_cleanup_retains_complete_outcome_for_untracked_target",
+    )
+    .await
+    else {
+        return;
+    };
+    init_git_workspace_with_copilot_settings_ignored(&workspace);
+    let state = application_fixture_state(&workspace, &["copilot"]);
     let outcomes = HarnessIntegrationApplication::new(state)
         .reconcile_unreferenced(
             BTreeSet::from([IntegrationKey {
                 adapter_id: "copilot".into(),
                 target_id: "workspace".into(),
             }]),
-            Some(dir.path().to_path_buf()),
+            Some(workspace),
         )
         .await;
 
@@ -1054,13 +1061,16 @@ async fn unreferenced_cleanup_retains_complete_outcome_for_untracked_target() {
     );
 }
 
-#[test]
-fn readiness_is_a_conservative_query_without_revocation() {
-    let dir = tempfile::tempdir().unwrap();
-    init_git_workspace_with_claude_settings_ignored(dir.path());
-    let home = tempfile::tempdir().unwrap();
-    let _fake_home = FakeHome::set(home.path());
-    let state = test_app_state_with_workspace(dir.path());
+#[tokio::test]
+async fn readiness_is_a_conservative_query_without_revocation() {
+    let Some(workspace) =
+        isolated_application_workspace("readiness_is_a_conservative_query_without_revocation")
+            .await
+    else {
+        return;
+    };
+    init_git_workspace_with_claude_settings_ignored(&workspace);
+    let state = application_fixture_state(&workspace, &["claude-code"]);
     let app = HarnessIntegrationApplication::new(state);
 
     assert!(!app.prompt_attention_launch_ready("claude-code", "claude"));
@@ -1068,11 +1078,15 @@ fn readiness_is_a_conservative_query_without_revocation() {
 
 #[tokio::test]
 async fn owned_install_reports_disabled_until_the_harness_is_active() {
-    let dir = tempfile::tempdir().unwrap();
-    init_git_workspace_with_claude_settings_ignored(dir.path());
-    let home = tempfile::tempdir().unwrap();
-    let _fake_home = FakeHome::set(home.path());
-    let state = test_app_state_with_workspace(dir.path());
+    let Some(workspace) = isolated_application_workspace(
+        "owned_install_reports_disabled_until_the_harness_is_active",
+    )
+    .await
+    else {
+        return;
+    };
+    init_git_workspace_with_claude_settings_ignored(&workspace);
+    let state = application_fixture_state(&workspace, &["claude-code"]);
     let app = HarnessIntegrationApplication::new(state.clone());
     app.mutate(IntegrationMutationRequest::Harness {
         harness_id: "claude-code".into(),
