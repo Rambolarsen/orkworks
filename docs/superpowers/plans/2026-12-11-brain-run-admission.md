@@ -178,3 +178,9 @@ and VitePress build, diff/documentation/worktree checks. The generic user-doc
 drift suggestion needs no user guide change: no runtime lane mint, new
 product action or user-visible behavior was enabled. Foreign worktree
 warnings are outside this task.
+
+## Follow-up
+
+The [Brain worker settlement design](../specs/2026-12-12-brain-worker-settlement-design.md)
+traces the blocking-worker, native process and retirement boundaries and
+qualifies the first lifetime case with a synthetic registry and advisory lease.
