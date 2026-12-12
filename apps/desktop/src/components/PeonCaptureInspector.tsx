@@ -19,7 +19,7 @@ function statusText(state: CaptureInspectorState): string {
     case "destinationUnavailable": return "The private export could not be prepared. The capture is still available.";
     case "captureUnavailable": return "The capture could not be exported.";
     case "saved": return "Capture saved.";
-    case "unknown": return "Save could not be confirmed. Check the chosen location.";
+    case "unknown": return "Save could not be confirmed. Check the chosen folder for the export or a temporary copy.";
   }
   switch (state.phase) {
     case "idle": return "Capture one ordinary observation for local evaluation.";

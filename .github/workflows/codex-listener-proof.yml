@@ -115,7 +115,8 @@ jobs:
           for test in \
             exact_private_file_published_only_after_authorization \
             existing_file_or_dangling_symlink_is_never_replaced \
-            collision_at_publication_is_atomic_and_stage_is_cleaned \
+            collision_during_authorization_stops_before_the_packet_write \
+            exclusive_rename_preserves_a_destination_created_after_validation \
             cancellation_drop_and_bounds_leave_no_copy \
             public_directory_and_symlink_parent_refused \
             inherited_acl_and_acl_on_staged_file_are_refused \
@@ -135,6 +136,7 @@ jobs:
           for test in \
             commits_exact_bytes_once_only_after_complete_sequence \
             eof_or_wrong_or_extra_commit_abandons_stage \
+            stage_stays_empty_until_the_worker_validates_commit_and_eof \
             refused_destination_never_accepts_packet \
             malformed_and_oversize_frames_are_refused_without_copy \
             one_deadline_refuses_partial_length_and_commit_without_eof \

@@ -12,7 +12,7 @@ workflow_status: accepted
 **Approval state:** the owner explicitly approved this concrete design on
 2026-12-04 ("go ahead" in response to the implementation approval question).
 Implementation may proceed within scope; activation remains gated by #2174
-and privacy/platform qualification. See [ADR 0131](../../adr/0131-ephemeral-peon-evaluation-capture.md).
+and privacy/platform qualification. See [ADR 0135](../../adr/0135-defer-peon-capture-writes-until-commit.md).
 [#1077](https://github.com/Rambolarsen/orkworks/issues/1077)
 tracks the evidence-quality investigation. The
 [observed-control qualification](../../validation/pr-approval-evidence-qualification.md)
@@ -174,26 +174,28 @@ capture owner's synchronization, this is the linearization point: recheck
 slot identity, currentness and expiry, then atomically consume the exact
 packet. Revocation/expiry that wins first releases it without export bytes.
 If consumption wins, the packet is irreversibly consumed, not yet published.
-Owner-approved local publication amendment (2026-12-11): use a one-shot
-native helper with private main-owned pipes, no inherited credentials, and
-no provider, session, network or capture-read authority. Main preflights the
-owner-selected destination before consumption; the helper holds the verified
-empty private stage and accepts the exact bounded packet after consumption.
-Only after native staging and sync are acknowledged does main revalidate
-local selection/window ownership and synchronously send the final one-shot
-commit signal. That dispatch is the local point of no return: cancellation
-before it closes the pipe without a commit, and the helper fails closed
-on EOF before commit, malformed messages or its own bounded input deadline. Once the
-commit is dispatched, a later local or sidecar lifecycle change cannot
-retract the explicitly authorized owner copy. Native privacy, identity and
-atomic no-clobber checks still apply before rename. A confirmed native
-success is distinct from a missing/ambiguous acknowledgement after commit:
-report the latter content-free as an unknown save outcome, with no retry or
-packet restoration. A cancelled save dialog or refused preflight leaves the
-unexpired preview available; failed or cancelled work after consumption never
-restores it. No implicit export retry. No default path into a repo, app store,
-or sync location; owner chooses the private destination and is warned not
-to share raw captures.
+Under [ADR 0135](../../adr/0135-defer-peon-capture-writes-until-commit.md),
+the one-shot native helper receives its private path and packet over
+main-owned pipes with a cleared environment. Its authority is limited to
+that single local export. The worker preflights an empty stage and returns the exact
+new preflight acknowledgement before main consumes. It retains validated
+packet bytes in memory and acknowledges readiness while the stage is still
+empty. Main then revalidates local selection/window ownership and
+synchronously dispatches the final one-shot commit. The worker accepts a
+single `C` followed by EOF within its input deadline before any packet-byte
+write. Cancellation or invalidation before dispatch closes the pipe.
+After acceptance, the helper rechecks the private empty stage and destination,
+writes and syncs the exact bytes, checks custody and publishes by atomic
+no-clobber rename. The dispatch remains the local point of no return.
+
+A cancelled dialog or refused preflight leaves the unexpired preview
+available. Failure after consume does not restore the capture. A confirmed
+native success requires a complete receipt. An ambiguous postcommit result
+is content-free and unknown, without automatic retry. Save warns that an
+interruption can leave private temporary bytes in the chosen directory.
+Unknown outcomes direct the owner to that folder. The owner manages
+abandoned stages and exported files outside OrkWorks history deletion.
+The owner chooses the private destination and should keep raw captures private.
 
 Armed/preview storage is in-memory only. No session SQLite/JSON metadata,
 replay, recommendations, telemetry, regular logging, crash-report payload or

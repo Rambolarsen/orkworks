@@ -3,12 +3,13 @@ type: Architecture Decision
 title: Keep Peon evaluation capture ephemeral and attempt-bound
 description: Accept one selected-session local capture of an existing authorized output attempt, with no background retention, extra dispatch, or broad authority.
 tags: [orkworks, architecture, peon, privacy, evaluation]
-status: stable
+status: deprecated
+superseded_by: 0135-defer-peon-capture-writes-until-commit.md
 ---
 
 # Keep Peon evaluation capture ephemeral and attempt-bound
 
-- Status: accepted; implementation and activation gated
+- Status: superseded by [ADR 0135](0135-defer-peon-capture-writes-until-commit.md)
 - Deciders: repository owner
 - Date: 2026-12-04
 

@@ -143,7 +143,8 @@ fn marker(output: &mut impl Write, byte: u8) -> io::Result<()> {
 fn execute(input: &mut impl Read, output: &mut impl Write) -> io::Result<()> {
     let target = String::from_utf8(read_frame(input, PATH_LIMIT)?).map_err(|_| unavailable())?;
     let prepared = PreparedExport::prepare(Path::new(&target))?;
-    marker(output, b'P')?;
+    // Legacy clients expect P and close the pipe here, before packet transfer.
+    marker(output, b'Q')?;
 
     let packet = read_frame(input, MAX_PACKET_BYTES)?;
     if std::str::from_utf8(&packet).is_err()
@@ -153,8 +154,8 @@ fn execute(input: &mut impl Read, output: &mut impl Write) -> io::Result<()> {
         return Err(unavailable());
     }
     prepared.publish(&packet, || {
-        // Writer has already synced and verified its complete private stage.
-        // No publication without precisely one explicit C and immediate EOF.
+        // The writer has verified its empty stage. R acknowledges the packet
+        // in memory. No packet write without an explicit C followed by EOF.
         let mut commit = [0];
         marker(output, b'R').is_ok()
             && input.read_exact(&mut commit).is_ok()

@@ -7,7 +7,7 @@ tags: [orkworks, peon, privacy, qualification]
 
 # Peon capture export qualification
 
-[ADR 0131](../adr/0131-ephemeral-peon-evaluation-capture.md) permits one
+[ADR 0135](../adr/0135-defer-peon-capture-writes-until-commit.md) permits one
 owner-confirmed capture of an already authorized Peon output attempt for
 evaluation. The production capture gate is closed. This inventory describes
 the source paths that would handle a capture after qualification. The package
@@ -29,9 +29,14 @@ provider approval, destination and retention rules.
 
 | Data and custody | Trigger and access | Retention and removal |
 | --- | --- | --- |
-| In-memory binding and exact packet. The binding holds workspace, session and runtime identity and grant information. The packet holds prepared rows, parsed candidates, attempt and provider/model metadata, a capture alias, timestamp and digests. | The qualified debug inspector requires an exact live selection and native owner confirmation. Only one newly prepared and authorized output attempt can claim the slot. The privileged desktop process uses the local sidecar API. The selected inspector receives text only on explicit preview. | The arm lasts up to five minutes, including the attempt. The ready packet lasts up to ten minutes after completion. An eight-second continuation lease adds an independent bound, with up to sixteen seconds of remote eligibility after renewal stops if one renewal is in flight. Discard, expiry and relevant lifecycle changes withdraw access. Export consumption releases the slot and moves the exact bytes to desktop main. |
-| Private staging file in the owner-selected destination directory. The worker gets the path and packet over process-local pipes. | Explicit Save preflights a new path before consumption. Staging happens after consume. The macOS worker requires local ownership-enforcing APFS, a directory owned by the current account with mode `0700` and no extended ACL, and a private `0600` stage. | Before commit, ordinary cancellation closes the pipe and allows the worker to clean up. Forced worker termination can interrupt cleanup and leave the staged bytes locally in the selected directory. Application-managed expiry covers the in-memory slot. It provides no expiry or restart sweep for this file. |
+| In-memory binding and exact packet. The binding holds workspace, session and runtime identity and grant information. The packet holds prepared rows, parsed candidates, attempt and provider/model metadata, a capture alias, timestamp and digests. | The qualified debug inspector requires an exact live selection and native owner confirmation. Only one newly prepared and authorized output attempt can claim the slot. The privileged desktop process uses the local sidecar API. The selected inspector receives text only on explicit preview. | The arm lasts up to five minutes, including the attempt. The ready packet lasts up to ten minutes after completion. An eight-second continuation lease adds an independent bound, with up to sixteen seconds of remote eligibility after renewal stops if one renewal is in flight. Discard, expiry and relevant lifecycle changes withdraw access. Export consumption releases the slot and moves exact bytes to desktop main and then to the one-shot worker's memory. |
+| Private staging file in the owner-selected destination directory. The worker gets the path and packet over process-local pipes. | Explicit Save preflights a new path and an empty stage before consumption. Consumed bytes stay in memory until the helper accepts the complete commit. The macOS worker requires local ownership-enforcing APFS, a directory owned by the current account with mode `0700` and no extended ACL, and a private `0600` stage. | Before commit, orderly cancellation closes the pipe and lets the worker remove the empty stage. Forced worker termination can leave an empty stage before commit and partial or complete bytes after commit. The owner manages the selected folder, including any interrupted stage. App-managed expiry covers only the in-memory slot. |
 | Published exact JSON at the owner's selected location. | A complete stage is published by atomic no-clobber rename after the explicit commit. The copy belongs to the current OS account. The owner controls the location, any subsequent sharing and any external copies. | OrkWorks session deletion does not govern this file. The owner can inspect or remove the copy and is responsible for any sharing or downstream retention. If the receipt is lost after commit, the outcome is unknown and the app offers no automatic retry. |
+
+After an interrupted Save, the owner can inspect the chosen folder for the
+intended export and hidden `.orkworks-capture-*.tmp` files. Confirm a file's
+origin before removing it. Treat a leftover stage as sensitive until its
+contents are known.
 
 The capture path excludes its own packet, destination and preview copies
 from routine OrkWorks logs, session history, telemetry and backups by design. This custody model gives no
@@ -65,14 +70,33 @@ env -i ELECTRON_RUN_AS_NODE=1 apps/desktop/release/mac-arm64/OrkWorks.app/Conten
 
 The assertions cover acknowledged exact-byte publication of the original
 private stage, precommit pipe closure and cleanup, and `SIGKILL` of the
-fixture's worker after the stage-ready acknowledgement but before commit.
-The forced-exit case checks the original inode, exact bytes, account ownership,
+fixture's worker after the ready acknowledgement but before commit.
+The forced-exit case checks that the original inode is still empty, plus account ownership,
 single link, `0600` mode, absence of extended ACL entries, and absence of the
 final destination.
 
-## Observed package results
+## Commit-only write package results
 
-On 2026-12-12, all three assertions passed against a locally packaged
+On 2026-12-12, all three cases passed twice with the locally packaged OrkWorks
+0.3.0 arm64 bundle on macOS 27.2.1, using Electron 45.5.0 and embedded Node
+24.22.3. Release signing and notarization were skipped. The source used base
+`41164b33d2199f44076fa73a784a8cf2e529c678` with the reviewed changes under
+`apps/desktop` and `crates/orkworksd`, whose Git binary diff SHA-256 was
+`af32ed56573491509cb8585a6a30bdffc87e0bd05e9330c8b199395c0d0ce1b5`.
+
+- `app.asar` SHA-256 `5f1c9d6cdde101ab444e0de4866c13d66c09981b58339f077027f96661f86a7d`.
+- Bundled `orkworksd` SHA-256 `753bacc0a46986ccbea04ec2ae8d043d18f1c11c0e4bb4742f4d25d43a8fc61d`, matching the release-build worker.
+- Commit published the original stage with the exact synthetic bytes.
+  Precommit pipe closure removed the empty stage. Forced exit after ready
+  left the original private stage at zero bytes, with no final destination.
+- The base desktop client paired with the current release worker and the
+  current desktop client paired with the base worker both refused the
+  path-only preflight. Neither proceeded to packet transfer. Both workers
+  removed their empty stages after the clients closed their input.
+
+## Original package results
+
+On 2026-12-12, all three cases of the original precommit staging fixture passed against a locally packaged
 OrkWorks 0.3.0 app bundle from source
 `9eb2f4adbfe3e3d439c1de0ab5ea96628ad00103`, on macOS 27.2.1 arm64 with
 Electron 45.5.0 and embedded Node 24.22.3. The bundle used the project packaging
@@ -93,5 +117,4 @@ end-to-end evidence. The macOS fixture covers a worker termination at one
 specific boundary. Main-process and OS crashes, release signing and installation,
 and postcommit receipt loss in an installed app require separate evidence.
 Windows export remains unavailable in this source. Production activation
-requires reviewed crash-residue handling, the privacy review above and
-explicit owner approval.
+requires the privacy review above and explicit owner approval.

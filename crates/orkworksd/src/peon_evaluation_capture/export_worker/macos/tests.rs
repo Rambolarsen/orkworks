@@ -45,7 +45,7 @@ fn commits_exact_bytes_once_only_after_complete_sequence() {
     let (dir, path) = destination();
     let (ok, output) = run(request(&path, PACKET, b"C"));
     assert!(ok);
-    assert_eq!(output, b"PRS");
+    assert_eq!(output, b"QRS");
     assert_eq!(fs::read(&path).unwrap(), PACKET);
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 }
@@ -56,9 +56,49 @@ fn eof_or_wrong_or_extra_commit_abandons_stage() {
         let (dir, path) = destination();
         let (ok, output) = run(request(&path, PACKET, tail));
         assert!(!ok);
-        assert_eq!(output, b"PRF");
+        assert_eq!(output, b"QRF");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     }
+}
+
+#[test]
+fn stage_stays_empty_until_the_worker_validates_commit_and_eof() {
+    struct ObserveCommit<'a> {
+        directory: &'a Path,
+        target: &'a Path,
+        input: Cursor<Vec<u8>>,
+        commit_offset: u64,
+        checks: usize,
+    }
+
+    impl Read for ObserveCommit<'_> {
+        fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+            if self.input.position() >= self.commit_offset {
+                assert!(!self.target.exists());
+                let mut entries = fs::read_dir(self.directory).unwrap();
+                let stage = entries.next().unwrap().unwrap();
+                assert!(entries.next().is_none());
+                assert_eq!(stage.metadata().unwrap().len(), 0);
+                self.checks += 1;
+            }
+            self.input.read(bytes)
+        }
+    }
+
+    let (dir, path) = destination();
+    let bytes = request(&path, PACKET, b"CC");
+    let mut input = ObserveCommit {
+        directory: dir.path(),
+        target: &path,
+        commit_offset: (bytes.len() - 2) as u64,
+        input: Cursor::new(bytes),
+        checks: 0,
+    };
+    let mut output = Vec::new();
+    assert!(!serve(&mut input, &mut output));
+    assert_eq!(input.checks, 2); // Read C and then wait for EOF.
+    assert_eq!(output, b"QRF");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
 }
 
 #[test]
@@ -90,13 +130,13 @@ fn malformed_and_oversize_frames_are_refused_without_copy() {
         &[255],
         &vec![b'x'; 65537],
     ] {
-        assert_eq!(run(request(&path, packet, b"C")), (false, b"PF".to_vec()));
+        assert_eq!(run(request(&path, packet, b"C")), (false, b"QF".to_vec()));
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     }
     let mut partial = frame(path.to_str().unwrap().as_bytes());
     partial.extend_from_slice(&100u32.to_be_bytes());
     partial.extend_from_slice(b"{");
-    assert_eq!(run(partial), (false, b"PF".to_vec()));
+    assert_eq!(run(partial), (false, b"QF".to_vec()));
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
 }
 
@@ -127,7 +167,7 @@ fn one_deadline_refuses_partial_length_and_commit_without_eof() {
     // No EOF: keep peer open for the whole worker deadline.
     let mut output = Vec::new();
     assert!(!serve(&mut input, &mut output));
-    assert_eq!(output, b"PRF");
+    assert_eq!(output, b"QRF");
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     drop(peer);
 }
@@ -179,7 +219,7 @@ fn lost_success_receipt_does_not_claim_failure_or_retract_publication() {
         &mut Cursor::new(request(&path, PACKET, b"C")),
         &mut receipt,
     ));
-    assert_eq!(receipt.0, b"PRS"); // Never send F after publication.
+    assert_eq!(receipt.0, b"QRS"); // Never send F after publication.
     assert_eq!(fs::read(&path).unwrap(), PACKET);
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 }
