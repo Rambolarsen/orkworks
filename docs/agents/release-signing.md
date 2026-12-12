@@ -248,6 +248,58 @@ the trusted certificates, Apple membership/API key, and matching native
 runners. Record the workflow run URL and the pass/fail result of each platform
 gate without copying secret values into the report.
 
+### Fresh macOS DMG installation smoke
+
+Run this report-only check on a signed Apple Silicon release candidate. The
+release job verifies the bundles and runs packaged privacy recovery. The
+manual check exercises Finder launch and workspace startup from the installed
+app under a fresh user profile.
+
+1. Select the DMG and `SHA256SUMS.txt` from the same source. Use the
+   `release-mac-arm64` artifact of the exact release run or the assets of the
+   corresponding GitHub Release. Record the run URL, frozen source SHA, and
+   artifact or release URL. Note the run attempt or release tag, as applicable.
+   Run `shasum -a 256 "$DMG_PATH"` and compare the result with the entry for
+   the exact DMG filename in the manifest. Stop if provenance is missing or
+   the digest differs.
+2. Use a disposable Apple Silicon Mac or macOS account with no previous
+   OrkWorks installation or state available to that account and no running
+   OrkWorks or sidecar processes. Download through the normal macOS browser
+   flow so the downloaded candidate receives quarantine. Keep quarantine and
+   Gatekeeper enabled. Mount the DMG in Finder, copy `OrkWorks.app` into an
+   Applications folder, and eject the DMG. Run the macOS commands above
+   against that installed app and its bundled sidecar. Stop if any check fails.
+3. Open the installed app in Finder. After any standard first-open
+   confirmation, allow up to 60 seconds for the workspace picker or main app
+   window to appear. Record a Gatekeeper rejection as a failure. If launching
+   requires a security override, end the attempt.
+4. Open a new empty workspace folder in the app. Within 60 seconds of
+   confirming the selection, verify the workspace opens and that the running
+   `orkworksd` is a child of the installed app's main process. Find the
+   process IDs in Activity Monitor, then use
+   `ps -ww -p "$APP_PID,$SIDECAR_PID" -o pid=,ppid=,comm=` to record the
+   executable paths and confirm that the sidecar's parent PID is the app's
+   PID. The sidecar executable must be
+   `Contents/Resources/orkworksd` inside the installed bundle. Record the
+   observation before quitting OrkWorks normally.
+
+Attach a receipt to [the qualification issue](https://github.com/Rambolarsen/orkworks/issues/3357).
+Record the observation date, macOS version/build and architecture, clean
+profile setup, DMG filename and SHA-256, expected checksum and manifest source,
+and the release-run identity from step 1. Record separate outcomes for the
+digest match, each native trust check, first launch, workspace load, and
+bundled sidecar startup. Include elapsed times for launch and workspace
+startup, plus the process evidence with local account names redacted.
+
+Use `passed` only when every gate has supporting evidence. Use `failed` for
+an observed rejection, digest mismatch, wrong executable or parent, or a
+launch or workspace startup that times out during the attempt. Use
+`incomplete` when the candidate, clean environment, or a required observation
+is missing. Partial evidence, including a window opening without process
+evidence, leaves the result incomplete. Record any optional pilot provider
+sign-in separately. This receipt is advisory and leaves the release workflow's
+publication gates in effect.
+
 ## Nightly dispatch and validation
 
 Scheduled and manual runs share the `nightly-release` concurrency group.
