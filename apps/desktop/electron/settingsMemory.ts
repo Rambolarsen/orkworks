@@ -809,10 +809,7 @@ function defaultSettings(): AppSettings {
 }
 
 function hotkeyOrDefault(value: unknown, fallback: string): string {
-  if (typeof value !== "string") return fallback;
-  const trimmed = value.trim();
-  if (!trimmed) return fallback;
-  return acceleratorSyntaxError(trimmed) ? fallback : trimmed;
+  return optionalHotkeyOrNull(value) ?? fallback;
 }
 
 function optionalHotkeyOrNull(value: unknown): string | null {
@@ -866,30 +863,8 @@ function sanitizeDuplicateHotkeys(hotkeys: HotkeySettings): HotkeySettings {
   return next;
 }
 
-function resetHotkeyToDefault(hotkeys: HotkeySettings, action: HotkeyAction): void {
-  switch (action) {
-    case "newSession":
-      hotkeys.newSession = DEFAULT_HOTKEYS.newSession;
-      return;
-    case "toggleSessionsPanel":
-      hotkeys.toggleSessionsPanel = DEFAULT_HOTKEYS.toggleSessionsPanel;
-      return;
-    case "toggleDetailPanel":
-      hotkeys.toggleDetailPanel = DEFAULT_HOTKEYS.toggleDetailPanel;
-      return;
-    case "toggleTerminalPanel":
-      hotkeys.toggleTerminalPanel = DEFAULT_HOTKEYS.toggleTerminalPanel;
-      return;
-    case "toggleRecommendationsPanel":
-      hotkeys.toggleRecommendationsPanel = DEFAULT_HOTKEYS.toggleRecommendationsPanel;
-      return;
-    case "resetLayout":
-      hotkeys.resetLayout = DEFAULT_HOTKEYS.resetLayout;
-      return;
-    case "jumpToSession":
-      hotkeys.jumpToSession = DEFAULT_HOTKEYS.jumpToSession;
-      return;
-  }
+function resetHotkeyToDefault<Action extends HotkeyAction>(hotkeys: HotkeySettings, action: Action): void {
+  hotkeys[action] = DEFAULT_HOTKEYS[action];
 }
 
 function addError(errors: HotkeyValidationErrors, action: HotkeyAction, message: string): void {
