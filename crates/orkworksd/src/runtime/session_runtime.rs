@@ -10022,7 +10022,8 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
             program: "/bin/sh".into(),
             args: vec![
                 "-c".into(),
-                format!("stty size > {}", output_path.display()),
+                // The parent uses the final path as a readiness signal.
+                "stty size > pty-size.tmp && mv pty-size.tmp pty-size.txt".into(),
             ],
             cwd: dir.path().display().to_string(),
         };
