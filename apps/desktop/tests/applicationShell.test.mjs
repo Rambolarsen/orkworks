@@ -1581,11 +1581,17 @@ if (process.versions.electron) {
         await clickCapture("Export exact capture");
         await waitFor('!document.querySelector(".peon-capture-preview") && fixture.captureEvents.at(-1)==="save"');
         await evaluate('fixture.finishCaptureSave("cancelled")');
-        await waitFor('[...document.querySelectorAll(".peon-capture-inspector button")].some(button=>button.textContent==="Preview capture")');
+        await waitFor('document.querySelector(".peon-capture-inspector [role=status]")?.textContent==="Export cancelled. The capture is still available."');
         await clickCapture("Preview capture");
         await waitFor('document.querySelector(".peon-capture-preview")');
         await clickCapture("Export exact capture");
         await waitFor('fixture.captureEvents.filter(event=>event==="save").length===2');
+        await evaluate('fixture.finishCaptureSave("destinationUnavailable")');
+        await waitFor('document.querySelector(".peon-capture-inspector [role=status]")?.textContent==="The private export could not be prepared. The capture is still available."');
+        await clickCapture("Preview capture");
+        await waitFor('document.querySelector(".peon-capture-preview")');
+        await clickCapture("Export exact capture");
+        await waitFor('fixture.captureEvents.filter(event=>event==="save").length===3');
         await evaluate('fixture.finishCaptureSave("unknown")');
         await waitFor('document.querySelector(".peon-capture-inspector [role=status]")?.textContent==="Save could not be confirmed. Check the chosen location."');
         assert.equal(await evaluate('[...document.querySelectorAll(".peon-capture-inspector button")].some(button=>button.textContent==="Export exact capture")'), false);

@@ -14,7 +14,8 @@ const unavailableReasons: Record<string, string> = {
 
 function statusText(state: CaptureInspectorState): string {
   switch (state.saveResult) {
-    case "destinationUnavailable": return "Choose an unused filename in an existing private folder.";
+    case "cancelled": return "Export cancelled. The capture is still available.";
+    case "destinationUnavailable": return "The private export could not be prepared. The capture is still available.";
     case "captureUnavailable": return "The capture could not be exported.";
     case "saved": return "Capture saved.";
     case "unknown": return "Save could not be confirmed. Check the chosen location.";
