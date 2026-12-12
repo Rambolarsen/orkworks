@@ -66,7 +66,7 @@ export default function SessionJumpPicker({ sessions, recentIds, harnesses, filt
       </p>
       <input ref={inputRef} type="search" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-label="Search sessions" aria-controls="session-jump-results" aria-describedby="session-jump-scope"
         aria-activedescendant={highlighted ? `session-jump-${highlighted.id}` : undefined}
-        placeholder="Search by title, branch, or worktree"
+        placeholder="Title, branch, or worktree"
         value={query} onChange={event => { setQuery(event.target.value); setHighlightedId(null); }}
         onKeyDown={event => {
           if (event.nativeEvent.isComposing) return;
