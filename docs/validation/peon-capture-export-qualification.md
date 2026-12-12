@@ -216,6 +216,114 @@ An unconfigured invocation exited with code 1. The configured restart and
 real native Save smoke tests both passed. The same four compiled modules
 and worker bytes matched the ordinary archive.
 
+## Signed macOS install and manual upgrade
+
+Start with the release runbook's fresh DMG smoke. It covers the release
+checksum, native trust checks, Finder launch and bundled sidecar startup in a
+disposable Apple Silicon macOS account. Record the exact release run and
+attempt or tag, source SHA and asset digest.
+[Fresh DMG smoke procedure](../agents/release-signing.md#fresh-macos-dmg-installation-smoke)
+
+The candidate's frozen source must include the native Save fixture change.
+Check ancestry from the repository with
+`git merge-base --is-ancestor 48e8b8e1a371bb7c4311fb844ba38043d2484d6c "$CANDIDATE_SHA"`.
+[Native Save prerequisite commit](https://github.com/Rambolarsen/orkworks/commit/48e8b8e1a371bb7c4311fb844ba38043d2484d6c)
+
+1. In a separate disposable account or clean VM snapshot, verify and install
+   the earlier trusted DMG through the same procedure. Record the baseline
+   artifact and trust outcomes alongside the candidate. Use an earlier build
+   in the intended release channel. A missing or unverified baseline leaves
+   the upgrade incomplete.
+2. Open a disposable workspace with the baseline and save a distinctive
+   benign setting supported by both builds, such as the appearance theme.
+   Confirm the setting survives a baseline relaunch, then quit normally.
+   Use an account without coding-tool sessions or real provider credentials.
+3. Replace the test installation with the candidate from its verified DMG,
+   keeping the same test account, app location and workspace. Repeat the
+   installed app and sidecar trust checks. Launch from Finder and confirm the
+   recorded setting is retained, the fixture workspace opens, and the
+   running sidecar belongs to the candidate installation. Check in provider
+   privacy settings that Peon has no approval. Repeat the state and process
+   checks after a normal quit and relaunch. Use the archive check below for
+   evidence that capture remains disabled after the upgrade.
+
+After quitting the installed candidate, check its archive and exercise its
+bundled export worker with the source-matched synthetic fixture. Run from the
+checkout of the release's frozen source. Set `APP_PATH` to the installed
+`OrkWorks.app` in the disposable account. Stop if a check fails.
+
+```sh
+(
+  set -eu
+  resources="${APP_PATH:?Set APP_PATH to the installed OrkWorks.app}/Contents/Resources"
+  app_binary="$APP_PATH/Contents/MacOS/OrkWorks"
+  shasum -a 256 "$resources/app.asar" "$resources/orkworksd"
+  env -i ELECTRON_RUN_AS_NODE=1 "$app_binary" - <<'NODE'
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const archive = path.resolve(path.dirname(process.execPath), "../Resources/app.asar");
+const manifest = JSON.parse(fs.readFileSync(path.join(archive, "package.json"), "utf8"));
+assert.equal(manifest.main, "dist-electron/main.js");
+const main = fs.readFileSync(path.join(archive, manifest.main), "utf8");
+assert.match(main, /qualified: \(\) => false,/);
+for (const file of [
+  "peonSaveQualification.cjs",
+  "peonSaveQualification.html",
+  "peonSaveQualificationRenderer.js",
+]) {
+  assert.equal(fs.existsSync(path.join(archive, "dist-electron", file)), false, file);
+}
+console.log("Production entrypoint, closed capture gate and fixture exclusion verified");
+NODE
+  env -i ELECTRON_RUN_AS_NODE=1 "$app_binary" \
+    "$PWD/apps/desktop/tests/fixtures/privateCaptureExportPackaged.cjs"
+)
+```
+
+The archive check inspects the packaged production entrypoint without
+executing it. If the gate's source form changes, review the compiled
+`installPeonCaptureIpc` registration and update the assertion before using
+it as evidence. The worker fixture uses synthetic bytes and exercises exact
+publication, precommit pipe closure and forced worker exit with an empty
+stage. It runs outside the desktop profile. The release job's packaged
+privacy recovery receipt covers the provider authority store using one
+packaged build and a synthetic provider. Keep that receipt alongside the
+actual two-build upgrade and capture worker results.
+[Release verification](../agents/release-signing.md#verification-evidence)
+
+Record fresh install, upgrade and archive/worker outcomes on issue #1077.
+Include macOS version and architecture, artifact identities and hashes,
+pre- and post-upgrade observations, and any missing checks. Keep files and
+logs with synthetic content in the disposable account. An incomplete
+observation leaves its corresponding gate open.
+[Issue #1077](https://github.com/Rambolarsen/orkworks/issues/1077)
+
+### Local artifact rehearsal
+
+On 2026-12-12, the archive and worker commands passed on macOS 27.2.1 arm64
+with a locally packaged OrkWorks 0.3.0 bundle. The bundle used Electron
+45.5.0 and embedded Node 24.22.3. Release signing and notarization were
+skipped. The source was
+`d74d12570b85e1d54465ded33e78378fe88e38c7`.
+
+- `app.asar` SHA-256
+  `c2a648555336909aeeddfbfdbaa751525b496d6b958f1d814f265e47d262b7b0`.
+  The production entrypoint had the closed capture gate and excluded the
+  three native Save fixture files.
+- Bundled `orkworksd` SHA-256
+  `0a604a076e018e0d371387acf5db94db67acf85062067d95d5135c744696ef20`.
+  It matched the optimized vendored sidecar build. All three worker cases
+  passed, including forced exit with an empty stage and no export.
+- The packaged privacy fixture passed fresh authority-store startup,
+  recovery from an invalid primary, recovery from a missing primary,
+  preservation of a grant on ordinary startup, and global revocation. Its
+  loopback provider recorded one explicit setup probe and zero unapproved
+  generation requests.
+
+The rehearsal ran the artifact checks against a single local bundle.
+The signed DMG launch and two-build upgrade are pending.
+
 ## Qualification still required
 
 The qualification app used a synthetic runtime and capture source, a
