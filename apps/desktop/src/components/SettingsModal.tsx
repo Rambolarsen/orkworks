@@ -86,7 +86,8 @@ const hotkeyRows: Array<{ action: HotkeyAction; label: string; optional?: boolea
 
 function renderHotkeyValue(accelerator: string | null) {
   if (accelerator === null) return "Unset";
-  const { visible, spoken } = formatHotkeyLabel(accelerator, window.orkworks.platform);
+  const platform = typeof window === "undefined" ? undefined : window.orkworks?.platform;
+  const { visible, spoken } = formatHotkeyLabel(accelerator, platform);
   return (
     <>
       <span aria-hidden="true">{visible}</span>
