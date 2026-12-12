@@ -540,6 +540,13 @@ export function settingsWithHotkeys(baseSettings: AppSettings, hotkeys: unknown)
 
 export function normalizeHotkeys(value: unknown): HotkeySettings {
   const source = value && typeof value === "object" ? (value as Partial<HotkeySettings>) : {};
+  const savedJumpShortcut = source.jumpToSession;
+  const jumpDefault = DEFAULT_HOTKEYS.jumpToSession!;
+  const canonicalJumpDefault = canonicalAccelerator(jumpDefault);
+  const useJumpDefault = savedJumpShortcut === undefined && !Object.entries(source).some(
+    ([action, shortcut]) => action !== "jumpToSession" && typeof shortcut === "string"
+      && canonicalAccelerator(shortcut) === canonicalJumpDefault,
+  );
   const hotkeys: HotkeySettings = {
     newSession: hotkeyOrDefault(source.newSession, DEFAULT_HOTKEYS.newSession),
     toggleSessionsPanel: hotkeyOrDefault(source.toggleSessionsPanel, DEFAULT_HOTKEYS.toggleSessionsPanel),
@@ -550,10 +557,7 @@ export function normalizeHotkeys(value: unknown): HotkeySettings {
       DEFAULT_HOTKEYS.toggleRecommendationsPanel,
     ),
     resetLayout: optionalHotkeyOrNull(source.resetLayout),
-    jumpToSession: source.jumpToSession === undefined
-      ? (Object.entries(source).some(([key, value]) => key !== "jumpToSession" && typeof value === "string"
-        && canonicalAccelerator(value.trim()) === canonicalAccelerator(DEFAULT_HOTKEYS.jumpToSession!)) ? null : DEFAULT_HOTKEYS.jumpToSession)
-      : optionalHotkeyOrNull(source.jumpToSession),
+    jumpToSession: useJumpDefault ? jumpDefault : optionalHotkeyOrNull(savedJumpShortcut),
   };
   return sanitizeDuplicateHotkeys(hotkeys);
 }
