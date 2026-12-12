@@ -437,6 +437,14 @@ may correct a user-authored head only under its fresh assignment-bound capabilit
 and exact head CAS; each version keeps its own author, without promoting user
 content to child evidence or vice versa.
 
+**First report and natural exit.** Apply the [accepted cutoff](2026-11-30-first-research-report-cutoff-design.md#accepted-natural-exit-cutoff)
+only to the first child submission for one retained-file research task and
+one local collection. After steps 1–4, order final authorization of the exact
+candidate against waiter closure for its launch generation. Closure first
+denies the write. If authorization wins, only that candidate may finish step 5
+after natural exit. Closure bars new requests and retries and suppresses stale
+delivery. Corrections and user submissions follow their existing rules.
+
 **Acceptance order and retry.** Serialize against runtime revocation, namespace
 rotation, run/task mutations and all publishers for the stream:
 

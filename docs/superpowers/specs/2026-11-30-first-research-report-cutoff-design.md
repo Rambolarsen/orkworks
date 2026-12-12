@@ -1,13 +1,45 @@
 ---
 type: Design Proposal
 title: First research report cutoff qualification
-description: Proposed evidence for joining current child authority and original ordinary-session lineage to one durable first research report acceptance.
+description: Accepted natural-exit cutoff for one first research report and the evidence required for durable publication.
 tags: [orkworks, research, orchestration, qualification]
 status: draft
-workflow_status: proposed-for-scoped-owner-review
+workflow_status: natural-exit-cutoff-accepted-qualification-pending
 ---
 
 # First research report cutoff qualification
+
+## Accepted natural exit cutoff
+
+On 2026-12-12 the owner selected the recommended alternative from
+[PR #3316](https://github.com/Rambolarsen/orkworks/pull/3316) for the first
+child report of one retained-file research task with one local collection.
+The [four rules below](#decision-for-one-retained-file-first-report) govern
+this case. They supersede the earlier requirement to prove physical liveness
+through commit **only for natural exit**. The strict timelines below explain
+the original qualification problem.
+
+The ordinary owner orders final authorization against waiter closure for the
+same launch generation. A process can exit before the waiter records closure.
+The owner accepts that a still-valid capability can be used in this interval,
+which has no proven time bound. Delay in the driver receiving the exit event
+after closure can never extend authority.
+
+| Order to exercise | Expected evidence |
+| --- | --- |
+| Request queued → waiter closes → final authorization | Deny before writing, even with the driver paused. A retry after closure fails before receipt lookup. |
+| Natural exit → waiter paused → final authorization → waiter closes | Only the exact authorized candidate may settle if all independent checks hold. Record the observation delay separately from the authorization order. |
+| Final authorization → natural exit observed → commit | Allow one complete outcome. Suppress stale delivery. A competing first request cannot share the authorization. |
+| Final authorization → explicit stop, cancellation or resume before commit | Deny the captured publication. Require proof of zero report effects. An indistinguishable exit cause disqualifies the route. |
+| Crash during settlement | Recover the complete original outcome or proven rollback. While uncertain, retain the owner and capacity and fence dependent work. Restart cannot recreate authorization. |
+
+For each order, inspect the report, head, receipt and derived effects together.
+Exercise a changed header or newer bridge as a denial even when authorization
+won. Ordinary stop and end must proceed while publication is stalled.
+These are qualification criteria. Gate 2 remains **Investigate** pending
+the original lineage, independent revocation and storage proofs.
+
+## Original qualification scope
 
 This proposal addresses [the remaining first-report qualification decision](../../validation/first-report-producer-contract.md#first-report-readiness-on-current-main)
 for [#1689](https://github.com/Rambolarsen/orkworks/issues/1689) and
@@ -40,6 +72,12 @@ retry can return only its original receipt, before live CAS, without another
 publication. Revoked authority denies before lookup.
 
 ## Publication order to qualify
+
+Apply the [natural-exit amendment](#accepted-natural-exit-cutoff) to step 2
+and the child-end cases in the evidence table. For that case, substitute
+waiter closure versus final authorization for physical exit versus durable
+publication. The ordinary owner must still prove every other lifecycle fence
+through the durable outcome.
 
 1. Capture the hierarchy owner’s current header H and the internally resolved
    read set, including typed authority, the ordinary owner’s exact
@@ -100,8 +138,8 @@ out of the record.
 
 ## Owner decision
 
-Approve this evidence boundary for the one retained-file first-report case
-before constructing a qualification plan. A later plan must name an exact
+The original evidence request and its disposition are recorded below.
+A route-specific qualification plan must name an exact
 supported child route, the ordinary and hierarchy evidence owners, the race and
 recovery controls, and the finite execution and retention budget. The
 [physical profile boundary](2026-11-24-research-physical-profile-design.md#scoped-owner-acceptance--2026-11-24)
@@ -196,12 +234,12 @@ rules out waiting for hierarchy storage on that path.
 
 ### Decision for one retained-file first report
 
-**Keep strict ordering.** Require proof of actual child liveness through
+**Earlier strict option.** Require proof of actual child liveness through
 durable publication. With only the observed channel, refuse before writing.
 Revisit this route if an owner can demonstrate ordering for all three cases
 without delaying ordinary stop or end.
 
-**Proposed alternative for owner review.** Let the ordinary owner order
+**Accepted natural-exit rule.** Let the ordinary owner order
 one final authorization against its first observed exit for that exact launch
 generation. This changes the guarantee in both of the first two rows. A child
 may have exited before authorization if the waiter has yet to record it.
@@ -240,7 +278,6 @@ explicit stop during storage I/O, and crash on each side of commit. A delayed
 receiver alone must never extend authority after waiter closure. Check the
 owner's persisted effects even when the caller received no response.
 
-This alternative is pending owner review. The strict rule governs until an
-accepted amendment reconciles the preparation and command contracts. Gate 2
-remains **Investigate**. The ordinary lineage source, qualified storage owner
-and independent revocation proofs are still required.
+The [preparation contract](2026-10-04-orchestrator-preparation-design.md#authenticated-report-submission)
+and [command contract](2026-11-23-research-command-proof-design.md#capture-derive-and-revalidate-one-complete-outcome)
+apply this decision at final authorization and settlement respectively.
