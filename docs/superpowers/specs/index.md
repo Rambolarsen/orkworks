@@ -8,6 +8,8 @@ Dated design records; these do not establish current product behavior.
 
 ## Documents
 
+- [Brain worker settlement and workspace custody](2026-12-12-brain-worker-settlement-design.md) — Proposed ownership through worker settlement, with a synthetic registry and workspace lease witness for #2173.
+
 - [Explicit Brain report expiry and recovery](2026-12-11-brain-report-expiry-recovery-design.md) — Proposed one-shot transaction, fenced custody, durable receipt and restore admission for #2173; owner accepted non-destructive prerequisites only; mutation and activation remain gated.
 
 - [Windows Brain retention preview qualification](2026-12-11-windows-brain-retention-preview-design.md) — Native x64 graph-writer sharing witness blocked; preserve Windows unavailability and require a revised design.

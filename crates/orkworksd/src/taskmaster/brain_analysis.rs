@@ -4068,6 +4068,154 @@ mod tests {
         assert!(extract_claude_output(&claude_err).is_err());
     }
 
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    async fn witness_blocking_worker_custody(worker_retains_custody: bool) {
+        use crate::workspace_runtime::WorkspaceLease;
+
+        const FIXTURE_WAIT: Duration = Duration::from_secs(15);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("repo");
+        fs::create_dir(&path).unwrap();
+        let state = test_state(&path);
+        let (root, instance_id, worker_lease) = {
+            let mut workspace = state.workspace.lock().unwrap();
+            let selected = workspace.as_mut().unwrap();
+            let root = selected.metadata.root_path();
+            let lease = Arc::new(WorkspaceLease::acquire(&root).unwrap());
+            let worker_lease = worker_retains_custody.then(|| lease.clone());
+            selected.lease = Some(lease);
+            (
+                root,
+                selected.workflow_observations.instance_id(),
+                worker_lease,
+            )
+        };
+        let manager = &state.brain_analysis;
+        let generation = manager.retention_preview_generation(&path, &root).unwrap();
+        let assert_lease_held = || {
+            let Err(error) = WorkspaceLease::acquire(&root) else {
+                panic!("a competing handle acquired the workspace lease");
+            };
+            assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+        };
+        assert_lease_held();
+
+        let active = Arc::new(ActiveRun::new(
+            BrainAnalysisRunRecord {
+                id: "brain-run-settlement-fixture".into(),
+                state: BrainAnalysisRunState::Running,
+                is_manual: true,
+                provider: "codex".into(),
+                model: "synthetic".into(),
+                reasoning_effort: None,
+                started_at: now_iso(),
+                completed_at: None,
+                error: None,
+                blocked_reason: None,
+                snapshot_id: None,
+            },
+            path.clone(),
+            instance_id,
+            root.clone(),
+        ));
+        let key = workspace_key(&path);
+        {
+            let mut registry = manager.runs.lock().unwrap();
+            registry.active.insert(key.clone(), active.clone());
+            registry.in_flight.push(active.clone());
+        }
+        let guard = Arc::new(ActiveRunGuard {
+            state: state.clone(),
+            workspace_key: key,
+            active: active.clone(),
+        });
+        let worker_custody = worker_lease.map(|lease| (lease, guard.clone()));
+
+        let (started, worker_started) = tokio::sync::oneshot::channel();
+        let (release, worker_release) = std::sync::mpsc::channel();
+        let (done, mut worker_done) = tokio::sync::oneshot::channel();
+        let outer = tokio::spawn(async move {
+            let _guard = guard;
+            tokio::task::spawn_blocking(move || {
+                let _ = started.send(());
+                // A dropped sender also frees the worker if an assertion fails.
+                let _ = worker_release.recv();
+                if let Some((lease, guard)) = worker_custody {
+                    drop(lease);
+                    drop(guard);
+                }
+                let _ = done.send(());
+            })
+            .await
+            .unwrap();
+        });
+        tokio::time::timeout(FIXTURE_WAIT, worker_started)
+            .await
+            .expect("blocking worker did not start")
+            .unwrap();
+        assert_eq!(manager.retention_preview_generation(&path, &root), None);
+        outer.abort();
+        assert!(outer.await.unwrap_err().is_cancelled());
+
+        // Mirror shutdown's take, cancel-and-drain, drop order on the fixture.
+        let retiring_state = state.clone();
+        let retirement = tokio::task::spawn_blocking(move || {
+            let retired = retiring_state.workspace.lock().unwrap().take().unwrap();
+            retiring_state
+                .brain_analysis
+                .cancel_and_drain(&retired.path, retired.workflow_observations.instance_id());
+            drop(retired);
+        });
+        tokio::time::timeout(FIXTURE_WAIT, retirement)
+            .await
+            .expect("workspace retirement did not return")
+            .unwrap();
+        assert!(state.workspace.lock().unwrap().is_none());
+        assert_eq!(
+            worker_done.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        );
+
+        let finished = || *active.finished.0.lock().unwrap();
+        if worker_retains_custody {
+            assert!(active.is_cancelled());
+            assert!(!finished());
+            assert_eq!(manager.retention_preview_generation(&path, &root), None);
+            assert_lease_held();
+        } else {
+            assert!(!active.is_cancelled());
+            assert!(finished());
+            assert_eq!(
+                manager.retention_preview_generation(&path, &root),
+                Some(generation)
+            );
+            drop(WorkspaceLease::acquire(&root).expect("retirement released the lease early"));
+        }
+        release.send(()).unwrap();
+        tokio::time::timeout(FIXTURE_WAIT, worker_done)
+            .await
+            .expect("blocking worker did not settle")
+            .unwrap();
+        assert!(finished());
+        assert_eq!(
+            manager.retention_preview_generation(&path, &root),
+            Some(generation)
+        );
+        drop(WorkspaceLease::acquire(&root).expect("worker settled and released the lease"));
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test(flavor = "current_thread")]
+    async fn retention_worker_settlement_outer_guard_releases_before_blocking_worker() {
+        witness_blocking_worker_custody(false).await;
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test(flavor = "current_thread")]
+    async fn retention_worker_settlement_worker_owned_guard_and_lease_hold_until_release() {
+        witness_blocking_worker_custody(true).await;
+    }
+
     #[tokio::test]
     async fn sticky_cancel_watch_and_terminal_lock_prevent_lost_wakeups_and_overwrites() {
         let dir = tempfile::tempdir().unwrap();
