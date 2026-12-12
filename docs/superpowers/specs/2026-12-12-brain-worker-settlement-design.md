@@ -212,3 +212,98 @@ tests and 30 focused retention tests passed.
 
 Independent source review found no actionable issue in Rust diff SHA-256
 `ca9356da545d7f8658dd8dd57d12cf3097345fb77edbddbac8e662de27cf55b7`.
+
+## Native dispatch proposal for owner review
+
+The next implementation decision is the lifetime of the native invocation
+between submission and confirmed process and stream cleanup. This proposal
+uses source at `d38091c13e451876a3c556b70405ed40f342560a`.
+[Scoped claim](https://github.com/Rambolarsen/orkworks/issues/2173#issuecomment-7658205702)
+
+### Source findings
+
+- `execute_cli_invocation` submits privacy-controlled spawn to a blocking
+  worker after a cancellation check. The worker returns a bare child to
+  the outer task. Registration of the Unix group or Windows Job happens
+  afterward. Losing the join can lose that registration and drop the
+  outer task's lease guard while the spawn worker is still entering the
+  existing authorization fences.
+- On Windows, `ProcessJob::attach_and_resume_raw` assigns the suspended
+  process, runs its callback, and calls `ResumeThread` after the callback
+  returns. The callback's run-control lock therefore ends before resume.
+  A replacement design needs a cancellation decision spanning actual
+  resume, with retained process and Job handles on attachment failure.
+- `kill_and_reap_child` and `abort_cli_stream_tasks` discard cleanup errors
+  and elapsed waits. Success waits for the leader and inherited streams.
+  Descendants can close or redirect their descriptors and remain alive.
+  On Unix, the current process group is a signal target. The inspected
+  launch path establishes no containment for descendants that leave it.
+
+### Proposed ownership and outcomes
+
+- Start a supervisor for the admitted invocation. The run's guard and
+  lease travel with the supervisor, and cancellation of an awaiting caller
+  does not abort that supervisor. Register the owner before any spawn is
+  queued. The spawn worker retains a share of custody until the supervisor
+  accepts the owned child and streams. If the result is refused or the
+  receiver closes, cleanup stays with the registered spawn owner. The
+  supervisor passes custody to the existing publication worker after
+  verified native settlement.
+- Keep executable resolution outside the send fence where current code
+  does. Use the existing taskmaster admission receipt for route and grant
+  authority around the actual start. Inside admission acquire run control
+  for the final cancellation check and start decision. On Unix hold it
+  across spawn and recording the owned child. On Windows retain the
+  suspended child before attachment and hold the same run-control decision
+  across identity check and resume. A cancel that wins prevents start.
+  If start wins, the supervisor observes cancellation and drives cleanup
+  of the exact owned process. Release authority and control before
+  waiting, reading streams, or reaping.
+- Track no child, live child, and settled child explicitly. Reap the leader
+  with the retained child handle, settle or close all owned streams, and
+  confirm the applicable containment unit is empty. A timeout or
+  failed termination request can return an incomplete foreground result
+  while a supervised cleanup owner still holds custody. When positive
+  settlement cannot be established, leave the invocation unavailable for
+  expiry and re-admission of its retired root. Define the recovery and
+  shutdown disposition before enabling that behavior in production.
+- Qualify platforms independently. Windows must prove actual Job emptiness
+  with the retained Job handle, including a leader that exits first and a
+  child that failed before Job assignment. macOS and Linux need separate
+  evidence for the supported ownership boundary, including a descendant
+  that redirects pipes and one that leaves the original group. A leader
+  wait or group signal alone leaves tree settlement unqualified. Retain
+  current platform behavior while the relevant ownership evidence is open.
+
+### First qualification and implementation gates
+
+1. Add a test-only witness at actual privacy-controlled spawn on the
+   harmless registered CLI fixture. Pause the worker before admission and
+   abort its real waiter. Measure whether the admitted run and lease are
+   still held. Run cancellation while the instance remains selected so
+   route change cannot mask late launch. Test retirement separately with
+   the workspace removed and its lease dropped while the worker is paused.
+   Capture a launch marker, and give the test its own cleanup handle and
+   deadline for the harmless child in case the implementation loses it.
+2. Test a second pause after the child exists but before handoff, with the
+   child and cleanup owner witnessed independently. Check both cancellation
+   orders, exact report and graph preservation on refusal, registry and
+   real lease contention during cleanup, and release after settlement.
+   Include an ordinary success case through publication.
+3. Before production adoption, review the demonstrated platform boundary
+   and amend ADR 0052 for the supervisor's lease lifetime. Repeat under
+   attachment, resume, wait, stream and containment failures. Re-run the
+   focused privacy dispatch tests and full repository verifier. Require an
+   explicit owner decision on a platform-specific native implementation
+   based on that evidence. Coordinated shutdown, same-path adoption, and
+   cancellation report persistence still have their own gates.
+
+### Plan disposition
+
+Ready for owner review of the test-only native qualification. Source
+inspection establishes the handoff and resume boundaries. Recovery from
+runtime shutdown and reliable Unix descendant ownership are still open,
+so the production decision remains pending. The fixture is confined to
+temporary synthetic processes and state. A production supervisor would
+affect runtime and privacy dispatch, and its rollback and recovery cannot
+be rated until platform qualification runs.
