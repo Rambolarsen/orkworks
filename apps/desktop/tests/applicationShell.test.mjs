@@ -1035,6 +1035,20 @@ if (process.versions.electron) {
           && Math.max(narrowHeader.title.right, narrowHeader.shortcut.right) <= narrowHeader.close.left
           && narrowHeader.close.right <= narrowHeader.dialogRight,
         'the shortcut wraps below the title and Close stays visible at a narrower width');
+        const narrowPlaceholder = await evaluate(`(() => {
+          const input = document.querySelector(".session-jump-dialog input[role=combobox]");
+          const { paddingLeft, paddingRight } = getComputedStyle(input);
+          const canvas = document.createElement("canvas").getContext("2d");
+          canvas.font = getComputedStyle(input, "::placeholder").font;
+          return {
+            text: input.placeholder,
+            width: canvas.measureText(input.placeholder).width,
+            available: input.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight),
+          };
+        })()`);
+        assert.ok(narrowPlaceholder.width <= narrowPlaceholder.available,
+          'the complete search placeholder fits inside the narrow field at 200% zoom');
+        assert.equal(narrowPlaceholder.text, 'Title, branch, or worktree');
         await captureReplay('jump-picker-narrow');
         win.webContents.setZoomFactor(1);
         await win.setContentSize(1280,700);
