@@ -167,3 +167,80 @@ coordination risk is high because two independent owners must prove ordering.
 Blast radius, state changes and reversibility depend on the isolated route and
 recovery controls, which remain unknown. Confidence in an executable plan
 remains low until the owner-provided observation points are verified.
+
+## Child exit during first publication
+
+At [889c062d](https://github.com/Rambolarsen/orkworks/commit/889c062dd4fa3db7e61ece7c33b997582ee37406),
+the [ordinary waiter](https://github.com/Rambolarsen/orkworks/blob/889c062dd4fa3db7e61ece7c33b997582ee37406/crates/orkworksd/src/runtime/session_runtime.rs#L3613-L3622)
+waits for the child in a blocking task and sends its result through a channel.
+The [driver](https://github.com/Rambolarsen/orkworks/blob/889c062dd4fa3db7e61ece7c33b997582ee37406/crates/orkworksd/src/runtime/session_runtime.rs#L3961-L3966)
+closes an [evaluation guard](https://github.com/Rambolarsen/orkworks/blob/889c062dd4fa3db7e61ece7c33b997582ee37406/crates/orkworksd/src/runtime/session_runtime.rs#L3042-L3044)
+when it receives the result. That guard governs a different operation.
+A report publisher relying on channel delivery could see the same sequence
+of events in all three cases below.
+
+| Actual order | Required result under the strict rule above |
+| --- | --- |
+| Child exits → final check → durable write → driver receives exit | The report must be absent. Channel delay hid an earlier exit. |
+| Final check → child exits → durable write → driver receives exit | The report must be absent. Even an accurate check at that instant left a gap. |
+| Final check → durable write → child exits → driver receives exit | The complete report may stand if all other proofs pass. |
+
+These are counterexamples for a prospective publisher. The first two orders
+would violate the strict rule if the write committed. Returning an error
+afterward cannot undo a receipt, selected input or downstream invalidation.
+Moving closure to the waiter shortens the delay while leaving the second
+race possible. Holding the ordinary session lock across the write would
+delay stop and still leave the OS free to end the child. The
+[ordinary lifecycle independence requirement](2026-11-12-research-input-control-prefix-design.md#inspected-owners-and-proposed-responsibilities)
+rules out waiting for hierarchy storage on that path.
+
+### Decision for one retained-file first report
+
+**Keep strict ordering.** Require proof of actual child liveness through
+durable publication. With only the observed channel, refuse before writing.
+Revisit this route if an owner can demonstrate ordering for all three cases
+without delaying ordinary stop or end.
+
+**Proposed alternative for owner review.** Let the ordinary owner order
+one final authorization against its first observed exit for that exact launch
+generation. This changes the guarantee in both of the first two rows. A child
+may have exited before authorization if the waiter has yet to record it.
+Scheduling delay has no proven time bound. A holder of the still-valid
+capability could submit during that interval. The proposal limits what can
+finish, without assuming a short interval.
+
+1. After authentication, rate checks, receipt lookup and preparation of the
+   complete candidate, revalidate the original lineage, live generation,
+   stream, empty history, task version, header H and full read set. Bind the
+   exact normalized first request and its derived effects to that generation.
+   Queueing or receiving the request confers no right to finish.
+2. Order final authorization and closure in one short in-memory operation
+   per generation. The waiter records closure immediately on observing exit,
+   before sending the channel result. A missing waiter, wait error or
+   unverifiable generation fences admission. Closure first denies publication.
+   Authorization first permits only that single in-flight candidate to settle.
+   Release the synchronization primitive before storage I/O. Ordinary stop,
+   input and end proceed independently.
+3. Only natural exit gets this exception. Explicit stop, resume, cancellation,
+   namespace changes and every other revocation retain the strict rule.
+   Require independent proof that those fences and all other publication
+   preconditions hold through commit. If a route cannot distinguish the cause,
+   serialize competing writes or establish those guarantees, refuse the route
+   before enabling it. Never overwrite a newer bridge or resurrect a child.
+4. Close further submissions and retries on observed exit. Suppress stale
+   response delivery. A proven commit keeps the entire original outcome and
+   receipt. A proven rollback leaves no report effects. Unknown disposition
+   retains the original owner and capacity for recovery. Process restart
+   discards volatile authorization and cannot replay the write. A still-live
+   exact retry follows the existing rate and receipt rules.
+
+For review, require separate traces for exit before and after authorization,
+a paused waiter versus a paused channel receiver, a competing first request,
+explicit stop during storage I/O, and crash on each side of commit. A delayed
+receiver alone must never extend authority after waiter closure. Check the
+owner's persisted effects even when the caller received no response.
+
+This alternative is pending owner review. The strict rule governs until an
+accepted amendment reconciles the preparation and command contracts. Gate 2
+remains **Investigate**. The ordinary lineage source, qualified storage owner
+and independent revocation proofs are still required.
