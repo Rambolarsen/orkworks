@@ -9,9 +9,9 @@ use crate::harness::integration::{
     IntegrationRegistration,
 };
 use crate::session_application::SessionApplication;
-use crate::test_support::{
-    make_test_executable, swap_workspace, test_app_state_with_workspace, FakeHome, FakePath,
-};
+use crate::test_support::{make_test_executable, swap_workspace, test_app_state_with_workspace};
+#[cfg(unix)]
+use crate::test_support::{FakeHome, FakePath};
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
@@ -1464,10 +1464,14 @@ async fn slow_version_probe_does_not_block_an_unrelated_inspection() {
 
 #[tokio::test]
 async fn unsupported_and_limited_integrations_keep_their_declared_coverage() {
-    let dir = tempfile::tempdir().unwrap();
-    let home = tempfile::tempdir().unwrap();
-    let _fake_home = FakeHome::set(home.path());
-    let state = test_app_state_with_workspace(dir.path());
+    let Some(workspace) = isolated_application_workspace(
+        "unsupported_and_limited_integrations_keep_their_declared_coverage",
+    )
+    .await
+    else {
+        return;
+    };
+    let state = application_fixture_state(&workspace, &["aider"]);
     SessionApplication::new(state.clone())
         .set_active_harnesses(vec!["aider".into(), "generic-shell".into()])
         .unwrap();
