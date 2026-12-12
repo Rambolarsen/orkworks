@@ -688,6 +688,7 @@ jobs:
             "taskmaster::brain_analysis::tests::windows_candidate_fixtures::windows_candidate_privacy_gate_orders_revocation_and_resume",
             "taskmaster::brain_analysis::tests::windows_candidate_fixtures::windows_candidate_deadline_expiring_while_suspended_refuses_resume",
             "taskmaster::brain_analysis::tests::windows_candidate_fixtures::windows_candidate_stale_image_resume_and_wait_failures_settle",
+            "taskmaster::brain_analysis::tests::windows_candidate_fixtures::windows_candidate_preserves_launch_inputs_and_refuses_breakaway",
             "taskmaster::store::deletion_journal::retention_preview::windows_qualification_probe::windows_retention_preview_graph_writer_sharing_witness"
           )
           foreach ($test in $required) {

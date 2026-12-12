@@ -12,6 +12,8 @@ const CHILD: &str = "taskmaster::brain_analysis::tests::windows_candidate_fixtur
 const PAYLOAD: &str = "ORKWORKS_TEST_BRAIN_CANDIDATE_PAYLOAD";
 const MARKER: &str = "ORKWORKS_TEST_BRAIN_CANDIDATE_MARKER";
 const MODE: &str = "ORKWORKS_TEST_BRAIN_CANDIDATE_MODE";
+const EXPECTED_ARG: &str = "ORKWORKS_TEST_BRAIN_CANDIDATE_ARG";
+const EXPECTED_CWD: &str = "ORKWORKS_TEST_BRAIN_CANDIDATE_CWD";
 
 #[test]
 fn fixture_child() {
@@ -24,6 +26,13 @@ fn fixture_child() {
     if mode == "hold" {
         std::thread::sleep(Duration::from_secs(45));
         return;
+    }
+    if let Some(expected) = std::env::var_os(EXPECTED_ARG) {
+        assert_eq!(std::env::args_os().last(), Some(expected));
+        assert_eq!(
+            fs::canonicalize(std::env::current_dir().unwrap()).unwrap(),
+            fs::canonicalize(std::env::var_os(EXPECTED_CWD).unwrap()).unwrap(),
+        );
     }
     let mut input = Vec::new();
     std::io::stdin().read_to_end(&mut input).unwrap();
@@ -51,6 +60,25 @@ fn fixture_child() {
         }
         // The parent test observes and settles this member through its Job.
         drop(descendant);
+    }
+    if mode == "breakaway" {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+        use windows_sys::Win32::System::Threading::CREATE_BREAKAWAY_FROM_JOB;
+        let attempt = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", CHILD])
+            .env(MODE, "hold")
+            .env(MARKER, marker.with_extension("breakaway"))
+            .creation_flags(CREATE_BREAKAWAY_FROM_JOB)
+            .spawn();
+        match attempt {
+            Ok(mut unexpected) => {
+                let _ = unexpected.kill();
+                let _ = unexpected.wait();
+                panic!("the private fixture Job allowed breakaway");
+            }
+            Err(error) => assert_eq!(error.raw_os_error(), Some(ERROR_ACCESS_DENIED as i32)),
+        }
     }
     let payload = fs::read_to_string(std::env::var_os(PAYLOAD).unwrap()).unwrap();
     println!("\n{payload}");
@@ -186,9 +214,9 @@ impl CandidateFixture {
     }
 }
 
-fn pause() -> (
-    windows_candidate::Pause,
-    oneshot::Receiver<()>,
+fn pause<T>() -> (
+    windows_candidate::Pause<T>,
+    oneshot::Receiver<T>,
     mpsc::Sender<()>,
 ) {
     let (started, reached) = oneshot::channel();
@@ -502,8 +530,10 @@ async fn windows_candidate_deadline_expiring_while_suspended_refuses_resume() {
     let timeout = Duration::from_secs(5);
     fixture.state.brain_analysis.set_test_timeout(Some(timeout));
     let (gate, reached, release) = pause();
+    let (settled, observed) = oneshot::channel();
     let task = fixture.start(windows_candidate::Hooks {
         before_resume: Some(gate),
+        settled: Some(settled),
         ..Default::default()
     });
     assert_eq!(
@@ -513,12 +543,16 @@ async fn windows_candidate_deadline_expiring_while_suspended_refuses_resume() {
     tokio::time::sleep(timeout).await;
     release.send(()).unwrap();
     tokio::time::timeout(WAIT, task).await.unwrap().unwrap();
+    let (_, members) = tokio::time::timeout(WAIT, observed).await.unwrap().unwrap();
+    assert_eq!(members, 0);
     fixture.registry_idle().await;
     assert!(!fixture.marker.exists());
     let report = BrainAnalysisStore::open(&fixture.root).load().unwrap();
+    let run = report.current_run.unwrap();
+    assert_eq!(run.state, BrainAnalysisRunState::Failed);
     assert_eq!(
-        report.current_run.unwrap().state,
-        BrainAnalysisRunState::Failed
+        run.error.as_deref(),
+        Some("Brain analysis timed out after 5s")
     );
     assert!(report.snapshots.is_empty());
 }
@@ -528,7 +562,7 @@ async fn windows_candidate_deadline_expiring_while_suspended_refuses_resume() {
 async fn windows_candidate_stale_image_resume_and_wait_failures_settle() {
     let _fixture_owner = FIXTURE_OWNER.lock().await;
     for expected in [
-        "verify Brain candidate image",
+        "registered executable selection changed before resume",
         "candidate resume failure",
         "wait for Brain candidate",
     ] {
@@ -546,7 +580,7 @@ async fn windows_candidate_stale_image_resume_and_wait_failures_settle() {
             tokio::time::timeout(WAIT, reached).await.unwrap().unwrap(),
             1
         );
-        if expected == "verify Brain candidate image" {
+        if expected == "registered executable selection changed before resume" {
             fixture.selected.store(false, Ordering::Release);
         }
         release.send(()).unwrap();
@@ -563,4 +597,30 @@ async fn windows_candidate_stale_image_resume_and_wait_failures_settle() {
         assert!(run.error.unwrap().contains(expected));
         assert!(report.snapshots.is_empty());
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires the isolated serialized Windows candidate suite"]
+async fn windows_candidate_preserves_launch_inputs_and_refuses_breakaway() {
+    let _fixture_owner = FIXTURE_OWNER.lock().await;
+    let mut fixture = CandidateFixture::new(false);
+    let launch = fixture.launch.as_mut().unwrap();
+    let quoted_argument = r#"never match: 雪 "quotes" C:\fixture\"#;
+    launch
+        .args
+        .extend(["--skip".into(), quoted_argument.into()]);
+    launch.env.extend([
+        (MODE.into(), "breakaway".into()),
+        (EXPECTED_ARG.into(), quoted_argument.into()),
+        (EXPECTED_CWD.into(), launch.cwd.as_os_str().to_owned()),
+    ]);
+    let task = fixture.start(windows_candidate::Hooks::default());
+    tokio::time::timeout(WAIT, task).await.unwrap().unwrap();
+    fixture.registry_idle().await;
+    assert!(!fixture.marker.with_extension("breakaway").exists());
+    let report = BrainAnalysisStore::open(&fixture.root).load().unwrap();
+    assert_eq!(
+        report.current_run.unwrap().state,
+        BrainAnalysisRunState::Succeeded
+    );
 }

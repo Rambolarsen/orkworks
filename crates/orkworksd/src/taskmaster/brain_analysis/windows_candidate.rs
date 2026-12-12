@@ -349,14 +349,16 @@ fn settle(
             if let Some(failure) = failure {
                 return failure;
             }
+            let (stdout, stderr) = output.expect("normal settlement requires captured output");
+            let stdout = String::from_utf8_lossy(&stdout).into_owned();
+            let stderr = String::from_utf8_lossy(&stderr).into_owned();
             if let Err(outcome) = check_start(active.is_cancelled(), result.is_closed(), deadline) {
                 return outcome;
             }
-            let (stdout, stderr) = output.expect("normal settlement requires captured output");
             return CliOutcome::Completed {
                 exit_code: Some(exit_code as i32),
-                stdout: String::from_utf8_lossy(&stdout).into_owned(),
-                stderr: String::from_utf8_lossy(&stderr).into_owned(),
+                stdout,
+                stderr,
             };
         }
         std::thread::sleep(POLL);
