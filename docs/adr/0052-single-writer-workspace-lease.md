@@ -59,3 +59,18 @@ authorization before protected effects. This amendment covers publication and
 the initial task queue. Native spawn and cleanup, same-path adoption,
 cancellation persistence and process shutdown retain separate qualification
 requirements in the settlement design.
+
+## Amendment 2026-12-12 for the Windows Brain fixture candidate
+
+The owner approved implementation of the harmless Windows x86-64 candidate
+in the [settlement design](../superpowers/specs/2026-12-12-brain-worker-settlement-design.md#windows-x86-64-production-decision).
+The candidate supervisor holds the registered run guard and lease through
+native creation, resume, I/O and positive settlement on the original
+process and Job handles. An abandoned receiver or expired operation budget
+requests cleanup while the owner still holds the lease. The Job and native
+I/O must settle before the owner hands back publication custody or releases
+its registration. This amendment applies to the non-distributable
+qualification entry. Activation requires a separate decision after
+Windows evidence and the workspace adoption and shutdown gates.
+
+[Scoped claim](https://github.com/Rambolarsen/orkworks/issues/2173#issuecomment-7659914053)

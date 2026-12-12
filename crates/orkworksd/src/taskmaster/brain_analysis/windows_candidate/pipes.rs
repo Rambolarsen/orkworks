@@ -1,0 +1,490 @@
+use std::{
+    io,
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    ptr::{self, NonNull},
+    thread,
+    time::Duration,
+};
+
+use windows_sys::Win32::{
+    Foundation::{
+        ERROR_BROKEN_PIPE, ERROR_HANDLE_EOF, ERROR_IO_INCOMPLETE, ERROR_IO_PENDING,
+        ERROR_NOT_FOUND, ERROR_NO_DATA, ERROR_PIPE_NOT_CONNECTED, GENERIC_READ, GENERIC_WRITE,
+        INVALID_HANDLE_VALUE,
+    },
+    Security::SECURITY_ATTRIBUTES,
+    Storage::FileSystem::{
+        CreateFileW, ReadFile, WriteFile, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_FIRST_PIPE_INSTANCE,
+        FILE_FLAG_OVERLAPPED, FILE_READ_ATTRIBUTES, OPEN_EXISTING, PIPE_ACCESS_INBOUND,
+        PIPE_ACCESS_OUTBOUND,
+    },
+    System::{
+        Pipes::{
+            CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
+            PIPE_WAIT,
+        },
+        Threading::CreateEventW,
+        IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED},
+    },
+};
+
+const TRANSFER_SIZE: usize = 16 * 1024;
+
+pub(super) struct NativePipes {
+    child_ends: Option<[OwnedHandle; 3]>,
+    stdin: Option<PipeIo>,
+    input: Vec<u8>,
+    written: usize,
+    stdout: Capture,
+    stderr: Capture,
+    polling: bool,
+}
+
+impl NativePipes {
+    pub(super) fn new(
+        input: Vec<u8>,
+        stdout_limit: usize,
+        stderr_limit: usize,
+    ) -> io::Result<Self> {
+        let (stdin, child_stdin) = pipe(PIPE_ACCESS_OUTBOUND, GENERIC_READ)?;
+        let (stdout, child_stdout) =
+            pipe(PIPE_ACCESS_INBOUND, GENERIC_WRITE | FILE_READ_ATTRIBUTES)?;
+        let (stderr, child_stderr) =
+            pipe(PIPE_ACCESS_INBOUND, GENERIC_WRITE | FILE_READ_ATTRIBUTES)?;
+        Ok(Self {
+            child_ends: Some([child_stdin, child_stdout, child_stderr]),
+            stdin: Some(stdin),
+            input,
+            written: 0,
+            stdout: Capture::new(stdout, stdout_limit, "stdout"),
+            stderr: Capture::new(stderr, stderr_limit, "stderr"),
+            polling: true,
+        })
+    }
+
+    pub(super) fn child_handles(&self) -> [&OwnedHandle; 3] {
+        let [stdin, stdout, stderr] = self
+            .child_ends
+            .as_ref()
+            .expect("child endpoint handles are only used before closing them");
+        [stdin, stdout, stderr]
+    }
+
+    pub(super) fn close_child_ends(&mut self) {
+        self.child_ends = None;
+    }
+
+    pub(super) fn poll(&mut self) -> io::Result<Option<(Vec<u8>, Vec<u8>)>> {
+        if !self.polling {
+            return Ok(None);
+        }
+        self.poll_stdin()?;
+        self.stdout.poll()?;
+        self.stderr.poll()?;
+        if self.stdin.is_some() || !self.stdout.eof || !self.stderr.eof {
+            return Ok(None);
+        }
+        self.polling = false;
+        Ok(Some((
+            std::mem::take(&mut self.stdout.bytes),
+            std::mem::take(&mut self.stderr.bytes),
+        )))
+    }
+
+    fn poll_stdin(&mut self) -> io::Result<()> {
+        let Some(pipe) = &mut self.stdin else {
+            return Ok(());
+        };
+        if self.written < self.input.len() {
+            let remaining = &self.input[self.written..];
+            match pipe.poll(Transfer::Write(
+                &remaining[..remaining.len().min(TRANSFER_SIZE)],
+            )) {
+                Ok(None) => return Ok(()),
+                Ok(Some(0)) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(Some(written)) => self.written += written,
+                Err(error) if peer_closed(&error) => {
+                    // The existing capture path lets a child finish without consuming stdin.
+                    self.stdin = None;
+                    return Ok(());
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        if self.written == self.input.len() {
+            self.stdin = None;
+        }
+        Ok(())
+    }
+
+    pub(super) fn cancel_and_poll(&mut self) -> io::Result<bool> {
+        self.polling = false;
+        let stdin = self
+            .stdin
+            .as_mut()
+            .map_or(Ok(true), PipeIo::cancel_and_poll);
+        let stdout = self.stdout.pipe.cancel_and_poll();
+        let stderr = self.stderr.pipe.cancel_and_poll();
+        // Service every stream even when another stream's cancellation fails.
+        Ok(stdin? & stdout? & stderr?)
+    }
+}
+
+struct Capture {
+    pipe: PipeIo,
+    limit: usize,
+    name: &'static str,
+    bytes: Vec<u8>,
+    eof: bool,
+}
+
+impl Capture {
+    fn new(pipe: PipeIo, limit: usize, name: &'static str) -> Self {
+        Self {
+            pipe,
+            limit,
+            name,
+            bytes: Vec::new(),
+            eof: false,
+        }
+    }
+
+    fn poll(&mut self) -> io::Result<()> {
+        if self.eof {
+            return Ok(());
+        }
+        // Read at most the remaining budget plus one byte to distinguish exact
+        // capacity followed by EOF from output that exceeds the limit.
+        let remaining = self.limit - self.bytes.len();
+        let requested = remaining.saturating_add(1).min(TRANSFER_SIZE);
+        match self.pipe.poll(Transfer::Read(requested)) {
+            Ok(None) => Ok(()),
+            Ok(Some(read)) if read <= remaining => {
+                self.bytes.extend_from_slice(self.pipe.read_bytes(read));
+                Ok(())
+            }
+            Ok(Some(_)) => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("fixture {} exceeds its capture limit", self.name),
+            )),
+            Err(error) if peer_closed(&error) => {
+                self.eof = true;
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
+fn peer_closed(error: &io::Error) -> bool {
+    matches!(
+        error.raw_os_error().map(|code| code as u32),
+        Some(ERROR_BROKEN_PIPE | ERROR_NO_DATA | ERROR_PIPE_NOT_CONNECTED | ERROR_HANDLE_EOF)
+    )
+}
+
+fn pipe(access: u32, child_access: u32) -> io::Result<(PipeIo, OwnedHandle)> {
+    let name: Vec<u16> = format!(r"\\.\pipe\orkworks-brain-fixture-{}", uuid::Uuid::new_v4())
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+    // SAFETY: name is NUL-terminated, and NULL security attributes prevent
+    // inheritance of the server handle.
+    let server = unsafe {
+        CreateNamedPipeW(
+            name.as_ptr(),
+            access | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+            1,
+            TRANSFER_SIZE as u32,
+            TRANSFER_SIZE as u32,
+            0,
+            ptr::null(),
+        )
+    };
+    if server == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: CreateNamedPipeW returned an owned server handle.
+    let server = unsafe { OwnedHandle::from_raw_handle(server) };
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: ptr::null_mut(),
+        bInheritHandle: 1,
+    };
+    // SAFETY: name and attributes are valid for the call. Opening the one
+    // available client endpoint establishes the connection. The pairing does
+    // not disconnect or accept another client for the lifetime of the server.
+    let child = unsafe {
+        CreateFileW(
+            name.as_ptr(),
+            child_access,
+            0,
+            &attributes,
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            ptr::null_mut(),
+        )
+    };
+    if child == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: CreateFileW returned an owned client handle.
+    let child = unsafe { OwnedHandle::from_raw_handle(child) };
+    Ok((PipeIo::new(server)?, child))
+}
+
+struct OperationStorage {
+    overlapped: OVERLAPPED,
+    bytes: [u8; TRANSFER_SIZE],
+}
+
+enum Transfer<'a> {
+    Read(usize),
+    Write(&'a [u8]),
+}
+
+struct PipeIo {
+    handle: OwnedHandle,
+    event: OwnedHandle,
+    // Raw ownership keeps the allocation stable and avoids Rust references
+    // to storage that the kernel may be accessing while I/O is pending.
+    storage: NonNull<OperationStorage>,
+    pending: bool,
+    cancel_requested: bool,
+}
+
+impl PipeIo {
+    fn new(handle: OwnedHandle) -> io::Result<Self> {
+        // SAFETY: no optional arguments are present. The manual-reset event
+        // belongs to this single operation slot and starts nonsignaled.
+        let event = unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) };
+        if event.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: CreateEventW returned an owned event handle.
+        let event = unsafe { OwnedHandle::from_raw_handle(event) };
+        let storage = NonNull::from(Box::leak(Box::new(OperationStorage {
+            overlapped: OVERLAPPED::default(),
+            bytes: [0; TRANSFER_SIZE],
+        })));
+        Ok(Self {
+            handle,
+            event,
+            storage,
+            pending: false,
+            cancel_requested: false,
+        })
+    }
+
+    fn overlapped(&self) -> *mut OVERLAPPED {
+        // SAFETY: PipeIo owns a live, stable allocation and only derives a raw
+        // field pointer here. This does not read or write operation storage.
+        unsafe { ptr::addr_of_mut!((*self.storage.as_ptr()).overlapped) }
+    }
+
+    fn bytes(&self) -> *mut u8 {
+        // SAFETY: the allocation stays live and stable through completion.
+        unsafe { ptr::addr_of_mut!((*self.storage.as_ptr()).bytes).cast::<u8>() }
+    }
+
+    fn poll(&mut self, transfer: Transfer<'_>) -> io::Result<Option<usize>> {
+        if self.pending {
+            return self.observe_completion();
+        }
+        let handle = self.handle.as_raw_handle();
+        let overlapped = self.overlapped();
+        let buffer = self.bytes();
+        // SAFETY: there is no outstanding I/O. This slot, its buffer and both
+        // handles remain live until any newly issued operation completes.
+        unsafe {
+            overlapped.write(OVERLAPPED {
+                hEvent: self.event.as_raw_handle(),
+                ..Default::default()
+            });
+        }
+        let started = match transfer {
+            Transfer::Read(length) => {
+                // SAFETY: length is bounded by the capture caller, and all
+                // storage and handles outlive synchronous and pending reads.
+                unsafe { ReadFile(handle, buffer, length as u32, ptr::null_mut(), overlapped) }
+            }
+            Transfer::Write(bytes) => {
+                // SAFETY: bytes is bounded by the stdin caller. Copying into
+                // the slot's own allocation keeps its contents frozen until
+                // Windows completes the write.
+                unsafe {
+                    ptr::copy_nonoverlapping(bytes.as_ptr(), buffer, bytes.len());
+                    WriteFile(
+                        handle,
+                        buffer,
+                        bytes.len() as u32,
+                        ptr::null_mut(),
+                        overlapped,
+                    )
+                }
+            }
+        };
+        if started == 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() != Some(ERROR_IO_PENDING as i32) {
+                return Err(error);
+            }
+            self.pending = true;
+            return Ok(None);
+        }
+        self.pending = true;
+        self.observe_completion()
+    }
+
+    fn observe_completion(&mut self) -> io::Result<Option<usize>> {
+        let mut transferred = 0;
+        // SAFETY: this is the same live pipe and OVERLAPPED slot supplied to
+        // the transfer. FALSE asks Windows to report without waiting.
+        let result = unsafe {
+            GetOverlappedResult(
+                self.handle.as_raw_handle(),
+                self.overlapped(),
+                &mut transferred,
+                0,
+            )
+        };
+        if result == 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(ERROR_IO_INCOMPLETE as i32) {
+                return Ok(None);
+            }
+            self.pending = false;
+            return Err(error);
+        }
+        self.pending = false;
+        Ok(Some(transferred as usize))
+    }
+
+    fn read_bytes(&self, length: usize) -> &[u8] {
+        assert!(!self.pending && length <= TRANSFER_SIZE);
+        // SAFETY: the completed operation no longer accesses the initialized
+        // buffer. The slice borrows this slot, keeping it alive and preventing
+        // another transfer until the borrow ends.
+        unsafe { std::slice::from_raw_parts(self.bytes(), length) }
+    }
+
+    fn cancel_and_poll(&mut self) -> io::Result<bool> {
+        if !self.pending {
+            return Ok(true);
+        }
+        let cancel = if self.cancel_requested {
+            Ok(())
+        } else {
+            self.request_cancel()
+        };
+        self.cancel_requested = cancel.is_ok();
+        // Cancellation request success and ERROR_NOT_FOUND are not completions.
+        // During teardown any actual I/O result is terminal, including failure.
+        let _ = self.observe_completion();
+        cancel.map(|()| !self.pending)
+    }
+
+    fn request_cancel(&self) -> io::Result<()> {
+        // SAFETY: this is the original pipe and operation slot. Both stay
+        // live until operation completion is confirmed.
+        if unsafe { CancelIoEx(self.handle.as_raw_handle(), self.overlapped()) } == 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() != Some(ERROR_NOT_FOUND as i32) {
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for PipeIo {
+    fn drop(&mut self) {
+        // The owner normally observes completion before dropping the pipes.
+        // On unwinding, keep ownership here until the kernel releases the slot.
+        while self.pending {
+            let _ = self.cancel_and_poll();
+            if self.pending {
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+        // SAFETY: only this PipeIo owns the allocation, and no pending I/O
+        // can still access its OVERLAPPED record or buffer.
+        unsafe { drop(Box::from_raw(self.storage.as_ptr())) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::NativePipes;
+    use std::{
+        fs::File,
+        io::{self, Read, Write},
+        thread,
+        time::{Duration, Instant},
+    };
+
+    fn until_ready<T>(mut poll: impl FnMut() -> io::Result<Option<T>>) -> io::Result<T> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(result) = poll()? {
+                return Ok(result);
+            }
+            assert!(Instant::now() < deadline, "pipe completion timed out");
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn capture_completes_and_closes_stdin_after_writing() {
+        let mut pipes = NativePipes::new(b"prompt".to_vec(), 3, 3).unwrap();
+        let [stdin, stdout, stderr] = pipes.child_handles();
+        let mut stdin = File::from(stdin.try_clone().unwrap());
+        File::from(stdout.try_clone().unwrap())
+            .write_all(b"out")
+            .unwrap();
+        File::from(stderr.try_clone().unwrap())
+            .write_all(b"err")
+            .unwrap();
+        pipes.close_child_ends();
+        let (stdout, stderr) = until_ready(|| pipes.poll()).unwrap();
+        assert_eq!(stdout, b"out");
+        assert_eq!(stderr, b"err");
+        let mut input = [0; 16];
+        assert_eq!(stdin.read(&mut input).unwrap(), 6);
+        assert_eq!(&input[..6], b"prompt");
+        assert_eq!(stdin.read(&mut input).unwrap(), 0);
+        assert!(pipes.poll().unwrap().is_none());
+    }
+
+    #[test]
+    fn rejects_output_over_the_capture_limit() {
+        let mut pipes = NativePipes::new(Vec::new(), 3, 0).unwrap();
+        File::from(pipes.child_handles()[1].try_clone().unwrap())
+            .write_all(b"over")
+            .unwrap();
+        pipes.close_child_ends();
+        let error = until_ready(|| pipes.poll()).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        until_ready(|| pipes.cancel_and_poll().map(|done| done.then_some(()))).unwrap();
+    }
+
+    #[test]
+    fn cancellation_completes_pending_io_with_live_peers() {
+        let mut pipes = NativePipes::new(vec![b'x'; 1024 * 1024], 8, 8).unwrap();
+        let peers = pipes
+            .child_handles()
+            .map(|handle| handle.try_clone().unwrap());
+        pipes.close_child_ends();
+        until_ready(|| {
+            assert!(pipes.poll()?.is_none());
+            Ok(pipes.stdin.as_ref().filter(|pipe| pipe.pending).map(|_| ()))
+        })
+        .unwrap();
+        assert!(pipes.stdout.pipe.pending);
+        assert!(pipes.stderr.pipe.pending);
+        until_ready(|| pipes.cancel_and_poll().map(|done| done.then_some(()))).unwrap();
+        assert!(pipes.poll().unwrap().is_none());
+        drop(peers);
+    }
+}

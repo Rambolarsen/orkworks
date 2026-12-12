@@ -526,3 +526,20 @@ adoption gate. Candidate rollback is a source
 revert before activation. Runtime and privacy integration affect a
 shared component. Platform reliability and operational recovery remain
 unverified until the native and shutdown checks run.
+
+### Approved fixture implementation
+
+The owner approved the isolated Windows x64 candidate. Its entry compiles
+only in sidecar test binaries. The fixture registers the test executable
+as the reviewed image and exercises the Brain receipt and publication
+path with temporary state. The debug and optimized Windows jobs run the
+qualification suite. Ordinary release and packaged sidecars compile
+without the candidate entry.
+[Scoped claim](https://github.com/Rambolarsen/orkworks/issues/2173#issuecomment-7659914053)
+
+The native handle allowlist restricts what the suspended fixture inherits.
+An unrelated launch in the same parent can still inherit temporary child
+pipe ends if that launch allows broad handle inheritance. Serial fixture
+runs bound the current testing environment. Activation still needs an
+isolation design and positive evidence for concurrent unrelated launches.
+[Windows handle inheritance discussion](https://devblogs.microsoft.com/oldnewthing/20200306-00/?p=103538)

@@ -380,6 +380,7 @@ jobs:
       rust_changed: ${{ steps.filter.outputs.rust }}
       windows_docs_changed: ${{ steps.filter.outputs.windows_docs }}
       windows_inference_changed: ${{ steps.filter.outputs.windows_inference }}
+      windows_brain_candidate_changed: ${{ steps.filter.outputs.windows_brain_candidate }}
       windows_ownership_changed: ${{ steps.filter.outputs.windows_ownership }}
       packaged_privacy_changed: ${{ steps.filter.outputs.packaged_privacy }}
       relevant_code_changed: ${{ steps.filter.outputs.desktop == 'true' || steps.filter.outputs.rust == 'true' || steps.filter.outputs.windows_ownership == 'true' }}
@@ -678,6 +679,14 @@ jobs:
             "taskmaster::brain_analysis::tests::windows_codex_selection_retains_pin_and_fails_closed_without_loose_fallback",
             "taskmaster::brain_analysis::tests::windows_registered_codex_execute_verifies_exact_child_and_blocks_stale_resume",
             "taskmaster::brain_analysis::tests::windows_registered_codex_publication_blocks_when_selection_changes_mid_flight",
+            "taskmaster::brain_analysis::tests::windows_candidate_fixtures::windows_candidate_cancel_first_refuses_execution",
+            "taskmaster::brain_analysis::tests::windows_candidate_fixtures::windows_candidate_abandoned_waiter_keeps_the_retired_lease",
+            "taskmaster::brain_analysis::tests::windows_candidate_fixtures::windows_candidate_publishes_after_positive_settlement",
+            "taskmaster::brain_analysis::tests::windows_candidate_fixtures::windows_candidate_failed_assignment_and_panic_never_execute",
+            "taskmaster::brain_analysis::tests::windows_candidate_fixtures::windows_candidate_unconfirmed_job_retains_admission_and_suppresses_output",
+            "taskmaster::brain_analysis::tests::windows_candidate_fixtures::windows_candidate_settles_descendants_after_the_leader_exits",
+            "taskmaster::brain_analysis::tests::windows_candidate_fixtures::windows_candidate_privacy_gate_orders_revocation_and_resume",
+            "taskmaster::brain_analysis::tests::windows_candidate_fixtures::windows_candidate_deadline_expiring_while_suspended_refuses_resume",
             "taskmaster::store::deletion_journal::retention_preview::windows_qualification_probe::windows_retention_preview_graph_writer_sharing_witness"
           )
           foreach ($test in $required) {
@@ -767,7 +776,9 @@ jobs:
       - name: Test Windows image context delivery and storage
         run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd image_context
       - name: Test Windows registered Codex custody in Brain analysis
-        run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd taskmaster::brain_analysis::tests::windows_
+        run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd taskmaster::brain_analysis::tests::windows_ -- --test-threads=1
+      - name: Test Windows Brain candidate native primitives
+        run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd taskmaster::brain_analysis::windows_candidate::
       - name: Test native PTY startup fixtures
         run: >-
           cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd
@@ -979,6 +990,13 @@ jobs:
 
       - name: Build release sidecar
         run: cargo build --locked --release --manifest-path crates/orkworksd/Cargo.toml
+
+      - name: Test optimized Windows Brain candidate fixture
+        if: matrix.target == 'win' && needs.changes.outputs.windows_brain_candidate_changed == 'true'
+        run: >-
+          cargo test --locked --release --manifest-path crates/orkworksd/Cargo.toml
+          --bin orkworksd taskmaster::brain_analysis::tests::windows_candidate_fixtures
+          -- --test-threads=1 --nocapture
 
       - name: Build desktop application
         working-directory: apps/desktop

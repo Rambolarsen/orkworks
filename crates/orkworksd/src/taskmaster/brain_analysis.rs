@@ -29,6 +29,9 @@ use std::sync::{
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+mod windows_candidate;
+
 const DEFAULT_ANALYSIS_TIMEOUT: Duration = Duration::from_secs(180);
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
 pub(crate) const BACKGROUND_COOLDOWN_MINUTES: i64 = 60;
@@ -421,6 +424,10 @@ pub(crate) struct BrainAnalysisManager {
     test_timeout: Mutex<Option<Duration>>,
     #[cfg(test)]
     test_run_observer: Mutex<Option<TestRunObserver>>,
+    #[cfg(all(test, windows, target_arch = "x86_64"))]
+    test_candidate_route: Mutex<Option<windows_candidate::FixtureLaunch>>,
+    #[cfg(all(test, windows, target_arch = "x86_64"))]
+    test_candidate_executable: Mutex<Option<ResolvedCliExecutable>>,
     #[cfg(all(test, unix))]
     test_spawn_observer: Mutex<Option<TestNativeSpawnObserver>>,
 }
@@ -538,6 +545,12 @@ impl BrainAnalysisManager {
         &self,
         profile: NativeProfile,
     ) -> Result<ResolvedCliExecutable, String> {
+        #[cfg(all(test, windows, target_arch = "x86_64"))]
+        if profile == NativeProfile::Codex {
+            if let Some(executable) = self.test_candidate_executable.lock().unwrap().clone() {
+                return Ok(executable);
+            }
+        }
         #[cfg(test)]
         if let Some(path) = self.test_executables.lock().unwrap().get(profile.id()) {
             return ResolvedCliExecutable::from_path(path.clone());
@@ -954,6 +967,22 @@ impl BrainAnalysisManager {
             (config, executable)
         };
 
+        #[cfg(all(test, windows, target_arch = "x86_64"))]
+        let candidate = match self.test_candidate_route.lock().unwrap().take() {
+            Some(fixture) => {
+                if privacy_admission.is_none() || executable.registered_codex.is_none() {
+                    return blocked(unavailable(
+                        "Windows candidate requires registered privacy admission",
+                    ));
+                }
+                match windows_candidate::Pending::reserve(fixture, self.timeout()) {
+                    Ok(owner) => Some(owner),
+                    Err(error) => return blocked(unavailable(error.to_string())),
+                }
+            }
+            None => None,
+        };
+
         let git_head = read_git_head(&workspace.workspace_path);
         let today_utc = utc_day_string();
         let store = BrainAnalysisStore::open(&workspace.metadata_root);
@@ -1119,6 +1148,8 @@ impl BrainAnalysisManager {
                 timeout,
                 #[cfg(test)]
                 test_publication,
+                #[cfg(all(test, windows, target_arch = "x86_64"))]
+                candidate,
             )
             .await;
         });
@@ -1218,6 +1249,9 @@ async fn run_brain_analysis_task(
     is_manual: bool,
     timeout: Duration,
     #[cfg(test)] test_publication: Option<TestPublicationPause>,
+    #[cfg(all(test, windows, target_arch = "x86_64"))] candidate: Option<
+        windows_candidate::Pending,
+    >,
 ) {
     let state = &custody.state;
     let active = &custody.active;
@@ -1255,20 +1289,35 @@ async fn run_brain_analysis_task(
     };
 
     let privacy_admission = privacy_admission.map(Arc::new);
-    let execution = execute_cli_invocation(
-        prepared,
-        &executable,
-        active,
-        timeout,
-        privacy_admission
-            .as_ref()
-            .map(|receipt| PrivacySpawnContext {
-                state: Arc::clone(state),
-                runtime_root: runtime_root.clone(),
-                receipt: receipt.clone(),
-            }),
-    )
-    .await;
+    let privacy_spawn = privacy_admission
+        .as_ref()
+        .map(|receipt| PrivacySpawnContext {
+            state: Arc::clone(state),
+            runtime_root: runtime_root.clone(),
+            receipt: receipt.clone(),
+        });
+    #[cfg(all(test, windows, target_arch = "x86_64"))]
+    let (execution, custody) = if let Some(candidate) = candidate {
+        let Some(privacy) = privacy_spawn else {
+            return;
+        };
+        let Some(settled) = candidate
+            .run(custody, prepared, executable.clone(), privacy)
+            .await
+        else {
+            return;
+        };
+        settled
+    } else {
+        let execution =
+            execute_cli_invocation(prepared, &executable, active, timeout, privacy_spawn).await;
+        (execution, custody)
+    };
+    #[cfg(not(all(test, windows, target_arch = "x86_64")))]
+    let execution =
+        execute_cli_invocation(prepared, &executable, active, timeout, privacy_spawn).await;
+    let state = &custody.state;
+    let active = &custody.active;
     if active.is_cancelled() {
         return;
     }
@@ -2738,6 +2787,11 @@ fn privacy_blocked(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    mod windows_candidate_fixtures {
+        include!("brain_analysis/windows_candidate_fixtures.rs");
+    }
+
     use super::*;
     use crate::taskmaster::{
         brain_analysis_store::{ConceptRating, DEFAULT_MAX_BACKGROUND_RUNS_PER_DAY},
