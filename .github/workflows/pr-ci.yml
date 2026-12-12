@@ -472,6 +472,22 @@ jobs:
       - name: Check Ollama route policy dependency graph
         run: bash scripts/check-ollama-route-policy.sh
 
+      - name: Test isolated integration version probes on Linux
+        shell: bash
+        run: |
+          tests=(
+            harness_integration_application::tests::codex_owned_install_preserves_needs_trust_with_compatible_tool
+            harness_integration_application::tests::version_gate_reports_below_and_above_minimum_without_changing_registration
+            harness_integration_application::tests::repeated_inspection_reuses_version_probe_and_workspace_switch_invalidates_it
+            harness_integration_application::tests::harness_definition_edit_invalidates_the_version_probe_cache
+            harness_integration_application::tests::slow_version_probe_does_not_block_an_unrelated_inspection
+          )
+          listed="$(cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- --list --exact "${tests[@]}")"
+          for name in "${tests[@]}"; do
+            grep -Fqx "$name: test" <<< "$listed"
+          done
+          cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- --exact "${tests[@]}"
+
       - name: Run Rust tests
         run: bash scripts/test-rust.sh
 

@@ -3,7 +3,7 @@ use super::{
     IntegrationInspection, IntegrationMutation, IntegrationMutationRequest,
     IntegrationRevisionExpectation, IntegrationTarget,
 };
-use crate::harness::definition::{HarnessPatch, LaunchPatch, VersionRequirement};
+use crate::harness::definition::{LaunchPatch, VersionRequirement};
 use crate::harness::integration::{
     IntegrationActivation, IntegrationCoverage, IntegrationError, IntegrationKey,
     IntegrationRegistration,
@@ -1182,15 +1182,48 @@ async fn legacy_copilot_alias_uses_canonical_active_selection_for_status_and_ins
     );
 }
 
+#[cfg(unix)]
+const COUNTING_VERSION_PROBE: &str = r#"#!/bin/sh
+printf '1.2.3\n'
+printf 'probe\n' >> "${0%/*}/probe-count.txt"
+"#;
+
+#[cfg(unix)]
+fn install_version_probe(
+    state: &crate::AppState,
+    harness_id: &str,
+    executable: &std::path::Path,
+    body: &str,
+    minimum: Option<(u64, u64, u64)>,
+) {
+    assert!(executable.is_absolute());
+    std::fs::write(executable, body).unwrap();
+    make_test_executable(executable);
+    let command = executable.to_str().unwrap();
+    state
+        .harness_store
+        .mutate(&state.harness_catalog, |document| {
+            let patch = document.overrides.get_mut(harness_id).unwrap();
+            patch.launch.as_mut().unwrap().command = Some(command.into());
+            patch.min_version = minimum.map(|min| Some(VersionRequirement { min }));
+            Ok(())
+        })
+        .unwrap();
+}
+
 #[tokio::test]
 #[cfg(unix)]
 async fn codex_owned_install_preserves_needs_trust_with_compatible_tool() {
-    let dir = tempfile::tempdir().unwrap();
-    git2::Repository::init(dir.path()).unwrap();
-    std::fs::write(dir.path().join(".gitignore"), ".codex/hooks.json\n").unwrap();
-    let home = tempfile::tempdir().unwrap();
-    let _fake_home = FakeHome::set(home.path());
-    let state = test_app_state_with_workspace(dir.path());
+    let Some(workspace) = isolated_application_workspace(
+        "codex_owned_install_preserves_needs_trust_with_compatible_tool",
+    )
+    .await
+    else {
+        return;
+    };
+    git2::Repository::init(&workspace).unwrap();
+    std::fs::write(workspace.join(".gitignore"), ".codex/hooks.json\n").unwrap();
+    let state = application_fixture_state(&workspace, &["codex"]);
     {
         let mut workspace = state.workspace.lock().unwrap();
         let ws = workspace.as_mut().unwrap();
@@ -1201,17 +1234,19 @@ async fn codex_owned_install_preserves_needs_trust_with_compatible_tool() {
     SessionApplication::new(state.clone())
         .set_active_harnesses(vec!["codex".into()])
         .unwrap();
-    let bin_dir = tempfile::tempdir().unwrap();
-    install_fake_command(
-        bin_dir.path(),
+    let executable = workspace.join("codex");
+    install_version_probe(
+        &state,
         "codex",
+        &executable,
         "#!/bin/sh\necho 'codex-cli 0.114.0'\n",
+        None,
     );
     #[cfg(target_os = "macos")]
     {
         // First execution of a new script can exceed the production probe
         // deadline under load. Prepare this compatible-tool fixture first.
-        let mut command = std::process::Command::new(bin_dir.path().join("codex"));
+        let mut command = std::process::Command::new(&executable);
         let output = crate::probe_process::run(
             &mut command,
             crate::probe_process::ProbePolicy {
@@ -1226,7 +1261,6 @@ async fn codex_owned_install_preserves_needs_trust_with_compatible_tool() {
         assert_eq!(output.stdout, b"codex-cli 0.114.0\n");
         assert!(output.stderr.is_empty());
     }
-    let _fake_path = FakePath::prepend(bin_dir.path());
     let app = HarnessIntegrationApplication::new(state);
 
     app.mutate(IntegrationMutationRequest::Harness {
@@ -1254,34 +1288,25 @@ async fn codex_owned_install_preserves_needs_trust_with_compatible_tool() {
 #[tokio::test]
 #[cfg(unix)]
 async fn version_gate_reports_below_and_above_minimum_without_changing_registration() {
-    let dir = tempfile::tempdir().unwrap();
-    init_git_workspace_with_copilot_settings_ignored(dir.path());
-    let home = tempfile::tempdir().unwrap();
-    let _fake_home = FakeHome::set(home.path());
-    let state = test_app_state_with_workspace(dir.path());
+    let Some(workspace) = isolated_application_workspace(
+        "version_gate_reports_below_and_above_minimum_without_changing_registration",
+    )
+    .await
+    else {
+        return;
+    };
+    init_git_workspace_with_copilot_settings_ignored(&workspace);
+    let state = application_fixture_state(&workspace, &["copilot"]);
     SessionApplication::new(state.clone())
         .set_active_harnesses(vec!["copilot".into()])
         .unwrap();
-    state
-        .harness_store
-        .mutate(&state.harness_catalog, |document| {
-            document.overrides.insert(
-                "copilot".into(),
-                HarnessPatch {
-                    min_version: Some(Some(VersionRequirement { min: (99, 0, 0) })),
-                    ..Default::default()
-                },
-            );
-            Ok(())
-        })
-        .unwrap();
-    let bin_dir = tempfile::tempdir().unwrap();
-    install_fake_command(
-        bin_dir.path(),
+    install_version_probe(
+        &state,
         "copilot",
+        &workspace.join("copilot"),
         "#!/bin/sh\necho 'copilot-cli 1.0.0'\n",
+        Some((99, 0, 0)),
     );
-    let _fake_path = FakePath::prepend(bin_dir.path());
     let app = HarnessIntegrationApplication::new(state.clone());
     app.mutate(IntegrationMutationRequest::Harness {
         harness_id: "copilot".into(),
@@ -1307,13 +1332,8 @@ async fn version_gate_reports_below_and_above_minimum_without_changing_registrat
     state
         .harness_store
         .mutate(&state.harness_catalog, |document| {
-            document.overrides.insert(
-                "copilot".into(),
-                HarnessPatch {
-                    min_version: Some(Some(VersionRequirement { min: (0, 0, 1) })),
-                    ..Default::default()
-                },
-            );
+            document.overrides.get_mut("copilot").unwrap().min_version =
+                Some(Some(VersionRequirement { min: (0, 0, 1) }));
             Ok(())
         })
         .unwrap();
@@ -1331,35 +1351,23 @@ async fn version_gate_reports_below_and_above_minimum_without_changing_registrat
 #[tokio::test]
 #[cfg(unix)]
 async fn repeated_inspection_reuses_version_probe_and_workspace_switch_invalidates_it() {
-    let dir = tempfile::tempdir().unwrap();
-    init_git_workspace_with_copilot_settings_ignored(dir.path());
-    let home = tempfile::tempdir().unwrap();
-    let _fake_home = FakeHome::set(home.path());
-    let state = test_app_state_with_workspace(dir.path());
-    state
-        .harness_store
-        .mutate(&state.harness_catalog, |document| {
-            document.overrides.insert(
-                "copilot".into(),
-                HarnessPatch {
-                    min_version: Some(Some(VersionRequirement { min: (0, 0, 1) })),
-                    ..Default::default()
-                },
-            );
-            Ok(())
-        })
-        .unwrap();
-    let bin_dir = tempfile::tempdir().unwrap();
-    let counter = bin_dir.path().join("probe-count.txt");
-    install_fake_command(
-        bin_dir.path(),
+    let Some(workspace) = isolated_application_workspace(
+        "repeated_inspection_reuses_version_probe_and_workspace_switch_invalidates_it",
+    )
+    .await
+    else {
+        return;
+    };
+    init_git_workspace_with_copilot_settings_ignored(&workspace);
+    let state = application_fixture_state(&workspace, &["copilot"]);
+    install_version_probe(
+        &state,
         "copilot",
-        &format!(
-            "#!/bin/sh\nprintf '1.2.3\\n'\nprintf 'probe\\n' >> '{}'\n",
-            counter.display()
-        ),
+        &workspace.join("copilot"),
+        COUNTING_VERSION_PROBE,
+        Some((0, 0, 1)),
     );
-    let _fake_path = FakePath::prepend(bin_dir.path());
+    let counter = workspace.join("probe-count.txt");
     let app = HarnessIntegrationApplication::new(state.clone());
     for _ in 0..2 {
         app.inspect(IntegrationTarget::Harness("copilot".into()))
@@ -1370,9 +1378,10 @@ async fn repeated_inspection_reuses_version_probe_and_workspace_switch_invalidat
         std::fs::read_to_string(&counter).unwrap().lines().count(),
         1
     );
-    let next_workspace = tempfile::tempdir().unwrap();
-    init_git_workspace_with_copilot_settings_ignored(next_workspace.path());
-    swap_workspace(&state, next_workspace.path());
+    let next_workspace = workspace.with_file_name("replacement-workspace");
+    std::fs::create_dir(&next_workspace).unwrap();
+    init_git_workspace_with_copilot_settings_ignored(&next_workspace);
+    swap_workspace(&state, &next_workspace);
     app.inspect(IntegrationTarget::Harness("copilot".into()))
         .await
         .unwrap();
@@ -1382,35 +1391,23 @@ async fn repeated_inspection_reuses_version_probe_and_workspace_switch_invalidat
 #[tokio::test]
 #[cfg(unix)]
 async fn harness_definition_edit_invalidates_the_version_probe_cache() {
-    let dir = tempfile::tempdir().unwrap();
-    init_git_workspace_with_copilot_settings_ignored(dir.path());
-    let home = tempfile::tempdir().unwrap();
-    let _fake_home = FakeHome::set(home.path());
-    let state = test_app_state_with_workspace(dir.path());
-    state
-        .harness_store
-        .mutate(&state.harness_catalog, |document| {
-            document.overrides.insert(
-                "copilot".into(),
-                HarnessPatch {
-                    min_version: Some(Some(VersionRequirement { min: (0, 0, 1) })),
-                    ..Default::default()
-                },
-            );
-            Ok(())
-        })
-        .unwrap();
-    let bin_dir = tempfile::tempdir().unwrap();
-    let counter = bin_dir.path().join("probe-count.txt");
-    install_fake_command(
-        bin_dir.path(),
+    let Some(workspace) = isolated_application_workspace(
+        "harness_definition_edit_invalidates_the_version_probe_cache",
+    )
+    .await
+    else {
+        return;
+    };
+    init_git_workspace_with_copilot_settings_ignored(&workspace);
+    let state = application_fixture_state(&workspace, &["copilot"]);
+    install_version_probe(
+        &state,
         "copilot",
-        &format!(
-            "#!/bin/sh\nprintf '1.2.3\\n'\nprintf 'probe\\n' >> '{}'\n",
-            counter.display()
-        ),
+        &workspace.join("copilot"),
+        COUNTING_VERSION_PROBE,
+        Some((0, 0, 1)),
     );
-    let _fake_path = FakePath::prepend(bin_dir.path());
+    let counter = workspace.join("probe-count.txt");
     let app = HarnessIntegrationApplication::new(state.clone());
     app.inspect(IntegrationTarget::Harness("copilot".into()))
         .await
@@ -1418,13 +1415,8 @@ async fn harness_definition_edit_invalidates_the_version_probe_cache() {
     state
         .harness_store
         .mutate(&state.harness_catalog, |document| {
-            document.overrides.insert(
-                "copilot".into(),
-                HarnessPatch {
-                    min_version: Some(Some(VersionRequirement { min: (0, 0, 2) })),
-                    ..Default::default()
-                },
-            );
+            document.overrides.get_mut("copilot").unwrap().min_version =
+                Some(Some(VersionRequirement { min: (0, 0, 2) }));
             Ok(())
         })
         .unwrap();
@@ -1438,27 +1430,21 @@ async fn harness_definition_edit_invalidates_the_version_probe_cache() {
 #[tokio::test]
 #[cfg(unix)]
 async fn slow_version_probe_does_not_block_an_unrelated_inspection() {
-    let dir = tempfile::tempdir().unwrap();
-    init_git_workspace_with_copilot_settings_ignored(dir.path());
-    let home = tempfile::tempdir().unwrap();
-    let _fake_home = FakeHome::set(home.path());
-    let state = test_app_state_with_workspace(dir.path());
-    state
-        .harness_store
-        .mutate(&state.harness_catalog, |document| {
-            document.overrides.insert(
-                "copilot".into(),
-                HarnessPatch {
-                    min_version: Some(Some(VersionRequirement { min: (0, 0, 1) })),
-                    ..Default::default()
-                },
-            );
-            Ok(())
-        })
-        .unwrap();
-    let bin_dir = tempfile::tempdir().unwrap();
-    install_fake_command(bin_dir.path(), "copilot", "#!/bin/sh\nexec sleep 30\n");
-    let _fake_path = FakePath::prepend(bin_dir.path());
+    let Some(workspace) =
+        isolated_application_workspace("slow_version_probe_does_not_block_an_unrelated_inspection")
+            .await
+    else {
+        return;
+    };
+    init_git_workspace_with_copilot_settings_ignored(&workspace);
+    let state = application_fixture_state(&workspace, &["copilot", "claude-code"]);
+    install_version_probe(
+        &state,
+        "copilot",
+        &workspace.join("copilot"),
+        "#!/bin/sh\nexec /bin/sleep 30\n",
+        Some((0, 0, 1)),
+    );
     let app = Arc::new(HarnessIntegrationApplication::new(state));
     let slow_app = app.clone();
     let slow = tokio::spawn(async move {
