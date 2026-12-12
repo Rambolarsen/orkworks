@@ -1653,6 +1653,9 @@ impl CapturedRuntimeStop {
         if !handle.runtime.matches_identity(&self.identity) {
             return Err(());
         }
+        if let Some(owner) = handle.runtime.report_revoker(&self.identity) {
+            owner.close();
+        }
         self.kill.send_replace(true);
         Ok(())
     }
@@ -3626,6 +3629,7 @@ async fn run_session_runtime(
         reader_thread_finished(&reader_thread_state_task);
     });
 
+    let mut report_guard = waiter::DriverGuard(waiter.as_ref().map(waiter::Waiter::revoker));
     let (child_exit_tx, mut child_exit_rx) = make_child_exit_channel();
     #[cfg(all(test, unix))]
     let child_exit_signal = managed_child_exited.clone();
@@ -3694,6 +3698,12 @@ async fn run_session_runtime(
     let driver_output_tx = output_tx.clone();
     let driver_killer = killer.clone();
     let driver_task = tokio::spawn(async move {
+        let terminate_child = || {
+            if let Some(owner) = &report_guard.0 {
+                owner.close();
+            }
+            let _ = driver_killer.lock().unwrap().kill();
+        };
         #[cfg(test)]
         if let Some(release) = driver_release {
             tokio::time::timeout(std::time::Duration::from_secs(15), release.notified())
@@ -3764,7 +3774,7 @@ async fn run_session_runtime(
                     write.cancel();
                 }
                 revocation.close();
-                let _ = driver_killer.lock().unwrap().kill();
+                terminate_child();
             }
             if child_exit.is_none() && kill_requested {
                 while let Some(command) = pending_commands.pop_front() {
@@ -3838,7 +3848,7 @@ async fn run_session_runtime(
                         RuntimeCommand::Kill => {
                             kill_requested = true;
                             revocation.close();
-                            let _ = driver_killer.lock().unwrap().kill();
+                            terminate_child();
                             continue;
                         }
                     }
@@ -3896,7 +3906,7 @@ async fn run_session_runtime(
                     );
                     kill_requested = true;
                     revocation.close();
-                let _ = driver_killer.lock().unwrap().kill();
+                    terminate_child();
                 }
                 result = async { pending_write.as_mut().expect("pending write").finish_join().await }, if pending_write.is_some() => {
                     pending_write = None;
@@ -3911,7 +3921,7 @@ async fn run_session_runtime(
                                     initial_prompt_failed = true;
                                     kill_requested = true;
                                     revocation.close();
-                let _ = driver_killer.lock().unwrap().kill();
+                                    terminate_child();
                                 }
                             }
                             if initial_editor.as_ref().is_some_and(|initial| !initial.pending()) {
@@ -3939,7 +3949,7 @@ async fn run_session_runtime(
                                 tracing::warn!(session_id = %driver_id, %error, "PTY writer task failed");
                                 kill_requested = true;
                                 revocation.close();
-                let _ = driver_killer.lock().unwrap().kill();
+                                terminate_child();
                             }
                         }
                     }
@@ -3982,7 +3992,7 @@ async fn run_session_runtime(
                             kill_requested = true;
                             if let Some(write) = &pending_write { write.cancel(); }
                             revocation.close();
-                let _ = driver_killer.lock().unwrap().kill();
+                            terminate_child();
                         }
                         Ok(()) => {}
                         Err(_) => { revocation.close(); break; },
@@ -4338,6 +4348,7 @@ async fn run_session_runtime(
                     drop(persist_tx);
                     break;
                 }
+                report_guard.0.take();
                 let event = match failure {
                     Some((code, message)) => RuntimeEvent::Error {
                         code: code.into(),
@@ -10649,6 +10660,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
             runtime.observe_waiter();
             runtime.driver_release = Some(release.clone());
         }
+        let owner = runtime.report_revoker(&identity);
         let output_tx = runtime.output_tx.clone();
         let mut events = output_tx.subscribe();
         state.sessions.lock().unwrap().get_mut(id).unwrap().runtime = runtime;
@@ -10686,6 +10698,11 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
             })
             .await
             .expect("the waiter must close independently of driver delivery");
+            assert!(state.sessions.lock().unwrap()[id]
+                .runtime
+                .reserve_first_report(&identity, Box::new([1]))
+                .is_none());
+            assert!(!owner.as_ref().unwrap().revoked());
             release.notify_one();
         }
 
@@ -10702,6 +10719,10 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         .await
         .expect("nonzero exit must emit a terminal event");
         assert!(String::from_utf8_lossy(&output).contains("waiter-output"));
+        assert_eq!(
+            owner.map(|handle| handle.revoked()),
+            observe.then_some(false)
+        );
         assert_eq!(
             event,
             RuntimeEvent::Error {
@@ -10738,8 +10759,10 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let session_id = "runtime-flood";
         let state = test_state_with_runtime_session(session_id);
 
-        let (runtime, control_rx) =
+        let (mut runtime, control_rx) =
             SessionRuntime::live(DEFAULT_TERMINAL_ROWS, DEFAULT_TERMINAL_COLS);
+        runtime.observe_waiter();
+        let report_owner = runtime.report_revoker(&runtime.identity()).unwrap();
         let output_tx = runtime.output_tx.clone();
         let mut events = output_tx.subscribe();
 
@@ -10817,6 +10840,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         .expect("kill should stop a flooding runtime and emit Ended within the kill budget");
 
         assert_eq!(ended_status, "killed");
+        assert!(report_owner.revoked());
     }
 
     #[test]
@@ -11222,6 +11246,12 @@ mod evaluation_close_driver_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn evaluation_close_driver_task_abort_closes_retained_binding() {
         let (root, state, authority, control, output, kill) = runtime_fixture();
+        let owner = {
+            let mut sessions = state.sessions.lock().unwrap();
+            let runtime = &mut sessions.get_mut("evaluation-close").unwrap().runtime;
+            runtime.observe_waiter();
+            runtime.report_revoker(&runtime.identity()).unwrap()
+        };
         start_session_runtime(
             state.clone(),
             "evaluation-close".into(),
@@ -11271,6 +11301,7 @@ mod evaluation_close_driver_tests {
         .await
         .unwrap();
         assert!(!authority.can_respond());
+        assert!(owner.revoked());
     }
 }
 

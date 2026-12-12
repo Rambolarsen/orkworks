@@ -5,32 +5,125 @@ use std::sync::{
     Arc,
 };
 
+#[cfg(test)]
 const ARMED: u8 = 0;
 const WAITING: u8 = 1;
 const EXITED: u8 = 2;
-const UNAVAILABLE: u8 = 3;
+const UNAVAILABLE: u8 = 4;
+const ACTIVE: u8 = 8;
+const RESERVED: u8 = 16;
+const REVOKED: u8 = 32;
+
+// All changes set bits monotonically in one launch-local modification order.
+// Capturing startup alone does not mean a waiter has actually started.
+const OPEN: u8 = WAITING | ACTIVE;
+
+pub(super) struct ReportRevoker(Arc<AtomicU8>);
+
+impl ReportRevoker {
+    #[cfg(test)]
+    pub(super) fn revoked(&self) -> bool {
+        self.0.load(Ordering::Acquire) & REVOKED != 0
+    }
+    pub(super) fn close(&self) {
+        self.0.fetch_or(REVOKED, Ordering::AcqRel);
+    }
+}
+
+// Construct before spawning the driver so cancellation even before polling
+// vetoes a candidate. Disarm only after exact runtime finalization.
+pub(super) struct DriverGuard(pub(super) Option<ReportRevoker>);
+
+impl Drop for DriverGuard {
+    fn drop(&mut self) {
+        if let Some(owner) = &self.0 {
+            owner.close();
+        }
+    }
+}
+
+// Only fixtures supply prepared bytes until authenticated submission exists.
+// No clone, rearm on drop, candidate replacement or commit operation.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) struct Reservation {
+    identity: super::RuntimeIdentity,
+    launch: Arc<AtomicU8>,
+    candidate: Box<[u8]>,
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+impl Reservation {
+    // A negative result is only a snapshot. Cause and every strict cutoff
+    // still need independent enforcement through durable commit.
+    pub(super) fn vetoed(&self, current: &SessionRuntime) -> bool {
+        !current.matches_identity(&self.identity)
+            || !current
+                .waiter_state
+                .as_ref()
+                .is_some_and(|s| Arc::ptr_eq(s, &self.launch))
+            || self.launch.load(Ordering::Acquire) & (REVOKED | UNAVAILABLE) != 0
+    }
+}
+
+impl SessionRuntime {
+    pub(super) fn report_revoker(
+        &self,
+        expected: &super::RuntimeIdentity,
+    ) -> Option<ReportRevoker> {
+        if !self.matches_identity(expected) {
+            return None;
+        }
+        Some(ReportRevoker(self.waiter_state.clone()?))
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) fn reserve_first_report(
+        &self,
+        expected: &super::RuntimeIdentity,
+        candidate: Box<[u8]>,
+    ) -> Option<Reservation> {
+        if !self.matches_identity(expected) || self.commands_closed() {
+            return None;
+        }
+        let launch = self.waiter_state.as_ref()?;
+        launch
+            .compare_exchange(OPEN, OPEN | RESERVED, Ordering::AcqRel, Ordering::Acquire)
+            .ok()?;
+        Some(Reservation {
+            identity: expected.clone(),
+            launch: launch.clone(),
+            candidate,
+        })
+    }
+}
 
 #[derive(Debug)]
 pub(super) struct Waiter(Arc<AtomicU8>);
 
 impl Waiter {
+    pub(super) fn revoker(&self) -> ReportRevoker {
+        ReportRevoker(self.0.clone())
+    }
     // Only one startup can own this launch's observation. Capture before
     // constructing the future so even dropping it unpolled closes the slot.
     pub(super) fn capture(runtime: &SessionRuntime) -> Option<Self> {
         let state = runtime.waiter_state.as_ref()?;
-        state
-            .compare_exchange(ARMED, WAITING, Ordering::Relaxed, Ordering::Relaxed)
-            .ok()?;
+        // Even a pre-start cancellation must still record the wait result.
+        if state.fetch_or(WAITING, Ordering::AcqRel) & WAITING != 0 {
+            return None;
+        }
         Some(Self(state.clone()))
     }
 }
 
 impl Drop for Waiter {
     fn drop(&mut self) {
-        // The guard is the only writer after capture.
+        // Only the waiter sets EXITED. Never erase a concurrent veto.
         let _ = self
             .0
-            .compare_exchange(WAITING, UNAVAILABLE, Ordering::Release, Ordering::Relaxed);
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |s| {
+                (s & EXITED == 0).then_some(s | UNAVAILABLE)
+            });
     }
 }
 
@@ -39,9 +132,12 @@ pub(super) fn wait_and_deliver(
     wait: impl FnOnce() -> ChildExitResult,
     deliver: impl FnOnce(ChildExitResult),
 ) {
+    if let Some(guard) = &waiter {
+        guard.0.fetch_or(ACTIVE, Ordering::AcqRel);
+    }
     let result = wait();
     if let Some(guard) = waiter {
-        guard.0.store(
+        guard.0.fetch_or(
             if result.is_ok() { EXITED } else { UNAVAILABLE },
             Ordering::Release,
         );
@@ -60,11 +156,8 @@ impl SessionRuntime {
         if !self.matches_identity(expected) {
             return None;
         }
-        match self.waiter_state.as_ref()?.load(Ordering::Acquire) {
-            WAITING => Some(false),
-            EXITED => Some(true),
-            _ => None,
-        }
+        let s = self.waiter_state.as_ref()?.load(Ordering::Acquire);
+        (s & WAITING != 0 && s & UNAVAILABLE == 0).then_some(s & EXITED != 0)
     }
 }
 
@@ -93,7 +186,7 @@ mod tests {
                     );
                     assert_eq!(
                         state.load(Ordering::Acquire),
-                        if actual.is_ok() { EXITED } else { UNAVAILABLE }
+                        OPEN | if actual.is_ok() { EXITED } else { UNAVAILABLE }
                     );
                     delivered = true;
                 },
@@ -117,7 +210,7 @@ mod tests {
             )
         };
         drop(task);
-        assert_eq!(state.load(Ordering::Acquire), UNAVAILABLE);
+        assert_ne!(state.load(Ordering::Acquire) & UNAVAILABLE, 0);
         assert!(matches!(
             rx.try_recv(),
             Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)
@@ -129,7 +222,7 @@ mod tests {
             wait_and_deliver(Some(guard), || panic!("wait failed"), |_| unreachable!());
         });
         assert!(result.is_err());
-        assert_eq!(state.load(Ordering::Acquire), UNAVAILABLE);
+        assert_ne!(state.load(Ordering::Acquire) & UNAVAILABLE, 0);
     }
 
     #[test]
@@ -162,5 +255,157 @@ mod tests {
             Some(false)
         );
         assert!(Waiter::capture(&SessionRuntime::detached_test()).is_none());
+    }
+
+    #[test]
+    fn only_one_exact_candidate_can_precede_exit() {
+        let (mut runtime, _rx) = SessionRuntime::live(24, 80);
+        let id = runtime.identity();
+        let claim = |r: &SessionRuntime, byte| r.reserve_first_report(&id, Box::new([byte]));
+        assert!(claim(&runtime, 0).is_none());
+        runtime.observe_waiter();
+        let guard = Waiter::capture(&runtime);
+        assert!(claim(&runtime, 0).is_none());
+        let mut winner = None;
+        wait_and_deliver(
+            guard,
+            || {
+                let mut stale = id.clone();
+                stale.runtime_instance_id.push('x');
+                assert!(runtime
+                    .reserve_first_report(&stale, Box::new([0]))
+                    .is_none());
+                let contenders = std::thread::scope(|scope| {
+                    let a = scope.spawn(|| claim(&runtime, 1));
+                    let b = claim(&runtime, 2);
+                    [a.join().unwrap(), b]
+                });
+                assert_eq!(contenders.iter().flatten().count(), 1);
+                for (i, held) in contenders.into_iter().enumerate() {
+                    if let Some(held) = held {
+                        assert_eq!(&*held.candidate, &[i as u8 + 1]);
+                        winner = Some(held);
+                    }
+                }
+                Ok(ExitStatus::with_exit_code(0))
+            },
+            |_| assert!(claim(&runtime, 3).is_none()),
+        );
+        let held = winner.unwrap();
+        assert!(!held.vetoed(&runtime));
+        let (mut replacement, _rx2) = SessionRuntime::live(24, 80);
+        replacement.observe_waiter();
+        assert!(held.vetoed(&replacement));
+        assert!(replacement.report_revoker(&id).is_none());
+        let stale = runtime.report_revoker(&id).unwrap();
+        wait_and_deliver(
+            Waiter::capture(&replacement),
+            || {
+                stale.close();
+                let current = replacement
+                    .reserve_first_report(&replacement.identity(), Box::new([4]))
+                    .unwrap();
+                stale.close();
+                assert!(!current.vetoed(&replacement));
+                Ok(ExitStatus::with_exit_code(0))
+            },
+            |_| (),
+        );
+        assert!(held.vetoed(&runtime));
+        assert_eq!(runtime.waiter_exited(&id), Some(true));
+    }
+
+    #[test]
+    fn lost_claim_wait_failure_and_cancellation_never_reopen() {
+        for mode in [
+            "lost driver",
+            "lost claim",
+            "failed wait",
+            "lost waiter",
+            "cancel",
+            "exit first",
+            "cancel first",
+        ] {
+            let (mut runtime, _rx) = SessionRuntime::live(24, 80);
+            runtime.observe_waiter();
+            let id = runtime.identity();
+            let claim = || runtime.reserve_first_report(&id, Box::new([1]));
+            let revoke = runtime.report_revoker(&id).unwrap();
+            let mut held = None;
+            if mode == "cancel first" {
+                revoke.close();
+            }
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                wait_and_deliver(
+                    Waiter::capture(&runtime),
+                    || {
+                        if mode == "cancel first" {
+                            assert!(claim().is_none());
+                        } else if mode != "exit first" {
+                            held = Some(claim().unwrap());
+                        }
+                        match mode {
+                            "lost claim" => drop(held.take()),
+                            "lost driver" => drop(DriverGuard(runtime.report_revoker(&id))),
+                            "failed wait" => return Err("failed".into()),
+                            "lost waiter" => panic!("lost waiter"),
+                            "cancel" => revoke.close(),
+                            _ => (),
+                        }
+                        if mode != "exit first" {
+                            assert!(claim().is_none());
+                        }
+                        Ok(ExitStatus::with_exit_code(0))
+                    },
+                    |_| (),
+                );
+            }));
+            assert_eq!(result.is_err(), mode == "lost waiter");
+            assert!(claim().is_none());
+            if let Some(held) = held {
+                assert!(held.vetoed(&runtime));
+            }
+            assert_eq!(
+                runtime.waiter_exited(&id),
+                (!matches!(mode, "failed wait" | "lost waiter")).then_some(true)
+            );
+        }
+    }
+
+    #[test]
+    fn exact_stop_vetoes_before_or_after_wait_but_cleanup_does_not() {
+        for early in [true, false] {
+            let state = super::super::tests::test_state_with_runtime_session("stop");
+            let mut sessions = state.sessions.lock().unwrap();
+            let handle = sessions.get_mut("stop").unwrap();
+            let stale = super::super::CapturedRuntimeStop::capture(handle);
+            let (runtime, _rx) = SessionRuntime::live(24, 80);
+            handle.runtime = runtime;
+            handle.runtime.observe_waiter();
+            let runtime = &handle.runtime;
+            let stop = super::super::CapturedRuntimeStop::capture(handle);
+            let mut held = None;
+            wait_and_deliver(
+                Waiter::capture(runtime),
+                || {
+                    held = runtime.reserve_first_report(&runtime.identity(), Box::new([5]));
+                    assert!(stale.signal_current(handle).is_err());
+                    stop.close();
+                    assert!(!held.as_ref().unwrap().vetoed(runtime));
+                    if early {
+                        stop.signal_current(handle).unwrap();
+                    }
+                    Ok(ExitStatus::with_exit_code(0))
+                },
+                |_| (),
+            );
+            let held = held.unwrap();
+            assert_eq!(held.vetoed(runtime), early);
+            if !early {
+                stop.signal_current(handle).unwrap();
+            }
+            assert!(*handle.kill_tx.borrow());
+            assert!(held.vetoed(runtime));
+        }
     }
 }
