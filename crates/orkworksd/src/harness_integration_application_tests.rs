@@ -160,7 +160,7 @@ async fn isolated_application_workspace(test: &str) -> Option<std::path::PathBuf
 
 fn application_fixture_state(
     workspace: &std::path::Path,
-    harness_id: &str,
+    harness_ids: &[&str],
 ) -> Arc<crate::AppState> {
     use crate::test_support::test_app_state_with_workspace_and_harness_path;
     let state = test_app_state_with_workspace_and_harness_path(
@@ -171,17 +171,17 @@ fn application_fixture_state(
     let command = workspace.join("missing-fixture-tool.exe");
     assert!(command.is_absolute());
     assert!(!command.try_exists().unwrap());
+    let command = command.to_str().unwrap();
     state
         .harness_store
         .mutate(&state.harness_catalog, |document| {
-            document
-                .overrides
-                .entry(harness_id.into())
-                .or_default()
-                .launch = Some(LaunchPatch {
-                command: Some(command.to_str().unwrap().into()),
-                ..Default::default()
-            });
+            for &harness_id in harness_ids {
+                let patch = document.overrides.entry(harness_id.into()).or_default();
+                patch.launch = Some(LaunchPatch {
+                    command: Some(command.into()),
+                    ..Default::default()
+                });
+            }
             Ok(())
         })
         .unwrap();
@@ -198,7 +198,7 @@ async fn inspect_returns_the_real_absent_state_for_a_fresh_workspace() {
         return;
     };
     init_git_workspace_with_claude_settings_ignored(&workspace);
-    let state = application_fixture_state(&workspace, "claude-code");
+    let state = application_fixture_state(&workspace, &["claude-code"]);
 
     let result = HarnessIntegrationApplication::new(state)
         .inspect(IntegrationTarget::Harness("claude-code".into()))
@@ -240,7 +240,7 @@ async fn inspect_does_not_mutate_absent_configuration() {
         return;
     };
     init_git_workspace_with_claude_settings_ignored(&workspace);
-    let state = application_fixture_state(&workspace, "claude-code");
+    let state = application_fixture_state(&workspace, &["claude-code"]);
     let settings = workspace.join(".claude/settings.local.json");
 
     HarnessIntegrationApplication::new(state)
@@ -261,7 +261,7 @@ async fn grouped_mutation_requires_revisions_and_preserves_group_identity() {
         return;
     };
     init_git_workspace_with_copilot_settings_ignored(&workspace);
-    let state = application_fixture_state(&workspace, "copilot");
+    let state = application_fixture_state(&workspace, &["copilot"]);
     SessionApplication::new(state.clone())
         .set_active_harnesses(vec!["copilot".into()])
         .unwrap();
@@ -300,7 +300,7 @@ async fn grouped_mutation_rejects_a_stale_revision_before_writing() {
         return;
     };
     init_git_workspace_with_copilot_settings_ignored(&workspace);
-    let state = application_fixture_state(&workspace, "copilot");
+    let state = application_fixture_state(&workspace, &["copilot"]);
     SessionApplication::new(state.clone())
         .set_active_harnesses(vec!["copilot".into()])
         .unwrap();
@@ -343,7 +343,7 @@ async fn grouped_mutation_rejects_document_and_selection_changes_during_probe() 
         return;
     };
     init_git_workspace_with_copilot_settings_ignored(&workspace);
-    let state = application_fixture_state(&workspace, "copilot");
+    let state = application_fixture_state(&workspace, &["copilot"]);
     SessionApplication::new(state.clone())
         .set_active_harnesses(vec!["copilot".into()])
         .unwrap();
@@ -409,7 +409,7 @@ async fn grouped_install_and_uninstall_preserve_shared_identity_and_cleanup() {
         return;
     };
     init_git_workspace_with_copilot_settings_ignored(&workspace);
-    let state = application_fixture_state(&workspace, "copilot");
+    let state = application_fixture_state(&workspace, &["copilot"]);
     SessionApplication::new(state.clone())
         .set_active_harnesses(vec!["copilot".into()])
         .unwrap();
@@ -471,7 +471,7 @@ async fn grouped_uninstall_reports_manual_cleanup_for_foreign_copilot_hook() {
     });
     let original = serde_json::to_vec_pretty(&foreign).unwrap();
     std::fs::write(&settings, &original).unwrap();
-    let state = application_fixture_state(&workspace, "copilot");
+    let state = application_fixture_state(&workspace, &["copilot"]);
     SessionApplication::new(state.clone())
         .set_active_harnesses(vec!["copilot".into()])
         .unwrap();
@@ -548,11 +548,14 @@ fn packaged_reporter_scripts_are_preferred_with_manifest_fallback() {
 
 #[tokio::test]
 async fn inspect_revocation_failure_overrides_a_successful_status() {
-    let dir = tempfile::tempdir().unwrap();
-    init_git_workspace_with_claude_settings_ignored(dir.path());
-    let home = tempfile::tempdir().unwrap();
-    let _fake_home = FakeHome::set(home.path());
-    let state = test_app_state_with_workspace(dir.path());
+    let Some(workspace) =
+        isolated_application_workspace("inspect_revocation_failure_overrides_a_successful_status")
+            .await
+    else {
+        return;
+    };
+    init_git_workspace_with_claude_settings_ignored(&workspace);
+    let state = application_fixture_state(&workspace, &["claude-code"]);
     SessionApplication::new(state.clone())
         .set_active_harnesses(vec!["claude-code".into()])
         .unwrap();
@@ -584,16 +587,20 @@ async fn inspect_revocation_failure_overrides_a_successful_status() {
 
 #[tokio::test]
 async fn inspect_revokes_real_authority_and_clears_the_non_user_prompt_tuple() {
-    let dir = tempfile::tempdir().unwrap();
-    init_git_workspace_with_claude_settings_ignored(dir.path());
-    let home = tempfile::tempdir().unwrap();
-    let _fake_home = FakeHome::set(home.path());
-    let state = test_app_state_with_workspace(dir.path());
+    let Some(workspace) = isolated_application_workspace(
+        "inspect_revokes_real_authority_and_clears_the_non_user_prompt_tuple",
+    )
+    .await
+    else {
+        return;
+    };
+    init_git_workspace_with_claude_settings_ignored(&workspace);
+    let state = application_fixture_state(&workspace, &["claude-code"]);
     SessionApplication::new(state.clone())
         .set_active_harnesses(vec!["claude-code".into()])
         .unwrap();
     let session_id = "inspect-demotes-live-claude-authority";
-    insert_live_prompt_authority_session(&state, dir.path(), session_id, "claude_hook");
+    insert_live_prompt_authority_session(&state, &workspace, session_id, "claude_hook");
     let authority = crate::runtime::prompt_authority::registry();
     authority.issue_with_native_id(
         session_id,
@@ -649,16 +656,20 @@ async fn inspect_revokes_real_authority_and_clears_the_non_user_prompt_tuple() {
 
 #[tokio::test]
 async fn inspect_revokes_real_authority_but_preserves_the_user_prompt_tuple() {
-    let dir = tempfile::tempdir().unwrap();
-    init_git_workspace_with_claude_settings_ignored(dir.path());
-    let home = tempfile::tempdir().unwrap();
-    let _fake_home = FakeHome::set(home.path());
-    let state = test_app_state_with_workspace(dir.path());
+    let Some(workspace) = isolated_application_workspace(
+        "inspect_revokes_real_authority_but_preserves_the_user_prompt_tuple",
+    )
+    .await
+    else {
+        return;
+    };
+    init_git_workspace_with_claude_settings_ignored(&workspace);
+    let state = application_fixture_state(&workspace, &["claude-code"]);
     SessionApplication::new(state.clone())
         .set_active_harnesses(vec!["claude-code".into()])
         .unwrap();
     let session_id = "inspect-preserves-user-authority-tuple";
-    insert_live_prompt_authority_session(&state, dir.path(), session_id, "user");
+    insert_live_prompt_authority_session(&state, &workspace, session_id, "user");
     let authority = crate::runtime::prompt_authority::registry();
     authority.issue_with_native_id(
         session_id,
@@ -727,14 +738,18 @@ async fn inspect_revokes_real_authority_but_preserves_the_user_prompt_tuple() {
 
 #[tokio::test]
 async fn inspect_revocation_failure_overrides_an_adapter_error_status() {
-    let dir = tempfile::tempdir().unwrap();
-    init_git_workspace_with_claude_settings_ignored(dir.path());
-    let settings = dir.path().join(".claude/settings.local.json");
+    let Some(workspace) = isolated_application_workspace(
+        "inspect_revocation_failure_overrides_an_adapter_error_status",
+    )
+    .await
+    else {
+        return;
+    };
+    init_git_workspace_with_claude_settings_ignored(&workspace);
+    let settings = workspace.join(".claude/settings.local.json");
     std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
     std::fs::write(&settings, b"{").unwrap();
-    let home = tempfile::tempdir().unwrap();
-    let _fake_home = FakeHome::set(home.path());
-    let state = test_app_state_with_workspace(dir.path());
+    let state = application_fixture_state(&workspace, &["claude-code"]);
     SessionApplication::new(state.clone())
         .set_active_harnesses(vec!["claude-code".into()])
         .unwrap();
@@ -763,11 +778,15 @@ async fn inspect_revocation_failure_overrides_an_adapter_error_status() {
 
 #[tokio::test]
 async fn workspace_listing_attempts_each_captured_revocation_in_order() {
-    let dir = tempfile::tempdir().unwrap();
-    init_git_workspace_with_claude_settings_ignored(dir.path());
-    let home = tempfile::tempdir().unwrap();
-    let _fake_home = FakeHome::set(home.path());
-    let state = test_app_state_with_workspace(dir.path());
+    let Some(workspace) = isolated_application_workspace(
+        "workspace_listing_attempts_each_captured_revocation_in_order",
+    )
+    .await
+    else {
+        return;
+    };
+    init_git_workspace_with_claude_settings_ignored(&workspace);
+    let state = application_fixture_state(&workspace, &["claude-code", "copilot"]);
     SessionApplication::new(state.clone())
         .set_active_harnesses(vec!["claude-code".into(), "copilot".into()])
         .unwrap();
@@ -799,11 +818,15 @@ async fn workspace_listing_attempts_each_captured_revocation_in_order() {
 
 #[tokio::test]
 async fn listing_revocation_failure_overrides_a_later_revalidation_error() {
-    let dir = tempfile::tempdir().unwrap();
-    init_git_workspace_with_claude_settings_ignored(dir.path());
-    let home = tempfile::tempdir().unwrap();
-    let _fake_home = FakeHome::set(home.path());
-    let state = test_app_state_with_workspace(dir.path());
+    let Some(workspace) = isolated_application_workspace(
+        "listing_revocation_failure_overrides_a_later_revalidation_error",
+    )
+    .await
+    else {
+        return;
+    };
+    init_git_workspace_with_claude_settings_ignored(&workspace);
+    let state = application_fixture_state(&workspace, &["claude-code", "copilot"]);
     SessionApplication::new(state.clone())
         .set_active_harnesses(vec!["claude-code".into(), "copilot".into()])
         .unwrap();
@@ -836,11 +859,15 @@ async fn listing_revocation_failure_overrides_a_later_revalidation_error() {
 
 #[tokio::test]
 async fn listing_returns_later_revalidation_error_when_revocation_succeeds() {
-    let dir = tempfile::tempdir().unwrap();
-    init_git_workspace_with_claude_settings_ignored(dir.path());
-    let home = tempfile::tempdir().unwrap();
-    let _fake_home = FakeHome::set(home.path());
-    let state = test_app_state_with_workspace(dir.path());
+    let Some(workspace) = isolated_application_workspace(
+        "listing_returns_later_revalidation_error_when_revocation_succeeds",
+    )
+    .await
+    else {
+        return;
+    };
+    init_git_workspace_with_claude_settings_ignored(&workspace);
+    let state = application_fixture_state(&workspace, &["claude-code", "copilot"]);
     SessionApplication::new(state.clone())
         .set_active_harnesses(vec!["claude-code".into(), "copilot".into()])
         .unwrap();
@@ -866,11 +893,14 @@ async fn listing_returns_later_revalidation_error_when_revocation_succeeds() {
 
 #[tokio::test]
 async fn failed_required_revocation_keeps_published_configuration() {
-    let dir = tempfile::tempdir().unwrap();
-    init_git_workspace_with_claude_settings_ignored(dir.path());
-    let home = tempfile::tempdir().unwrap();
-    let _fake_home = FakeHome::set(home.path());
-    let state = test_app_state_with_workspace(dir.path());
+    let Some(workspace) =
+        isolated_application_workspace("failed_required_revocation_keeps_published_configuration")
+            .await
+    else {
+        return;
+    };
+    init_git_workspace_with_claude_settings_ignored(&workspace);
+    let state = application_fixture_state(&workspace, &["claude-code"]);
     let app = HarnessIntegrationApplication {
         state: state.clone(),
         revocation_result_hook: Some(Arc::new(|real_result| {
@@ -904,11 +934,15 @@ async fn failed_required_revocation_keeps_published_configuration() {
 
 #[tokio::test]
 async fn install_revokes_authority_that_predates_an_unready_hook_repair() {
-    let dir = tempfile::tempdir().unwrap();
-    init_git_workspace_with_claude_settings_ignored(dir.path());
-    let home = tempfile::tempdir().unwrap();
-    let _fake_home = FakeHome::set(home.path());
-    let state = test_app_state_with_workspace(dir.path());
+    let Some(workspace) = isolated_application_workspace(
+        "install_revokes_authority_that_predates_an_unready_hook_repair",
+    )
+    .await
+    else {
+        return;
+    };
+    init_git_workspace_with_claude_settings_ignored(&workspace);
+    let state = application_fixture_state(&workspace, &["claude-code"]);
     SessionApplication::new(state.clone())
         .set_active_harnesses(vec!["claude-code".into()])
         .unwrap();
@@ -916,7 +950,7 @@ async fn install_revokes_authority_that_predates_an_unready_hook_repair() {
     let mut metadata = crate::test_support::test_session_metadata(
         session_id,
         "Claude prompt",
-        &dir.path().display().to_string(),
+        &workspace.display().to_string(),
         "running",
         "now",
         "now",
@@ -938,7 +972,7 @@ async fn install_revokes_authority_that_predates_an_unready_hook_repair() {
     let mut info = crate::test_support::test_session_info(
         session_id,
         "Claude prompt",
-        dir.path().display().to_string(),
+        workspace.display().to_string(),
         "running",
         "now",
     );
@@ -1081,7 +1115,7 @@ async fn legacy_copilot_alias_uses_canonical_active_selection_for_status_and_ins
         return;
     };
     init_git_workspace_with_copilot_settings_ignored(&workspace);
-    let state = application_fixture_state(&workspace, "copilot");
+    let state = application_fixture_state(&workspace, &["copilot"]);
     SessionApplication::new(state.clone())
         .set_active_harnesses(vec!["copilot".into()])
         .unwrap();
