@@ -118,7 +118,26 @@ if (process.versions.electron) {
         await evaluate('Array.from(document.querySelectorAll(".settings-nav-button")).find(button=>button.textContent==="Coding tools").click()');
         assert.equal(await evaluate('document.querySelector(".settings-nav-button--active")?.getAttribute("aria-current")'), 'page');
         assert.match(await evaluate('document.querySelector(".settings-nav")?.textContent'), /Debug & diagnostics/);
-        assert.match(await evaluate('document.querySelector(".settings-modal .settings-section-copy")?.textContent'), /Enabling.*immediately.*Turning off.*Save/);
+        const toolGuidance = await evaluate(`(() => {
+          const section = document.querySelector('.settings-modal .settings-section');
+          const list = section.querySelector('.settings-config-list');
+          const enableNote = section.querySelector('.settings-section-copy');
+          const saveNote = [...section.querySelectorAll('p')].find(p => /cleanup/i.test(p.textContent));
+          const save = [...section.querySelectorAll('.settings-config-footer button')].find(button => button.textContent.trim() === 'Save');
+          const isAbove = (a, b) => a.getBoundingClientRect().bottom <= b.getBoundingClientRect().top;
+          return {
+            listBeforeSaveNote: isAbove(list, saveNote),
+            saveNoteBeforeSave: isAbove(saveNote, save),
+            enableNoteBeforeList: isAbove(enableNote, list),
+            enableCopy: enableNote.textContent,
+            saveCopy: saveNote.textContent,
+          };
+        })()`);
+        assert.equal(toolGuidance.listBeforeSaveNote, true, 'Coding tools are visible before the Save guidance');
+        assert.equal(toolGuidance.saveNoteBeforeSave, true, 'Save guidance sits above the Save action');
+        assert.equal(toolGuidance.enableNoteBeforeList, true, 'Immediate enable guidance precedes the toggles');
+        assert.match(toolGuidance.enableCopy, /Enabling.*immediately.*confirmation/);
+        assert.match(toolGuidance.saveCopy, /Turning off.*draft.*Save.*cleanup.*retries/);
         const healthySwitch = '.settings-modal [role="switch"][aria-label="Codex"].ui-toggle--healthy.ui-toggle--on';
         await waitFor('document.querySelector(' + javascriptLiteral(healthySwitch) + ')');
         const healthyPaint = await evaluate(`(() => {

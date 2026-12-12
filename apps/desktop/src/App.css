@@ -783,9 +783,6 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 }
 
 .settings-config-footer {
-  display: flex;
-  align-items: center;
-  gap: 12px;
   margin-top: 12px;
 }
 
