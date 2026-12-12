@@ -171,7 +171,7 @@ archive synchronization is outside this increment.
 
 ## Peon evaluation capture control
 
-Under [ADR 0131](../adr/0131-ephemeral-peon-evaluation-capture.md),
+Under [ADR 0135](../adr/0135-defer-peon-capture-writes-until-commit.md),
 `POST /sessions/:id/peon-evaluation-capture` requires the privileged Electron
 main desktop token. Request JSON is limited to 2 KiB. `reserve` creates an
 inert, server-ID reservation; `arm`, `status`, `preview`, `consumeForExport`,
@@ -221,9 +221,11 @@ or discard clear the renderer view and cancel or deselect; epoch guards
 refuse late responses. Main also rechecks ownership at the actual status and
 preview send boundary. Export takes no renderer arguments. Main opens native
 Save, preflights the selected destination with the private macOS worker, then
-consumes the exact capture. After staging, main rechecks local ownership
-immediately before dispatching the one-shot commit. A missing postcommit
-receipt produces a content-free unknown outcome without automatic retry.
+consumes the exact capture. The worker holds validated packet bytes in
+memory and acknowledges ready with an empty stage. Main rechecks local
+ownership immediately before dispatching the one-shot commit. The worker
+writes only after accepting that commit. A missing postcommit receipt
+produces a content-free unknown outcome without automatic retry.
 See the [capture inventory and qualification evidence](../validation/peon-capture-export-qualification.md)
 for stage custody and the remaining activation gates.
 

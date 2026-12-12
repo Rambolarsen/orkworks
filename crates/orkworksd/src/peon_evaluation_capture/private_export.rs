@@ -191,11 +191,18 @@ impl PreparedExport {
         Ok(())
     }
 
-    /// Write exact bounded bytes only after preflight; authorize synchronously
-    /// at the last local boundary before the final identity check and atomic
-    /// no-replace publication. The caller is responsible for the separate
-    /// one-shot packet consumption. This is not isolation from another
-    /// process with the owner's own account privileges.
+    fn verify_empty_destination(&self) -> io::Result<()> {
+        self.verify(0)?;
+        if entry(&self.directory, &self.target)?.is_some() {
+            return Err(unavailable());
+        }
+        Ok(())
+    }
+
+    /// Obtain the final commit before writing any packet bytes. Recheck
+    /// custody after the authorization wait and again after sync. The caller
+    /// owns one-shot packet consumption. This does not isolate other
+    /// processes with the owner's account privileges.
     pub(crate) fn publish(
         mut self,
         bytes: &[u8],
@@ -204,19 +211,18 @@ impl PreparedExport {
         if bytes.is_empty() || bytes.len() > super::MAX_PACKET_BYTES {
             return Err(unavailable());
         }
-        self.verify(0)?;
-        if entry(&self.directory, &self.target)?.is_some() {
-            return Err(unavailable());
-        }
-        self.file.write_all(bytes)?;
-        self.file.sync_all()?;
-        self.verify(bytes.len() as u64)?;
+        self.verify_empty_destination()?;
         if !authorize() {
             return Err(unavailable());
         }
-        // Authorization can involve caller work. Reject observable stage
-        // or directory changes during that decision before attempting rename.
+        self.verify_empty_destination()?;
+        self.file.write_all(bytes)?;
+        self.file.sync_all()?;
         self.verify(bytes.len() as u64)?;
+        self.rename_exclusive()
+    }
+
+    fn rename_exclusive(&mut self) -> io::Result<()> {
         // SAFETY: both names are single NUL-terminated basenames under the
         // same retained private directory. RENAME_EXCL refuses every occupied
         // destination atomically, including symlinks; there is no fallback.

@@ -1630,7 +1630,7 @@ if (process.versions.electron) {
         await clickCapture("Export exact capture");
         await waitFor('fixture.captureEvents.filter(event=>event==="save").length===3');
         await evaluate('fixture.finishCaptureSave("unknown")');
-        await waitFor('document.querySelector(".peon-capture-inspector [role=status]")?.textContent==="Save could not be confirmed. Check the chosen location."');
+        await waitFor('document.querySelector(".peon-capture-inspector [role=status]")?.textContent==="Save could not be confirmed. Check the chosen folder for the export or a temporary copy."');
         assert.equal(await evaluate('[...document.querySelectorAll(".peon-capture-inspector button")].some(button=>button.textContent==="Export exact capture")'), false);
         await evaluate('document.querySelector(".session-info summary").click()');
         await waitFor('!document.querySelector(".peon-capture-preview") && fixture.captureEvents.at(-1)==="deselect"');

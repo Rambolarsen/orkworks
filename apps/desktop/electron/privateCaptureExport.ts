@@ -111,10 +111,13 @@ export async function preparePrivateCaptureExport(
     });
   }
   if (signal.aborted) { cancel(); throw unavailable(); }
-  await exchange(pathFrame, "P", "prepared");
+  // Q distinguishes memory-only precommit custody on the same worker entrypoint.
+  // Refuse legacy P before the caller can consume or send a packet.
+  await exchange(pathFrame, "Q", "prepared");
   if (!isPhase("prepared")) throw unavailable();
 
   return {
+    // R acknowledges the validated packet in native memory. The file is still empty.
     async stage(packet) {
       if (!isPhase("prepared") || signal.aborted) throw unavailable();
       let bytes: Buffer;

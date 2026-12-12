@@ -21,7 +21,7 @@ function parse() {
       if (scenario === "invalid") { response("NOT-CONTROL"); phase = "stopped"; return; }
       if (scenario === "refused") { response("F"); phase = "stopped"; return; }
       phase = "packet";
-      response("P");
+      response(scenario === "legacy" ? "P" : "Q");
     } else {
       if (!frame.equals(Buffer.from(expectedPacket))) { response("F"); phase = "stopped"; return; }
       phase = "commit";

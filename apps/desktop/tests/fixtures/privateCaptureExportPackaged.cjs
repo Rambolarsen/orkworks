@@ -90,17 +90,17 @@ test("packaged worker cleans a staged capture on precommit pipe closure", async 
   });
 });
 
-test("forced worker exit after staging leaves a private residue and no destination", async () => {
+test("forced worker exit after ready leaves an empty private stage and no destination", async () => {
   await withExport(async ({ root, helper, child, closed, stage, stageName, original }) => {
     await helper.stage(packet);
-    // The ready acknowledgement follows native sync. Keep the commit pipe open
-    // while killing only this fixture's worker to prevent the orderly EOF cleanup.
+    // Keep the commit pipe open and kill only the fixture's worker so the
+    // ready acknowledgement is observed without running orderly EOF cleanup.
     assert(child.kill("SIGKILL"), "Expected to signal the fixture worker");
     assert.deepEqual(await closed, { code: null, signal: "SIGKILL" });
     assert.deepEqual(readdirSync(root), [stageName]);
     const residue = assertPrivateFile(stage);
     assert.equal(residue.dev, original.dev);
     assert.equal(residue.ino, original.ino);
-    assertExactPacket(stage);
+    assert.equal(residue.size, 0, "Precommit crash residue must contain no packet bytes");
   });
 });

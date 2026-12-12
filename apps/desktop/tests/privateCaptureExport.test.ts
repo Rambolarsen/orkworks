@@ -82,6 +82,15 @@ test("missing, malformed, or nonzero post-commit result is unknown", async () =>
   }
 });
 
+test("legacy preflight reply refuses preparation before packet transfer", async () => {
+  const controller = new AbortController();
+  try {
+    await assert.rejects(prepare("legacy", controller.signal), error);
+  } finally {
+    controller.abort();
+  }
+});
+
 test("refused, invalid, and silent preflight are content-free failures", async () => {
   for (const scenario of ["refused", "invalid", "silent"]) {
     await assert.rejects(prepare(scenario, new AbortController().signal, 700), failure => {

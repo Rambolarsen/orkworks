@@ -187,10 +187,12 @@ Decision records and their original rationale and consequences.
 
 - [One physically anchored ordinary observation continuity domain](0130-ordinary-observation-continuity.md) — Accepted restricted Linux/macOS prerequisite for #2763; implementation and activation gated.
 
-- [Keep Peon evaluation capture ephemeral and attempt-bound](0131-ephemeral-peon-evaluation-capture.md) — Accepted one-shot local diagnostic design; live dispatch integration and activation remain gated.
+- [Keep Peon evaluation capture ephemeral and attempt-bound](0131-ephemeral-peon-evaluation-capture.md) — Original one-shot capture decision, superseded by ADR 0135.
 
 - [Protect Codex review probes with an administrator provisioned executable](0132-protected-codex-review-executable.md) — Accepted administrator provisioned boot-volume custody for dormant qualification under #2353.
 
 - [Simplify Brain analysis to read-only CLI inspection](0133-simplified-read-only-brain-analysis.md) — Accepted staged clean-slate replacement unifying Brain repo scoring and improvements into one read-only CLI flow with minimal Settings and relocated privacy controls (#3045).
 
 - [Keep Agent Host observation synthetic until native qualification](0134-dormant-agent-host-observation.md) — Accepted test-only pinned protocol observer for #2495; no product or native activation.
+
+- [Keep Peon capture bytes off disk until Save commit](0135-defer-peon-capture-writes-until-commit.md) — Accepted commit-time export custody for #1077.

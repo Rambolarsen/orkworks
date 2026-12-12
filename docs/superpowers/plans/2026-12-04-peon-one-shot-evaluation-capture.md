@@ -359,6 +359,10 @@ blast radius 3/5, state 2/5 (volatile only), reversibility 2/5, uncertainty
 
 ## Owner-approved native export handoff — 2026-12-11
 
+[ADR 0135](../../adr/0135-defer-peon-capture-writes-until-commit.md) now governs
+the first-write boundary and preflight acknowledgement. This section records
+the original delivery contract.
+
 Bound the next slice to a one-shot native helper and desktop-main-only pipe
 client. Do not wire the inspector Save dialog or sidecar consume call until
 this transport is proven. The owner approved final main commit dispatch as

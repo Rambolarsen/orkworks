@@ -1,6 +1,7 @@
 use super::*;
 use std::{
     fs,
+    io::Seek,
     os::unix::fs::{symlink, MetadataExt, PermissionsExt},
     process::Command,
 };
@@ -39,10 +40,10 @@ fn exact_private_file_published_only_after_authorization() {
     assert_eq!(stage_metadata.mode() & 0o777, 0o600);
     assert_eq!(stage_metadata.nlink(), 1);
     assert!(no_extended_acl(&stage_file).is_ok());
-    drop(stage_file);
     prepared
         .publish(PACKET, || {
             assert!(!target.exists());
+            assert_eq!(stage_file.metadata().unwrap().len(), 0);
             true
         })
         .unwrap();
@@ -69,15 +70,33 @@ fn existing_file_or_dangling_symlink_is_never_replaced() {
 }
 
 #[test]
-fn collision_at_publication_is_atomic_and_stage_is_cleaned() {
+fn collision_during_authorization_stops_before_the_packet_write() {
     let (dir, target) = destination();
     let prepared = PreparedExport::prepare(&target).unwrap();
+    let mut stage = prepared.file.try_clone().unwrap();
     assert!(prepared
         .publish(PACKET, || {
             fs::write(&target, b"racing owner file").unwrap();
             true
         })
         .is_err());
+    // Cleanup truncates the inode but leaves the shared write offset alone.
+    assert_eq!(stage.stream_position().unwrap(), 0);
+    assert_eq!(fs::read(&target).unwrap(), b"racing owner file");
+    assert_eq!(entries(dir.path()), vec![target]);
+}
+
+#[test]
+fn exclusive_rename_preserves_a_destination_created_after_validation() {
+    let (dir, target) = destination();
+    let mut prepared = PreparedExport::prepare(&target).unwrap();
+    prepared.file.write_all(PACKET).unwrap();
+    prepared.file.sync_all().unwrap();
+    prepared.verify(PACKET.len() as u64).unwrap();
+
+    fs::write(&target, b"racing owner file").unwrap();
+    assert!(prepared.rename_exclusive().is_err());
+    drop(prepared);
     assert_eq!(fs::read(&target).unwrap(), b"racing owner file");
     assert_eq!(entries(dir.path()), vec![target]);
 }
