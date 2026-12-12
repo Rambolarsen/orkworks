@@ -228,6 +228,41 @@ Failed Clippy or scanner analysis must be investigated before claiming complete
 language coverage. Missing source or an incomplete issue inventory is a failed
 analysis, not a clean repository.
 
+### Recover from an Elasticsearch disk watermark
+
+If a scanner uploads its report but the background task fails, check the
+SonarQube logs above for a flood-stage watermark warning or
+`index.blocks.read_only_allow_delete=true`. SonarQube Community Build can block
+writes to its indices at 95% disk usage. Check the filesystem containing the
+SonarQube data volume, which lives inside the Podman VM on macOS and Windows.
+
+```bash
+podman ps --filter name=orkworks-sonar
+podman exec SONAR_CONTAINER df -h /opt/sonarqube/data
+podman system df -v
+```
+
+Replace `SONAR_CONTAINER` with the running SonarQube container name from the
+first command. `df` reports space on the filesystem Elasticsearch uses. The
+Podman inventory shows which images, containers and volumes consume space.
+
+1. Free space well below the 90% high watermark to leave room for the next
+   scan. Reclaim only confirmed rebuildable scanner files owned by your task
+   after checking that no scanner is using them, or arrange for more space with
+   the storage owner. Preserve the database, SonarQube data, logs and extensions
+   volumes, saved credentials, and existing baseline reports. Avoid a global
+   Podman prune on a shared VM.
+2. Once other tasks using the stack are idle, run `python3 scripts/sonar.py down`
+   and `python3 scripts/sonar.py up` to restart SonarQube with its volumes intact.
+   The [SonarQube Community Build recovery guide](https://docs.sonarsource.com/sonarqube-community-build/server-update-and-maintenance/troubleshooting/elasticsearch#recovering-from-elasticsearch-read-only-indices)
+   calls for a restart after freeing space and notes that index recovery can take
+   time. If the block persists, recheck the filesystem and the server logs before
+   attempting further recovery.
+3. Run `python3 scripts/sonar.py scan --label recovered` with an unused label.
+   Confirm the scan exits successfully and that `.sonar/reports/recovered.json`
+   contains the completed analysis ID before resuming a comparison. A successful
+   upload or a readiness check alone does not confirm that indexing recovered.
+
 ## References
 
 - [Podman on Windows](https://github.com/podman-container-tools/podman/blob/main/docs/tutorials/podman-for-windows.md)
