@@ -106,6 +106,13 @@ notations, not newly serialized fields. Under an eventual qualified publisher:
    authority, lease/health and actual ordinary/native facts as applicable. Drift
    denies this captured attempt; never patch snapshots, retarget the normalized
    request or silently retry under changed facts.
+   For the [scoped first report](2026-11-30-first-research-report-cutoff-design.md#accepted-natural-exit-cutoff),
+   order final authorization against waiter closure after revalidation.
+   Natural exit alone may follow authorization without invalidating that
+   exact candidate. Release the ordering primitive before I/O. Preserve
+   every independent fence through commit, including explicit stop, resume,
+   cancellation and header or bridge drift. Refuse routes unable to prove
+   this separation. Volatile authorization supplies no durable receipt.
 6. Commit the complete owning outcome with predecessor H, checked successor
    sequence, one new C and its header/new-proof controls. Only explicit fresh-store
    initialization uses its accepted null predecessor/initial sequence; additive
