@@ -420,3 +420,71 @@ stale delivery, replay or run revival. On recovery require either the complete
 original outcome or proven rollback. Retain ownership and capacity while
 uncertain. Actual lineage and durable publication remain unqualified.
 Gate 2 stays Investigate.
+
+## First-report transaction and recovery evidence
+
+**Verdict for [#3352](https://github.com/Rambolarsen/orkworks/issues/3352) at
+[4c226988](https://github.com/Rambolarsen/orkworks/tree/4c2269887e9f1a4e975270ae82a0b1e295c1ea5b) — unavailable.**
+The [production opener](https://github.com/Rambolarsen/orkworks/blob/4c2269887e9f1a4e975270ae82a0b1e295c1ea5b/crates/orkworksd/src/taskmaster/hierarchy_storage/connection.rs)
+refuses the profile before touching the path. The [mechanical store](https://github.com/Rambolarsen/orkworks/blob/4c2269887e9f1a4e975270ae82a0b1e295c1ea5b/crates/orkworksd/src/taskmaster/hierarchy_storage/mod.rs)
+is compiled only for tests. Inspection of Rust and Electron main found no
+`submitResearchReport`, `ResearchReportCapability`, `orkworksHierarchyPreparation`
+or `ordinary_child_lineage` entry point under those names. No identified
+owner joins an original child, its live attempt and a durable report.
+Stop qualification here under the [route preflight](../superpowers/specs/2026-11-30-first-research-report-cutoff-design.md#scoped-approval-and-qualification-plan).
+
+### What the existing tests establish
+
+On macOS 27.2.1 arm64, all 66 selected tests passed with the locked
+dependencies and disposable test directories. These covered three admission
+tests, 53 mechanical storage tests and ten runtime tests. No live report,
+native coding session, new fault injection or platform durability trial ran.
+
+```sh
+cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- \
+  taskmaster::hierarchy_storage:: session_runtime::waiter:: \
+  backpressure_flooding_runtime waiter_closes_before_driver \
+  runtime_exit_reports_nonzero_child_status evaluation_close_driver_task_abort
+```
+
+| Observation | Limit of the evidence |
+| --- | --- |
+| [Production admission tests](https://github.com/Rambolarsen/orkworks/blob/4c2269887e9f1a4e975270ae82a0b1e295c1ea5b/crates/orkworksd/src/taskmaster/hierarchy_storage/admission_tests.rs) check fresh paths and byte preservation for partial, empty and unknown files. | Preserving an adjacent journal file on refusal never exercises hot-journal recovery. |
+| [Waiter and driver tests](https://github.com/Rambolarsen/orkworks/blob/4c2269887e9f1a4e975270ae82a0b1e295c1ea5b/crates/orkworksd/src/runtime/session_runtime/waiter.rs) cover one candidate, exit, veto and replacement. | No transaction consumes the reservation. They cannot order run cancellation and Stop against the later decision. |
+| [Mechanical reopen tests](https://github.com/Rambolarsen/orkworks/blob/4c2269887e9f1a4e975270ae82a0b1e295c1ea5b/crates/orkworksd/src/taskmaster/hierarchy_storage/mechanics/tests.rs) accept a clean chain and reject deleted proofs, altered bodies and a superseded quota row even when totals match. | The [verifier](https://github.com/Rambolarsen/orkworks/blob/4c2269887e9f1a4e975270ae82a0b1e295c1ea5b/crates/orkworksd/src/taskmaster/hierarchy_storage/mechanics/reload.rs) walks a contiguous fixture chain. Recognizing `report-publication` supplies neither report history nor a recovered receipt. |
+
+The test named `mid_command_failure_rolls_back_every_row` checks the injected
+error and only `MAX(sequence) = 4` on the original connection. The
+[injection point](https://github.com/Rambolarsen/orkworks/blob/4c2269887e9f1a4e975270ae82a0b1e295c1ea5b/crates/orkworksd/src/taskmaster/hierarchy_storage/mechanics/connection.rs#L226-L262)
+precedes both proof insertion and the header update. That maximum would
+also hold if a staged object or either quota charge survived alone. To verify
+[this narrower rollback claim](https://github.com/Rambolarsen/orkworks/issues/3354), capture the object absence, both quota rows,
+header and proofs before the attempt. Compare them after dropping the
+connection and reopening the same epoch. Include a successful write as a
+control to show each comparison detects real changes.
+
+### Classifying a storage outcome
+
+The fixture maps a failed commit to `physical database`. In the locked
+[rusqlite 0.32.1 transaction implementation](https://docs.rs/rusqlite/0.32.1/src/rusqlite/transaction.rs.html#186-247),
+commit executes SQL. Drop attempts cleanup for an active transaction and
+discards the cleanup result. The error alone cannot certify rollback.
+The fixture opener also initializes zero-length stores. Recovery of a known
+attempt must never create a replacement epoch to infer absence.
+
+| Owner evidence after reopening | Disposition |
+| --- | --- |
+| Same workspace and epoch, exact original request and predecessor H, complete successor C and all [publication effects](#complete-publication-responsibilities) with original proof links | Preserve that acceptance once. Require current authority and rate checks before retry lookup. Suppress stale delivery and preserve cancellation. |
+| Proven rollback or complete absence of every attempted effect, accounting separately for independent lifecycle writes | Deny the attempt. Stop or cancellation before the commit decision requires this result even if reservation won. |
+| Missing store, wrong epoch, incomplete proof, ambiguous order, partial effects or uncertain commit | Keep the original owner and capacity, block dependent work and reconcile. Never infer success or replay from a changed head, error or timeout. |
+
+The [fixture settings](https://github.com/Rambolarsen/orkworks/blob/4c2269887e9f1a4e975270ae82a0b1e295c1ea5b/crates/orkworksd/src/taskmaster/hierarchy_storage/mechanics/schema.rs)
+request DELETE journaling and EXTRA synchronization. Physical verification reads
+page size and journal mode. It does not verify effective synchronization or
+macOS fullfsync. No storage adapter qualifies from these tests. The
+[crash evidence requirements](hierarchy-writer-storage-qualification.md#storage-and-crash-evidence-packet)
+still apply to the actual transaction, including interrupted journal writes,
+sync and deletion. Exercise both vetoes separately before and after the
+decision, retain proof of ordinary control progress during stalled I/O and
+classify each restart using the same attempt. A clean close and reopen cannot
+establish power-loss durability.
