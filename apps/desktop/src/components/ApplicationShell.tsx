@@ -34,6 +34,7 @@ import {
 import { ReviewRoundTripContext, type ReviewRoundTripBridge } from "./ReviewPanel";
 import SessionListPanel from "./SessionListPanel";
 import SessionJumpPicker from "./SessionJumpPicker";
+import { formatHotkeyLabel } from "../hotkeyLabel";
 import { orderedSessionsForList, rememberJumpSelection, type SessionListFilter } from "../sessionJump";
 import SessionAppMenu from "./SessionAppMenu";
 import ResumeChooser from "./ResumeChooser";
@@ -196,6 +197,9 @@ export default function ApplicationShell(props: Props) {
   const { backendStatus, generation: workspaceGeneration, isSwitching: isSwitchingWorkspace } = workspace;
   const { inspector, centralSurface, focusTarget } = navigation;
   const controller = navigation.controller;
+  const { jumpToSessionShortcut } = preferences;
+  const platform = typeof window === "undefined" ? undefined : window.orkworks?.platform;
+  const jumpShortcutLabel = jumpToSessionShortcut ? formatHotkeyLabel(jumpToSessionShortcut, platform) : undefined;
 
   const rootRef = useRef<HTMLDivElement>(null);
   const navigationMenuRef = useRef<HTMLDetailsElement>(null);
@@ -864,7 +868,8 @@ export default function ApplicationShell(props: Props) {
         <div className="shell-sidebar-top">{workspaceNavigation}</div>
         <header className="shell-region-header shell-sessions-header"><h2 data-shell-sessions-heading tabIndex={-1}>Sessions</h2>
           <button type="button" data-shell-command="jump-to-session"
-            title={preferences.jumpToSessionShortcut ? `Jump to Session (${preferences.jumpToSessionShortcut})` : "Jump to Session"}
+            title={jumpShortcutLabel ? `Jump to Session (${jumpShortcutLabel.visible})` : "Jump to Session"}
+            aria-description={jumpShortcutLabel?.spoken}
             onClick={openJump}>Jump to Session</button>
           {showSessionsPage && <button type="button" data-shell-command="sessions" data-shell-return onClick={closePage}>{reviewing ? "Back to Review" : "Back to Terminal"}</button>}
         </header>
@@ -1009,7 +1014,7 @@ export default function ApplicationShell(props: Props) {
     {jumpScope?.generation === workspaceGeneration && jumpScope.workspaceKey === jumpWorkspaceKey
       && !isSwitchingWorkspace && workspace.info && <SessionJumpPicker
       sessions={orderedSessionsForList(sessions.items, sessionFilter)} recentIds={jumpRecentByWorkspace.current.get(jumpWorkspaceKey) ?? []}
-      harnesses={sessions.harnesses} filter={sessionFilter} shortcut={preferences.jumpToSessionShortcut}
+      harnesses={sessions.harnesses} filter={sessionFilter} shortcut={jumpToSessionShortcut === null ? null : jumpShortcutLabel}
       sourceStatus={sessions.sourceStatus} onPick={pickJump} onClose={() => closeJump(true)} />}
   </div>;
 }

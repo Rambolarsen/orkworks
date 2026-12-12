@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { SessionInfo } from "../api";
 import type { HarnessConfig } from "../harnessTypes";
+import type { formatHotkeyLabel } from "../hotkeyLabel";
 import type { ActionsSourceStatus } from "../actionsOverview";
 import { harnessDisplayName, sessionCodingTool } from "../sessionProviderContext";
 import { sessionAttentionStatus } from "../sessionSort";
@@ -14,7 +15,7 @@ interface Props {
   recentIds: string[];
   harnesses: HarnessConfig[];
   filter: SessionListFilter;
-  shortcut?: string | null;
+  shortcut?: ReturnType<typeof formatHotkeyLabel> | null;
   sourceStatus?: ActionsSourceStatus;
   onPick: (id: string) => void;
   onClose: () => void;
@@ -51,7 +52,10 @@ export default function SessionJumpPicker({ sessions, recentIds, harnesses, filt
         <div>
           <h2 id="session-jump-title">Jump to Session</h2>
           <p className="session-jump-shortcut">{shortcut
-            ? <>Shortcut: <kbd>{shortcut}</kbd></>
+            ? <>Shortcut: <kbd>
+                <span aria-hidden="true">{shortcut.visible}</span>
+                <span className="sr-only">{shortcut.spoken}</span>
+              </kbd></>
             : shortcut === null ? "Shortcut not set (Settings > Hotkeys)" : "Shortcut unavailable"}</p>
         </div>
         <button type="button" onClick={onClose} aria-label="Close Jump to Session">Close</button>
