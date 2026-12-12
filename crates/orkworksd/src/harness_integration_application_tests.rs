@@ -1509,28 +1509,30 @@ async fn unsupported_and_limited_integrations_keep_their_declared_coverage() {
 
 #[tokio::test]
 async fn grouped_listing_projects_one_shared_target_to_its_active_consumers() {
-    let dir = tempfile::tempdir().unwrap();
-    init_git_workspace_with_copilot_settings_ignored(dir.path());
-    let home = tempfile::tempdir().unwrap();
-    let _fake_home = FakeHome::set(home.path());
-    let state = test_app_state_with_workspace(dir.path());
+    let Some(workspace) = isolated_application_workspace(
+        "grouped_listing_projects_one_shared_target_to_its_active_consumers",
+    )
+    .await
+    else {
+        return;
+    };
+    init_git_workspace_with_copilot_settings_ignored(&workspace);
+    let state = application_fixture_state(&workspace, &["copilot"]);
+    let mut local = state
+        .harness_catalog
+        .read()
+        .unwrap()
+        .get("copilot")
+        .unwrap()
+        .definition
+        .clone();
+    local.id = "copilot-local".into();
+    local.name = "Copilot Local".into();
+    local.session_signals = None;
+    local.integration = None;
     state
         .harness_store
         .mutate(&state.harness_catalog, |document| {
-            let builtins = crate::harness::definition::BuiltinDocument::parse(
-                crate::harness::definition::EMBEDDED_BUILTINS,
-            )
-            .unwrap();
-            let mut local = builtins
-                .builtins
-                .iter()
-                .find(|h| h.id == "copilot")
-                .unwrap()
-                .clone();
-            local.id = "copilot-local".into();
-            local.name = "Copilot Local".into();
-            local.session_signals = None;
-            local.integration = None;
             document.custom.push(local);
             document
                 .set_compatibility_profile(
@@ -1566,14 +1568,17 @@ async fn grouped_listing_projects_one_shared_target_to_its_active_consumers() {
 
 #[tokio::test]
 async fn workspace_switch_after_probe_rejects_the_old_target() {
-    let dir = tempfile::tempdir().unwrap();
-    init_git_workspace_with_claude_settings_ignored(dir.path());
-    let home = tempfile::tempdir().unwrap();
-    let _fake_home = FakeHome::set(home.path());
-    let state = test_app_state_with_workspace(dir.path());
-    let next = tempfile::tempdir().unwrap();
-    init_git_workspace_with_claude_settings_ignored(next.path());
-    let next_path = next.path().to_path_buf();
+    let Some(workspace) =
+        isolated_application_workspace("workspace_switch_after_probe_rejects_the_old_target").await
+    else {
+        return;
+    };
+    init_git_workspace_with_claude_settings_ignored(&workspace);
+    let state = application_fixture_state(&workspace, &["claude-code"]);
+    let next = workspace.with_file_name("replacement-workspace");
+    std::fs::create_dir(&next).unwrap();
+    init_git_workspace_with_claude_settings_ignored(&next);
+    let next_path = next.clone();
     let switch_state = state.clone();
     let app = HarnessIntegrationApplication {
         state,
@@ -1588,16 +1593,21 @@ async fn workspace_switch_after_probe_rejects_the_old_target() {
         result,
         Err(IntegrationApplicationError::WorkspaceChanged)
     ));
-    assert!(!next.path().join(".claude/settings.local.json").exists());
+    assert!(!next.join(".claude/settings.local.json").exists());
 }
 
 #[tokio::test]
 async fn harness_definition_change_after_probe_is_rejected() {
-    let dir = tempfile::tempdir().unwrap();
-    init_git_workspace_with_copilot_settings_ignored(dir.path());
-    let home = tempfile::tempdir().unwrap();
-    let _fake_home = FakeHome::set(home.path());
-    let state = test_app_state_with_workspace(dir.path());
+    let Some(workspace) =
+        isolated_application_workspace("harness_definition_change_after_probe_is_rejected").await
+    else {
+        return;
+    };
+    init_git_workspace_with_copilot_settings_ignored(&workspace);
+    let state = application_fixture_state(&workspace, &["copilot"]);
+    let changed_command = workspace.join("changed-fixture-copilot.exe");
+    assert!(!changed_command.try_exists().unwrap());
+    let changed_command = changed_command.to_str().unwrap().to_owned();
     let edit_state = state.clone();
     let app = HarnessIntegrationApplication {
         state,
@@ -1607,16 +1617,8 @@ async fn harness_definition_change_after_probe_is_rejected() {
             edit_state
                 .harness_store
                 .mutate(&edit_state.harness_catalog, |document| {
-                    document.overrides.insert(
-                        "copilot".into(),
-                        HarnessPatch {
-                            launch: Some(LaunchPatch {
-                                command: Some("changed-copilot".into()),
-                                ..Default::default()
-                            }),
-                            ..Default::default()
-                        },
-                    );
+                    let patch = document.overrides.get_mut("copilot").unwrap();
+                    patch.launch.as_mut().unwrap().command = Some(changed_command.clone());
                     Ok(())
                 })
                 .unwrap();
