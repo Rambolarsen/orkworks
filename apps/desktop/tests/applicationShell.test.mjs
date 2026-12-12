@@ -370,6 +370,32 @@ if (process.versions.electron) {
         await waitFor(inSettings);
         tab(true);
         await waitFor('document.activeElement.textContent === "Preview"');
+
+        await evaluate(`(() => {
+          window.orkworks.platform = 'darwin';
+          window.orkworks.setHotkeyCaptureActive = active => { fixture.hotkeyCaptureActive = active; };
+          window.orkworks.saveHotkeys = async hotkeys => {
+            fixture.savedHotkeys = hotkeys;
+            return {ok:true, settings:{...await window.orkworks.getSettings(), hotkeys}};
+          };
+          [...document.querySelectorAll('.settings-nav-button')].find(button => button.textContent === 'Hotkeys').click();
+        })()`);
+        const displayedHotkey = '(() => { const value = document.querySelector(".hotkey-row kbd"); return (value.querySelector("[aria-hidden=true]") ?? value).textContent.trim(); })()';
+        assert.equal(await evaluate(displayedHotkey), '⇧⌘S');
+        assert.equal(await evaluate('document.querySelector(".hotkey-row kbd .sr-only")?.textContent'), 'Shift plus Command plus S');
+        assert.equal(await evaluate('document.querySelectorAll(".hotkey-row kbd")[5].textContent.trim()'), 'Unset');
+        await evaluate('document.querySelector(".hotkey-row button").click()');
+        await waitFor('fixture.hotkeyCaptureActive === true');
+        assert.equal(await evaluate(displayedHotkey), 'Press shortcut...');
+        await evaluate('window.dispatchEvent(new KeyboardEvent("keydown", {key:"j", metaKey:true, altKey:true, cancelable:true}))');
+        await waitFor('fixture.hotkeyCaptureActive === false');
+        assert.equal(await evaluate(displayedHotkey), '⌥⌘J');
+        assert.equal(await evaluate('fixture.savedHotkeys'), undefined);
+        await evaluate('[...document.querySelectorAll(".settings-content button")].find(button => button.textContent.trim() === "Save").click()');
+        await waitFor('document.querySelector(".settings-content [role=status]")?.textContent === "Saved"');
+        assert.equal(await evaluate('fixture.savedHotkeys.newSession'), 'CmdOrCtrl+Alt+J');
+        await captureReplay('settings-hotkey-labels');
+
         await evaluate('document.querySelector(".settings-modal-header button").click()');
         await waitFor('!document.querySelector(".settings-modal")');
         await waitFor(settingsOpener);
@@ -6987,7 +7013,7 @@ if (process.versions.electron) {
             }
             if (${['app-workspace-hook-notice','app-session-attention-alerts','app-session-auto-archive-alerts','app-settings-keyboard','app-coding-tools-keyboard'].includes(scenario)}) {
               window.orkworks.getSettings=async()=>({
-                hotkeys:{},defaultHotkeys:{},retention:{version:2,autoArchiveAfterDays:7,autoArchiveActiveSessions:true,deleteArchivedAfterDays:30},desktopSessionNotifications:fixture.desktopEnabled,
+                hotkeys:${scenario === 'app-settings-keyboard' ? '{newSession:"CmdOrCtrl+Shift+S"}' : '{}'},defaultHotkeys:{},retention:{version:2,autoArchiveAfterDays:7,autoArchiveActiveSessions:true,deleteArchivedAfterDays:30},desktopSessionNotifications:fixture.desktopEnabled,
                 debug:{showSessionIds:false,rendererHealthLogMs:0},
                 providers:{
                   version:2,revision:0,peonModel:null,ollamaBaseUrl:"http://localhost:11434",providers:${scenario === 'app-settings-keyboard' ? '[{id:"codex",model:"fixture-model",enabled:true,fallbackOrder:0,defaultState:"unknown",overrideState:null},{id:"ollama",model:"fixture-model",enabled:true,fallbackOrder:1,defaultState:"unknown",overrideState:null}]' : '[]'},

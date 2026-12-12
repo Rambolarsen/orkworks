@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type SetStateAction } from "r
 import ModalBackdrop from "./ModalBackdrop";
 import { ChevronRight } from "lucide-react";
 import { acceleratorFromKeyboardEvent } from "../hotkeyCapture";
+import { formatHotkeyLabel } from "../hotkeyLabel";
 import type { AppearanceSettings, AppSettings, DebugSettings, HotkeySettings, ResolvedTheme, RetentionSettings } from "../appSettingsTypes";
 import { getCurrentResolvedAppearance, normalizeAppearanceSettings, previewAppearance, resolveAppearance, subscribeAppearance } from "../theme";
 import { normalizeProviderSettings, type ProviderDefinition, type ProviderId, type ProviderSettings, type PeonSelection, type PeonAppliedState, type PeonProviderVerificationResponse } from "../providerTypes";
@@ -82,6 +83,17 @@ const hotkeyRows: Array<{ action: HotkeyAction; label: string; optional?: boolea
   { action: "resetLayout", label: "Reset Layout", optional: true },
   { action: "jumpToSession", label: "Jump to Session", optional: true },
 ];
+
+function renderHotkeyValue(accelerator: string | null) {
+  if (accelerator === null) return "Unset";
+  const { visible, spoken } = formatHotkeyLabel(accelerator, window.orkworks.platform);
+  return (
+    <>
+      <span aria-hidden="true">{visible}</span>
+      <span className="sr-only">{spoken}</span>
+    </>
+  );
+}
 
 const retentionDayRows: Array<{ field: "autoArchiveAfterDays" | "deleteArchivedAfterDays"; label: string; hint: string }> = [
   { field: "autoArchiveAfterDays", label: "Auto-archive inactive sessions after (days)", hint: "0 = off (default: 7)" },
@@ -1341,7 +1353,7 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
                       </div>
                       <div className="hotkey-row-controls">
                         <kbd className="hotkey-value">
-                          {capturing === row.action ? "Press shortcut..." : draft[row.action] ?? "Unset"}
+                          {capturing === row.action ? "Press shortcut..." : renderHotkeyValue(draft[row.action] ?? null)}
                         </kbd>
                         <Button variant="ghost" size="sm" onClick={() => setCapturing(row.action)}>Edit</Button>
                         <Button
