@@ -14,6 +14,7 @@ use crate::privacy_authority::{
 };
 use crate::providers::native_inference::NativeProfile;
 use crate::workflow_observations::WorkflowObservation;
+use crate::workspace_runtime::WorkspaceLease;
 use crate::AppState;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -121,6 +122,7 @@ struct ActiveRun {
     workspace_path: PathBuf,
     workspace_instance_id: u64,
     metadata_root: PathBuf,
+    lease: Option<Weak<WorkspaceLease>>,
     control: Mutex<ActiveRunControl>,
     cancel_tx: tokio::sync::watch::Sender<bool>,
     finished: (Mutex<bool>, std::sync::Condvar),
@@ -132,6 +134,7 @@ impl ActiveRun {
         workspace_path: PathBuf,
         workspace_instance_id: u64,
         metadata_root: PathBuf,
+        lease: Option<Weak<WorkspaceLease>>,
     ) -> Self {
         let (cancel_tx, _) = tokio::sync::watch::channel(false);
         Self {
@@ -139,6 +142,7 @@ impl ActiveRun {
             workspace_path,
             workspace_instance_id,
             metadata_root,
+            lease,
             control: Mutex::new(ActiveRunControl {
                 cancelled: false,
                 finalized: false,
@@ -149,6 +153,22 @@ impl ActiveRun {
             cancel_tx,
             finished: (Mutex::new(false), std::sync::Condvar::new()),
         }
+    }
+
+    fn matches_workspace(&self, workspace: Option<&crate::WorkspaceState>) -> bool {
+        workspace.is_some_and(|workspace| {
+            workspace.path == self.workspace_path
+                && workspace.workflow_observations.instance_id() == self.workspace_instance_id
+                && workspace.metadata.root_path() == self.metadata_root
+                && match (&self.lease, &workspace.lease) {
+                    (Some(expected), Some(selected)) => {
+                        std::ptr::eq(expected.as_ptr(), Arc::as_ptr(selected))
+                    }
+                    // Legacy unit fixtures can construct a workspace without a lease.
+                    (None, None) => cfg!(test),
+                    _ => false,
+                }
+        })
     }
 
     fn subscribe_cancel(&self) -> tokio::sync::watch::Receiver<bool> {
@@ -205,16 +225,6 @@ fn terminate_active_run_locked(
     if let Some(pid) = pid {
         terminate_process_group(pid);
     }
-}
-
-fn workspace_matches(
-    workspace: Option<&crate::WorkspaceState>,
-    expected_path: &Path,
-    expected_instance_id: u64,
-) -> bool {
-    workspace.is_some_and(|ws| {
-        ws.path == expected_path && ws.workflow_observations.instance_id() == expected_instance_id
-    })
 }
 
 pub(crate) struct ResolvedConfig {
@@ -327,6 +337,7 @@ struct WorkspaceCapture {
     workspace_id: String,
     workspace_instance_id: u64,
     metadata_root: PathBuf,
+    lease: Option<Weak<WorkspaceLease>>,
     recommendation_store: super::store::RecommendationStore,
     observations: Vec<WorkflowObservation>,
 }
@@ -408,6 +419,21 @@ pub(crate) struct BrainAnalysisManager {
     test_executables: Mutex<HashMap<String, PathBuf>>,
     #[cfg(test)]
     test_timeout: Mutex<Option<Duration>>,
+    #[cfg(test)]
+    test_run_observer: Mutex<Option<TestRunObserver>>,
+}
+
+#[cfg(test)]
+struct TestRunObserver {
+    task: tokio::sync::oneshot::Sender<tokio::task::JoinHandle<()>>,
+    publication: Option<TestPublicationPause>,
+}
+
+#[cfg(test)]
+struct TestPublicationPause {
+    started: tokio::sync::oneshot::Sender<()>,
+    resume: std::sync::mpsc::Receiver<()>,
+    settled: tokio::sync::oneshot::Sender<()>,
 }
 
 pub(crate) struct RetentionPreviewPermit(Arc<AtomicBool>);
@@ -766,11 +792,7 @@ impl BrainAnalysisManager {
         terminate_active_run_locked(&mut control, &active.cancel_tx);
 
         if let Ok(workspace_guard) = state.workspace.lock() {
-            if workspace_matches(
-                workspace_guard.as_ref(),
-                &active.workspace_path,
-                active.workspace_instance_id,
-            ) {
+            if active.matches_workspace(workspace_guard.as_ref()) {
                 let cancelled_run = BrainAnalysisRunRecord {
                     state: BrainAnalysisRunState::Cancelled,
                     completed_at: Some(now_iso()),
@@ -919,9 +941,10 @@ impl BrainAnalysisManager {
             workspace.workspace_path.clone(),
             workspace.workspace_instance_id,
             workspace.metadata_root.clone(),
+            workspace.lease.clone(),
         ));
 
-        {
+        let lease = {
             let Ok(mut registry) = self.runs.lock() else {
                 return blocked(unavailable("Brain analysis runner lock unavailable"));
             };
@@ -956,15 +979,14 @@ impl BrainAnalysisManager {
             let Ok(workspace_guard) = state.workspace.lock() else {
                 return blocked(unavailable("Workspace state unavailable"));
             };
-            if !workspace_matches(
-                workspace_guard.as_ref(),
-                &workspace.workspace_path,
-                workspace.workspace_instance_id,
-            ) {
+            let Some(selected) = workspace_guard
+                .as_ref()
+                .filter(|selected| active.matches_workspace(Some(selected)))
+            else {
                 return blocked(unavailable(
                     "Workspace changed before Brain analysis started",
                 ));
-            }
+            };
 
             if !is_manual {
                 let stored = store.load().unwrap_or_default();
@@ -1021,19 +1043,34 @@ impl BrainAnalysisManager {
                 .active
                 .insert(workspace.workspace_key.clone(), active.clone());
             registry.in_flight.push(active.clone());
-            drop(workspace_guard);
-        }
+            selected.lease.clone()
+        };
+        // Construct before submission so dropping an unpolled task unregisters it.
+        // Guard drop must run outside the workspace and registry locks.
+        let custody = ActiveRunGuard {
+            state,
+            workspace_key: workspace.workspace_key.clone(),
+            active,
+            lease,
+        };
 
         let latched_head = git_head.clone();
         let latched_bundle_version = bundle.version.clone();
         let timeout = self.timeout();
-        let task_state = state.clone();
-        tokio::spawn(async move {
+        #[cfg(test)]
+        let (test_task, test_publication) = self
+            .test_run_observer
+            .lock()
+            .unwrap()
+            .take()
+            .map_or((None, None), |observer| {
+                (Some(observer.task), observer.publication)
+            });
+        let task = tokio::spawn(async move {
             run_brain_analysis_task(
-                task_state,
+                custody,
                 runtime_root,
                 today_utc,
-                active,
                 workspace,
                 config,
                 executable,
@@ -1043,9 +1080,17 @@ impl BrainAnalysisManager {
                 git_head,
                 is_manual,
                 timeout,
+                #[cfg(test)]
+                test_publication,
             )
             .await;
         });
+        #[cfg(test)]
+        if let Some(observer) = test_task {
+            let _ = observer.send(task);
+        }
+        #[cfg(not(test))]
+        drop(task);
 
         (
             BrainAnalysisAdmission {
@@ -1108,10 +1153,13 @@ struct ActiveRunGuard {
     state: Arc<AppState>,
     workspace_key: String,
     active: Arc<ActiveRun>,
+    lease: Option<Arc<WorkspaceLease>>,
 }
 
 impl Drop for ActiveRunGuard {
     fn drop(&mut self) {
+        // Release our lease before the registry and its waiters observe settlement.
+        drop(self.lease.take());
         self.state
             .brain_analysis
             .release_active_run(&self.workspace_key, &self.active);
@@ -1120,10 +1168,9 @@ impl Drop for ActiveRunGuard {
 
 #[allow(clippy::too_many_arguments)]
 async fn run_brain_analysis_task(
-    state: Arc<AppState>,
+    custody: ActiveRunGuard,
     runtime_root: PathBuf,
     today_utc: String,
-    active: Arc<ActiveRun>,
     workspace: WorkspaceCapture,
     config: ResolvedConfig,
     executable: ResolvedCliExecutable,
@@ -1133,12 +1180,10 @@ async fn run_brain_analysis_task(
     git_head: Option<String>,
     is_manual: bool,
     timeout: Duration,
+    #[cfg(test)] test_publication: Option<TestPublicationPause>,
 ) {
-    let _guard = ActiveRunGuard {
-        state: state.clone(),
-        workspace_key: workspace.workspace_key.clone(),
-        active: active.clone(),
-    };
+    let state = &custody.state;
+    let active = &custody.active;
 
     if active.is_cancelled() {
         return;
@@ -1146,8 +1191,8 @@ async fn run_brain_analysis_task(
 
     if privacy_admission.is_none() && !executable.is_current() {
         persist_failed_run(
-            &state,
-            &active,
+            state,
+            active,
             "Registered Codex CLI selection changed before launch".into(),
         );
         return;
@@ -1167,7 +1212,7 @@ async fn run_brain_analysis_task(
     ) {
         Ok(prepared) => prepared,
         Err(error) => {
-            persist_failed_run(&state, &active, error);
+            persist_failed_run(state, active, error);
             return;
         }
     };
@@ -1176,12 +1221,12 @@ async fn run_brain_analysis_task(
     let execution = execute_cli_invocation(
         prepared,
         &executable,
-        &active,
+        active,
         timeout,
         privacy_admission
             .as_ref()
             .map(|receipt| PrivacySpawnContext {
-                state: state.clone(),
+                state: Arc::clone(state),
                 runtime_root: runtime_root.clone(),
                 receipt: receipt.clone(),
             }),
@@ -1198,13 +1243,13 @@ async fn run_brain_analysis_task(
                 let _ =
                     BackgroundUsageStore::open(&runtime_root).release_background_run(&today_utc);
             }
-            persist_blocked_run(&state, &active, reason.code());
+            persist_blocked_run(state, active, reason.code());
             return;
         }
         CliOutcome::TimedOut => {
             persist_failed_run(
-                &state,
-                &active,
+                state,
+                active,
                 format!(
                     "Brain analysis timed out after {}s",
                     timeout.as_secs().max(1)
@@ -1213,7 +1258,7 @@ async fn run_brain_analysis_task(
             return;
         }
         CliOutcome::Failed(error) => {
-            persist_failed_run(&state, &active, error);
+            persist_failed_run(state, active, error);
             return;
         }
         CliOutcome::Completed {
@@ -1223,19 +1268,24 @@ async fn run_brain_analysis_task(
         } => {
             if exit_code != Some(0) {
                 let reason = classify_cli_failure(config.profile, &stderr, &stdout, exit_code);
-                persist_failed_run(&state, &active, reason);
+                persist_failed_run(state, active, reason);
                 return;
             }
             stdout
         }
     };
 
-    let finalize_state = state.clone();
-    let finalize_active = active.clone();
     let _ = tokio::task::spawn_blocking(move || {
+        #[cfg(test)]
+        let settled = test_publication.map(|pause| {
+            let _ = pause.started.send(());
+            // Dropping the test's sender also resumes the worker on unwind.
+            let _ = pause.resume.recv();
+            pause.settled
+        });
         finalize_completed_brain_analysis(
-            &finalize_state,
-            &finalize_active,
+            &custody.state,
+            &custody.active,
             &workspace,
             &config,
             &executable,
@@ -1248,6 +1298,11 @@ async fn run_brain_analysis_task(
             is_manual,
             &raw_stdout,
         );
+        drop(custody);
+        #[cfg(test)]
+        if let Some(settled) = settled {
+            let _ = settled.send(());
+        }
     })
     .await;
 }
@@ -1304,11 +1359,7 @@ fn finalize_completed_brain_analysis(
             control.finalized = true;
             return false;
         };
-        if !workspace_matches(
-            workspace_guard.as_ref(),
-            &workspace.workspace_path,
-            workspace.workspace_instance_id,
-        ) {
+        if !active.matches_workspace(workspace_guard.as_ref()) {
             control.finalized = true;
             return false;
         }
@@ -1404,11 +1455,7 @@ fn persist_blocked_run(state: &AppState, active: &ActiveRun, blocked_reason: &st
         return;
     };
     control.finalized = true;
-    if !workspace_matches(
-        workspace_guard.as_ref(),
-        &active.workspace_path,
-        active.workspace_instance_id,
-    ) {
+    if !active.matches_workspace(workspace_guard.as_ref()) {
         return;
     }
     let blocked_run = BrainAnalysisRunRecord {
@@ -1447,11 +1494,7 @@ fn persist_failed_run_locked(
     error: String,
 ) {
     control.finalized = true;
-    if !workspace_matches(
-        current_workspace,
-        &active.workspace_path,
-        active.workspace_instance_id,
-    ) {
+    if !active.matches_workspace(current_workspace) {
         return;
     }
     let failed_run = BrainAnalysisRunRecord {
@@ -1973,6 +2016,7 @@ fn capture_workspace(state: &AppState) -> Option<WorkspaceCapture> {
         workspace_id: workspace.path.display().to_string(),
         workspace_instance_id: workspace.workflow_observations.instance_id(),
         metadata_root: workspace.metadata.root_path(),
+        lease: workspace.lease.as_ref().map(Arc::downgrade),
         recommendation_store: workspace.recommendation_store.clone(),
         observations,
     })
@@ -2848,6 +2892,171 @@ mod tests {
                 (entry.file_name(), bytes)
             })
             .collect()
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn install_publication_fixture_lease(state: &AppState) -> PathBuf {
+        let mut workspace = state.workspace.lock().unwrap();
+        let selected = workspace.as_mut().unwrap();
+        let root = selected.metadata.root_path();
+        selected.lease = Some(Arc::new(WorkspaceLease::acquire(&root).unwrap()));
+        root
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test(flavor = "current_thread")]
+    async fn publication_custody_releases_before_first_poll() {
+        let (_dir, state, workspace, runtime_root, marker) = run_lane_fixture();
+        let root = install_publication_fixture_lease(&state);
+        let manager = &state.brain_analysis;
+        let (task, mut submitted) = tokio::sync::oneshot::channel();
+        *manager.test_run_observer.lock().unwrap() = Some(TestRunObserver {
+            task,
+            publication: None,
+        });
+        assert_eq!(
+            manager.trigger_manual(state.clone(), runtime_root).outcome,
+            "started"
+        );
+        // Submission and abort happen on this runtime thread before any await.
+        let task = submitted.try_recv().unwrap();
+        assert_eq!(
+            manager.retention_preview_generation(&workspace, &root),
+            None
+        );
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert!(!marker.exists());
+        let retired = state.workspace.lock().unwrap().take();
+        drop(retired);
+        drop(WorkspaceLease::acquire(&root).unwrap());
+        assert!(manager
+            .retention_preview_generation(&workspace, &root)
+            .is_some());
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    async fn witness_publication_custody(replace_lease: bool) {
+        const WAIT: Duration = Duration::from_secs(15);
+        let (dir, state, workspace, runtime_root, marker) = run_lane_fixture();
+        let root = install_publication_fixture_lease(&state);
+        let manager = &state.brain_analysis;
+        let (task, mut submitted) = tokio::sync::oneshot::channel();
+        let (started, worker_started) = tokio::sync::oneshot::channel();
+        let (resume, worker_resume) = std::sync::mpsc::channel();
+        let (settled, worker_settled) = tokio::sync::oneshot::channel();
+        *manager.test_run_observer.lock().unwrap() = Some(TestRunObserver {
+            task,
+            publication: Some(TestPublicationPause {
+                started,
+                resume: worker_resume,
+                settled,
+            }),
+        });
+        assert_eq!(
+            manager.trigger_manual(state.clone(), runtime_root).outcome,
+            "started"
+        );
+        let task = submitted.try_recv().unwrap();
+        tokio::time::timeout(WAIT, worker_started)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(fs::read(&marker).unwrap(), b"launch\n");
+        let store = BrainAnalysisStore::open(&root);
+        let report_before = fs::read(store.path()).unwrap();
+        let graph_before = run_lane_graph_bytes(&root);
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+
+        if replace_lease {
+            // Isolate the lease check while keeping path, instance and root current.
+            let replacement_root = dir.path().join("replacement");
+            fs::create_dir(&replacement_root).unwrap();
+            let replacement = Arc::new(WorkspaceLease::acquire(&replacement_root).unwrap());
+            let original = state
+                .workspace
+                .lock()
+                .unwrap()
+                .as_mut()
+                .unwrap()
+                .lease
+                .replace(replacement);
+            drop(original);
+        } else {
+            let retiring_state = state.clone();
+            let retirement = tokio::task::spawn_blocking(move || {
+                let retired = retiring_state.workspace.lock().unwrap().take().unwrap();
+                retiring_state
+                    .brain_analysis
+                    .cancel_and_drain(&retired.path, retired.workflow_observations.instance_id());
+                drop(retired);
+            });
+            tokio::time::timeout(WAIT, retirement)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(state.workspace.lock().unwrap().is_none());
+        }
+        let preview_refused = manager
+            .retention_preview_generation(&workspace, &root)
+            .is_none();
+        let contention = WorkspaceLease::acquire(&root)
+            .err()
+            .map(|error| error.kind());
+        resume.send(()).unwrap();
+        tokio::time::timeout(WAIT, worker_settled)
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert!(
+            fs::read(store.path()).unwrap() == report_before,
+            "retired publisher changed the report",
+        );
+        assert!(
+            run_lane_graph_bytes(&root) == graph_before,
+            "retired publisher changed the recommendation graph",
+        );
+        assert!(preview_refused, "paused publisher lost registry custody");
+        assert_eq!(contention, Some(std::io::ErrorKind::WouldBlock));
+        assert!(manager
+            .retention_preview_generation(&workspace, &root)
+            .is_some());
+        drop(WorkspaceLease::acquire(&root).unwrap());
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test(flavor = "current_thread")]
+    async fn publication_custody_survives_outer_abort_and_retirement() {
+        witness_publication_custody(false).await;
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test(flavor = "current_thread")]
+    async fn publication_custody_rejects_replaced_lease_without_cancellation() {
+        witness_publication_custody(true).await;
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test(flavor = "current_thread")]
+    async fn publication_custody_releases_after_success() {
+        let (_dir, state, workspace, runtime_root, marker) = run_lane_fixture();
+        let root = install_publication_fixture_lease(&state);
+        let manager = &state.brain_analysis;
+        assert_eq!(
+            manager
+                .trigger_manual(state.clone(), runtime_root.clone())
+                .outcome,
+            "started"
+        );
+        let status = wait_for_run_terminal(&state, &runtime_root, Duration::from_secs(15)).await;
+        assert_eq!(status.run.unwrap().state, BrainAnalysisRunState::Succeeded);
+        assert_eq!(fs::read(&marker).unwrap(), b"launch\n");
+        wait_for_run_registry_idle(manager, &workspace, &root).await;
+        let retired = state.workspace.lock().unwrap().take().unwrap();
+        drop(retired);
+        drop(WorkspaceLease::acquire(&root).unwrap());
     }
 
     // Synthetic-only admission uses the exact registry lock that registers
@@ -4070,8 +4279,6 @@ mod tests {
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     async fn witness_blocking_worker_custody(worker_retains_custody: bool) {
-        use crate::workspace_runtime::WorkspaceLease;
-
         const FIXTURE_WAIT: Duration = Duration::from_secs(15);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("repo");
@@ -4117,6 +4324,7 @@ mod tests {
             path.clone(),
             instance_id,
             root.clone(),
+            None,
         ));
         let key = workspace_key(&path);
         {
@@ -4128,6 +4336,7 @@ mod tests {
             state: state.clone(),
             workspace_key: key,
             active: active.clone(),
+            lease: None,
         });
         let worker_custody = worker_lease.map(|lease| (lease, guard.clone()));
 
@@ -4249,6 +4458,7 @@ mod tests {
             workspace.clone(),
             instance_id,
             metadata_root.clone(),
+            None,
         ));
         let manager = BrainAnalysisManager::new();
         BrainAnalysisStore::open(&metadata_root)
@@ -4333,6 +4543,7 @@ mod tests {
             workspace_a.clone(),
             instance_a,
             metadata_root_a.clone(),
+            None,
         ));
         persist_failed_run(&state, &active_fail, "late error after switch".into());
         let after_fail = BrainAnalysisStore::open(&metadata_root_a).load().unwrap();
@@ -4348,6 +4559,7 @@ mod tests {
             workspace_a.clone(),
             instance_a,
             metadata_root_a.clone(),
+            None,
         ));
         {
             let mut registry = state.brain_analysis.runs.lock().unwrap();
@@ -5089,6 +5301,7 @@ mod tests {
                 dir.path().to_path_buf(),
                 1,
                 dir.path().to_path_buf(),
+                None,
             )
         };
 
@@ -5255,6 +5468,7 @@ mod tests {
             workspace.workspace_path.clone(),
             workspace.workspace_instance_id,
             workspace.metadata_root.clone(),
+            workspace.lease.clone(),
         ));
 
         finalize_completed_brain_analysis(
@@ -5311,6 +5525,7 @@ mod tests {
             workspace.workspace_path.clone(),
             workspace.workspace_instance_id,
             workspace.metadata_root.clone(),
+            workspace.lease.clone(),
         ));
         finalize_completed_brain_analysis(
             &state,
