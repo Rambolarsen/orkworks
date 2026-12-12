@@ -344,3 +344,185 @@ and runtime shutdown recovery still require positive evidence.
 Independent review found and resolved two test coverage gaps around actual
 lease contention and child liveness. The final Rust diff SHA-256 is
 `edbd7d8e68a5cf145c21518952bbc8f7024643e62189db66f747f854428999c5`.
+
+## Windows x86-64 production decision
+
+Approve a supervised launch candidate for the registered Codex Brain route on
+Windows x86-64. Keep the candidate behind a test entry until the packaged
+Windows evidence, same-path adoption fence and shutdown disposition below
+are reviewed. The first
+implementation would exercise the production code paths with an owned
+harmless fixture. The scope is based on the Windows x64 release target,
+the existing registered Codex image check and the native spawn witness
+from [#3351](https://github.com/Rambolarsen/orkworks/pull/3351).
+[Scoped claim](https://github.com/Rambolarsen/orkworks/issues/2173#issuecomment-7659677383)
+
+### Ownership and start decision
+
+- Use a native invocation supervisor, following the existing short-probe
+  pattern of a bounded owner and cleanup independent of the awaiting task.
+  Keep a separate nonwaiting, one-owner limit for this Brain candidate.
+  Reserve it and initialize the supervisor before charging background usage
+  or writing the running report. If either step fails, release the
+  reservation and return the existing unavailable outcome. The bound covers
+  unsettled runs of retired workspaces.
+- Move the registered run guard and workspace lease to a dedicated owner
+  thread before submitting any start. The owner keeps the launch inputs,
+  native handles and pending I/O. The caller may drop its result receiver. Receiver closure and the existing
+  cancellation signal request cleanup. Keep the child in the supervisor's
+  owned state outside the fallible start body from creation through
+  cleanup. Contain candidate start panics inside the held admission
+  closures so they return a denied outcome without unwinding shared
+  route guards. The owner settles any handles already installed. Send output and the guard back to the
+  run task only after settlement. If delivery fails, the supervisor
+  releases the settled guard. After successful delivery, the run task
+  uses the existing blocking publisher and its authorization checks.
+  This keeps the already-reviewed ownership boundary for a submitted
+  publisher.
+- Add a candidate-specific native creation boundary. Use an immutable
+  launch description for the pinned executable, arguments, working
+  directory, environment and stdio. Create it suspended with
+  `CreateProcessW` and take ownership of both handles returned in
+  `PROCESS_INFORMATION` before any fallible follow-up step. Use an
+  explicit standard-handle allowlist. Verify quoting, Unicode paths,
+  environment behavior and leaking inherited handles into concurrent
+  unrelated launches before activation.
+  [Windows process creation](https://learn.microsoft.com/en-us/windows/win32/procthread/creating-processes)
+- Reuse the exact registered Codex executable checks and the existing
+  Taskmaster privacy receipt. Resolve outside authority locks as today.
+  Define the locked start transition as the existing projection, route
+  and grant admission fences followed by run control. Under those fences
+  check cancellation and the absolute deadline before creation. Create
+  the suspended child, record its process handle in the owner, assign
+  the private Job and verify the exact pinned image. Sample current
+  registered selection as part of the final gate. The external installed
+  selection can change independently of OrkWorks locks. Check the
+  absolute deadline and receiver closure again immediately before resume.
+  Hold run control through the actual resume call. Keep the initial process and thread handles alive across that
+  operation. Change or extend the Job helper so the guard encloses resume
+  itself. Resume the initial thread that native creation returned.
+  Confirm that no path waits for
+  run control while holding the workspace mutex. Release start fences
+  before waiting for cleanup or reading streams.
+- Cancellation that obtains run control first prevents execution, as does
+  a closed receiver observed at the final gate. If the receiver closes
+  after that gate, the owner treats it as cancellation after resume.
+  Once resume wins, cancellation signals the supervisor. The supervisor owns
+  termination through the retained handles. On assignment failure,
+  terminate and wait on the exact suspended process handle even if the Job
+  was empty. On failure after assignment, retain both handles and drive the
+  owned Job to settlement. Rejection cannot launch through the old path.
+  Cancellation and retirement signal the owner under run control, then
+  wait outside it. They keep their bounded settlement wait after the
+  native start lock is released. Measure lock-hold behavior separately
+  from drain time. Exercise stalls both before admission and while the
+  suspended image is verified with the start fences held. The elapsed
+  operation deadline must prevent resume in either case.
+
+### Positive settlement and bounded failure
+
+Reuse the unnamed, non-inheritable Job with kill-on-close and both breakaway
+options disabled. Keep assignment private to the supervisor and close it
+after the initial assignment. This covers ordinary descendants that the
+kernel places in the Job. Brokered processes outside it and processes
+that use external services need separate evidence.
+[Windows Job ownership](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)
+
+Use owner-side overlapped pipes with explicit operation completion. Retain
+each operation's storage and buffer until completion is observed, including
+after requesting cancellation with `CancelIoEx`. On leader exit, bound
+output drain by the existing deadline and terminate remaining Job members
+without waiting indefinitely for EOF. Preserve successful output only if
+the existing capture checks complete. Confirm all pending I/O completions
+before releasing the pipe handles.
+[Windows I/O cancellation](https://learn.microsoft.com/windows/win32/api/ioapiset/nf-ioapiset-cancelioex)
+
+Record the leader's exit from its owned handle and close the process and
+thread references the supervisor holds. Require a successful
+`QueryInformationJobObject` on the retained Job with zero
+`ActiveProcesses` before releasing the Job, permit and lease. Use the
+zero count only after assignment is closed and the leader's wait has
+completed. Termination acknowledgment and pipe EOF provide separate
+evidence. Failed queries or retained process references can delay
+confirmation.
+[Job query](https://learn.microsoft.com/en-us/windows/win32/api/jobapi2/nf-jobapi2-queryinformationjobobject)
+[Job accounting](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-jobobject_basic_accounting_information)
+
+Use the existing Brain operation timeout from submission and the existing
+foreground retirement wait. A deadline or cleanup error irreversibly
+suppresses publication for the invocation. A provisional incomplete
+status stays internal to the test entry while the supervisor retains the
+guard. The existing report stays Running during cleanup. A terminal
+failure follows only a settled handoff with the original run ID and
+workspace checked under the write fence. With a lost receiver, the
+existing status projection presents the now-unregistered run as
+interrupted after settlement. That projection performs no repair write.
+Retry cleanup on the same owner and permit, and keep both registry and
+lease while settlement is unconfirmed. Avoid eviction by age and reconstructed PID authority.
+
+Require a separate same-path adoption fence before activation. The
+existing open path can clone the selected lease, so retaining its Arc
+alone does not prevent re-entry through recovery. Refuse conflicting
+adoption before those effects. Also decide how sidecar shutdown closes
+admission, waits for retired owners and handles forced exit or uncertain
+reopening. This slice has no durable record or cross-restart custody.
+
+### Implementation sequence and evidence
+
+1. After approval, amend ADR 0052 for the owned supervisor lifetime and
+   record the Windows qualification limits next to the provider process
+   contract. Implement the private candidate and its fixture entry before
+   wiring a shipped route. Reuse executable identity checks and Job
+   mechanics around the new creation boundary. Qualify native argument
+   and environment parity, I/O completion and restricted inheritance
+   with the harmless registered fixture. Real Codex execution and
+   product route wiring require separate approval.
+   Pin the scope to the registered Codex route on the shipped Windows
+   x86-64 target and reuse the current route for other platforms and
+   harnesses while their evidence is open.
+2. Run Windows fixture cases at both witnessed spawn boundaries. On the
+   cancel-first case, verify zero execution markers and no publication.
+   On resume-first, pause with a real owned child, cancel and retire the
+   workspace, then abort the waiter. Check real advisory lock contention
+   and registry exclusion until the exact child and Job have settled.
+   Cover ordinary descendants both with closed pipes and with pending
+   reads or writes, a breakaway refusal, and an unrelated sentinel that
+   stays alive. Exercise concurrent unrelated process creation with the
+   candidate's standard handles prepared. Use independent fixture
+   handles and release them before asserting accounting reaches zero.
+3. Inject assignment, image verification, resume, wait and Job query
+   failures at their actual boundaries. Exercise a panic after native
+   creation and verify that unrelated privacy and workspace operations
+   can still acquire their locks. Verify that the original
+   suspended child is accounted for even on failure before assignment,
+   stream teardown settles, unresolved cleanup retains its permit, and a
+   saturated candidate rejects admission before usage or report effects.
+   Include successful publication with the same authorized selection and
+   stale selection before the final image check. For the revocation-first
+   case, commit revocation before entering the tested admission fence.
+   In a separate resume-first case, let resume win and then verify that
+   revocation prevents later publication. Check exact report bytes after
+   retirement or identity mismatch. For a current run that is refused,
+   verify only the allowed terminal transition and no snapshot or graph
+   change.
+4. Run the focused Windows native suite and repository verifier. Execute
+   the fixture in a non-distributable variant using the same candidate
+   implementation, authenticated harmless executable and release-equivalent
+   Windows x64 host and Job nesting. Verify that ordinary release artifacts
+   have no reachable fixture entry. Record exact returned Job counts and
+   process and stream outcomes for the current code head. Activation
+   depends on the reviewed Windows, adoption and shutdown evidence. Unix descendant
+   containment, unqualified launch profiles and report expiry retain
+   their separate qualification steps.
+
+### Review disposition
+
+Ready for approval of the gated Windows candidate. The written plan has
+a single launch profile, accounts for the leader even if assignment
+fails, and requires confirmed Job emptiness. Independent review added
+immediate process and thread custody, native I/O completion, provisional
+timeout handling, the final start deadline check, and a same-path
+adoption gate. Candidate rollback is a source
+revert before activation. Runtime and privacy integration affect a
+shared component. Platform reliability and operational recovery remain
+unverified until the native and shutdown checks run.
