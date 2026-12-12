@@ -826,24 +826,18 @@ function optionalHotkeyOrNull(value: unknown): string | null {
 function hotkeysForSave(value: unknown): HotkeySettings {
   const source = value && typeof value === "object" && !Array.isArray(value) ? (value as Partial<HotkeySettings>) : {};
   return {
-    newSession: requiredHotkeyForSave(source.newSession),
-    toggleSessionsPanel: requiredHotkeyForSave(source.toggleSessionsPanel),
-    toggleDetailPanel: requiredHotkeyForSave(source.toggleDetailPanel),
-    toggleTerminalPanel: requiredHotkeyForSave(source.toggleTerminalPanel),
-    toggleRecommendationsPanel: requiredHotkeyForSave(source.toggleRecommendationsPanel),
-    resetLayout: optionalHotkeyForSave(source.resetLayout),
-    jumpToSession: optionalHotkeyForSave(source.jumpToSession),
+    newSession: trimHotkeyForSave(source.newSession),
+    toggleSessionsPanel: trimHotkeyForSave(source.toggleSessionsPanel),
+    toggleDetailPanel: trimHotkeyForSave(source.toggleDetailPanel),
+    toggleTerminalPanel: trimHotkeyForSave(source.toggleTerminalPanel),
+    toggleRecommendationsPanel: trimHotkeyForSave(source.toggleRecommendationsPanel),
+    resetLayout: trimHotkeyForSave(source.resetLayout) || null,
+    jumpToSession: trimHotkeyForSave(source.jumpToSession) || null,
   };
 }
 
-function requiredHotkeyForSave(value: unknown): string {
+function trimHotkeyForSave(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
-}
-
-function optionalHotkeyForSave(value: unknown): string | null {
-  if (typeof value !== "string") return null;
-  const trimmed = value.trim();
-  return trimmed ? trimmed : null;
 }
 
 function sanitizeDuplicateHotkeys(hotkeys: HotkeySettings): HotkeySettings {
