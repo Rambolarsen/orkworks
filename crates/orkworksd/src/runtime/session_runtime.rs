@@ -1,3 +1,4 @@
+mod waiter;
 #[cfg(windows)]
 #[path = "session_runtime/windows_cwd.rs"]
 mod windows_cwd;
@@ -871,6 +872,9 @@ enum StartupFault {
 
 #[derive(Debug)]
 pub(crate) struct SessionRuntime {
+    waiter_state: Option<Arc<std::sync::atomic::AtomicU8>>,
+    #[cfg(test)]
+    driver_release: Option<Arc<tokio::sync::Notify>>,
     #[cfg(test)]
     startup_fault: Option<StartupFault>,
     #[cfg(test)]
@@ -1115,6 +1119,9 @@ impl SessionRuntime {
                 evaluation_writer_fault: None,
                 #[cfg(test)]
                 startup_fault: None,
+                waiter_state: None,
+                #[cfg(test)]
+                driver_release: None,
                 evaluation_revocation: None,
                 runtime_instance_id: uuid::Uuid::new_v4().to_string(),
                 run_generation: next_runtime_generation(),
@@ -2984,6 +2991,9 @@ pub(crate) fn start_session_runtime(
 }
 
 struct RuntimeStartup {
+    waiter: Option<waiter::Waiter>,
+    #[cfg(test)]
+    driver_release: Option<Arc<tokio::sync::Notify>>,
     #[cfg(test)]
     startup_fault: Option<StartupFault>,
     #[cfg(all(test, unix))]
@@ -3024,6 +3034,9 @@ fn start_session_runtime_inner(
             .as_deref()
             .or(handle.info.harness.as_deref());
         RuntimeStartup {
+            waiter: waiter::Waiter::capture(&handle.runtime),
+            #[cfg(test)]
+            driver_release: handle.runtime.driver_release.clone(),
             #[cfg(test)]
             startup_fault: handle.runtime.startup_fault,
             #[cfg(all(test, unix))]
@@ -3077,6 +3090,9 @@ async fn run_session_runtime(
     )>,
 ) -> Result<(), StartupError> {
     let RuntimeStartup {
+        waiter,
+        #[cfg(test)]
+        driver_release,
         #[cfg(test)]
         startup_fault,
         #[cfg(all(test, unix))]
@@ -3614,11 +3630,18 @@ async fn run_session_runtime(
     #[cfg(all(test, unix))]
     let child_exit_signal = managed_child_exited.clone();
     tokio::task::spawn_blocking(move || {
-        #[cfg(all(test, unix))]
-        let result = wait_for_color_child_exit(child.as_mut(), child_exit_signal.as_deref());
-        #[cfg(not(all(test, unix)))]
-        let result = child.wait().map_err(|e| e.to_string());
-        let _ = child_exit_tx.send(result);
+        waiter::wait_and_deliver(
+            waiter,
+            || {
+                #[cfg(all(test, unix))]
+                return wait_for_color_child_exit(child.as_mut(), child_exit_signal.as_deref());
+                #[cfg(not(all(test, unix)))]
+                child.wait().map_err(|e| e.to_string())
+            },
+            |result| {
+                let _ = child_exit_tx.send(result);
+            },
+        );
     });
 
     let (persist_tx, mut persist_rx) = make_persist_channel();
@@ -3671,6 +3694,12 @@ async fn run_session_runtime(
     let driver_output_tx = output_tx.clone();
     let driver_killer = killer.clone();
     let driver_task = tokio::spawn(async move {
+        #[cfg(test)]
+        if let Some(release) = driver_release {
+            tokio::time::timeout(std::time::Duration::from_secs(15), release.notified())
+                .await
+                .expect("test must release the PTY driver");
+        }
         let mut native_observer = native_observer;
         let mut native_failure_handled = false;
         let mut native_server_failed = false;
@@ -10581,6 +10610,15 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
 
     #[tokio::test]
     async fn runtime_exit_reports_nonzero_child_status() {
+        check_nonzero_child_exit(false).await;
+    }
+
+    #[tokio::test]
+    async fn waiter_closes_before_driver_receives_exit_and_drains_output() {
+        check_nonzero_child_exit(true).await;
+    }
+
+    async fn check_nonzero_child_exit(observe: bool) {
         let dir = tempfile::tempdir().unwrap();
         let id = "runtime-nonzero-exit";
         let state = test_state_with_runtime_session(id);
@@ -10603,8 +10641,14 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
             .metadata
             .write_session(&metadata);
 
-        let (runtime, control_rx) =
+        let (mut runtime, control_rx) =
             SessionRuntime::live(DEFAULT_TERMINAL_ROWS, DEFAULT_TERMINAL_COLS);
+        let identity = runtime.identity();
+        let release = Arc::new(tokio::sync::Notify::new());
+        if observe {
+            runtime.observe_waiter();
+            runtime.driver_release = Some(release.clone());
+        }
         let output_tx = runtime.output_tx.clone();
         let mut events = output_tx.subscribe();
         state.sessions.lock().unwrap().get_mut(id).unwrap().runtime = runtime;
@@ -10613,7 +10657,7 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         start_session_runtime(
             state.clone(),
             id.into(),
-            terminal_fixture_command(dir.path(), "exit 7"),
+            terminal_fixture_command(dir.path(), "echo waiter-output && exit 7"),
             None,
             control_rx,
             output_tx,
@@ -10628,16 +10672,36 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         .await
         .unwrap();
 
+        if observe {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let exited = state.sessions.lock().unwrap()[id]
+                        .runtime
+                        .waiter_exited(&identity);
+                    if exited == Some(true) {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("the waiter must close independently of driver delivery");
+            release.notify_one();
+        }
+
+        let mut output = Vec::new();
         let event = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 let event = events.recv().await.expect("terminal output channel");
-                if !matches!(event, RuntimeEvent::Output { .. }) {
-                    break event;
+                match event {
+                    RuntimeEvent::Output { chunk, .. } => output.extend(chunk),
+                    terminal => break terminal,
                 }
             }
         })
         .await
         .expect("nonzero exit must emit a terminal event");
+        assert!(String::from_utf8_lossy(&output).contains("waiter-output"));
         assert_eq!(
             event,
             RuntimeEvent::Error {
