@@ -383,7 +383,7 @@ pub(crate) fn orkworks_workspaces_root() -> Option<PathBuf> {
 /// only these lookups to its immutable, parent-owned synthetic root.
 pub(crate) fn worktree_and_reporter_home() -> Option<PathBuf> {
     #[cfg(test)]
-    if let Some(home) = crate::managed_worktree::managed_fixture_home() {
+    if let Some(home) = crate::test_support::isolated_git_fixture::installation_home() {
         return Some(home.to_path_buf());
     }
     dirs::home_dir()

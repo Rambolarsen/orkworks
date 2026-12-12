@@ -825,13 +825,20 @@ pub(crate) mod test_support {
 
     static TEST_HARNESS_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-    pub(crate) fn test_harness_components() -> (HarnessCatalog, Arc<HarnessStore>) {
-        let builtins = Arc::new(BuiltinDocument::parse(EMBEDDED_BUILTINS).unwrap());
-        let path = std::env::temp_dir().join(format!(
+    fn test_harness_path() -> PathBuf {
+        std::env::temp_dir().join(format!(
             "orkworksd-test-harnesses-{}-{}.json",
             std::process::id(),
             TEST_HARNESS_COUNTER.fetch_add(1, Ordering::Relaxed),
-        ));
+        ))
+    }
+
+    pub(crate) fn test_harness_components() -> (HarnessCatalog, Arc<HarnessStore>) {
+        test_harness_components_at(test_harness_path())
+    }
+
+    fn test_harness_components_at(path: PathBuf) -> (HarnessCatalog, Arc<HarnessStore>) {
+        let builtins = Arc::new(BuiltinDocument::parse(EMBEDDED_BUILTINS).unwrap());
         let store = Arc::new(HarnessStore::new(path, builtins));
         let registry = store.load().unwrap().registry;
         let catalog = Arc::new(StdRwLock::new(registry));
@@ -936,8 +943,15 @@ pub(crate) mod test_support {
     }
 
     pub(crate) fn test_app_state_with_workspace(path: &std::path::Path) -> Arc<AppState> {
+        test_app_state_with_workspace_and_harness_path(path, test_harness_path())
+    }
+
+    pub(crate) fn test_app_state_with_workspace_and_harness_path(
+        path: &std::path::Path,
+        harness_path: PathBuf,
+    ) -> Arc<AppState> {
         let metadata_root = path.join(".orkworks-test");
-        let (harness_catalog, harness_store) = test_harness_components();
+        let (harness_catalog, harness_store) = test_harness_components_at(harness_path);
         Arc::new(AppState {
             sessions: Mutex::new(HashMap::new()),
             projection_lock: Mutex::new(()),

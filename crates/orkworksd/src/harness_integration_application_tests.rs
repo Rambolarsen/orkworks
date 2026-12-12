@@ -139,13 +139,66 @@ fn grouped_request(
     }
 }
 
+async fn isolated_application_workspace(test: &str) -> Option<std::path::PathBuf> {
+    use crate::test_support::isolated_git_fixture;
+    let name = format!("harness_integration_application::tests::{test}");
+    let home = isolated_git_fixture::home(
+        &name,
+        "orkworks-integration-application-",
+        "harness_integration_application_tests.rs",
+    )
+    .await?;
+    isolated_git_fixture::bind_installation_home(&home);
+    assert_eq!(
+        super::reporter_assets().unwrap().stable_dir,
+        home.join(".orkworks/hook-scripts")
+    );
+    let workspace = home.join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    Some(workspace)
+}
+
+fn application_fixture_state(
+    workspace: &std::path::Path,
+    harness_id: &str,
+) -> Arc<crate::AppState> {
+    use crate::test_support::test_app_state_with_workspace_and_harness_path;
+    let state = test_app_state_with_workspace_and_harness_path(
+        workspace,
+        workspace.join("fixture-harnesses.json"),
+    );
+    // An absent absolute command keeps these hook tests out of host tool discovery.
+    let command = workspace.join("missing-fixture-tool.exe");
+    assert!(command.is_absolute());
+    assert!(!command.try_exists().unwrap());
+    state
+        .harness_store
+        .mutate(&state.harness_catalog, |document| {
+            document
+                .overrides
+                .entry(harness_id.into())
+                .or_default()
+                .launch = Some(LaunchPatch {
+                command: Some(command.to_str().unwrap().into()),
+                ..Default::default()
+            });
+            Ok(())
+        })
+        .unwrap();
+    state
+}
+
 #[tokio::test]
 async fn inspect_returns_the_real_absent_state_for_a_fresh_workspace() {
-    let dir = tempfile::tempdir().unwrap();
-    init_git_workspace_with_claude_settings_ignored(dir.path());
-    let home = tempfile::tempdir().unwrap();
-    let _fake_home = FakeHome::set(home.path());
-    let state = test_app_state_with_workspace(dir.path());
+    let Some(workspace) = isolated_application_workspace(
+        "inspect_returns_the_real_absent_state_for_a_fresh_workspace",
+    )
+    .await
+    else {
+        return;
+    };
+    init_git_workspace_with_claude_settings_ignored(&workspace);
+    let state = application_fixture_state(&workspace, "claude-code");
 
     let result = HarnessIntegrationApplication::new(state)
         .inspect(IntegrationTarget::Harness("claude-code".into()))
@@ -181,12 +234,14 @@ async fn inspect_retains_missing_workspace_and_unknown_harness_errors() {
 
 #[tokio::test]
 async fn inspect_does_not_mutate_absent_configuration() {
-    let dir = tempfile::tempdir().unwrap();
-    init_git_workspace_with_claude_settings_ignored(dir.path());
-    let home = tempfile::tempdir().unwrap();
-    let _fake_home = FakeHome::set(home.path());
-    let state = test_app_state_with_workspace(dir.path());
-    let settings = dir.path().join(".claude/settings.local.json");
+    let Some(workspace) =
+        isolated_application_workspace("inspect_does_not_mutate_absent_configuration").await
+    else {
+        return;
+    };
+    init_git_workspace_with_claude_settings_ignored(&workspace);
+    let state = application_fixture_state(&workspace, "claude-code");
+    let settings = workspace.join(".claude/settings.local.json");
 
     HarnessIntegrationApplication::new(state)
         .inspect(IntegrationTarget::Harness("claude-code".into()))
@@ -198,11 +253,15 @@ async fn inspect_does_not_mutate_absent_configuration() {
 
 #[tokio::test]
 async fn grouped_mutation_requires_revisions_and_preserves_group_identity() {
-    let dir = tempfile::tempdir().unwrap();
-    init_git_workspace_with_copilot_settings_ignored(dir.path());
-    let home = tempfile::tempdir().unwrap();
-    let _fake_home = FakeHome::set(home.path());
-    let state = test_app_state_with_workspace(dir.path());
+    let Some(workspace) = isolated_application_workspace(
+        "grouped_mutation_requires_revisions_and_preserves_group_identity",
+    )
+    .await
+    else {
+        return;
+    };
+    init_git_workspace_with_copilot_settings_ignored(&workspace);
+    let state = application_fixture_state(&workspace, "copilot");
     SessionApplication::new(state.clone())
         .set_active_harnesses(vec!["copilot".into()])
         .unwrap();
@@ -234,11 +293,14 @@ async fn grouped_mutation_requires_revisions_and_preserves_group_identity() {
 
 #[tokio::test]
 async fn grouped_mutation_rejects_a_stale_revision_before_writing() {
-    let dir = tempfile::tempdir().unwrap();
-    init_git_workspace_with_copilot_settings_ignored(dir.path());
-    let home = tempfile::tempdir().unwrap();
-    let _fake_home = FakeHome::set(home.path());
-    let state = test_app_state_with_workspace(dir.path());
+    let Some(workspace) =
+        isolated_application_workspace("grouped_mutation_rejects_a_stale_revision_before_writing")
+            .await
+    else {
+        return;
+    };
+    init_git_workspace_with_copilot_settings_ignored(&workspace);
+    let state = application_fixture_state(&workspace, "copilot");
     SessionApplication::new(state.clone())
         .set_active_harnesses(vec!["copilot".into()])
         .unwrap();
@@ -266,19 +328,22 @@ async fn grouped_mutation_rejects_a_stale_revision_before_writing() {
         result,
         Err(IntegrationApplicationError::RevisionConflict(_))
     ));
-    assert!(!dir
-        .path()
+    assert!(!workspace
         .join(".github/copilot/settings.local.json")
         .exists());
 }
 
 #[tokio::test]
 async fn grouped_mutation_rejects_document_and_selection_changes_during_probe() {
-    let dir = tempfile::tempdir().unwrap();
-    init_git_workspace_with_copilot_settings_ignored(dir.path());
-    let home = tempfile::tempdir().unwrap();
-    let _fake_home = FakeHome::set(home.path());
-    let state = test_app_state_with_workspace(dir.path());
+    let Some(workspace) = isolated_application_workspace(
+        "grouped_mutation_rejects_document_and_selection_changes_during_probe",
+    )
+    .await
+    else {
+        return;
+    };
+    init_git_workspace_with_copilot_settings_ignored(&workspace);
+    let state = application_fixture_state(&workspace, "copilot");
     SessionApplication::new(state.clone())
         .set_active_harnesses(vec!["copilot".into()])
         .unwrap();
@@ -297,13 +362,11 @@ async fn grouped_mutation_rejects_document_and_selection_changes_during_probe() 
             update_state
                 .harness_store
                 .mutate(&update_state.harness_catalog, |document| {
-                    document.overrides.insert(
-                        "copilot".into(),
-                        HarnessPatch {
-                            min_version: Some(Some(VersionRequirement { min: (1, 0, 0) })),
-                            ..Default::default()
-                        },
-                    );
+                    document
+                        .overrides
+                        .entry("copilot".into())
+                        .or_default()
+                        .min_version = Some(Some(VersionRequirement { min: (1, 0, 0) }));
                     Ok(())
                 })
                 .unwrap();
@@ -331,19 +394,22 @@ async fn grouped_mutation_rejects_document_and_selection_changes_during_probe() 
         .active_harness_revision;
     assert_eq!(conflict.document_revision, current_document_revision);
     assert_eq!(conflict.active_harness_revision, current_active_revision);
-    assert!(!dir
-        .path()
+    assert!(!workspace
         .join(".github/copilot/settings.local.json")
         .exists());
 }
 
 #[tokio::test]
 async fn grouped_install_and_uninstall_preserve_shared_identity_and_cleanup() {
-    let dir = tempfile::tempdir().unwrap();
-    init_git_workspace_with_copilot_settings_ignored(dir.path());
-    let home = tempfile::tempdir().unwrap();
-    let _fake_home = FakeHome::set(home.path());
-    let state = test_app_state_with_workspace(dir.path());
+    let Some(workspace) = isolated_application_workspace(
+        "grouped_install_and_uninstall_preserve_shared_identity_and_cleanup",
+    )
+    .await
+    else {
+        return;
+    };
+    init_git_workspace_with_copilot_settings_ignored(&workspace);
+    let state = application_fixture_state(&workspace, "copilot");
     SessionApplication::new(state.clone())
         .set_active_harnesses(vec!["copilot".into()])
         .unwrap();
@@ -385,9 +451,15 @@ async fn grouped_install_and_uninstall_preserve_shared_identity_and_cleanup() {
 
 #[tokio::test]
 async fn grouped_uninstall_reports_manual_cleanup_for_foreign_copilot_hook() {
-    let dir = tempfile::tempdir().unwrap();
-    init_git_workspace_with_copilot_settings_ignored(dir.path());
-    let settings = dir.path().join(".github/copilot/settings.local.json");
+    let Some(workspace) = isolated_application_workspace(
+        "grouped_uninstall_reports_manual_cleanup_for_foreign_copilot_hook",
+    )
+    .await
+    else {
+        return;
+    };
+    init_git_workspace_with_copilot_settings_ignored(&workspace);
+    let settings = workspace.join(".github/copilot/settings.local.json");
     std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
     let foreign = serde_json::json!({
         "version": 1,
@@ -399,9 +471,7 @@ async fn grouped_uninstall_reports_manual_cleanup_for_foreign_copilot_hook() {
     });
     let original = serde_json::to_vec_pretty(&foreign).unwrap();
     std::fs::write(&settings, &original).unwrap();
-    let home = tempfile::tempdir().unwrap();
-    let _fake_home = FakeHome::set(home.path());
-    let state = test_app_state_with_workspace(dir.path());
+    let state = application_fixture_state(&workspace, "copilot");
     SessionApplication::new(state.clone())
         .set_active_harnesses(vec!["copilot".into()])
         .unwrap();
@@ -1003,15 +1073,19 @@ async fn owned_install_reports_disabled_until_the_harness_is_active() {
 
 #[tokio::test]
 async fn legacy_copilot_alias_uses_canonical_active_selection_for_status_and_install() {
-    let dir = tempfile::tempdir().unwrap();
-    init_git_workspace_with_copilot_settings_ignored(dir.path());
-    let home = tempfile::tempdir().unwrap();
-    let _fake_home = FakeHome::set(home.path());
-    let state = test_app_state_with_workspace(dir.path());
+    let Some(workspace) = isolated_application_workspace(
+        "legacy_copilot_alias_uses_canonical_active_selection_for_status_and_install",
+    )
+    .await
+    else {
+        return;
+    };
+    init_git_workspace_with_copilot_settings_ignored(&workspace);
+    let state = application_fixture_state(&workspace, "copilot");
     SessionApplication::new(state.clone())
         .set_active_harnesses(vec!["copilot".into()])
         .unwrap();
-    let settings_path = dir.path().join(".github/copilot/settings.local.json");
+    let settings_path = workspace.join(".github/copilot/settings.local.json");
     std::fs::create_dir_all(settings_path.parent().unwrap()).unwrap();
     let unrelated_hook = serde_json::json!({
         "type": "command",
