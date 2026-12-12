@@ -729,30 +729,89 @@ fn established_child_metadata_conflicts_on_same_key_change() {
     );
 }
 
+fn journal_proofs(store: &Connection) -> Vec<(i64, Vec<u8>, String)> {
+    let db = store.raw();
+    let mut query = db
+        .prepare("SELECT sequence, body, change_digest FROM commit_proof ORDER BY sequence")
+        .unwrap();
+    query
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
 #[test]
 fn mid_command_failure_rolls_back_every_row() {
-    let (_root, _path, store) = fresh_store("rollback.sqlite");
+    let (_root, path, store) = fresh_store("rollback.sqlite");
     establish_pool(&store);
-    let _ = journal_golden(&store, ObjectKind::Plan, "worker-plan");
+    let prior = journal_golden(&store, ObjectKind::Plan, "worker-plan").commit();
+    let bytes = golden("worker-configuration");
+    let target =
+        rows::admit_source_object(ObjectKind::Configuration, &source_context(), &bytes).unwrap();
+    let write = |store: &Connection| {
+        publication::journal_object(store, ObjectKind::Configuration, &source_context(), &bytes)
+    };
+    let quotas = |store: &Connection| {
+        [run_owner(), workspace_owner()].map(|owner| quota::read_used(store, &owner).unwrap())
+    };
+    let reopen = |store: Connection| {
+        drop(store);
+        let reopened = Connection::open(&path, "workspace-1").unwrap();
+        assert_eq!(reopened.unavailable_reason(), None);
+        assert_eq!(reopened.epoch(), prior.storage_epoch);
+        reopened
+    };
+
+    assert_eq!(store.find_row("objects", &target.key).unwrap(), None);
+    let header = store.read_latest().unwrap();
+    assert_eq!(header, rows::commit_ref_value(&prior));
+    let charges = quotas(&store);
+    let proofs = journal_proofs(&store);
+
     super::connection::arm_test_seam();
-    let rejection = publication::journal_object(
-        &store,
-        ObjectKind::Configuration,
-        &source_context(),
-        &golden("worker-configuration"),
-    )
-    .err()
-    .map(|e| e.0);
+    let result = write(&store);
     super::connection::disarm_test_seam();
-    assert_eq!(rejection, Some("seam"), "injected mid-command failure");
-    // The header/latest stays unchanged and the rolled-back proof is absent.
-    let connection = store.raw();
-    let proof_head: i64 = connection
-        .query_row("SELECT MAX(sequence) FROM commit_proof", [], |row| {
-            row.get(0)
-        })
-        .unwrap();
-    assert_eq!(proof_head, 4, "no proof past the pre-failure head");
+    assert_eq!(result.unwrap_err().0, "seam");
+
+    // The fault precedes proof insertion, so the proof sequence alone cannot
+    // tell us whether the object and both charges rolled back.
+    let store = reopen(store);
+    assert_eq!(store.find_row("objects", &target.key).unwrap(), None);
+    assert_eq!(quotas(&store), charges);
+    assert_eq!(store.read_latest().unwrap(), header);
+    assert_eq!(journal_proofs(&store), proofs);
+
+    // Commit the identical operation and check its effects after a second reopen.
+    let committed = write(&store).unwrap().commit();
+    let store = reopen(store);
+    let latest = rows::commit_ref_value(&committed);
+    assert_eq!(committed.sequence, prior.sequence + 1);
+    assert_eq!(store.read_latest().unwrap(), latest);
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    let mut expected = json!({"body": body, "digest": target.digest});
+    let charge =
+        super::canonical(&target.key).unwrap().len() + super::canonical(&expected).unwrap().len();
+    expected["lastCommit"] = latest.clone();
+    assert_eq!(
+        store.find_row("objects", &target.key).unwrap(),
+        Some(expected)
+    );
+    for (before, after) in charges.iter().zip(quotas(&store)) {
+        let used = rows::counter(&before["used"], false).unwrap() + charge as u64;
+        assert_eq!(
+            after,
+            json!({"used": used.to_string(), "reserved": "0", "lastCommit": latest})
+        );
+    }
+    let history = journal_proofs(&store);
+    assert_eq!(history.len(), proofs.len() + 1);
+    assert_eq!(&history[..proofs.len()], proofs);
+    let (sequence, manifest, digest) = history.last().unwrap();
+    assert_eq!(*sequence as u64, committed.sequence);
+    assert_eq!(digest, &committed.change_digest);
+    let manifest: Value = serde_json::from_slice(manifest).unwrap();
+    assert_eq!(manifest["predecessor"], header);
 }
 
 #[test]
