@@ -39,3 +39,23 @@ An ungraceful sidecar exit does not strand the workspace because the OS
 releases the advisory lock. The lease does not prove that individual harness
 processes survived a sidecar crash; process-level reconciliation remains a
 separate concern.
+
+## Amendment 2026-12-12 for Brain publication custody
+
+The owner approved the first production slice of the
+[Brain settlement design](../superpowers/specs/2026-12-12-brain-worker-settlement-design.md)
+under [#2173](https://github.com/Rambolarsen/orkworks/issues/2173).
+Brain binds the registered run to the selected workspace instance, metadata
+root and advisory lease at admission. A guard created before task submission
+retains a reference to that lease. The blocking publisher takes ownership of
+the guard through the existing checks and all publication work. On drop, the
+guard releases its lease reference before removing run tracking and waking
+drain waiters. When the workspace has retired, this can delay re-adoption of
+its metadata root until the worker finishes.
+
+The single OS lease still guards each workspace directory. Publication
+continues to check selected workspace identity, cancellation and privacy
+authorization before protected effects. This amendment covers publication and
+the initial task queue. Native spawn and cleanup, same-path adoption,
+cancellation persistence and process shutdown retain separate qualification
+requirements in the settlement design.
