@@ -1141,14 +1141,14 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
                             <ToggleStatusText description={description} glyph={display.glyph} />
                             <div className="settings-config-item-subsection-actions">
                               {h.origin !== "builtin" || h.id !== "generic-shell" ? (
-                                <button type="button" onClick={() => openHarnessEditor(h)}>
+                                <Button variant="secondary" size="sm" onClick={() => openHarnessEditor(h)}>
                                   {h.origin === "override" ? "Edit override" : "View config"}
-                                </button>
+                                </Button>
                               ) : null}
                               {h.id !== "generic-shell" && (
-                                <button type="button" onClick={() => void duplicateHarnessForEditor(h)}>
+                                <Button variant="ghost" size="sm" onClick={() => void duplicateHarnessForEditor(h)}>
                                   Duplicate
-                                </button>
+                                </Button>
                               )}
                             </div>
                             {isCommandTemplate && (

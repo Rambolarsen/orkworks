@@ -701,21 +701,6 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   padding-left: 0;
 }
 
-.settings-config-item-subsection-actions > button {
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-md);
-  padding: 5px 9px;
-  color: var(--text-secondary);
-  background: var(--surface-2);
-  font: inherit;
-  font-size: var(--text-sm);
-  cursor: pointer;
-}
-
-.settings-config-item-subsection-actions > button:hover {
-  background: var(--surface-3);
-}
-
 .harness-origin-badge {
   display: inline-flex;
   align-items: center;
@@ -1312,6 +1297,16 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 
 .ui-button--primary:hover:not(:disabled) {
   background: var(--accent-bg-hover);
+}
+
+.settings-modal .ui-button--secondary {
+  border-color: color-mix(in srgb, var(--text-muted) 75%, var(--border-default));
+  background: transparent;
+  color: var(--text-primary);
+}
+
+.settings-modal :is(.ui-button--secondary, .ui-button--ghost):hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent-focus) 9%, var(--surface-1));
 }
 
 .ui-input-field {
