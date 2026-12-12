@@ -49,6 +49,7 @@ import { buildMenuTemplate } from "./menuTemplate";
 import { getSessionPlanContent, requestSessionPlanReview, selectTerminalPlan, useLatestPlanDocument, resetSavedPlanDocuments, validatePlanRecoveryId, validatePlanDocumentKind, validatePlanSelectionId } from "./planOpener";
 import { configureExternalLinks, openExternalLink } from "./externalLinks";
 import { installPeonCaptureIpc } from "./peonCaptureIpc";
+import { choosePeonCaptureSavePath } from "./peonCaptureSaveDialog";
 import { preparePrivateCaptureExport } from "./privateCaptureExport";
 import type { SidecarProcess } from "./sidecarLifecycle";
 import { sidecarSend, sidecarUrl, parseErrorBody, parsePeonError, errorFromBody, setSidecarRendererToken } from "./sidecarClient";
@@ -480,20 +481,12 @@ app.whenReady().then(async () => {
     runtime,
     getWindow: () => mainWindow,
     documentUrl: () => captureDocumentUrl,
-    // ADR 0131: no activation or runtime toggle until export/privacy qualification.
+    // ADR 0135 gates activation on export and privacy qualification.
     qualified: () => false,
     debugEnabled: () => currentSettings?.debug.showSessionIds === true,
     authorityStable: () => peonAuthorityChanges === 0,
     confirm: async (window, options) => (await dialog.showMessageBox(window, options)).response === 1,
-    chooseSavePath: async window => {
-      const result = await dialog.showSaveDialog(window, {
-        title: "Export exact capture",
-        message: "Choose an existing private folder. An interrupted save can leave a temporary copy of the sensitive capture there. You manage these files outside OrkWorks history deletion.",
-        buttonLabel: "Export",
-        filters: [{ name: "JSON", extensions: ["json"] }],
-      });
-      return result.canceled ? null : result.filePath ?? null;
-    },
+    chooseSavePath: window => choosePeonCaptureSavePath(window, dialog),
     prepareExport: (destination, signal) => preparePrivateCaptureExport(getSidecarPath(), destination, signal),
     notifyInvalidated: frame => {
       if (frame && mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()
