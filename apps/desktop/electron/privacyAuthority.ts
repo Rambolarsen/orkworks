@@ -151,6 +151,7 @@ interface PrivacyAuthorityIpcDependencies {
   withReady<T>(operation: (context: PrivacyContext) => Promise<T>): Promise<T>;
   enqueueSettingsWrite<T>(operation: () => Promise<T>): Promise<T>;
   assertPeonSettingsRestored(): void;
+  duringPeonAuthorityChange?<T>(operation: () => Promise<T>): Promise<T>;
   fetcher?: SidecarFetchImpl;
 }
 const MAX_RESPONSE = 2 * 1024 * 1024;
@@ -636,7 +637,13 @@ export function installPrivacyAuthorityIpc(deps: PrivacyAuthorityIpcDependencies
     // Capture the ready generation before waiting on the settings queue.
     return deps.withReady(context => deps.enqueueSettingsWrite(async () => {
       if (payload.action === "approvePeon") deps.assertPeonSettingsRestored();
-      return request(context, payload, fetcher);
+      const dispatch = () => request(context, payload, fetcher);
+      const changesPeon = payload.action !== "approveTaskmasterManual" && payload.action !== "approveTaskmasterBackground";
+      if (changesPeon && deps.duringPeonAuthorityChange) {
+        current(context);
+        return deps.duringPeonAuthorityChange(dispatch);
+      }
+      return dispatch();
     }));
   });
 }

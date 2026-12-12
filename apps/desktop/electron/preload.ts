@@ -11,7 +11,7 @@ import { contextBridge, ipcRenderer, webUtils } from "electron";
 import { subscribeBackendLifecycle, type BackendLifecycleEvent, type BackendRetryResult, type InitialWorkspaceSnapshot } from "./backendLifecycleEvent";
 import type { UpdateStatus } from "./updateService";
 import type { PeonSelectionSaveResult } from "./providerTypes";
-import type { PeonCaptureTarget, PeonCaptureView } from "./peonCaptureIpc";
+import type { PeonCaptureSaveResult, PeonCaptureTarget, PeonCaptureView } from "./peonCaptureIpc";
 
 import type { ActiveHarnessSaveResult, GroupedIntegrationStatusResult } from "./activeHarnessIntegration";
 import type { TaskmasterAcceptOptions } from "./taskmasterIpc";
@@ -118,6 +118,7 @@ contextBridge.exposeInMainWorld("orkworks", {
     arm: (): Promise<PeonCaptureView | null> => ipcRenderer.invoke("peon-capture:arm"),
     status: (): Promise<PeonCaptureView> => ipcRenderer.invoke("peon-capture:status"),
     preview: (): Promise<string> => ipcRenderer.invoke("peon-capture:preview"),
+    save: (): Promise<PeonCaptureSaveResult> => ipcRenderer.invoke("peon-capture:save"),
     discard: (): Promise<void> => ipcRenderer.invoke("peon-capture:discard"),
     onInvalidated: (callback: () => void): (() => void) => {
       const handler = () => callback();

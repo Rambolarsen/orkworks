@@ -17,6 +17,7 @@ function fixture(options: { qualified?: boolean } = {}) {
   let status = async () => ready;
   let arm = async (): Promise<CaptureView | null> => ({ state: "armed", reason: null });
   let preview = async () => marker;
+  let save: CaptureBridge["save"] = async () => "saved";
   let invalidated: (() => void) | null = null;
   const timers = new Map<number, { callback: () => void; delay: number }>();
   let nextTimer = 0;
@@ -29,6 +30,7 @@ function fixture(options: { qualified?: boolean } = {}) {
     arm: async () => { calls.push("arm"); return arm(); },
     status: async () => { calls.push("status"); return status(); },
     preview: async () => { calls.push("preview"); return preview(); },
+    save: async () => { calls.push("save"); return save(); },
     discard: async () => { calls.push("discard"); },
     onInvalidated(callback) { invalidated = callback; return () => { invalidated = null; }; },
   };
@@ -44,6 +46,7 @@ function fixture(options: { qualified?: boolean } = {}) {
     setStatus: (next: typeof status) => { status = next; },
     setArm: (next: typeof arm) => { arm = next; },
     setPreview: (next: typeof preview) => { preview = next; },
+    setSave: (next: typeof save) => { save = next; },
     invalidate: () => invalidated?.(),
     fire: async (delay: number) => {
       const next = [...timers].find(([, value]) => value.delay === delay);
@@ -168,4 +171,75 @@ test("disposing an inspector cancels a pending confirmation and ignores late res
 test("literal control characters are visible escapes; ordinary JSON and markup remain text", () => {
   assert.equal(visibleCaptureText(marker), marker);
   assert.equal(visibleCaptureText("text\u0001\u202e"), "text\\u0001\\u202e");
+});
+
+async function withPreview() {
+  const f = fixture();
+  await settle();
+  f.owner.arm();
+  await settle();
+  await f.fire(1000);
+  f.owner.save();
+  assert.ok(!f.calls.includes("save"));
+  f.owner.preview();
+  await settle();
+  return f;
+}
+
+test("export clears the in-memory preview and stops polling until the outcome", async () => {
+  const f = await withPreview();
+  const response = deferred<"unknown">();
+  f.setSave(() => response.promise);
+  f.owner.save();
+  f.owner.save();
+  assert.equal(f.state().phase, "exporting");
+  assert.equal(f.state().preview, null);
+  assert.equal(f.timers.size, 0);
+  assert.equal(f.calls.filter(call => call === "save").length, 1);
+  response.resolve("unknown");
+  await settle();
+  assert.equal(f.state().saveResult, "unknown");
+  assert.equal(f.state().phase, "idle");
+  f.owner.dispose();
+});
+
+test("native cancel keeps the unconsumed capture available for preview", async () => {
+  const f = await withPreview();
+  f.setSave(async () => "cancelled");
+  f.owner.save();
+  await settle();
+  assert.equal(f.state().phase, "ready");
+  assert.equal(f.state().preview, null);
+  await f.fire(1000);
+  f.owner.preview();
+  await settle();
+  assert.equal(f.state().preview, marker);
+  f.owner.dispose();
+});
+
+test("a disposed inspector ignores a late save receipt", async () => {
+  const f = await withPreview();
+  const response = deferred<"saved">();
+  f.setSave(() => response.promise);
+  f.owner.save();
+  f.owner.dispose();
+  response.resolve("saved");
+  await settle();
+  assert.equal(f.state().saveResult, null);
+});
+
+test("discard during export still displays an uncertain commit result in the same inspector", async () => {
+  const f = await withPreview();
+  const response = deferred<"unknown">();
+  f.setSave(() => response.promise);
+  f.owner.save();
+  f.owner.discard();
+  assert.equal(f.calls.at(-1), "discard");
+  assert.equal(f.state().phase, "exporting");
+  f.invalidate();
+  response.resolve("unknown");
+  await settle();
+  assert.equal(f.state().saveResult, "unknown");
+  assert.equal(f.state().preview, null);
+  f.owner.dispose();
 });

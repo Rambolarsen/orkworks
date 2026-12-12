@@ -13,8 +13,15 @@ const unavailableReasons: Record<string, string> = {
 };
 
 function statusText(state: CaptureInspectorState): string {
+  switch (state.saveResult) {
+    case "destinationUnavailable": return "Choose an unused filename in an existing private folder.";
+    case "captureUnavailable": return "The capture could not be exported.";
+    case "saved": return "Capture saved.";
+    case "unknown": return "Save could not be confirmed. Check the chosen location.";
+  }
   switch (state.phase) {
     case "idle": return "Capture one ordinary observation for local evaluation.";
+    case "exporting": return "Exporting capture…";
     case "confirming": return "Waiting for native confirmation…";
     case "armed": return "Waiting for the next ordinary Peon observation…";
     case "claimed": return "Capturing the selected observation…";
@@ -49,11 +56,13 @@ export default function PeonCaptureInspector({ subject }: { subject: CaptureSubj
         onClick={() => owner.current?.arm()}>Capture next Peon observation</button>}
       {state.phase === "ready" && state.preview === null && <button type="button" className="debug-injection-apply"
         disabled={state.previewPending} onClick={() => owner.current?.preview()}>Preview capture</button>}
+      {state.phase === "ready" && state.preview !== null && <button type="button" className="debug-injection-apply"
+        onClick={() => owner.current?.save()}>Export exact capture</button>}
       {!canArm && <button type="button" className="debug-injection-apply"
-        onClick={() => owner.current?.discard()}>{state.phase === "ready" ? "Discard capture" : "Cancel capture"}</button>}
+        onClick={() => owner.current?.discard()}>{state.phase === "ready" || state.phase === "exporting" ? "Discard capture" : "Cancel capture"}</button>}
     </div>
     {state.preview !== null && <>
-      <p>Local preview only. Automatic screening is incomplete; do not share raw captures.
+      <p>Automatic screening is incomplete. Keep exported captures private.
         Literal control characters are escaped for display.</p>
       <pre className="peon-capture-preview" aria-label="Exact capture JSON">{state.preview}</pre>
     </>}

@@ -414,3 +414,26 @@ Risk is filesystem privacy and publication ownership, not capture activation.
 Independent plan review Ready after local-stream/EOF clarification:
 dependencies 3/5, blast radius 2/5, state 3/5, reversibility 2/5,
 uncertainty 3/5 (native transport evidence required).
+
+## Selected-session Save wiring — 2026-12-12
+
+- The qualified inspector offers **Export exact capture** after an explicit
+  preview. Its zero-argument preload call opens a parented native Save dialog
+  with a privacy disclosure. Main obtains the destination and runs the private
+  helper preflight before sending the exact slot's \`consumeForExport\` request.
+- Stop local preview reads and lease renewal at consume dispatch. Selection,
+  document, generation and slot checks guard the send, staging and synchronous
+  commit. Invalidation closes the helper input before commit. An ambiguous
+  consume retires the slot with best-effort revocation. A confirmed consume
+  retires it locally. Main-owned changes to Peon authority invalidate capture
+  before dispatch and suspend new admission during the mutation.
+- The renderer releases its displayed packet and stops polling while Save is
+  pending. It can request a fresh preview after dialog cancellation or refused
+  preflight while the existing capture is current. Terminal feedback carries
+  only the result. An unconfirmed save asks the owner to check the chosen
+  location. Discard during export keeps the result visible in the current
+  inspector. A replaced inspector drops results from its previous epoch.
+- Exercise order, exact packet bytes, duplicate requests, cancellation and
+  ambiguous outcomes with synthetic IPC and rendered inspector tests. The
+  production gate remains closed pending the platform, crash and privacy
+  qualification described above.

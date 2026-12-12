@@ -1,24 +1,27 @@
 // Renderer-only contract. Capture IDs, grant authority and paths stay in main.
 export type CaptureSubject = { workspaceIdentity: string; sessionId: string; createdAt: string };
 export type CaptureView = { state: "armed" | "claimed" | "ready" | "unavailable"; reason: string | null };
+type SaveResult = "cancelled" | "destinationUnavailable" | "captureUnavailable" | "saved" | "unknown";
 export interface CaptureBridge {
   select(subject: CaptureSubject | null): Promise<void>;
   arm(): Promise<CaptureView | null>;
   status(): Promise<CaptureView>;
   preview(): Promise<string>;
+  save(): Promise<SaveResult>;
   discard(): Promise<void>;
   onInvalidated(callback: () => void): () => void;
 }
 export type CaptureInspectorState = {
   available: boolean;
-  phase: "idle" | "confirming" | CaptureView["state"];
+  phase: "idle" | "confirming" | "exporting" | CaptureView["state"];
   reason: string | null;
   preview: string | null;
   previewPending: boolean;
+  saveResult: SaveResult | null;
 };
 
 export const initialCaptureInspectorState: CaptureInspectorState = {
-  available: false, phase: "idle", reason: null, preview: null, previewPending: false,
+  available: false, phase: "idle", reason: null, preview: null, previewPending: false, saveResult: null,
 };
 
 const pollIntervalMs = 1000;
@@ -65,7 +68,7 @@ export function createPeonCaptureInspector(
   function clear(phase: CaptureInspectorState["phase"], reason: string | null = null): number {
     epoch++;
     stopPolling();
-    publish({ phase, reason, preview: null, previewPending: false });
+    publish({ phase, reason, preview: null, previewPending: false, saveResult: null });
     return epoch;
   }
   function fail(token: number, reason: string | null = null): void {
@@ -103,7 +106,7 @@ export function createPeonCaptureInspector(
 
   notify(state);
   const unsubscribe = bridge.onInvalidated(() => {
-    if (disposed) return;
+    if (disposed || state.phase === "exporting") return;
     if (state.available) fail(epoch);
     else clear("unavailable");
   });
@@ -134,16 +137,31 @@ export function createPeonCaptureInspector(
     preview(): void {
       if (disposed || state.phase !== "ready" || state.previewPending || state.preview !== null) return;
       const token = epoch;
-      publish({ previewPending: true });
+      publish({ previewPending: true, saveResult: null });
       void bridge.preview().then(text => {
         if (current(token) && state.phase === "ready" && state.previewPending) {
           publish({ preview: visibleCaptureText(text), previewPending: false });
         }
       }).catch(() => fail(token));
     },
+    save(): void {
+      if (disposed || state.phase !== "ready" || state.preview === null) return;
+      const token = clear("exporting");
+      void bridge.save().then(result => {
+        if (!current(token)) return;
+        if (result === "cancelled" || result === "destinationUnavailable") {
+          publish({ phase: "ready", saveResult: result });
+          schedulePoll(token);
+        } else {
+          publish({ phase: result === "captureUnavailable" ? "unavailable" : "idle", saveResult: result });
+        }
+      }).catch(() => fail(token));
+    },
     discard(): void {
       if (disposed || !state.available) return;
-      clear("idle");
+      // A dispatched commit can still finish. Keep its content-free receipt
+      // visible in this inspector while main cancels any precommit operation.
+      if (state.phase !== "exporting") clear("idle");
       void bridge.discard().catch(() => {});
     },
     dispose(): void {

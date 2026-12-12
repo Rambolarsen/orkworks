@@ -650,11 +650,19 @@ test("capture preload is narrow and production activation remains closed", () =>
   const group = preloadSource.split("  peonCapture: {")[1]?.split("  applyDebugAttention:")[0];
   assert.ok(group);
   assert.deepEqual([...group.matchAll(/ipcRenderer\.invoke\("peon-capture:([^"]+)"/g)].map(match => match[1]),
-    ["select", "arm", "status", "preview", "discard"]);
+    ["select", "arm", "status", "preview", "save", "discard"]);
   assert.match(group, /onInvalidated: \(callback: \(\) => void\)/);
   assert.match(group, /removeListener\("peon-capture:invalidated", handler\)/);
   assert.doesNotMatch(group, /captureId|grantRevision|consumeForExport|token|path/);
+  assert.match(group, /save: \(\): Promise<PeonCaptureSaveResult> => ipcRenderer\.invoke\("peon-capture:save"\)/);
   assert.match(mainSource, /qualified: \(\) => false/);
   assert.match(mainSource, /frame === mainWindow\.webContents\.mainFrame\) frame\.send\("peon-capture:invalidated"\)/);
   assert.match(rendererTypes, /peonCapture\?: import\("\.\/peonCaptureInspector"\)\.CaptureBridge/);
+});
+
+test("Peon provider recovery and Apply fence capture before changing authority", () => {
+  assert.match(mainSource, /ipcMain\.handle\("retry-settings-recovery", async \(\) => \{\s+await duringPeonAuthorityChange\(\(\) => runtime\.retryProviderSettings\(\)\)/);
+  assert.match(mainSource, /await duringPeonAuthorityChange\(\(\) => sidecarSend\(port, "settings\/peon\/test-and-apply"/);
+  assert.match(mainSource, /await duringPeonAuthorityChange\(\(\) => revokePeonBeforePreferenceChange\(context\)\)/);
+  assert.match(mainSource, /authorityStable: \(\) => peonAuthorityChanges === 0/);
 });

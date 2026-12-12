@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { BrowserWindow, IpcMain, IpcMainInvokeEvent, MessageBoxOptions } from "electron";
 import { installPeonCaptureIpc } from "../electron/peonCaptureIpc.ts";
+import type { PrivateCaptureExport } from "../electron/privateCaptureExport.ts";
 import type { ReadyBackendContext, WorkspaceRuntime } from "../electron/workspaceRuntime.ts";
 
 const url = "file:///fixture/dist/index.html";
@@ -25,6 +26,7 @@ function fixture() {
   const ipc = { handle: (name: string, handler: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown) => handlers.set(name, handler) } as Pick<IpcMain, "handle">;
   let qualified = true, debug = true, generation = 1;
   let session: unknown = live;
+  let authorityStable = true;
   let confirm = async (_options: MessageBoxOptions) => true;
   const dialogs: MessageBoxOptions[] = [];
   const invalidations: unknown[] = [];
@@ -38,6 +40,15 @@ function fixture() {
   const renewalSequences: number[] = [];
   let preview = async () => Response.json({ payload: { preparedRows: [marker] } });
   let status = async () => Response.json(receipt("ready"));
+  const destination = "/synthetic-private/capture.json";
+  const packet = '{ "payload": {"preparedRows":["☃"]} }\n';
+  let consume = async () => new Response(packet, { headers: { "content-type": "application/json" } });
+  let chooseSavePath = async (): Promise<string | null> => destination;
+  let stage = async (_text: string) => {};
+  let commit: PrivateCaptureExport["commit"] = async () => "saved";
+  let preflight = async (_signal: AbortSignal) => {};
+  const signals: AbortSignal[] = [];
+  const stagedPackets: string[] = [];
   const context: ReadyBackendContext = {
     port: 4123, url: "http://127.0.0.1:4123", token: "synthetic-main-token", generation,
     workspaceIdentity: target.workspaceIdentity, workspacePath: target.workspaceIdentity, activeHarnessRevision: 0,
@@ -55,7 +66,24 @@ function fixture() {
   } as Pick<WorkspaceRuntime, "getReadyNavigationIdentity" | "runReady">;
   const owner = installPeonCaptureIpc({
     ipc, runtime, getWindow: () => window, documentUrl: () => url, qualified: () => qualified, debugEnabled: () => debug,
+    authorityStable: () => authorityStable,
     confirm: async (_window, options) => { dialogs.push(options); return confirm(options); },
+    chooseSavePath: async receivedWindow => {
+      assert.equal(receivedWindow, window);
+      calls.push("save dialog");
+      return chooseSavePath();
+    },
+    prepareExport: async (path, signal) => {
+      assert.equal(path, destination);
+      calls.push("preflight");
+      signals.push(signal);
+      await preflight(signal);
+      return {
+        stage: async text => { calls.push("stage"); stagedPackets.push(text); await stage(text); },
+        commit: () => { calls.push("commit"); return commit(); },
+        cancel: () => { calls.push("cancel helper"); },
+      };
+    },
     notifyInvalidated: (frame: unknown) => { invalidations.push(frame); },
     schedule: (callback: () => Promise<void>, delayMs: number) => {
       assert.equal(delayMs, 2000);
@@ -82,6 +110,7 @@ function fixture() {
       }
       if (body.action === "status") return status();
       if (body.action === "preview") return preview();
+      if (body.action === "consumeForExport") return consume();
       if (body.action === "revoke") return revoke();
       throw new Error("Unexpected action");
     },
@@ -91,6 +120,7 @@ function fixture() {
     select: () => call("select", target),
     disable: () => { qualified = false; },
     hideDebug: () => { debug = false; },
+    beginAuthorityChange: () => { authorityStable = false; owner.invalidate(); },
     changeGeneration: () => { generation++; },
     replaceFrame: () => {
       webContents.mainFrame = { url };
@@ -113,6 +143,12 @@ function fixture() {
     renewalSequences,
     setPreview: (next: typeof preview) => { preview = next; },
     setStatus: (next: typeof status) => { status = next; },
+    packet, signals, stagedPackets,
+    setChooseSavePath: (next: typeof chooseSavePath) => { chooseSavePath = next; },
+    setConsume: (next: typeof consume) => { consume = next; },
+    setPreflight: (next: typeof preflight) => { preflight = next; },
+    setStage: (next: typeof stage) => { stage = next; },
+    setCommit: (next: typeof commit) => { commit = next; },
   };
 }
 
@@ -442,4 +478,169 @@ test("deselect while preview waits for backend readiness prevents raw request", 
   resume.resolve();
   await assert.rejects(pending, /unavailable/i);
   assert.ok(!f.calls.includes("preview"), "obsolete renderer must not request packet bytes");
+});
+
+async function readyToSave(f = fixture()) {
+  await f.select();
+  await f.call("arm");
+  await f.call("preview");
+  return f;
+}
+
+test("save requires the current frame's preview and accepts zero renderer arguments", async () => {
+  const f = fixture();
+  await f.select();
+  await f.call("arm");
+  await assert.rejects(f.call("save"), /unavailable/i);
+  await f.call("preview");
+  await assert.rejects(f.call("save", "/renderer-chosen.json"), /unavailable/i);
+  await assert.rejects(Promise.resolve(f.handlers.get("peon-capture:save")!(
+    { ...f.invoke, senderFrame: { url } } as IpcMainInvokeEvent)), /unavailable/i);
+  assert.ok(!f.calls.includes("save dialog"));
+});
+
+test("cancelled Save and refused preflight leave the capture available", async () => {
+  const f = await readyToSave();
+  f.setChooseSavePath(async () => null);
+  assert.equal(await f.call("save"), "cancelled");
+  await f.call("preview");
+  assert.equal(f.hasRenewal(), true);
+  const g = await readyToSave();
+  g.setPreflight(async () => { throw new Error("private absolute path"); });
+  assert.equal(await g.call("save"), "destinationUnavailable");
+  await g.call("preview");
+  assert.equal(g.hasRenewal(), true);
+  for (const owner of [f, g]) assert.ok(!owner.calls.includes("consumeForExport"));
+});
+
+test("save stages exact consumed bytes and commits once after native preflight", async () => {
+  const f = await readyToSave();
+  assert.equal(await f.call("save"), "saved");
+  assert.deepEqual(f.calls.slice(5, 10), ["save dialog", "preflight", "consumeForExport", "stage", "commit"]);
+  assert.deepEqual(f.stagedPackets, [f.packet]);
+  assert.ok(!f.calls.includes("revoke"), "a confirmed consume already removed the slot");
+  assert.equal(f.hasRenewal(), false);
+  await assert.rejects(f.call("save"), /unavailable/i);
+  await assert.rejects(f.call("preview"), /unavailable/i);
+});
+
+test("deselect during preflight closes helper input and prevents consumption", async () => {
+  const f = await readyToSave();
+  const started = deferred<void>(), resume = deferred<void>();
+  f.setPreflight(async () => { started.resolve(); await resume.promise; });
+  const result = f.call("save");
+  await started.promise;
+  await f.call("select", null);
+  assert.equal(f.signals[0].aborted, true);
+  resume.resolve();
+  assert.equal(await result, "captureUnavailable");
+  assert.ok(!f.calls.includes("consumeForExport"));
+});
+
+test("discard while consume waits for runReady prevents the request from being sent", async () => {
+  const f = await readyToSave();
+  const started = deferred<void>(), resume = deferred<void>();
+  f.setPreflight(async () => {
+    f.pauseNextReady(async () => { started.resolve(); await resume.promise; });
+  });
+  const result = f.call("save");
+  await started.promise;
+  await f.call("discard");
+  resume.resolve();
+  assert.equal(await result, "captureUnavailable");
+  assert.ok(!f.calls.includes("consumeForExport"));
+});
+
+test("late renewal denial after consume does not cancel the authorized stage", async () => {
+  const f = await readyToSave();
+  const renewalStarted = deferred<void>(), renewal = deferred<Response>();
+  f.setRenew(async () => { renewalStarted.resolve(); return renewal.promise; });
+  const renewing = f.fireRenewal();
+  await renewalStarted.promise;
+  const staged = deferred<void>(), resume = deferred<void>();
+  f.setStage(async () => { staged.resolve(); await resume.promise; });
+  const result = f.call("save");
+  await staged.promise;
+  renewal.resolve(new Response(null, { status: 404 }));
+  await renewing;
+  assert.equal(f.signals[0].aborted, false);
+  assert.deepEqual(f.invalidations, []);
+  resume.resolve();
+  assert.equal(await result, "saved");
+});
+
+test("generation change during staging prevents commit and leaves no retry", async () => {
+  const f = await readyToSave();
+  f.setStage(async () => { f.changeGeneration(); });
+  assert.equal(await f.call("save"), "captureUnavailable");
+  assert.ok(!f.calls.includes("commit"));
+  assert.ok(f.calls.includes("cancel helper"));
+  await assert.rejects(f.call("save"), /unavailable/i);
+});
+
+test("lost consume response retires the slot with no retry or stage", async () => {
+  const f = await readyToSave();
+  f.setConsume(async () => { throw new Error(marker); });
+  assert.equal(await f.call("save"), "captureUnavailable");
+  assert.equal(f.calls.filter(call => call === "consumeForExport").length, 1);
+  assert.deepEqual(f.stagedPackets, []);
+  await assert.rejects(f.call("save"), /unavailable/i);
+});
+
+test("commit acknowledgement loss stays unknown after invalidation and cannot retry", async () => {
+  const f = await readyToSave();
+  const dispatched = deferred<void>(), ack = deferred<"unknown">();
+  f.setCommit(() => { dispatched.resolve(); return ack.promise; });
+  const result = f.call("save");
+  await dispatched.promise;
+  await assert.rejects(f.call("save"), /unavailable/i);
+  f.owner.invalidate();
+  ack.resolve("unknown");
+  assert.equal(await result, "unknown");
+  assert.equal(f.calls.filter(call => call === "commit").length, 1);
+});
+
+test("Save dialog failure retires the slot and its renewal", async () => {
+  const f = await readyToSave();
+  f.setChooseSavePath(async () => { throw new Error(marker); });
+  assert.equal(await f.call("save"), "captureUnavailable");
+  assert.equal(f.hasRenewal(), false);
+  assert.ok(f.calls.includes("revoke"));
+  await assert.rejects(f.call("preview"), /unavailable/i);
+});
+
+test("discard during staging closes the helper without committing", async () => {
+  const f = await readyToSave();
+  const started = deferred<void>(), resume = deferred<void>();
+  f.setStage(async () => { started.resolve(); await resume.promise; });
+  const result = f.call("save");
+  await started.promise;
+  await f.call("discard");
+  assert.equal(f.signals[0].aborted, true);
+  resume.resolve();
+  assert.equal(await result, "captureUnavailable");
+  assert.ok(!f.calls.includes("commit"));
+  assert.deepEqual(f.stagedPackets, [f.packet]);
+});
+
+test("invalid consumed JSON cannot reach the native helper", async () => {
+  const f = await readyToSave();
+  f.setConsume(async () => new Response("[]", { headers: { "content-type": "application/json" } }));
+  assert.equal(await f.call("save"), "captureUnavailable");
+  assert.deepEqual(f.stagedPackets, []);
+  await assert.rejects(f.call("save"), /unavailable/i);
+});
+
+test("an observed authority change aborts staging and blocks new capture admission", async () => {
+  const f = await readyToSave();
+  const started = deferred<void>(), resume = deferred<void>();
+  f.setStage(async () => { started.resolve(); await resume.promise; });
+  const result = f.call("save");
+  await started.promise;
+  f.beginAuthorityChange();
+  assert.equal(f.signals[0].aborted, true);
+  await assert.rejects(f.select(), /unavailable/i);
+  resume.resolve();
+  assert.equal(await result, "captureUnavailable");
+  assert.ok(!f.calls.includes("commit"));
 });

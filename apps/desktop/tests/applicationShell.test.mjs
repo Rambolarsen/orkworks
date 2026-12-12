@@ -1577,6 +1577,18 @@ if (process.versions.electron) {
         await waitFor('document.querySelector(".peon-capture-preview")?.textContent.includes("<script>synthetic inert</script>")');
         assert.equal(await evaluate('document.querySelector(".peon-capture-preview").childElementCount'), 0, 'literal markup is inert text');
         assert.equal(await evaluate('!!document.querySelector(".peon-capture-preview script")'), false);
+        assert.ok(!await evaluate('fixture.captureEvents.includes("save")'), 'preview never requests export');
+        await clickCapture("Export exact capture");
+        await waitFor('!document.querySelector(".peon-capture-preview") && fixture.captureEvents.at(-1)==="save"');
+        await evaluate('fixture.finishCaptureSave("cancelled")');
+        await waitFor('[...document.querySelectorAll(".peon-capture-inspector button")].some(button=>button.textContent==="Preview capture")');
+        await clickCapture("Preview capture");
+        await waitFor('document.querySelector(".peon-capture-preview")');
+        await clickCapture("Export exact capture");
+        await waitFor('fixture.captureEvents.filter(event=>event==="save").length===2');
+        await evaluate('fixture.finishCaptureSave("unknown")');
+        await waitFor('document.querySelector(".peon-capture-inspector [role=status]")?.textContent==="Save could not be confirmed. Check the chosen location."');
+        assert.equal(await evaluate('[...document.querySelectorAll(".peon-capture-inspector button")].some(button=>button.textContent==="Export exact capture")'), false);
         await evaluate('document.querySelector(".session-info summary").click()');
         await waitFor('!document.querySelector(".peon-capture-preview") && fixture.captureEvents.at(-1)==="deselect"');
         await evaluate('document.querySelector(".session-info summary").click()');
@@ -7278,6 +7290,11 @@ if (process.versions.electron) {
               arm:async()=>{fixture.captureEvents.push('arm');fixture.captureState='armed';return {state:'armed',reason:null}},
               status:async()=>({state:fixture.captureState,reason:null}),
               preview:async()=>{fixture.captureEvents.push('preview');return JSON.stringify({payload:'<script>synthetic inert</script>'})},
+              save:async(...args)=>{
+                if(args.length)throw Error('Save has no renderer arguments');
+                fixture.captureEvents.push('save');
+                return new Promise(resolve=>{fixture.finishCaptureSave=resolve});
+              },
               discard:async()=>{fixture.captureEvents.push('discard')},
               onInvalidated:callback=>{fixture.invalidateCapture=callback;return ()=>{fixture.invalidateCapture=()=>{}}},
             };
