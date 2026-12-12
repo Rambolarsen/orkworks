@@ -1,12 +1,31 @@
 //! Test-only exact child isolation for fixtures that use real Git/libgit2.
 use super::FakeHome;
 use crate::probe_process::{self, ProbePolicy};
-use std::{fs, path::PathBuf, process::Command, time::Duration};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+    time::Duration,
+};
+
+const CHILD: &str = "ORKWORKS_ISOLATED_GIT_FIXTURE_CHILD";
+
+// Set once in an exact fixture child, before application paths are resolved.
+static INSTALLATION_HOME: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+pub(crate) fn bind_installation_home(home: &Path) {
+    assert!(std::env::var_os(CHILD).is_some());
+    assert_eq!(std::env::var_os("HOME").as_deref(), Some(home.as_os_str()));
+    INSTALLATION_HOME.set(home.to_path_buf()).unwrap();
+}
+
+pub(crate) fn installation_home() -> Option<&'static Path> {
+    INSTALLATION_HOME.get().map(PathBuf::as_path)
+}
 
 /// Parent owns the private home; the exact child restores HOME after a
 /// deliberate independent panic and executes its original fixture assertions.
 pub(crate) async fn home(name: &str, prefix: &str, fixture_file: &str) -> Option<PathBuf> {
-    const CHILD: &str = "ORKWORKS_ISOLATED_GIT_FIXTURE_CHILD";
     const RESTORED: &str = "isolated Git fixture home restored";
     if let Some(child_test) = std::env::var_os(CHILD) {
         assert_eq!(child_test, name);

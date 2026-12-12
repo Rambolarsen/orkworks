@@ -2577,16 +2577,6 @@ pub(crate) fn other_live_session_uses_worktree(
     false
 }
 
-// Bound once, only by the exact high-level integration fixture's child.
-// Never change the OS home resolver or share a root across ordinary tests.
-#[cfg(test)]
-static MANAGED_FIXTURE_HOME: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-
-#[cfg(test)]
-pub(crate) fn managed_fixture_home() -> Option<&'static Path> {
-    MANAGED_FIXTURE_HOME.get().map(PathBuf::as_path)
-}
-
 #[cfg(test)]
 /// Managed worktree fixtures also bind their selected installation lookups
 /// after the exact Git-isolated child has established its private home.
@@ -2606,7 +2596,7 @@ async fn isolated_managed_fixture_root(test: &str, integration: bool) -> Option<
     // Scope the root binding to these exact high-level test children.
     // The low-level cases continue to pass their explicit roots directly.
     if integration {
-        MANAGED_FIXTURE_HOME.set(home.clone()).unwrap();
+        crate::test_support::isolated_git_fixture::bind_installation_home(&home);
         assert_eq!(
             crate::workspace_runtime::orkworks_worktrees_root(),
             Some(home.join(".orkworks/worktrees"))
