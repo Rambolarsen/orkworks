@@ -1,10 +1,10 @@
 ---
 type: Design Proposal
 title: Brain worker settlement and workspace custody
-description: Proposed lifetime contract for Brain workers and the workspace lease, with a synthetic blocking-worker qualification for report expiry prerequisites.
+description: Proposed lifetime contract for Brain workers and the workspace lease, with production publication evidence for report expiry prerequisites.
 tags: [orkworks, taskmaster, retention, runtime, storage]
 status: draft
-workflow_status: owner-review-required
+workflow_status: publication-slice-approved
 ---
 
 # Brain worker settlement and workspace custody
@@ -17,7 +17,7 @@ a proposed ownership contract and a synthetic test. Production changes
 to lease lifetime require owner approval under the repository architecture
 procedure and an amendment to [ADR 0052](../../adr/0052-single-writer-workspace-lease.md).
 
-## Current boundaries
+## Source baseline
 
 Source inspected at `889c062dd4fa3db7e61ece7c33b997582ee37406`.
 
@@ -153,3 +153,62 @@ qualification.
 An independent low-scope review of the Rust test diff found no actionable
 issues. Its SHA-256 was
 `c8b30c20915d5d1d9c8d21b0c0e9d1a9fd6c89d7d76f8c78b785d4cd082037a5`.
+
+## Approved publication implementation
+
+The owner replied “go ahead” to approval of the first production step after
+#3320. This plan covers the blocking publisher and its run registration.
+[Scoped claim](https://github.com/Rambolarsen/orkworks/issues/2173#issuecomment-7649139893)
+
+- Capture a weak identity for the selected lease during preflight. Under
+  existing registry and workspace admission locks, revalidate the workspace
+  path, instance, metadata root and exact lease before usage or report effects.
+  The registered run guard takes the selected lease reference and moves into
+  the queued task. Registry entries own the run state while the task owns
+  the guard.
+- Move that guard into the actual blocking publication closure before
+  awaiting it. The closure keeps it through publication and unwinding.
+  Release the guard's lease reference before removing its registry entry
+  and notifying retirement waiters. Preserve route authorization and
+  cancellation checks, and revalidate the exact admitted workspace before
+  publication and terminal report writes. Keep the native process path and
+  workspace adoption protocol within their existing boundaries.
+- Use the existing signed fixture with a harmless stub and a real temporary
+  workspace lease. A test observer receives the actual task handle and can
+  pause the publisher before it reaches its effect checks. Abort before
+  first poll and verify registry release and absence of a stub launch.
+  Abort after the worker starts, retire the selected workspace, and verify
+  genuine lease contention and blocked preview generation until completion.
+  Exercise a real cancel-and-drain. In a separate synthetic replacement,
+  change the selected lease alone while retaining path, instance and root,
+  and resume the worker without cancellation. Verify exact report and graph
+  preservation in both cases. Confirm publication succeeds with the original
+  lease and include focused privacy regressions in verification.
+- Run the focused tests, full repository verifier, independent review of
+  the Rust diff and hosted CI. Native spawn and shutdown recovery still
+  need separate production proofs before expiry can rely on this slice.
+
+The independent plan review checked the handoff and lock ordering. It
+identified the need to exercise currentness separately from cancellation,
+check identity on terminal error writes, and construct the guard outside
+the registry and workspace locks. Those requirements are included above.
+
+### Publication verification
+
+On Darwin arm64, the four tests dispatch the real Brain runner with a
+harmless CLI fixture and a temporary OS advisory lease. Before the change,
+abort before first poll left the run registered, retirement exposed the
+preview generation while publication remained paused, and a lease-only
+replacement allowed stale publication. Ordinary publication succeeded.
+
+With the guard handoff, early abort released registration before any CLI
+launch. Retirement returned while the publisher owned registry and lease
+custody. An independent open returned `WouldBlock`. Lease-only
+replacement refused publication without cancellation. In both paused
+cases, the report and recommendation graph were byte-identical after
+settlement and the original lease could be acquired again. Ordinary
+publication with the selected lease succeeded. All eight privacy dispatch
+tests and 30 focused retention tests passed.
+
+Independent source review found no actionable issue in Rust diff SHA-256
+`ca9356da545d7f8658dd8dd57d12cf3097345fb77edbddbac8e662de27cf55b7`.
