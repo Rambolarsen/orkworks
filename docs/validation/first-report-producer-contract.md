@@ -465,8 +465,20 @@ configuration object is absent and both quota rows, the latest header
 reference and the complete proof history are unchanged. It then commits the
 same configuration and reopens again to verify the object, both byte
 charges and one new proof linked to the previous header. This covers an
-injected failure before commit in the test journal. It leaves interrupted
-commit, crash recovery and first-report publication unqualified.
+injected failure before commit in the test journal.
+
+The [#3369 test](https://github.com/Rambolarsen/orkworks/issues/3369)
+exercises process exit inside SQLite’s commit hook. A child opens the same
+temporary database and uses a one-page cache with spilling enabled. It exits
+without dropping the transaction. Before reopening, the parent requires the
+hook’s exit code, a nonempty rollback journal and a changed database file.
+This last check rules out a pass with all changes still in memory. SQLite
+must remove the journal on recovery and satisfy the same rollback and
+successful-write checks as above.
+
+The hook runs before SQLite completes the commit. This case cannot establish
+the outcome of interruption at a later sync or journal deletion, power-loss
+durability or first-report publication.
 
 ### Classifying a storage outcome
 
