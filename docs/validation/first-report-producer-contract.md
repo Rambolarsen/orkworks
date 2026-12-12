@@ -453,15 +453,20 @@ cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd 
 | [Waiter and driver tests](https://github.com/Rambolarsen/orkworks/blob/4c2269887e9f1a4e975270ae82a0b1e295c1ea5b/crates/orkworksd/src/runtime/session_runtime/waiter.rs) cover one candidate, exit, veto and replacement. | No transaction consumes the reservation. They cannot order run cancellation and Stop against the later decision. |
 | [Mechanical reopen tests](https://github.com/Rambolarsen/orkworks/blob/4c2269887e9f1a4e975270ae82a0b1e295c1ea5b/crates/orkworksd/src/taskmaster/hierarchy_storage/mechanics/tests.rs) accept a clean chain and reject deleted proofs, altered bodies and a superseded quota row even when totals match. | The [verifier](https://github.com/Rambolarsen/orkworks/blob/4c2269887e9f1a4e975270ae82a0b1e295c1ea5b/crates/orkworksd/src/taskmaster/hierarchy_storage/mechanics/reload.rs) walks a contiguous fixture chain. Recognizing `report-publication` supplies neither report history nor a recovered receipt. |
 
-The test named `mid_command_failure_rolls_back_every_row` checks the injected
-error and only `MAX(sequence) = 4` on the original connection. The
-[injection point](https://github.com/Rambolarsen/orkworks/blob/4c2269887e9f1a4e975270ae82a0b1e295c1ea5b/crates/orkworksd/src/taskmaster/hierarchy_storage/mechanics/connection.rs#L226-L262)
-precedes both proof insertion and the header update. That maximum would
-also hold if a staged object or either quota charge survived alone. To verify
-[this narrower rollback claim](https://github.com/Rambolarsen/orkworks/issues/3354), capture the object absence, both quota rows,
-header and proofs before the attempt. Compare them after dropping the
-connection and reopening the same epoch. Include a successful write as a
-control to show each comparison detects real changes.
+At the inspected revision, `mid_command_failure_rolls_back_every_row`
+checked only the injected error and a fixed maximum proof sequence on the
+original connection. The [injection point](https://github.com/Rambolarsen/orkworks/blob/4c2269887e9f1a4e975270ae82a0b1e295c1ea5b/crates/orkworksd/src/taskmaster/hierarchy_storage/mechanics/connection.rs#L226-L262)
+precedes proof insertion, so that sequence alone could miss a surviving
+object or quota charge.
+
+The [#3354 regression test](https://github.com/Rambolarsen/orkworks/issues/3354)
+reopens the same epoch after the injected failure. It checks that the
+configuration object is absent and both quota rows, the latest header
+reference and the complete proof history are unchanged. It then commits the
+same configuration and reopens again to verify the object, both byte
+charges and one new proof linked to the previous header. This covers an
+injected failure before commit in the test journal. It leaves interrupted
+commit, crash recovery and first-report publication unqualified.
 
 ### Classifying a storage outcome
 
