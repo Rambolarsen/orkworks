@@ -289,7 +289,7 @@ the entire job can prevent that final step from running.
 ## Containerized development environment (optional)
 
 The root `Containerfile` and `compose.yaml` provide an optional Podman/OCI
-toolchain that can build, type-check, lint, and test both `apps/desktop` and
+toolchain for builds, type-checks, lint, and non-rendered tests in `apps/desktop` and
 `crates/orkworksd` without host Node, Rust, or Electron installations. It is
 an alternative to the native pnpm workflow described in
 [`apps/desktop/AGENTS.md`](https://github.com/Rambolarsen/orkworks/blob/main/apps/desktop/AGENTS.md), not a replacement;
@@ -311,20 +311,24 @@ The [Compose dev smoke workflow](https://github.com/Rambolarsen/orkworks/blob/ma
 runs on hosted Linux Docker once a week, on manual dispatch, and when a pull
 request changes the Compose setup. Each run creates its own Compose project
 with fresh named volumes. Run the same sequence from the repository root with
-Podman and choose a new Compose project name to start with empty volumes.
+Podman and set `COMPOSE_PROJECT_NAME` to an unused name to start with empty volumes.
 
 ```bash
 podman compose build --pull dev
 podman compose run --rm -T dev pnpm --dir apps/desktop install --frozen-lockfile
 podman compose run --rm -T dev pnpm --dir apps/desktop exec tsc --noEmit
+podman compose run --rm -T dev node --experimental-strip-types --test apps/desktop/tests/api.test.ts
 podman compose run --rm -T -e CARGO_INCREMENTAL=0 -e CARGO_PROFILE_TEST_DEBUG=0 \
   dev cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --test live_paste_transport
 ```
 
-For more extensive non-GUI checks, reuse the project volumes after installation.
+Run the full desktop suite in the native development environment. The rendered
+Electron replay fixture uses a dedicated image with Xvfb.
+[Headless replay instructions](headless-replay.md)
+
+For broader Rust checks, reuse the project volumes after installation.
 
 ```bash
-podman compose run --rm dev bash -lc "cd apps/desktop && node --experimental-strip-types --test tests/*.test.ts tests/*.test.mjs"
 podman compose run --rm dev cargo build  --manifest-path crates/orkworksd/Cargo.toml
 podman compose run --rm dev cargo clippy --manifest-path crates/orkworksd/Cargo.toml
 podman compose run --rm dev cargo test   --manifest-path crates/orkworksd/Cargo.toml

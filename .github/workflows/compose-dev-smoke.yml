@@ -32,6 +32,8 @@ jobs:
         run: docker compose run --rm -T dev pnpm --dir apps/desktop install --frozen-lockfile
       - name: Type-check the desktop
         run: docker compose run --rm -T dev pnpm --dir apps/desktop exec tsc --noEmit
+      - name: Run the desktop API tests without a display
+        run: docker compose run --rm -T dev node --experimental-strip-types --test apps/desktop/tests/api.test.ts
       - name: Run the locked Rust smoke test
         run: >-
           docker compose run --rm -T -e CARGO_INCREMENTAL=0 -e CARGO_PROFILE_TEST_DEBUG=0
