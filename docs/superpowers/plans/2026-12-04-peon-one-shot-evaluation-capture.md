@@ -426,13 +426,16 @@ uncertainty 3/5 (native transport evidence required).
   commit. Invalidation closes the helper input before commit. An ambiguous
   consume retires the slot with best-effort revocation. A confirmed consume
   retires it locally. Main-owned changes to Peon authority invalidate capture
-  before dispatch and suspend new admission during the mutation.
+  before dispatch and suspend new admission during the mutation. Both
+  automatic provider replay and explicit recovery use this boundary.
 - The renderer releases its displayed packet and stops polling while Save is
   pending. It can request a fresh preview after dialog cancellation or refused
   preflight while the existing capture is current. Terminal feedback carries
   only the result. An unconfirmed save asks the owner to check the chosen
-  location. Discard during export keeps the result visible in the current
-  inspector. A replaced inspector drops results from its previous epoch.
+  location. A previous export awaiting its receipt leaves a newly selected
+  capture available for preview when Save is busy. Discard during export keeps
+  the result visible in the current inspector. A replaced inspector drops
+  results from its previous epoch.
 - Exercise order, exact packet bytes, duplicate requests, cancellation and
   ambiguous outcomes with synthetic IPC and rendered inspector tests. The
   production gate remains closed pending the platform, crash and privacy

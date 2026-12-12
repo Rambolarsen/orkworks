@@ -1,7 +1,7 @@
 // Renderer-only contract. Capture IDs, grant authority and paths stay in main.
 export type CaptureSubject = { workspaceIdentity: string; sessionId: string; createdAt: string };
 export type CaptureView = { state: "armed" | "claimed" | "ready" | "unavailable"; reason: string | null };
-type SaveResult = "cancelled" | "destinationUnavailable" | "captureUnavailable" | "saved" | "unknown";
+type SaveResult = "busy" | "cancelled" | "destinationUnavailable" | "captureUnavailable" | "saved" | "unknown";
 export interface CaptureBridge {
   select(subject: CaptureSubject | null): Promise<void>;
   arm(): Promise<CaptureView | null>;
@@ -149,7 +149,7 @@ export function createPeonCaptureInspector(
       const token = clear("exporting");
       void bridge.save().then(result => {
         if (!current(token)) return;
-        if (result === "cancelled" || result === "destinationUnavailable") {
+        if (result === "busy" || result === "cancelled" || result === "destinationUnavailable") {
           publish({ phase: "ready", saveResult: result });
           schedulePoll(token);
         } else {

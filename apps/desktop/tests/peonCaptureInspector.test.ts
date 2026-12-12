@@ -243,3 +243,18 @@ test("discard during export still displays an uncertain commit result in the sam
   assert.equal(f.state().preview, null);
   f.owner.dispose();
 });
+
+test("a busy export leaves the new capture available without discarding it", async () => {
+  const f = await withPreview();
+  f.setSave(async () => "busy");
+  f.owner.save();
+  await settle();
+  assert.equal(f.state().phase, "ready");
+  assert.equal(f.state().saveResult, "busy");
+  assert.ok(!f.calls.includes("discard"));
+  await f.fire(1000);
+  f.owner.preview();
+  await settle();
+  assert.equal(f.state().preview, marker);
+  f.owner.dispose();
+});

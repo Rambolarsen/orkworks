@@ -7,7 +7,7 @@ type Target = { workspaceIdentity: string; sessionId: string; createdAt: string 
 type Selection = { target: Target; ready: ReadyNavigationIdentity; frame: IpcMainInvokeEvent["senderFrame"] };
 type Slot = { selection: Selection; id: string; previewed: boolean };
 type SaveOperation = { captured: Slot; controller: AbortController; phase: "preflight" | "consuming" | "consumed" };
-export type PeonCaptureSaveResult = "cancelled" | "destinationUnavailable" | "captureUnavailable" | "saved" | "unknown";
+export type PeonCaptureSaveResult = "busy" | "cancelled" | "destinationUnavailable" | "captureUnavailable" | "saved" | "unknown";
 type View = { state: "armed" | "claimed" | "ready" | "unavailable"; reason: string | null };
 export type { Target as PeonCaptureTarget, View as PeonCaptureView };
 type Receipt = Omit<View, "state"> & { captureId: string; state: View["state"] | "reserved" };
@@ -291,8 +291,9 @@ export function installPeonCaptureIpc(deps: Dependencies): { invalidate(): void 
 
   async function save(event: IpcMainInvokeEvent, window: BrowserWindow): Promise<PeonCaptureSaveResult> {
     const captured = slot;
-    if (!captured?.previewed || saving) throw unavailable();
+    if (!captured?.previewed || saving?.captured === captured) throw unavailable();
     current(event, captured.selection);
+    if (saving) return "busy";
     const operation: SaveOperation = { captured, controller: new AbortController(), phase: "preflight" };
     saving = operation;
     const signal = operation.controller.signal;

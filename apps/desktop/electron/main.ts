@@ -451,6 +451,7 @@ app.whenReady().then(async () => {
     },
     enqueueSettingsWrite,
     assertProviderSettingsRestored: settingsOwner.assertWritable,
+    duringProviderSettingsRestore: duringPeonAuthorityChange,
     prepareProviderSettings: async context => {
       currentSettings = await settingsOwner.recover(
         () => revokePeonBeforePreferenceChange(context),
@@ -955,7 +956,7 @@ app.whenReady().then(async () => {
     return projectSettings(currentSettings);
   });
   ipcMain.handle("retry-settings-recovery", async () => {
-    await duringPeonAuthorityChange(() => runtime.retryProviderSettings());
+    await runtime.retryProviderSettings();
     currentSettings = settingsOwner.read();
     return projectSettings(currentSettings);
   });

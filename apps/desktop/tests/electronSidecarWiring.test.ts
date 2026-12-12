@@ -661,7 +661,7 @@ test("capture preload is narrow and production activation remains closed", () =>
 });
 
 test("Peon provider recovery and Apply fence capture before changing authority", () => {
-  assert.match(mainSource, /ipcMain\.handle\("retry-settings-recovery", async \(\) => \{\s+await duringPeonAuthorityChange\(\(\) => runtime\.retryProviderSettings\(\)\)/);
+  assert.match(mainSource, /duringProviderSettingsRestore: duringPeonAuthorityChange/);
   assert.match(mainSource, /await duringPeonAuthorityChange\(\(\) => sidecarSend\(port, "settings\/peon\/test-and-apply"/);
   assert.match(mainSource, /await duringPeonAuthorityChange\(\(\) => revokePeonBeforePreferenceChange\(context\)\)/);
   assert.match(mainSource, /authorityStable: \(\) => peonAuthorityChanges === 0/);

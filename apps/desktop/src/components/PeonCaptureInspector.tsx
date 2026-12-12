@@ -14,6 +14,7 @@ const unavailableReasons: Record<string, string> = {
 
 function statusText(state: CaptureInspectorState): string {
   switch (state.saveResult) {
+    case "busy": return "Another export is finishing. The capture is still available.";
     case "cancelled": return "Export cancelled. The capture is still available.";
     case "destinationUnavailable": return "The private export could not be prepared. The capture is still available.";
     case "captureUnavailable": return "The capture could not be exported.";

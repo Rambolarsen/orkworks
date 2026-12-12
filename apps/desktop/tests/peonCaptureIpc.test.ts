@@ -644,3 +644,23 @@ test("an observed authority change aborts staging and blocks new capture admissi
   assert.equal(await result, "captureUnavailable");
   assert.ok(!f.calls.includes("commit"));
 });
+
+test("a new capture survives an older export awaiting its receipt", async () => {
+  const f = await readyToSave();
+  const dispatched = deferred<void>(), ack = deferred<"saved">();
+  f.setCommit(() => { dispatched.resolve(); return ack.promise; });
+  const olderSave = f.call("save");
+  await dispatched.promise;
+  await f.call("select", null);
+  await f.select();
+  await f.call("arm");
+  await f.call("preview");
+  assert.equal(await f.call("save"), "busy");
+  assert.equal(f.calls.filter(call => call === "consumeForExport").length, 1);
+  assert.equal(f.hasRenewal(), true);
+  ack.resolve("saved");
+  assert.equal(await olderSave, "saved");
+  await f.call("preview");
+  assert.equal(await f.call("save"), "saved");
+  assert.equal(f.calls.filter(call => call === "consumeForExport").length, 2);
+});

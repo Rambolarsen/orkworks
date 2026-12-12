@@ -111,6 +111,7 @@ export interface WorkspaceRuntimeOptions {
   enqueueSettingsWrite<T>(operation: () => T | Promise<T>): Promise<T>;
   clearProviderModelsCache(): void;
   assertProviderSettingsRestored?(): void;
+  duringProviderSettingsRestore?(restore: () => Promise<void>): Promise<void>;
   prepareProviderSettings?(context: { port: number; token: string; signal: AbortSignal; assertCurrent(): void }): Promise<void>;
   onProviderSettingsRestored?(context: { port: number; signal: AbortSignal; isCurrent(): boolean }): void;
   initialHistoryDiagnostic: WorkspaceHistoryDiagnostic | null;
@@ -350,7 +351,7 @@ const DEFAULT_RETENTION_RETRY_DELAYS_MS: readonly number[] = [250, 1000, 2500, 5
     const context = { port, token, signal, assertCurrent };
     assertCurrent();
     providerSettingsRestorePending = true;
-    return options.enqueueSettingsWrite(async () => {
+    const restore = () => options.enqueueSettingsWrite(async () => {
       assertCurrent();
       providerSettingsRestorePending = true;
       await options.prepareProviderSettings?.(context);
@@ -415,6 +416,7 @@ const DEFAULT_RETENTION_RETRY_DELAYS_MS: readonly number[] = [250, 1000, 2500, 5
       providerSettingsRestorePending = false;
       options.onProviderSettingsRestored?.({ port, signal: generationSignal, isCurrent });
     });
+    return options.duringProviderSettingsRestore?.(restore) ?? restore();
   }
 
   const restoration = createBackendRestorationCoordinator<BackendLifecycleWorkspace>({
