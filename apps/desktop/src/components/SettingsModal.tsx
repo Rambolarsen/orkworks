@@ -1040,15 +1040,8 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
                 ) : (<>
                   <h3>Active coding tools</h3>
                   <p className="settings-section-copy">
-                    Select which coding tools are available in this workspace. Shell is always available.
-                    Enabling an integration-capable tool saves the merged selection immediately and checks that tool. Planned integration changes require native confirmation. Turning off a tool or enabling one without integration stays draft until Save (or another immediate enable). Cleanup waits for Save.
-                  </p>
-                  <p className="settings-save-feedback">Expand a tool for integration diagnostics, configuration and executable path options. Save also retries integration changes that still need attention.</p>
-                  <p className="settings-save-feedback" role="status">
-                    {toolSave?.kind === "tool" ? "Saving selection and checking integration…"
-                      : toolSave?.kind === "modal" ? "Saving coding tool selection…"
-                      : toolsDirty ? "Unsaved coding tool selection — Save to persist."
-                      : "Coding tool selection saved. Expand tools for integration status."}
+                    Shell is always available. Enabling a tool with integration saves all selections immediately.
+                    Installs and repairs require confirmation.
                   </p>
                   {activeSaveStatus && <p className="settings-config-status" role="alert">{activeSaveStatus}</p>}
 
@@ -1168,20 +1161,32 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
                   </div>
 
                   <div className="settings-config-footer">
-                    <Button
-                      variant={toolsDirty ? "primary" : "secondary"}
-                      size="sm"
-                      onClick={() => void saveTools({ kind: "modal", ids: activeDraft })}
-                      disabled={toolSave?.kind === "modal"}
-                    >
-                      {toolSave?.kind === "modal" ? "Saving..." : "Save"}
-                    </Button>
-                    <Button variant={toolsDirty ? "secondary" : "primary"} size="sm" onClick={openNewHarnessEditor}>
-                      Add custom coding tool
-                    </Button>
-                    {harnessActionStatus && (
-                      <span className="settings-config-status">{harnessActionStatus}</span>
-                    )}
+                    <p className="settings-save-feedback">
+                      Turning off a tool or enabling one without integration creates a draft.
+                      Save applies drafts, runs pending cleanup, and retries integrations that need attention.
+                    </p>
+                    <p className="settings-save-feedback" role="status">
+                      {toolSave?.kind === "tool" ? "Saving selection and checking integration…"
+                        : toolSave?.kind === "modal" ? "Saving coding tool selection…"
+                        : toolsDirty ? "Unsaved coding tool selection — Save to persist."
+                        : "Coding tool selection saved."}
+                    </p>
+                    <div className="settings-subsection-actions">
+                      <Button
+                        variant={toolsDirty ? "primary" : "secondary"}
+                        size="sm"
+                        onClick={() => void saveTools({ kind: "modal", ids: activeDraft })}
+                        disabled={toolSave?.kind === "modal"}
+                      >
+                        {toolSave?.kind === "modal" ? "Saving..." : "Save"}
+                      </Button>
+                      <Button variant={toolsDirty ? "secondary" : "primary"} size="sm" onClick={openNewHarnessEditor}>
+                        Add custom coding tool
+                      </Button>
+                      {harnessActionStatus && (
+                        <span className="settings-config-status">{harnessActionStatus}</span>
+                      )}
+                    </div>
                   </div>
                 </>)}
               </div>
