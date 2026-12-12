@@ -579,6 +579,15 @@ jobs:
             "harness_integration_application::tests::grouped_install_and_uninstall_preserve_shared_identity_and_cleanup",
             "harness_integration_application::tests::grouped_uninstall_reports_manual_cleanup_for_foreign_copilot_hook",
             "harness_integration_application::tests::legacy_copilot_alias_uses_canonical_active_selection_for_status_and_install",
+            "harness_integration_application::tests::inspect_revocation_failure_overrides_a_successful_status",
+            "harness_integration_application::tests::inspect_revokes_real_authority_and_clears_the_non_user_prompt_tuple",
+            "harness_integration_application::tests::inspect_revokes_real_authority_but_preserves_the_user_prompt_tuple",
+            "harness_integration_application::tests::inspect_revocation_failure_overrides_an_adapter_error_status",
+            "harness_integration_application::tests::workspace_listing_attempts_each_captured_revocation_in_order",
+            "harness_integration_application::tests::listing_revocation_failure_overrides_a_later_revalidation_error",
+            "harness_integration_application::tests::listing_returns_later_revalidation_error_when_revocation_succeeds",
+            "harness_integration_application::tests::failed_required_revocation_keeps_published_configuration",
+            "harness_integration_application::tests::install_revokes_authority_that_predates_an_unready_hook_repair",
             "managed_worktree::tests::hook_reconciliation_installs_ignored_hooks_and_degrades_on_unignored_or_tracked",
             "managed_worktree::tests::cleanup_protects_env_and_edited_hooks_but_allows_disposable_caches_and_prunes_missing",
             "managed_worktree::tests::cleanup_restores_managed_hooks_when_locked_worktree_removal_fails",
@@ -837,6 +846,15 @@ jobs:
           harness_integration_application::tests::grouped_install_and_uninstall_preserve_shared_identity_and_cleanup
           harness_integration_application::tests::grouped_uninstall_reports_manual_cleanup_for_foreign_copilot_hook
           harness_integration_application::tests::legacy_copilot_alias_uses_canonical_active_selection_for_status_and_install
+          harness_integration_application::tests::inspect_revocation_failure_overrides_a_successful_status
+          harness_integration_application::tests::inspect_revokes_real_authority_and_clears_the_non_user_prompt_tuple
+          harness_integration_application::tests::inspect_revokes_real_authority_but_preserves_the_user_prompt_tuple
+          harness_integration_application::tests::inspect_revocation_failure_overrides_an_adapter_error_status
+          harness_integration_application::tests::workspace_listing_attempts_each_captured_revocation_in_order
+          harness_integration_application::tests::listing_revocation_failure_overrides_a_later_revalidation_error
+          harness_integration_application::tests::listing_returns_later_revalidation_error_when_revocation_succeeds
+          harness_integration_application::tests::failed_required_revocation_keeps_published_configuration
+          harness_integration_application::tests::install_revokes_authority_that_predates_an_unready_hook_repair
       - name: Test isolated managed-worktree hook fixtures
         run: >-
           cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd
