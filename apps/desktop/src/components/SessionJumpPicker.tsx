@@ -49,7 +49,7 @@ export default function SessionJumpPicker({ sessions, recentIds, harnesses, filt
         }
       }}>
       <div className="session-jump-heading">
-        <div>
+        <div className="session-jump-heading-text">
           <h2 id="session-jump-title">Jump to Session</h2>
           <p className="session-jump-shortcut">{shortcut
             ? <>Shortcut: <kbd>

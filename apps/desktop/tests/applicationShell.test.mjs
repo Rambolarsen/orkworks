@@ -1014,7 +1014,28 @@ if (process.versions.electron) {
         const searchScope = await evaluate('document.getElementById(document.activeElement.getAttribute("aria-describedby"))?.textContent');
         assert.match(searchScope, /Loaded sessions in this view/);
         assert.match(searchScope, /Change State in Sessions to search archives/);
+        const headerBounds = () => evaluate(`(() => {
+          const dialog = document.querySelector(".session-jump-dialog");
+          const title = dialog.querySelector("#session-jump-title").getBoundingClientRect();
+          const shortcut = dialog.querySelector(".session-jump-shortcut").getBoundingClientRect();
+          const close = dialog.querySelector(".session-jump-heading button").getBoundingClientRect();
+          return { title: title.toJSON(), shortcut: shortcut.toJSON(), close: close.toJSON(), dialogRight: dialog.getBoundingClientRect().right };
+        })()`);
+        const compactHeader = await headerBounds();
+        assert.ok(compactHeader.shortcut.left >= compactHeader.title.right
+          && compactHeader.shortcut.top < compactHeader.title.bottom
+          && compactHeader.shortcut.right <= compactHeader.close.left,
+        'the shortcut sits beside the title without colliding with Close at 200% zoom');
         await captureReplay('jump-picker-compact');
+        await win.setContentSize(520,570);
+        await waitFor('innerWidth===260 && innerHeight===285');
+        const narrowHeader = await headerBounds();
+        assert.ok(narrowHeader.shortcut.top >= narrowHeader.title.bottom
+          && narrowHeader.shortcut.left === narrowHeader.title.left
+          && Math.max(narrowHeader.title.right, narrowHeader.shortcut.right) <= narrowHeader.close.left
+          && narrowHeader.close.right <= narrowHeader.dialogRight,
+        'the shortcut wraps below the title and Close stays visible at a narrower width');
+        await captureReplay('jump-picker-narrow');
         win.webContents.setZoomFactor(1);
         await win.setContentSize(1280,700);
         // Wait for the committed wide layout and attempt focus on its real, connected
