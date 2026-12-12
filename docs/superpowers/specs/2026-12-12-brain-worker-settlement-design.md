@@ -307,3 +307,40 @@ so the production decision remains pending. The fixture is confined to
 temporary synthetic processes and state. A production supervisor would
 affect runtime and privacy dispatch, and its rollback and recovery cannot
 be rated until platform qualification runs.
+
+## Native spawn witness results
+
+The test-only witnesses used the real privacy admission receipt, blocking
+spawn worker and run task on Darwin arm64 at base
+`7370220bf5cdfb47a6c18ee60d469748cc0d129b`. The shell fixture reported its
+own PID and waited on its piped input under an independent deadline. The
+test seam held the exact child before handoff, checked it was alive at
+the end of the pause and explicitly killed and reaped it.
+[Scoped claim](https://github.com/Rambolarsen/orkworks/issues/2173#issuecomment-7658771498)
+
+- Cancel while selected, before the worker enters admission. The current
+  run records cancellation. After its caller is aborted, the worker
+  still admits and starts the fixture. Its PID marker confirms execution.
+- Retire before admission. The run holds the advisory lease after the
+  workspace's own lease reference is dropped. Aborting the caller releases
+  the registry and lease while the worker remains paused. Once resumed,
+  privacy admission refuses the changed workspace and the fixture never
+  starts.
+- Cancel and retire after spawn, before handoff. A competing lease open
+  returns `WouldBlock` before abort. It succeeds after abort, and the
+  retention preview registry predicate shows no unsettled run. The
+  exact fixture child is still live when the spawn worker resumes.
+- All three cases preserve the observed report bytes and empty
+  recommendation graph through cleanup. After settlement, the original
+  lease can be acquired again. The existing successful privacy dispatch
+  and publication cases passed in the same 11-test run.
+
+The checked result is a process-local Unix baseline of the current behavior.
+These witnesses characterize the ownership gaps that the production tests
+must reverse. Test-owned cleanup establishes the fixture's outcome.
+Production child and descendant cleanup, Windows resume and Job settlement,
+and runtime shutdown recovery still require positive evidence.
+
+Independent review found and resolved two test coverage gaps around actual
+lease contention and child liveness. The final Rust diff SHA-256 is
+`edbd7d8e68a5cf145c21518952bbc8f7024643e62189db66f747f854428999c5`.

@@ -15,6 +15,7 @@ use crate::{
     taskmaster::{
         brain_analysis::{
             BackgroundTriggerOutcome, BrainAnalysisAdmission, BrainAnalysisStatusResponse,
+            TestNativeSpawnObserver, TestSpawnPause,
         },
         brain_analysis_store::{
             BackgroundUsageStore, BrainAnalysisRunState, BrainAnalysisStore,
@@ -24,7 +25,7 @@ use crate::{
         readiness_rubric::CONCEPT_IDS,
         runtime::{TaskmasterRuntime, TaskmasterSelection, TaskmasterSettings},
     },
-    workspace_runtime::WorkspaceIdentity,
+    workspace_runtime::{WorkspaceIdentity, WorkspaceLease},
     AppState,
 };
 use std::{
@@ -874,4 +875,178 @@ fn admit_publication_serializes_result_publication_with_revocation() {
         !invoked.load(Ordering::SeqCst),
         "invalidated receipt must never execute publication callback after revocation"
     );
+}
+
+#[derive(Clone, Copy)]
+enum NativeSpawnBoundary {
+    CancelBeforeSpawn,
+    RetireBeforeSpawn,
+    RetireAfterSpawn,
+}
+
+async fn wait_for_native_spawn_marker(marker: &Path, pid: u32, timeout: Duration) {
+    tokio::time::timeout(timeout, async {
+        loop {
+            if let Ok(contents) = fs::read_to_string(marker) {
+                if contents.trim().parse::<u32>() == Ok(pid) {
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the exact fixture child must execute while the worker is paused");
+}
+
+async fn witness_native_spawn_boundary(boundary: NativeSpawnBoundary) {
+    const WAIT: Duration = Duration::from_secs(15);
+    let fixture = BrainPrivacyFixture::new("codex", "gpt-5.4", Some("medium"), false);
+    let root = &fixture.metadata_root;
+    {
+        let mut selected = fixture.state.workspace.lock().unwrap();
+        selected.as_mut().unwrap().lease = Some(Arc::new(WorkspaceLease::acquire(root).unwrap()));
+    }
+    let script = fixture.bin_dir.join("native-spawn-witness");
+    let marker = fixture.bin_dir.join("native-spawn-started");
+    // Bash's timed read keeps the leader alive briefly without descendants.
+    // EOF or the independent deadline also frees it if the test unwinds.
+    crate::test_support::write_test_executable(
+        &script,
+        &format!(
+            "#!/bin/bash\nprintf '%s\\n' \"$$\" > '{}'\nIFS= read -r -t 25 ignored || :\n",
+            marker.display()
+        ),
+    );
+    let manager = &fixture.state.brain_analysis;
+    manager.set_test_executable("codex", script);
+    fixture.approve(Purpose::TaskmasterManual);
+
+    let (before, reached_before) = tokio::sync::oneshot::channel();
+    let (resume_before, before_gate) = std::sync::mpsc::channel();
+    let (after, mut reached_after) = tokio::sync::oneshot::channel();
+    let (resume_after, after_gate) = std::sync::mpsc::channel();
+    let (cleaned, cleanup) = tokio::sync::oneshot::channel();
+    let mut submitted = manager.observe_native_spawn(TestNativeSpawnObserver {
+        before: TestSpawnPause {
+            reached: before,
+            resume: before_gate,
+        },
+        after: TestSpawnPause {
+            reached: after,
+            resume: after_gate,
+        },
+        cleaned,
+    });
+
+    let admission = fixture.trigger_manual();
+    assert_eq!(admission.outcome, "started");
+    let task = submitted.try_recv().unwrap();
+    tokio::time::timeout(WAIT, reached_before)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(manager
+        .retention_preview_generation(&fixture.workspace, root)
+        .is_none());
+    assert!(!marker.exists());
+
+    let spawned_before_abort = matches!(boundary, NativeSpawnBoundary::RetireAfterSpawn);
+    if spawned_before_abort {
+        resume_before.send(()).unwrap();
+        let pid = tokio::time::timeout(WAIT, &mut reached_after)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .expect("native child must exist before handoff");
+        wait_for_native_spawn_marker(&marker, pid, WAIT).await;
+    }
+
+    let store = BrainAnalysisStore::open(root);
+    if !matches!(boundary, NativeSpawnBoundary::RetireBeforeSpawn) {
+        let response = manager.cancel(&fixture.state, &fixture.workspace);
+        assert!(response.cancelled);
+        assert_eq!(response.run_id, admission.run_id);
+        assert_eq!(
+            store.load().unwrap().current_run.unwrap().state,
+            BrainAnalysisRunState::Cancelled
+        );
+    }
+    let report_before = fs::read(store.path()).unwrap();
+    let graph = root.join("recommendations");
+    assert_eq!(fs::read_dir(&graph).unwrap().count(), 0);
+
+    let retired = if matches!(boundary, NativeSpawnBoundary::CancelBeforeSpawn) {
+        None
+    } else {
+        let mut retired = fixture.state.workspace.lock().unwrap().take().unwrap();
+        // Remove the workspace's own reference to isolate the registered run's lease.
+        drop(retired.lease.take());
+        let contention = WorkspaceLease::acquire(root)
+            .err()
+            .map(|error| error.kind());
+        assert_eq!(contention, Some(std::io::ErrorKind::WouldBlock));
+        Some(retired)
+    };
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    assert!(manager
+        .retention_preview_generation(&fixture.workspace, root)
+        .is_some());
+    if let Some(retired) = retired {
+        manager.cancel_and_drain(&retired.path, retired.workflow_observations.instance_id());
+        drop(retired);
+        drop(
+            WorkspaceLease::acquire(root)
+                .expect("current code releases lease while worker is paused"),
+        );
+    }
+
+    if !spawned_before_abort {
+        resume_before.send(()).unwrap();
+        let spawn = tokio::time::timeout(WAIT, reached_after)
+            .await
+            .unwrap()
+            .unwrap();
+        if matches!(boundary, NativeSpawnBoundary::RetireBeforeSpawn) {
+            assert_eq!(
+                spawn,
+                Err(TaskmasterPrivacyBlockReason::ChangedRouteOrScope)
+            );
+            assert!(!marker.exists());
+        } else {
+            let pid = spawn
+                .unwrap()
+                .expect("current code launches after cancellation");
+            wait_for_native_spawn_marker(&marker, pid, WAIT).await;
+        }
+    }
+
+    resume_after.send(()).unwrap();
+    tokio::time::timeout(WAIT, cleanup)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(fs::read(store.path()).unwrap() == report_before);
+    assert_eq!(fs::read_dir(graph).unwrap().count(), 0);
+    let selected = fixture.state.workspace.lock().unwrap().take();
+    drop(selected);
+    drop(WorkspaceLease::acquire(root).unwrap());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn native_spawn_witness_cancel_before_admission_can_still_launch() {
+    witness_native_spawn_boundary(NativeSpawnBoundary::CancelBeforeSpawn).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn native_spawn_witness_retirement_before_admission_refuses_launch() {
+    witness_native_spawn_boundary(NativeSpawnBoundary::RetireBeforeSpawn).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn native_spawn_witness_retirement_releases_custody_before_child_handoff() {
+    witness_native_spawn_boundary(NativeSpawnBoundary::RetireAfterSpawn).await;
 }

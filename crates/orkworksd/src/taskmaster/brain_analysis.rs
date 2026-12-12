@@ -421,6 +421,8 @@ pub(crate) struct BrainAnalysisManager {
     test_timeout: Mutex<Option<Duration>>,
     #[cfg(test)]
     test_run_observer: Mutex<Option<TestRunObserver>>,
+    #[cfg(all(test, unix))]
+    test_spawn_observer: Mutex<Option<TestNativeSpawnObserver>>,
 }
 
 #[cfg(test)]
@@ -434,6 +436,27 @@ struct TestPublicationPause {
     started: tokio::sync::oneshot::Sender<()>,
     resume: std::sync::mpsc::Receiver<()>,
     settled: tokio::sync::oneshot::Sender<()>,
+}
+
+#[cfg(all(test, unix))]
+pub(crate) struct TestSpawnPause<T> {
+    pub(crate) reached: tokio::sync::oneshot::Sender<T>,
+    pub(crate) resume: std::sync::mpsc::Receiver<()>,
+}
+
+#[cfg(all(test, unix))]
+impl<T> TestSpawnPause<T> {
+    fn pause(self, observation: T) {
+        let _ = self.reached.send(observation);
+        let _ = self.resume.recv_timeout(Duration::from_secs(20));
+    }
+}
+
+#[cfg(all(test, unix))]
+pub(crate) struct TestNativeSpawnObserver {
+    pub(crate) before: TestSpawnPause<()>,
+    pub(crate) after: TestSpawnPause<Result<Option<u32>, TaskmasterPrivacyBlockReason>>,
+    pub(crate) cleaned: tokio::sync::oneshot::Sender<std::io::Result<()>>,
 }
 
 pub(crate) struct RetentionPreviewPermit(Arc<AtomicBool>);
@@ -461,6 +484,20 @@ impl BrainAnalysisManager {
 
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn observe_native_spawn(
+        &self,
+        observer: TestNativeSpawnObserver,
+    ) -> tokio::sync::oneshot::Receiver<tokio::task::JoinHandle<()>> {
+        let (task, submitted) = tokio::sync::oneshot::channel();
+        *self.test_run_observer.lock().unwrap() = Some(TestRunObserver {
+            task,
+            publication: None,
+        });
+        *self.test_spawn_observer.lock().unwrap() = Some(observer);
+        submitted
     }
 
     #[cfg(test)]
@@ -1577,13 +1614,58 @@ async fn execute_cli_invocation(
         if active_cancelled {
             return CliOutcome::Cancelled;
         }
+        #[cfg(all(test, unix))]
+        let spawn_observer = ctx
+            .state
+            .brain_analysis
+            .test_spawn_observer
+            .lock()
+            .unwrap()
+            .take();
         let spawn_attempt = tokio::task::spawn_blocking(move || {
             let _enter = handle.enter();
+            #[cfg(all(test, unix))]
+            let spawn_observer = spawn_observer.map(|observer| {
+                observer.before.pause(());
+                (observer.after, observer.cleaned)
+            });
             let runtime = ctx.state.brain_analysis.open_runtime(&ctx.runtime_root);
-            ctx.receipt
-                .check_route_executable_current(&ctx.state, &runtime)?;
-            ctx.receipt
-                .admit_process_spawn(&ctx.state, &runtime, || command.spawn())
+            let outcome = ctx
+                .receipt
+                .check_route_executable_current(&ctx.state, &runtime)
+                .and_then(|()| {
+                    ctx.receipt
+                        .admit_process_spawn(&ctx.state, &runtime, || command.spawn())
+                });
+            #[cfg(all(test, unix))]
+            if let Some((after, cleaned)) = spawn_observer {
+                let mut outcome = outcome;
+                let observed = outcome
+                    .as_ref()
+                    .map_err(|reason| *reason)
+                    .map(|result| result.as_ref().ok().and_then(tokio::process::Child::id));
+                after.pause(observed);
+                // Keep the exact fixture child available for emergency cleanup even
+                // after its real waiter has been aborted.
+                let cleanup = match &mut outcome {
+                    Ok(Ok(child)) => handle.block_on(async {
+                        if child.try_wait()?.is_some() {
+                            return Err(std::io::Error::other(
+                                "fixture child exited before the handoff witness released it",
+                            ));
+                        }
+                        child.start_kill()?;
+                        tokio::time::timeout(Duration::from_secs(5), child.wait())
+                            .await
+                            .map_err(std::io::Error::other)??;
+                        Ok(())
+                    }),
+                    _ => Ok(()),
+                };
+                let _ = cleaned.send(cleanup);
+                return outcome;
+            }
+            outcome
         })
         .await;
         match spawn_attempt {
