@@ -404,17 +404,19 @@ returns `unqualified profile` before reading the storage path. The exact names
 no matches in the inspected Rust and Electron-main source. This is a bounded
 source observation.
 
-The next qualification decision is how the real child report cutoff and
-original ordinary-session lineage can be observed and tied to the same first
-acceptance. A written design for that check should name the owning cutoff,
-the before and after commit evidence, and the denial when the child ends or
-its authority changes before publication. Keep runtime, native work, complete
-history fixtures, and activation behind their existing approvals.
+The missing evidence must join original ordinary-session lineage, the
+child runtime and the owning transaction for the same first acceptance.
+Keep runtime, native work, complete history fixtures and activation behind
+their existing approvals.
 
 ## Cutoff qualification evidence
 
-The [accepted natural-exit cutoff](../superpowers/specs/2026-11-30-first-research-report-cutoff-design.md#accepted-natural-exit-cutoff)
-resolves the timing decision above for one retained-file first report.
-The next evidence must distinguish delayed waiter closure from delayed driver
-delivery and prove that an explicit stop still prevents publication. Actual
-lineage and durable publication remain unqualified. Gate 2 stays Investigate.
+For one retained-file first report, distinguish the [waiter reservation](../superpowers/specs/2026-11-30-first-research-report-cutoff-design.md#accepted-natural-exit-cutoff)
+from the [transaction decision](../superpowers/specs/2026-11-30-first-research-report-cutoff-design.md#accepted-stop-and-cancellation-cutoff).
+Delay waiter observation and driver delivery separately. For both explicit
+stop and run cancellation, prove zero report effects if the veto wins before
+the decision. If the decision wins, prove independent stop progress and no
+stale delivery, replay or run revival. On recovery require either the complete
+original outcome or proven rollback. Retain ownership and capacity while
+uncertain. Actual lineage and durable publication remain unqualified.
+Gate 2 stays Investigate.

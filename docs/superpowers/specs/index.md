@@ -1,6 +1,6 @@
 # Design history
 
-- [First research report cutoff qualification](2026-11-30-first-research-report-cutoff-design.md) — Accepted natural-exit cutoff for one first research report and the evidence required for durable publication.
+- [First research report cutoff qualification](2026-11-30-first-research-report-cutoff-design.md) — Accepted timing rules for natural exit, explicit stop and run cancellation during one first research report.
 
 - [Antigravity native terminal attention](2026-11-24-antigravity-native-attention-design.md) — Proposed native input-wait evidence, qualification gates and hook coexistence.
 

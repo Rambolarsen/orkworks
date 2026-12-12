@@ -108,11 +108,15 @@ notations, not newly serialized fields. Under an eventual qualified publisher:
    request or silently retry under changed facts.
    For the [scoped first report](2026-11-30-first-research-report-cutoff-design.md#accepted-natural-exit-cutoff),
    order final authorization against waiter closure after revalidation.
-   Natural exit alone may follow authorization without invalidating that
-   exact candidate. Release the ordering primitive before I/O. Preserve
-   every independent fence through commit, including explicit stop, resume,
-   cancellation and header or bridge drift. Refuse routes unable to prove
-   this separation. Volatile authorization supplies no durable receipt.
+   Natural exit after reservation allows only that candidate to proceed.
+   Stage the complete effect union in the owning transaction and revalidate
+   before the [atomic commit decision](2026-11-30-first-research-report-cutoff-design.md#accepted-stop-and-cancellation-cutoff).
+   Earlier explicit stop or run cancellation requires rollback. A later veto
+   closes retries and delivery immediately but permits that one transaction
+   to settle without reversing cancellation. Hold no lifecycle lock across
+   storage I/O. Enforce resume, replacement, namespace, lineage, H, bridge
+   and all remaining fences through durability or refuse the route.
+   Neither decision supplies a durable receipt.
 6. Commit the complete owning outcome with predecessor H, checked successor
    sequence, one new C and its header/new-proof controls. Only explicit fresh-store
    initialization uses its accepted null predecessor/initial sequence; additive
