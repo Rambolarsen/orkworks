@@ -79,7 +79,8 @@ if [ "$operation" = 'list' ]; then
     esac
   fi
 else
-  response="$(
+  # Bash 3.2 cannot parse these case arms inside a command substitution.
+  print_pr_response() {
     case "${GH_MODE:?}" in
       open)
         printf '{"number":435,"state":"OPEN","baseRefName":"main","headRefName":"%s","headRefOid":"%s","headRepository":{"nameWithOwner":"Rambolarsen/orkworks"},"isCrossRepository":false,"mergeCommit":null}\n' "${GH_HEAD_REF_NAME:-feature}" "${GH_HEAD_REF_OID:?}"
@@ -116,7 +117,8 @@ else
         exit 1
         ;;
     esac
-  )"
+  }
+  response="$(print_pr_response)"
 fi
 if [ -n "$filter" ]; then
   # Match gh's LF output when native Windows jq renders CRLF.
