@@ -266,6 +266,27 @@ preserve it and report the path. When the owned worktree is clean, rerun
 
 Because parallel agents each see only their own worktree, none of them individually notices the fleet-wide sprawl this creates — see the [worktree currency check](#worktree-currency-check) below, which runs at the end of every session and reports on all worktrees, not just the current one.
 
+### Check native review availability
+
+When starting a code task expected to touch `apps/desktop/` or
+`crates/orkworksd/`, check whether the current interface exposes
+`/code-review`. Reuse its command inventory or a successful invocation in
+this session. Recheck after a capability failure or a change of interface.
+If the command is unavailable or unconfirmed, tell the owner before PR
+handoff and plan for the owner to start a remote Codex session for review
+only.
+
+Give the reviewer the PR URL, its current head SHA, the code scope, and the
+requested `/code-review <effort>`. Verify that the returned review covers
+the current PR code diff. If a later change alters that diff, obtain a fresh
+review before merging.
+
+Use the PR's Code review section to record why a review is pending and the
+owner's decision to wait, authorize a bounded retry, or use an already
+permitted review path. When the required review completes, record the
+reviewed code SHA, effort, and findings disposition there or link the review
+artifact. Apply the existing review gate before merging.
+
 ### When worktree reporting fails
 
 Reporting an owned task worktree via `session-metadata.py worktree` is

@@ -34,6 +34,10 @@ authorization; do not reset the budget merely because a new turn begins.
 Still require ownership or explicit authorization before modifying the PR
 branch, and preserve the PR's shared feedback-cycle budget.
 
+For tasks expected to touch desktop or Rust code, check
+[native review availability](../../docs/agents/development-workflow.md#check-native-review-availability)
+during task preflight. Flag an unavailable or unconfirmed command before PR handoff.
+
 Do not launch another coding harness from an active session. The user may
 start a separate remote Codex session for review only; it must not edit, commit,
 or push. Give it the PR and current code head, and have it return a completed
