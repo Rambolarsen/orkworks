@@ -27,13 +27,6 @@ fn fixture_child() {
         std::thread::sleep(Duration::from_secs(45));
         return;
     }
-    if let Some(expected) = std::env::var_os(EXPECTED_ARG) {
-        assert_eq!(std::env::args_os().last(), Some(expected));
-        assert_eq!(
-            fs::canonicalize(std::env::current_dir().unwrap()).unwrap(),
-            fs::canonicalize(std::env::var_os(EXPECTED_CWD).unwrap()).unwrap(),
-        );
-    }
     let mut input = Vec::new();
     std::io::stdin().read_to_end(&mut input).unwrap();
     assert!(!input.is_empty());
@@ -65,6 +58,12 @@ fn fixture_child() {
         use std::os::windows::process::CommandExt;
         use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
         use windows_sys::Win32::System::Threading::CREATE_BREAKAWAY_FROM_JOB;
+        let expected = std::env::var_os(EXPECTED_ARG).unwrap();
+        assert_eq!(std::env::args_os().last(), Some(expected));
+        assert_eq!(
+            fs::canonicalize(std::env::current_dir().unwrap()).unwrap(),
+            fs::canonicalize(std::env::var_os(EXPECTED_CWD).unwrap()).unwrap(),
+        );
         let attempt = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", CHILD])
             .env(MODE, "hold")
@@ -79,6 +78,7 @@ fn fixture_child() {
             }
             Err(error) => assert_eq!(error.raw_os_error(), Some(ERROR_ACCESS_DENIED as i32)),
         }
+        fs::write(marker.with_extension("breakaway-refused"), b"verified").unwrap();
     }
     let payload = fs::read_to_string(std::env::var_os(PAYLOAD).unwrap()).unwrap();
     println!("\n{payload}");
@@ -618,6 +618,10 @@ async fn windows_candidate_preserves_launch_inputs_and_refuses_breakaway() {
     tokio::time::timeout(WAIT, task).await.unwrap().unwrap();
     fixture.registry_idle().await;
     assert!(!fixture.marker.with_extension("breakaway").exists());
+    assert_eq!(
+        fs::read(fixture.marker.with_extension("breakaway-refused")).unwrap(),
+        b"verified"
+    );
     let report = BrainAnalysisStore::open(&fixture.root).load().unwrap();
     assert_eq!(
         report.current_run.unwrap().state,
