@@ -77,6 +77,7 @@ interface FixtureOptions {
   initialSettings?: AppSettings;
   authorityFetch?: typeof fetch;
   prepareProviderSettings?: WorkspaceRuntimeOptions["prepareProviderSettings"];
+  duringProviderSettingsRestore?: WorkspaceRuntimeOptions["duringProviderSettingsRestore"];
   assertProviderSettingsRestored?: WorkspaceRuntimeOptions["assertProviderSettingsRestored"];
   onProviderSettingsRestored?: WorkspaceRuntimeOptions["onProviderSettingsRestored"];
   queued?: Promise<void>;
@@ -172,6 +173,7 @@ function createRuntimeFixture(options: FixtureOptions = {}) {
       return operation();
     },
     prepareProviderSettings: options.prepareProviderSettings,
+    duringProviderSettingsRestore: options.duringProviderSettingsRestore,
     assertProviderSettingsRestored: options.assertProviderSettingsRestored,
     onProviderSettingsRestored: options.onProviderSettingsRestored,
     clearProviderModelsCache: () => {
@@ -603,4 +605,33 @@ test("catalog normalization cannot remove an established Peon selection before d
   assert.equal(fixture.settings().providers.peonSelection, null);
   assert.equal(restored, 1);
   fixture.runtime.dispose();
+});
+
+test("automatic provider replay and explicit retry both use the authority fence", async () => {
+  let fenced = false;
+  const events: string[] = [];
+  const fixture = createRuntimeFixture({
+    duringProviderSettingsRestore: async restore => {
+      assert.equal(fenced, false);
+      fenced = true;
+      events.push("enter");
+      try { await restore(); }
+      finally { events.push("leave"); fenced = false; }
+    },
+    prepareProviderSettings: async () => {
+      assert.equal(fenced, true);
+      events.push("prepare");
+    },
+    pushResponder: () => {
+      assert.equal(fenced, true);
+      events.push("push");
+      return Response.json({ ok: true });
+    },
+  });
+  await fixture.openReady("/capture-restore", 4090);
+  await settle();
+  assert.deepEqual(events, ["enter", "prepare", "push", "leave"]);
+  await fixture.runtime.retryProviderSettings();
+  assert.deepEqual(events, ["enter", "prepare", "push", "leave", "enter", "prepare", "push", "leave"]);
+  await fixture.runtime.quit();
 });

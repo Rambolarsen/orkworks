@@ -17,8 +17,9 @@ function snippet(startMarker: string, endMarker: string): string {
 }
 
 // Execute the registered production handler, projection and settings queue.
-// Only Electron registration and the sidecar transport are replaced.
-function saveHarness(directory: string, persist = writeSettings, revoke = async () => {}, assertCurrent = () => {}, assertWritable = () => {}) {
+// The capture invalidation callback records the production fence's entry.
+function saveHarness(directory: string, persist = writeSettings, revoke = async () => {},
+  assertCurrent = () => {}, assertWritable = () => {}, invalidate = () => {}) {
   const selection = { provider: "copilot", model: "gpt-5", reasoningEffort: "high" };
   const applied = { ...selection, ollamaBaseUrl: null, appliedAt: "now", connectionRevision: 1 };
   const transaction = createPeonSelectionTransaction({
@@ -39,6 +40,7 @@ function saveHarness(directory: string, persist = writeSettings, revoke = async 
     assertPeonSettingsRestored: assertWritable,
     settingsOwner: { read: () => readSettings(directory), write: (settings: Parameters<typeof writeSettings>[1]) => persist(directory, settings), assertWritable },
     revokePeonBeforePreferenceChange: revoke,
+    invalidatePeonCapture: invalidate,
     runtime: {
       runReady: (operation: (context: { assertCurrent(): void }) => Promise<unknown>) =>
         operation({ assertCurrent }),
@@ -50,6 +52,7 @@ function saveHarness(directory: string, persist = writeSettings, revoke = async 
     let settingsWriteQueue = Promise.resolve();
     ${snippet("function rendererSettings(", "function providerModelCacheKey(")}
     const projectSettings = settings => rendererSettings(settings);
+    ${snippet("  let peonAuthorityChanges = 0;", "  const runtime = createWorkspaceRuntime(")}
     ${snippet('  ipcMain.handle("save-peon-selection"', "  // Compatibility IPC")}
   `, { compilerOptions: { module: ModuleKind.CommonJS, target: ScriptTarget.ES2022 } }).outputText;
   new Function(...Object.keys(injected), compiled)(...Object.values(injected));
@@ -112,17 +115,17 @@ test("Peon Save durably revokes before writing a changed preference and blocks o
     }, async () => {
       trace.push("revoke");
       if (fail) throw Error("Peon authority could not be durably revoked");
-    });
+    }, undefined, undefined, () => { trace.push("invalidate capture"); });
     await transaction.verify(selection.provider);
     await transaction.apply(selection);
     await assert.rejects(save(), /durably revoked/);
-    assert.deepEqual(trace, ["revoke"]);
+    assert.deepEqual(trace, ["invalidate capture", "revoke"]);
     assert.equal(readSettings(directory).providers.peonSelection, null);
     fail = false;
     assert.equal((await save()).ok, true);
-    assert.deepEqual(trace, ["revoke", "revoke", "persist"]);
+    assert.deepEqual(trace, ["invalidate capture", "revoke", "invalidate capture", "revoke", "persist"]);
     assert.equal((await save()).ok, true);
-    assert.deepEqual(trace, ["revoke", "revoke", "persist", "persist"]);
+    assert.deepEqual(trace, ["invalidate capture", "revoke", "invalidate capture", "revoke", "persist", "persist"]);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

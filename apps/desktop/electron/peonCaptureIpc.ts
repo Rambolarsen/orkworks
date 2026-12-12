@@ -1,14 +1,17 @@
 import type { BrowserWindow, IpcMain, IpcMainInvokeEvent, MessageBoxOptions } from "electron";
+import type { PrivateCaptureExport } from "./privateCaptureExport.ts";
 import { sidecarSend } from "./sidecarClient.ts";
 import type { ReadyBackendContext, ReadyNavigationIdentity, WorkspaceRuntime } from "./workspaceRuntime.ts";
 
 type Target = { workspaceIdentity: string; sessionId: string; createdAt: string };
 type Selection = { target: Target; ready: ReadyNavigationIdentity; frame: IpcMainInvokeEvent["senderFrame"] };
-type Slot = { selection: Selection; id: string };
+type Slot = { selection: Selection; id: string; previewed: boolean };
+type SaveOperation = { captured: Slot; controller: AbortController; phase: "preflight" | "consuming" | "consumed" };
+export type PeonCaptureSaveResult = "busy" | "cancelled" | "destinationUnavailable" | "captureUnavailable" | "saved" | "unknown";
 type View = { state: "armed" | "claimed" | "ready" | "unavailable"; reason: string | null };
 export type { Target as PeonCaptureTarget, View as PeonCaptureView };
 type Receipt = Omit<View, "state"> & { captureId: string; state: View["state"] | "reserved" };
-type Request = { action: "reserve" } | { action: "arm" | "status" | "preview" | "revoke"; captureId: string }
+type Request = { action: "reserve" } | { action: "arm" | "status" | "preview" | "consumeForExport" | "revoke"; captureId: string }
   | { action: "renew"; captureId: string; leaseSequence: number };
 
 interface Dependencies {
@@ -18,7 +21,10 @@ interface Dependencies {
   documentUrl(): string;
   qualified(): boolean;
   debugEnabled(): boolean;
+  authorityStable?(): boolean;
   confirm(window: BrowserWindow, options: MessageBoxOptions): Promise<boolean>;
+  chooseSavePath(window: BrowserWindow): Promise<string | null>;
+  prepareExport(path: string, signal: AbortSignal): Promise<PrivateCaptureExport>;
   notifyInvalidated?(frame: Selection["frame"]): void;
   send?: typeof sidecarSend;
   schedule?: (callback: () => Promise<void>, delayMs: number) => () => void;
@@ -66,6 +72,13 @@ async function boundedJsonText(response: Response, limit: number): Promise<strin
   }
 }
 
+async function readPacket(response: Response): Promise<string> {
+  const text = await boundedJsonText(response, packetLimit);
+  const packet: unknown = JSON.parse(text);
+  if (!packet || typeof packet !== "object" || Array.isArray(packet)) throw unavailable();
+  return text;
+}
+
 function receiptFrom(text: string): Receipt {
   const body = record(JSON.parse(text));
   const { captureId, state, reason } = body;
@@ -96,13 +109,14 @@ export function installPeonCaptureIpc(deps: Dependencies): { invalidate(): void 
   let pending: Slot | null = null;
   let slot: Slot | null = null;
   let cancelRenewal: (() => void) | null = null;
+  let saving: SaveOperation | null = null;
   let arming = false;
   let revoking = 0;
 
   function trustedFrame(frame: Selection["frame"]): BrowserWindow | null {
     try {
       const window = deps.getWindow();
-      if (!deps.qualified() || !deps.debugEnabled() || !window || window.isDestroyed()
+      if (!deps.qualified() || !deps.debugEnabled() || deps.authorityStable?.() === false || !window || window.isDestroyed()
         || window.webContents.isDestroyed() || !frame || frame !== window.webContents.mainFrame
         || new URL(frame.url).href !== new URL(deps.documentUrl()).href) return null;
       return window;
@@ -131,13 +145,14 @@ export function installPeonCaptureIpc(deps: Dependencies): { invalidate(): void 
     }, { expectedWorkspaceIdentity: selection.target.workspaceIdentity });
   }
 
-  function request(selection: Selection, body: Request, authorize?: () => void): Promise<Response> {
+  function request(selection: Selection, body: Request, authorize?: () => void, signal?: AbortSignal): Promise<Response> {
     return run(selection, ctx => {
       // runReady can yield before entering this callback. Recheck local
       // ownership at the actual send boundary, not only on timer entry.
       authorize?.();
       return send(ctx.port, `sessions/${encodeURIComponent(selection.target.sessionId)}/peon-evaluation-capture`, {
-        method: "POST", jsonBody: body, token: ctx.token, signal: ctx.signal,
+        method: "POST", jsonBody: body, token: ctx.token,
+        signal: signal ? AbortSignal.any([ctx.signal, signal]) : ctx.signal,
         timeoutMs: body.action === "renew" ? renewalIntervalMs : 10_000,
       });
     });
@@ -152,20 +167,26 @@ export function installPeonCaptureIpc(deps: Dependencies): { invalidate(): void 
 
   function clearSlot(): Promise<void> {
     const previous = slot ?? pending;
+    const consumed = saving?.phase === "consumed" && saving.captured === previous;
+    saving?.controller.abort();
     slot = null;
     pending = null;
     cancelRenewal?.();
     cancelRenewal = null;
-    return previous ? revoke(previous) : Promise.resolve();
+    return previous && !consumed ? revoke(previous) : Promise.resolve();
+  }
+
+  function consuming(captured: Slot): boolean {
+    return saving?.captured === captured && saving.phase !== "preflight";
   }
 
   function scheduleRenewal(captured: Slot, sequence: number): void {
     cancelRenewal = schedule(async () => {
-      if (slot !== captured) return;
+      if (slot !== captured || consuming(captured)) return;
       cancelRenewal = null;
       const authorize = () => {
         currentSelection(captured.selection);
-        if (slot !== captured) throw unavailable();
+        if (slot !== captured || consuming(captured)) throw unavailable();
       };
       try {
         authorize();
@@ -178,7 +199,7 @@ export function installPeonCaptureIpc(deps: Dependencies): { invalidate(): void 
         // retries a sequence. The sidecar owns the expiry deadline.
         scheduleRenewal(captured, sequence + 1);
       } catch {
-        if (slot === captured) {
+        if (slot === captured && !consuming(captured)) {
           const cleanup = clearSlot();
           notifyInvalidated(captured.selection);
           await cleanup;
@@ -227,7 +248,7 @@ export function installPeonCaptureIpc(deps: Dependencies): { invalidate(): void 
       current(event, selection);
       const reservation = receiptFrom(await boundedJsonText(await request(selection, { action: "reserve" },
         () => current(event, selection)), statusLimit));
-      const created = { selection, id: reservation.captureId };
+      const created = { selection, id: reservation.captureId, previewed: false };
       // The known ID is cancellable before the arm request is sent.
       pending = created;
       const authorize = () => {
@@ -260,12 +281,61 @@ export function installPeonCaptureIpc(deps: Dependencies): { invalidate(): void 
     if (!captured) throw unavailable();
     const authorize = () => {
       current(event, captured.selection);
-      if (slot !== captured) throw unavailable();
+      if (slot !== captured || consuming(captured)) throw unavailable();
     };
     authorize();
     const result = await operation(captured, authorize);
     authorize();
     return result;
+  }
+
+  async function save(event: IpcMainInvokeEvent, window: BrowserWindow): Promise<PeonCaptureSaveResult> {
+    const captured = slot;
+    if (!captured?.previewed || saving?.captured === captured) throw unavailable();
+    current(event, captured.selection);
+    if (saving) return "busy";
+    const operation: SaveOperation = { captured, controller: new AbortController(), phase: "preflight" };
+    saving = operation;
+    const signal = operation.controller.signal;
+    const authorize = () => {
+      current(event, captured.selection);
+      if (slot !== captured || signal.aborted) throw unavailable();
+    };
+    let helper: PrivateCaptureExport | undefined;
+    try {
+      const path = await deps.chooseSavePath(window);
+      authorize();
+      if (path === null) return "cancelled";
+      try {
+        helper = await deps.prepareExport(path, signal);
+      } catch {
+        authorize();
+        return "destinationUnavailable";
+      }
+      authorize();
+      const packet = await readPacket(await request(captured.selection, {
+        action: "consumeForExport", captureId: captured.id,
+      }, () => {
+        authorize();
+        // Retire local reads and renewal at dispatch, even if the response is lost.
+        operation.phase = "consuming";
+        cancelRenewal?.();
+        cancelRenewal = null;
+      }, signal));
+      operation.phase = "consumed";
+      authorize();
+      await helper.stage(packet);
+      // Commit dispatch is synchronous. This check and dispatch share a turn.
+      authorize();
+      return await helper.commit();
+    } catch {
+      if (slot === captured) void clearSlot();
+      return "captureUnavailable";
+    } finally {
+      helper?.cancel();
+      if (operation.phase !== "preflight" && slot === captured) void clearSlot();
+      saving = null;
+    }
   }
 
   function handle(name: string, action: (event: IpcMainInvokeEvent, window: BrowserWindow, args: unknown[]) => unknown): void {
@@ -302,13 +372,13 @@ export function installPeonCaptureIpc(deps: Dependencies): { invalidate(): void 
   handle("preview", (event, _window, args) => {
     noArgs(args);
     return selectedSlot(event, async (captured, authorize) => {
-      const text = await boundedJsonText(await request(captured.selection, { action: "preview", captureId: captured.id }, authorize), packetLimit);
-      // Return exact JSON text, not markup, transformed data, or renderer authority.
-      const packet: unknown = JSON.parse(text);
-      if (!packet || typeof packet !== "object" || Array.isArray(packet)) throw unavailable();
+      const text = await readPacket(await request(captured.selection, { action: "preview", captureId: captured.id }, authorize));
+      authorize();
+      captured.previewed = true;
       return text;
     });
   });
+  handle("save", (event, window, args) => { noArgs(args); return save(event, window); });
   handle("discard", (event, _window, args) => {
     noArgs(args);
     if (selected) {

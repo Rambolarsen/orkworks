@@ -8,17 +8,19 @@ const mutated = {...stored, revision};
 function fixture(response: unknown = undefined, changeAt?: "queue" | "fetch", assertPeonSettingsRestored = () => {}) {
   const handlers = new Map<string, (event: unknown, ...args: unknown[]) => Promise<unknown>>();
   const calls: { url: string; init?: RequestInit }[] = [];
+  const dispatchOrder: string[] = [];
   const abort = new AbortController();
   let current = true;
   let queued = 0;
   installPrivacyAuthorityIpc({
     handle: (name, handler) => handlers.set(name, handler),
     assertPeonSettingsRestored,
+    duringPeonAuthorityChange: async operation => { dispatchOrder.push("invalidate capture"); return operation(); },
     withReady: async (operation) => operation({ port: 1234, token: "synthetic-desktop-token", signal: abort.signal, assertCurrent: () => { if (!current) throw Error("Sidecar changed"); } }),
     enqueueSettingsWrite: async (operation) => { queued++; if (changeAt === "queue") current = false; return operation(); },
-    fetcher: async (url, init) => { calls.push({url,init}); if (changeAt === "fetch") current = false; return response instanceof Response ? response : new Response(JSON.stringify(response === undefined ? (init?.method === "POST" ? mutated : stored) : response)); },
+    fetcher: async (url, init) => { dispatchOrder.push("request"); calls.push({url,init}); if (changeAt === "fetch") current = false; return response instanceof Response ? response : new Response(JSON.stringify(response === undefined ? (init?.method === "POST" ? mutated : stored) : response)); },
   });
-  return { handlers, calls, abort, stale: () => { current = false; }, queued: () => queued,
+  return { handlers, calls, dispatchOrder, abort, stale: () => { current = false; }, queued: () => queued,
     invoke: async (name: string, ...args: unknown[]) => handlers.get(name)!(undefined, ...args) };
 }
 
@@ -821,4 +823,23 @@ test("taskmaster disclosure preview and review accept CLI Brain analysis routes 
   ]) {
     await assert.rejects(fixture(invalid).invoke("get-taskmaster-disclosure"), /Invalid Taskmaster disclosure response/);
   }
+});
+
+test("Peon-affecting authority changes invalidate the local capture at dispatch", async () => {
+  const f = fixture();
+  for (const request of [
+    { action: "revokeAll", expectedRevision: null },
+    { action: "revokeGrant", expectedRevision: revision, grantRevision: revision },
+    { action: "recoverPending", pendingId },
+    { action: "recoverCorrupt", recoveryToken },
+    { action: "approvePeon", expectedRevision: null, reviewToken: recoveryToken },
+  ]) {
+    await f.invoke("mutate-privacy-authority", request);
+    assert.deepEqual(f.dispatchOrder.splice(0), ["invalidate capture", "request"]);
+  }
+  await f.invoke("mutate-privacy-authority", { action: "approveTaskmasterManual", expectedRevision: null, reviewToken: recoveryToken });
+  assert.deepEqual(f.dispatchOrder, ["request"]);
+  const stale = fixture(undefined, "queue");
+  await assert.rejects(stale.invoke("mutate-privacy-authority", { action: "revokeAll", expectedRevision: null }), /Sidecar changed/);
+  assert.deepEqual(stale.dispatchOrder, []);
 });

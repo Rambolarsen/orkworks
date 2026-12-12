@@ -49,6 +49,7 @@ import { buildMenuTemplate } from "./menuTemplate";
 import { getSessionPlanContent, requestSessionPlanReview, selectTerminalPlan, useLatestPlanDocument, resetSavedPlanDocuments, validatePlanRecoveryId, validatePlanDocumentKind, validatePlanSelectionId } from "./planOpener";
 import { configureExternalLinks, openExternalLink } from "./externalLinks";
 import { installPeonCaptureIpc } from "./peonCaptureIpc";
+import { preparePrivateCaptureExport } from "./privateCaptureExport";
 import type { SidecarProcess } from "./sidecarLifecycle";
 import { sidecarSend, sidecarUrl, parseErrorBody, parsePeonError, errorFromBody, setSidecarRendererToken } from "./sidecarClient";
 import { createUpdateService, type UpdateService } from "./updateService";
@@ -396,6 +397,17 @@ app.whenReady().then(async () => {
     { ipc: ipcMain, isSupported: () => Notification.isSupported(), create: options => new Notification(options) },
   );
 
+  let peonAuthorityChanges = 0;
+  async function duringPeonAuthorityChange<T>(operation: () => Promise<T>): Promise<T> {
+    peonAuthorityChanges++;
+    invalidatePeonCapture();
+    try {
+      return await operation();
+    } finally {
+      peonAuthorityChanges--;
+    }
+  }
+
   const runtime = createWorkspaceRuntime({
     generateToken: () => {
       const openPlanToken = randomBytes(32).toString("hex");
@@ -439,6 +451,7 @@ app.whenReady().then(async () => {
     },
     enqueueSettingsWrite,
     assertProviderSettingsRestored: settingsOwner.assertWritable,
+    duringProviderSettingsRestore: duringPeonAuthorityChange,
     prepareProviderSettings: async context => {
       currentSettings = await settingsOwner.recover(
         () => revokePeonBeforePreferenceChange(context),
@@ -470,7 +483,18 @@ app.whenReady().then(async () => {
     // ADR 0131: no activation or runtime toggle until export/privacy qualification.
     qualified: () => false,
     debugEnabled: () => currentSettings?.debug.showSessionIds === true,
+    authorityStable: () => peonAuthorityChanges === 0,
     confirm: async (window, options) => (await dialog.showMessageBox(window, options)).response === 1,
+    chooseSavePath: async window => {
+      const result = await dialog.showSaveDialog(window, {
+        title: "Export exact capture",
+        message: "Choose an existing private folder. The saved capture may contain sensitive text and is outside OrkWorks history deletion.",
+        buttonLabel: "Export",
+        filters: [{ name: "JSON", extensions: ["json"] }],
+      });
+      return result.canceled ? null : result.filePath ?? null;
+    },
+    prepareExport: (destination, signal) => preparePrivateCaptureExport(getSidecarPath(), destination, signal),
     notifyInvalidated: frame => {
       if (frame && mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()
         && frame === mainWindow.webContents.mainFrame) frame.send("peon-capture:invalidated");
@@ -665,11 +689,11 @@ app.whenReady().then(async () => {
     apply: ({ selection, generation, readyPort, signal, skipTest }) =>
       runPeonOperation(readyPort, signal, async (port, requestSignal) => {
         assertPeonSettingsRestored();
-        const response = await sidecarSend(port, "settings/peon/test-and-apply", {
+        const response = await duringPeonAuthorityChange(() => sidecarSend(port, "settings/peon/test-and-apply", {
           method: "POST",
           jsonBody: skipTest ? { selection, generation, skipTest } : { selection, generation },
           signal: requestSignal,
-        });
+        }));
         if (!response.ok) throw await parsePeonError(response, "Couldn't apply the Peon provider.");
         return await response.json();
       }),
@@ -957,6 +981,7 @@ app.whenReady().then(async () => {
     withReady: operation => runtime.runReady(operation),
     enqueueSettingsWrite,
     assertPeonSettingsRestored,
+    duringPeonAuthorityChange,
   });
 
   ipcMain.handle("save-hotkeys", async (_event, hotkeys: unknown) => {
@@ -1093,7 +1118,7 @@ app.whenReady().then(async () => {
           const baseSettings = currentSettings ?? settingsOwner.read();
           const nextSettings = settingsWithPeonSelection(baseSettings, selection);
           if (JSON.stringify(baseSettings.providers.peonSelection ?? null) !== JSON.stringify(nextSettings.providers.peonSelection ?? null)) {
-            await revokePeonBeforePreferenceChange(context);
+            await duringPeonAuthorityChange(() => revokePeonBeforePreferenceChange(context));
           }
           context.assertCurrent();
           settingsOwner.write(nextSettings);
