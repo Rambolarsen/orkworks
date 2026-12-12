@@ -62,7 +62,7 @@ export default function SessionJumpPicker({ sessions, recentIds, harnesses, filt
       </div>
       <p id="session-jump-scope" className="session-jump-scope">
         <strong>State: {scopeLabel}</strong>
-        <span>Search covers only loaded sessions in this workspace and view. {filter === "all" && "Archived sessions are excluded. "}Change State in Sessions to search another view. {sourceHint}</span>
+        <span>Loaded sessions in this view. Change State in Sessions {filter === "all" ? "to search archives." : "for another view."} {sourceHint}</span>
       </p>
       <input ref={inputRef} type="search" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-label="Search sessions" aria-controls="session-jump-results" aria-describedby="session-jump-scope"
         aria-activedescendant={highlighted ? `session-jump-${highlighted.id}` : undefined}

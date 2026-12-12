@@ -991,7 +991,6 @@ if (process.versions.electron) {
         await evaluate(`document.querySelector(${JSON.stringify(opener)}).focus();document.querySelector(${JSON.stringify(opener)}).click()`);
         await waitFor('document.activeElement?.getAttribute("aria-label")==="Search sessions"');
         assert.match(await evaluate('document.querySelector(".session-jump-scope")?.textContent ?? ""'), /All unarchived/);
-        assert.match(await evaluate('document.querySelector(".session-jump-scope")?.textContent ?? ""'), /Archived sessions are excluded/);
         const shortcutLabel = 'document.querySelector(".session-jump-shortcut kbd [aria-hidden=true]")?.textContent';
         const shortcutSpoken = 'document.querySelector(".session-jump-shortcut kbd .sr-only")?.textContent';
         const openerTitle = 'document.querySelector(' + JSON.stringify(opener) + ').title';
@@ -1010,6 +1009,11 @@ if (process.versions.electron) {
           const row=list.querySelector("[role=option]");const input=document.querySelector(".session-jump-dialog input").getBoundingClientRect();
           return !!row && list.clientHeight>=row.offsetHeight && input.bottom<innerHeight;
         })()`), 'search input and at least one complete result fit at 200% zoom');
+        assert.ok(await evaluate('(() => { const hint = document.querySelector("#session-jump-scope > span"); return hint.getBoundingClientRect().height <= parseFloat(getComputedStyle(hint).lineHeight) + 1; })()'),
+          'the search scope hint fits on one line at 200% zoom');
+        const searchScope = await evaluate('document.getElementById(document.activeElement.getAttribute("aria-describedby"))?.textContent');
+        assert.match(searchScope, /Loaded sessions in this view/);
+        assert.match(searchScope, /Change State in Sessions to search archives/);
         await captureReplay('jump-picker-compact');
         win.webContents.setZoomFactor(1);
         await win.setContentSize(1280,700);
