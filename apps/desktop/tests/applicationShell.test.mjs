@@ -168,6 +168,24 @@ if (process.versions.electron) {
           assert.deepEqual(sample.geometry, ['34px', '20px', '16px', '16px', 'matrix(1, 0, 0, 1, 14, 0)']);
           assert.ok(sample.ratio >= 3, `${sample.palette} ${sample.mode} healthy switch contrast ${sample.ratio.toFixed(2)} < 3`);
         }
+        await evaluate('document.querySelector("button[aria-label=\'Expand details for Codex\']").click()');
+        const toolActionPaint = await evaluate(`(() => {
+          const actions = document.querySelector('.settings-config-item-subsection:not([hidden])');
+          const styleFor = label => {
+            const button = [...actions.querySelectorAll('button')].find(control => control.textContent.trim() === label);
+            const style = getComputedStyle(button);
+            return {fill: style.backgroundColor, border: style.borderTopColor, width: style.borderTopWidth};
+          };
+          return {view: styleFor('View config'), duplicate: styleFor('Duplicate')};
+        })()`);
+        const transparent = 'rgba(0, 0, 0, 0)';
+        assert.equal(toolActionPaint.view.fill, transparent, 'View config is outlined without a gray fill');
+        assert.equal(toolActionPaint.view.width, '1px');
+        assert.notEqual(toolActionPaint.view.border, transparent);
+        assert.equal(toolActionPaint.duplicate.fill, transparent, 'Duplicate uses a transparent text button');
+        assert.equal(toolActionPaint.duplicate.border, transparent, 'Duplicate has no visible outline');
+        await captureReplay('settings-button-styles');
+        await evaluate('document.querySelector("button[aria-label=\'Collapse details for Codex\']").click()');
         await evaluate('fixture.toolSaves=[];window.orkworks.saveActiveHarnessesWithIntegrations=async (...args)=>{fixture.toolSaves.push(args);return {activeHarnesses:{outcome:"persisted"},integrations:{}}};window.orkworks.enableHarnessIntegrationImmediate=window.orkworks.saveActiveHarnessesWithIntegrations');
         await evaluate('document.querySelector(' + javascriptLiteral(healthySwitch) + ').click()');
         await waitFor('document.querySelector(".settings-modal .settings-save-feedback[role=status]")?.textContent.includes("Unsaved coding tool selection")');
