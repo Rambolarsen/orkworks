@@ -1,10 +1,9 @@
-import { gitLocationLabel } from "../gitLocationLabel";
 import { isSessionAlive } from "../sessionRuntimeState";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { AlertTriangle, ArrowLeft, ChevronRight, ExternalLink, FileText, GitBranch, History, MessageCircle, Star, StarOff, Trash2 } from "lucide-react";
+import { ArrowLeft, ChevronRight, FileText, GitBranch, History, MessageCircle, Star, StarOff } from "lucide-react";
 import { getSessionWorkflowObservations, getSummaryLog } from "../api";
-import type { ManagedWorktreeRemoveResult, SessionAction, SessionAttention, SessionInfo, SummaryLogEntry, WorkflowObservationEntry } from "../api";
+import type { ManagedWorktreeRemoveResult, PlanDocumentKind, ResumeStrategy, SessionAction, SessionAttention, SessionInfo, SummaryLogEntry, WorkflowObservationEntry } from "../api";
 import AutoArchiveWarningBanner from "./AutoArchiveWarningBanner";
 import type { HarnessConfig } from "../harnessTypes";
 import { nativeVoicePresentation } from "../nativeVoicePresentation";
@@ -13,7 +12,6 @@ import { startAbortablePolling, type AbortablePoller } from "../sessionPolling";
 import { sessionAttentionStatus } from "../sessionSort";
 import {
   attentionAccessibleLabel,
-  attentionDetailLabel,
   attentionLabel,
   attentionTone,
   detailActionZone,
@@ -30,17 +28,37 @@ import {
   workPhaseLabel,
 } from "../labels";
 import { pushToast } from "../feedback";
+import { useSessionDetailActions } from "../useSessionDetailActions";
+import {
+  activityLabel,
+  attentionBadgeText,
+  attentionProvenance,
+  changesMenuText,
+  gitDirtyState,
+  enrichmentNotice,
+  fileCountLabel,
+  gitSourceLabel,
+  recordedGitPath,
+  sessionStateLabel,
+} from "../sessionDetailPresentation";
 import { useStableRelativeTimeNow } from "../useStableRelativeTimeNow";
 import DetailField from "./DetailField";
 import EmptyState from "./EmptyState";
 import SourceBadge from "./SourceBadge";
+import {
+  ActivityHistory,
+  GitChangeTotals,
+  ManagedWorktreeCleanupBanner,
+  ManagedWorktreeRemovedNotice,
+  PeonDiagnosticsGrid,
+  WorkflowObservationsList,
+} from "./SessionDetailSections";
 import StatusIndicator from "./StatusIndicator";
 import ResumeChooser from "./ResumeChooser";
 import SessionTitleEditor from "./SessionTitleEditor";
 import SessionAttentionOverrideControl from "./SessionAttentionOverrideControl";
 import PeonCaptureInspector from "./PeonCaptureInspector";
 import BranchDocumentSteps from "./BranchDocumentSteps";
-import type { PlanDocumentKind } from "../api";
 
 const DEBUG_ATTENTION_OPTIONS: SessionAttention[] = ["working", "idle", "needs_you", "blocked", "failed", "capped"];
 
@@ -50,7 +68,7 @@ interface SessionDetailPanelProps {
   captureSelectionId?: string | null;
   harnesses: HarnessConfig[];
   resumingSessionIds?: ReadonlySet<string>;
-  onResumeSession: (id: string, strategy?: import("../api").ResumeStrategy) => void;
+  onResumeSession: (id: string, strategy?: ResumeStrategy) => void;
   onResumeWarningOpenChange?: (open: boolean) => void;
   onApplyDebugAttention: (id: string, attention: SessionAttention, message?: string) => void;
   onOpenSettings: () => void;
@@ -67,7 +85,7 @@ interface SessionDetailPanelProps {
   onRemoveManagedWorktree?: (id: string, token: string) => Promise<ManagedWorktreeRemoveResult | void>;
 }
 
-function SessionDetailPanel({ sessions, visibleSessionId, captureSelectionId, harnesses, resumingSessionIds, onResumeSession, onResumeWarningOpenChange, onApplyDebugAttention, onOpenSettings, showDebugMetadata, onReviewChanges, onReviewPlan, onPreviewPlan, onRequestPlanReview, onOpenRecommendation, workspaceIdentity, onTitleUpdated, actionsEnabled = true, onSessionAction, onRemoveManagedWorktree }: SessionDetailPanelProps) {
+function SessionDetailPanel({ sessions, visibleSessionId, captureSelectionId, harnesses, resumingSessionIds, onResumeSession, onResumeWarningOpenChange, onApplyDebugAttention, onOpenSettings, showDebugMetadata, onReviewChanges, onReviewPlan, onPreviewPlan, onRequestPlanReview, onOpenRecommendation, workspaceIdentity, onTitleUpdated, actionsEnabled = true, onSessionAction, onRemoveManagedWorktree }: Readonly<SessionDetailPanelProps>) {
   const [debugAttention, setDebugAttention] = useState<SessionAttention>("working");
   const [debugMessage, setDebugMessage] = useState("");
   const pendingReviews = useRef(new Set<string>());
@@ -81,12 +99,12 @@ function SessionDetailPanel({ sessions, visibleSessionId, captureSelectionId, ha
   const [workflowObservationsSessionId, setWorkflowObservationsSessionId] = useState<string | null>(null);
   const [activitySessionId, setActivitySessionId] = useState<string | null>(null);
   const [documentStepsSessionId, setDocumentStepsSessionId] = useState<string | null>(null);
-  const [pendingActionSessionIds, setPendingActionSessionIds] = useState<Set<string>>(() => new Set());
-  const [removingWorktreeSessionIds, setRemovingWorktreeSessionIds] = useState<Set<string>>(() => new Set());
   const activityButton = useRef<HTMLButtonElement>(null);
   const backButton = useRef<HTMLButtonElement>(null);
   const menuFocus = useRef<"activity" | "back" | null>(null);
   const active = sessions.find((s) => s.id === visibleSessionId);
+  const { isActionPending, isRemovingWorktree, runDetailAction, runRemoveManagedWorktree, openManagedWorktreeInVsCode } =
+    useSessionDetailActions({ active, workspaceIdentity, actionsEnabled, onSessionAction, onRemoveManagedWorktree });
   const [openInfoId, setOpenInfoId] = useState<string | null>(null);
   if (openInfoId !== null && openInfoId !== active?.id) setOpenInfoId(null);
   // Keep the disclosure mounted through a pending refresh without retaining old document data.
@@ -215,30 +233,15 @@ function SessionDetailPanel({ sessions, visibleSessionId, captureSelectionId, ha
 
   const attn = sessionAttentionStatus(active);
   const tone = attentionTone(attn);
-  const suppressUserCappedSource = attn === "capped" && active.attentionSource === "user";
-  const sourceTag = suppressUserCappedSource
-    ? undefined
-    : (active.attentionSource ?? active.metadataSource);
-  const sourceConfidence = suppressUserCappedSource
-    ? undefined
-    : (active.attentionSource === undefined ? active.metadataConfidence : active.attentionConfidence);
+  const { tag: sourceTag, confidence: sourceConfidence } = attentionProvenance(active, attn);
   const activityAt = lastActivityTimestamp(active);
-  const activityLabel = activityAt === active.lastOutputAt ? "Last output"
-    : activityAt === active.lastActivityAt ? "Last activity"
-    : activityAt === active.peonLastInference ? "Last Peon observation" : "Created";
-  const activityText = activityAt ? `${activityLabel} ${relativeTime(activityAt, now)}` : "Activity unavailable";
+  const activityText = activityAt ? `${activityLabel(active, activityAt)} ${relativeTime(activityAt, now)}` : "Activity unavailable";
   const summaryTime = relativeTime(active.summaryObservedAt, now);
   const summaryConfidence = active.summaryConfidence != null && active.summaryConfidence >= 0 && active.summaryConfidence <= 1
     ? active.summaryConfidence : undefined;
-  const recordedGitPath = active.managedWorktree?.cleanupStatus === "removed" ? active.managedWorktree.root
-    : active.worktreeBinding?.root || active.repoRoot || active.managedWorktree?.root;
-  const gitPath = recordedGitPath || active.cwd;
-  // A failed Git lookup can retain its effective-directory source but omit the
-  // resolved root. Never attribute the launch-directory fallback to that source.
-  const gitSourceLabel = !recordedGitPath ? "Launch directory (Git location unavailable)"
-    : active.worktreeBinding ? (active.gitContextSource === "agent" ? gitLocationLabel("agent") : "Recorded worktree binding")
-    : active.repoRoot ? (active.gitContextSource ? `Git root from ${gitLocationLabel(active.gitContextSource).toLowerCase()}` : "Repository location")
-    : "Recorded managed worktree";
+  const recordedPath = recordedGitPath(active);
+  const gitPath = recordedPath || active.cwd;
+  const gitSource = gitSourceLabel(active, recordedPath);
   const hasGitContext = !!(active.repoRoot || active.branch);
   const gitDetailsCurrent = !active.enrichment || active.enrichment.state === "ready";
   const providerContext = sessionProviderContext(active);
@@ -247,31 +250,8 @@ function SessionDetailPanel({ sessions, visibleSessionId, captureSelectionId, ha
   const timeoutNotice = peonTimeoutNotice(active);
   const blockedNotice = peonPrivacyBlockedNotice(active);
   const actionZone = detailActionZone(active, tone);
-  // A harness-wide projected Capped state must not read as this session's
-  // own evidence (issue #1083): the badge says so explicitly.
-  const cappedInherited = attn === "capped" && active.usageLimitInherited === true;
-  // The latch is sticky until the next input/recheck; once its timestamp is
-  // old, the verbatim hint must not read as a present-tense fact (issue
-  // #1082): the badge reports when the limit was detected instead.
-  const cappedAge =
-    attn === "capped" ? relativeTime(active.usageLimitLatchedAt, now) : "";
   const waitReason = liveAttentionReason(active, attn);
-  const cappedHeader =
-    attn === "capped" && cappedAge ? `Capped · detected ${cappedAge}` : attentionDetailLabel(attn, waitReason);
-  const cappedBadgeText = cappedInherited
-    ? active.usageLimitResetHint
-      ? `${cappedHeader} · ${active.usageLimitResetHint} · inherited from another session`
-      : `${cappedHeader} · inherited from another session`
-    : attn === "capped" && active.usageLimitResetHint
-      ? `${cappedHeader} · ${active.usageLimitResetHint}`
-      : cappedHeader;
-  // The sidecar holds a resumed session's usage-limit determination open;
-  // until fresh output settles it, the displayed attention is unverified
-  // (issue #1081). One-shot: the backend field stays true only until it was
-  // shown once, so this indicator clears without frontend bookkeeping.
-  const badgeText = active.capacityCheckPending === true
-    ? `${cappedBadgeText} · Checking capacity`
-    : cappedBadgeText;
+  const badgeText = attentionBadgeText(active, attn, waitReason, now);
 
   const provenanceItems: ReactNode[] = [];
   if (sourceTag) {
@@ -291,63 +271,14 @@ function SessionDetailPanel({ sessions, visibleSessionId, captureSelectionId, ha
   const memoryState = memoryStateLabel(active.memoryState);
   if (memoryState) provenanceItems.push(<span key="memory">{memoryState}</span>);
 
-  const isPendingForActive = pendingActionSessionIds.has(active.id);
-  const isRemovingWorktreeForActive = removingWorktreeSessionIds.has(active.id);
+  const isPendingForActive = isActionPending(active.id);
+  const isRemovingWorktreeForActive = isRemovingWorktree(active.id);
   const managedWorktree = active.managedWorktree ?? null;
   const managedWorktreeRemoved = managedWorktree?.cleanupStatus === "removed";
+  const changesText = changesMenuText(hasGitContext, managedWorktreeRemoved, managedWorktree?.branch);
   const managedWorktreeNeedsCleanup =
     managedWorktree?.cleanupStatus === "retained_dirty"
     || managedWorktree?.cleanupStatus === "removal_failed";
-  const runDetailAction = (action: SessionAction) => {
-    if (!active || !active.sessionActionToken || !onSessionAction || !actionsEnabled || pendingActionSessionIds.has(active.id)) return;
-    const targetId = active.id;
-    setPendingActionSessionIds((current) => new Set(current).add(targetId));
-    void onSessionAction(targetId, action, active.sessionActionToken)
-      .catch((error: unknown) => pushToast("error", error instanceof Error ? error.message : "Session action failed. Refresh and try again."))
-      .finally(() => {
-        setPendingActionSessionIds((current) => {
-          if (!current.has(targetId)) return current;
-          const next = new Set(current);
-          next.delete(targetId);
-          return next;
-        });
-      });
-  };
-  const runRemoveManagedWorktree = () => {
-    if (!active || !active.sessionActionToken || !onRemoveManagedWorktree || !actionsEnabled || removingWorktreeSessionIds.has(active.id)) return;
-    const targetId = active.id;
-    setRemovingWorktreeSessionIds((current) => new Set(current).add(targetId));
-    void onRemoveManagedWorktree(targetId, active.sessionActionToken)
-      .then((result) => {
-        if (!result) return;
-        if (result.managedWorktree?.cleanupStatus === "removed") {
-          pushToast("info", "Managed worktree removed. Git branch preserved.");
-        } else {
-          pushToast(
-            "error",
-            result.managedWorktree?.cleanupNote || "Managed worktree could not be removed.",
-          );
-        }
-      })
-      .catch((error: unknown) => {
-        pushToast("error", error instanceof Error ? error.message : "Couldn't remove managed worktree.");
-      })
-      .finally(() => {
-        setRemovingWorktreeSessionIds((current) => {
-          if (!current.has(targetId)) return current;
-          const next = new Set(current);
-          next.delete(targetId);
-          return next;
-        });
-      });
-  };
-  const openManagedWorktreeInVsCode = () => {
-    if (!workspaceIdentity) return;
-    void window.orkworks.openSessionApp(workspaceIdentity, active.id, "vscode")
-      .catch((error: unknown) => {
-        pushToast("error", error instanceof Error ? error.message : "Couldn't open worktree in VS Code.");
-      });
-  };
   const showAutoArchiveWarning = active.sessionState === "active" && !active.favorited && !!active.autoArchiveWarning;
 
   return (
@@ -378,82 +309,22 @@ function SessionDetailPanel({ sessions, visibleSessionId, captureSelectionId, ha
         />
       )}
       {!showingActivity && managedWorktree && managedWorktreeNeedsCleanup && (
-        <section
-          className={`managed-worktree-banner managed-worktree-banner--${managedWorktree.cleanupStatus === "removal_failed" ? "error" : "warning"}`}
-          role="status"
-          data-managed-worktree-banner={managedWorktree.cleanupStatus}
-        >
-          <div className="managed-worktree-banner-header">
-            <AlertTriangle size={14} aria-hidden="true" />
-            <strong>{managedWorktree.cleanupStatus === "removal_failed" ? "Worktree cleanup failed" : "Dirty worktree"}</strong>
-          </div>
-          <p className="managed-worktree-banner-copy">
-            {managedWorktree.cleanupNote || "This managed worktree still has uncommitted changes and was kept on disk."}
-          </p>
-          <p className="managed-worktree-banner-meta" title={managedWorktree.root}>
-            Branch <code>{managedWorktree.branch}</code> · <code>{managedWorktree.root}</code>
-          </p>
-          <div className="managed-worktree-banner-actions">
-            {workspaceIdentity && (
-              <button
-                type="button"
-                data-managed-worktree-vscode
-                disabled={!actionsEnabled}
-                onClick={openManagedWorktreeInVsCode}
-              >
-                <ExternalLink size={12} aria-hidden="true" />
-                Open in VS Code
-              </button>
-            )}
-            {onReviewChanges && (
-              <button
-                type="button"
-                data-managed-worktree-changes
-                disabled={!(active.repoRoot || active.branch)}
-                onClick={onReviewChanges}
-              >
-                <GitBranch size={12} aria-hidden="true" />
-                Changes
-              </button>
-            )}
-            {active.sessionState === "archived" && onSessionAction && (
-              <button
-                type="button"
-                data-managed-worktree-restore
-                disabled={!actionsEnabled || !active.sessionActionToken || isPendingForActive}
-                onClick={() => runDetailAction("restore")}
-              >
-                Restore to Closed
-              </button>
-            )}
-            {onRemoveManagedWorktree && (
-              <button
-                type="button"
-                data-managed-worktree-remove
-                disabled={!actionsEnabled || !active.sessionActionToken || isRemovingWorktreeForActive}
-                onClick={runRemoveManagedWorktree}
-              >
-                <Trash2 size={12} aria-hidden="true" />
-                {isRemovingWorktreeForActive ? "Removing worktree…" : "Remove worktree"}
-              </button>
-            )}
-          </div>
-        </section>
+        <ManagedWorktreeCleanupBanner
+          session={active}
+          worktree={managedWorktree}
+          actionsEnabled={actionsEnabled}
+          actionPending={isPendingForActive}
+          removing={isRemovingWorktreeForActive}
+          canOpenInVsCode={!!workspaceIdentity}
+          canRestore={active.sessionState === "archived" && !!onSessionAction}
+          onOpenInVsCode={openManagedWorktreeInVsCode}
+          onReviewChanges={onReviewChanges}
+          onAction={runDetailAction}
+          onRemove={onRemoveManagedWorktree ? runRemoveManagedWorktree : undefined}
+        />
       )}
       {!showingActivity && managedWorktree && managedWorktreeRemoved && (
-        <section
-          className="managed-worktree-banner managed-worktree-banner--removed"
-          role="status"
-          data-managed-worktree-banner="removed"
-        >
-          <div className="managed-worktree-banner-header">
-            <GitBranch size={14} aria-hidden="true" />
-            <strong>Managed worktree removed</strong>
-          </div>
-          <p className="managed-worktree-banner-copy">
-            This managed worktree was removed on archive. Git branch <code>{managedWorktree.branch}</code> is preserved in the repository. Resume, Changes, and Review are unavailable after worktree removal.
-          </p>
-        </section>
+        <ManagedWorktreeRemovedNotice worktree={managedWorktree} />
       )}
       {!showingActivity && managedWorktree?.hookNote && (
         <div className="managed-worktree-hook-note" role="status" data-managed-worktree-hook-note>
@@ -478,16 +349,12 @@ function SessionDetailPanel({ sessions, visibleSessionId, captureSelectionId, ha
           </button>}
           <button type="button" className="session-menu-item" data-review-changes
             disabled={!(active.repoRoot || active.branch) || !onReviewChanges || managedWorktreeRemoved}
-            title={managedWorktreeRemoved
-              ? `Managed worktree was removed on archive; Git branch ${managedWorktree?.branch ?? ""} is preserved in the repository.`
-              : active.repoRoot || active.branch
-                ? "Inspect this worktree and committed branch changes"
-                : "No available Git context for this session"}
+            title={changesText.title}
             onClick={onReviewChanges}>
             <span className="session-menu-icon"><GitBranch size={16} aria-hidden="true" /></span>
             <span className="session-menu-text"><span className="session-menu-label">Changes</span>
-              <span className="session-menu-description">{managedWorktreeRemoved ? "Worktree removed on archive" : active.repoRoot || active.branch ? "Worktree and branch diff" : "Git context unavailable"}</span></span>
-            {active.changedFiles != null && !managedWorktreeRemoved && <span className="session-menu-count" title={gitDetailsCurrent ? "Uncommitted files in this worktree, shared by its sessions" : "Recorded uncommitted files in this worktree; may be out of date"}>{active.changedFiles} {active.changedFiles === 1 ? "file" : "files"}</span>}
+              <span className="session-menu-description">{changesText.description}</span></span>
+            {active.changedFiles != null && !managedWorktreeRemoved && <span className="session-menu-count" title={gitDetailsCurrent ? "Uncommitted files in this worktree, shared by its sessions" : "Recorded uncommitted files in this worktree; may be out of date"}>{fileCountLabel(active.changedFiles)}</span>}
             <ChevronRight size={14} aria-hidden="true" />
           </button>
           <button type="button" className="session-menu-item" data-session-activity ref={activityButton}
@@ -501,9 +368,7 @@ function SessionDetailPanel({ sessions, visibleSessionId, captureSelectionId, ha
       )}
       {!showingActivity && active.enrichment && active.enrichment.state !== "ready" && (
         <p className="detail-muted" role="status">
-          {active.enrichment.state === "pending" ? "Checking Git and documents…"
-            : active.enrichment.state === "unavailable" ? "Some Git or document information is unavailable"
-            : "Git and document information may be out of date"}
+          {enrichmentNotice(active.enrichment.state)}
         </p>
       )}
       {!showingActivity && showDocumentSteps && onReviewPlan && <BranchDocumentSteps key={active.id}
@@ -577,7 +442,7 @@ function SessionDetailPanel({ sessions, visibleSessionId, captureSelectionId, ha
         </section>
         <section className="detail-git-context" aria-label="Git location">
           <h3 className="session-detail-label detail-context-heading">Git location</h3>
-          <p className="detail-muted">{managedWorktreeRemoved ? "Recorded worktree (removed)" : gitSourceLabel}</p>
+          <p className="detail-muted">{managedWorktreeRemoved ? "Recorded worktree (removed)" : gitSource}</p>
           <p className="detail-git-path" title={gitPath}>{gitPath}</p>
           {hasGitContext && (
             <div className="detail-fact-git">
@@ -587,22 +452,13 @@ function SessionDetailPanel({ sessions, visibleSessionId, captureSelectionId, ha
               </span>
               {active.isWorktree && <span className="git-worktree-tag">worktree</span>}
               {!managedWorktreeRemoved && (
-                <span className="git-state" data-state={!gitDetailsCurrent || active.dirty == null ? "unknown" : active.dirty ? "dirty" : "clean"}>
+                <span className="git-state" data-state={gitDirtyState(active, gitDetailsCurrent)}>
                   {active.dirty == null ? "Status unavailable" : <>{!gitDetailsCurrent && "Last recorded "}{active.dirty ? "dirty" : "clean"}</>}
                 </span>
               )}
             </div>
           )}
-          {managedWorktreeRemoved ? <p className="detail-muted">Worktree removed; no live Git totals.</p>
-            : !hasGitContext ? <p className="detail-muted">Git context unavailable.</p>
-            : active.changedFiles != null && (
-              <p className="git-changed" title={gitDetailsCurrent
-                ? "Live uncommitted changes in this worktree, including staged edits and new files. Shared by sessions using this worktree."
-                : "Last recorded uncommitted changes in this worktree. May be out of date; shared by sessions using this worktree."}>
-                {gitDetailsCurrent ? "Worktree changes:" : "Recorded worktree changes:"} {active.changedFiles} {active.changedFiles === 1 ? "file" : "files"}
-                {active.lineChanges && ` · +${active.lineChanges.additions} −${active.lineChanges.deletions}`}
-              </p>
-            )}
+          <GitChangeTotals session={active} worktreeRemoved={managedWorktreeRemoved} hasGitContext={hasGitContext} detailsCurrent={gitDetailsCurrent} />
         </section>
         {active.hasOpenablePlan && onReviewPlan && !active.planDocuments?.steps.some(step => step.available) && (
           <div className="detail-actions">
@@ -668,7 +524,7 @@ function SessionDetailPanel({ sessions, visibleSessionId, captureSelectionId, ha
             </DetailField>
           )}
           {active.sessionState !== undefined && <DetailField className="detail-fact" label="Session state">
-            {active.sessionState === "archived" ? "Archived" : active.sessionState === "closed" ? "Closed" : active.sessionState === "active" ? "Active" : "Unavailable"}
+            {sessionStateLabel(active.sessionState)}
             {active.favorited === true && <span className="session-detail-value-sub">Favorited (protected from auto-cleanup)</span>}
             {active.archivedAt && <span className="session-detail-value-sub">Archived {relativeTime(active.archivedAt, now) || active.archivedAt}</span>}
             {active.sessionStateError && <span className="session-detail-value-sub">{active.sessionStateError}</span>}
@@ -738,73 +594,14 @@ function SessionDetailPanel({ sessions, visibleSessionId, captureSelectionId, ha
                   </div>
                 </DetailField>
               )}
-              <div className="peon-diagnostics">
-                <div className="peon-diagnostics-title">Peon diagnostics</div>
-                <dl className="peon-diagnostics-grid">
-                  <div>
-                    <dt>Scheduler state</dt>
-                    <dd>{active.peonDiagnostics?.schedulerState ?? "Unavailable"}</dd>
-                  </div>
-                  <div>
-                    <dt>Reason</dt>
-                    <dd>{active.peonDiagnostics?.reason ?? "Unavailable"}</dd>
-                  </div>
-                  <div>
-                    <dt>Last attempt</dt>
-                    <dd>{active.peonDiagnostics?.lastAttemptAt ?? "Unavailable"}</dd>
-                  </div>
-                  <div>
-                    <dt>Last successful inference</dt>
-                    <dd>{active.peonDiagnostics?.lastSuccessfulInferenceAt ?? "Unavailable"}</dd>
-                  </div>
-                  <div>
-                    <dt>Provider ID</dt>
-                    <dd>{active.peonDiagnostics?.providerId ?? "Unavailable"}</dd>
-                  </div>
-                  <div>
-                    <dt>Provider model</dt>
-                    <dd>{active.peonDiagnostics?.providerModel ?? "Unavailable"}</dd>
-                  </div>
-                  <div>
-                    <dt>Attempt count</dt>
-                    <dd>{active.peonDiagnostics?.attemptCount ?? "Unavailable"}</dd>
-                  </div>
-                  <div>
-                    <dt>Error summary</dt>
-                    <dd>{active.peonDiagnostics?.errorSummary ?? "—"}</dd>
-                  </div>
-                  <div>
-                    <dt>Accepted observations</dt>
-                    <dd>{active.peonDiagnostics?.observationCount ?? "Unavailable"}</dd>
-                  </div>
-                </dl>
-              </div>
+              <PeonDiagnosticsGrid diagnostics={active.peonDiagnostics} />
               {openInfoId === active.id && actionsEnabled && workspaceIdentity && captureSelectionId === active.id
                 && active.lifecycle === "alive" && active.lifecyclePhase === "active" && active.sessionState === "active"
                 && active.created_at && (
                   <PeonCaptureInspector key={JSON.stringify([workspaceIdentity, active.id, active.created_at])}
                     subject={{ workspaceIdentity, sessionId: active.id, createdAt: active.created_at }} />
               )}
-              {workflowObservations.length > 0 && (
-                <div className="detail-workflow-observations">
-                  <div className="detail-workflow-observations-title">Workflow observations</div>
-                  <ul className="detail-workflow-observations-list">
-                    {workflowObservations.map((entry) => (
-                      <li key={entry.id} className="detail-workflow-observations-item">
-                        <span className="detail-workflow-observations-time">
-                          {relativeTime(entry.observedAt, now) || entry.observedAt}
-                        </span>
-                        <span className="detail-workflow-observations-kind">{entry.kind}</span>
-                        <span className="detail-workflow-observations-description">{entry.description}</span>
-                        <span className="detail-workflow-observations-impact">{entry.reportedImpact} impact</span>
-                        <SourceBadge source={entry.source}>
-                          {sourceWithConfidence(entry.source, entry.confidence)}
-                        </SourceBadge>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
+              {workflowObservations.length > 0 && <WorkflowObservationsList entries={workflowObservations} now={now} />}
             </>
           )}
         </div>
@@ -814,40 +611,7 @@ function SessionDetailPanel({ sessions, visibleSessionId, captureSelectionId, ha
       </>}
       {/* Activity contains durable checkpoints for this subject only. */}
       {showingActivity && (
-        <div className="detail-task-history">
-          <h3 className="detail-task-history-title">Activity</h3>
-          {summaryLogStatus === "loading" && <p className="detail-muted">Loading activity checkpoints…</p>}
-          {summaryLogStatus === "ready" && summaryLog.length === 0 && (
-            <p className="detail-muted">No activity checkpoints available.</p>
-          )}
-          {summaryLogStatus === "unavailable" && (
-            <p className="detail-muted" role="status">
-              {summaryLog.length > 0 ? "Could not refresh activity checkpoints." : "Could not load activity checkpoints."}
-            </p>
-          )}
-          <ul className="detail-task-history-list">
-            {summaryLog.map((entry, i) => (
-              <li key={i} className="detail-task-history-item">
-                <span className="detail-task-history-time">
-                  {relativeTime(entry.timestamp, now) || entry.timestamp}
-                </span>
-                <span className="detail-task-history-summary">{entry.summary}</span>
-                {entry.recommendationId && (
-                  <button
-                    className="detail-task-history-recommendation"
-                    type="button"
-                    onClick={() => onOpenRecommendation?.(entry.recommendationId!)}
-                  >
-                    Recommendation {entry.recommendationId.replace(/^recommendation-/, "").slice(0, 8)}
-                  </button>
-                )}
-                <SourceBadge source={entry.source}>
-                  {sourceWithConfidence(entry.source, entry.confidence ?? undefined)}
-                </SourceBadge>
-              </li>
-            ))}
-          </ul>
-        </div>
+        <ActivityHistory entries={summaryLog} status={summaryLogStatus} now={now} onOpenRecommendation={onOpenRecommendation} />
       )}
 
 

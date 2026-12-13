@@ -823,7 +823,7 @@ test("recommendation history links explicitly reveal the shared destination", ()
 
 test("recommendation history labels expose a distinguishing id suffix", () => {
   const panel = readFileSync(
-    new URL("../src/components/SessionDetailPanel.tsx", import.meta.url),
+    new URL("../src/components/SessionDetailSections.tsx", import.meta.url),
     "utf8",
   );
 
@@ -1016,19 +1016,21 @@ test("SessionDetailPanel gates Peon diagnostics behind debug metadata", () => {
   assert.ok(debugGateIndex > factsGridIndex, "expected the existing debug metadata gate in the facts grid");
   assert.ok(debugGateEndIndex > debugGateIndex, "expected the debug metadata gate to close in the facts grid");
 
+  // The grid is rendered inside the gate; its rows live in the sections module.
   const debugBlock = source.slice(debugGateIndex, debugGateEndIndex);
-  assert.match(debugBlock, /Peon diagnostics/);
-  assert.match(debugBlock, /peonDiagnostics/);
-  assert.match(debugBlock, /schedulerState/);
-  assert.match(debugBlock, /lastAttemptAt/);
-  assert.match(debugBlock, /lastSuccessfulInferenceAt/);
-  assert.match(debugBlock, /providerId/);
-  assert.match(debugBlock, /providerModel/);
-  assert.match(debugBlock, /attemptCount/);
-  assert.match(debugBlock, /errorSummary/);
-  assert.match(debugBlock, /observationCount/);
-  assert.match(debugBlock, /errorSummary[^\n]*\?\? "—"/);
-  assert.doesNotMatch(source.slice(0, debugGateIndex), /Peon diagnostics/);
+  assert.match(debugBlock, /<PeonDiagnosticsGrid diagnostics=\{active\.peonDiagnostics\}/);
+  const sectionsSource = readFileSync(new URL("../src/components/SessionDetailSections.tsx", import.meta.url), "utf8");
+  // Scope the field checks to the grid component, not the whole module.
+  const gridStart = sectionsSource.indexOf("export function PeonDiagnosticsGrid");
+  const gridEnd = sectionsSource.indexOf("export function", gridStart + 1);
+  assert.ok(gridStart >= 0 && gridEnd > gridStart, "expected PeonDiagnosticsGrid in the sections module");
+  const sections = sectionsSource.slice(gridStart, gridEnd);
+  assert.match(sections, /Peon diagnostics/);
+  for (const field of ["schedulerState", "lastAttemptAt", "lastSuccessfulInferenceAt", "providerId", "providerModel", "attemptCount", "errorSummary", "observationCount"]) {
+    assert.match(sections, new RegExp(`diagnostics\\?\\.${field}`));
+  }
+  assert.match(sections, /errorSummary[^\n]*\?\? "—"/);
+  assert.doesNotMatch(source, /Peon diagnostics/);
 });
 
 test("Recommendations panel does not poll the sidecar before a workspace is loaded", () => {

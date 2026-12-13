@@ -137,8 +137,11 @@ test("SessionDetailPanel groups content into situation/actions/facts/provenance 
 
 test("SessionDetailPanel badges attention authority independently from work metadata", () => {
   const source = readFileSync(new URL("../src/components/SessionDetailPanel.tsx", import.meta.url), "utf8");
-  assert.match(source, /active\.attentionSource\s*\?\?\s*active\.metadataSource/);
-  assert.match(source, /active\.attentionSource\s*===\s*undefined\s*\?\s*active\.metadataConfidence\s*:\s*active\.attentionConfidence/);
+  // The precedence now lives in the pure helper (behavior covered in sessionDetailPresentation.test.ts).
+  const helper = readFileSync(new URL("../src/sessionDetailPresentation.ts", import.meta.url), "utf8");
+  assert.match(source, /attentionProvenance\(active,\s*attn\)/);
+  assert.match(helper, /session\.attentionSource\s*\?\?\s*session\.metadataSource/);
+  assert.match(helper, /session\.attentionSource\s*===\s*undefined\s*\?\s*session\.metadataConfidence\s*:\s*session\.attentionConfidence/);
 });
 
 test("SessionDetailPanel surfaces provider timeout recovery outside debug metadata", () => {
@@ -199,8 +202,11 @@ test("SessionDetailPanel fetches and renders the summary-log checkpoint history"
 
   assert.match(source, /import\s*\{[^}]*\bgetSummaryLog\b[^}]*\}\s*from\s*"\.\.\/api"/);
   assert.match(source, /getSummaryLog\(baseUrl, sessionId, \{ signal \}\)/);
-  assert.match(source, /detail-task-history/);
-  assert.match(source, /summaryLog\.map/);
+  // The checkpoint list markup lives in the extracted sections module.
+  const sections = readFileSync(new URL("../src/components/SessionDetailSections.tsx", import.meta.url), "utf8");
+  assert.match(source, /<ActivityHistory entries=\{summaryLog\}/);
+  assert.match(sections, /detail-task-history/);
+  assert.match(sections, /entries\.map/);
 });
 
 test("SessionDetailPanel fetches and renders raw workflow observations behind the debug flag", () => {
@@ -208,8 +214,10 @@ test("SessionDetailPanel fetches and renders raw workflow observations behind th
 
   assert.match(source, /import\s*\{[^}]*\bgetSessionWorkflowObservations\b[^}]*\}\s*from\s*"\.\.\/api"/);
   assert.match(source, /getSessionWorkflowObservations\(baseUrl, sessionId, \{ signal \}\)/);
-  assert.match(source, /detail-workflow-observations/);
-  assert.match(source, /workflowObservations\.map/);
+  const sections = readFileSync(new URL("../src/components/SessionDetailSections.tsx", import.meta.url), "utf8");
+  assert.match(source, /<WorkflowObservationsList entries=\{workflowObservations\}/);
+  assert.match(sections, /detail-workflow-observations/);
+  assert.match(sections, /entries\.map/);
   assert.match(source, /showDebugMetadata\s*&&\s*\(/);
 });
 
