@@ -16,7 +16,7 @@ pub(super) fn pick(x: &Value, fields: &str) -> Value {
             .collect(),
     )
 }
-pub(super) fn domain(name: &str, x: &Value) -> ByteResult<String> {
+pub(in crate::taskmaster) fn domain(name: &str, x: &Value) -> ByteResult<String> {
     let mut b = name.as_bytes().to_vec();
     b.push(b'\n');
     b.extend(canonical(x)?);
@@ -33,7 +33,7 @@ pub(super) fn task(c: &Value, run: &Value) -> Value {
     t["runId"] = run["runId"].clone();
     t
 }
-pub(super) fn identity(x: &Value) -> ByteResult<()> {
+pub(in crate::taskmaster) fn identity(x: &Value) -> ByteResult<()> {
     exact(x,"kind workspaceId runId planId planRevision taskId taskVersion reservationId parentSessionId childSessionId configurationId configurationDigest")?;
     ensure(x["kind"] == "child", "child identity")?;
     for k in [
@@ -70,7 +70,7 @@ pub(super) fn criteria(xs: &Value, ordered: bool) -> ByteResult<()> {
     }
     Ok(())
 }
-pub(super) fn commit(x: &Value) -> ByteResult<()> {
+pub(in crate::taskmaster) fn commit(x: &Value) -> ByteResult<()> {
     exact(x, "storageEpoch commitSequence changeDigest")?;
     digest(&x["storageEpoch"])?;
     digest(&x["changeDigest"])?;

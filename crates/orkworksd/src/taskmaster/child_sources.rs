@@ -3,7 +3,7 @@
 mod configuration;
 mod records;
 mod reports;
-mod wire;
+pub(super) mod wire;
 use super::root_bootstrap::RootBootstrapError as ByteError;
 use serde_json::Value;
 type ByteResult<T> = std::result::Result<T, ByteError>;
