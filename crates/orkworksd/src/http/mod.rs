@@ -10,6 +10,10 @@ pub(crate) mod privacy_authority_handlers;
 pub(crate) mod provider_handlers;
 pub(crate) mod retention_handlers;
 pub(crate) mod session_handlers;
+#[allow(dead_code)] // Route selection follows the qualified storage cutover.
+pub(crate) mod session_history_handlers;
+#[cfg(test)]
+mod session_history_tests;
 pub(crate) mod taskmaster_handlers;
 pub(crate) mod taskmaster_settings_handlers;
 pub(crate) mod workflow_observation_handlers;

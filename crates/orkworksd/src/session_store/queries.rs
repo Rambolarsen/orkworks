@@ -1,4 +1,5 @@
 use super::*;
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct HistoryQuery {
@@ -21,7 +22,28 @@ pub(crate) struct Cursor {
     recency: i64,
     id: String,
 }
+impl Cursor {
+    pub(crate) fn from_token(token: &str) -> Result<Self> {
+        if token.len() > HISTORY_CURSOR_MAX_BYTES {
+            return Err(StoreError::Invalid("invalid history cursor".into()));
+        }
+        let bytes = URL_SAFE_NO_PAD
+            .decode(token)
+            .map_err(|_| StoreError::Invalid("invalid history cursor".into()))?;
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+
+    fn token(&self) -> Result<String> {
+        let token = URL_SAFE_NO_PAD.encode(serde_json::to_vec(self)?);
+        if token.len() > HISTORY_CURSOR_MAX_BYTES {
+            return Err(StoreError::TooLarge);
+        }
+        Ok(token)
+    }
+}
+
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct Summary {
     pub(crate) id: String,
     pub(crate) created_at: String,
@@ -45,6 +67,35 @@ pub(crate) struct Page {
     pub(crate) has_more: bool,
     pub(crate) generation: i64,
 }
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HistoryPage<'a> {
+    rows: &'a [Summary],
+    cursor: Option<String>,
+    has_more: bool,
+    generation: String,
+}
+
+impl Page {
+    pub(crate) fn encode(&self) -> Result<Vec<u8>> {
+        self.encode_rows(&self.rows)
+    }
+
+    fn envelope_size(&self) -> Result<usize> {
+        Ok(self.encode_rows(&[])?.len())
+    }
+
+    fn encode_rows(&self, rows: &[Summary]) -> Result<Vec<u8>> {
+        let cursor = self.cursor.as_ref().map(Cursor::token).transpose()?;
+        Ok(serde_json::to_vec(&HistoryPage {
+            rows,
+            cursor,
+            has_more: self.has_more,
+            generation: self.generation.to_string(),
+        })?)
+    }
+}
+
 // 960 preview characters * worst-case 6 JSON bytes, plus bounded exact
 // identity/revision fields and envelope, stays below 8 KiB even for controls.
 const SUMMARY_SELECT:&str = "SELECT s.id,s.created_at,s.revision,coalesce(o.revision,'0'),s.state,s.recency,
@@ -175,7 +226,7 @@ impl Database {
         )?;
         let workspace = hex::encode(Sha256::digest(workspace.as_bytes()));
         if let Some(c) = &query.cursor {
-            if serde_json::to_vec(c)?.len() > 2048
+            if serde_json::to_vec(c)?.len() > HISTORY_CURSOR_MAX_BYTES
                 || c.epoch != epoch
                 || c.instance != self.history_cursor_instance
                 || c.workspace != workspace
@@ -225,41 +276,52 @@ impl Database {
             has_more: false,
             generation,
         };
-        // Reserve envelope/cursor overhead; row identities and cursors are bounded.
-        let mut bytes = 4096;
+        let mut row_bytes = 0;
+        let mut row_sizes = Vec::new();
+        let empty_page_size = page.envelope_size()?;
         while let Some(row) = records.next()? {
+            if page.rows.len() == limit {
+                page.has_more = true;
+                break;
+            }
             let row = summary(row)?;
             let size = serde_json::to_vec(&row)?.len();
             if size > 8192 {
                 return Err(StoreError::TooLarge);
             }
-            if page.rows.len() == limit || bytes + size + 1 > 256 * 1024 {
+            let size_with_separator = size + usize::from(!page.rows.is_empty());
+            if empty_page_size + row_bytes + size_with_separator > HISTORY_PAGE_MAX_BYTES {
                 page.has_more = true;
                 break;
             }
-            bytes += size + 1;
+            row_bytes += size_with_separator;
+            row_sizes.push(size_with_separator);
             page.rows.push(row);
-        }
-        if page.has_more {
-            let last = page.rows.last().ok_or(StoreError::TooLarge)?;
-            page.cursor = Some(Cursor {
-                epoch,
-                instance: self.history_cursor_instance.clone(),
-                workspace,
-                generation,
-                digest,
-                recency: last.recency,
-                id: last.id.clone(),
-            });
-            if serde_json::to_vec(&page.cursor)?.len() > 2048 {
-                return Err(StoreError::TooLarge);
-            }
         }
         drop(records);
         drop(statement);
         tx.commit()?;
-        if serde_json::to_vec(&page)?.len() > 256 * 1024 {
-            return Err(StoreError::TooLarge);
+
+        // A complete page needs no continuation. Otherwise choose the longest
+        // prefix that fits with its own encoded cursor, including JSON overhead.
+        if page.has_more {
+            loop {
+                let last = page.rows.last().ok_or(StoreError::TooLarge)?;
+                page.cursor = Some(Cursor {
+                    epoch: epoch.clone(),
+                    instance: self.history_cursor_instance.clone(),
+                    workspace: workspace.clone(),
+                    generation,
+                    digest: digest.clone(),
+                    recency: last.recency,
+                    id: last.id.clone(),
+                });
+                if row_bytes + page.envelope_size()? <= HISTORY_PAGE_MAX_BYTES {
+                    break;
+                }
+                row_bytes -= row_sizes.pop().ok_or(StoreError::TooLarge)?;
+                page.rows.truncate(row_sizes.len());
+            }
         }
         Ok(page)
     }
