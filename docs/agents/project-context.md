@@ -221,7 +221,7 @@ GitHub Actions separates validation, releases, documentation and audits into wor
   a relevant-code review below the threshold. The workflow reuses the
   `CLAUDE_CODE_OAUTH_TOKEN` repository secret, does not run for
   documentation-only changes, is informational rather than a required check,
-  cannot block a merge, and does not replace the manual `/code-review` gate.
+  cannot block a merge, and does not replace the manual code-review gate.
 
 The owned `.github/workflows/codeql.yml` is the active CodeQL publisher; managed
 default setup is disabled. `CODEQL_ADVANCED_UPLOAD=true` enables publication;
@@ -241,7 +241,7 @@ for source/coverage/findings comparisons, retained limitations and recovery.
 
 GitHub's native Copilot code review is also enabled as a repository ruleset for
 pull requests targeting `main`. It is not a workflow file, is not a required
-check, and does not replace the manual `/code-review` gate.
+check, and does not replace the manual code-review gate.
 
 PR CI and the macOS listener proof cancel superseded PR runs. The proof
 also cancels superseded main-push runs; its platform coverage is unchanged.

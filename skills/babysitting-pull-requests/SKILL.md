@@ -163,7 +163,7 @@ substantial change.
 
 For a substantial feedback-driven change touching `apps/desktop/` or
 `crates/orkworksd/`, also rerun the repository's mandatory manual review on the
-new head with `/code-review low`, escalating the effort only under the review
+new head at low effort (native `/code-review` if available, else `requesting-code-review`), escalating the effort only under the review
 gate's documented risk or size conditions. Automated Codex, Copilot, and
 custom-workflow reviews do not replace that manual gate. Docs-only changes do
 not need this code-review rerun.

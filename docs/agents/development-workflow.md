@@ -215,9 +215,9 @@ ownership and isolation.
 
 **Don't stack commits on branches you don't own.** This rule exists to prevent two writers on one branch: an agent silently adding commits to a branch another agent or person is actively working on causes lost work, confusing history, and clobbered checkouts. It is not a ban on landing legitimate changes — if the branch owner explicitly asks you to push to their branch (e.g. applying review fixes to their PR), do so. Absent that permission: if the primary checkout is on a branch someone else created, do not add commits to it — open a worktree on your own branch instead. If you find yourself on a foreign branch in a worktree, stop and create a new one.
 
-**Every change requires a branch + PR.** This includes docs-only changes (`docs/`, `specs/`, ADRs, `README.md`, `AGENTS.md`, `CLAUDE.md`, and other `*.md` outside `apps/`/`crates/`) and trivial code fixes under ~20 lines (typos, comment edits, single-line config tweaks). There are no direct-to-`main` pushes. Branch protection requires one approving review plus the required status checks for all PRs; GitHub blocks self-approval, and this repo has a single maintainer, so `enforce_admins` is disabled and the maintainer lands PRs via explicit admin override (`gh pr merge --admin`) — a deliberate, per-merge act, not a general exemption (policy decision, 2026-08-30). Required status checks still gate non-admin actors, and `main-ci.yml` re-validates affected product surfaces on `main` after merges, with full daily, manual and release validation. The `/code-review` gate below still applies only to PRs touching code, not to docs-only PRs.
+**Every change requires a branch + PR.** This includes docs-only changes (`docs/`, `specs/`, ADRs, `README.md`, `AGENTS.md`, `CLAUDE.md`, and other `*.md` outside `apps/`/`crates/`) and trivial code fixes under ~20 lines (typos, comment edits, single-line config tweaks). There are no direct-to-`main` pushes. Branch protection requires one approving review plus the required status checks for all PRs; GitHub blocks self-approval, and this repo has a single maintainer, so `enforce_admins` is disabled and the maintainer lands PRs via explicit admin override (`gh pr merge --admin`) — a deliberate, per-merge act, not a general exemption (policy decision, 2026-08-30). Required status checks still gate non-admin actors, and `main-ci.yml` re-validates affected product surfaces on `main` after merges, with full daily, manual and release validation. The code-review gate below still applies only to PRs touching code, not to docs-only PRs.
 
-**Single-maintainer review and merge handoff:** GitHub rejects approval from the PR author; do not spend time retrying `gh pr review --approve` from the author account. If you are not the repository maintainer, request an approving review and stop at that external gate. If you are the maintainer of this single-maintainer repository, wait for every required status check to pass and complete the applicable `/code-review low` gate, then use the explicit, per-PR admin path:
+**Single-maintainer review and merge handoff:** GitHub rejects approval from the PR author; do not spend time retrying `gh pr review --approve` from the author account. If you are not the repository maintainer, request an approving review and stop at that external gate. If you are the maintainer of this single-maintainer repository, wait for every required status check to pass and complete the applicable code-review gate (low effort), then use the explicit, per-PR admin path:
 
 ```bash
 gh pr merge <PR_NUMBER> --squash --admin
@@ -227,7 +227,7 @@ The admin override is the documented recovery for the impossible self-approval c
 
 **One PR per logical unit of work.** A burst of 5–10 small commits in a few minutes that share a feature name is one PR, not ten commits on main. Squash or rebase locally before opening it.
 
-**Review gate:** PRs that touch code under `apps/desktop/` or `crates/orkworksd/` must receive a completed `/code-review <effort>` before merge. The review may run in the current session or a separate remote Codex session. Always use an explicit effort argument — **`/code-review low` is the default and the expected case**: a diff-scoped pass over the changed lines only, no repo-wide exploration, reporting only findings that would change the diff. Escalate to medium effort or higher only for bigger or riskier changes: cross-cutting architecture/runtime work, concurrency or lifecycle changes, protocol/schema/migration changes, security-sensitive work, or unusually large diffs (roughly more than 8 code files or 500 lines); if a PR grows into that territory, prefer splitting it over escalating the review. For a remote-session review to satisfy the gate, record the reviewed code head SHA, effort, and findings disposition in the PR description or a linked review artifact. The review must cover the current code diff. A later code change requires a fresh review; docs-only commits do not invalidate the review when the code diff is unchanged. Address findings or note why each is intentional in the PR description. `pr-review.yml` (see "CI routing" above) posts an automated first-pass comment on the same escalation-sized PRs; treat it as a convenience heads-up, not a substitute for `/code-review`. GitHub's native Copilot code review (also configured under "CI routing") may post a second, independent review comment on PRs into `main`; it is likewise a heads-up, not a substitute for `/code-review`.
+<a id="review-gate"></a>**Review gate:** PRs that touch code under `apps/desktop/` or `crates/orkworksd/` must receive a completed code review of the current code diff before merge. The gate is the review, not a particular command; no harness's slash command is required. Satisfy it with the first available of: (1) the harness's native review command when it has one and it works (for example Claude Code `/code-review <effort>`); (2) the `requesting-code-review` skill, which dispatches a fresh-context `code-reviewer` role or subagent in the current session; (3) a separate review-only session the user starts (it must not edit, commit, or push). If a native command reports unavailable, do not retry or stop — fall back to (2). Always state an explicit effort — **`low` is the default and the expected case**: a diff-scoped pass over the changed lines only, no repo-wide exploration, reporting only findings that would change the diff. Escalate to `medium` effort or higher only for bigger or riskier changes: cross-cutting architecture/runtime work, concurrency or lifecycle changes, protocol/schema/migration changes, security-sensitive work, or unusually large diffs (roughly more than 8 code files or 500 lines); if a PR grows into that territory, prefer splitting it over escalating the review. Whatever the method, record the method, reviewed code head SHA, effort, and findings disposition in the PR description or a linked review artifact. The review must cover the current code diff. A later code change requires a fresh review; docs-only commits do not invalidate the review when the code diff is unchanged. Address findings or note why each is intentional in the PR description. `pr-review.yml` (see "CI routing" above) posts an automated first-pass comment on the same escalation-sized PRs; treat it as a convenience heads-up, not a substitute for the code-review gate. GitHub's native Copilot code review (also configured under "CI routing") may post a second, independent review comment on PRs into `main`; it is likewise a heads-up, not a substitute for the gate.
 
 **Squash-merge by default.** Preserve multiple commits only when the history tells a story worth keeping (e.g. a refactor followed by a focused fix on top).
 
@@ -268,24 +268,25 @@ Because parallel agents each see only their own worktree, none of them individua
 
 ### Check native review availability
 
+Slash commands such as `/code-review` exist only in some harnesses, so they
+are an optional route to the [review gate](#review-gate), never a prerequisite.
 When starting a code task expected to touch `apps/desktop/` or
-`crates/orkworksd/`, check whether the current interface exposes
-`/code-review`. Reuse its command inventory or a successful invocation in
-this session. Recheck after a capability failure or a change of interface.
-If the command is unavailable or unconfirmed, tell the owner before PR
-handoff and plan for the owner to start a remote Codex session for review
-only.
+`crates/orkworksd/`, pick the route once and reuse it for the session: use the
+native command only if the interface lists it or a call already succeeded here.
+If it is absent, errors as unknown or unavailable, or is unconfirmed, do not stop
+or wait on the owner. Run the `requesting-code-review` skill (fresh-context
+`code-reviewer` role) on the current code diff at the same effort.
 
-Give the reviewer the PR URL, its current head SHA, the code scope, and the
-requested `/code-review <effort>`. Verify that the returned review covers
-the current PR code diff. If a later change alters that diff, obtain a fresh
-review before merging.
+Give any reviewer the PR URL, its current head SHA, the code scope, and the
+requested effort. Verify that the returned review covers the current PR code
+diff. If a later change alters that diff, obtain a fresh review before merging.
 
-Use the PR's Code review section to record why a review is pending and the
-owner's decision to wait, authorize a bounded retry, or use an already
-permitted review path. When the required review completes, record the
-reviewed code SHA, effort, and findings disposition there or link the review
-artifact. Apply the existing review gate before merging.
+Record the method, reviewed code SHA, effort, and findings disposition in the
+PR's Code review section, or link the artifact. Escalate to the owner only
+when no route can complete the review (for example the fallback is also blocked
+by quota or permissions); then record why it is pending and the owner's decision
+to wait, authorize a bounded retry, or use another permitted path. Apply the
+existing review gate before merging.
 
 ### When worktree reporting fails
 

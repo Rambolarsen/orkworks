@@ -34,14 +34,15 @@ authorization; do not reset the budget merely because a new turn begins.
 Still require ownership or explicit authorization before modifying the PR
 branch, and preserve the PR's shared feedback-cycle budget.
 
-For tasks expected to touch desktop or Rust code, check
-[native review availability](../../docs/agents/development-workflow.md#check-native-review-availability)
-during task preflight. Flag an unavailable or unconfirmed command before PR handoff.
+For tasks expected to touch desktop or Rust code, choose a
+[review route](../../docs/agents/development-workflow.md#check-native-review-availability)
+during task preflight. If a native `/code-review` command is unavailable or
+unconfirmed, plan on `requesting-code-review` instead of waiting.
 
 Do not launch another coding harness from an active session. The user may
 start a separate remote Codex session for review only; it must not edit, commit,
 or push. Give it the PR and current code head, and have it return a completed
-`/code-review <effort>` result that identifies the reviewed code SHA, effort,
+review result that identifies the reviewed code SHA, effort,
 findings, and dispositions. Record or link that evidence in the PR description.
 The owning session must verify that the reviewed code diff matches the current
 code diff. A later code change needs a fresh review; a docs-only follow-up does
@@ -60,8 +61,9 @@ and report the owned task worktree before editing. Reuse an existing checkout
 only if clean and permitted by its ownership and managed-worktree rules.
 Parallel independent tasks require separate sessions and isolated worktrees.
 Orchestrated tasks remain bound to their approved plan and ownership rules.
-When review is required, use the repository's explicit
-`/code-review <effort>` gate in this session or verify the user-started
+When review is required, use the repository's
+[review gate](../../docs/agents/development-workflow.md#review-gate) (native command if
+it works, else `requesting-code-review`) in this session or verify the user-started
 remote Codex review as described above.
 
 ## Preflight: establish task ownership

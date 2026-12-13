@@ -15,15 +15,16 @@
 
 ## Code review
 
-<!-- AGENTS.md requires a completed `/code-review <effort>` before merge for
-     any PR touching apps/desktop/ or crates/orkworksd/. It may run in this
-     session or a separate remote Codex session. Always pass an explicit effort:
-     /code-review low is the default and expected (diff-scoped, no repo-wide
-     exploration). Record the reviewed code head SHA, effort, and findings
-     disposition here or link the review artifact. If native review is
-     unavailable or unconfirmed, record why review is pending and the owner's
-     decision to wait, authorize a bounded retry, or use a permitted review
-     path. A later code
+<!-- AGENTS.md requires a completed code review before merge for any PR
+     touching apps/desktop/ or crates/orkworksd/. The gate is the review, not a
+     specific command: use the harness's native command if it works (e.g.
+     /code-review low), else the requesting-code-review skill, or a user-started
+     review-only session. Always state an explicit effort: low is the default and
+     expected (diff-scoped, no repo-wide exploration). Record the method, reviewed
+     code head SHA, effort, and findings disposition here or link the review
+     artifact. Only if no route can complete the review, record why it is pending
+     and the owner's decision to wait, authorize a bounded retry, or use a
+     permitted path. A later code
      change requires a fresh review; docs-only commits do not invalidate it
      when the code diff is unchanged. Escalate to medium effort or higher only for
      bigger/riskier changes such as architecture/runtime, concurrency/lifecycle,
