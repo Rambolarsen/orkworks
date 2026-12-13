@@ -645,10 +645,14 @@ test("titlebar icon is decorative beside the visible application name", () => {
   assert.match(app, /className="titlebar-icon"[^>]*alt=""/);
 });
 
-test("Actions toolbar button accessible name contains its visible text", () => {
+test("Actions toolbar button takes its name from content and keeps counts in the description", () => {
   const shell = readFileSync(new URL("../src/components/ApplicationShell.tsx", import.meta.url), "utf8");
   const button = /<button[^>]*data-shell-command="actions"[\s\S]*?<\/button>/.exec(shell)?.[0] ?? "";
   assert.ok(button, "Actions button is present");
-  // WCAG 2.5.3: the visible counts must be part of the accessible name.
-  assert.match(button, /aria-label=\{`Actions Attention \$\{actionsModel\.sessionCountValue\} Recommendations \$\{actionsModel\.recommendationCountValue\}`\}/);
+  // An explicit aria-label trips axe label-content-name-mismatch whenever the visible
+  // text includes the counts (verified in the real shell fixture, #3413); the name comes
+  // from the "Actions" content and the aria-hidden counts live in aria-description.
+  assert.doesNotMatch(button, /aria-label=/);
+  assert.match(button, /aria-description=\{`\$\{actionsModel\.sessionCountLabel\}; \$\{actionsModel\.recommendationCountLabel\}`\}/);
+  assert.match(button, /<span data-actions-counts aria-hidden="true">/);
 });
