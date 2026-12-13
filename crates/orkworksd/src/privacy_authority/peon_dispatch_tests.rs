@@ -19,7 +19,7 @@ use std::{
     io::{Read, Write},
     net::TcpListener,
     path::Path,
-    process::Command,
+    process::{Command, Output},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc, Mutex,
@@ -290,7 +290,7 @@ fn configure_ollama(state: &AppState, origin: &str, model: &str, enabled: bool) 
         });
 }
 
-fn run_proxy_free_child(test_name: &str, extra_env: &[(&str, &str)]) {
+fn run_proxy_free_child(test_name: &str, extra_env: &[(&str, &str)]) -> Output {
     let mut cmd = Command::new(std::env::current_exe().unwrap());
     cmd.arg("--exact")
         .arg(test_name)
@@ -319,6 +319,7 @@ fn run_proxy_free_child(test_name: &str, extra_env: &[(&str, &str)]) {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+    output
 }
 
 #[test]
@@ -1057,32 +1058,77 @@ fn peon_capture_access_child() {
 
 #[test]
 fn peon_runtime_capture_binds_prepared_attempt_and_exact_grant() {
-    run_proxy_free_child(
+    let output = run_proxy_free_child(
         "privacy_authority::peon_dispatch_tests::peon_runtime_capture_binding_child",
         &[],
     );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("synthetic Peon log sink active"));
+    assert_no_capture_markers(&output.stdout, &[CAPTURE_CUSTODY_ROW], "sidecar stdout");
+    assert_no_capture_markers(&output.stderr, &[CAPTURE_CUSTODY_ROW], "sidecar stderr");
+}
+
+const CAPTURE_CUSTODY_ROW: &str = "Synthetic Peon custody fixture pebble 49f2d7c0";
+
+fn assert_no_capture_markers(bytes: &[u8], markers: &[&str], surface: &str) {
+    for marker in markers {
+        assert!(
+            !bytes
+                .windows(marker.len())
+                .any(|window| window == marker.as_bytes()),
+            "synthetic capture marker escaped into {surface}",
+        );
+    }
+}
+
+fn assert_no_capture_files(root: &Path, markers: &[&str]) -> usize {
+    let mut files = 0;
+    for entry in std::fs::read_dir(root).unwrap() {
+        let entry = entry.unwrap();
+        let kind = entry.file_type().unwrap();
+        let path = entry.path();
+        let label = path.to_string_lossy();
+        assert_no_capture_markers(label.as_bytes(), markers, "fixture path");
+        if kind.is_dir() {
+            files += assert_no_capture_files(&path, markers);
+        } else if kind.is_file() {
+            let bytes = std::fs::read(&path).unwrap();
+            assert_no_capture_markers(&bytes, markers, &label);
+            files += 1;
+        }
+    }
+    files
 }
 
 #[test]
 #[ignore = "child only: synthetic runtime capture binding"]
 fn peon_runtime_capture_binding_child() {
     use crate::peon_evaluation_capture::{Status, Unavailable};
+    tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::DEBUG)
+        .with_writer(std::io::stderr)
+        .try_init()
+        .unwrap();
+    tracing::info!("synthetic Peon log sink active");
+    let dir = tempfile::tempdir().unwrap();
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .unwrap();
-    rt.block_on(async {
+    let alias = rt.block_on(async {
         let server = LoopbackOllama::start(
             r#"{"observedStatus":"working","confidence":0.9,"workflowObservations":[{"kind":"repetition","description":"Repeated unchanged check","evidence":"cargo test repeated without changes","reportedImpact":"medium","confidence":0.8}]}"#.into(),
             None,
         );
-        let dir = tempfile::tempdir().unwrap();
         let (state, store) = setup_adopted_state(dir.path(), &server.origin, "qwen-peon");
         let binding = PreparedPeonRoute::capture(&state).unwrap().binding().unwrap();
         store.approve(None, binding.clone()).unwrap();
         let grant = store.capture(&binding).unwrap().unwrap();
         let sid = "capture-runtime-1";
-        let rows = ["cargo test repeated without changes", "no files changed"];
+        let rows = [
+            "cargo test repeated without changes",
+            "no files changed",
+            CAPTURE_CUSTODY_ROW,
+        ];
         insert_test_session(&state, sid, "active", &rows);
         let scope = runtime_capture_scope(&state, sid, grant);
         let id = state.peon.evaluation_capture.arm_for_tests(scope.clone(), 0).unwrap();
@@ -1094,6 +1140,14 @@ fn peon_runtime_capture_binding_child() {
         assert_eq!(packet["payload"]["preparedRows"], serde_json::json!(rows));
         assert_eq!(packet["payload"]["promptSha256"], hex::encode(server.prompt_sha256.lock().unwrap().unwrap()));
         assert_eq!(packet["payload"]["parsedCandidates"][0]["evidence"], rows[0]);
+        let alias = packet["payload"]["captureAlias"].as_str().unwrap();
+        assert!(uuid::Uuid::parse_str(alias).is_ok());
+        let markers = [CAPTURE_CUSTODY_ROW, alias];
+        let diagnostics = serde_json::to_vec(&state.peon.diagnostics.read().unwrap()[sid].snapshot)
+            .unwrap();
+        assert_no_capture_markers(&diagnostics, &markers, "Peon diagnostic snapshot");
+        assert!(assert_no_capture_files(dir.path(), &markers) > 0);
+
         assert!(crate::session_application::SessionApplication::new(state.clone())
             .transition_session_status(sid, Some(scope.runtime.run_generation), "ended").await);
         assert_eq!(state.sessions.lock().unwrap()[sid].info.lifecycle_phase, "ending");
@@ -1124,7 +1178,10 @@ fn peon_runtime_capture_binding_child() {
         assert_eq!(server.hits(), 2, "blocked capture must not dispatch or retry");
         assert_eq!(state.peon.evaluation_capture.status(&scope, id), Ok(Status::Unavailable(Unavailable::DispatchUnavailable)));
         assert!(state.peon.evaluation_capture.preview(&scope, id).is_err());
+        alias.to_owned()
     });
+    drop(rt);
+    assert!(assert_no_capture_files(dir.path(), &[CAPTURE_CUSTODY_ROW, &alias]) > 0);
 }
 
 #[test]
