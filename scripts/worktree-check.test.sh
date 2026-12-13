@@ -161,4 +161,18 @@ assert_lookups ''
 assert_candidates
 assert_contains 'stale, open PR status unknown'
 assert_omits 'no open PR'
+# --current: itemize only the invoking worktree, summarize the others.
+run_check absent --current
+assert_omits 'stale ('
+assert_omits 'tip already contained'
+assert_contains 'other worktree(s) need a decision'
+assert_omits 'This worktree needs a decision'
+
+(cd "$fixture/stale" && WORKTREE_TEST_PR=absent bash "$hook" --current) > "$fixture/current-out"
+output="$(cat "$fixture/current-out")"
+assert_contains 'This worktree needs a decision'
+assert_contains "stale ($fixture/stale): "
+assert_omits 'fresh ('
+assert_contains 'other worktree(s) need a decision'
+
 printf 'Worktree check fixtures passed.\n'
