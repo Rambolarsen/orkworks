@@ -750,9 +750,52 @@ fn write_configuration(store: &Connection) -> super::Result<publication::Journal
     )
 }
 
+enum Recovery {
+    RolledBack,
+    Committed,
+}
+
+const CHILD_EPOCH: &str = "ORKWORKS_TEST_HIERARCHY_COMMIT_EPOCH";
+
+fn commit_child_store() -> Option<Connection> {
+    let epoch = std::env::var_os(CHILD_EPOCH)?;
+    let path = std::path::Path::new("rollback.sqlite");
+    assert!(path.is_file());
+    let store = Connection::open(path, "workspace-1").unwrap();
+    assert_eq!(store.unavailable_reason(), None);
+    assert_eq!(epoch.to_str(), Some(store.epoch()));
+    Some(store)
+}
+
+fn run_commit_child(path: &std::path::Path, epoch: &str, test: &str, exit_code: i32) {
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("--exact")
+        .arg(format!(
+            "taskmaster::hierarchy_storage::mechanics::tests::{test}"
+        ))
+        .arg("--nocapture")
+        .current_dir(path.parent().unwrap())
+        .env(CHILD_EPOCH, epoch)
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            child.wait().unwrap();
+            panic!("timed out waiting for SQLite child process");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    assert_eq!(status.code(), Some(exit_code));
+}
+
 #[test]
 fn mid_command_failure_rolls_back_every_row() {
-    check_configuration_rollback(|store, _| {
+    check_configuration_recovery(Recovery::RolledBack, |store, _| {
         super::connection::arm_test_seam();
         let result = write_configuration(&store);
         super::connection::disarm_test_seam();
@@ -762,15 +805,8 @@ fn mid_command_failure_rolls_back_every_row() {
 
 #[test]
 fn process_exit_during_commit_recovers_spilled_pages() {
-    const CHILD_EPOCH: &str = "ORKWORKS_TEST_HIERARCHY_COMMIT_EPOCH";
     const EXIT_AT_COMMIT: i32 = 73;
-    if let Some(epoch) = std::env::var_os(CHILD_EPOCH) {
-        // Only the child opens the parent's existing disposable store.
-        let path = std::path::Path::new("rollback.sqlite");
-        assert!(path.is_file());
-        let store = Connection::open(path, "workspace-1").unwrap();
-        assert_eq!(store.unavailable_reason(), None);
-        assert_eq!(epoch.to_str(), Some(store.epoch()));
+    if let Some(store) = commit_child_store() {
         {
             let db = store.raw();
             db.execute_batch("PRAGMA cache_size=1; PRAGMA cache_spill=ON;")
@@ -782,32 +818,18 @@ fn process_exit_during_commit_recovers_spilled_pages() {
         panic!("SQLite did not invoke the commit hook");
     }
 
-    check_configuration_rollback(|store, path| {
+    check_configuration_recovery(Recovery::RolledBack, |store, path| {
         let epoch = store.epoch().to_owned();
         drop(store);
         let original = store_bytes(path);
         let journal = path.with_extension("sqlite-journal");
         assert!(!journal.exists());
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-            .arg("--exact")
-            .arg("taskmaster::hierarchy_storage::mechanics::tests::process_exit_during_commit_recovers_spilled_pages")
-            .arg("--nocapture")
-            .current_dir(path.parent().unwrap())
-            .env(CHILD_EPOCH, epoch)
-            .spawn().unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-        let status = loop {
-            if let Some(status) = child.try_wait().unwrap() {
-                break status;
-            }
-            if std::time::Instant::now() >= deadline {
-                let _ = child.kill();
-                child.wait().unwrap();
-                panic!("timed out waiting for SQLite commit hook");
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        };
-        assert_eq!(status.code(), Some(EXIT_AT_COMMIT));
+        run_commit_child(
+            path,
+            &epoch,
+            "process_exit_during_commit_recovers_spilled_pages",
+            EXIT_AT_COMMIT,
+        );
         // A journal alone could mean that every change was still in memory.
         assert!(journal.metadata().unwrap().len() > 0);
         assert!(
@@ -817,7 +839,31 @@ fn process_exit_during_commit_recovers_spilled_pages() {
     });
 }
 
-fn check_configuration_rollback(interrupt: impl FnOnce(Connection, &std::path::Path)) {
+#[test]
+fn process_exit_after_commit_preserves_one_write_on_retry() {
+    const EXIT_AFTER_COMMIT: i32 = 74;
+    if let Some(store) = commit_child_store() {
+        // Lose the result without closing the connection or sending a CommitRef.
+        write_configuration(&store).unwrap();
+        std::process::exit(EXIT_AFTER_COMMIT);
+    }
+
+    check_configuration_recovery(Recovery::Committed, |store, path| {
+        let epoch = store.epoch().to_owned();
+        drop(store);
+        run_commit_child(
+            path,
+            &epoch,
+            "process_exit_after_commit_preserves_one_write_on_retry",
+            EXIT_AFTER_COMMIT,
+        );
+    });
+}
+
+fn check_configuration_recovery(
+    recovery: Recovery,
+    interrupt: impl FnOnce(Connection, &std::path::Path),
+) {
     let (_root, path, store) = fresh_store("rollback.sqlite");
     establish_pool(&store);
     let prior = journal_golden(&store, ObjectKind::Plan, "worker-plan").commit();
@@ -843,15 +889,24 @@ fn check_configuration_rollback(interrupt: impl FnOnce(Connection, &std::path::P
     interrupt(store, &path);
     let store = reopen();
     assert!(!path.with_extension("sqlite-journal").exists());
-    assert_eq!(store.find_row("objects", &target.key).unwrap(), None);
-    assert_eq!(quotas(&store), charges);
-    assert_eq!(store.read_latest().unwrap(), header);
-    assert_eq!(journal_proofs(&store), proofs);
+    let (store, committed) = match recovery {
+        Recovery::RolledBack => {
+            assert_eq!(store.find_row("objects", &target.key).unwrap(), None);
+            assert_eq!(quotas(&store), charges);
+            assert_eq!(store.read_latest().unwrap(), header);
+            assert_eq!(journal_proofs(&store), proofs);
 
-    // Commit the identical operation and check its effects after a second reopen.
-    let committed = write_configuration(&store).unwrap().commit();
-    drop(store);
-    let store = reopen();
+            // After a rollback, the same command must still commit normally.
+            let committed = write_configuration(&store).unwrap().commit();
+            drop(store);
+            (reopen(), committed)
+        }
+        Recovery::Committed => {
+            // Establish the outcome from storage before retry can mask a lost write.
+            let recovered = rows::commit_ref(&store.read_latest().unwrap()).unwrap();
+            (store, recovered)
+        }
+    };
     let latest = rows::commit_ref_value(&committed);
     assert_eq!(committed.sequence, prior.sequence + 1);
     assert_eq!(store.read_latest().unwrap(), latest);
@@ -862,7 +917,7 @@ fn check_configuration_rollback(interrupt: impl FnOnce(Connection, &std::path::P
     expected["lastCommit"] = latest.clone();
     assert_eq!(
         store.find_row("objects", &target.key).unwrap(),
-        Some(expected)
+        Some(expected.clone())
     );
     for (before, after) in charges.iter().zip(quotas(&store)) {
         let used = rows::counter(&before["used"], false).unwrap() + charge as u64;
@@ -879,6 +934,22 @@ fn check_configuration_rollback(interrupt: impl FnOnce(Connection, &std::path::P
     assert_eq!(digest, &committed.change_digest);
     let manifest: Value = serde_json::from_slice(manifest).unwrap();
     assert_eq!(manifest["predecessor"], header);
+
+    if matches!(recovery, Recovery::Committed) {
+        // No intervening command: the mechanical journal returns the current head.
+        let recovered_charges = quotas(&store);
+        let retry = write_configuration(&store).unwrap().commit();
+        assert_eq!(retry, committed);
+        drop(store);
+        let store = reopen();
+        assert_eq!(store.read_latest().unwrap(), latest);
+        assert_eq!(
+            store.find_row("objects", &target.key).unwrap(),
+            Some(expected)
+        );
+        assert_eq!(quotas(&store), recovered_charges);
+        assert_eq!(journal_proofs(&store), history);
+    }
 }
 
 #[test]

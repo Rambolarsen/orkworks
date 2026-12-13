@@ -480,6 +480,18 @@ The hook runs before SQLite completes the commit. This case cannot establish
 the outcome of interruption at a later sync or journal deletion, power-loss
 durability or first-report publication.
 
+The [#3374 test](https://github.com/Rambolarsen/orkworks/issues/3374)
+covers the other side of commit. The child exits after the configuration
+write succeeds, without returning its commit reference. Before retrying,
+the parent reopens the same epoch and verifies the exact object, both
+quota charges and one new proof extending the original history. It then
+repeats the identical write and checks the returned commit reference.
+A second reopen must show the same header, object, quotas and proofs.
+
+No other write intervenes. The test journal returns its current head for
+an identical object. This case cannot establish historical receipt lookup
+after a later commit, authority to retry a report or power-loss durability.
+
 ### Classifying a storage outcome
 
 The fixture maps a failed commit to `physical database`. In the locked
