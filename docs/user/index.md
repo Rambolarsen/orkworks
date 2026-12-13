@@ -5,6 +5,7 @@ Onboarding, coding tools, sessions, updates, and Taskmaster guides.
 ## Documents
 
 - [Bring your coding tools](coding-tools.md) — User guide to bring your coding tools in OrkWorks.
+- [Try Freehand in an offline workspace](freehand-offline.md) — Set up the experimental Freehand fixture on Apple Silicon.
 - [Try OrkWorks](getting-started.md) — User guide to try OrkWorks in OrkWorks.
 - [Inspect local data and handle privacy requests](privacy-requests.md) — Supported local inspection, retrieval, deletion, and operator procedures for individual privacy requests in OrkWorks.
 - [Follow your sessions](sessions.md) — User guide to follow your sessions in OrkWorks.

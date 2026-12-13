@@ -1309,6 +1309,28 @@ Sessions should be prioritized:
 - initial prompt/instruction injection or display
 - small compiled bindings only for verified tool-specific protocols
 
+
+##### Experimental offline Freehand starter kit
+
+Apple Silicon users can opt into a source-built Freehand fixture from a
+disposable OrkWorks profile. The starter kit uses the existing custom
+command template and includes a reproducible image recipe, a launcher, an
+example configuration and setup and removal instructions. It exercises
+Freehand against a synthetic Git repo and a loopback provider fixture.
+
+The launcher requires a locally built, pinned Linux arm64 image and a
+rootless Podman connection. It uses an explicit environment, an unprivileged
+guest user, a read-only root filesystem and a temporary writable directory.
+The guest has loopback networking and receives no host mounts or account
+credentials. Image builds are separate from session launch. Closing the
+session must stop the guest within a bounded interval.
+
+The custom definition supports launch and terminal label resets. Resume,
+native observation, capacity and model-provider features remain outside
+this kit. Real workspaces and live inference require separate scope approval.
+A clean setup must reproduce the exact fixture edit and verify guest exit
+after OrkWorks Close. [Freehand scope and evidence](https://github.com/Rambolarsen/orkworks/issues/3216#issuecomment-7668925995)
+
 #### Usage-limit awareness
 
 Retain existing session usage-limit detection, reset hints, and provider

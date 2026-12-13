@@ -1,0 +1,9 @@
+# Linux arm64 manifests for uv 0.13.15 and Python 3.12 (Debian Bookworm).
+FROM ghcr.io/astral-sh/uv@sha256:eef059c54a56c7d7bb7889c1850aa052a70479730528956116ea82f6cfff02fc AS uv
+FROM docker.io/library/python@sha256:2d10a03cf0a4085327dc68c5e754cca793fef888836d45bc559623fbafe474ad
+COPY --from=uv /uv /usr/local/bin/uv
+ADD freehand.tar /opt/freehand/
+WORKDIR /opt/freehand
+ENV UV_PYTHON_DOWNLOADS=never
+RUN git --version && uv sync --locked --no-dev --no-install-project --no-build --python /usr/local/bin/python3
+COPY guest.py edit_fixture.py /opt/orkworks-fixture/
