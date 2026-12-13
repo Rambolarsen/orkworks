@@ -133,10 +133,11 @@ fn execute(
         pause.wait(());
     }
     let input = std::mem::take(&mut work.prepared.prompt).into_bytes();
-    let mut pipes = match NativePipes::new(input, MAX_CLI_STDOUT_BYTES, MAX_CLI_STDERR_BYTES) {
-        Ok(pipes) => pipes,
-        Err(error) => return native_failure("create Brain candidate pipes", error),
-    };
+    let mut pipes =
+        match NativePipes::new_isolated(input, MAX_CLI_STDOUT_BYTES, MAX_CLI_STDERR_BYTES) {
+            Ok(pipes) => pipes,
+            Err(error) => return native_failure("create Brain candidate pipes", error),
+        };
 
     let active = &work.custody.active;
     let privacy = &work.privacy;
@@ -163,11 +164,16 @@ fn execute(
                     // the admission closure without unwinding its shared locks.
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         check_start(control.cancelled, result.is_closed(), deadline)?;
-                        child = Some(
-                            NativeProcess::create(&launch, pipes.child_handles()).map_err(
-                                |error| native_failure("create suspended Brain candidate", error),
-                            )?,
-                        );
+                        child = Some(NativeProcess::new().map_err(|error| {
+                            native_failure("create Brain candidate Job", error)
+                        })?);
+                        child
+                            .as_mut()
+                            .unwrap()
+                            .spawn_isolated(&launch, pipes.child_handles(), |_, _| Ok(()))
+                            .map_err(|error| {
+                                native_failure("create suspended Brain candidate", error)
+                            })?;
                         pipes.close_child_ends();
                         assert!(
                             !hooks.panic_after_create,
@@ -256,6 +262,7 @@ fn settle(
     let mut output = None;
     let mut streams_settled = false;
     let mut termination_sent = false;
+    let mut helper_settled = false;
     loop {
         if failure.is_none() {
             failure = check_start(active.is_cancelled(), result.is_closed(), deadline).err();
@@ -277,6 +284,16 @@ fn settle(
                 Err(error) => {
                     failure
                         .get_or_insert_with(|| native_failure("wait for Brain candidate", error));
+                }
+            }
+        }
+        if !helper_settled {
+            match child.reap_helper() {
+                Ok(settled) => helper_settled = settled,
+                Err(error) => {
+                    failure.get_or_insert_with(|| {
+                        native_failure("reap Brain candidate helper", error)
+                    });
                 }
             }
         }
@@ -342,7 +359,9 @@ fn settle(
             }
         }
 
-        if let (Some(exit_code), Some(0), true) = (exit_code, job_count, streams_settled) {
+        if let (Some(exit_code), Some(0), true, true) =
+            (exit_code, job_count, streams_settled, helper_settled)
+        {
             if let Some(settled) = hooks.settled.take() {
                 let _ = settled.send((exit_code, 0));
             }

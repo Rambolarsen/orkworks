@@ -570,3 +570,27 @@ unrestricted launches in the same parent and a positive test of that
 decision. The fixture leaves the shipped route outside this experiment.
 [Scoped claim](https://github.com/Rambolarsen/orkworks/issues/2173#issuecomment-7667474807)
 [Windows handle inheritance discussion](https://devblogs.microsoft.com/oldnewthing/20200306-00/?p=103538)
+
+### Approved Windows launch isolation fixture
+
+The owner approved test-only Windows x64 qualification of a suspended
+helper for each Brain launch. All original pipe handles in the sidecar
+are non-inheritable. Only the suspended helper holds temporary
+inheritable copies. The sidecar creates the worker with the helper as
+its Windows parent and an exact three-handle allowlist. This preserves
+isolation even when another sidecar launch uses broad inheritance. The
+alternative, routing every launch through explicit allowlists, would
+also require control over dependency launch sites.
+
+The sidecar owns one private kill-on-close Job. The helper enters it at
+creation and never resumes. A worker starts suspended with verified Job
+membership. The owner terminates the helper through its original kernel
+handle and observes its exit before resuming the worker. A partial launch
+retains the Job, all original process handles, and stream state until
+settlement. Runtime activation, adoption and normal application shutdown
+remain separately gated.
+
+Qualify EOF during an unrelated live launch, the existing candidate
+failure and publication cases, and abrupt shutdown of a disposable test
+owner. [Implementation plan](../plans/2026-12-13-brain-windows-launch-isolation.md)
+· [Scoped claim](https://github.com/Rambolarsen/orkworks/issues/2173#issuecomment-7668277526)

@@ -140,6 +140,36 @@ impl ProcessJob {
     }
 
     #[cfg(all(test, target_arch = "x86_64"))]
+    pub(crate) fn candidate_handle(&self) -> RawHandle {
+        self.0.as_raw_handle()
+    }
+
+    #[cfg(all(test, target_arch = "x86_64"))]
+    pub(crate) fn verify_candidate_membership(&self, process: &OwnedHandle) -> io::Result<()> {
+        use windows_sys::Win32::System::JobObjects::IsProcessInJob;
+
+        if ASSIGNMENT_FAILURE.with(|failure| failure.get()) {
+            return Err(io::Error::from_raw_os_error(5)); // ERROR_ACCESS_DENIED
+        }
+        let mut member = 0;
+        // SAFETY: both original handles are live, and member is writable.
+        if unsafe {
+            IsProcessInJob(
+                process.as_raw_handle(),
+                self.candidate_handle(),
+                &mut member,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        if member == 0 {
+            return Err(io::Error::other("suspended candidate is outside its Job"));
+        }
+        Ok(())
+    }
+
+    #[cfg(all(test, target_arch = "x86_64"))]
     pub(crate) fn active_processes(&self) -> io::Result<u32> {
         use windows_sys::Win32::System::JobObjects::{
             JobObjectBasicAccountingInformation, QueryInformationJobObject,
