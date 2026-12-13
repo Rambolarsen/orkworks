@@ -1,5 +1,7 @@
 //! Refuse the unqualified profile before inspecting or touching its path.
 
+pub(crate) mod research;
+
 use super::{HierarchyStorageError, Result};
 use std::path::Path;
 

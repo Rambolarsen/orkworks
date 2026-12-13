@@ -1,10 +1,13 @@
-//! Process-local evidence only. A future assignment owner must separately bind a
-//! fresh hierarchy launch generation and enforce the report cutoff.
+//! Process-local admission and original assignment binding. Report authority
+//! and the report cutoff are separate and remain unavailable.
 use super::{
     AppState, CreateWorkspaceContext, SessionInfo, WorkspaceIdentity, WorkspaceLease,
     WorkspaceState,
 };
 use crate::runtime::session_runtime::{RuntimeIdentity, SessionRuntime};
+use crate::taskmaster::hierarchy_storage::connection::research::{
+    ResearchPreparation, VerifiedAssignment,
+};
 use std::sync::{Arc, Weak};
 
 pub(super) struct OriginalSession {
@@ -47,7 +50,6 @@ impl OriginalSession {
 
     /// Point-in-time identity check only. Contention or poison denies the
     /// snapshot. Neither guard escapes into storage or waiter operations.
-    #[cfg_attr(not(test), allow(dead_code))] // Awaiting the durable assignment owner.
     pub(super) fn is_current(&self, state: &AppState) -> bool {
         let Ok(workspace) = state.workspace.try_lock() else {
             return false;
@@ -68,6 +70,49 @@ impl OriginalSession {
                 && !matches!(handle.info.lifecycle_phase.as_str(), "ending" | "ended")
                 && !handle.runtime.commands_closed()
                 && handle.runtime.matches_identity(&self.runtime)
+        })
+    }
+}
+
+// No caller can supply a generation. Consume the admission once, and keep the
+// complete verified member paired with it. This is not a report capability.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) struct BoundLaunch {
+    original: OriginalSession,
+    assignment: VerifiedAssignment,
+    generation: String,
+}
+
+impl BoundLaunch {
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) fn current(&self, state: &AppState) -> Option<(&VerifiedAssignment, &str)> {
+        self.original
+            .is_current(state)
+            .then_some((&self.assignment, self.generation.as_str()))
+    }
+}
+
+impl OriginalSession {
+    // The production store cannot yet supply this proof. Never source it from
+    // ordinary metadata or synthesize it on resume.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) fn bind(
+        self,
+        state: &AppState,
+        proof: Option<ResearchPreparation>,
+    ) -> Option<BoundLaunch> {
+        let assignment = proof?.verify(&self.adoption, &self.lease, &self.id, &self.created_at)?;
+        // Canonical hashing and OS entropy both precede the final owner check.
+        let mut bytes = [0u8; 32];
+        getrandom::fill(&mut bytes).ok()?;
+        let generation = hex::encode(bytes);
+        if !self.is_current(state) {
+            return None;
+        }
+        Some(BoundLaunch {
+            original: self,
+            assignment,
+            generation,
         })
     }
 }
@@ -219,5 +264,86 @@ mod tests {
         };
         let restarted = adopted(dir.path());
         assert!(!original.is_current(&restarted));
+    }
+
+    #[tokio::test]
+    async fn launch_generation_is_fresh_and_fenced_by_the_original_owner() {
+        use crate::taskmaster::hierarchy_storage::connection::research::test_preparation;
+        let dir = tempfile::tempdir().unwrap();
+        let state = adopted(dir.path());
+        let mut previous = None;
+        for _ in 0..2 {
+            let admitted =
+                admit_new_session(state.clone(), git_creation_request(&state), git::detect)
+                    .await
+                    .unwrap();
+            let original = admitted.original.unwrap();
+            let foreign = test_preparation(
+                &original.id,
+                &original.created_at,
+                std::sync::Weak::new(),
+                original.lease.clone(),
+            );
+            assert!(foreign
+                .verify(
+                    &original.adoption,
+                    &original.lease,
+                    &original.id,
+                    &original.created_at
+                )
+                .is_none());
+            let proof = test_preparation(
+                &original.id,
+                &original.created_at,
+                original.adoption.clone(),
+                original.lease.clone(),
+            );
+            let launch = original.bind(&state, Some(proof)).unwrap();
+            let (_, generation) = launch.current(&state).unwrap();
+            assert_eq!(generation.len(), 64);
+            assert!(generation
+                .bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)));
+            assert_ne!(previous.as_deref(), Some(generation));
+            previous = Some(generation.to_owned());
+            let mut sessions = state.sessions.lock().unwrap();
+            sessions
+                .get_mut(&admitted.info.id)
+                .unwrap()
+                .resume_in_progress = true;
+            drop(sessions);
+            assert!(launch.current(&state).is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn missing_proof_or_stale_runtime_cannot_issue_a_generation() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = adopted(dir.path());
+        for stale in [false, true] {
+            let admitted =
+                admit_new_session(state.clone(), git_creation_request(&state), git::detect)
+                    .await
+                    .unwrap();
+            let original = admitted.original.unwrap();
+            let proof = stale.then(|| {
+                state
+                    .sessions
+                    .lock()
+                    .unwrap()
+                    .get_mut(&original.id)
+                    .unwrap()
+                    .runtime
+                    .runtime_instance_id
+                    .push('x');
+                crate::taskmaster::hierarchy_storage::connection::research::test_preparation(
+                    &original.id,
+                    &original.created_at,
+                    original.adoption.clone(),
+                    original.lease.clone(),
+                )
+            });
+            assert!(original.bind(&state, proof).is_none());
+        }
     }
 }
