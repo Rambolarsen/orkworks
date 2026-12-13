@@ -16,7 +16,7 @@ keep guides, decisions, plans, and design history in that format.
 
 ## State
 
-APM project bootstrapped — agent skills, hooks, and plugins are installed via [APM](https://github.com/microsoft/apm) at the repo root. M1 (Electron app shell + Rust sidecar scaffold) is implemented, and the alpha release pipeline now packages desktop artifacts through GitHub Actions + electron-builder. Subsequent milestones are tracked as GitHub issues. The standalone Capacity dashboard is deferred; existing session usage-limit awareness remains in scope while current functionality is stabilized.
+APM project bootstrapped — agent skills, hooks, and plugins are installed via [APM](https://github.com/microsoft/apm) at the repo root. M1 (Electron app shell + Rust sidecar scaffold) is implemented, and the alpha release pipeline now packages desktop artifacts through GitHub Actions + electron-builder. Subsequent milestones are tracked as GitHub issues. The standalone Capacity dashboard is deferred. OrkWorks shows detected usage limits on sessions. The [planned coding tool allowance overview](specs/orkworks-mvp.md#coding-tool-allowance-overview) adds on-demand refresh in Settings.
 
 ## Architecture
 
@@ -111,7 +111,7 @@ orkworks/
 
 - Electron launches Rust sidecar; UI talks to it over localhost HTTP/WebSocket
 - `nodeIntegration: false`, `contextIsolation: true`
-- Desktop UI uses fixed, resizable Sessions, Terminal, and inspector regions; Capacity is a non-Providers stub surface
+- Desktop UI uses fixed, resizable Sessions, Terminal, and inspector regions
 - The retained Review component renders Markdown via `react-markdown`/`remark-gfm`; its new shell destination is deferred to #780
 - Current source builds create agent sessions in the main pane, also used for empty workspaces, with a selected coding tool, optional model override, and optional initial prompt; harness definitions resolve from embedded built-ins plus sparse versioned overrides in `~/.orkworks/harnesses.json`
 - New-session image context supports screenshot paste, file drop, and **Attach images**, with previews and removal. Current source builds support Codex 0.163.0 and newer, Antigravity CLI (`agy`) 1.5.25 and newer, Claude Code (`claude`) 2.1.332 and newer, and OpenCode 2 (`opencode`) 2.4.5 and newer on macOS arm64, and on Windows x64 with fixed local NTFS storage support stable native Codex 0.172.0 and newer and stable native Antigravity CLI (`agy.exe`) 1.5.20 and newer, subject to the installed CLI capability check. Already-running terminal sessions in current source builds also accept dragged local files and pasted clipboard images across all coding tools and shells. [Session attachment requirements](docs/user/sessions.md).
