@@ -543,3 +543,30 @@ pipe ends if that launch allows broad handle inheritance. Serial fixture
 runs bound the current testing environment. Activation still needs an
 isolation design and positive evidence for concurrent unrelated launches.
 [Windows handle inheritance discussion](https://devblogs.microsoft.com/oldnewthing/20200306-00/?p=103538)
+
+### Concurrent handle inheritance witness
+
+The isolated Windows x64 suite compares two unrelated launches during the
+candidate's inheritable pipe setup window. It uses the candidate's real
+`NativePipes` and the same harmless test binary in both cases. The sentinel
+writes a readiness marker and waits for a release file with a deadline.
+Neither sentinel receives candidate data. After the sentinel starts, the
+test closes the original local child endpoints and checks the overlapped
+stdout and stderr reads.
+
+- An ordinary Rust `Command` launch with its own null standard streams
+  can inherit the unrelated candidate pipe writers. The witness requires
+  both reads to remain pending while the sentinel is live and to complete
+  with empty output after it exits.
+- The control uses a separate set of standard handles and the candidate's
+  exact allowlist. The watched pipes reach EOF while the sentinel remains
+  live. The test then waits for the original owned leader and confirms
+  the control Job is empty.
+
+Run the paired witness in the isolated Windows debug and optimized
+suites. This baseline qualifies the effect of the inheritable setup
+window. Production activation requires a separate isolation decision for
+unrestricted launches in the same parent and a positive test of that
+decision. The fixture leaves the shipped route outside this experiment.
+[Scoped claim](https://github.com/Rambolarsen/orkworks/issues/2173#issuecomment-7667474807)
+[Windows handle inheritance discussion](https://devblogs.microsoft.com/oldnewthing/20200306-00/?p=103538)

@@ -416,10 +416,13 @@ impl Drop for PipeIo {
 
 #[cfg(test)]
 mod tests {
+    use super::super::process::{NativeLaunch, NativeProcess};
     use super::NativePipes;
     use std::{
-        fs::File,
+        fs::{self, File},
         io::{self, Read, Write},
+        path::{Path, PathBuf},
+        process::{Child, Command, Stdio},
         thread,
         time::{Duration, Instant},
     };
@@ -489,5 +492,104 @@ mod tests {
         until_ready(|| pipes.cancel_and_poll().map(|done| done.then_some(()))).unwrap();
         assert!(pipes.poll().unwrap().is_none());
         drop(peers);
+    }
+
+    const INHERITANCE_SENTINEL: &str =
+        "taskmaster::brain_analysis::windows_candidate::pipes::tests::inheritance_sentinel";
+    const SENTINEL_ROOT: &str = "ORKWORKS_TEST_BRAIN_INHERITANCE_SENTINEL";
+
+    #[test]
+    fn inheritance_sentinel() {
+        let Some(root) = std::env::var_os(SENTINEL_ROOT) else {
+            return;
+        };
+        let root = PathBuf::from(root);
+        fs::write(root.join("ready"), b"ready").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(25);
+        while !root.join("release").exists() {
+            assert!(Instant::now() < deadline, "sentinel release timed out");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn wait_for_sentinel(root: &Path) {
+        until_ready(|| match fs::read(root.join("ready")) {
+            Ok(bytes) if bytes == b"ready" => Ok(Some(())),
+            Ok(_) => Ok(None),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        })
+        .unwrap();
+    }
+
+    struct ReapSentinel(Child);
+    impl Drop for ReapSentinel {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the isolated serialized Windows candidate suite"]
+    fn concurrent_launch_inheritance_is_visible_at_pipe_eof() {
+        let program = std::env::current_exe().unwrap();
+
+        let broad_root = tempfile::tempdir().unwrap();
+        let mut watched = NativePipes::new(Vec::new(), 8, 8).unwrap();
+        let mut command = Command::new(&program);
+        crate::providers::set_inference_environment(&mut command);
+        let mut broad = ReapSentinel(
+            command
+                .args(["--exact", INHERITANCE_SENTINEL])
+                .env(SENTINEL_ROOT, broad_root.path())
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        wait_for_sentinel(broad_root.path());
+        watched.close_child_ends();
+        assert!(broad.0.try_wait().unwrap().is_none());
+        assert!(watched.poll().unwrap().is_none());
+        assert!(watched.stdout.pipe.pending);
+        assert!(watched.stderr.pipe.pending);
+        fs::write(broad_root.path().join("release"), b"release").unwrap();
+        assert!(until_ready(|| broad.0.try_wait()).unwrap().success());
+        let (stdout, stderr) = until_ready(|| watched.poll()).unwrap();
+        assert!(stdout.is_empty() && stderr.is_empty());
+
+        let limited_root = tempfile::tempdir().unwrap();
+        let mut watched = NativePipes::new(Vec::new(), 8, 8).unwrap();
+        let mut own_stdio = NativePipes::new(Vec::new(), 4096, 4096).unwrap();
+        command.env(SENTINEL_ROOT, limited_root.path());
+        let launch = NativeLaunch {
+            program,
+            args: ["--exact", INHERITANCE_SENTINEL].map(Into::into).into(),
+            cwd: limited_root.path().to_path_buf(),
+            env: command
+                .get_envs()
+                .filter_map(|(key, value)| value.map(|value| (key.to_owned(), value.to_owned())))
+                .collect(),
+        };
+        let mut limited = NativeProcess::create(&launch, own_stdio.child_handles()).unwrap();
+        own_stdio.close_child_ends();
+        limited.assign_job().unwrap();
+        limited.resume().unwrap();
+        wait_for_sentinel(limited_root.path());
+        watched.close_child_ends();
+        let (stdout, stderr) = until_ready(|| watched.poll()).unwrap();
+        assert!(stdout.is_empty() && stderr.is_empty());
+        assert_eq!(limited.exit_code().unwrap(), None);
+        fs::write(limited_root.path().join("release"), b"release").unwrap();
+        assert_eq!(until_ready(|| limited.exit_code()).unwrap(), 0);
+        limited.close_leader();
+        until_ready(|| {
+            limited
+                .active_processes()
+                .map(|count| (count == 0).then_some(()))
+        })
+        .unwrap();
     }
 }
