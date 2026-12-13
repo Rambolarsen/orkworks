@@ -2,20 +2,32 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 
 if (process.versions.electron) {
+  const started = performance.now();
+  const progress = stage => console.error('[shell-fixture]', JSON.stringify({
+    stage,
+    elapsedMs: Math.round(performance.now() - started),
+  }));
   const { app, BrowserWindow } = await import('electron');
+  app.on('will-quit', () => progress('app will-quit'));
+  app.on('quit', (_event, code) => progress(`app quit: ${code}`));
+  process.on('exit', code => progress(`process exit: ${code}`));
   app.disableHardwareAcceleration();
   const gpuExits = [];
   app.on('child-process-gone', (_event, details) => {
     if (details.type === 'GPU') gpuExits.push({ reason: details.reason, exitCode: details.exitCode });
   });
+  progress('waiting for app ready');
   app.whenReady().then(async () => {
+    progress('creating window');
     const win = new BrowserWindow({ show: true, width: 500, height: 300 });
     let readyToShow = false;
     const firstPaint = new Promise(resolve => {
       win.once('ready-to-show', () => { readyToShow = true; resolve(); });
     });
     try {
+      progress('loading fixture');
       await win.loadFile(process.env.ORKWORKS_XTERM_WHEEL_FIXTURE);
+      progress('waiting for renderer');
       // DOM/script readiness precedes Chromium's native input routing surface.
       await firstPaint;
       const evaluate = (source) => win.webContents.executeJavaScript(source);
@@ -93,6 +105,7 @@ if (process.versions.electron) {
       assert.deepEqual(normal.small, [], 'normal-buffer mouse tracking should preserve wheel dampening');
       assert.equal(normal.large.length, 1, 'large normal-buffer wheel delta should pass the accumulator');
       assert.match(normal.large[0], /^\x1b\[(?:M|<)/);
+      progress('assertions passed; exiting app: 0');
     } finally {
       win.destroy();
     }
@@ -100,7 +113,7 @@ if (process.versions.electron) {
   }).catch(error => { console.error(error); app.exit(1); });
 } else {
   const { default: test } = await import('node:test');
-  const { spawnSync } = await import('node:child_process');
+  const { assertShellSubprocess, runShellSubprocess } = await import('./fixtures/shellSubprocess.mjs');
   const { createRequire } = await import('node:module');
   const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
@@ -225,12 +238,11 @@ if (process.versions.electron) {
       if (process.platform === 'linux') args.unshift('--no-sandbox');
       const headlessLinux = process.platform === 'linux' && !env.DISPLAY;
       if (headlessLinux) args.unshift('-a', electron);
-      const result = spawnSync(headlessLinux ? 'xvfb-run' : electron, args,
-        { env, encoding: 'utf8', timeout: 30000, windowsHide: true });
-      assert.ifError(result.error);
-      assert.equal(result.status, 0, `Electron exit status ${result.status}, signal ${result.signal}\n${result.stdout}${result.stderr}`);
+      const result = await runShellSubprocess(headlessLinux ? 'xvfb-run' : electron, args,
+        { env, timeout: 30000, logDir: directory, windowsHide: true });
+      assertShellSubprocess(result);
     } finally {
-      rmSync(directory, { recursive: true, force: true });
+      rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
 }
