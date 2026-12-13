@@ -5,9 +5,9 @@
 # Posts one informational review comment on opened PRs or substantial updates that touch
 # apps/desktop/ or crates/orkworksd/ AND exceed the review gate's escalation
 # threshold (roughly more than 8 non-docs code files or 500 non-docs changed
-# lines — the same heuristic AGENTS.md's /code-review gate uses). Small,
+# lines — the same heuristic AGENTS.md's code-review gate uses). Small,
 # low-risk PRs are deliberately skipped: they are covered by the manual
-# /code-review low gate, GitHub's native Copilot code review, and pr-ci.yml,
+# low-effort code-review gate, GitHub's native Copilot code review, and pr-ci.yml,
 # and a full automated Claude pass on every small PR costs more tokens than
 # the findings justify. PRs authored by a bot (e.g. Dependabot) are also
 # skipped when triggered automatically: GitHub withholds custom Actions
@@ -18,7 +18,7 @@
 # regardless of the PR's author. This is a convenience first pass, not a replacement:
 # it is intentionally excluded from required status checks and can never
 # block a merge, same rationale as pr-ci.yml's doc-drift job. The PR author
-# is still responsible for the manual /code-review the review-gate requires,
+# is still responsible for the manual code-review gate the review-gate requires,
 # especially for anything the gate says to escalate to medium effort or
 # higher.
 #
@@ -264,7 +264,7 @@ jobs:
             head commit @@HEAD@@ in this
             repository (Rambolarsen/orkworks) and prepare one review report with
             your findings. This is an automated first pass, not the project's real
-            review gate — the PR author still runs a manual /code-review per
+            review gate — the PR author still runs a manual code review per
             AGENTS.md, especially for bigger or riskier changes. Say so plainly
             at the end of the report so nobody mistakes this for that review.
 
@@ -309,7 +309,7 @@ jobs:
             with 1 line of context before/after the cited lines. If you found
             no issues, say so plainly instead of inventing filler. Always end
             the report with a line stating this was an automated first pass
-            and does not replace the project's manual /code-review review gate.
+            and does not replace the project's manual code-review gate.
           PROMPT
           test -s "$RUNNER_TEMP/review-prompt.txt"
           {

@@ -156,8 +156,10 @@ See [branch procedures](docs/agents/development-workflow.md#branch-and-pr-workfl
 for session budgets, review evidence, recovery, and cleanup.
 
 PRs touching `apps/desktop/` or `crates/orkworksd/` require a completed
-`/code-review low` of the current code diff before merge. Escalate only for
-documented size/risk conditions; automated reviews do not replace this gate.
+low-effort code review of the current code diff before merge, recorded in the PR
+([review gate](docs/agents/development-workflow.md#review-gate)). A harness's
+slash command is optional; if unavailable, use `requesting-code-review`. Escalate
+only for documented size/risk conditions; automated reviews do not replace this gate.
 Docs-only PRs are exempt. The single-maintainer admin merge path requires
 passing required checks and the applicable review gate; no direct-to-main
 pushes. Squash by default. Use `babysitting-pull-requests` after opening/adopting
