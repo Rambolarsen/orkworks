@@ -336,3 +336,24 @@ test("App.css uses semantic tokens rather than broken fallback literals for bord
   assert.doesNotMatch(css, /var\(--error,/);
   assert.doesNotMatch(css, /#0005|#0008/);
 });
+
+test("session group heading text meets 4.5:1 on its sticky surface in all palettes and modes", () => {
+  const blocks = parseTokensCss();
+  const appCss = readFileSync(new URL("../src/App.css", import.meta.url), "utf8");
+  const rule = /\.session-group-header\s*\{([^}]*)\}/.exec(appCss)?.[1] ?? "";
+  const token = /(?:^|[;\s])color:\s*var\((--[a-z-]+)\)/.exec(rule)?.[1];
+  const surface = /background:\s*var\((--[a-z0-9-]+)\)/.exec(rule)?.[1];
+  assert.ok(token && surface, "group header uses semantic color and background tokens");
+  for (const palette of APPEARANCE_PALETTES) {
+    for (const mode of ["dark", "light"] as const) {
+      const env: Record<string, string> = { ...blocks[":root"] };
+      if (mode === "light") Object.assign(env, blocks[':root[data-theme="light"]']);
+      if (palette !== "phosphor") {
+        Object.assign(env, blocks[`:root[data-palette="${palette}"]`]);
+        if (mode === "light") Object.assign(env, blocks[`:root[data-theme="light"][data-palette="${palette}"]`]);
+      }
+      const actual = contrastRatio(resolveCssVar(env, token), resolveCssVar(env, surface));
+      assert.ok(actual >= 4.5, `${palette} (${mode}) ${token} on ${surface} contrast ${actual.toFixed(2)} < 4.5`);
+    }
+  }
+});

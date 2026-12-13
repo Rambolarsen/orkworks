@@ -1926,7 +1926,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   font-weight: 600;
   letter-spacing: var(--tracking-eyebrow);
   text-transform: uppercase;
-  color: var(--text-faint);
+  color: var(--text-secondary);
   cursor: default;
 }
 

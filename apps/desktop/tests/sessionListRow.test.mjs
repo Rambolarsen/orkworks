@@ -224,6 +224,7 @@ test("recorded Git context enriches an existing title tooltip and accessible des
 
 test("group title exposes a semantic heading and explicitly shown row count", () => {
   const { panelHtml } = renderRow({ lifecycle: "alive", status: "running", attention: "working", terminalOutcome: undefined });
-  assert.match(panelHtml, /<li class="session-group-header" role="presentation"><h3[^>]+aria-label="Active: 1 session shown"/);
+  assert.match(panelHtml, /<li class="session-group-header"><h3[^>]+aria-label="Active: 1 session shown"/);
+  assert.doesNotMatch(panelHtml, /session-group-header"[^>]*role="presentation"/, "a presentational li would leave the heading as an invalid direct child of role=list");
   assert.match(panelHtml, /class="session-group-count">1 shown<\/span>/);
 });
