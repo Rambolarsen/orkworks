@@ -3560,17 +3560,6 @@ impl SessionApplication {
             brain_analysis: &self.state.brain_analysis,
             workspace: None,
         };
-        // Harness snapshot publication and all preparation share the same fence
-        // as catalog mutations. The HTTP boundary delegates this single owner.
-        let projection = self
-            .state
-            .lock_projection_fence_result(
-                crate::input_fence_metrics::FenceHolder::SessionApplication,
-            )
-            .map_err(|error| {
-                tracing::error!(%error, "workspace update blocked by poisoned projection lock");
-                SessionError::Internal("application operation failed")
-            })?;
         let path = identity.canonical_path().to_path_buf();
         // Tests may supply an owned synthetic directory instead of mutating
         // process-wide HOME (which is not the Windows native home resolver).
@@ -3585,6 +3574,27 @@ impl SessionApplication {
         let global_dir =
             orkworks_global_dir(&path).ok_or(SessionError::Internal("no home directory"))?;
 
+        #[cfg(all(
+            windows,
+            target_arch = "x86_64",
+            feature = "windows-brain-qualification"
+        ))]
+        let adoption = self
+            .state
+            .brain_analysis
+            .reserve_workspace_adoption(&path, &global_dir)?;
+
+        // Harness snapshot publication and all preparation share the same fence
+        // as catalog mutations. The HTTP boundary delegates this single owner.
+        let projection = self
+            .state
+            .lock_projection_fence_result(
+                crate::input_fence_metrics::FenceHolder::SessionApplication,
+            )
+            .map_err(|error| {
+                tracing::error!(%error, "workspace update blocked by poisoned projection lock");
+                SessionError::Internal("application operation failed")
+            })?;
         let workspace_lease = self.acquire_workspace_lease(&identity, &path, &global_dir)?;
         let store = self.prepare_workspace_metadata_store(&path, &global_dir, &workspace_lease);
         let normalized = self.normalize_workspace_harnesses(
@@ -3655,6 +3665,12 @@ impl SessionApplication {
         // the bounded git scan subprocess runs.
         drop(projection);
         drop(retired);
+        #[cfg(all(
+            windows,
+            target_arch = "x86_64",
+            feature = "windows-brain-qualification"
+        ))]
+        drop(adoption);
         let git_context = git::detect(&path);
         Ok(WorkspaceSnapshot {
             canonical_path: path.display().to_string(),

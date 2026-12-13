@@ -29,8 +29,19 @@ use std::sync::{
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
-#[cfg(all(test, windows, target_arch = "x86_64"))]
+#[cfg(all(
+    windows,
+    target_arch = "x86_64",
+    any(test, feature = "windows-brain-qualification")
+))]
 mod windows_candidate;
+
+#[cfg(all(
+    windows,
+    target_arch = "x86_64",
+    feature = "windows-brain-qualification"
+))]
+pub(crate) use windows_candidate::{run_packaged_child, start_packaged_fixture};
 
 const DEFAULT_ANALYSIS_TIMEOUT: Duration = Duration::from_secs(180);
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
@@ -388,15 +399,77 @@ struct RetentionRunLane {
     metadata_root: PathBuf,
 }
 
+#[cfg(any(
+    test,
+    all(
+        windows,
+        target_arch = "x86_64",
+        feature = "windows-brain-qualification"
+    )
+))]
+pub(crate) struct WorkspaceAdoption {
+    path: PathBuf,
+    metadata_root: PathBuf,
+}
+
+#[cfg(any(
+    test,
+    all(
+        windows,
+        target_arch = "x86_64",
+        feature = "windows-brain-qualification"
+    )
+))]
+impl WorkspaceAdoption {
+    fn matches(&self, path: &Path, root: &Path) -> bool {
+        self.path == path || self.metadata_root == root
+    }
+}
+
 #[derive(Default)]
 struct RunRegistry {
     preview_generation: u64,
     active: HashMap<String, Arc<ActiveRun>>,
     in_flight: Vec<Arc<ActiveRun>>,
     retention_lane: Weak<RetentionRunLane>,
+    #[cfg(any(
+        test,
+        all(
+            windows,
+            target_arch = "x86_64",
+            feature = "windows-brain-qualification"
+        )
+    ))]
+    closing: bool,
+    #[cfg(any(
+        test,
+        all(
+            windows,
+            target_arch = "x86_64",
+            feature = "windows-brain-qualification"
+        )
+    ))]
+    adoptions: Vec<Weak<WorkspaceAdoption>>,
 }
 
 impl RunRegistry {
+    #[cfg(any(
+        test,
+        all(
+            windows,
+            target_arch = "x86_64",
+            feature = "windows-brain-qualification"
+        )
+    ))]
+    fn lifecycle_blocks_run(&self, path: &Path, root: &Path) -> bool {
+        self.closing
+            || self
+                .adoptions
+                .iter()
+                .filter_map(Weak::upgrade)
+                .any(|hold| hold.matches(path, root))
+    }
+
     fn has_unsettled_run(&self, path: &Path, root: &Path) -> bool {
         self.active
             .values()
@@ -430,6 +503,53 @@ pub(crate) struct BrainAnalysisManager {
     test_candidate_executable: Mutex<Option<ResolvedCliExecutable>>,
     #[cfg(all(test, unix))]
     test_spawn_observer: Mutex<Option<TestNativeSpawnObserver>>,
+}
+
+#[cfg(test)]
+mod lifecycle_admission_tests {
+    use super::*;
+
+    fn reserve(
+        manager: &BrainAnalysisManager,
+        path: &str,
+        root: &str,
+    ) -> Option<Arc<WorkspaceAdoption>> {
+        manager
+            .reserve_workspace_adoption(Path::new(path), Path::new(root))
+            .ok()
+    }
+
+    #[test]
+    fn adoption_blocks_matching_run_until_reservation_leaves() {
+        let manager = BrainAnalysisManager::new();
+        let hold = reserve(&manager, "workspace-a", "metadata-a").unwrap();
+        let registry = manager.runs.lock().unwrap();
+        assert!(registry.lifecycle_blocks_run(Path::new("workspace-a"), Path::new("other")));
+        assert!(registry.lifecycle_blocks_run(Path::new("other"), Path::new("metadata-a")));
+        assert!(!registry.lifecycle_blocks_run(Path::new("other"), Path::new("other")));
+        drop(registry);
+        drop(hold);
+        assert!(!manager
+            .runs
+            .lock()
+            .unwrap()
+            .lifecycle_blocks_run(Path::new("workspace-a"), Path::new("metadata-a")));
+    }
+
+    #[test]
+    fn closing_admission_refuses_both_new_work_and_waits_for_adoption() {
+        let manager = BrainAnalysisManager::new();
+        let hold = reserve(&manager, "workspace-a", "metadata-a").unwrap();
+        assert!(!manager.poll_lifecycle_shutdown().unwrap());
+        assert!(reserve(&manager, "workspace-b", "metadata-b").is_none());
+        assert!(manager
+            .runs
+            .lock()
+            .unwrap()
+            .lifecycle_blocks_run(Path::new("workspace-b"), Path::new("metadata-b")));
+        drop(hold);
+        assert!(manager.poll_lifecycle_shutdown().unwrap());
+    }
 }
 
 #[cfg(test)]
@@ -474,6 +594,74 @@ impl Drop for RetentionPreviewPermit {
 }
 
 impl BrainAnalysisManager {
+    #[cfg(any(
+        test,
+        all(
+            windows,
+            target_arch = "x86_64",
+            feature = "windows-brain-qualification"
+        )
+    ))]
+    pub(crate) fn reserve_workspace_adoption(
+        &self,
+        path: &Path,
+        root: &Path,
+    ) -> Result<Arc<WorkspaceAdoption>, crate::session_application::SessionError> {
+        use crate::session_application::SessionError;
+        let mut registry = self.runs.try_lock().map_err(|_| SessionError::Conflict)?;
+        if registry.lifecycle_blocks_run(path, root) || registry.has_unsettled_run(path, root) {
+            return Err(SessionError::Conflict);
+        }
+        let hold = Arc::new(WorkspaceAdoption {
+            path: path.to_path_buf(),
+            metadata_root: root.to_path_buf(),
+        });
+        registry.adoptions.retain(|entry| entry.strong_count() > 0);
+        registry.adoptions.push(Arc::downgrade(&hold));
+        Ok(hold)
+    }
+
+    #[cfg(any(
+        test,
+        all(
+            windows,
+            target_arch = "x86_64",
+            feature = "windows-brain-qualification"
+        )
+    ))]
+    pub(crate) fn poll_lifecycle_shutdown(&self) -> std::io::Result<bool> {
+        let outstanding = {
+            let mut registry = match self.runs.try_lock() {
+                Ok(registry) => registry,
+                Err(std::sync::TryLockError::WouldBlock) => return Ok(false),
+                Err(_) => {
+                    return Err(std::io::Error::other(
+                        "Brain lifecycle registry unavailable",
+                    ))
+                }
+            };
+            registry.closing = true;
+            registry.adoptions.retain(|entry| entry.strong_count() > 0);
+            if registry.in_flight.is_empty()
+                && registry.active.is_empty()
+                && registry.adoptions.is_empty()
+            {
+                return Ok(true);
+            }
+            registry.in_flight.clone()
+        };
+        for run in outstanding {
+            // A publisher may still hold run control. Never wait for it under
+            // the shutdown request's deadline or while holding the registry.
+            if let Ok(mut control) = run.control.try_lock() {
+                if !control.cancelled {
+                    terminate_active_run_locked(&mut control, &run.cancel_tx);
+                }
+            }
+        }
+        Ok(false)
+    }
+
     /// Admission is memory-only; a timed-out HTTP caller cannot release a live worker's slot.
     pub(crate) fn try_retention_preview(&self) -> Option<RetentionPreviewPermit> {
         self.preview_in_flight
@@ -1014,6 +1202,14 @@ impl BrainAnalysisManager {
             let Ok(mut registry) = self.runs.lock() else {
                 return blocked(unavailable("Brain analysis runner lock unavailable"));
             };
+            #[cfg(all(
+                windows,
+                target_arch = "x86_64",
+                feature = "windows-brain-qualification"
+            ))]
+            if registry.lifecycle_blocks_run(&workspace.workspace_path, &workspace.metadata_root) {
+                return blocked(unavailable("Brain lifecycle admission is unavailable"));
+            }
             // A reserved lane refuses admission before any report or usage
             // effect. No production caller can mint a lane in this slice.
             if registry.retention_lane_matches(&workspace.workspace_path, &workspace.metadata_root)

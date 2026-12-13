@@ -291,6 +291,14 @@ impl AppState {
 }
 
 fn main() {
+    #[cfg(all(
+        windows,
+        target_arch = "x86_64",
+        feature = "windows-brain-qualification"
+    ))]
+    if taskmaster::brain_analysis::run_packaged_child() {
+        return;
+    }
     if peon_evaluation_capture::export_worker::run_if_requested() {
         return;
     }
@@ -413,6 +421,17 @@ async fn run_sidecar() {
 
     tracing::info!(addr = %bound_addr, "orkworksd listening");
 
+    #[cfg(all(
+        windows,
+        target_arch = "x86_64",
+        feature = "windows-brain-qualification"
+    ))]
+    http::brain_lifecycle_qualification::serve(listener, app).await;
+    #[cfg(not(all(
+        windows,
+        target_arch = "x86_64",
+        feature = "windows-brain-qualification"
+    )))]
     tokio::select! {
         result = async { axum::serve(listener, app).await } => { result.unwrap(); }
         _ = sidecar_shutdown_signal() => {}
@@ -472,7 +491,15 @@ pub(crate) fn build_router_with_access(
         .allow_methods(Any)
         .allow_headers(Any);
 
-    Router::new()
+    let router = Router::new();
+    #[cfg(all(
+        windows,
+        target_arch = "x86_64",
+        feature = "windows-brain-qualification"
+    ))]
+    let router = router.merge(http::brain_lifecycle_qualification::routes());
+
+    router
         .route("/health", get(health_check))
         .route(
             "/diagnostics/input-fence",

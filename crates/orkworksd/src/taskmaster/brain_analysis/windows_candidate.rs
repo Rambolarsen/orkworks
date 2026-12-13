@@ -5,8 +5,12 @@ use std::sync::mpsc;
 use std::time::Instant;
 use tokio::sync::oneshot;
 
+#[cfg(feature = "windows-brain-qualification")]
+mod packaged;
 mod pipes;
 mod process;
+#[cfg(feature = "windows-brain-qualification")]
+pub(crate) use packaged::{run_packaged_child, start_packaged_fixture};
 use pipes::NativePipes;
 pub(super) use process::NativeLaunch;
 use process::NativeProcess;

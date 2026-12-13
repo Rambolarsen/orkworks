@@ -89,6 +89,21 @@ windows_brain_candidate:
   - 'crates/orkworksd/src/taskmaster/brain_analysis/windows_candidate.rs'
   - 'crates/orkworksd/src/taskmaster/brain_analysis/windows_candidate/**'
   - 'crates/orkworksd/src/taskmaster/brain_analysis/windows_candidate_fixtures.rs'
+windows_brain_lifecycle:
+  - "crates/orkworksd/Cargo.toml"
+  - "crates/orkworksd/src/main.rs"
+  - "crates/orkworksd/src/process_job.rs"
+  - "crates/orkworksd/src/http/brain_lifecycle_qualification.rs"
+  - "crates/orkworksd/src/session_application.rs"
+  - "crates/orkworksd/src/taskmaster/brain_analysis.rs"
+  - "crates/orkworksd/src/taskmaster/brain_analysis/windows_candidate.rs"
+  - "crates/orkworksd/src/taskmaster/brain_analysis/windows_candidate/**"
+  - "apps/desktop/electron/sidecarLifecycle.ts"
+  - "apps/desktop/electron/workspaceSwitchCoordinator.ts"
+  - "apps/desktop/scripts/qualifyPackagedBrainLifecycle*"
+  - "apps/desktop/electron-builder.yml"
+  - ".github/workflows/pr-ci.yml"
+  - ".github/ci-paths.yml"
 windows_ownership:
   - 'crates/process-ownership-fixture/**'
   - 'rust-toolchain.toml'

@@ -97,7 +97,7 @@ class FakeTimers {
 
 function createHarness(
   spawn?: (cwd: string) => FakeProcess,
-  options: { cleanupTimeoutMs?: number } = {},
+  options: { cleanupTimeoutMs?: number; requestShutdown?: (port: number, signal: AbortSignal) => Promise<void> } = {},
 ) {
   const processes: FakeProcess[] = [];
   const spawnProcess = spawn ?? (() => {
@@ -123,6 +123,7 @@ function createHarness(
     },
     readinessTimeoutMs: 10,
     cleanupTimeoutMs: options.cleanupTimeoutMs,
+    requestShutdown: options.requestShutdown,
   });
 
   return { lifecycle, processes, timers, states, unavailable, unexpectedExits, ready };
@@ -475,3 +476,49 @@ for (const ending of ["replacement", "disposal"] as const) {
     lifecycle.dispose();
   });
 }
+
+
+test("graceful stop waits for the acknowledgement even when the exact sidecar has exited", async () => {
+  const acknowledgement = Promise.withResolvers<void>();
+  const { lifecycle, processes } = createHarness(undefined, {
+    requestShutdown: (port) => {
+      assert.equal(port, 12701);
+      return acknowledgement.promise;
+    },
+  });
+  const ready = lifecycle.start("/original");
+  processes[0].stdout.emit("ORKWORKSD_PORT=12701\n");
+  await ready;
+  const replacement = lifecycle.start("/after");
+  processes[0].exit(0);
+  await Promise.resolve();
+  assert.equal(processes.length, 1);
+  assert.equal(processes[0].killCount, 0);
+  acknowledgement.resolve();
+  await new Promise<void>((done) => setImmediate(done));
+  assert.equal(processes.length, 2);
+  processes[1].stdout.emit("ORKWORKSD_PORT=12702\n");
+  assert.equal(await replacement, 12702);
+});
+
+test("graceful stop timeout leaves the generation unresolved and blocks replacement", async () => {
+  let requestSignal: AbortSignal | undefined;
+  const { lifecycle, processes, timers } = createHarness(undefined, {
+    cleanupTimeoutMs: 25,
+    requestShutdown: (_port, signal) => {
+      requestSignal = signal;
+      return new Promise(() => {});
+    },
+  });
+  const ready = lifecycle.start("/original");
+  processes[0].stdout.emit("ORKWORKSD_PORT=12701\n");
+  await ready;
+  const stopping = lifecycle.stop();
+  await Promise.resolve();
+  timers.advanceBy(25);
+  await assert.rejects(stopping, { code: "cleanup_timeout" });
+  assert.equal(requestSignal?.aborted, true);
+  assert.equal(processes[0].killCount, 0);
+  await assert.rejects(lifecycle.start("/after"), { code: "cleanup_timeout" });
+  assert.equal(processes.length, 1);
+});

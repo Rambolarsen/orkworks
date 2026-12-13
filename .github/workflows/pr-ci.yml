@@ -381,6 +381,7 @@ jobs:
       windows_docs_changed: ${{ steps.filter.outputs.windows_docs }}
       windows_inference_changed: ${{ steps.filter.outputs.windows_inference }}
       windows_brain_candidate_changed: ${{ steps.filter.outputs.windows_brain_candidate }}
+      windows_brain_lifecycle_changed: ${{ steps.filter.outputs.windows_brain_lifecycle }}
       windows_ownership_changed: ${{ steps.filter.outputs.windows_ownership }}
       packaged_privacy_changed: ${{ steps.filter.outputs.packaged_privacy }}
       relevant_code_changed: ${{ steps.filter.outputs.desktop == 'true' || steps.filter.outputs.rust == 'true' || steps.filter.outputs.windows_ownership == 'true' }}
@@ -1002,7 +1003,7 @@ jobs:
   packaged-privacy-qualification:
     name: Packaged privacy recovery (${{ matrix.target }}-${{ matrix.arch }})
     needs: changes
-    if: needs.changes.outputs.packaged_privacy_changed == 'true'
+    if: needs.changes.outputs.packaged_privacy_changed == 'true' || needs.changes.outputs.windows_brain_lifecycle_changed == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -1083,6 +1084,26 @@ jobs:
         with:
           name: packaged-privacy-qualification-${{ matrix.target }}-${{ matrix.arch }}
           path: ${{ runner.temp }}/packaged-privacy-qualification-${{ matrix.target }}-${{ matrix.arch }}.json
+          if-no-files-found: error
+
+      - name: Build unpublished Windows Brain lifecycle sidecar
+        if: matrix.target == 'win' && needs.changes.outputs.windows_brain_lifecycle_changed == 'true'
+        run: cargo build --locked --release --features windows-brain-qualification --manifest-path crates/orkworksd/Cargo.toml
+
+      - name: Qualify Brain lifecycle using packaged Windows Electron
+        if: matrix.target == 'win' && needs.changes.outputs.windows_brain_lifecycle_changed == 'true'
+        working-directory: apps/desktop
+        run: >-
+          node scripts/qualifyPackagedBrainLifecycle.mjs release/win-unpacked
+          ../../crates/orkworksd/target/release/orkworksd.exe
+          "$env:RUNNER_TEMP/packaged-brain-lifecycle-win-x64.json"
+
+      - name: Upload Brain lifecycle qualification receipt
+        if: matrix.target == 'win' && needs.changes.outputs.windows_brain_lifecycle_changed == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: packaged-brain-lifecycle-win-x64
+          path: ${{ runner.temp }}/packaged-brain-lifecycle-win-x64.json
           if-no-files-found: error
 
   noop:
