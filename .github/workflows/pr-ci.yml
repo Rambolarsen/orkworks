@@ -303,6 +303,7 @@ jobs:
         run: >-
           node --test docs/validation/copilot-plan-review-loopback.test.mjs
           docs/validation/fixtures/copilot-native-plan-review/preflight.test.mjs
+          docs/validation/fixtures/copilot-native-plan-review/launch.test.mjs
       - &ahp-observation-check
         name: Test synthetic Agent Host observation
         run: node --test docs/validation/ahp-observation-fixture.test.mjs

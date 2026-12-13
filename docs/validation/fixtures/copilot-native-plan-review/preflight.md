@@ -65,23 +65,20 @@ starting the Copilot runtime or CLI. Reproduce from the repository root.
 node --test docs/validation/fixtures/copilot-native-plan-review/preflight.test.mjs
 ~~~
 
-## Native launch packet still open
+## Native launch packet
 
-- Identify the disposable Windows runner, verify that both pinned binaries
-  can access the loopback-only endpoint, and record their materialized identities,
-  exact invocation and effective settings. The SDK candidate uses an owned
-  stdio runtime and a pathless selected-plan reader. The CLI candidate uses
-  its native read tool, private configuration, offline mode and JSONL.
-  [Pinned SDK reference](https://github.com/microsoft/copilot-sdk/blob/v2.0.4/nodejs/README.md)
-  · [CLI programmatic reference](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-programmatic-reference)
-- Freeze the native permission probes and receipts against the actual tool names
-  and arguments. Count a hidden tool, a denied attempt and a witnessed effect
-  separately. An absent effect alone leaves enforcement unverified.
-- Freeze how the observer correlates native abort or forced stop, session
-  settlement, parent exit and any owned descendants. SDK abort and CLI forced
-  termination have different meanings. The stand-in shows targeted child
-  exit and HTTP disconnect. Native settlement and descendant cleanup remain
-  open.
+[launch.md](launch.md) freezes the proposed runner-specific launch and
+evidence packet: the Windows Sandbox route and generated `.wsb`
+configuration, both launcher definitions, stop controls and settlement
+binding, the permission-evidence classifier and the runner receipt contract.
+The packet proposes; it starts no native process and consumes none of the
+six native starts. Still open:
+
+- The designated runner's own receipt: guest build and architecture, observed
+  loopback success, observed external-network isolation, rehashed executable
+  identities and the owned-cleanup rehearsal.
+- Review and separate approval of the final runner-specific packet before any
+  native start.
 
 **Disposition — preflight evidence ready for review.** The candidate scope
 remains six native starts, six loopback model requests per case, 60 seconds

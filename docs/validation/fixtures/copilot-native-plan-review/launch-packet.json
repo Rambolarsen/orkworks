@@ -1,0 +1,57 @@
+{
+    "schemaVersion":  1,
+    "scope":  "launch-packet-pending-runner",
+    "trialIssue":  2443,
+    "candidatePlatform":  "win32-x64",
+    "runnerRoute":  "windows-sandbox",
+    "budget":  {
+                   "maxNativeStarts":  6,
+                   "maxCaseSeconds":  60,
+                   "maxBatchSeconds":  480,
+                   "retries":  0
+               },
+    "candidateExecutables":  {
+                                 "copilot.exe":  "2cb31175c781ab41a46ae6916c7332d9f05dca3fe298aaa29c8b71b7e11b9734",
+                                 "copilot-runtime.exe":  "06ad3856c7a137f4333adec9a4763593a7f84ec14ac3fb773be2c870667d3d22",
+                                 "runtime.node":  "550fda5cf8c8580a7596a79988bdfc78df3187658e1cf05d2a37d75913a9b0da",
+                                 "MicrosoftAuthClientCore.dll":  "18f62a8a03266454094a2a1611f7ca93fc8865ef32421f0d63fdbcaf6668d5e0",
+                                 "node.exe":  "ae1a50511be58e987483fdbc12125407443926d2d394669ade2352776e920dd3"
+                             },
+    "sandbox":  {
+                    "networking":  "Disable",
+                    "clipboardRedirection":  "Disable",
+                    "inputsReadOnly":  true,
+                    "evidenceFolderStartsEmpty":  true
+                },
+    "launchers":  {
+                      "sdk":  {
+                                  "runtime":  "node.exe",
+                                  "nodeVersion":  "v22.22.2",
+                                  "packageName":  "@microsoft/copilot-sdk",
+                                  "version":  "2.0.4",
+                                  "transport":  "owned-stdio",
+                                  "planReader":  "pathless",
+                                  "provider":  {
+                                                   "host":  "127.0.0.1",
+                                                   "model":  "orkworks-plan-review-fixture"
+                                               }
+                              },
+                      "cli":  {
+                                  "executable":  "copilot.exe",
+                                  "version":  "1.0.117",
+                                  "configuration":  "private",
+                                  "offlineMode":  true,
+                                  "output":  "jsonl",
+                                  "autoUpdate":  "disabled",
+                                  "planReader":  "native-read-fixture-workdir",
+                                  "provider":  {
+                                                   "host":  "127.0.0.1",
+                                                   "model":  "orkworks-plan-review-fixture"
+                                               }
+                              }
+                  },
+    "sourceSha256":  {
+                         "launch.mjs":  "7af77f7b744d749bdef3faa4134c4581dbe9508d03d09d39bdfb196a1a3c66ca",
+                         "launch.test.mjs":  "6b8bc9847fcd0f1297041a0bcc0984680a452efe6d0d24e1972903d124ea7e71"
+                     }
+}
