@@ -517,3 +517,46 @@ sync and deletion. Exercise both vetoes separately before and after the
 decision, retain proof of ordinary control progress during stalled I/O and
 classify each restart using the same attempt. A clean close and reopen cannot
 establish power-loss durability.
+
+## #1689 specification-scope closeout — 2026-12-13
+
+Disposition: **the requested source-owned research profile specification is
+complete in canonical contracts; the remaining obligations are qualification
+and runtime gates owned elsewhere.** Gate 2 stays **Investigate**. This section
+records the verified dispositions behind the five checklist items in
+[#1689](https://github.com/Rambolarsen/orkworks/issues/1689) and transfers the
+remaining gates unchanged to their owners, following the
+[#742 / PR #2858](https://github.com/Rambolarsen/orkworks/pull/2858) and
+[#744 / PR #3038](https://github.com/Rambolarsen/orkworks/pull/3038) closeout
+pattern. It creates no new codec, default, route, activation, migration or
+runtime authority, and does not reopen closed research or an accepted protocol.
+
+Each accepted item below covers written contracts and offline documentation
+component fixtures under its own scoped acceptance. A checked specification
+item is not a production qualification, a legal creation history, or an
+executable handoff.
+
+| #1689 checklist item | Verified disposition |
+| --- | --- |
+| Research question/task/configuration/plan/approval source grammar and immutable scope/question/reservation/lineage joins, without widening the direct-execution profile | Accepted in the [source codecs](../superpowers/specs/2026-11-12-research-source-codecs-design.md#scoped-owner-acceptance-and-first-component-packet) (2026-11-12), the [chain and startup packets](research-chain-components.md), and [research preparation authorization](../superpowers/specs/2026-11-13-research-preparation-authorization-design.md#scoped-owner-acceptance--2026-11-15) (2026-11-15). The [research prefix](../superpowers/specs/2026-11-12-research-input-control-prefix-design.md#scoped-owner-acceptance-and-first-prefix-component-packet) is a separate profile; the accepted [direct-execution codecs](../superpowers/specs/2026-11-02-child-launch-control-design.md#decision-and-selected-scope) remain unwidened. |
+| Run/plan/task/runtime controls, actual current versus frozen task-version ownership, initial report admission/first-history effects and recovery | Written closure accepted in the [prefix](../superpowers/specs/2026-11-12-research-input-control-prefix-design.md#scoped-owner-acceptance-and-first-prefix-component-packet) (sole current run owner, original-versus-live versions), the [command recipe](../superpowers/specs/2026-11-23-research-command-proof-design.md#scoped-owner-acceptance--2026-11-24) (2026-11-24), and the [accepted natural-exit and stop/cancellation cutoffs](../superpowers/specs/2026-11-30-first-research-report-cutoff-design.md#accepted-natural-exit-cutoff) (2026-12-12), already applied in the [preparation contract](../superpowers/specs/2026-10-04-orchestrator-preparation-design.md#authenticated-report-submission) and [command contract](../superpowers/specs/2026-11-23-research-command-proof-design.md#capture-derive-and-revalidate-one-complete-outcome). Actual admission/history/recovery qualification remains open below. |
+| Complete active preparation, stream-expectation/collection and source/custody/index membership | Accepted for offline fixtures in the [membership/publication contract](../superpowers/specs/2026-11-12-research-membership-publication-design.md#scoped-owner-acceptance-and-offline-component-handoff) and [discovery/invalidation](../superpowers/specs/2026-11-23-research-discovery-invalidation-design.md#scoped-owner-acceptance--2026-11-23) (2026-11-23). Global consumer completeness against real owners remains a qualification obligation. |
+| Fresh report ledgers, complete accounting, publication domains/catalog and exact source-owner command effects | Accepted in the [initialization/catalog contract](../superpowers/specs/2026-11-13-research-initialization-catalog-design.md#scoped-owner-acceptance-and-offline-initializer-components) (2026-11-13), [initializer manifest](../superpowers/specs/2026-11-23-research-initializer-manifest-design.md#scoped-owner-acceptance--2026-11-23), [catalog closure](../superpowers/specs/2026-11-23-research-catalog-closure-design.md#scoped-owner-acceptance--2026-11-23), and the [format-7 physical profile boundary](../superpowers/specs/2026-11-24-research-physical-profile-design.md#scoped-owner-acceptance--2026-11-24) (2026-11-24). Physical storage cost, activation and crash recovery remain unqualified. |
+| Preserve existing codecs, caps, child revocation and terminal UI exception scope; scoped acceptance for new choices before dependent fixtures | Process constraint, satisfied: every new choice above obtained its own scoped acceptance before its dependent fixture, and accepted protocols, R2 vector bytes, caps and the terminal UI exception are unchanged. |
+
+## Remaining gates transferred unchanged
+
+| Gate | Owner / home | Status |
+| --- | --- | --- |
+| Supported child report route and revocation owner | Production source and its owning contracts | None identified at [d28eee10](https://github.com/Rambolarsen/orkworks/commit/d28eee10127adab17fdadcfaf7278392c147c419): no `submitResearchReport`, `ResearchReportCapability` or research reports route in inspected Rust/Electron source. Required before the [route preflight](../superpowers/specs/2026-11-30-first-research-report-cutoff-design.md#qualification-route-preflight) can name both evidence owners. |
+| Original ordinary lineage and current runtime owner | [Session storage spec](../../specs/session-storage.md) implementation and the [planned ordinary bridge](../superpowers/specs/2026-11-12-research-input-control-prefix-design.md#inspected-owners-and-proposed-responsibilities) | `orkworksHierarchyPreparation` / `ordinary_child_lineage` unimplemented; session-storage contract pending implementation/rollout. |
+| Hierarchy storage activation and durable publication | [Format-7 profile](../superpowers/specs/2026-11-24-research-physical-profile-design.md#scoped-owner-acceptance--2026-11-24) qualification and the [production opener](../../crates/orkworksd/src/taskmaster/hierarchy_storage/connection.rs) | The opener refuses the profile before path I/O; physical cost and crash evidence remain open. |
+| Cutoff qualification evidence | [Cutoff design](../superpowers/specs/2026-11-30-first-research-report-cutoff-design.md#required-observations-and-outcomes) | Waiter/receiver delay isolation, competing first submissions, strict stop during publication, and crash on each side of durability remain unexercised; the post-commit exit case is tracked separately under #3374. |
+| Real finish/cancel effects and complete terminal consumer/index membership | [#1089](https://github.com/Rambolarsen/orkworks/issues/1089) Gate 2 | Unchanged; this closeout is not Gate 2 completion. |
+| Dependent runtime/qualification work | #742, #1176, #610, #738 | Unchanged; their own approval and capability gates remain binding. |
+
+This closeout changes no store, artifact byte, protocol, cap or fixture input.
+Reverting it reverts documentation only. The owner approved this recorded
+disposition in-session on 2026-12-13 (explicit approval of the closeout,
+including checking the five checklist items and transferring the remaining
+gates unchanged). Gate 2 remains Investigate.
