@@ -89,7 +89,7 @@ pub(super) fn plan_ref(t: &Value, p: &Value) -> Value {
     r["planDefinitionDigest"] = p["planDefinitionDigest"].clone();
     r
 }
-pub(super) fn reservation_ref(t: &Value, r: &Value) -> Value {
+pub(in crate::taskmaster) fn reservation_ref(t: &Value, r: &Value) -> Value {
     json!({"task":t,"reservationId":r["reservationId"],"reservationDigest":r["reservationDigest"]})
 }
 

@@ -2,8 +2,8 @@
 //! qualified connection may construct these rows, after proving complete
 //! manifest membership, unique keys (including tombstones), source codecs,
 //! and original reservation ownership. There is no production constructor.
-use crate::taskmaster::child_sources::wire::{commit, domain, identity};
-use crate::taskmaster::root_bootstrap::wire::{exact, id, sealed};
+use crate::taskmaster::child_sources::wire::{commit, domain, identity, reservation_ref};
+use crate::taskmaster::root_bootstrap::wire::{exact, id, number, sealed};
 use crate::workspace_runtime::{WorkspaceIdentity, WorkspaceLease};
 use serde_json::Value;
 use std::sync::Weak;
@@ -21,6 +21,12 @@ pub(crate) struct ResearchPreparation {
     command: String,
     commit: Value,
     frozen: Value,
+    // The two immutable keys and bodies have separate earlier commits.
+    // Their direct proofs remain the qualified connection's responsibility.
+    reservation_key: Value,
+    reservation: Value,
+    allocation_key: Value,
+    allocation: Value,
     authorization: Value,
     attachment: Value,
     attachment_commit: Value,
@@ -62,6 +68,8 @@ impl ResearchPreparation {
             && self.attachment_commit == self.commit
             && self.source_commit == self.commit
             && self.matches_authorization(intent)
+            && self.matches_reservation(intent)
+            && self.matches_allocation()
             && self.matches_sources(intent)
             && self.matches_lineage(created_at)
     }
@@ -90,6 +98,72 @@ impl ResearchPreparation {
             && launch["allocation"] == self.source["allocation"]
     }
 
+    // A consistent set of later assignment copies is insufficient. Start at
+    // the reserved task and the original parent, never the live task counter.
+    fn matches_reservation(&self, intent: &Value) -> bool {
+        let row = &self.reservation;
+        let task = &self.reservation_key;
+        let controls = &intent["controls"];
+        let launch = &controls["launch"]["value"]["body"];
+        let admission = &launch["admission"];
+        let Ok(expected) = number(&row["expectedTaskVersion"], 1, i32::MAX as u64) else {
+            return false;
+        };
+        if exact(row, "schemaVersion task scope reservationId childSessionId configurationId configurationDigest approval expectedTaskVersion assignmentTaskVersion reservationDigest").is_err()
+            || exact(task, "workspaceId runId planId planRevision taskId").is_err()
+            || row["schemaVersion"] != 1
+            || row["task"] != *task
+            || row["assignmentTaskVersion"].as_u64() != expected.checked_add(1)
+            || admission["expectedTaskVersion"] != expected
+            || row["approval"] != self.source["approval"]
+            || row["scope"] != self.source["scope"]
+            || sealed(row, "reservationDigest", "orkworks.research-source-reservation.v1").is_err()
+        {
+            return false;
+        }
+
+        let mut assignment = task.clone();
+        assignment["kind"] = "child".into();
+        assignment["parentSessionId"] = controls["run"]["value"]["body"]["parentSessionId"].clone();
+        assignment["taskVersion"] = row["assignmentTaskVersion"].clone();
+        for field in [
+            "reservationId",
+            "childSessionId",
+            "configurationId",
+            "configurationDigest",
+        ] {
+            assignment[field] = row[field].clone();
+        }
+        let reference = reservation_ref(task, row);
+        assignment == self.frozen
+            && reference == self.allocation_key
+            && reference == self.source["reservation"]
+            && reference == controls["task"]["value"]["body"]["reservation"]
+    }
+
+    fn matches_allocation(&self) -> bool {
+        let row = &self.allocation;
+        let reference = &self.source["allocation"];
+        exact(
+            row,
+            "schemaVersion reservation allocationId group allocatedWorktree allocationDigest",
+        )
+        .is_ok()
+            && row["schemaVersion"] == 1
+            && row["reservation"] == self.allocation_key
+            && id(&row["allocationId"]).is_ok()
+            && sealed(
+                row,
+                "allocationDigest",
+                "orkworks.research-source-allocation.v1",
+            )
+            .is_ok()
+            && exact(reference, "reservation allocationId allocationDigest").is_ok()
+            && reference["reservation"] == self.allocation_key
+            && reference["allocationId"] == row["allocationId"]
+            && reference["allocationDigest"] == row["allocationDigest"]
+    }
+
     fn matches_sources(&self, intent: &Value) -> bool {
         let attachment = &self.attachment;
         let source = &self.source;
@@ -113,15 +187,10 @@ impl ResearchPreparation {
             && source["assignmentIdentity"] == *p
             && source["attachmentId"] == attachment["attachmentId"]
             && source["approval"]["plan"] == source["plan"]
-            && source["allocation"]["reservation"] == *reservation
             && source["configuration"]["task"] == reservation["task"]
             && source["scope"]["task"] == reservation["task"]
             && source["allocation"] == attachment["allocation"]
             && *reservation == attachment["reservation"]
-            && reservation["reservationId"] == p["reservationId"]
-            && ["workspaceId", "runId", "planId", "planRevision", "taskId"]
-                .iter()
-                .all(|&field| reservation["task"][field] == p[field])
             && ["workspaceId", "runId", "planId", "planRevision"]
                 .iter()
                 .all(|&field| source["plan"][field] == p[field])
@@ -158,6 +227,15 @@ mod tests {
             "/../../docs/validation/research-authorization-components.json"
         )))
         .unwrap();
+        let prefix: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../docs/validation/research-prefix-components.json"
+        )))
+        .unwrap();
+        let rows = prefix["chain"]["metadata"].as_array().unwrap();
+        let find = |table: &str| rows.iter().find(|row| row["table"] == table).unwrap();
+        let reservation = find("research_reservations");
+        let allocation = find("research_allocations");
         let r = &packet["resolution"];
         let commit = &r["originalCommand"]["commit"];
         ResearchPreparation {
@@ -167,6 +245,10 @@ mod tests {
             command: r["originalCommand"]["commandKind"].as_str().unwrap().into(),
             commit: commit.clone(),
             frozen: packet["authorizationKey"].clone(),
+            reservation_key: reservation["key"].clone(),
+            reservation: reservation["value"]["body"].clone(),
+            allocation_key: allocation["key"].clone(),
+            allocation: allocation["value"]["body"].clone(),
             authorization: packet["authorization"].clone(),
             attachment: r["attachment"].clone(),
             attachment_commit: commit.clone(),
@@ -215,6 +297,7 @@ mod tests {
             assert!(!row.matches("prefix-child", &creation), "mutation {index}");
         }
     }
+
     #[test]
     fn research_bridge_rejects_resealed_approval_from_another_launch() {
         let mut row = fixture();
@@ -223,6 +306,40 @@ mod tests {
             ["approvalId"] = json!("different");
         let digest = domain("orkworks.research-preparation-authorization.v1", body).unwrap();
         row.authorization["digest"] = json!(digest);
+        assert!(!row.matches("prefix-child", row.lineage["createdAt"].as_str().unwrap()));
+    }
+
+    #[test]
+    fn research_bridge_requires_original_source_keys_and_sealed_bodies() {
+        let changes: &[fn(&mut ResearchPreparation)] = &[
+            |r| r.reservation_key["taskId"] = json!("other"),
+            |r| r.allocation_key["reservationId"] = json!("other"),
+            |r| r.reservation["childSessionId"] = json!("other"),
+            |r| r.reservation["assignmentTaskVersion"] = json!(4),
+            |r| r.reservation["scope"] = Value::Null,
+            |r| r.reservation["reservationDigest"] = json!("0".repeat(64)),
+            |r| r.allocation["allocatedWorktree"] = Value::Null,
+            |r| r.allocation["allocationDigest"] = json!("0".repeat(64)),
+            |r| r.allocation["reservation"]["reservationId"] = json!("other"),
+        ];
+        for (index, change) in changes.iter().enumerate() {
+            let mut row = fixture();
+            change(&mut row);
+            assert!(
+                !row.matches("prefix-child", row.lineage["createdAt"].as_str().unwrap()),
+                "mutation {index}"
+            );
+        }
+    }
+
+    #[test]
+    fn research_bridge_rejects_resealed_expected_version_drift() {
+        let mut row = fixture();
+        let body = &mut row.authorization["body"];
+        body["intent"]["controls"]["launch"]["value"]["body"]["admission"]["expectedTaskVersion"] =
+            json!(2);
+        row.authorization["digest"] =
+            json!(domain("orkworks.research-preparation-authorization.v1", body).unwrap());
         assert!(!row.matches("prefix-child", row.lineage["createdAt"].as_str().unwrap()));
     }
 
@@ -241,6 +358,36 @@ mod tests {
         for item in [&mut row.attachment, &mut row.source, &mut row.member] {
             item["assignmentIdentity"] = row.frozen.clone();
         }
+        row.reservation["childSessionId"] = json!(id);
+        row.authorization["body"]["intent"]["ordinary"]["createdAt"] = json!(created);
+        row.authorization["body"]["intent"]["assignmentIdentity"] = row.frozen.clone();
+        row.authorization["body"]["intent"]["producerSource"]["key"]["identity"] =
+            row.frozen.clone();
+        row.authorization["body"]["intent"]["attachment"]["childSessionId"] = json!(id);
+        refresh_links(&mut row);
+        row
+    }
+
+    fn refresh_links(row: &mut ResearchPreparation) {
+        row.reservation
+            .as_object_mut()
+            .unwrap()
+            .remove("reservationDigest");
+        let digest = domain("orkworks.research-source-reservation.v1", &row.reservation).unwrap();
+        row.reservation["reservationDigest"] = json!(digest);
+        row.allocation_key["reservationDigest"] = json!(digest);
+        row.allocation["reservation"] = row.allocation_key.clone();
+        row.allocation
+            .as_object_mut()
+            .unwrap()
+            .remove("allocationDigest");
+        let digest = domain("orkworks.research-source-allocation.v1", &row.allocation).unwrap();
+        row.allocation["allocationDigest"] = json!(digest);
+        for item in [&mut row.source, &mut row.attachment] {
+            item["reservation"] = row.allocation_key.clone();
+            item["allocation"]["reservation"] = row.allocation_key.clone();
+            item["allocation"]["allocationDigest"] = json!(digest);
+        }
         row.attachment
             .as_object_mut()
             .unwrap()
@@ -249,19 +396,42 @@ mod tests {
             json!(domain("orkworks.research-source-attachment.v1", &row.attachment).unwrap());
         let digest = domain("orkworks.research-assignment-source.v1", &row.source).unwrap();
         row.member["assignmentSourceDigest"] = json!(digest);
-        row.lineage = json!({"createdAt":created, "linkage":row.member});
         let intent = &mut row.authorization["body"]["intent"];
-        intent["ordinary"]["createdAt"] = json!(created);
-        intent["assignmentIdentity"] = row.frozen.clone();
-        intent["producerSource"]["key"]["identity"] = row.frozen.clone();
+        row.lineage = json!({"createdAt":intent["ordinary"]["createdAt"], "linkage":row.member});
+        let launch = &mut intent["controls"]["launch"]["value"]["body"];
+        launch["reservation"] = row.allocation_key.clone();
+        launch["allocation"] = row.source["allocation"].clone();
+        launch["admission"]["expectedTaskVersion"] = row.reservation["expectedTaskVersion"].clone();
+        intent["controls"]["task"]["value"]["body"]["reservation"] = row.allocation_key.clone();
         intent["producerSource"]["digest"] = json!(digest);
-        intent["attachment"]["childSessionId"] = json!(id);
         intent["attachment"]["attachmentDigest"] = row.attachment["attachmentDigest"].clone();
         row.authorization["digest"] = json!(domain(
             "orkworks.research-preparation-authorization.v1",
             &row.authorization["body"]
         )
         .unwrap());
-        row
+    }
+
+    #[test]
+    fn research_bridge_rejects_resealed_reservation_with_consistent_downstream_links() {
+        let changes: &[fn(&mut Value)] = &[
+            |r| r["childSessionId"] = json!("substituted-child"),
+            |r| r["configurationId"] = json!("other"),
+            |r| r["expectedTaskVersion"] = json!(2),
+            |r| r["expectedTaskVersion"] = json!(u64::MAX),
+            |r| r["assignmentTaskVersion"] = json!(4),
+            |r| r["scope"]["scopeDigest"] = json!("0".repeat(64)),
+            |r| r["approval"]["approvalId"] = json!("other"),
+            |r| r["unexpected"] = json!(true),
+        ];
+        for (index, change) in changes.iter().enumerate() {
+            let mut row = fixture();
+            change(&mut row.reservation);
+            refresh_links(&mut row);
+            assert!(
+                !row.matches("prefix-child", row.lineage["createdAt"].as_str().unwrap()),
+                "mutation {index}"
+            );
+        }
     }
 }
