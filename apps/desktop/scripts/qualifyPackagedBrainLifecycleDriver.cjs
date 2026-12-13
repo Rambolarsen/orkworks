@@ -452,6 +452,18 @@ async function exerciseDirectBrain() {
       assert.equal((await sidecar.adopt(workspace)).status, 409);
       assert.equal(fs.existsSync(marker("settled.json")), false);
       fs.writeFileSync(marker("release"), "");
+      const postLeader = await readRecoveryReceipt(marker("post-leader.json"));
+      assert.ok(postLeader.activeJobMembers > 0);
+      assertReaped(child.pid);
+      assert.doesNotThrow(() => process.kill(descendant.pid, 0));
+      assert.equal((await sidecar.adopt(workspace)).status, 409);
+      const draining = await sidecar.desktop(BRAIN, undefined, "GET");
+      assert.equal(draining.status, 200, draining.text);
+      assert.equal(draining.json.run?.id, runId);
+      assert.equal(draining.json.run?.state, "running");
+      assert.equal(draining.json.latestSnapshot, undefined);
+      assert.equal(fs.existsSync(marker("settled.json")), false);
+      fs.writeFileSync(marker("release-descendant"), "");
       const evidence = await readRecoveryReceipt(marker("settled.json"));
       assert.deepEqual(evidence, {
         exitCode: 0, activeJobMembers: 0, pipesSettled: true, helperSettled: true,

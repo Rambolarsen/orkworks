@@ -430,6 +430,18 @@ fn settle(
                         if let Some(observer) = hooks.remaining_job_members.take() {
                             let _ = observer.send(count);
                         }
+                        #[cfg(feature = "windows-brain-qualification")]
+                        if failure.is_none()
+                            && registered_trace
+                                .as_ref()
+                                .is_some_and(|trace| trace.hold_after_leader_exit(count))
+                        {
+                            // The witness samples the real post-leader Job before
+                            // allowing this owner to terminate the live descendant.
+                            // Cancellation and the deadline still win on the next poll.
+                            std::thread::sleep(POLL);
+                            continue;
+                        }
                     }
                 }
                 Err(error) => {

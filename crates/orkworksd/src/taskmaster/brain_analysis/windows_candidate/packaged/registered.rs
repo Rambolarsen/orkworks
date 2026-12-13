@@ -187,6 +187,27 @@ pub(in crate::taskmaster::brain_analysis::windows_candidate) struct RegisteredTr
 }
 
 impl RegisteredTrace {
+    pub(in crate::taskmaster::brain_analysis::windows_candidate) fn hold_after_leader_exit(
+        &self,
+        members: u32,
+    ) -> bool {
+        if self.direct_pin.is_none()
+            || self
+                .workspace
+                .join(".brain-launch-qualification-release-descendant")
+                .is_file()
+        {
+            return false;
+        }
+        let path = self
+            .workspace
+            .join(".brain-launch-qualification-post-leader.json");
+        if !path.is_file() {
+            let _ = write_evidence(&path, serde_json::json!({ "activeJobMembers": members }));
+        }
+        true
+    }
+
     pub(in crate::taskmaster::brain_analysis::windows_candidate) fn withhold_query(&self) -> bool {
         if self.mode == Mode::Descendant || self.workspace.join(RELEASE).is_file() {
             return false;
@@ -303,13 +324,13 @@ fn execute_harmless_cli(claude: bool) -> io::Result<()> {
             .iter()
             .zip(expected)
             .enumerate()
-            .all(|(index, (actual, expected))| match (claude, index) {
+            .all(|(index, (actual, expected_text))| match (claude, index) {
                 (false, 6) => fs::canonicalize(actual).is_ok_and(|cwd| canonical_workspace == cwd),
                 (false, index) if index == expected_codex.len() - 3 => Path::new(actual).is_file(),
-                (true, 9) => {
+                (true, index) if index > 0 && expected[index - 1] == "--json-schema" => {
                     serde_json::from_str::<serde_json::Value>(&actual.to_string_lossy()).is_ok()
                 }
-                _ => actual == OsStr::new(expected),
+                _ => actual == OsStr::new(expected_text),
             })
     {
         return Err(io::Error::other(
