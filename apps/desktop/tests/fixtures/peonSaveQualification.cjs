@@ -21,7 +21,10 @@ const outcomes = {
   workspace: ["captureUnavailable", false],
   unknown: ["unknown", false],
   restart: ["restart", false],
+  custody: ["discarded", false],
+  "custody-restart": ["restart", false],
 };
+const custodyRun = scenario === "custody" || scenario === "custody-restart";
 assert(Object.hasOwn(outcomes, scenario) || ["document", "window", "exit"].includes(scenario));
 assert(process.platform === "darwin" && app.isPackaged);
 assert.equal(basename(process.execPath), "Peon Save Qualification");
@@ -41,6 +44,7 @@ fs.mkdirSync(destination, { mode: 0o700 });
 if (scenario === "refused") fs.chmodSync(destination, 0o755);
 app.setPath("userData", profile);
 app.setPath("sessionData", profile);
+if (custodyRun) app.setAppLogsPath(join(caseDir, "logs"));
 app.commandLine.appendSwitch("disable-background-networking");
 app.on("window-all-closed", () => {});
 
@@ -50,7 +54,8 @@ const target = { workspaceIdentity: "/synthetic-workspace", sessionId: "syntheti
 const live = { id: target.sessionId, created_at: target.createdAt, label: "Synthetic session", lifecycle: "alive", lifecyclePhase: "active", sessionState: "active" };
 const rendererPath = join(__dirname, "peonSaveQualification.html");
 const documentUrl = pathToFileURL(rendererPath);
-if (scenario === "restart") documentUrl.searchParams.set("mode", "restart");
+if (scenario === "restart" || scenario === "custody-restart") documentUrl.searchParams.set("mode", "restart");
+if (scenario === "custody") documentUrl.searchParams.set("mode", "custody");
 const receiptFile = join(caseDir, "receipt.ndjson");
 let generation = 1;
 let state = "idle";
@@ -85,9 +90,15 @@ async function finish(result, previewAvailable = false) {
       assert.equal(events.get("success-receipt-dropped"), 1);
       assert.deepEqual(workerResult, { code: 0, signal: null });
     }
+    if (custodyRun) {
+      assert.equal(events.has("native-sheet"), false);
+      assert.equal(workerClosed, undefined);
+      assert.equal(events.get("preview-returned") ?? 0, scenario === "custody" ? 1 : 0);
+      assert.equal(events.get("capture-revoked") ?? 0, scenario === "custody" ? 1 : 0);
+    }
     const fileExpected = result === "saved" || result === "unknown";
     assert.equal(commits, fileExpected ? 1 : 0);
-    assert.equal(consumed, ["cancelled", "destinationUnavailable", "restart"].includes(result) ? 0 : 1);
+    assert.equal(consumed, ["cancelled", "destinationUnavailable", "discarded", "restart"].includes(result) ? 0 : 1);
     assert.deepEqual(fs.readdirSync(destination), fileExpected ? ["capture.json"] : []);
     if (fileExpected) {
       assert(fs.readFileSync(targetFile).equals(Buffer.from(packet)));
@@ -123,6 +134,7 @@ function syntheticSend(port, resource, options) {
       return new Response(null, { status: 204 });
     case "preview":
       assert.equal(state, "ready");
+      if (custodyRun) record("preview-returned");
       return new Response(packet, { headers: { "content-type": "application/json" } });
     case "consumeForExport":
       assert.equal(state, "ready");
@@ -132,6 +144,7 @@ function syntheticSend(port, resource, options) {
       return new Response(packet, { headers: { "content-type": "application/json" } });
     case "revoke":
       state = "revoked";
+      if (custodyRun) record("capture-revoked");
       return new Response(null, { status: 204 });
     default:
       throw new Error("Unexpected fixture request");
@@ -168,6 +181,7 @@ app.whenReady().then(async () => {
     signal: new AbortController().signal,
   };
   const window = new BrowserWindow({
+    show: !custodyRun,
     width: 660, height: 340,
     webPreferences: { preload: join(__dirname, "preload.js"), sandbox: true, contextIsolation: true, nodeIntegration: false },
   });

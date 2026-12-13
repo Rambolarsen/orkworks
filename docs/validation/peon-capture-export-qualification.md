@@ -238,6 +238,65 @@ An unconfigured invocation exited with code 1. The configured restart and
 real native Save smoke tests both passed. The same four compiled modules
 and worker bytes matched the ordinary archive.
 
+## Packaged desktop custody probe
+
+Run this probe from the repository root after building and copying the
+separate synthetic qualification app from the fixture above. Use the
+checkout that built the bundle.
+
+```sh
+node apps/desktop/tests/fixtures/peonSaveCustodyProbe.mjs \
+  "$qualification_root/Installed/Peon Save Qualification.app"
+```
+
+The probe verifies the disposable bundle identifier and ASAR entrypoint
+before starting Electron. It uses the same fresh private profile for both
+launches and captures process output. The first launch asks for a preview through
+the ordinary compiled preload and IPC handlers. The fixture renderer checks
+the synthetic row, places it in the document, discards the capture, and
+checks that a fresh preview is refused. The fixture main process observes one
+preview and one revocation with zero export consumes or commits. The second
+launch selects the same synthetic session and confirms preview is unavailable.
+
+After each process exits, the probe scans the owned profile, case directories
+and receipts, plus the captured stdout and stderr, for the row marker and
+capture ID in UTF-8 and UTF-16LE. It inspects regular files and entry names
+without following symlinks and requires actual Electron profile files.
+Successful runs print file counts and remove their temporary directory.
+Failure preserves the temporary directory for inspection.
+
+The fixture supplies synthetic sidecar replies and confirmation and runs
+a fixture document. The probe covers this desktop boundary and its
+temporary files and process output. Production sessions, the ordinary
+application renderer, support bundles, external logs and OS-managed memory
+or crash snapshots require separate evidence.
+
+### Observed packaged custody results
+
+On 2026-12-13 both launches passed on macOS 27.2.1 arm64 with Electron 45.5.0
+and embedded Node 24.22.3. The fixture ran from a separate temporary
+installation with release signing and notarization skipped. The source
+base was `3dbc9249cc7381ec59fa328495340af8452fc3c8` and the reviewed desktop
+Git binary diff SHA-256 was
+`b6eac9e1820f74304fc049996e4200c916f3bc4297e92e7acbd9fe7789a483d2`.
+
+- The first launch verified one preview and revocation, with neither a
+  Save sheet nor export worker. The second launch reported no preview.
+  The scan found neither marker in 56 files after discard and 60 after
+  restart, including 55 and 58 real profile files respectively. Neither
+  captured process stream contained a marker.
+- A synthetic bundle mislabeled with the production entrypoint failed
+  preflight before spawn. A separate scanner control detected both markers
+  in a file and an output buffer in UTF-8 and UTF-16LE.
+- Ordinary and qualification `app.asar` SHA-256 values were
+  `752c0bd08867e0cefda8e4767be952f17dedd4804f1da03a29307f6b64562116` and
+  `cb22a371418756cea2ca976ebee10281c7d5616bc08fb211fa630aa445709942`.
+  The compiled IPC, Save adapter, export client and preload matched.
+  Both used the same bundled worker with SHA-256
+  `a8b5a03e213538e72812e8a5381cc2cecad8825044e4665b92c048c1d6b1f297`.
+  The ordinary archive retained the production entrypoint and closed
+  capture gate and excluded the fixture files.
+
 ## Signed macOS install and manual upgrade
 
 Start with the release runbook's fresh DMG smoke. It covers the release
