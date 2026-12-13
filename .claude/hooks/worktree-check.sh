@@ -13,9 +13,14 @@ NOW=$(date +%s)
 
 flags=()
 local_only=false
-if [ "${1:-}" = "--local-only" ]; then
-  local_only=true
-fi
+current_only=false
+for arg in "$@"; do
+  case "$arg" in
+    --local-only) local_only=true ;;
+    # Stop-hook mode: itemize only this worktree and summarize the rest.
+    --current) current_only=true ;;
+  esac
+done
 
 report_stale_without_open_pr() {
   local path="$1" branch="$2" days="$3"
@@ -95,14 +100,36 @@ done < <(git worktree list --porcelain)
 
 [ ${#flags[@]} -eq 0 ] && exit 0
 
+others=0
+if [ "$current_only" = true ]; then
+  current_path=$(git rev-parse --show-toplevel 2>/dev/null) || current_path=""
+  own=()
+  for f in "${flags[@]}"; do
+    case "$f" in
+      *" ($current_path): "*) own+=("$f") ;;
+      *) others=$((others + 1)) ;;
+    esac
+  done
+  flags=("${own[@]+"${own[@]}"}")
+fi
+
 # Informational only — never "block". This scans repo-wide state that has
 # nothing to do with what this particular session did, so unlike doc-check.sh
 # it can't self-resolve by fixing your own diff. Blocking here would trap
 # every unrelated session in a loop until someone else's branch gets cleaned
 # up. Surface it once and let the session end; the report just repeats next
 # time until the flagged branches are actually resolved.
-printf '\n[worktree-check] Repo-wide worktrees needing a decision (not necessarily yours — only act on branches you own):\n'
-for f in "${flags[@]}"; do
-  printf '  • %s\n' "$f"
-done
-printf '\n'
+if [ ${#flags[@]} -gt 0 ]; then
+  if [ "$current_only" = true ]; then
+    printf '\n[worktree-check] This worktree needs a decision:\n'
+  else
+    printf '\n[worktree-check] Repo-wide worktrees needing a decision (not necessarily yours — only act on branches you own):\n'
+  fi
+  for f in "${flags[@]}"; do
+    printf '  • %s\n' "$f"
+  done
+  printf '\n'
+fi
+if [ "$others" -gt 0 ]; then
+  printf '[worktree-check] %d other worktree(s) need a decision; run `bash .claude/hooks/worktree-check.sh` for the full list.\n' "$others"
+fi

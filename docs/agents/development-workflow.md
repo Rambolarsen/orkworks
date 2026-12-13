@@ -809,6 +809,10 @@ local-only check to keep the Git diagnostics without making a network request.
 bash .claude/hooks/worktree-check.sh --local-only
 ```
 
+Claude Code's Stop hook runs the check with `--current`, which itemizes only the
+invoking worktree and prints a one-line count for the others. Run the command
+without that flag for the full list.
+
 Stale branches in this report have unknown PR status. Confirm that status
 through an authorized GitHub path before deciding how to handle them.
 
