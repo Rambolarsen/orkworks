@@ -2,6 +2,10 @@
 //! qualified connection may construct these rows, after proving complete
 //! manifest membership, unique keys (including tombstones), source codecs,
 //! and original reservation ownership. There is no production constructor.
+mod proof;
+#[cfg(test)]
+mod proof_tests;
+
 use crate::taskmaster::child_sources::wire::{commit, domain, identity, reservation_ref};
 use crate::taskmaster::root_bootstrap::wire::{exact, id, number, sealed};
 use crate::workspace_runtime::{WorkspaceIdentity, WorkspaceLease};
@@ -19,6 +23,10 @@ pub(crate) struct ResearchPreparation {
     lease: Weak<WorkspaceLease>,
     workspace_id: String,
     command: String,
+    manifest: Vec<u8>,
+    // Independently validated changes from the other effect owners.
+    // Never fill this from the retained manifest being checked.
+    peer_changes: Vec<Value>,
     commit: Value,
     frozen: Value,
     // The two immutable keys and bodies have separate earlier commits.
@@ -72,6 +80,7 @@ impl ResearchPreparation {
             && self.matches_allocation()
             && self.matches_sources(intent)
             && self.matches_lineage(created_at)
+            && self.matches_proof()
     }
 
     fn matches_authorization(&self, intent: &Value) -> bool {
@@ -221,7 +230,9 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn fixture() -> ResearchPreparation {
+    use super::proof_tests::attach_proof;
+
+    pub(super) fn fixture() -> ResearchPreparation {
         let packet: Value = serde_json::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../docs/validation/research-authorization-components.json"
@@ -238,7 +249,9 @@ mod tests {
         let allocation = find("research_allocations");
         let r = &packet["resolution"];
         let commit = &r["originalCommand"]["commit"];
-        ResearchPreparation {
+        let mut row = ResearchPreparation {
+            manifest: Vec::new(),
+            peer_changes: Vec::new(),
             adoption: Weak::new(),
             lease: Weak::new(),
             workspace_id: "workspace-1".into(),
@@ -256,7 +269,9 @@ mod tests {
             source_commit: commit.clone(),
             member: packet["ordinaryMember"].clone(),
             lineage: r["lineage"].clone(),
-        }
+        };
+        attach_proof(&mut row);
+        row
     }
 
     #[test]
@@ -306,6 +321,7 @@ mod tests {
             ["approvalId"] = json!("different");
         let digest = domain("orkworks.research-preparation-authorization.v1", body).unwrap();
         row.authorization["digest"] = json!(digest);
+        attach_proof(&mut row);
         assert!(!row.matches("prefix-child", row.lineage["createdAt"].as_str().unwrap()));
     }
 
@@ -340,6 +356,7 @@ mod tests {
             json!(2);
         row.authorization["digest"] =
             json!(domain("orkworks.research-preparation-authorization.v1", body).unwrap());
+        attach_proof(&mut row);
         assert!(!row.matches("prefix-child", row.lineage["createdAt"].as_str().unwrap()));
     }
 
@@ -365,6 +382,7 @@ mod tests {
             row.frozen.clone();
         row.authorization["body"]["intent"]["attachment"]["childSessionId"] = json!(id);
         refresh_links(&mut row);
+        attach_proof(&mut row);
         row
     }
 
@@ -428,6 +446,7 @@ mod tests {
             let mut row = fixture();
             change(&mut row.reservation);
             refresh_links(&mut row);
+            attach_proof(&mut row);
             assert!(
                 !row.matches("prefix-child", row.lineage["createdAt"].as_str().unwrap()),
                 "mutation {index}"
