@@ -70,6 +70,7 @@ impl ProcessJob {
         before_resume: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<()> {
         #[cfg(test)]
+        #[cfg(test)]
         if ASSIGNMENT_FAILURE.with(|failure| failure.get()) {
             return Err(io::Error::from_raw_os_error(5)); // ERROR_ACCESS_DENIED
         }
@@ -126,8 +127,12 @@ impl ProcessJob {
         Ok(())
     }
 
-    #[cfg(all(test, target_arch = "x86_64"))]
+    #[cfg(all(
+        target_arch = "x86_64",
+        any(test, feature = "windows-brain-qualification")
+    ))]
     pub(crate) fn assign_suspended_for_candidate(&self, process: &OwnedHandle) -> io::Result<()> {
+        #[cfg(test)]
         if ASSIGNMENT_FAILURE.with(|failure| failure.get()) {
             return Err(io::Error::from_raw_os_error(5)); // ERROR_ACCESS_DENIED
         }
@@ -139,15 +144,22 @@ impl ProcessJob {
         Ok(())
     }
 
-    #[cfg(all(test, target_arch = "x86_64"))]
+    #[cfg(all(
+        target_arch = "x86_64",
+        any(test, feature = "windows-brain-qualification")
+    ))]
     pub(crate) fn candidate_handle(&self) -> RawHandle {
         self.0.as_raw_handle()
     }
 
-    #[cfg(all(test, target_arch = "x86_64"))]
+    #[cfg(all(
+        target_arch = "x86_64",
+        any(test, feature = "windows-brain-qualification")
+    ))]
     pub(crate) fn verify_candidate_membership(&self, process: &OwnedHandle) -> io::Result<()> {
         use windows_sys::Win32::System::JobObjects::IsProcessInJob;
 
+        #[cfg(test)]
         if ASSIGNMENT_FAILURE.with(|failure| failure.get()) {
             return Err(io::Error::from_raw_os_error(5)); // ERROR_ACCESS_DENIED
         }
@@ -169,7 +181,10 @@ impl ProcessJob {
         Ok(())
     }
 
-    #[cfg(all(test, target_arch = "x86_64"))]
+    #[cfg(all(
+        target_arch = "x86_64",
+        any(test, feature = "windows-brain-qualification")
+    ))]
     pub(crate) fn active_processes(&self) -> io::Result<u32> {
         use windows_sys::Win32::System::JobObjects::{
             JobObjectBasicAccountingInformation, QueryInformationJobObject,

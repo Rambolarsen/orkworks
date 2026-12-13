@@ -18,7 +18,7 @@ use windows_sys::Win32::Globalization::{
 use windows_sys::Win32::System::Threading::{
     CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess, GetExitCodeProcess,
     InitializeProcThreadAttributeList, ResumeThread, TerminateProcess, UpdateProcThreadAttribute,
-    WaitForSingleObject, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
+    WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
     EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
     PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST,
     PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, STARTF_USESTDHANDLES, STARTUPINFOEXW,
@@ -323,6 +323,13 @@ fn spawn_suspended(
     }
     startup.lpAttributeList = attributes.as_mut_ptr();
 
+    // The suspended helper and its worker use the explicit pipes. A
+    // detached desktop cannot supply a console from the nominal parent.
+    let console_flags = if parent.is_some() || job.is_some() {
+        CREATE_NO_WINDOW
+    } else {
+        0
+    };
     let mut child = PROCESS_INFORMATION::default();
     // SAFETY: launch buffers and attribute values outlive CreateProcessW.
     // The command line is writable and child receives the original handles.
@@ -333,7 +340,10 @@ fn spawn_suspended(
             null(),
             null(),
             stdio.is_some().into(),
-            CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
+            CREATE_SUSPENDED
+                | CREATE_UNICODE_ENVIRONMENT
+                | EXTENDED_STARTUPINFO_PRESENT
+                | console_flags,
             environment.as_ptr().cast(),
             cwd.as_ptr(),
             std::ptr::from_ref(&startup).cast(),

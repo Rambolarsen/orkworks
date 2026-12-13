@@ -41,6 +41,7 @@ export interface SidecarLifecycleOptions {
   };
   readinessTimeoutMs?: number;
   cleanupTimeoutMs?: number;
+  requestShutdown?(port: number, signal: AbortSignal): Promise<void>;
 }
 
 interface Generation {
@@ -51,6 +52,10 @@ interface Generation {
   reject(error: Error): void;
   readinessTimer: unknown;
   ready: boolean;
+  port: number | null;
+  gracefulStop: AbortController | null;
+  shutdownAcknowledged: boolean;
+  cleanExit: boolean;
   failed: boolean;
   exited: boolean;
   processError: Error | null;
@@ -98,8 +103,15 @@ export function createSidecarLifecycle(options: SidecarLifecycleOptions): Sideca
     candidate.cleanupFailure = error ?? null;
     clearTimer(candidate.cleanupTimer);
     candidate.cleanupTimer = null;
+    candidate.gracefulStop?.abort();
     if (error) candidate.rejectCleanup(error);
     else candidate.resolveCleanup();
+  }
+
+  function finishGracefulStop(candidate: Generation): void {
+    if (candidate.cleanupSettled || !candidate.shutdownAcknowledged || !candidate.cleanExit) return;
+    settleCleanup(candidate);
+    if (current?.id === candidate.id) current = null;
   }
 
   function terminate(candidate: Generation): void {
@@ -135,6 +147,26 @@ export function createSidecarLifecycle(options: SidecarLifecycleOptions): Sideca
       previous.reject(new Error(message));
     }
     previous.stopping = true;
+    const requestShutdown = options.requestShutdown;
+    const port = previous.port;
+    if (requestShutdown && port !== null) {
+      if (previous.gracefulStop) return previous.cleanup;
+      const controller = new AbortController();
+      previous.gracefulStop = controller;
+      previous.cleanupTimer = options.setTimeout(() => {
+        settleCleanup(previous, new SidecarCleanupError("cleanup_timeout", "Sidecar shutdown did not settle"));
+      }, timeoutMs);
+      void Promise.resolve()
+        .then(() => requestShutdown(port, controller.signal))
+        .then(
+          () => {
+            previous.shutdownAcknowledged = true;
+            finishGracefulStop(previous);
+          },
+          () => settleCleanup(previous, new SidecarCleanupError("cleanup_failed", "Sidecar shutdown was not acknowledged")),
+        );
+      return previous.cleanup;
+    }
     terminate(previous);
     if (!previous.process || previous.exited) {
       settleCleanup(previous);
@@ -163,6 +195,7 @@ export function createSidecarLifecycle(options: SidecarLifecycleOptions): Sideca
     if (!isCurrent(candidate) || candidate.failed || candidate.ready) return;
 
     candidate.ready = true;
+    candidate.port = nextPort;
     clearTimer(candidate.readinessTimer);
     setState("ready");
     candidate.resolve(nextPort);
@@ -200,6 +233,10 @@ export function createSidecarLifecycle(options: SidecarLifecycleOptions): Sideca
       reject,
       readinessTimer: null,
       ready: false,
+      port: null,
+      gracefulStop: null,
+      shutdownAcknowledged: false,
+      cleanExit: false,
       failed: false,
       exited: false,
       processError: null,
@@ -253,6 +290,15 @@ export function createSidecarLifecycle(options: SidecarLifecycleOptions): Sideca
           fail(candidate, unresolved);
           settleCleanup(candidate, unresolved);
           options.callbacks.onUnexpectedExit?.(unresolved.message);
+          return;
+        }
+        if (candidate.gracefulStop) {
+          if (code !== 0) {
+            settleCleanup(candidate, new SidecarCleanupError("cleanup_failed", message));
+          } else {
+            candidate.cleanExit = true;
+            finishGracefulStop(candidate);
+          }
           return;
         }
         settleCleanup(candidate);

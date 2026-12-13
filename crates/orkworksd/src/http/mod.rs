@@ -79,3 +79,10 @@ mod bounded_json_tests {
         );
     }
 }
+
+#[cfg(all(
+    windows,
+    target_arch = "x86_64",
+    feature = "windows-brain-qualification"
+))]
+pub(crate) mod brain_lifecycle_qualification;

@@ -1,12 +1,17 @@
-//! Private Windows Brain qualification entry. Only the sidecar test binary builds it.
+//! Private Windows Brain qualification entry. Only test and non-distributable qualification builds expose it.
 
 use super::*;
+#[cfg(test)]
 use std::sync::mpsc;
 use std::time::Instant;
 use tokio::sync::oneshot;
 
+#[cfg(feature = "windows-brain-qualification")]
+mod packaged;
 mod pipes;
 mod process;
+#[cfg(feature = "windows-brain-qualification")]
+pub(crate) use packaged::{run_packaged_child, start_packaged_fixture};
 use pipes::NativePipes;
 pub(super) use process::NativeLaunch;
 use process::NativeProcess;
@@ -14,11 +19,13 @@ use process::NativeProcess;
 static OWNED: AtomicBool = AtomicBool::new(false);
 const POLL: Duration = Duration::from_millis(10);
 
+#[cfg(test)]
 pub(super) struct Pause<T> {
     pub(super) started: oneshot::Sender<T>,
     pub(super) resume: mpsc::Receiver<()>,
 }
 
+#[cfg(test)]
 impl<T> Pause<T> {
     fn wait(self, observation: T) {
         let _ = self.started.send(observation);
@@ -28,11 +35,17 @@ impl<T> Pause<T> {
 
 #[derive(Default)]
 pub(super) struct Hooks {
+    #[cfg(test)]
     pub(super) before_start: Option<Pause<()>>,
+    #[cfg(test)]
     pub(super) before_resume: Option<Pause<u32>>,
+    #[cfg(test)]
     pub(super) after_resume: Option<Pause<()>>,
+    #[cfg(test)]
     pub(super) fail_assignment: bool,
+    #[cfg(test)]
     pub(super) panic_after_create: bool,
+    #[cfg(test)]
     pub(super) fail_resume: bool,
     pub(super) fail_wait: bool,
     pub(super) hold_job_query: Option<JobQueryGate>,
@@ -45,6 +58,7 @@ pub(super) struct JobQueryGate {
     pub(super) refused: Option<oneshot::Sender<()>>,
 }
 
+#[cfg(test)]
 pub(super) struct FixtureLaunch {
     pub(super) launch: NativeLaunch,
     pub(super) hooks: Hooks,
@@ -52,17 +66,33 @@ pub(super) struct FixtureLaunch {
 
 struct Permit;
 
+impl Permit {
+    fn try_acquire() -> std::io::Result<Self> {
+        OWNED
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map(|_| Self)
+            .map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::WouldBlock,
+                    "Windows Brain candidate is busy",
+                )
+            })
+    }
+}
+
 impl Drop for Permit {
     fn drop(&mut self) {
         OWNED.store(false, Ordering::Release);
     }
 }
 
+#[cfg(test)]
 pub(super) struct Pending {
     submit: mpsc::Sender<Work>,
     result: oneshot::Receiver<(CliOutcome, ActiveRunGuard)>,
 }
 
+#[cfg(test)]
 struct Work {
     custody: ActiveRunGuard,
     prepared: PreparedCliInvocation,
@@ -70,18 +100,11 @@ struct Work {
     privacy: PrivacySpawnContext,
 }
 
+#[cfg(test)]
 impl Pending {
     pub(super) fn reserve(fixture: FixtureLaunch, timeout: Duration) -> std::io::Result<Self> {
         let deadline = Instant::now() + timeout;
-        OWNED
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .map_err(|_| {
-                std::io::Error::new(
-                    std::io::ErrorKind::WouldBlock,
-                    "Windows Brain candidate is busy",
-                )
-            })?;
-        let permit = Permit;
+        let permit = Permit::try_acquire()?;
         let (submit, pending) = mpsc::channel::<Work>();
         let (complete, result) = oneshot::channel();
         std::thread::Builder::new()
@@ -117,6 +140,7 @@ impl Pending {
     }
 }
 
+#[cfg(test)]
 fn execute(
     work: &mut Work,
     fixture: FixtureLaunch,

@@ -196,3 +196,5 @@ Decision records and their original rationale and consequences.
 - [Keep Agent Host observation synthetic until native qualification](0134-dormant-agent-host-observation.md) — Accepted test-only pinned protocol observer for #2495; no product or native activation.
 
 - [Keep Peon capture bytes off disk until Save commit](0135-defer-peon-capture-writes-until-commit.md) — Accepted commit-time export custody for #1077.
+
+- [Qualify Windows Brain adoption and shutdown before activation](0136-windows-brain-lifecycle-qualification.md) — Release-excluded Windows package qualification for #2173.
