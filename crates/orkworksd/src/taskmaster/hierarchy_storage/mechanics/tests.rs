@@ -741,22 +741,93 @@ fn journal_proofs(store: &Connection) -> Vec<(i64, Vec<u8>, String)> {
         .unwrap()
 }
 
+fn write_configuration(store: &Connection) -> super::Result<publication::JournalOutcome> {
+    publication::journal_object(
+        store,
+        ObjectKind::Configuration,
+        &source_context(),
+        &golden("worker-configuration"),
+    )
+}
+
 #[test]
 fn mid_command_failure_rolls_back_every_row() {
+    check_configuration_rollback(|store, _| {
+        super::connection::arm_test_seam();
+        let result = write_configuration(&store);
+        super::connection::disarm_test_seam();
+        assert_eq!(result.unwrap_err().0, "seam");
+    });
+}
+
+#[test]
+fn process_exit_during_commit_recovers_spilled_pages() {
+    const CHILD_EPOCH: &str = "ORKWORKS_TEST_HIERARCHY_COMMIT_EPOCH";
+    const EXIT_AT_COMMIT: i32 = 73;
+    if let Some(epoch) = std::env::var_os(CHILD_EPOCH) {
+        // Only the child opens the parent's existing disposable store.
+        let path = std::path::Path::new("rollback.sqlite");
+        assert!(path.is_file());
+        let store = Connection::open(path, "workspace-1").unwrap();
+        assert_eq!(store.unavailable_reason(), None);
+        assert_eq!(epoch.to_str(), Some(store.epoch()));
+        {
+            let db = store.raw();
+            db.execute_batch("PRAGMA cache_size=1; PRAGMA cache_spill=ON;")
+                .unwrap();
+            // Leave SQLite inside COMMIT without dropping the transaction or connection.
+            db.commit_hook(Some(|| -> bool { std::process::exit(EXIT_AT_COMMIT) }));
+        }
+        write_configuration(&store).unwrap();
+        panic!("SQLite did not invoke the commit hook");
+    }
+
+    check_configuration_rollback(|store, path| {
+        let epoch = store.epoch().to_owned();
+        drop(store);
+        let original = store_bytes(path);
+        let journal = path.with_extension("sqlite-journal");
+        assert!(!journal.exists());
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg("taskmaster::hierarchy_storage::mechanics::tests::process_exit_during_commit_recovers_spilled_pages")
+            .arg("--nocapture")
+            .current_dir(path.parent().unwrap())
+            .env(CHILD_EPOCH, epoch)
+            .spawn().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if std::time::Instant::now() >= deadline {
+                let _ = child.kill();
+                child.wait().unwrap();
+                panic!("timed out waiting for SQLite commit hook");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        assert_eq!(status.code(), Some(EXIT_AT_COMMIT));
+        // A journal alone could mean that every change was still in memory.
+        assert!(journal.metadata().unwrap().len() > 0);
+        assert!(
+            store_bytes(path) != original,
+            "no dirty pages reached the main file"
+        );
+    });
+}
+
+fn check_configuration_rollback(interrupt: impl FnOnce(Connection, &std::path::Path)) {
     let (_root, path, store) = fresh_store("rollback.sqlite");
     establish_pool(&store);
     let prior = journal_golden(&store, ObjectKind::Plan, "worker-plan").commit();
     let bytes = golden("worker-configuration");
     let target =
         rows::admit_source_object(ObjectKind::Configuration, &source_context(), &bytes).unwrap();
-    let write = |store: &Connection| {
-        publication::journal_object(store, ObjectKind::Configuration, &source_context(), &bytes)
-    };
     let quotas = |store: &Connection| {
         [run_owner(), workspace_owner()].map(|owner| quota::read_used(store, &owner).unwrap())
     };
-    let reopen = |store: Connection| {
-        drop(store);
+    let reopen = || {
         let reopened = Connection::open(&path, "workspace-1").unwrap();
         assert_eq!(reopened.unavailable_reason(), None);
         assert_eq!(reopened.epoch(), prior.storage_epoch);
@@ -769,22 +840,18 @@ fn mid_command_failure_rolls_back_every_row() {
     let charges = quotas(&store);
     let proofs = journal_proofs(&store);
 
-    super::connection::arm_test_seam();
-    let result = write(&store);
-    super::connection::disarm_test_seam();
-    assert_eq!(result.unwrap_err().0, "seam");
-
-    // The fault precedes proof insertion, so the proof sequence alone cannot
-    // tell us whether the object and both charges rolled back.
-    let store = reopen(store);
+    interrupt(store, &path);
+    let store = reopen();
+    assert!(!path.with_extension("sqlite-journal").exists());
     assert_eq!(store.find_row("objects", &target.key).unwrap(), None);
     assert_eq!(quotas(&store), charges);
     assert_eq!(store.read_latest().unwrap(), header);
     assert_eq!(journal_proofs(&store), proofs);
 
     // Commit the identical operation and check its effects after a second reopen.
-    let committed = write(&store).unwrap().commit();
-    let store = reopen(store);
+    let committed = write_configuration(&store).unwrap().commit();
+    drop(store);
+    let store = reopen();
     let latest = rows::commit_ref_value(&committed);
     assert_eq!(committed.sequence, prior.sequence + 1);
     assert_eq!(store.read_latest().unwrap(), latest);
