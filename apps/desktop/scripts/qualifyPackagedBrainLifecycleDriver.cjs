@@ -314,6 +314,10 @@ async function installSyntheticUpdate(sidecar, workerPid) {
       installing.then(() => { throw new Error("updater finished before requesting settlement"); }),
     ]);
     await sidecar.waitForCleanExit();
+    // Let the coordinator finish its promise chain if a regression has
+    // already authorized the install without the withheld HTTP response.
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(runtime.getLifecycle().state, "closing");
     assert.deepEqual(sidecar.shutdowns.at(-1), { status: 200, json: { settled: true } });
     assert.equal(installed, false, "installer must wait even after the exact sidecar exits");
   } finally {

@@ -602,3 +602,16 @@ test("process error during coordinated stop cannot be cleared by a receipt and c
   await assert.rejects(stopped, { code: "cleanup_failed" });
   await assert.rejects(lifecycle.retry(), { code: "cleanup_failed" });
 });
+
+test("positive shutdown receipts still require a clean exit", async () => {
+  const { lifecycle, processes } = createHarness(undefined, { requestShutdown: async () => {} });
+  const pending = lifecycle.start("/supported");
+  processes[0].stdout.emit("ORKWORKSD_SHUTDOWN=1\nORKWORKSD_PORT=12701\n");
+  await pending;
+  const stopped = lifecycle.stop();
+  processes[0].stdout.emit("ORKWORKSD_SETTLED=1\n");
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  processes[0].exit(1);
+  await assert.rejects(stopped, { code: "cleanup_failed" });
+  await assert.rejects(lifecycle.retry(), { code: "cleanup_failed" });
+});

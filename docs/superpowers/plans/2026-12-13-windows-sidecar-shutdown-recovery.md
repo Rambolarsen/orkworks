@@ -19,7 +19,8 @@ status: draft
    Test split output, no negotiation, receipt before and after clean exit,
    rejected receipts, nonzero exit and timeout. Connect `workspaceRuntime.ts`
    to the desktop-only `POST /lifecycle/shutdown` route using the credential
-   captured for the stopped generation. Require affirmative HTTP status,\n   the settlement marker from the original child and that child's clean exit.
+   captured for the stopped generation. Require affirmative HTTP status,
+   the settlement marker from the original child and that child's clean exit.
    Retain existing quit and update gates and replacement serialization.
 2. Use the existing Windows x64 qualification listener to serve the
    negotiated route and emit the capability immediately before the port.
