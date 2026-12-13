@@ -4,6 +4,11 @@ use std::io;
 use std::os::windows::io::AsRawHandle;
 
 mod forced_recovery;
+mod registered;
+pub(super) use registered::RegisteredTrace;
+pub(in crate::taskmaster::brain_analysis) use registered::{
+    registered_fixture_enabled, registered_fixture_launch, registered_fixture_selection,
+};
 
 const CHILD_ARGUMENT: &str = "--windows-brain-qualification-child";
 const CHILD_MARKER: &str = "brain-child-ready";
@@ -11,6 +16,9 @@ const CHILD_MARKER: &str = "brain-child-ready";
 pub(crate) fn run_packaged_child() -> bool {
     let mut args = std::env::args_os().skip(1);
     let flag = args.next();
+    if registered::run_registered_child(flag.as_deref()) {
+        return true;
+    }
     if flag.as_deref() == Some(std::ffi::OsStr::new(forced_recovery::ARGUMENT))
         && args.next().is_none()
     {

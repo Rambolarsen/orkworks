@@ -1,7 +1,6 @@
 //! Private Windows Brain qualification entry. Only test and non-distributable qualification builds expose it.
 
 use super::*;
-#[cfg(test)]
 use std::sync::mpsc;
 use std::time::Instant;
 use tokio::sync::oneshot;
@@ -10,6 +9,10 @@ use tokio::sync::oneshot;
 mod packaged;
 mod pipes;
 mod process;
+#[cfg(feature = "windows-brain-qualification")]
+pub(super) use packaged::{
+    registered_fixture_enabled, registered_fixture_launch, registered_fixture_selection,
+};
 #[cfg(feature = "windows-brain-qualification")]
 pub(crate) use packaged::{run_packaged_child, start_packaged_fixture};
 use pipes::NativePipes;
@@ -51,6 +54,8 @@ pub(super) struct Hooks {
     pub(super) hold_job_query: Option<JobQueryGate>,
     pub(super) remaining_job_members: Option<oneshot::Sender<u32>>,
     pub(super) settled: Option<oneshot::Sender<(u32, u32)>>,
+    #[cfg(feature = "windows-brain-qualification")]
+    registered_trace: Option<packaged::RegisteredTrace>,
 }
 
 pub(super) struct JobQueryGate {
@@ -86,13 +91,18 @@ impl Drop for Permit {
     }
 }
 
-#[cfg(test)]
+enum LaunchSource {
+    #[cfg(test)]
+    Override(FixtureLaunch),
+    #[cfg(feature = "windows-brain-qualification")]
+    Prepared(Hooks),
+}
+
 pub(super) struct Pending {
     submit: mpsc::Sender<Work>,
     result: oneshot::Receiver<(CliOutcome, ActiveRunGuard)>,
 }
 
-#[cfg(test)]
 struct Work {
     custody: ActiveRunGuard,
     prepared: PreparedCliInvocation,
@@ -100,20 +110,29 @@ struct Work {
     privacy: PrivacySpawnContext,
 }
 
-#[cfg(test)]
 impl Pending {
+    #[cfg(test)]
     pub(super) fn reserve(fixture: FixtureLaunch, timeout: Duration) -> std::io::Result<Self> {
+        Self::reserve_owner(LaunchSource::Override(fixture), timeout)
+    }
+
+    #[cfg(feature = "windows-brain-qualification")]
+    pub(super) fn reserve_prepared(hooks: Hooks, timeout: Duration) -> std::io::Result<Self> {
+        Self::reserve_owner(LaunchSource::Prepared(hooks), timeout)
+    }
+
+    fn reserve_owner(source: LaunchSource, timeout: Duration) -> std::io::Result<Self> {
         let deadline = Instant::now() + timeout;
         let permit = Permit::try_acquire()?;
         let (submit, pending) = mpsc::channel::<Work>();
         let (complete, result) = oneshot::channel();
         std::thread::Builder::new()
-            .name("brain-windows-fixture-owner".into())
+            .name("brain-windows-native-owner".into())
             .spawn(move || {
                 let owner_permit = permit;
                 if let Ok(mut work) = pending.recv() {
                     // Deadline includes registration, prompt preparation, and submission.
-                    let outcome = execute(&mut work, fixture, &complete, deadline);
+                    let outcome = execute(&mut work, source, &complete, deadline);
                     drop(owner_permit);
                     let _ = complete.send((outcome, work.custody));
                 }
@@ -140,19 +159,43 @@ impl Pending {
     }
 }
 
-#[cfg(test)]
 fn execute(
     work: &mut Work,
-    fixture: FixtureLaunch,
+    source: LaunchSource,
     result: &oneshot::Sender<(CliOutcome, ActiveRunGuard)>,
     deadline: Instant,
 ) -> CliOutcome {
-    let FixtureLaunch { launch, mut hooks } = fixture;
+    let (launch, mut hooks) = match source {
+        #[cfg(test)]
+        LaunchSource::Override(FixtureLaunch { launch, hooks }) => (launch, hooks),
+        #[cfg(feature = "windows-brain-qualification")]
+        LaunchSource::Prepared(hooks) => {
+            let command = &work.prepared.command;
+            let Some(cwd) = command.get_current_dir() else {
+                return CliOutcome::Failed(
+                    "Prepared Windows Brain invocation has no working directory".into(),
+                );
+            };
+            let launch = NativeLaunch {
+                program: command.get_program().into(),
+                args: command.get_args().map(ToOwned::to_owned).collect(),
+                cwd: cwd.to_path_buf(),
+                env: command
+                    .get_envs()
+                    .filter_map(|(key, value)| {
+                        value.map(|value| (key.to_owned(), value.to_owned()))
+                    })
+                    .collect(),
+            };
+            (launch, hooks)
+        }
+    };
     if launch.program != work.executable.launch_executable() {
         return CliOutcome::Failed(
             "Candidate fixture differs from the registered executable".into(),
         );
     }
+    #[cfg(test)]
     if let Some(pause) = hooks.before_start.take() {
         pause.wait(());
     }
@@ -170,6 +213,7 @@ fn execute(
         .brain_analysis
         .open_runtime(&privacy.runtime_root);
     let mut child = None;
+    #[cfg(test)]
     let _assignment_failure = hooks
         .fail_assignment
         .then(crate::process_job::fail_assignment_for_test);
@@ -199,6 +243,7 @@ fn execute(
                                 native_failure("create suspended Brain candidate", error)
                             })?;
                         pipes.close_child_ends();
+                        #[cfg(test)]
                         assert!(
                             !hooks.panic_after_create,
                             "injected panic after native creation"
@@ -207,6 +252,7 @@ fn execute(
                         child
                             .assign_job()
                             .map_err(|error| native_failure("assign Brain candidate Job", error))?;
+                        #[cfg(test)]
                         if let Some(pause) = hooks.before_resume.take() {
                             let members = child.active_processes().map_err(|error| {
                                 native_failure("observe suspended Brain candidate", error)
@@ -224,6 +270,7 @@ fn execute(
                             |error| native_failure("verify Brain candidate image", error),
                         )?;
                         check_start(control.cancelled, result.is_closed(), deadline)?;
+                        #[cfg(test)]
                         if hooks.fail_resume {
                             return Err(CliOutcome::Failed(
                                 "Injected Brain candidate resume failure".into(),
@@ -244,6 +291,7 @@ fn execute(
 
     let failure = match start {
         Ok(Ok(())) => {
+            #[cfg(test)]
             if let Some(pause) = hooks.after_resume.take() {
                 pause.wait(());
             }
@@ -287,6 +335,8 @@ fn settle(
     let mut streams_settled = false;
     let mut termination_sent = false;
     let mut helper_settled = false;
+    #[cfg(feature = "windows-brain-qualification")]
+    let mut descendant_observed = false;
     loop {
         if failure.is_none() {
             failure = check_start(active.is_cancelled(), result.is_closed(), deadline).err();
@@ -323,7 +373,17 @@ fn settle(
         }
         let mut job_count = None;
         if exit_code.is_some() {
+            #[cfg(feature = "windows-brain-qualification")]
+            let query_withheld = hooks
+                .registered_trace
+                .as_ref()
+                .is_some_and(|trace| trace.withhold_query());
+            #[cfg(not(feature = "windows-brain-qualification"))]
+            let query_withheld = false;
             let active_processes = match &mut hooks.hold_job_query {
+                _ if query_withheld => {
+                    Err(std::io::Error::other("qualification Job query withheld"))
+                }
                 Some(gate) if gate.hold.load(Ordering::Acquire) => {
                     if let Some(refused) = gate.refused.take() {
                         let _ = refused.send(());
@@ -336,6 +396,10 @@ fn settle(
                 Ok(count) => {
                     job_count = Some(count);
                     if count > 0 {
+                        #[cfg(feature = "windows-brain-qualification")]
+                        {
+                            descendant_observed = true;
+                        }
                         if let Some(observer) = hooks.remaining_job_members.take() {
                             let _ = observer.send(count);
                         }
@@ -386,23 +450,33 @@ fn settle(
         if let (Some(exit_code), Some(0), true, true) =
             (exit_code, job_count, streams_settled, helper_settled)
         {
+            let outcome = failure.unwrap_or_else(|| {
+                let (stdout, stderr) = output.expect("normal settlement requires captured output");
+                let stdout = String::from_utf8_lossy(&stdout).into_owned();
+                let stderr = String::from_utf8_lossy(&stderr).into_owned();
+                if let Err(outcome) =
+                    check_start(active.is_cancelled(), result.is_closed(), deadline)
+                {
+                    return outcome;
+                }
+                CliOutcome::Completed {
+                    exit_code: Some(exit_code as i32),
+                    stdout,
+                    stderr,
+                }
+            });
+            #[cfg(feature = "windows-brain-qualification")]
+            if let Some(trace) = hooks.registered_trace.take() {
+                trace.record_settlement(
+                    exit_code,
+                    descendant_observed,
+                    !matches!(&outcome, CliOutcome::Completed { .. }),
+                );
+            }
             if let Some(settled) = hooks.settled.take() {
                 let _ = settled.send((exit_code, 0));
             }
-            if let Some(failure) = failure {
-                return failure;
-            }
-            let (stdout, stderr) = output.expect("normal settlement requires captured output");
-            let stdout = String::from_utf8_lossy(&stdout).into_owned();
-            let stderr = String::from_utf8_lossy(&stderr).into_owned();
-            if let Err(outcome) = check_start(active.is_cancelled(), result.is_closed(), deadline) {
-                return outcome;
-            }
-            return CliOutcome::Completed {
-                exit_code: Some(exit_code as i32),
-                stdout,
-                stderr,
-            };
+            return outcome;
         }
         std::thread::sleep(POLL);
     }

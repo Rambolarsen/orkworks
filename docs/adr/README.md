@@ -202,3 +202,5 @@ See [ADR 0001](./0001-record-architecture-decisions.md) for the rationale.
 - [Keep Peon capture bytes off disk until Save commit](0135-defer-peon-capture-writes-until-commit.md) — Accepted commit-time export custody for #1077.
 
 - [Coordinate Windows sidecar shutdown with Electron main](0137-windows-sidecar-coordinated-shutdown.md) — Generation-bound shutdown and a disposable forced-recovery witness for #2173.
+
+- [Qualify registered Windows Brain through normal admission](0138-windows-registered-brain-qualification.md) — Release-excluded Windows x64 launch and settlement qualification for #2173.
