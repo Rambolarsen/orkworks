@@ -358,6 +358,23 @@ pub(crate) async fn retention_cleanup_once(
     retention_cleanup_once_with_close_wait(state, now, AUTO_ARCHIVE_CLOSE_TIMEOUT).await;
 }
 
+type SessionHandles = std::collections::HashMap<String, crate::SessionHandle>;
+type Stage1Outcome = (
+    Vec<ClosedWorktreeArchiveCandidate>,
+    Vec<ActiveArchiveCandidate>,
+    bool,
+);
+
+/// Wall-clock inputs shared by the Stage 1 scans.
+struct Stage1Context<'a> {
+    state: &'a Arc<AppState>,
+    ws: &'a crate::WorkspaceState,
+    now: chrono::DateTime<chrono::Utc>,
+    now_iso: &'a str,
+    archive_threshold: chrono::Duration,
+    lead_time: chrono::Duration,
+}
+
 async fn retention_cleanup_once_with_close_wait(
     state: &Arc<AppState>,
     now: chrono::DateTime<chrono::Utc>,
@@ -375,228 +392,14 @@ async fn retention_cleanup_once_with_close_wait(
         (config.clone(), sleep_gap)
     };
 
-    let mut changed = false;
     let now_iso = now.to_rfc3339();
-
-    if config.auto_archive_after_days == 0 || !config.auto_archive_active_sessions {
-        let mut sessions = state.sessions.lock().unwrap();
-        for handle in sessions.values_mut() {
-            if handle.runtime.clear_auto_archive_warning() {
-                changed = true;
-            }
-        }
-    } else if sleep_gap_detected {
-        // Wall-clock sleep/wake safety (ADR 0124): renew every active warning
-        // deadline before evaluating expiration so a warning issued before
-        // host sleep still gets a full post-wake leadTime grace window.
-        let lead_time = auto_archive_warning_lead_time(config.auto_archive_after_days);
-        let min_deadline = now + lead_time;
-        let mut sessions = state.sessions.lock().unwrap();
-        for handle in sessions.values_mut() {
-            if handle.runtime.auto_archive_warned_at.is_some() {
-                if let Some(scheduled) = handle.runtime.auto_archive_scheduled_at {
-                    let renewed = scheduled.max(min_deadline);
-                    if renewed != scheduled {
-                        handle.runtime.auto_archive_scheduled_at = Some(renewed);
-                        changed = true;
-                    }
-                }
-            }
-        }
-    }
+    let mut changed = adjust_auto_archive_warnings(state, &config, now, sleep_gap_detected);
 
     // Stage 1A (Closed -> Archived) and Stage 1B (Active idle warning / candidate selection).
     let stage1_state = Arc::clone(state);
     let stage1_now_iso = now_iso.clone();
     let stage1 = tokio::task::spawn_blocking(move || {
-        let state = &stage1_state;
-        let now_iso = stage1_now_iso;
-        let mut changed = false;
-        let _projection =
-            state.lock_projection_fence(crate::input_fence_metrics::FenceHolder::BackgroundRuntime);
-        #[cfg(all(windows, target_arch = "x86_64"))]
-        let _namespace;
-        let ws_guard = state.workspace.lock().unwrap();
-        let Some(ws) = ws_guard.as_ref() else {
-            return None;
-        };
-        #[cfg(all(windows, target_arch = "x86_64"))]
-        {
-            _namespace = match crate::workspace_runtime::CleanupNamespace::acquire(
-                &ws.metadata.root_path(),
-                ws.lease.as_deref(),
-            ) {
-                Ok(namespace) => namespace,
-                Err(error) => {
-                    tracing::warn!(%error, "Retention metadata scan deferred");
-                    return None;
-                }
-            };
-        }
-
-        let mut closed_worktree_candidates = Vec::new();
-        let mut close_candidates = Vec::new();
-
-        if config.auto_archive_after_days > 0 {
-            let archive_threshold =
-                chrono::Duration::days(i64::from(config.auto_archive_after_days));
-            let all_sessions = ws.metadata.read_all_sessions();
-            let mut sessions = state.sessions.lock().unwrap();
-
-            // Stage 1A: Closed -> Archived using max(last_activity, restoredAt).
-            for meta in &all_sessions {
-                if ws.metadata.organization.pending(&meta.id) {
-                    continue;
-                }
-                let Some((_, details)) = closed_session_matches(
-                    state,
-                    ws,
-                    &meta.id,
-                    sessions.get(&meta.id),
-                    &meta.created_at,
-                    crate::session_archive::SessionState::Closed,
-                ) else {
-                    continue;
-                };
-                if details.favorited {
-                    continue;
-                }
-                let Some(last_activity) = parse_utc_rfc3339(&meta.last_activity) else {
-                    continue;
-                };
-                let restored_at = match details.restored_at.as_deref() {
-                    Some(raw) => match parse_utc_rfc3339(raw) {
-                        Some(parsed) => Some(parsed),
-                        None => continue,
-                    },
-                    None => None,
-                };
-                let origin = restored_at.map_or(last_activity, |r| last_activity.max(r));
-                if now.signed_duration_since(origin) < archive_threshold {
-                    continue;
-                }
-
-                if details.managed_worktree.as_ref().is_some_and(|wt| {
-                    wt.cleanup_status
-                        != crate::session_archive::ManagedWorktreeCleanupStatus::Removed
-                }) {
-                    // Defer managed-worktree cleanup off locks so Git subprocesses
-                    // never run while holding projection/workspace/sessions mutexes.
-                    closed_worktree_candidates.push(ClosedWorktreeArchiveCandidate {
-                        id: meta.id.clone(),
-                        store: ws.metadata.organization.clone(),
-                        created_at: meta.created_at.clone(),
-                        revision: details.revision,
-                    });
-                    continue;
-                }
-
-                let Some(_reservation) = ws.metadata.organization.reserve(&meta.id) else {
-                    continue;
-                };
-                let Some((fresh_meta, fresh_details)) = closed_session_matches(
-                    state,
-                    ws,
-                    &meta.id,
-                    sessions.get(&meta.id),
-                    &meta.created_at,
-                    crate::session_archive::SessionState::Closed,
-                ) else {
-                    continue;
-                };
-                if fresh_details.favorited {
-                    continue;
-                }
-                match ws.metadata.organization.write_at(
-                    &fresh_meta.id,
-                    &fresh_meta.created_at,
-                    crate::session_archive::SessionState::Archived,
-                    &now_iso,
-                ) {
-                    Ok(()) => {
-                        tracing::info!(
-                            session_id = %fresh_meta.id,
-                            "retention: auto-archived closed session"
-                        );
-                        changed = true;
-                    }
-                    Err(error) => {
-                        tracing::warn!(
-                            session_id = %fresh_meta.id,
-                            %error,
-                            "retention: failed to auto-archive closed session"
-                        );
-                    }
-                }
-            }
-
-            // Stage 1B: Idle Active -> Warning -> Close-first candidate collection.
-            if config.auto_archive_active_sessions {
-                let lead_time = auto_archive_warning_lead_time(config.auto_archive_after_days);
-                let warning_threshold = archive_threshold - lead_time;
-
-                for (id, handle) in sessions.iter_mut() {
-                    let meta = match ws.metadata.try_read_revisioned_session(id) {
-                        Ok(Some(record)) => record.metadata,
-                        _ => {
-                            if handle.runtime.clear_auto_archive_warning() {
-                                changed = true;
-                            }
-                            continue;
-                        }
-                    };
-                    let Some(details) =
-                        active_handle_is_idle_archive_eligible(ws, id, handle, &meta)
-                    else {
-                        if handle.runtime.clear_auto_archive_warning() {
-                            changed = true;
-                        }
-                        continue;
-                    };
-                    let Some(last_activity) = parse_utc_rfc3339(&meta.last_activity) else {
-                        continue;
-                    };
-                    // Deliberately ignore raw `meta.last_output_at`: periodic TUI redraws
-                    // must not defeat idle detection.
-                    let origin = last_activity.max(handle.runtime.last_interactive_at);
-
-                    if let (Some(warned_at), Some(scheduled_at)) = (
-                        handle.runtime.auto_archive_warned_at,
-                        handle.runtime.auto_archive_scheduled_at,
-                    ) {
-                        if origin > warned_at
-                            || now.signed_duration_since(origin) < warning_threshold
-                        {
-                            if handle.runtime.clear_auto_archive_warning() {
-                                changed = true;
-                            }
-                            continue;
-                        }
-                        if now >= scheduled_at {
-                            close_candidates.push(ActiveArchiveCandidate {
-                                id: id.clone(),
-                                store: ws.metadata.organization.clone(),
-                                created_at: meta.created_at,
-                                revision: details.revision,
-                                generation: handle.runtime.run_generation(),
-                                warned_at,
-                            });
-                        }
-                    } else if now.signed_duration_since(origin) >= warning_threshold {
-                        let scheduled_at = (origin + archive_threshold).max(now + lead_time);
-                        handle.runtime.set_auto_archive_warning(now, scheduled_at);
-                        tracing::info!(
-                            session_id = %id,
-                            scheduled_at = %scheduled_at.to_rfc3339(),
-                            "retention: armed idle active auto-archive warning"
-                        );
-                        changed = true;
-                    }
-                }
-            }
-        }
-
-        Some((closed_worktree_candidates, close_candidates, changed))
+        scan_stage1_candidates(&stage1_state, &config, now, &stage1_now_iso)
     })
     .await;
     let Some((closed_worktree_candidates, active_close_candidates, stage1_changed)) = (match stage1
@@ -640,113 +443,7 @@ async fn retention_cleanup_once_with_close_wait(
                 chrono::Duration::days(i64::from(stage2_config.delete_archived_after_days));
             let stage2_state = Arc::clone(state);
             let stage2_result = tokio::task::spawn_blocking(move || {
-                let state = &stage2_state;
-                let mut all_deleted: Vec<String> = Vec::new();
-                let mut changed = false;
-                let _projection = state.lock_projection_fence(
-                    crate::input_fence_metrics::FenceHolder::BackgroundRuntime,
-                );
-                #[cfg(all(windows, target_arch = "x86_64"))]
-                let _namespace;
-                let ws_guard = state.workspace.lock().unwrap();
-                if let Some(ws) = ws_guard.as_ref() {
-                    #[cfg(all(windows, target_arch = "x86_64"))]
-                    {
-                        _namespace = match crate::workspace_runtime::CleanupNamespace::acquire(
-                            &ws.metadata.root_path(),
-                            ws.lease.as_deref(),
-                        ) {
-                            Ok(namespace) => namespace,
-                            Err(error) => {
-                                tracing::warn!(%error, "Retention deletion scan deferred");
-                                return None;
-                            }
-                        };
-                    }
-                    let all_sessions = ws.metadata.read_all_sessions();
-                    let mut sessions = state.sessions.lock().unwrap();
-                    for meta in &all_sessions {
-                        if ws.metadata.organization.pending(&meta.id) {
-                            continue;
-                        }
-                        let Some((_, details)) = closed_session_matches(
-                            state,
-                            ws,
-                            &meta.id,
-                            sessions.get(&meta.id),
-                            &meta.created_at,
-                            crate::session_archive::SessionState::Archived,
-                        ) else {
-                            continue;
-                        };
-                        if details.protects_from_auto_delete() {
-                            continue;
-                        }
-                        let Some(archived_at) =
-                            details.archived_at.as_deref().and_then(parse_utc_rfc3339)
-                        else {
-                            continue;
-                        };
-                        if now.signed_duration_since(archived_at) < delete_threshold {
-                            continue;
-                        }
-
-                        let Some(_reservation) = ws.metadata.organization.reserve(&meta.id) else {
-                            continue;
-                        };
-                        let Some((fresh_meta, fresh_details)) = closed_session_matches(
-                            state,
-                            ws,
-                            &meta.id,
-                            sessions.get(&meta.id),
-                            &meta.created_at,
-                            crate::session_archive::SessionState::Archived,
-                        ) else {
-                            continue;
-                        };
-                        if fresh_details.protects_from_auto_delete() {
-                            continue;
-                        }
-                        let Some(fresh_archived_at) = fresh_details
-                            .archived_at
-                            .as_deref()
-                            .and_then(parse_utc_rfc3339)
-                        else {
-                            continue;
-                        };
-                        if now.signed_duration_since(fresh_archived_at) < delete_threshold {
-                            continue;
-                        }
-
-                        tracing::info!(
-                            session_id = %fresh_meta.id,
-                            "retention: deleting expired archived session"
-                        );
-                        if let Err(error) =
-                            delete_session_evidence(ws, &fresh_meta.id, |session_id| {
-                                ws.recommendation_store
-                                    .delete_referencing_session(session_id)
-                                    .map_err(|error| error.to_string())
-                            })
-                        {
-                            tracing::error!(
-                                session_id = %fresh_meta.id,
-                                %error,
-                                "retention: failed to delete expired archived session"
-                            );
-                            if error.record_removed {
-                                sessions.remove(&fresh_meta.id);
-                                all_deleted.push(fresh_meta.id);
-                                changed = true;
-                            }
-                            continue;
-                        }
-                        sessions.remove(&fresh_meta.id);
-                        all_deleted.push(fresh_meta.id);
-                        changed = true;
-                    }
-                }
-                Some((all_deleted, changed))
+                delete_expired_archived_sessions(&stage2_state, now, delete_threshold)
             })
             .await;
             match stage2_result {
@@ -781,6 +478,371 @@ async fn retention_cleanup_once_with_close_wait(
     if changed {
         state.updates.sessions_changed();
     }
+}
+
+/// Clears stale auto-archive warnings when the feature is off, or renews every
+/// armed deadline after a host sleep gap. Returns whether any handle changed.
+fn adjust_auto_archive_warnings(
+    state: &Arc<AppState>,
+    config: &crate::RetentionConfig,
+    now: chrono::DateTime<chrono::Utc>,
+    sleep_gap_detected: bool,
+) -> bool {
+    let mut changed = false;
+    if config.auto_archive_after_days == 0 || !config.auto_archive_active_sessions {
+        let mut sessions = state.sessions.lock().unwrap();
+        for handle in sessions.values_mut() {
+            if handle.runtime.clear_auto_archive_warning() {
+                changed = true;
+            }
+        }
+    } else if sleep_gap_detected {
+        // Wall-clock sleep/wake safety (ADR 0124): renew every active warning
+        // deadline before evaluating expiration so a warning issued before
+        // host sleep still gets a full post-wake leadTime grace window.
+        let lead_time = auto_archive_warning_lead_time(config.auto_archive_after_days);
+        let min_deadline = now + lead_time;
+        let mut sessions = state.sessions.lock().unwrap();
+        for handle in sessions.values_mut() {
+            if handle.runtime.auto_archive_warned_at.is_some() {
+                if let Some(scheduled) = handle.runtime.auto_archive_scheduled_at {
+                    let renewed = scheduled.max(min_deadline);
+                    if renewed != scheduled {
+                        handle.runtime.auto_archive_scheduled_at = Some(renewed);
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+    changed
+}
+
+/// Blocking Stage 1 scan: archives closed sessions that need no Git work and
+/// collects the candidates whose archival must run off the locks.
+fn scan_stage1_candidates(
+    state: &Arc<AppState>,
+    config: &crate::RetentionConfig,
+    now: chrono::DateTime<chrono::Utc>,
+    now_iso: &str,
+) -> Option<Stage1Outcome> {
+    let mut changed = false;
+    let _projection =
+        state.lock_projection_fence(crate::input_fence_metrics::FenceHolder::BackgroundRuntime);
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let _namespace;
+    let ws_guard = state.workspace.lock().unwrap();
+    let ws = ws_guard.as_ref()?;
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        _namespace = match crate::workspace_runtime::CleanupNamespace::acquire(
+            &ws.metadata.root_path(),
+            ws.lease.as_deref(),
+        ) {
+            Ok(namespace) => namespace,
+            Err(error) => {
+                tracing::warn!(%error, "Retention metadata scan deferred");
+                return None;
+            }
+        };
+    }
+
+    let mut closed_worktree_candidates = Vec::new();
+    let mut close_candidates = Vec::new();
+
+    if config.auto_archive_after_days > 0 {
+        let ctx = Stage1Context {
+            state,
+            ws,
+            now,
+            now_iso,
+            archive_threshold: chrono::Duration::days(i64::from(config.auto_archive_after_days)),
+            lead_time: auto_archive_warning_lead_time(config.auto_archive_after_days),
+        };
+        let all_sessions = ws.metadata.read_all_sessions();
+        let mut sessions = state.sessions.lock().unwrap();
+
+        // Stage 1A: Closed -> Archived using max(last_activity, restoredAt).
+        for meta in &all_sessions {
+            changed |=
+                archive_closed_session(&ctx, &sessions, meta, &mut closed_worktree_candidates);
+        }
+
+        // Stage 1B: Idle Active -> Warning -> Close-first candidate collection.
+        if config.auto_archive_active_sessions {
+            for (id, handle) in sessions.iter_mut() {
+                changed |= arm_or_collect_idle_session(&ctx, id, handle, &mut close_candidates);
+            }
+        }
+    }
+
+    Some((closed_worktree_candidates, close_candidates, changed))
+}
+
+/// Stage 1A for one session. Returns whether the session was archived here;
+/// managed-worktree sessions are deferred to `worktree_candidates` instead.
+fn archive_closed_session(
+    ctx: &Stage1Context<'_>,
+    sessions: &SessionHandles,
+    meta: &SessionMetadata,
+    worktree_candidates: &mut Vec<ClosedWorktreeArchiveCandidate>,
+) -> bool {
+    let (state, ws) = (ctx.state, ctx.ws);
+    if ws.metadata.organization.pending(&meta.id) {
+        return false;
+    }
+    let Some((_, details)) = closed_session_matches(
+        state,
+        ws,
+        &meta.id,
+        sessions.get(&meta.id),
+        &meta.created_at,
+        crate::session_archive::SessionState::Closed,
+    ) else {
+        return false;
+    };
+    if details.favorited {
+        return false;
+    }
+    let Some(last_activity) = parse_utc_rfc3339(&meta.last_activity) else {
+        return false;
+    };
+    let restored_at = match details.restored_at.as_deref() {
+        Some(raw) => match parse_utc_rfc3339(raw) {
+            Some(parsed) => Some(parsed),
+            None => return false,
+        },
+        None => None,
+    };
+    let origin = restored_at.map_or(last_activity, |r| last_activity.max(r));
+    if ctx.now.signed_duration_since(origin) < ctx.archive_threshold {
+        return false;
+    }
+
+    if details.managed_worktree.as_ref().is_some_and(|wt| {
+        wt.cleanup_status != crate::session_archive::ManagedWorktreeCleanupStatus::Removed
+    }) {
+        // Defer managed-worktree cleanup off locks so Git subprocesses
+        // never run while holding projection/workspace/sessions mutexes.
+        worktree_candidates.push(ClosedWorktreeArchiveCandidate {
+            id: meta.id.clone(),
+            store: ws.metadata.organization.clone(),
+            created_at: meta.created_at.clone(),
+            revision: details.revision,
+        });
+        return false;
+    }
+
+    let Some(_reservation) = ws.metadata.organization.reserve(&meta.id) else {
+        return false;
+    };
+    let Some((fresh_meta, fresh_details)) = closed_session_matches(
+        state,
+        ws,
+        &meta.id,
+        sessions.get(&meta.id),
+        &meta.created_at,
+        crate::session_archive::SessionState::Closed,
+    ) else {
+        return false;
+    };
+    if fresh_details.favorited {
+        return false;
+    }
+    match ws.metadata.organization.write_at(
+        &fresh_meta.id,
+        &fresh_meta.created_at,
+        crate::session_archive::SessionState::Archived,
+        ctx.now_iso,
+    ) {
+        Ok(()) => {
+            tracing::info!(
+                session_id = %fresh_meta.id,
+                "retention: auto-archived closed session"
+            );
+            true
+        }
+        Err(error) => {
+            tracing::warn!(
+                session_id = %fresh_meta.id,
+                %error,
+                "retention: failed to auto-archive closed session"
+            );
+            false
+        }
+    }
+}
+
+/// Stage 1B for one active session: arms, clears or expires its idle warning
+/// and queues Close-first candidates. Returns whether handle state changed.
+fn arm_or_collect_idle_session(
+    ctx: &Stage1Context<'_>,
+    id: &str,
+    handle: &mut crate::SessionHandle,
+    close_candidates: &mut Vec<ActiveArchiveCandidate>,
+) -> bool {
+    let (ws, now) = (ctx.ws, ctx.now);
+    let warning_threshold = ctx.archive_threshold - ctx.lead_time;
+    let meta = match ws.metadata.try_read_revisioned_session(id) {
+        Ok(Some(record)) => record.metadata,
+        _ => return handle.runtime.clear_auto_archive_warning(),
+    };
+    let Some(details) = active_handle_is_idle_archive_eligible(ws, id, handle, &meta) else {
+        return handle.runtime.clear_auto_archive_warning();
+    };
+    let Some(last_activity) = parse_utc_rfc3339(&meta.last_activity) else {
+        return false;
+    };
+    // Deliberately ignore raw `meta.last_output_at`: periodic TUI redraws
+    // must not defeat idle detection.
+    let origin = last_activity.max(handle.runtime.last_interactive_at);
+
+    if let (Some(warned_at), Some(scheduled_at)) = (
+        handle.runtime.auto_archive_warned_at,
+        handle.runtime.auto_archive_scheduled_at,
+    ) {
+        if origin > warned_at || now.signed_duration_since(origin) < warning_threshold {
+            return handle.runtime.clear_auto_archive_warning();
+        }
+        if now >= scheduled_at {
+            close_candidates.push(ActiveArchiveCandidate {
+                id: id.to_owned(),
+                store: ws.metadata.organization.clone(),
+                created_at: meta.created_at,
+                revision: details.revision,
+                generation: handle.runtime.run_generation(),
+                warned_at,
+            });
+        }
+        false
+    } else if now.signed_duration_since(origin) >= warning_threshold {
+        let scheduled_at = (origin + ctx.archive_threshold).max(now + ctx.lead_time);
+        handle.runtime.set_auto_archive_warning(now, scheduled_at);
+        tracing::info!(
+            session_id = %id,
+            scheduled_at = %scheduled_at.to_rfc3339(),
+            "retention: armed idle active auto-archive warning"
+        );
+        true
+    } else {
+        false
+    }
+}
+
+/// Blocking Stage 2 scan: deletes archived sessions past the delete threshold.
+/// Returns the deleted ids and whether anything changed, or `None` when the
+/// cleanup namespace could not be acquired.
+fn delete_expired_archived_sessions(
+    state: &Arc<AppState>,
+    now: chrono::DateTime<chrono::Utc>,
+    delete_threshold: chrono::Duration,
+) -> Option<(Vec<String>, bool)> {
+    let mut all_deleted: Vec<String> = Vec::new();
+    let _projection =
+        state.lock_projection_fence(crate::input_fence_metrics::FenceHolder::BackgroundRuntime);
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let _namespace;
+    let ws_guard = state.workspace.lock().unwrap();
+    if let Some(ws) = ws_guard.as_ref() {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        {
+            _namespace = match crate::workspace_runtime::CleanupNamespace::acquire(
+                &ws.metadata.root_path(),
+                ws.lease.as_deref(),
+            ) {
+                Ok(namespace) => namespace,
+                Err(error) => {
+                    tracing::warn!(%error, "Retention deletion scan deferred");
+                    return None;
+                }
+            };
+        }
+        let all_sessions = ws.metadata.read_all_sessions();
+        let mut sessions = state.sessions.lock().unwrap();
+        for meta in &all_sessions {
+            if let Some(deleted_id) = delete_expired_archived_session(
+                state,
+                ws,
+                &mut sessions,
+                meta,
+                now,
+                delete_threshold,
+            ) {
+                all_deleted.push(deleted_id);
+            }
+        }
+    }
+    let changed = !all_deleted.is_empty();
+    Some((all_deleted, changed))
+}
+
+/// Stage 2 for one session. Returns the id when its record was removed.
+fn delete_expired_archived_session(
+    state: &Arc<AppState>,
+    ws: &crate::WorkspaceState,
+    sessions: &mut SessionHandles,
+    meta: &SessionMetadata,
+    now: chrono::DateTime<chrono::Utc>,
+    delete_threshold: chrono::Duration,
+) -> Option<String> {
+    let expired = |details: &crate::session_archive::OrganizationStateDetails| {
+        if details.protects_from_auto_delete() {
+            return false;
+        }
+        details
+            .archived_at
+            .as_deref()
+            .and_then(parse_utc_rfc3339)
+            .is_some_and(|archived_at| now.signed_duration_since(archived_at) >= delete_threshold)
+    };
+    if ws.metadata.organization.pending(&meta.id) {
+        return None;
+    }
+    let (_, details) = closed_session_matches(
+        state,
+        ws,
+        &meta.id,
+        sessions.get(&meta.id),
+        &meta.created_at,
+        crate::session_archive::SessionState::Archived,
+    )?;
+    if !expired(&details) {
+        return None;
+    }
+
+    let _reservation = ws.metadata.organization.reserve(&meta.id)?;
+    let (fresh_meta, fresh_details) = closed_session_matches(
+        state,
+        ws,
+        &meta.id,
+        sessions.get(&meta.id),
+        &meta.created_at,
+        crate::session_archive::SessionState::Archived,
+    )?;
+    if !expired(&fresh_details) {
+        return None;
+    }
+
+    tracing::info!(
+        session_id = %fresh_meta.id,
+        "retention: deleting expired archived session"
+    );
+    if let Err(error) = delete_session_evidence(ws, &fresh_meta.id, |session_id| {
+        ws.recommendation_store
+            .delete_referencing_session(session_id)
+            .map_err(|error| error.to_string())
+    }) {
+        tracing::error!(
+            session_id = %fresh_meta.id,
+            %error,
+            "retention: failed to delete expired archived session"
+        );
+        if !error.record_removed {
+            return None;
+        }
+    }
+    sessions.remove(&fresh_meta.id);
+    Some(fresh_meta.id)
 }
 
 async fn execute_closed_worktree_auto_archive(
