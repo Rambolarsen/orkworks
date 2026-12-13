@@ -149,7 +149,7 @@ fn research_bridge_requires_assignment_quota_inserts() {
     assert!(!accepted(&row));
 }
 
-const RESOURCES: [&str; 5] = [
+pub(super) const RESOURCES: [&str; 5] = [
     "assignment-record-bytes",
     "evaluation-artifact-bytes",
     "evaluation-artifact-read-bytes",
@@ -157,7 +157,7 @@ const RESOURCES: [&str; 5] = [
     "result-payload-bytes",
 ];
 
-fn quota(owner: Value, resource: &str, body: Value) -> Value {
+pub(super) fn quota(owner: Value, resource: &str, body: Value) -> Value {
     let key = json!({"owner":owner,"resource":resource});
     let hash = domain(
         "orkworks.hierarchy-storage-row.v7",
