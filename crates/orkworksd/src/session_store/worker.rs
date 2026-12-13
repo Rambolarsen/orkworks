@@ -331,7 +331,7 @@ struct Delivered {
     _permit: Reservation,
     resources: Option<RuntimeWriteResources>,
 }
-struct LiveResponseBytes {
+pub(crate) struct LiveResponseBytes {
     bytes: Vec<u8>,
     _permit: Reservation,
 }
@@ -1020,7 +1020,7 @@ impl SessionStore {
         &self,
         ids: Vec<String>,
         encode: impl FnOnce(Vec<Summary>) -> Result<Vec<u8>>,
-    ) -> Result<impl AsRef<[u8]> + Send + 'static> {
+    ) -> Result<LiveResponseBytes> {
         let byte_bound = live_response_byte_bound(ids.len());
         let Delivered {
             result, _permit, ..
@@ -1505,6 +1505,17 @@ pub(crate) mod testing {
             );
         }
     }
+    pub(crate) fn live_read_is_queued(store: &SessionStore, id: &str) -> bool {
+        store
+            .shared
+            .queue
+            .lock()
+            .unwrap()
+            .reads
+            .iter()
+            .any(|job| matches!(&job.command, Command::Live(ids) if ids.len() == 1 && ids[0] == id))
+    }
+
     pub(crate) async fn wait_for_get(store: &SessionStore, id: &str) {
         let started = Instant::now();
         if tokio::time::timeout(Duration::from_secs(1), async {
