@@ -40,11 +40,17 @@ pub(crate) async fn start_packaged_fixture(
     let workspace =
         capture_workspace(&state).ok_or_else(|| io::Error::other("select a workspace"))?;
     let scratch = tempfile::tempdir()?;
+    let program = std::env::current_exe()?;
+    let mut command = Command::new(&program);
+    crate::providers::set_inference_environment(&mut command);
     let launch = NativeLaunch {
-        program: std::env::current_exe()?,
+        program,
         args: vec![CHILD_ARGUMENT.into()],
         cwd: scratch.path().to_path_buf(),
-        env: Vec::new(),
+        env: command
+            .get_envs()
+            .filter_map(|(key, value)| value.map(|value| (key.to_owned(), value.to_owned())))
+            .collect(),
     };
     let custody = register_stand_in(state, &workspace)?;
     let (ready, wait) = oneshot::channel();
@@ -81,7 +87,7 @@ pub(crate) async fn start_packaged_fixture(
                 native.assign_job()?;
                 native.resume()?;
                 drop(control);
-                wait_for_child(&launch.cwd, &native, active)?;
+                wait_for_child(&launch.cwd, &native, &mut pipes, active)?;
                 // SAFETY: the owner still holds this exact native process handle.
                 let pid =
                     unsafe { windows_sys::Win32::System::Threading::GetProcessId(native.handle()) };
@@ -194,11 +200,28 @@ fn register_stand_in(
     })
 }
 
-fn wait_for_child(root: &Path, process: &NativeProcess, active: &ActiveRun) -> io::Result<()> {
+fn wait_for_child(
+    root: &Path,
+    process: &NativeProcess,
+    pipes: &mut NativePipes,
+    active: &ActiveRun,
+) -> io::Result<()> {
     let deadline = Instant::now() + Duration::from_secs(5);
     while !active.is_cancelled() && Instant::now() < deadline {
-        if process.exit_code()?.is_some() {
-            break;
+        if let Some(code) = process.exit_code()? {
+            let output_deadline = Instant::now() + Duration::from_millis(200);
+            while Instant::now() < output_deadline {
+                if let Some((_, stderr)) = pipes.poll()? {
+                    return Err(io::Error::other(format!(
+                        "qualification child exited before readiness with {code:#010x}: {}",
+                        String::from_utf8_lossy(&stderr).trim()
+                    )));
+                }
+                std::thread::sleep(POLL);
+            }
+            return Err(io::Error::other(format!(
+                "qualification child exited before readiness with {code:#010x}"
+            )));
         }
         match fs::read(root.join(CHILD_MARKER)) {
             Ok(marker) if marker == b"ready" => return Ok(()),
