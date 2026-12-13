@@ -120,7 +120,7 @@ async function main() {
   assert.equal((await happy.renderer(START)).status, 403);
   const admitted = await happy.desktop(START);
   assert.equal(admitted.status, 200, admitted.text);
-  assert.equal(admitted.json.jobMembers, 1);
+  assert.ok(Number.isInteger(admitted.json.jobMembers) && admitted.json.jobMembers >= 1);
   assert.ok(admitted.json.pid > 0);
   assert.doesNotThrow(() => process.kill(admitted.json.pid, 0));
   const report = fs.readFileSync(admitted.json.reportPath);
@@ -141,6 +141,7 @@ async function main() {
   assert.equal((await stalled.adopt(a)).status, 200);
   const held = await stalled.desktop(START + "?holdJobQuery=true");
   assert.equal(held.status, 200, held.text);
+  assert.ok(Number.isInteger(held.json.jobMembers) && held.json.jobMembers >= 1);
   const retiredReport = fs.readFileSync(held.json.reportPath);
   const unrelated = await stalled.adopt(b);
   assert.equal(unrelated.status, 200, unrelated.text);
@@ -161,6 +162,10 @@ async function main() {
     electron: process.versions.electron,
     platform: process.platform,
     arch: process.arch,
+    activeJobMembersAtReadiness: {
+      graceful: admitted.json.jobMembers,
+      retired: held.json.jobMembers,
+    },
     scenarios: {
       ordinaryBuildExcludesQualification: true,
       desktopOnlyAuthorization: true,

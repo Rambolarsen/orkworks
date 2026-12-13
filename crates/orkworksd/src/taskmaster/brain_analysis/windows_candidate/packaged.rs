@@ -94,10 +94,13 @@ pub(crate) async fn start_packaged_fixture(
                 if pid == 0 {
                     return Err(io::Error::last_os_error());
                 }
+                // assign_job verified this exact worker's membership while
+                // suspended. Readiness needs a live, nonempty Job. Native
+                // settlement separately requires every member to be gone.
                 let job_members = native.active_processes()?;
-                if job_members != 1 {
+                if job_members == 0 {
                     return Err(io::Error::other(
-                        "expected the sole worker in its private Job",
+                        "live qualification worker has an empty Job",
                     ));
                 }
                 Ok(PackagedRun {
