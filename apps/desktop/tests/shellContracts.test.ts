@@ -636,3 +636,11 @@ test("titlebar icon is decorative beside the visible application name", () => {
   const app = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
   assert.match(app, /className="titlebar-icon"[^>]*alt=""/);
 });
+
+test("Actions toolbar button accessible name contains its visible text", () => {
+  const shell = readFileSync(new URL("../src/components/ApplicationShell.tsx", import.meta.url), "utf8");
+  const button = /<button[^>]*data-shell-command="actions"[\s\S]*?<\/button>/.exec(shell)?.[0] ?? "";
+  assert.ok(button, "Actions button is present");
+  // WCAG 2.5.3: the visible counts must be part of the accessible name.
+  assert.match(button, /aria-label=\{`Actions Attention \$\{actionsModel\.sessionCountValue\} Recommendations \$\{actionsModel\.recommendationCountValue\}`\}/);
+});

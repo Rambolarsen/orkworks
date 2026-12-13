@@ -579,7 +579,7 @@ function SessionListPanel({
         >
           {renderedGroups.map((group) => (
             <Fragment key={group.key}>
-              <li className="session-group-header" role="presentation">
+              <li className="session-group-header">
                 <h3 className="session-group-heading" aria-label={`${group.label}: ${group.rows.length} ${group.rows.length === 1 ? "session" : "sessions"} shown`}>
                   <span className="session-group-heading-label">{group.label}</span>
                   <span className="session-group-count">{group.rows.length} shown</span>
