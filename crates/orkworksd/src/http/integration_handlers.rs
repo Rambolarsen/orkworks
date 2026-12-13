@@ -327,15 +327,66 @@ async fn mutate_harness(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::harness::integration::IntegrationError;
+    use crate::harness::{definition::LaunchPatch, integration::IntegrationError};
     use crate::session_application::SessionApplication;
-    use crate::test_support::{test_app_state_with_workspace, FakeHome};
+    use crate::test_support::{
+        isolated_git_fixture, test_app_state_with_workspace_and_harness_path,
+    };
     use axum::extract::Path;
     use axum::response::IntoResponse;
+    use std::path::PathBuf;
 
-    fn init_git_workspace(workspace: &std::path::Path, ignore: &str) {
-        git2::Repository::init(workspace).unwrap();
+    async fn isolated_integration_fixture(
+        test: &str,
+        ignore: &str,
+        harness_ids: &[&str],
+    ) -> Option<(PathBuf, Arc<AppState>)> {
+        let name = format!("http::integration_handlers::tests::{test}");
+        let home = isolated_git_fixture::home(
+            &name,
+            "orkworks-http-integration-",
+            "integration_handlers.rs",
+        )
+        .await?;
+        isolated_git_fixture::bind_installation_home(&home);
+        assert_eq!(
+            crate::harness_integration_application::reporter_assets()
+                .unwrap()
+                .stable_dir,
+            home.join(".orkworks/hook-scripts")
+        );
+
+        let workspace = home.join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        git2::Repository::init(&workspace).unwrap();
         std::fs::write(workspace.join(".gitignore"), ignore).unwrap();
+
+        let state = test_app_state_with_workspace_and_harness_path(
+            &workspace,
+            workspace.join("fixture-harnesses.json"),
+        );
+        // A missing absolute command avoids the host PATH and Windows registry lookup.
+        let command = workspace.join("missing-fixture-tool.exe");
+        assert!(command.is_absolute());
+        assert!(!command.try_exists().unwrap());
+        let command = command.to_str().unwrap();
+        state
+            .harness_store
+            .mutate(&state.harness_catalog, |document| {
+                for &harness_id in harness_ids {
+                    document
+                        .overrides
+                        .entry(harness_id.into())
+                        .or_default()
+                        .launch = Some(LaunchPatch {
+                        command: Some(command.into()),
+                        ..Default::default()
+                    });
+                }
+                Ok(())
+            })
+            .unwrap();
+        Some((workspace, state))
     }
 
     async fn body(response: axum::response::Response) -> serde_json::Value {
@@ -514,14 +565,18 @@ mod tests {
 
     #[tokio::test]
     async fn legacy_adapter_failure_is_http_error_and_grouped_failure_is_status() {
-        let dir = tempfile::tempdir().unwrap();
-        init_git_workspace(
-            dir.path(),
+        let Some((workspace, state)) = isolated_integration_fixture(
+            "legacy_adapter_failure_is_http_error_and_grouped_failure_is_status",
             ".claude/settings.local.json\n.github/copilot/settings.local.json\n",
-        );
-        std::fs::create_dir_all(dir.path().join(".claude")).unwrap();
-        std::fs::write(dir.path().join(".claude/settings.local.json"), b"{").unwrap();
-        let foreign_path = dir.path().join(".github/copilot/settings.local.json");
+            &["claude-code", "copilot"],
+        )
+        .await
+        else {
+            return;
+        };
+        std::fs::create_dir_all(workspace.join(".claude")).unwrap();
+        std::fs::write(workspace.join(".claude/settings.local.json"), b"{").unwrap();
+        let foreign_path = workspace.join(".github/copilot/settings.local.json");
         std::fs::create_dir_all(foreign_path.parent().unwrap()).unwrap();
         std::fs::write(
             foreign_path,
@@ -539,9 +594,6 @@ mod tests {
             }"#,
         )
         .unwrap();
-        let home = tempfile::tempdir().unwrap();
-        let _fake_home = FakeHome::set(home.path());
-        let state = test_app_state_with_workspace(dir.path());
         SessionApplication::new(state.clone())
             .set_active_harnesses(vec!["copilot".into()])
             .unwrap();
@@ -602,11 +654,15 @@ mod tests {
 
     #[tokio::test]
     async fn antigravity_grouped_routes_list_inspect_and_install_hooks() {
-        let dir = tempfile::tempdir().unwrap();
-        init_git_workspace(dir.path(), ".agents/\n");
-        let home = tempfile::tempdir().unwrap();
-        let _fake_home = FakeHome::set(home.path());
-        let state = test_app_state_with_workspace(dir.path());
+        let Some((workspace, state)) = isolated_integration_fixture(
+            "antigravity_grouped_routes_list_inspect_and_install_hooks",
+            ".agents/\n",
+            &["antigravity"],
+        )
+        .await
+        else {
+            return;
+        };
         SessionApplication::new(state.clone())
             .set_active_harnesses(vec!["antigravity".into()])
             .unwrap();
@@ -663,7 +719,7 @@ mod tests {
         let installed_body = body(installed).await;
         assert_eq!(installed_body["status"]["registration"], "installed");
         let hooks: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(dir.path().join(".agents/hooks.json")).unwrap())
+            serde_json::from_slice(&std::fs::read(workspace.join(".agents/hooks.json")).unwrap())
                 .unwrap();
         assert!(hooks["orkworks-harness-integration"]["SessionStart"].is_array());
         assert!(hooks["orkworks-harness-integration"]["PreInvocation"].is_array());
