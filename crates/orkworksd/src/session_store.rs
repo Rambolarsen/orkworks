@@ -98,6 +98,8 @@ impl OpeningIdentity {
 struct Database {
     conn: Connection,
     workspace: String,
+    // History cursors expire on reopen even when the durable store epoch survives.
+    history_cursor_instance: String,
     attention_owners:
         std::collections::HashMap<String, crate::runtime::observed_status::AttentionOwner>,
 }
@@ -122,6 +124,7 @@ impl Database {
         Ok(Self {
             conn,
             workspace: workspace.to_owned(),
+            history_cursor_instance: uuid::Uuid::new_v4().to_string(),
             attention_owners: Default::default(),
         })
     }
@@ -157,6 +160,7 @@ impl Database {
         Ok(Self {
             conn,
             workspace: workspace.to_owned(),
+            history_cursor_instance: uuid::Uuid::new_v4().to_string(),
             attention_owners: Default::default(),
         })
     }
