@@ -25,7 +25,7 @@ its own stdout immediately before the existing port announcement. Electron
 main binds support, port, credential and clean exit to the same child.
 One authenticated loopback stop request closes Brain and adoption admission
 under the existing registry, drains selected and retired owners, and allows
-the listener to flush the acknowledgement and exit. The desktop deadline
+the listener to emit the settlement marker on the original child's stdout,\nflush the response and exit. A loopback response alone cannot establish\nwhich process sent it after the original port is released. The desktop deadline
 bounds the entire attempt. An error or timeout on an advertised generation
 leaves it unresolved across quit, workspace transitions and updates.
 The legacy stop path applies to peers that lack the advertisement.

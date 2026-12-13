@@ -91,16 +91,21 @@ pub(super) fn observe() -> io::Result<()> {
         ));
     }
 
+    // SAFETY: the exact Job passed the membership check and is owned by the
+    // supervisor until its process exits.
+    let owned_job = unsafe { BorrowedHandle::borrow_raw(job) };
+    if exited(worker, 0)? || crate::process_job::active_processes_for_job(owned_job)? == 0 {
+        return Err(io::Error::other(
+            "worker did not survive for explicit supervised termination",
+        ));
+    }
     // SAFETY: the retained private Job holds only the fixture's process tree.
     if unsafe { TerminateJobObject(job, 1) } == 0 {
         return Err(io::Error::last_os_error());
     }
     let deadline = Instant::now() + Duration::from_secs(5);
-    // SAFETY: the exact Job passed the membership check and is owned by the
-    // supervisor until its process exits.
-    let job = unsafe { BorrowedHandle::borrow_raw(job) };
     while Instant::now() < deadline {
-        if exited(worker, 0)? && crate::process_job::active_processes_for_job(job)? == 0 {
+        if exited(worker, 0)? && crate::process_job::active_processes_for_job(owned_job)? == 0 {
             let mut proof = fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)

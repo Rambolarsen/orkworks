@@ -202,7 +202,7 @@ export interface WorkspaceRuntime {
 const DEFAULT_TIMERS: WorkspaceRuntimeTimers = {
   setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
   clearTimeout: (timer) => clearTimeout(timer as NodeJS.Timeout),
-  now: () => Date.now(),
+  now: () => performance.now(),
 };
 
 export function createWorkspaceRuntime(options: WorkspaceRuntimeOptions): WorkspaceRuntime {

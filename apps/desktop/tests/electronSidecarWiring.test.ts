@@ -693,6 +693,7 @@ test("workspace quit waits for the generation's authenticated settlement receipt
   assert.equal(new Headers(init?.headers).get("x-orkworks-open-plan-token"), harness.spawned[0].token);
   assert.ok(init?.signal);
 
+  process.stdout.emit("data", Buffer.from("ORKWORKSD_SETTLED=1\n"));
   process.emitExit();
   await settle();
   assert.equal(harness.runtime.getLifecycle().state, "closing");

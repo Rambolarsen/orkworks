@@ -39,19 +39,20 @@ function assertReaped(pid) {
   assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
 }
 
-function makeSidecar(binary, graceful) {
+function makeSidecar(binary, graceful, args = []) {
   const rendererToken = randomBytes(32).toString("hex");
   let desktopToken;
   let port;
   let spawnCount = 0;
   let child;
+  let shutdownGate;
   const shutdowns = [];
   function launch(cwd, token) {
     ++spawnCount;
     desktopToken = token;
     const env = { ...process.env, ORKWORKS_OPEN_PLAN_TOKEN: desktopToken, ORKWORKS_RENDERER_TOKEN: rendererToken };
     delete env.ELECTRON_RUN_AS_NODE;
-    child = spawn(binary, [], { cwd, stdio: ["ignore", "pipe", "pipe"], env });
+    child = spawn(binary, args, { cwd, stdio: ["ignore", "pipe", "pipe"], env });
     const owned = child;
     children.add(owned);
     owned.on("exit", () => children.delete(owned));
@@ -83,6 +84,10 @@ function makeSidecar(binary, graceful) {
     const response = await fetch(url, { ...init, headers });
     if (url.endsWith(STOP)) {
       shutdowns.push({ status: response.status, json: await response.clone().json() });
+      if (shutdownGate) {
+        shutdownGate.received.resolve();
+        await shutdownGate.proceed.promise;
+      }
     }
     return response;
   };
@@ -112,6 +117,19 @@ function makeSidecar(binary, graceful) {
       port = await runtime.getReadiness();
     },
     shutdowns,
+    holdShutdownReceipt() {
+      const received = Promise.withResolvers();
+      const proceed = Promise.withResolvers();
+      shutdownGate = { received, proceed };
+      return { received: received.promise, release: proceed.resolve };
+    },
+    async waitForCleanExit() {
+      const owned = child;
+      if (owned.exitCode === null && owned.signalCode === null) {
+        await new Promise((resolve) => owned.once("exit", resolve));
+      }
+      assert.equal(owned.exitCode, 0);
+    },
     forceExit() {
       return new Promise((resolve, reject) => {
         child.once("exit", resolve);
@@ -142,7 +160,9 @@ async function main() {
   const b = fs.realpathSync.native(second);
   const f = fs.realpathSync.native(forceRoot);
 
-  const ordinary = makeSidecar(ordinaryBinary, false);
+  // The ordinary binary must start its regular listener even with the
+  // fixture-only supervisor switch. A leaked supervisor would exit on EOF.
+  const ordinary = makeSidecar(ordinaryBinary, false, ["--windows-brain-qualification-supervisor"]);
   await ordinary.lifecycle.start(a);
   assert.equal((await ordinary.desktop(START)).status, 404, "ordinary artifact must exclude fixture routes");
   assert.equal((await ordinary.desktop(STOP)).status, 404, "ordinary artifact must exclude the qualification stop route");
@@ -167,7 +187,7 @@ async function main() {
   assert.deepEqual(fs.readFileSync(admitted.json.reportPath), report);
   const updateRun = await happy.desktop(START);
   assert.equal(updateRun.status, 200, updateRun.text);
-  await installSyntheticUpdate(happy.runtime, updateRun.json.pid);
+  await installSyntheticUpdate(happy, updateRun.json.pid);
 
   const stalled = makeSidecar(qualificationBinary, true);
   await stalled.open(a);
@@ -190,7 +210,7 @@ async function main() {
   assert.equal((await stalled.desktop(START)).status, 409, "shutdown closes run admission");
 
   const forced = makeSidecar(qualificationBinary, true);
-  const unrelatedSidecar = makeSidecar(ordinaryBinary, false);
+  const unrelatedSidecar = makeSidecar(qualificationBinary, true);
   await unrelatedSidecar.lifecycle.start(b);
   await forced.lifecycle.start(f);
   assert.equal((await forced.adopt(f)).status, 200);
@@ -206,15 +226,24 @@ async function main() {
   await forced.forceExit();
   await assert.rejects(forced.lifecycle.retry(), /unresolved/i);
   assert.equal(forced.spawnCount(), 1);
-  const recovery = await readRecoveryReceipt(supervised.json.recoveryReceiptPath);
-  assert.deepEqual(recovery, { sidecarExited: true, workerExited: true, activeJobMembers: 0 });
-  assert.equal((await unrelatedSidecar.desktop(START)).status, 404);
+  assert.equal((await unrelatedSidecar.renderer(START)).status, 403);
   await unrelatedSidecar.lifecycle.stop();
 
-  await replacement.lifecycle.start(f);
-  assert.equal((await replacement.adopt(f)).status, 200);
+  await recoverForcedWorkspace(replacement, f, supervised.json.recoveryReceiptPath);
   assert.deepEqual(fs.readFileSync(supervised.json.reportPath), beforeForce);
   await replacement.lifecycle.stop();
+
+  const bare = makeSidecar(qualificationBinary, true);
+  await bare.lifecycle.start(f);
+  assert.equal((await bare.adopt(f)).status, 200);
+  const withoutCustody = await bare.desktop(START);
+  assert.equal(withoutCustody.status, 200, withoutCustody.text);
+  assert.equal(withoutCustody.json.recoveryReceiptPath, null);
+  await bare.forceExit();
+  const withheld = makeSidecar(qualificationBinary, true);
+  await assert.rejects(recoverForcedWorkspace(withheld, f, withoutCustody.json.recoveryReceiptPath),
+    /supervisor custody is missing/);
+  assert.equal(withheld.spawnCount(), 0);
 
   return {
     status: "passed",
@@ -234,11 +263,14 @@ async function main() {
       retiredOwnerTimeoutRefusesReplacement: true,
       timeoutClosesAdmission: true,
       forcedRecoveryRequiresNativeCustodyAndWorkspaceLease: true,
+      missingNativeCustodyRefusesRecovery: true,
     },
   };
 }
 
-async function installSyntheticUpdate(runtime, workerPid) {
+async function installSyntheticUpdate(sidecar, workerPid) {
+  const { runtime } = sidecar;
+  const gate = sidecar.holdShutdownReceipt();
   const candidate = {
     identity: {
       channel: "latest", version: "1.0.1", tag: "v1.0.1",
@@ -275,8 +307,28 @@ async function installSyntheticUpdate(runtime, workerPid) {
   });
   assert.equal((await update.check()).state, "available");
   assert.equal((await update.download()).state, "downloaded");
-  assert.equal((await update.requestInstall()).state, "installing");
+  const installing = update.requestInstall();
+  try {
+    await Promise.race([
+      gate.received,
+      installing.then(() => { throw new Error("updater finished before requesting settlement"); }),
+    ]);
+    await sidecar.waitForCleanExit();
+    assert.deepEqual(sidecar.shutdowns.at(-1), { status: 200, json: { settled: true } });
+    assert.equal(installed, false, "installer must wait even after the exact sidecar exits");
+  } finally {
+    gate.release();
+  }
+  assert.equal((await installing).state, "installing");
   assert.equal(installed, true);
+}
+
+async function recoverForcedWorkspace(replacement, workspace, receiptPath) {
+  assert.ok(receiptPath, "supervisor custody is missing");
+  const recovery = await readRecoveryReceipt(receiptPath);
+  assert.deepEqual(recovery, { sidecarExited: true, workerExited: true, activeJobMembers: 0 });
+  await replacement.lifecycle.start(workspace);
+  assert.equal((await replacement.adopt(workspace)).status, 200);
 }
 
 async function readRecoveryReceipt(path) {
@@ -300,7 +352,9 @@ async function closeChildren() {
 }
 
 async function exerciseNativeBeforeQuit(receipt) {
-  const path = fs.realpathSync.native(join(root, "workspace-forced"));
+  const quitPath = join(root, "workspace-quit");
+  fs.mkdirSync(quitPath);
+  const path = fs.realpathSync.native(quitPath);
   const final = makeSidecar(qualificationBinary, true);
   await final.open(path);
   const worker = await final.desktop(START);

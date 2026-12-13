@@ -75,6 +75,10 @@ async fn shutdown(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Res
     .await;
     match outcome {
         Ok(Ok(())) => {
+            // The desktop also observes settlement on the exact spawned
+            // child's stream. A loopback response cannot establish identity
+            // by itself after a listener's port has been released.
+            println!("ORKWORKSD_SETTLED=1");
             exit.send_replace(true);
             Json(serde_json::json!({"settled": true})).into_response()
         }

@@ -86,6 +86,10 @@ class FakeTimers {
     this.currentTimeMs = targetTimeMs;
   }
 
+  elapseWithoutCallbacks(delayMs: number): void {
+    this.currentTimeMs += delayMs;
+  }
+
   now = (): number => {
     return this.currentTimeMs;
   }
@@ -497,6 +501,10 @@ test("graceful stop waits for the acknowledgement even when the exact sidecar ha
   assert.equal(processes[0].killCount, 0);
   acknowledgement.resolve();
   await new Promise<void>((done) => setImmediate(done));
+  assert.equal(processes.length, 1, "HTTP success and child exit alone cannot authorize replacement");
+  processes[0].stdout.emit("ORKWORKSD_SET");
+  processes[0].stdout.emit("TLED=1\r\n");
+  await new Promise<void>((done) => setImmediate(done));
   assert.equal(processes.length, 2);
   processes[1].stdout.emit("ORKWORKSD_PORT=12702\n");
   assert.equal(await replacement, 12702);
@@ -536,6 +544,7 @@ test("each sidecar generation must advertise coordinated shutdown", async () => 
   await supported;
   const coordinated = lifecycle.stop();
   await Promise.resolve();
+  processes[0].stdout.emit("ORKWORKSD_SETTLED=1\n");
   processes[0].exit(0);
   await coordinated;
   assert.equal(processes[0].killCount, 0);
@@ -548,4 +557,48 @@ test("each sidecar generation must advertise coordinated shutdown", async () => 
   processes[1].exit(null);
   await stopped;
   assert.deepEqual(shutdownPorts, [12701]);
+});
+
+test("advertised shutdown refuses legacy termination without a request handler", async () => {
+  const { lifecycle, processes } = createHarness();
+  const pending = lifecycle.start("/supported");
+  processes[0].stdout.emit("ORKWORKSD_SHUTDOWN=1\nORKWORKSD_PORT=12701\n");
+  await pending;
+  const stopped = lifecycle.stop();
+  assert.equal(processes[0].killCount, 0);
+  await assert.rejects(stopped, { code: "cleanup_failed" });
+  await assert.rejects(lifecycle.retry(), { code: "cleanup_failed" });
+});
+
+test("late receipt cannot win when the timer callback has been delayed", async () => {
+  let acknowledge!: () => void;
+  const receipt = new Promise<void>((resolve) => { acknowledge = resolve; });
+  const { lifecycle, processes, timers } = createHarness(undefined, {
+    cleanupTimeoutMs: 20,
+    requestShutdown: () => receipt,
+  });
+  const pending = lifecycle.start("/supported");
+  processes[0].stdout.emit("ORKWORKSD_SHUTDOWN=1\nORKWORKSD_PORT=12701\n");
+  await pending;
+  const stopped = lifecycle.stop();
+  await Promise.resolve();
+  processes[0].stdout.emit("ORKWORKSD_SETTLED=1\n");
+  processes[0].exit(0);
+  timers.elapseWithoutCallbacks(20);
+  acknowledge();
+  await assert.rejects(stopped, { code: "cleanup_timeout" });
+  await assert.rejects(lifecycle.retry(), { code: "cleanup_timeout" });
+});
+
+test("process error during coordinated stop cannot be cleared by a receipt and clean exit", async () => {
+  const { lifecycle, processes } = createHarness(undefined, { requestShutdown: async () => {} });
+  const pending = lifecycle.start("/supported");
+  processes[0].stdout.emit("ORKWORKSD_SHUTDOWN=1\nORKWORKSD_PORT=12701\n");
+  await pending;
+  const stopped = lifecycle.stop();
+  processes[0].error(new Error("sidecar process error"));
+  processes[0].stdout.emit("ORKWORKSD_SETTLED=1\n");
+  processes[0].exit(0);
+  await assert.rejects(stopped, { code: "cleanup_failed" });
+  await assert.rejects(lifecycle.retry(), { code: "cleanup_failed" });
 });
