@@ -746,7 +746,11 @@ test("a resurfaced recommendation is visibly marked instead of reading as a firs
   // but rendered exactly like a brand-new recommendation — the user who had
   // already dismissed the judgment call could not recognize it.
   const panel = readFileSync(
-    new URL("../src/components/RecommendationsPanel.tsx", import.meta.url),
+    new URL("../src/components/ResurfacedLineage.tsx", import.meta.url),
+    "utf8",
+  );
+  const card = readFileSync(
+    new URL("../src/components/RecommendationCard.tsx", import.meta.url),
     "utf8",
   );
 
@@ -760,7 +764,7 @@ test("a resurfaced recommendation is visibly marked instead of reading as a firs
   assert.match(lineage, /if \(!supersedesRecommendationId\)/);
   assert.match(lineage, /return null;/);
   // The card actually renders the note.
-  assert.match(panel, /<ResurfacedLineage[\s\S]*?recommendation=\{recommendation\}[\s\S]*?refreshing=\{refreshing\}[\s\S]*?evidenceRevision=\{evidenceRevision\}/);
+  assert.match(card, /<ResurfacedLineage[\s\S]*?recommendation=\{recommendation\}[\s\S]*?refreshing=\{refreshing\}[\s\S]*?evidenceRevision=\{evidenceRevision\}/);
 });
 
 test("the lineage note distinguishes a resurfaced dismissal from a rollup replacement", () => {
@@ -768,7 +772,7 @@ test("the lineage note distinguishes a resurfaced dismissal from a rollup replac
   // suggesting it now": a dismissed predecessor resurfacing on new evidence
   // and a replaced rollup parent are different judgments for the user.
   const panel = readFileSync(
-    new URL("../src/components/RecommendationsPanel.tsx", import.meta.url),
+    new URL("../src/components/ResurfacedLineage.tsx", import.meta.url),
     "utf8",
   );
   const lineage = panel.slice(panel.indexOf("function ResurfacedLineage"));
@@ -843,7 +847,7 @@ test("task history refreshes independently of session metadata timestamps", () =
 
 test("Recommendations panel exposes evidence, dismissal, and an explicit fix-with-ai action only", () => {
   const source = readFileSync(
-    new URL("../src/components/RecommendationsPanel.tsx", import.meta.url),
+    new URL("../src/components/RecommendationCard.tsx", import.meta.url),
     "utf8",
   );
 
@@ -859,7 +863,7 @@ test("Recommendations panel exposes evidence, dismissal, and an explicit fix-wit
 
 test("Recommendations panel renders completion packet provenance without adding autonomous actions", () => {
   const source = readFileSync(
-    new URL("../src/components/RecommendationsPanel.tsx", import.meta.url),
+    new URL("../src/components/RecommendationCard.tsx", import.meta.url),
     "utf8",
   );
 
@@ -872,7 +876,7 @@ test("Recommendations panel renders completion packet provenance without adding 
 
 test("Recommendations panel presents rollup family metadata with combined evidence", () => {
   const source = readFileSync(
-    new URL("../src/components/RecommendationsPanel.tsx", import.meta.url),
+    new URL("../src/components/RecommendationCard.tsx", import.meta.url),
     "utf8",
   );
 
@@ -889,13 +893,17 @@ test("Recommendations panel keeps active accepted and executing items visible wi
     new URL("../src/components/RecommendationsPanel.tsx", import.meta.url),
     "utf8",
   );
+  const presentation = readFileSync(
+    new URL("../src/recommendationsPresentation.ts", import.meta.url),
+    "utf8",
+  );
   const taskmaster = readFileSync(
     new URL("../src/taskmaster.ts", import.meta.url),
     "utf8",
   );
 
   assert.match(panel, /"in-progress"/);
-  assert.match(panel, /ACTIVE_STATUSES = new Set\(\["proposed", "accepted", "executing"\]\)/);
+  assert.match(presentation, /ACTIVE_STATUSES = new Set\(\["proposed", "accepted", "executing"\]\)/);
   assert.match(
     taskmaster,
     /recommendation\.status === "executing" && recommendation\.rollupMemberIds\.length > 0/,
@@ -909,9 +917,15 @@ test("Recommendations panel fetches a focused hidden detail record", () => {
     "utf8",
   );
 
+  const presentation = readFileSync(
+    new URL("../src/recommendationsPresentation.ts", import.meta.url),
+    "utf8",
+  );
+
   assert.match(source, /getTaskmasterRecommendation/);
   assert.match(source, /focusedRecommendationId/);
-  assert.match(source, /mergedActive\.find\(\(item\) => item\.id === focusedRecommendationId\)/);
+  assert.match(source, /fetchDetail: \(id\) => getTaskmasterRecommendation\(baseUrl, id, workspacePath\)/);
+  assert.match(presentation, /mergedActive\.find\(\(item\) => item\.id === focusedId\)/);
 });
 
 test("Recommendations panel ignores out-of-order focused detail refresh responses", () => {
@@ -922,7 +936,8 @@ test("Recommendations panel ignores out-of-order focused detail refresh response
 
   assert.match(source, /const refreshGenerationRef = useRef\(0\)/);
   assert.match(source, /const generation = \+\+refreshGenerationRef\.current/);
-  const detailFetchIndex = source.indexOf("await getTaskmasterRecommendation(baseUrl, focusedRecommendationId");
+  const detailFetchIndex = source.indexOf("await resolveFocusedRecommendation(");
+  assert.match(source, /fetchDetail: \(id\) => getTaskmasterRecommendation\(baseUrl, id, workspacePath\)/);
   assert.match(source, /wsGuard\(\) && generation === refreshGenerationRef\.current/);
   const staleGuardIndex = source.indexOf("if (!isCurrent()) return;", detailFetchIndex);
   const recommendationsUpdateIndex = source.indexOf("setActiveRecommendations", detailFetchIndex);
@@ -946,7 +961,7 @@ test("Recommendations panel treats readiness as explicit Taskmaster admission", 
 
 test("Recommendation cards show an origin badge from the shared helper", () => {
   const panel = readFileSync(
-    new URL("../src/components/RecommendationsPanel.tsx", import.meta.url),
+    new URL("../src/components/RecommendationCard.tsx", import.meta.url),
     "utf8",
   );
   assert.match(panel, /recommendationOrigin\(/);
@@ -993,7 +1008,7 @@ test("Starting Brain analysis lands the user on the Analysis tab", () => {
 
 test("Recommendations panel links affected sessions through the shared selection callback", () => {
   const panel = readFileSync(
-    new URL("../src/components/RecommendationsPanel.tsx", import.meta.url),
+    new URL("../src/components/RecommendationCard.tsx", import.meta.url),
     "utf8",
   );
   const shell = readFileSync(
