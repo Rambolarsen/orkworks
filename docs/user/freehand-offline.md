@@ -64,8 +64,8 @@ HOME="$pilot_profile/home" TMPDIR="$pilot_profile" PEON_ENABLED=false \
 
 The terminal prints `OW-PILOT exact single-file Git diff verified`, followed by
 `Freehand applied the fixture edit.` The guest keeps that edit in its temporary
-repository. The kit is limited to this fixture and one permitted shell
-command per launch. Each session has a three-minute limit.
+repository. The fixture provider issues one permitted shell command per
+launch. Each session has a three-minute limit.
 
 ## Close and remove the fixture
 
