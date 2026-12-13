@@ -40,7 +40,7 @@ try {
     ORKWORKS_BRAIN_LIFECYCLE_ARGS: JSON.stringify([originalAsar, layout.sidecarBinary, qualificationPath, root, desktopReceipt]),
   };
   delete env.ELECTRON_RUN_AS_NODE;
-  execFileSync(layout.appBinary, [], { env, stdio: "inherit", timeout: 110_000, windowsHide: true });
+  execFileSync(layout.appBinary, [], { env, stdio: "inherit", timeout: 140_000, windowsHide: true });
   const receipt = JSON.parse(fs.readFileSync(desktopReceipt, "utf8"));
   assert.equal(receipt.status, "passed");
   assert.ok(receipt.electron);
@@ -48,6 +48,8 @@ try {
   assert.equal(receipt.scenarios.registeredInvocationSettlesPipesAndDescendants, true);
   assert.equal(receipt.scenarios.registeredCancellationRetainsNativeCustody, true);
   assert.equal(receipt.scenarios.registeredQueryFailureBlocksAdoptionAndShutdown, true);
+  assert.equal(receipt.scenarios.inheritedCodexDirectManualAndBackgroundSettle, true);
+  assert.equal(receipt.scenarios.claudeDirectManualAndBackgroundSettle, true);
   settled = true;
   fs.writeFileSync(resolve(output), JSON.stringify({ ...receipt, buildId: process.env.GITHUB_SHA }, null, 2) + "\n");
   process.stdout.write(JSON.stringify(receipt) + "\n");

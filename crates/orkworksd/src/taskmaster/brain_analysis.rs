@@ -744,6 +744,14 @@ impl BrainAnalysisManager {
         if registered_fixture_enabled() {
             return windows_candidate::registered_fixture_selection(profile);
         }
+        #[cfg(all(
+            windows,
+            target_arch = "x86_64",
+            feature = "windows-brain-qualification"
+        ))]
+        if windows_candidate::direct_fixture_enabled() {
+            return windows_candidate::direct_fixture_selection(profile);
+        }
         #[cfg(all(test, windows, target_arch = "x86_64"))]
         if profile == NativeProfile::Codex {
             if let Some(executable) = self.test_candidate_executable.lock().unwrap().clone() {
@@ -1187,7 +1195,24 @@ impl BrainAnalysisManager {
             target_arch = "x86_64",
             feature = "windows-brain-qualification"
         ))]
-        let candidate = if registered_fixture_enabled() {
+        let candidate = if windows_candidate::direct_fixture_enabled() {
+            if privacy_admission.is_none() {
+                return blocked(unavailable(
+                    "Direct Windows Brain qualification requires privacy admission",
+                ));
+            }
+            match windows_candidate::direct_fixture_launch(
+                &workspace.workspace_path,
+                config.profile,
+                &config.model,
+                config.reasoning_effort.as_deref(),
+                &executable,
+                self.timeout(),
+            ) {
+                Ok(owner) => Some(owner),
+                Err(error) => return blocked(unavailable(error.to_string())),
+            }
+        } else if registered_fixture_enabled() {
             if privacy_admission.is_none() || executable.registered_codex.is_none() {
                 return blocked(unavailable(
                     "Windows qualification requires registered privacy admission",

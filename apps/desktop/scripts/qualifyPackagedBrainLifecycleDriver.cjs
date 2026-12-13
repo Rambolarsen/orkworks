@@ -19,6 +19,7 @@ const START = "/qualification/brain/start";
 const STOP = "/lifecycle/shutdown";
 const BRAIN = "/taskmaster/brain-analysis";
 const REGISTERED = "--windows-brain-registered-qualification";
+const DIRECT = "--windows-brain-direct-path-qualification";
 const children = new Set();
 
 async function request(port, route, token, desktop, body, signal = AbortSignal.timeout(12000), method = "POST") {
@@ -54,7 +55,14 @@ function makeSidecar(binary, graceful, args = []) {
     desktopToken = token;
     const env = { ...process.env, ORKWORKS_OPEN_PLAN_TOKEN: desktopToken, ORKWORKS_RENDERER_TOKEN: rendererToken };
     delete env.ELECTRON_RUN_AS_NODE;
-    if (args.includes(REGISTERED)) {
+    if (args[0] === DIRECT) {
+      for (const key of Object.keys(env)) {
+        if (["PATH", "PATHEXT"].includes(key.toUpperCase())) delete env[key];
+      }
+      env.Path = args[1];
+      env.PATHEXT = ".EXE";
+    }
+    if (args.includes(REGISTERED) || args[0] === DIRECT) {
       env.REGISTERED_BRAIN_QUALIFICATION_SENTINEL = "retained";
       env.ORKWORKS_REGISTERED_BRAIN_SCRUB_SENTINEL = "removed";
       env.BASH_ENV = "must-not-reach-the-fixture";
@@ -261,6 +269,7 @@ async function main() {
 
   await closeChildren();
   await exerciseRegisteredBrain();
+  await exerciseDirectBrain();
 
   return {
     status: "passed",
@@ -284,18 +293,20 @@ async function main() {
       registeredInvocationSettlesPipesAndDescendants: true,
       registeredCancellationRetainsNativeCustody: true,
       registeredQueryFailureBlocksAdoptionAndShutdown: true,
+      inheritedCodexDirectManualAndBackgroundSettle: true,
+      claudeDirectManualAndBackgroundSettle: true,
     },
   };
 }
 
-async function configureRegisteredBrain(sidecar) {
+async function configureBrain(sidecar, provider = "codex", model = "gpt-5.4", background = false) {
   const settingsRoute = "/settings/taskmaster";
   const current = await sidecar.desktop(settingsRoute, undefined, "GET");
   assert.equal(current.status, 200, current.text);
   const settings = await sidecar.desktop(settingsRoute, {
     ...current.json.settings,
-    selection: { provider: "codex", model: "gpt-5.4" },
-    backgroundBrainAnalysis: false,
+    selection: { provider, model },
+    backgroundBrainAnalysis: background,
   });
   assert.equal(settings.status, 200, settings.text);
   const starter = JSON.parse(fs.readFileSync(join(process.resourcesPath, "knowledge", "starter.json"), "utf8"));
@@ -303,13 +314,13 @@ async function configureRegisteredBrain(sidecar) {
   assert.equal(knowledge.status, 200, knowledge.text);
 }
 
-async function approveRegisteredBrain(sidecar) {
+async function approveBrain(sidecar, background = false) {
   const review = await sidecar.desktop("/settings/privacy/taskmaster-disclosure/review", {
-    purpose: "taskmaster_manual",
+    purpose: background ? "taskmaster_background" : "taskmaster_manual",
   });
   assert.equal(review.status, 200, review.text);
   const approved = await sidecar.desktop("/settings/privacy/authority", {
-    action: "approveTaskmasterManual",
+    action: background ? "approveTaskmasterBackground" : "approveTaskmasterManual",
     expectedRevision: review.json.expectedRevision,
     reviewToken: review.json.reviewToken,
   });
@@ -326,7 +337,7 @@ async function exerciseRegisteredBrain() {
     const sidecar = makeSidecar(qualificationBinary, true, [REGISTERED]);
     await sidecar.lifecycle.start(workspace);
     assert.equal((await sidecar.adopt(workspace)).status, 200);
-    await configureRegisteredBrain(sidecar);
+    await configureBrain(sidecar);
 
     const denied = await sidecar.desktop(BRAIN);
     assert.equal(denied.status, 200, denied.text);
@@ -336,7 +347,7 @@ async function exerciseRegisteredBrain() {
     assert.equal(prior.status, 200, prior.text);
     assert.equal(prior.json.run, undefined);
 
-    await approveRegisteredBrain(sidecar);
+    await approveBrain(sidecar);
     const started = await sidecar.desktop(BRAIN);
     assert.equal(started.status, 200, started.text);
     assert.equal(started.json.outcome, "started", started.text);
@@ -389,6 +400,78 @@ async function exerciseRegisteredBrain() {
       assert.equal(status.json.latestSnapshot, undefined);
     }
     await sidecar.lifecycle.stop();
+  }
+}
+
+async function exerciseDirectBrain() {
+  const directory = join(root, "Inherited fixture executables ø");
+  fs.mkdirSync(directory);
+  const fixturePath = fs.realpathSync.native(directory);
+  for (const name of ["codex.exe", "claude.exe"]) {
+    fs.copyFileSync(qualificationBinary, join(fixturePath, name), fs.constants.COPYFILE_EXCL);
+  }
+  for (const [provider, model] of [["codex", "gpt-5.4"], ["claude-code", "claude-sonnet-4-6"]]) {
+    for (const background of [false, true]) {
+      const requested = join(root, "Direct " + provider + (background ? " background" : " manual") + " ø");
+      fs.mkdirSync(requested);
+      const workspace = fs.realpathSync.native(requested);
+      const marker = (suffix) => join(workspace, ".brain-launch-qualification-" + suffix);
+      fs.writeFileSync(join(workspace, "AGENTS.md"), "# Disposable direct Brain workspace\n");
+      fs.writeFileSync(marker("mode"), "descendant");
+
+      const sidecar = makeSidecar(qualificationBinary, true, [DIRECT, fixturePath]);
+      await sidecar.lifecycle.start(workspace);
+      assert.equal((await sidecar.adopt(workspace)).status, 200);
+      await configureBrain(sidecar, provider, model, background);
+      const prior = await sidecar.desktop(BRAIN, undefined, "GET");
+      assert.equal(prior.status, 200, prior.text);
+      assert.equal(prior.json.run, undefined);
+      await approveBrain(sidecar, background);
+      let admittedId;
+      if (background) {
+        // Ordinary workspace adoption schedules the opted-in background turn.
+        // A periodic turn can win the same admission first.
+        const adopted = await sidecar.adopt(workspace);
+        assert.ok([200, 409].includes(adopted.status), adopted.text);
+      } else {
+        const admitted = await sidecar.desktop(BRAIN);
+        assert.equal(admitted.status, 200, admitted.text);
+        assert.equal(admitted.json.outcome, "started", admitted.text);
+        admittedId = admitted.json.runId;
+      }
+      const child = await readRecoveryReceipt(marker("started.json"));
+      const descendant = await readRecoveryReceipt(marker("descendant.json"));
+      const running = await sidecar.desktop(BRAIN, undefined, "GET");
+      assert.equal(running.status, 200, running.text);
+      assert.equal(running.json.run?.provider, provider);
+      assert.equal(running.json.run?.isManual, !background);
+      assert.equal(running.json.run?.state, "running");
+      assert.equal(running.json.latestSnapshot, undefined);
+      const runId = running.json.run.id;
+      if (admittedId !== undefined) assert.equal(runId, admittedId);
+      assert.equal((await sidecar.adopt(workspace)).status, 409);
+      assert.equal(fs.existsSync(marker("settled.json")), false);
+      fs.writeFileSync(marker("release"), "");
+      const evidence = await readRecoveryReceipt(marker("settled.json"));
+      assert.deepEqual(evidence, {
+        exitCode: 0, activeJobMembers: 0, pipesSettled: true, helperSettled: true,
+        descendantObserved: true, outcome: "completed",
+      });
+      assertReaped(child.pid);
+      assertReaped(descendant.pid);
+      const deadline = performance.now() + 8000;
+      for (;;) {
+        const status = await sidecar.desktop(BRAIN, undefined, "GET");
+        assert.equal(status.status, 200, status.text);
+        if (status.json.latestSnapshot && status.json.run?.state === "succeeded") {
+          assert.equal(status.json.run.id, runId);
+          break;
+        }
+        assert.ok(performance.now() < deadline, status.text);
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      await sidecar.lifecycle.stop();
+    }
   }
 }
 

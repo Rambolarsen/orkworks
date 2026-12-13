@@ -10,6 +10,8 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 const MODEL: &str = "gpt-5.4";
+const CLAUDE_MODEL: &str = "claude-sonnet-4-6";
+const DIRECT_LAUNCH: &str = "--windows-brain-direct-path-qualification";
 const MODE: &str = ".brain-launch-qualification-mode";
 const LAUNCH: &str = "--windows-brain-registered-qualification";
 const DESCENDANT: &str = "--windows-brain-qualification-descendant";
@@ -42,6 +44,94 @@ impl Mode {
 pub(crate) fn registered_fixture_enabled() -> bool {
     let mut args = std::env::args_os().skip(1);
     args.next().as_deref() == Some(OsStr::new(LAUNCH)) && args.next().is_none()
+}
+
+pub(in crate::taskmaster::brain_analysis) fn direct_fixture_enabled() -> bool {
+    std::env::args_os().nth(1).as_deref() == Some(OsStr::new(DIRECT_LAUNCH))
+}
+
+fn direct_fixture_path(profile: NativeProfile) -> io::Result<PathBuf> {
+    let name = match profile {
+        NativeProfile::Codex => "codex.exe",
+        NativeProfile::Claude => "claude.exe",
+        NativeProfile::Ollama => {
+            return Err(io::Error::other("direct qualification requires a CLI"))
+        }
+    };
+    let mut args = std::env::args_os().skip(2);
+    let root = args
+        .next()
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute());
+    let Some(root) = root.filter(|_| args.next().is_none()) else {
+        return Err(io::Error::other("missing disposable direct fixture PATH"));
+    };
+    Ok(root.join(name))
+}
+
+fn verify_direct_fixture_path(
+    profile: NativeProfile,
+    executable: &super::ResolvedCliExecutable,
+) -> io::Result<()> {
+    let expected = direct_fixture_path(profile)?;
+    if executable.registered_codex.is_some()
+        || executable.invocation_path() != expected
+        || fs::symlink_metadata(&expected)?.file_type().is_symlink()
+    {
+        return Err(io::Error::other(
+            "ordinary lookup did not select the expected direct fixture",
+        ));
+    }
+    Ok(())
+}
+
+pub(in crate::taskmaster::brain_analysis) fn direct_fixture_selection(
+    profile: NativeProfile,
+) -> Result<super::ResolvedCliExecutable, String> {
+    let executable = crate::taskmaster::brain_analysis::resolve_cli_executable(profile)?;
+    verify_direct_fixture_path(profile, &executable).map_err(|error| error.to_string())?;
+    Ok(executable)
+}
+
+pub(in crate::taskmaster::brain_analysis) fn direct_fixture_launch(
+    workspace: &Path,
+    profile: NativeProfile,
+    model: &str,
+    effort: Option<&str>,
+    executable: &super::ResolvedCliExecutable,
+    timeout: Duration,
+) -> io::Result<Pending> {
+    let correct_model = match profile {
+        NativeProfile::Codex => model == MODEL,
+        NativeProfile::Claude => model == CLAUDE_MODEL,
+        NativeProfile::Ollama => false,
+    };
+    if !correct_model || effort.is_some() || Mode::read(workspace)? != Mode::Descendant {
+        return Err(io::Error::other(
+            "unsupported direct Brain fixture configuration",
+        ));
+    }
+    verify_direct_fixture_path(profile, executable)?;
+    // This pin authenticates the suspended fixture independently of the
+    // normal, unregistered disclosure identity. Pin before comparing bytes
+    // so the executable cannot change between the comparison and resume.
+    let pin =
+        RegisteredCodexBinding::fixture_with_selection(executable.invocation_path(), move || {
+            direct_fixture_enabled() && direct_fixture_selection(profile).is_ok()
+        })?;
+    if fs::read(pin.program())? != fs::read(std::env::current_exe()?)? {
+        return Err(io::Error::other(
+            "unexpected executable in the direct qualification PATH",
+        ));
+    }
+    Pending::reserve_prepared(
+        RegisteredTrace {
+            workspace: workspace.to_path_buf(),
+            mode: Mode::Descendant,
+            direct_pin: Some(pin),
+        },
+        timeout,
+    )
 }
 
 pub(in crate::taskmaster::brain_analysis) fn registered_fixture_selection(
@@ -83,6 +173,7 @@ pub(in crate::taskmaster::brain_analysis) fn registered_fixture_launch(
         RegisteredTrace {
             workspace: workspace.to_path_buf(),
             mode,
+            direct_pin: None,
         },
         timeout,
     )
@@ -91,6 +182,8 @@ pub(in crate::taskmaster::brain_analysis) fn registered_fixture_launch(
 pub(in crate::taskmaster::brain_analysis::windows_candidate) struct RegisteredTrace {
     workspace: PathBuf,
     mode: Mode,
+    pub(in crate::taskmaster::brain_analysis::windows_candidate) direct_pin:
+        Option<RegisteredCodexBinding>,
 }
 
 impl RegisteredTrace {
@@ -135,7 +228,8 @@ impl RegisteredTrace {
 
 pub(super) fn run_registered_child(flag: Option<&OsStr>) -> bool {
     let outcome = match flag.and_then(OsStr::to_str) {
-        Some("exec") => execute_harmless_cli(),
+        Some("exec") => execute_harmless_cli(false),
+        Some("-p") => execute_harmless_cli(true),
         Some(DESCENDANT) => run_descendant(),
         _ => return false,
     };
@@ -146,11 +240,25 @@ pub(super) fn run_registered_child(flag: Option<&OsStr>) -> bool {
     true
 }
 
-fn execute_harmless_cli() -> io::Result<()> {
+fn execute_harmless_cli(claude: bool) -> io::Result<()> {
     let workspace = std::env::current_dir()?;
     let mode = Mode::read(&workspace)?;
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let expected = [
+    let expected_claude = [
+        "-p",
+        "--model",
+        CLAUDE_MODEL,
+        "--tools",
+        "Read,Glob,Grep",
+        "--permission-mode",
+        "dontAsk",
+        "--output-format",
+        "json",
+        "--json-schema",
+        "",
+        "--no-session-persistence",
+    ];
+    let expected_codex = [
         "exec",
         "--ephemeral",
         "--skip-git-repo-check",
@@ -179,21 +287,33 @@ fn execute_harmless_cli() -> io::Result<()> {
         "--json",
         "-",
     ];
-    let schema_at = expected.len() - 3;
+    let expected: &[&str] = if claude {
+        &expected_claude
+    } else {
+        &expected_codex
+    };
     let canonical_workspace = fs::canonicalize(&workspace)?;
-    if args.len() != expected.len()
+    let expected_len = args.len() == expected.len()
+        || (claude
+            && args.len() == expected.len() + 2
+            && args[expected.len()] == "--add-dir"
+            && Path::new(&args[expected.len() + 1]).is_dir());
+    if !expected_len
         || !args
             .iter()
             .zip(expected)
             .enumerate()
-            .all(|(index, (actual, expected))| match index {
-                6 => fs::canonicalize(actual).is_ok_and(|cwd| canonical_workspace == cwd),
-                index if index == schema_at => Path::new(actual).is_file(),
+            .all(|(index, (actual, expected))| match (claude, index) {
+                (false, 6) => fs::canonicalize(actual).is_ok_and(|cwd| canonical_workspace == cwd),
+                (false, index) if index == expected_codex.len() - 3 => Path::new(actual).is_file(),
+                (true, 9) => {
+                    serde_json::from_str::<serde_json::Value>(&actual.to_string_lossy()).is_ok()
+                }
                 _ => actual == OsStr::new(expected),
             })
     {
         return Err(io::Error::other(
-            "registered invocation arguments or working directory were not preserved",
+            "Brain fixture arguments or working directory were not preserved",
         ));
     }
     if std::env::var("REGISTERED_BRAIN_QUALIFICATION_SENTINEL").as_deref() != Ok("retained")
@@ -227,6 +347,18 @@ fn execute_harmless_cli() -> io::Result<()> {
     }
     if mode == Mode::Descendant {
         start_descendant(&workspace)?;
+        let image = std::env::current_exe()?;
+        if image.file_name().is_some_and(|name| {
+            name.eq_ignore_ascii_case("codex.exe") || name.eq_ignore_ascii_case("claude.exe")
+        }) {
+            let deadline = Instant::now() + Duration::from_secs(12);
+            while !workspace.join(RELEASE).is_file() {
+                if Instant::now() >= deadline {
+                    return Err(io::Error::other("direct fixture was not released"));
+                }
+                std::thread::sleep(POLL);
+            }
+        }
     }
     let report = serde_json::json!({
         "summary": "Synthetic Windows Brain launch qualification.",
@@ -239,6 +371,13 @@ fn execute_harmless_cli() -> io::Result<()> {
         })).collect::<Vec<_>>(),
         "recommendations": []
     });
+    if claude {
+        println!(
+            "{}",
+            serde_json::json!({"type":"result","subtype":"success","structured_output":report})
+        );
+        return Ok(());
+    }
     println!(
         "{}",
         serde_json::json!({

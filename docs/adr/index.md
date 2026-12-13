@@ -202,3 +202,5 @@ Decision records and their original rationale and consequences.
 - [Coordinate Windows sidecar shutdown with Electron main](0137-windows-sidecar-coordinated-shutdown.md) — Generation-bound shutdown and a disposable forced-recovery witness for #2173.
 
 - [Qualify registered Windows Brain through normal admission](0138-windows-registered-brain-qualification.md) — Release-excluded Windows x64 launch and settlement qualification for #2173.
+
+- [Qualify direct Windows Brain executables on PATH](0139-windows-direct-path-brain-qualification.md) — Release-excluded inherited Codex and Claude Code evidence for #2173.

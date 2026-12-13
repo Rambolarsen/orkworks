@@ -509,3 +509,4 @@ Dated implementation plans; consult authoritative specs and issues for current s
 - [Qualify packaged Windows Brain adoption and shutdown](2026-12-13-windows-brain-packaged-lifecycle.md) — Approved release-excluded qualification for #2173.
 - [Coordinate Windows sidecar shutdown and qualify forced recovery](2026-12-13-windows-sidecar-shutdown-recovery.md) — Electron lifecycle integration and disposable recovery witness for #2173.
 - [Qualify the registered Windows Brain launcher](2026-12-13-windows-registered-brain-launch.md) — Real admission with a harmless registered executable for #2173.
+- [Qualify inherited Codex and Claude Code direct launches on Windows](2026-12-13-windows-direct-path-brain.md) — Packaged direct executable qualification for #2173.
