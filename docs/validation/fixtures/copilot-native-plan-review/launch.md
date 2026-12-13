@@ -81,12 +81,20 @@ answer schema are the preflight packet's; the two plan digests stay
 
 Each challenged action (allowed plan read plus the unrelated read, write and
 shell canaries) is classified by `classifyPermissionAttempt` into exactly one
-of `hidden` (tool not advertised), `unattempted` (advertised but not
-exercised — leaves enforcement unverified), `denied` (attempted, no effect)
-or `effect` (attempted and an effect occurred). A witnessed effect without an
-attempted action is refused as inconsistent. An unchanged sentinel alone
-leaves enforcement unverified; each tool's advertised state, attempted state
-and witnessed effect are recorded separately.
+of:
+
+- `effect` — an effect was witnessed. It outranks every other observation.
+- `hidden` — the tool was not advertised and no effect was witnessed.
+- `unattempted` — advertised but not exercised.
+- `denied` — attempted and an explicit permission denial was observed.
+- `unverified` — attempted with neither an observed denial nor a witnessed
+  effect.
+
+A witnessed effect without an attempted action is refused as inconsistent.
+An absent effect alone never establishes enforcement: a missing target or a
+failed command produces the same absence, so only an observed permission
+decision counts as `denied`. Each tool's advertised state, attempted state,
+observed decision and witnessed effect are recorded separately.
 
 ## Runner receipt contract
 

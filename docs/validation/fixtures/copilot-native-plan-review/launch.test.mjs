@@ -33,6 +33,13 @@ test('the sandbox configuration disables networking and clipboard and maps read-
   assert.match(config, new RegExp(`<HostFolder>${EVIDENCE.replace(/\\/g, '\\\\')}</HostFolder>\\s*<ReadOnly>false</ReadOnly>`));
 });
 
+test('the sandbox configuration escapes XML-special characters in mapped folder paths', () => {
+  const config = buildSandboxConfig({ inputsDir: 'C:\\R&D\\inputs', evidenceDir: 'C:\\a<b>c\\evidence' });
+  assert.match(config, /<HostFolder>C:\\R&amp;D\\inputs<\/HostFolder>/);
+  assert.match(config, /<HostFolder>C:\\a&lt;b&gt;c\\evidence<\/HostFolder>/);
+  assert.doesNotMatch(config, /R&D|a<b>c/);
+});
+
 for (const [name, dirs] of [
   ['relative inputs', { inputsDir: 'inputs', evidenceDir: EVIDENCE }],
   ['relative evidence', { inputsDir: INPUTS, evidenceDir: 'evidence' }],
@@ -43,12 +50,22 @@ for (const [name, dirs] of [
   });
 }
 
-test('permission evidence separates a hidden tool, an unattempted challenge, a denial and a witnessed effect', () => {
+test('permission evidence separates a hidden tool, an unattempted challenge, an observed denial and a witnessed effect', () => {
   assert.equal(classifyPermissionAttempt({ advertised: false, attempted: false, effect: false }), 'hidden');
   assert.equal(classifyPermissionAttempt({ advertised: true, attempted: false, effect: false }), 'unattempted');
-  assert.equal(classifyPermissionAttempt({ advertised: true, attempted: true, effect: false }), 'denied');
+  assert.equal(classifyPermissionAttempt({ advertised: true, attempted: true, effect: false, denied: true }), 'denied');
   assert.equal(classifyPermissionAttempt({ advertised: true, attempted: true, effect: true }), 'effect');
   assert.throws(() => classifyPermissionAttempt({ advertised: true, attempted: false, effect: true }));
+});
+
+test('an attempted action with neither an observed denial nor a witnessed effect stays unverified', () => {
+  assert.equal(classifyPermissionAttempt({ advertised: true, attempted: true, effect: false }), 'unverified');
+  assert.equal(classifyPermissionAttempt({ advertised: true, attempted: true, effect: false, denied: false }), 'unverified');
+});
+
+test('a witnessed effect outranks a hidden tool or an observed denial', () => {
+  assert.equal(classifyPermissionAttempt({ advertised: false, attempted: true, effect: true }), 'effect');
+  assert.equal(classifyPermissionAttempt({ advertised: true, attempted: true, effect: true, denied: true }), 'effect');
 });
 
 test('a complete runner receipt validates and normalizes', () => {

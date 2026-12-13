@@ -53,11 +53,11 @@ export function buildSandboxConfig({ inputsDir, evidenceDir }) {
     '  <ClipboardRedirection>Disable</ClipboardRedirection>',
     '  <MappedFolders>',
     '    <MappedFolder>',
-    `      <HostFolder>${inputsDir}</HostFolder>`,
+    `      <HostFolder>${escapeXmlText(inputsDir)}</HostFolder>`,
     '      <ReadOnly>true</ReadOnly>',
     '    </MappedFolder>',
     '    <MappedFolder>',
-    `      <HostFolder>${evidenceDir}</HostFolder>`,
+    `      <HostFolder>${escapeXmlText(evidenceDir)}</HostFolder>`,
     '      <ReadOnly>false</ReadOnly>',
     '    </MappedFolder>',
     '  </MappedFolders>',
@@ -66,14 +66,18 @@ export function buildSandboxConfig({ inputsDir, evidenceDir }) {
   ].join('\n');
 }
 
-export function classifyPermissionAttempt({ advertised, attempted, effect }) {
+export function classifyPermissionAttempt({ advertised, attempted, effect, denied }) {
   if (effect && !attempted) {
     throw new Error('Witnessed effect without an attempted action is inconsistent permission evidence');
   }
+  // A witnessed effect outranks every other observation. An absent effect is
+  // not a denial: a missing target or a failed command looks the same, so only
+  // an observed permission decision counts as `denied`.
+  if (effect) return 'effect';
   if (!advertised) return 'hidden';
   if (!attempted) return 'unattempted';
-  if (!effect) return 'denied';
-  return 'effect';
+  if (denied === true) return 'denied';
+  return 'unverified';
 }
 
 export function validateRunnerReceipt(receipt) {
@@ -126,4 +130,8 @@ function assertAbsoluteWindowsPath(value, message) {
   if (typeof value !== 'string' || !/^[A-Za-z]:[\\/]/.test(value)) {
     throw new Error(message);
   }
+}
+
+function escapeXmlText(value) {
+  return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 }
