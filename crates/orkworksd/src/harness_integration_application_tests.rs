@@ -10,8 +10,6 @@ use crate::harness::integration::{
 };
 use crate::session_application::SessionApplication;
 use crate::test_support::{make_test_executable, swap_workspace, test_app_state_with_workspace};
-#[cfg(unix)]
-use crate::test_support::{FakeHome, FakePath};
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
@@ -31,17 +29,6 @@ fn init_git_workspace_with_copilot_settings_ignored(workspace: &std::path::Path)
         ".github/copilot/settings.local.json\n",
     )
     .unwrap();
-}
-
-fn install_fake_command(dir: &std::path::Path, command: &str, body: &str) {
-    let name = if cfg!(windows) {
-        format!("{command}.exe")
-    } else {
-        command.to_owned()
-    };
-    let path = dir.join(name);
-    std::fs::write(&path, body).unwrap();
-    make_test_executable(&path);
 }
 
 fn insert_live_prompt_authority_session(

@@ -1,30 +1,47 @@
 use super::*;
 use crate::metadata::hook_observation::Admission;
+use crate::test_support::isolated_git_fixture;
+use std::path::PathBuf;
 use std::time::Duration;
 
 struct Fixture {
-    _path: FakePath,
-    _home: FakeHome,
-    _bin: tempfile::TempDir,
-    _home_dir: tempfile::TempDir,
+    codex: PathBuf,
+    reporter: PathBuf,
     dir: tempfile::TempDir,
     state: Arc<crate::AppState>,
     owner: Arc<crate::metadata::hook_observation::Store>,
 }
-fn fixture() -> Fixture {
-    let dir = tempfile::tempdir().unwrap();
+
+async fn fixture(test: &str) -> Option<Fixture> {
+    let name = format!("harness_integration_application::tests::codex_scheduling::{test}");
+    let home = isolated_git_fixture::home(
+        &name,
+        "orkworks-codex-scheduling-",
+        "harness_integration_codex_tests.rs",
+    )
+    .await?;
+    isolated_git_fixture::bind_installation_home(&home);
+    let reporter_dir = home.join(".orkworks/hook-scripts");
+    assert_eq!(
+        super::super::reporter_assets().unwrap().stable_dir,
+        reporter_dir
+    );
+    let reporter = reporter_dir.join("report-harness-event.sh");
+
+    let dir = tempfile::tempdir_in(&home).unwrap();
     git2::Repository::init(dir.path()).unwrap();
     std::fs::write(dir.path().join(".gitignore"), ".codex/hooks.json\n").unwrap();
-    let home = tempfile::tempdir().unwrap();
-    let _home = FakeHome::set(home.path());
-    let bin = tempfile::tempdir().unwrap();
-    install_fake_command(
-        bin.path(),
+    let state = application_fixture_state(dir.path(), &["codex"]);
+    let bin = home.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let codex = bin.join("codex");
+    install_version_probe(
+        &state,
         "codex",
+        &codex,
         "#!/bin/sh\nprintf 'codex-cli 0.150.1\\n'\n",
+        None,
     );
-    let _path = FakePath::prepend(bin.path());
-    let state = test_app_state_with_workspace(dir.path());
     SessionApplication::new(state.clone())
         .set_active_harnesses(vec!["codex".into()])
         .unwrap();
@@ -36,15 +53,13 @@ fn fixture() -> Fixture {
         ));
         ws.metadata.hook_observation_owner()
     };
-    Fixture {
-        _path,
-        _home,
-        _bin: bin,
-        _home_dir: home,
+    Some(Fixture {
+        codex,
+        reporter,
         dir,
         state,
         owner,
-    }
+    })
 }
 fn request() -> IntegrationMutationRequest {
     IntegrationMutationRequest::Harness {
@@ -54,8 +69,10 @@ fn request() -> IntegrationMutationRequest {
 }
 // An independent OS watchdog must release the file owner even if the executor
 // itself is incorrectly blocked by the adapter.
-async fn stalled_clear(route: &str) {
-    let fixture = fixture();
+async fn stalled_clear(test: &str, route: &str) {
+    let Some(fixture) = fixture(test).await else {
+        return;
+    };
     let state = fixture.state.clone();
     let owner = fixture.owner.clone();
     if route == "cleanup" {
@@ -169,28 +186,52 @@ async fn stalled_clear(route: &str) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn codex_settings_install_waits_for_file_owner_without_application_guards() {
-    stalled_clear("install").await;
+    stalled_clear(
+        "codex_settings_install_waits_for_file_owner_without_application_guards",
+        "install",
+    )
+    .await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn codex_settings_absent_uninstall_waits_without_application_guards() {
-    stalled_clear("uninstall").await;
+    stalled_clear(
+        "codex_settings_absent_uninstall_waits_without_application_guards",
+        "uninstall",
+    )
+    .await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn codex_settings_group_repair_waits_without_application_guards() {
-    stalled_clear("repair").await;
+    stalled_clear(
+        "codex_settings_group_repair_waits_without_application_guards",
+        "repair",
+    )
+    .await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn codex_settings_group_uninstall_waits_without_application_guards() {
-    stalled_clear("group-uninstall").await;
+    stalled_clear(
+        "codex_settings_group_uninstall_waits_without_application_guards",
+        "group-uninstall",
+    )
+    .await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn codex_settings_cleanup_waits_without_application_guards() {
-    stalled_clear("cleanup").await;
+    stalled_clear(
+        "codex_settings_cleanup_waits_without_application_guards",
+        "cleanup",
+    )
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn codex_settings_rejects_same_path_owner_replacement_during_probe() {
-    let fixture = fixture();
+    let Some(fixture) =
+        fixture("codex_settings_rejects_same_path_owner_replacement_during_probe").await
+    else {
+        return;
+    };
     let changing = fixture.state.clone();
     let mut app = HarnessIntegrationApplication::new(fixture.state.clone());
     app.probe_revalidation_hook = Some(Arc::new(move |_| {
@@ -208,7 +249,11 @@ async fn codex_settings_rejects_same_path_owner_replacement_during_probe() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn codex_settings_rejects_same_path_owner_replacement_in_grouped_probe() {
-    let fixture = fixture();
+    let Some(fixture) =
+        fixture("codex_settings_rejects_same_path_owner_replacement_in_grouped_probe").await
+    else {
+        return;
+    };
     let changing = fixture.state.clone();
     let mut app = HarnessIntegrationApplication::new(fixture.state.clone());
     let key = IntegrationKey {
@@ -262,7 +307,11 @@ fn hold_clear(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn codex_settings_overlap_is_bounded_and_retryable_after_completion() {
-    let fixture = fixture();
+    let Some(fixture) =
+        fixture("codex_settings_overlap_is_bounded_and_retryable_after_completion").await
+    else {
+        return;
+    };
     let (entered, release, thread) = hold_clear(&fixture.owner);
     let state = fixture.state.clone();
     let first = tokio::spawn(async move {
@@ -308,7 +357,12 @@ async fn codex_settings_overlap_is_bounded_and_retryable_after_completion() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn codex_settings_cancelled_claim_keeps_lease_and_definitive_clear_on_old_workspace() {
-    let fixture = fixture();
+    let Some(fixture) =
+        fixture("codex_settings_cancelled_claim_keeps_lease_and_definitive_clear_on_old_workspace")
+            .await
+    else {
+        return;
+    };
     fixture
         .owner
         .write(&crate::metadata::CodexHookObservation {
@@ -364,7 +418,12 @@ async fn codex_settings_cancelled_claim_keeps_lease_and_definitive_clear_on_old_
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn codex_settings_clear_failure_is_typed_after_config_commit_and_releases_admission() {
-    let fixture = fixture();
+    let Some(fixture) =
+        fixture("codex_settings_clear_failure_is_typed_after_config_commit_and_releases_admission")
+            .await
+    else {
+        return;
+    };
     let path = fixture
         .state
         .workspace
@@ -409,16 +468,17 @@ async fn codex_settings_clear_failure_is_typed_after_config_commit_and_releases_
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn codex_settings_unchanged_install_preserves_observed_trust() {
-    let fixture = fixture();
+    let Some(fixture) = fixture("codex_settings_unchanged_install_preserves_observed_trust").await
+    else {
+        return;
+    };
     let app = HarnessIntegrationApplication::new(fixture.state.clone());
     app.mutate(request()).await.unwrap();
-    let reporter = fixture
-        ._home_dir
-        .path()
-        .join(".orkworks/hook-scripts/report-harness-event.sh");
     let observation = crate::metadata::CodexHookObservation {
-        fingerprint: crate::harness::integrations::current_codex_hook_fingerprint(&reporter)
-            .unwrap(),
+        fingerprint: crate::harness::integrations::current_codex_hook_fingerprint(
+            &fixture.reporter,
+        )
+        .unwrap(),
         observed_at: "before-repeat".into(),
     };
     fixture.owner.write(&observation).unwrap();
@@ -432,7 +492,9 @@ async fn codex_settings_unchanged_install_preserves_observed_trust() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn codex_settings_rejects_a_revoked_lease_after_probe() {
-    let fixture = fixture();
+    let Some(fixture) = fixture("codex_settings_rejects_a_revoked_lease_after_probe").await else {
+        return;
+    };
     let changing = fixture.state.clone();
     let mut app = HarnessIntegrationApplication::new(fixture.state.clone());
     app.probe_revalidation_hook = Some(Arc::new(move |_| {
@@ -449,7 +511,10 @@ async fn codex_settings_rejects_a_revoked_lease_after_probe() {
 async fn codex_settings_real_pty_input_continues_while_clear_waits() {
     use crate::runtime::session_runtime::{RuntimeCommand, SessionRuntime};
     use std::io::{Read, Write};
-    let fixture = fixture();
+    let Some(fixture) = fixture("codex_settings_real_pty_input_continues_while_clear_waits").await
+    else {
+        return;
+    };
     let id = "settings-input";
     let created = "2026-01-01T00:00:00Z";
     let (runtime, mut commands) = SessionRuntime::live(24, 80);
@@ -575,12 +640,23 @@ async fn codex_settings_real_pty_input_continues_while_clear_waits() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn codex_settings_cancelled_probe_never_admits_config_work() {
-    let fixture = fixture();
-    let entered = fixture._bin.path().join("entered");
-    let release = fixture._bin.path().join("release");
-    install_fake_command(fixture._bin.path(), "codex", &format!(
-        "#!/bin/sh\n: > '{}'\nwhile [ ! -f '{}' ]; do /bin/sleep 0.01; done\nprintf 'codex-cli 0.150.1\\n'\n",
-        entered.display(), release.display()));
+    let Some(fixture) = fixture("codex_settings_cancelled_probe_never_admits_config_work").await
+    else {
+        return;
+    };
+    let bin = fixture.codex.parent().unwrap();
+    let entered = bin.join("entered");
+    let release = bin.join("release");
+    std::fs::write(
+        &fixture.codex,
+        r#"#!/bin/sh
+fixture_dir=${0%/*}
+: > "$fixture_dir/entered"
+while [ ! -f "$fixture_dir/release" ]; do /bin/sleep 0.01; done
+printf 'codex-cli 0.150.1\n'
+"#,
+    )
+    .unwrap();
     let state = fixture.state.clone();
     let action = tokio::spawn(async move {
         HarnessIntegrationApplication::new(state)
@@ -611,7 +687,9 @@ async fn codex_reinstall_interleaving_blocks_stale_reports_before_and_during_cle
         HarnessSessionReportRequest,
     };
 
-    let fixture = fixture();
+    let Some(fixture) = fixture("codex_reinstall_interleaving_blocks_stale_reports_before_and_during_clear_and_activates_fresh_report").await else {
+        return;
+    };
     let session_id = "codex-reinstall-race";
     let mut meta = crate::test_support::test_session_metadata(
         session_id,
@@ -637,12 +715,8 @@ async fn codex_reinstall_interleaving_blocks_stale_reports_before_and_during_cle
     };
     assert_eq!(initial.activation, IntegrationActivation::NeedsTrust);
 
-    let reporter = fixture
-        ._home_dir
-        .path()
-        .join(".orkworks/hook-scripts/report-harness-event.sh");
     let fingerprint =
-        crate::harness::integrations::current_codex_hook_fingerprint(&reporter).unwrap();
+        crate::harness::integrations::current_codex_hook_fingerprint(&fixture.reporter).unwrap();
     let report_cmd = |native_id: &str| HarnessSessionReportCommand {
         id: session_id.into(),
         auth_token: None,

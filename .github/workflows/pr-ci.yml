@@ -473,7 +473,7 @@ jobs:
       - name: Check Ollama route policy dependency graph
         run: bash scripts/check-ollama-route-policy.sh
 
-      - name: Test isolated integration version probes on Linux
+      - name: Test isolated integration application fixtures on Linux
         shell: bash
         run: |
           tests=(
@@ -482,6 +482,21 @@ jobs:
             harness_integration_application::tests::repeated_inspection_reuses_version_probe_and_workspace_switch_invalidates_it
             harness_integration_application::tests::harness_definition_edit_invalidates_the_version_probe_cache
             harness_integration_application::tests::slow_version_probe_does_not_block_an_unrelated_inspection
+            harness_integration_application::tests::codex_scheduling::codex_settings_install_waits_for_file_owner_without_application_guards
+            harness_integration_application::tests::codex_scheduling::codex_settings_absent_uninstall_waits_without_application_guards
+            harness_integration_application::tests::codex_scheduling::codex_settings_group_repair_waits_without_application_guards
+            harness_integration_application::tests::codex_scheduling::codex_settings_group_uninstall_waits_without_application_guards
+            harness_integration_application::tests::codex_scheduling::codex_settings_cleanup_waits_without_application_guards
+            harness_integration_application::tests::codex_scheduling::codex_settings_rejects_same_path_owner_replacement_during_probe
+            harness_integration_application::tests::codex_scheduling::codex_settings_rejects_same_path_owner_replacement_in_grouped_probe
+            harness_integration_application::tests::codex_scheduling::codex_settings_overlap_is_bounded_and_retryable_after_completion
+            harness_integration_application::tests::codex_scheduling::codex_settings_cancelled_claim_keeps_lease_and_definitive_clear_on_old_workspace
+            harness_integration_application::tests::codex_scheduling::codex_settings_clear_failure_is_typed_after_config_commit_and_releases_admission
+            harness_integration_application::tests::codex_scheduling::codex_settings_unchanged_install_preserves_observed_trust
+            harness_integration_application::tests::codex_scheduling::codex_settings_rejects_a_revoked_lease_after_probe
+            harness_integration_application::tests::codex_scheduling::codex_settings_real_pty_input_continues_while_clear_waits
+            harness_integration_application::tests::codex_scheduling::codex_settings_cancelled_probe_never_admits_config_work
+            harness_integration_application::tests::codex_scheduling::codex_reinstall_interleaving_blocks_stale_reports_before_and_during_clear_and_activates_fresh_report
           )
           listed="$(cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd -- --list --exact "${tests[@]}")"
           for name in "${tests[@]}"; do
