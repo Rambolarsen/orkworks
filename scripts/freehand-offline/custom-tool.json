@@ -1,0 +1,18 @@
+{
+  "id": "freehand-offline",
+  "name": "Freehand (offline fixture)",
+  "launch": {
+    "kind": "command-template",
+    "command": "/absolute/path/to/freehand-offline/launch.py",
+    "args": ["--model", "{model}"],
+    "modelPrefix": null
+  },
+  "defaultModel": null,
+  "resume": null,
+  "models": {"kind": "static", "models": ["gpt-5.2"]},
+  "peon": null,
+  "inference": null,
+  "capacity": null,
+  "voice": null,
+  "labelResetCommands": ["/new", "/clear"]
+}

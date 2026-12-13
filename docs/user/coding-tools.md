@@ -200,5 +200,7 @@ supplies inference, including the observer you configure for Peon. These are
 different settings. You can also configure custom coding tools; advanced
 capabilities depend on the tool and its integration.
 
+Try the experimental Freehand fixture as a custom coding tool on Apple Silicon. [Offline Freehand setup](freehand-offline.md)
+
 Native voice, where supported, belongs to the coding tool. OrkWorks does not
 record or route its microphone audio.
