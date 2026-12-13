@@ -47,6 +47,28 @@ the terminal still need owner privacy review. A copy shared outside the app
 needs its own destination and retention assessment.
 [GDPR readiness inventory requirements](../../specs/gdpr-readiness.md#1-establish-the-processing-inventory)
 
+## Synthetic sidecar custody check
+
+The Rust test `peon_runtime_capture_binds_prepared_attempt_and_exact_grant`
+runs an ordinary Peon output attempt through the admitted loopback provider in
+a disposable workspace. It verifies that the ready packet contains the
+synthetic row, the exact received prompt digest and the parsed candidate. The
+synthetic row serves as a marker. The provider's ordinary observation cites a
+different row.
+
+The test looks for the synthetic row and capture alias in the routine Peon
+diagnostic snapshot, fixture paths and files in the temporary workspace and
+privacy stores. It scans the files while the packet is ready and again after
+the runtime stops. A logging sentinel verifies the child process's diagnostic
+sink is active. Its stdout and stderr contain no synthetic row marker. The
+test also verifies that lifecycle invalidation revokes preview, an old grant
+cannot supply capture proof after reapproval, and a blocked attempt sends
+no extra provider request.
+
+This check covers the stores created by the isolated sidecar fixture. Packaged
+desktop storage, support bundles and whole-OS crash behavior require their own
+evidence.
+
 ## Packaged macOS fixture
 
 From the repository root, build and run against a disposable macOS arm64 app
