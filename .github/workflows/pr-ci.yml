@@ -630,6 +630,7 @@ jobs:
             "harness_integration_application::tests::unsupported_and_limited_integrations_keep_their_declared_coverage",
             "http::integration_handlers::tests::legacy_adapter_failure_is_http_error_and_grouped_failure_is_status",
             "http::integration_handlers::tests::antigravity_grouped_routes_list_inspect_and_install_hooks",
+            "http::harness_handlers::tests::removing_a_profile_keeps_selection_and_cleans_its_shared_integration",
             "managed_worktree::tests::hook_reconciliation_installs_ignored_hooks_and_degrades_on_unignored_or_tracked",
             "managed_worktree::tests::cleanup_protects_env_and_edited_hooks_but_allows_disposable_caches_and_prunes_missing",
             "managed_worktree::tests::cleanup_restores_managed_hooks_when_locked_worktree_removal_fails",
@@ -930,6 +931,7 @@ jobs:
           -- --exact
           http::integration_handlers::tests::legacy_adapter_failure_is_http_error_and_grouped_failure_is_status
           http::integration_handlers::tests::antigravity_grouped_routes_list_inspect_and_install_hooks
+          http::harness_handlers::tests::removing_a_profile_keeps_selection_and_cleans_its_shared_integration
       - name: Test isolated managed-worktree hook fixtures
         run: >-
           cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd
