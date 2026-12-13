@@ -83,7 +83,10 @@ test("SettingsModal shows a spinner and elapsed time while verifying", () => {
   const source = readFileSync(new URL("../src/components/SettingsModal.tsx", import.meta.url), "utf8");
   assert.match(source, /provider-verify-spinner/);
   assert.match(source, /peonBusyElapsedSeconds/);
-  assert.match(source, /can take up to a minute/);
+  // The elapsed-time hint wording lives in the pure presentation module.
+  const presentation = readFileSync(new URL("../src/settingsPresentation.ts", import.meta.url), "utf8");
+  assert.match(source, /verifyElapsedSuffix\(peonBusyElapsedSeconds\)/);
+  assert.match(presentation, /can take up to a minute/);
 });
 
 test("SettingsModal uses one provider selection without fallbacks", () => {
