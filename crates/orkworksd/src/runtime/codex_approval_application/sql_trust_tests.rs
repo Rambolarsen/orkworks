@@ -784,20 +784,38 @@ async fn sql_trust_cancellation_during_mailbox_read_cannot_renew_clear_authority
 
 #[tokio::test]
 async fn sql_trust_receipt_overflow_cannot_renew_observations_after_clear() {
-    if super::super::sql_tests::isolated_test(format!(
-        "{}::sql_trust_receipt_overflow_cannot_renew_observations_after_clear",
-        module_path!().split_once("::").unwrap().1
-    ))
+    use super::super::sql_tests::{isolated_test_with_phases, report_isolated_sql_phase};
+    const PHASES: &[&str] = &[
+        "fixture-setup",
+        "queue-identities",
+        "fill-receipt-slots",
+        "overflow-reader-entry",
+        "overflow-settlement",
+        "clear-observation",
+        "drain-retained-relay",
+        "probe-retained-relay",
+        "probe-fresh-relay",
+        "store-close",
+    ];
+    if isolated_test_with_phases(
+        format!(
+            "{}::sql_trust_receipt_overflow_cannot_renew_observations_after_clear",
+            module_path!().split_once("::").unwrap().1
+        ),
+        PHASES,
+    )
     .await
     {
         return;
     }
+    report_isolated_sql_phase("fixture-setup");
     let _guard = crate::runtime::peon_runtime::diagnostic_test_guard();
     let (_dir, state, store, writes, _commands) = fixture(None).await;
     let root = observation_root(&state);
     let generation = state.sessions.lock().unwrap()[ID].runtime.run_generation();
     let relay =
         Arc::new(crate::runtime::codex_hook_report_relay::CodexHookReportRelay::new().unwrap());
+    report_isolated_sql_phase("queue-identities");
     let mut packets = (0..64)
         .map(|_| queue_identity(&relay, "root-one"))
         .collect::<Vec<_>>();
@@ -812,6 +830,7 @@ async fn sql_trust_receipt_overflow_cannot_renew_observations_after_clear() {
     let crate::metadata::hook_observation::Admission::Claimed(held) = stamp.try_claim() else {
         panic!("expected claim");
     };
+    report_isolated_sql_phase("fill-receipt-slots");
     for _ in 0..12 {
         let result = relay
             .consume_ready_sql(
@@ -834,6 +853,7 @@ async fn sql_trust_receipt_overflow_cannot_renew_observations_after_clear() {
         64,
         "overflow fixture must fill every receipt slot"
     );
+    report_isolated_sql_phase("overflow-reader-entry");
     packets.push(queue_identity(&relay, "root-one"));
     let mut reading = crate::runtime::codex_hook_report_relay::read_testing::hold_next(
         packets.last().unwrap().file_name().unwrap().to_owned(),
@@ -860,9 +880,11 @@ async fn sql_trust_receipt_overflow_cannot_renew_observations_after_clear() {
     tokio::time::timeout(std::time::Duration::from_secs(5), reading.entered())
         .await
         .unwrap();
+    report_isolated_sql_phase("overflow-settlement");
     drop(reading);
     overflow.await.unwrap();
     drop(held);
+    report_isolated_sql_phase("clear-observation");
     state
         .workspace
         .lock()
@@ -871,6 +893,7 @@ async fn sql_trust_receipt_overflow_cannot_renew_observations_after_clear() {
         .unwrap()
         .metadata
         .clear_codex_hook_observation();
+    report_isolated_sql_phase("drain-retained-relay");
     for _ in 0..8 {
         let result = relay
             .consume_ready_sql(
@@ -895,6 +918,7 @@ async fn sql_trust_receipt_overflow_cannot_renew_observations_after_clear() {
         !root.join("codex-hook-observation.json").exists(),
         "overflow retry must not renew cleared observation authority"
     );
+    report_isolated_sql_phase("probe-retained-relay");
     queue_identity(&relay, "root-one");
     relay
         .consume_ready_sql(
@@ -910,6 +934,7 @@ async fn sql_trust_receipt_overflow_cannot_renew_observations_after_clear() {
         !root.join("codex-hook-observation.json").exists(),
         "overflow floor is conservative for the rest of this relay"
     );
+    report_isolated_sql_phase("probe-fresh-relay");
     let fresh = crate::runtime::codex_hook_report_relay::CodexHookReportRelay::new().unwrap();
     queue_identity(&fresh, "root-one");
     let result = fresh
@@ -925,6 +950,7 @@ async fn sql_trust_receipt_overflow_cannot_renew_observations_after_clear() {
     assert!(result.storage_error.is_none());
     assert_eq!(result.activity.reports_accepted, 1);
     assert!(root.join("codex-hook-observation.json").exists());
+    report_isolated_sql_phase("store-close");
     clear_token();
     store.close().await.unwrap();
 }

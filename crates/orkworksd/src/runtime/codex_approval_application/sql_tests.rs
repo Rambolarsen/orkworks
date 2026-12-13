@@ -2,8 +2,10 @@ use super::sql_context::IssuedEffect;
 use super::*;
 use crate::session_application::sql_writes::{Outcome, SessionWrites};
 use crate::session_store::{test_worker, SessionStore, StoreError};
+use std::process::{Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+use tokio::io::AsyncReadExt;
 pub(crate) const ID: &str = "native-sql";
 pub(super) const CREATED: &str = "2026-01-01T00:00:00Z";
 
@@ -17,22 +19,78 @@ async fn isolated_case(case: &str) -> bool {
 }
 
 pub(crate) async fn isolated_test(test: String) -> bool {
+    isolated_test_with_phases(test, &[]).await
+}
+
+const FIXTURE_PHASE_PREFIX: &str = "native SQL fixture phase: ";
+
+pub(super) fn report_isolated_sql_phase(phase: &str) {
+    println!("{FIXTURE_PHASE_PREFIX}{phase}");
+}
+
+pub(super) async fn isolated_test_with_phases(test: String, phases: &[&str]) -> bool {
+    isolated_test_with_deadline(test, phases, Duration::from_secs(30)).await
+}
+
+async fn isolated_test_with_deadline(test: String, phases: &[&str], deadline: Duration) -> bool {
     const CHILD: &str = "ORKWORKS_NATIVE_SQL_TEST_CASE";
     let marker = format!("isolated native SQL case: {test}");
     if std::env::var(CHILD).as_deref() == Ok(test.as_str()) {
         println!("{marker}");
         return false;
     }
-    let output = tokio::time::timeout(
-        Duration::from_secs(30),
-        tokio::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &test, "--nocapture"])
-            .env(CHILD, &test)
-            .kill_on_drop(true)
-            .output(),
-    )
+    let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["--exact", &test, "--nocapture"])
+        .env(CHILD, &test)
+        .kill_on_drop(true);
+    let mut stdout = Vec::new();
+    let output = tokio::time::timeout(deadline, async {
+        if phases.is_empty() {
+            return command.output().await;
+        }
+        let mut child = command
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let mut child_stdout = child.stdout.take().unwrap();
+        let mut child_stderr = child.stderr.take().unwrap();
+        let mut stderr = Vec::new();
+        // Keep stdout outside the timed future so completed reads survive its cancellation.
+        let (status, _, _) = tokio::try_join!(
+            child.wait(),
+            child_stdout.read_to_end(&mut stdout),
+            child_stderr.read_to_end(&mut stderr),
+        )?;
+        Ok(Output {
+            status,
+            stdout: std::mem::take(&mut stdout),
+            stderr,
+        })
+    })
     .await
-    .unwrap_or_else(|error| panic!("{test}: isolated case timed out: {error}"))
+    .unwrap_or_else(|error| {
+        if phases.is_empty() {
+            panic!("{test}: isolated case timed out: {error}");
+        }
+        // Skip any partial trailing line and report only an exact allowlisted phase.
+        let phase = stdout
+            .rsplit(|&byte| byte == b'\n')
+            .skip(1)
+            .filter_map(|line| {
+                line.strip_suffix(b"\r")
+                    .unwrap_or(line)
+                    .strip_prefix(FIXTURE_PHASE_PREFIX.as_bytes())
+            })
+            .find_map(|line| {
+                phases
+                    .iter()
+                    .copied()
+                    .find(|phase| phase.as_bytes() == line)
+            })
+            .unwrap_or("unavailable");
+        panic!("{test}: isolated case timed out: {error}; last observed phase: {phase}");
+    })
     .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
@@ -42,6 +100,27 @@ pub(crate) async fn isolated_test(test: String) -> bool {
     );
     true
 }
+
+#[tokio::test]
+#[should_panic(expected = "last observed phase: queue-ready")]
+async fn isolated_sql_timeout_retains_last_fixture_phase() {
+    let module = module_path!().split_once("::").unwrap().1;
+    let test = format!("{module}::isolated_sql_timeout_retains_last_fixture_phase");
+    if isolated_test_with_deadline(
+        test,
+        &["fixture-setup", "queue-ready"],
+        Duration::from_secs(5),
+    )
+    .await
+    {
+        return;
+    }
+    println!("native SQL fixture phase: fixture-setup");
+    println!("native SQL fixture phase: queue-ready");
+    println!("native SQL fixture phase: unrecognized");
+    std::future::pending::<()>().await;
+}
+
 pub(crate) type Fixture = (
     tempfile::TempDir,
     Arc<AppState>,
