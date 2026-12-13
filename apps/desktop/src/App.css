@@ -4528,6 +4528,12 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .session-jump-shortcut, .session-jump-scope { color: var(--text-secondary); font-size: 12px; line-height: 1.4; }
 .session-jump-shortcut { margin: 0; }
 .session-jump-scope { display: flex; flex-direction: column; gap: 2px; margin: 10px 0; }
+.session-jump-scope-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
+.session-jump-scope-heading button {
+  flex: none; padding: 0 4px; border: 1px solid var(--border-default); border-radius: 4px;
+  background: var(--surface-1); color: var(--text-primary); font: inherit; cursor: pointer;
+}
+.session-jump-scope-heading button[aria-pressed="true"] { background: var(--surface-2); }
 .session-jump-recent { font-weight: 600; }
 .session-jump-heading button { flex: none; border: 0; background: none; color: var(--text-secondary); cursor: pointer; }
 .session-jump-dialog input { width: 100%; padding: 9px 10px; border: 1px solid var(--border-default); border-radius: 6px; background: var(--surface-2); color: var(--text-primary); }
@@ -4537,7 +4543,9 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .session-jump-dialog li[aria-selected="true"], .session-jump-dialog li:hover { background: var(--surface-2); }
 .session-jump-meta, .session-jump-empty { color: var(--text-secondary); font-size: 12px; }
 .session-jump-title, .session-jump-meta, .session-jump-shortcut { overflow-wrap: anywhere; }
-.session-jump-location { overflow-wrap: anywhere; }
+.session-jump-location { align-self: stretch; }
+.session-jump-location > span { display: block; }
+[data-full-names="false"] .session-jump-location > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 @media (max-height: 420px) {
   .session-jump-backdrop { padding: 8px; }
   .session-jump-dialog { max-height: calc(100vh - 16px); padding: 12px; }
