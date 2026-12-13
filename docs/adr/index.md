@@ -198,3 +198,5 @@ Decision records and their original rationale and consequences.
 - [Keep Peon capture bytes off disk until Save commit](0135-defer-peon-capture-writes-until-commit.md) — Accepted commit-time export custody for #1077.
 
 - [Qualify Windows Brain adoption and shutdown before activation](0136-windows-brain-lifecycle-qualification.md) — Release-excluded Windows package qualification for #2173.
+
+- [Coordinate Windows sidecar shutdown with Electron main](0137-windows-sidecar-coordinated-shutdown.md) — Generation-bound shutdown and a disposable forced-recovery witness for #2173.

@@ -53,8 +53,10 @@ interface Generation {
   readinessTimer: unknown;
   ready: boolean;
   port: number | null;
-  gracefulStop: AbortController | null;
+  coordinatedShutdown: boolean;
+  gracefulStop: { controller: AbortController; deadline: number } | null;
   shutdownAcknowledged: boolean;
+  childSettled: boolean;
   cleanExit: boolean;
   failed: boolean;
   exited: boolean;
@@ -103,13 +105,17 @@ export function createSidecarLifecycle(options: SidecarLifecycleOptions): Sideca
     candidate.cleanupFailure = error ?? null;
     clearTimer(candidate.cleanupTimer);
     candidate.cleanupTimer = null;
-    candidate.gracefulStop?.abort();
+    candidate.gracefulStop?.controller.abort();
     if (error) candidate.rejectCleanup(error);
     else candidate.resolveCleanup();
   }
 
   function finishGracefulStop(candidate: Generation): void {
-    if (candidate.cleanupSettled || !candidate.shutdownAcknowledged || !candidate.cleanExit) return;
+    if (candidate.cleanupSettled || !candidate.shutdownAcknowledged || !candidate.childSettled || !candidate.cleanExit) return;
+    if (candidate.gracefulStop && options.now() >= candidate.gracefulStop.deadline) {
+      settleCleanup(candidate, new SidecarCleanupError("cleanup_timeout", "Sidecar shutdown did not settle"));
+      return;
+    }
     settleCleanup(candidate);
     if (current?.id === candidate.id) current = null;
   }
@@ -149,10 +155,15 @@ export function createSidecarLifecycle(options: SidecarLifecycleOptions): Sideca
     previous.stopping = true;
     const requestShutdown = options.requestShutdown;
     const port = previous.port;
-    if (requestShutdown && port !== null) {
+    if (previous.coordinatedShutdown && port !== null) {
       if (previous.gracefulStop) return previous.cleanup;
+      if (!requestShutdown) {
+        settleCleanup(previous, new SidecarCleanupError("cleanup_failed", "Sidecar shutdown handler is unavailable"));
+        return previous.cleanup;
+      }
       const controller = new AbortController();
-      previous.gracefulStop = controller;
+      previous.gracefulStop = { controller, deadline: options.now() + timeoutMs };
+      previous.stdout = "\n";
       previous.cleanupTimer = options.setTimeout(() => {
         settleCleanup(previous, new SidecarCleanupError("cleanup_timeout", "Sidecar shutdown did not settle"));
       }, timeoutMs);
@@ -234,8 +245,10 @@ export function createSidecarLifecycle(options: SidecarLifecycleOptions): Sideca
       readinessTimer: null,
       ready: false,
       port: null,
+      coordinatedShutdown: false,
       gracefulStop: null,
       shutdownAcknowledged: false,
+      childSettled: false,
       cleanExit: false,
       failed: false,
       exited: false,
@@ -260,13 +273,22 @@ export function createSidecarLifecycle(options: SidecarLifecycleOptions): Sideca
         fail(candidate, new Error("Sidecar readiness timed out"));
       }, readinessTimeoutMs);
       candidate.process.stdout?.on("data", (data: Buffer | string) => {
-        if (!isCurrent(candidate) || candidate.failed || candidate.ready) return;
+        const readingSettlement = candidate.gracefulStop && !candidate.cleanupSettled;
+        if (!readingSettlement && (!isCurrent(candidate) || candidate.failed || candidate.ready)) return;
         const stdout = candidate.stdout + data.toString();
-        const match = stdout.match(/\nORKWORKSD_PORT=(-?\d+)\r?\n/);
         candidate.stdout = stdout.slice(-MAX_READINESS_OUTPUT_LENGTH);
+        if (readingSettlement) {
+          if (/\nORKWORKSD_SETTLED=1\r?\n/.test(stdout)) {
+            candidate.childSettled = true;
+            finishGracefulStop(candidate);
+          }
+          return;
+        }
+        const match = stdout.match(/\n(ORKWORKSD_SHUTDOWN=1\r?\n)?ORKWORKSD_PORT=(-?\d+)\r?\n/);
         if (match) {
-          const announcedPort = Number.parseInt(match[1], 10);
+          const announcedPort = Number.parseInt(match[2], 10);
           if (announcedPort >= 1 && announcedPort <= 65_535) {
+            candidate.coordinatedShutdown = match[1] !== undefined;
             ready(candidate, announcedPort);
           } else {
             fail(candidate, new Error("invalid port announcement"));
@@ -275,6 +297,10 @@ export function createSidecarLifecycle(options: SidecarLifecycleOptions): Sideca
       });
       candidate.process.on("error", (error: Error) => {
         candidate.processError = errorFrom(error);
+        if (candidate.gracefulStop) {
+          settleCleanup(candidate, new SidecarCleanupError("cleanup_failed", candidate.processError.message));
+          return;
+        }
         fail(candidate, candidate.processError);
       });
       candidate.process.on("exit", (code: number | null) => {

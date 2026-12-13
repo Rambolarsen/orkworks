@@ -56,7 +56,7 @@ import { sidecarSend, sidecarUrl, parseErrorBody, parsePeonError, errorFromBody,
 import { createUpdateService, type UpdateService } from "./updateService";
 import { createElectronUpdateEngine, registerUpdateIpc } from "./electronUpdateEngine";
 import type { BackendRetryResult, WorkspaceHistoryDiagnostic } from "./backendLifecycleEvent";
-import { createWorkspaceRuntime, StaleBackendGenerationError, type WorkspaceRuntime } from "./workspaceRuntime";
+import { createWorkspaceRuntime, registerWorkspaceQuit, StaleBackendGenerationError, type WorkspaceRuntime } from "./workspaceRuntime";
 import { rendererConsoleDiagnostic, rendererConsoleLevel, rendererOrigin, sanitizeRendererDiagnosticMessage } from "./rendererDiagnostic";
 import { recoveryDocumentUrl } from "./rendererRecoveryDocument";
 import { createRecoveryDocumentGuard, isSupersededNavigation } from "./rendererRecoveryState";
@@ -101,8 +101,6 @@ let workspaceRuntime: WorkspaceRuntime | null = null;
 let invalidatePeonCapture = () => {};
 let captureDocumentUrl = "";
 let updateService: UpdateService | null = null;
-let quitInProgress = false;
-let quitBypass = false;
 let menuPanelItems: Record<string, Electron.MenuItem> = {};
 let currentSettings: AppSettings | null = null;
 let providerModels = new Map<string, { models: string[]; modelOptions?: import("./providerTypes").ProviderModelOption[] }>();
@@ -1633,48 +1631,10 @@ function killSidecar(): void {
   workspaceRuntime = null;
 }
 
-function requestQuit(): void {
+const requestQuit = registerWorkspaceQuit(app, async () => {
   invalidatePeonCapture();
-  void (workspaceRuntime?.quit() ?? Promise.resolve({ ok: true as const, state: "picker" as const, generation: 0 }))
-    .then((result) => {
-      if (!result.ok) {
-        // The runtime has already published the unresolved diagnostic. Keep
-        // the app and retry path alive so a later quit can try cleanup again.
-        quitInProgress = false;
-        return;
-      }
-      killSidecar();
-      quitBypass = true;
-      app.quit();
-    })
-    .catch(() => {
-      // An unexpected runtime rejection is also unsafe to finalize. Keep
-      // the app alive; the lifecycle event remains the source of truth.
-      quitInProgress = false;
-    });
-}
+  return workspaceRuntime?.quit() ?? { ok: true };
+}, killSidecar);
 
-app.on("before-quit", (event) => {
-  if (quitBypass) {
-    quitBypass = false;
-    return;
-  }
-  event.preventDefault();
-  if (quitInProgress) return;
-  quitInProgress = true;
-  requestQuit();
-});
-
-process.on("SIGTERM", () => {
-  if (!quitInProgress) {
-    quitInProgress = true;
-    requestQuit();
-  }
-});
-
-process.on("SIGINT", () => {
-  if (!quitInProgress) {
-    quitInProgress = true;
-    requestQuit();
-  }
-});
+process.on("SIGTERM", requestQuit);
+process.on("SIGINT", requestQuit);

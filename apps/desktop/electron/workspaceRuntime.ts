@@ -122,6 +122,42 @@ export interface WorkspaceRuntimeOptions {
   logger?: WorkspaceRuntimeLogger;
 }
 
+export function registerWorkspaceQuit(
+  app: { on(event: "before-quit", listener: (event: { preventDefault(): void }) => void): unknown; quit(): void },
+  closeRuntime: () => Promise<{ ok: boolean }>,
+  disposeRuntime: () => void,
+): () => void {
+  let closePending = false;
+  let settled = false;
+
+  function requestQuit(): void {
+    if (closePending) return;
+    closePending = true;
+    void (async () => {
+      try {
+        if (!(await closeRuntime()).ok) return;
+        disposeRuntime();
+        settled = true;
+        app.quit();
+      } finally {
+        closePending = false;
+      }
+    })().catch(() => {
+      // Leave the app available when the runtime cannot finish cleanup.
+    });
+  }
+
+  app.on("before-quit", (event) => {
+    if (settled) {
+      settled = false;
+      return;
+    }
+    event.preventDefault();
+    requestQuit();
+  });
+  return requestQuit;
+}
+
 export interface WorkspaceRuntime {
   openWorkspace(path: string): Promise<WorkspaceSwitchResult<BackendLifecycleWorkspace, WorkspaceHistoryDiagnostic>>;
   pickWorkspace(
@@ -166,7 +202,7 @@ export interface WorkspaceRuntime {
 const DEFAULT_TIMERS: WorkspaceRuntimeTimers = {
   setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
   clearTimeout: (timer) => clearTimeout(timer as NodeJS.Timeout),
-  now: () => Date.now(),
+  now: () => performance.now(),
 };
 
 export function createWorkspaceRuntime(options: WorkspaceRuntimeOptions): WorkspaceRuntime {
@@ -440,6 +476,17 @@ const DEFAULT_RETENTION_RETRY_DELAYS_MS: readonly number[] = [250, 1000, 2500, 5
     spawn: (cwd) => {
       openPlanToken = generateToken();
       return options.spawnSidecar(cwd, openPlanToken);
+    },
+    requestShutdown: async (port, signal) => {
+      const response = await fetchImpl(sidecarUrl(port, "lifecycle/shutdown"), {
+        method: "POST",
+        headers: { "x-orkworks-open-plan-token": openPlanToken },
+        redirect: "error",
+        signal,
+      });
+      if (!response.ok) throw new Error("Sidecar rejected coordinated shutdown");
+      const receipt = await response.json() as { settled?: unknown } | null;
+      if (receipt?.settled !== true) throw new Error("Sidecar did not confirm settlement");
     },
     setTimeout: (callback, delayMs) => timers.setTimeout(callback, delayMs),
     clearTimeout: (timer) => timers.clearTimeout(timer),

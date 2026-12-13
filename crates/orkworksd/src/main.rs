@@ -417,6 +417,17 @@ async fn run_sidecar() {
     let bound_addr = listener.local_addr().unwrap();
     state.bound_port.store(bound_addr.port(), Ordering::Relaxed);
 
+    #[cfg(all(
+        windows,
+        target_arch = "x86_64",
+        feature = "windows-brain-qualification"
+    ))]
+    println!("ORKWORKSD_SHUTDOWN=1\nORKWORKSD_PORT={}", bound_addr.port());
+    #[cfg(not(all(
+        windows,
+        target_arch = "x86_64",
+        feature = "windows-brain-qualification"
+    )))]
     println!("ORKWORKSD_PORT={}", bound_addr.port());
 
     tracing::info!(addr = %bound_addr, "orkworksd listening");

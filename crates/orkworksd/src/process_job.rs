@@ -186,27 +186,37 @@ impl ProcessJob {
         any(test, feature = "windows-brain-qualification")
     ))]
     pub(crate) fn active_processes(&self) -> io::Result<u32> {
-        use windows_sys::Win32::System::JobObjects::{
-            JobObjectBasicAccountingInformation, QueryInformationJobObject,
-            JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
-        };
-
-        let mut accounting = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
-        // SAFETY: the Job handle is live and accounting points to a writable buffer of the required size.
-        if unsafe {
-            QueryInformationJobObject(
-                self.0.as_raw_handle(),
-                JobObjectBasicAccountingInformation,
-                std::ptr::from_mut(&mut accounting).cast(),
-                std::mem::size_of_val(&accounting) as u32,
-                std::ptr::null_mut(),
-            )
-        } == 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(accounting.ActiveProcesses)
+        active_processes_for_job(std::os::windows::io::AsHandle::as_handle(&self.0))
     }
+}
+
+#[cfg(all(
+    target_arch = "x86_64",
+    any(test, feature = "windows-brain-qualification")
+))]
+pub(crate) fn active_processes_for_job(
+    job: std::os::windows::io::BorrowedHandle<'_>,
+) -> io::Result<u32> {
+    use windows_sys::Win32::System::JobObjects::{
+        JobObjectBasicAccountingInformation, QueryInformationJobObject,
+        JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+    };
+
+    let mut accounting = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+    // SAFETY: the Job handle is live and accounting points to a writable buffer of the required size.
+    if unsafe {
+        QueryInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectBasicAccountingInformation,
+            std::ptr::from_mut(&mut accounting).cast(),
+            std::mem::size_of_val(&accounting) as u32,
+            std::ptr::null_mut(),
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(accounting.ActiveProcesses)
 }
 
 /// Observe whether the owned child has exited successfully without reaping it.

@@ -12,6 +12,7 @@ import type { SidecarProcess } from "../electron/sidecarLifecycle.ts";
 import {
   BACKEND_UNAVAILABLE_MESSAGE,
   createWorkspaceRuntime,
+  registerWorkspaceQuit,
   StaleBackendGenerationError,
   type WorkspaceRuntimeOptions,
   type WorkspaceRuntimeSideEffectsContext,
@@ -46,8 +47,9 @@ class FakeSidecarProcess extends EventEmitter implements SidecarProcess {
     this.autoExitOnKill = autoExitOnKill;
   }
 
-  emitReady(port: number): void {
-    this.stdout.emit("data", Buffer.from(`ORKWORKSD_PORT=${port}\n`));
+  emitReady(port: number, coordinatedShutdown = false): void {
+    const capability = coordinatedShutdown ? "ORKWORKSD_SHUTDOWN=1\n" : "";
+    this.stdout.emit("data", Buffer.from(`${capability}ORKWORKSD_PORT=${port}\n`));
   }
 
   emitExit(code: number | null = 0, signal: NodeJS.Signals | null = null): void {
@@ -88,6 +90,7 @@ interface HarnessOptions {
   workspaceHandler?: (port: number, body: { path?: string; workspacePath?: string }, signal?: AbortSignal) => Promise<Response>;
   retentionHandler?: (port: number, signal?: AbortSignal) => Promise<Response>;
   providersHandler?: (port: number, signal?: AbortSignal) => Promise<Response>;
+  fetch?: WorkspaceRuntimeOptions["fetch"];
   autoExitOnKill?: boolean;
   cleanupTimeoutMs?: number;
   spawnError?: Error;
@@ -129,7 +132,7 @@ function createHarness(options: HarnessOptions = {}) {
       }
       return new Response(null, { status: 404 });
     },
-    fetch: async () => new Response(JSON.stringify({ ok: true }), { status: 200 }),
+    fetch: options.fetch ?? (async () => new Response(JSON.stringify({ ok: true }), { status: 200 })),
     validateDestination: options.validateDestination ?? ((candidate) => candidate),
     canonicalizePath: options.canonicalizePath ?? ((candidate) => candidate),
     rememberWorkspacePath: options.rememberWorkspacePath ?? ((canonicalPath) => {
@@ -160,13 +163,13 @@ function createHarness(options: HarnessOptions = {}) {
     },
   });
 
-  async function openReady(workspacePath: string, port: number): Promise<FakeSidecarProcess> {
+  async function openReady(workspacePath: string, port: number, coordinatedShutdown = false): Promise<FakeSidecarProcess> {
     const index = processes.length;
     const pending = runtime.openWorkspace(workspacePath);
     await settle();
     const proc = processes[index];
     assert.ok(proc, `expected sidecar process for ${workspacePath}`);
-    proc.emitReady(port);
+    proc.emitReady(port, coordinatedShutdown);
     const result = await pending;
     assert.equal(result.ok, true);
     return proc;
@@ -665,4 +668,60 @@ test("Peon provider recovery and Apply fence capture before changing authority",
   assert.match(mainSource, /await duringPeonAuthorityChange\(\(\) => sidecarSend\(port, "settings\/peon\/test-and-apply"/);
   assert.match(mainSource, /await duringPeonAuthorityChange\(\(\) => revokePeonBeforePreferenceChange\(context\)\)/);
   assert.match(mainSource, /authorityStable: \(\) => peonAuthorityChanges === 0/);
+});
+
+test("workspace quit waits for the generation's authenticated settlement receipt", async () => {
+  const receipt = deferred<Response>();
+  const requests: Array<{ url: string; init?: RequestInit }> = [];
+  const harness = createHarness({
+    fetch: async (url, init) => {
+      if (!url.endsWith("/lifecycle/shutdown")) return Response.json({ ok: true });
+      requests.push({ url, init });
+      return receipt.promise;
+    },
+  });
+  const process = await harness.openReady("/ws", 4312, true);
+
+  const quit = harness.runtime.quit();
+  await settle();
+  assert.equal(process.killed, false);
+  assert.equal(requests.length, 1);
+  const [{ url, init }] = requests;
+  assert.equal(url, "http://127.0.0.1:4312/lifecycle/shutdown");
+  assert.equal(init?.method, "POST");
+  assert.equal(init?.redirect, "error");
+  assert.equal(new Headers(init?.headers).get("x-orkworks-open-plan-token"), harness.spawned[0].token);
+  assert.ok(init?.signal);
+
+  process.stdout.emit("data", Buffer.from("ORKWORKSD_SETTLED=1\n"));
+  process.emitExit();
+  await settle();
+  assert.equal(harness.runtime.getLifecycle().state, "closing");
+  receipt.resolve(Response.json({ settled: true }));
+  assert.equal((await quit).ok, true);
+});
+
+test("before-quit keeps the app alive when sidecar settlement fails", async () => {
+  const app = new EventEmitter() as EventEmitter & { quit(): void };
+  let finished = 0;
+  app.quit = () => { app.emit("before-quit", { preventDefault() {} }); };
+  const pending = deferred<{ ok: boolean }>();
+  let attempts = 0;
+  registerWorkspaceQuit(app, () => {
+    attempts++;
+    return attempts === 1 ? pending.promise : Promise.resolve({ ok: true });
+  }, () => { finished++; });
+  let prevented = 0;
+  const event = { preventDefault() { prevented++; } };
+  app.emit("before-quit", event);
+  app.emit("before-quit", event);
+  assert.equal(prevented, 2);
+  assert.equal(attempts, 1);
+  pending.resolve({ ok: false });
+  await settle();
+  assert.equal(finished, 0);
+  app.emit("before-quit", event);
+  await settle();
+  assert.equal(attempts, 2);
+  assert.equal(finished, 1);
 });
