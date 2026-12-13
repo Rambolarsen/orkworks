@@ -1785,87 +1785,10 @@ impl ProcessRunner {
             .unwrap_or_else(std::time::Instant::now);
         let deadline = control.map_or(deadline, |control| deadline.min(control.deadline));
 
-        if let Some(mut stdin) = child.stdin.take() {
-            let prompt = prompt.as_bytes().to_vec();
-            let (tx, rx) = std::sync::mpsc::channel();
-            let thread = std::thread::spawn(move || {
-                let result = stdin.write_all(&prompt);
-                drop(stdin);
-                let _ = tx.send(result);
-            });
-
-            let write_result = loop {
-                if control.is_some() && (stopped(control) || remaining_until(deadline).is_zero()) {
-                    break Err(std::sync::mpsc::RecvTimeoutError::Timeout);
-                }
-                let wait = if control.is_some() {
-                    remaining_until(deadline).min(Duration::from_millis(10))
-                } else {
-                    remaining_until(deadline)
-                };
-                match rx.recv_timeout(wait) {
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-                        if !stopped(control) && !remaining_until(deadline).is_zero() =>
-                    {
-                        continue
-                    }
-                    result => break result,
-                }
-            };
-            match write_result {
-                Ok(Ok(())) => {
-                    if control.is_some() {
-                        let _ = thread.join();
-                    } else {
-                        join_until(thread, std::time::Instant::now() + Duration::from_secs(1));
-                    }
-                }
-                Ok(Err(e)) => {
-                    let exit_status_deadline = std::time::Instant::now()
-                        + PROMPT_WRITE_EXIT_GRACE.min(remaining_until(deadline));
-                    let exit_code = if control.is_some() {
-                        None
-                    } else {
-                        loop {
-                            match child.try_wait() {
-                                Ok(Some(status)) => break status.code().filter(|code| *code != 0),
-                                Ok(None) => {
-                                    let remaining = remaining_until(exit_status_deadline);
-                                    if remaining.is_zero() {
-                                        break None;
-                                    }
-                                    std::thread::sleep(remaining.min(Duration::from_millis(10)));
-                                }
-                                Err(_) => break None,
-                            }
-                        }
-                    };
-                    terminate_child(&mut child);
-                    if control.is_some() {
-                        let _ = thread.join();
-                    } else {
-                        join_until(thread, std::time::Instant::now() + Duration::from_secs(1));
-                    }
-                    tracing::warn!(provider = %id, error = %e, "peon: failed to write prompt");
-                    return ProcessOutcome::Finished(InvocationResult {
-                        launch_failure: false,
-                        success: false,
-                        exit_code,
-                        stdout: String::new(),
-                        stderr: e.to_string(),
-                    });
-                }
-                Err(_) => {
-                    terminate_child(&mut child);
-                    if control.is_some() {
-                        let _ = thread.join();
-                    } else {
-                        join_until(thread, std::time::Instant::now() + Duration::from_secs(1));
-                    }
-                    tracing::warn!(provider = %id, "peon: prompt write timed out");
-                    return ProcessOutcome::TimedOut;
-                }
-            }
+        if let Some(outcome) =
+            write_prompt(id, &mut child, prompt, deadline, control, &terminate_child)
+        {
+            return outcome;
         }
         let (tx, rx) = std::sync::mpsc::channel();
         let stdout_thread = child.stdout.take().map(|mut stdout| {
@@ -1881,137 +1804,46 @@ impl ProcessRunner {
                 let _ = tx.send((false, result));
             })
         });
-
-        let join_capture_threads =
-            |stdout_thread: Option<std::thread::JoinHandle<()>>,
-             stderr_thread: Option<std::thread::JoinHandle<()>>| {
-                let deadline = std::time::Instant::now() + Duration::from_secs(1);
-                if let Some(thread) = stdout_thread {
-                    if control.is_some() {
-                        let _ = thread.join();
-                    } else {
-                        join_until(thread, deadline);
-                    }
-                }
-                if let Some(thread) = stderr_thread {
-                    if control.is_some() {
-                        let _ = thread.join();
-                    } else {
-                        join_until(thread, deadline);
-                    }
-                }
-            };
-
-        let status = loop {
-            #[cfg(unix)]
-            let observed = if control.is_some() {
-                child_exited_unreaped(&child).map(|exited| if exited { Some(None) } else { None })
-            } else {
-                child.try_wait().map(|status| status.map(Some))
-            };
-            #[cfg(not(unix))]
-            let observed = child.try_wait().map(|status| status.map(Some));
-            match observed {
-                Ok(Some(status)) => break status,
-                Ok(None) => {
-                    let remaining = remaining_until(deadline);
-                    if remaining.is_zero() || stopped(control) {
-                        terminate_child(&mut child);
-                        join_capture_threads(stdout_thread, stderr_thread);
-                        tracing::warn!(provider = %id, "peon: provider timed out");
-                        return ProcessOutcome::TimedOut;
-                    }
-                    std::thread::sleep(remaining.min(Duration::from_millis(10)));
-                }
-                Err(e) => {
-                    // If another owner has reaped the child, its process-group
-                    // identity is no longer reserved and must not be signalled.
-                    #[cfg(unix)]
-                    let still_owned =
-                        !(control.is_some() && e.raw_os_error() == Some(libc::ECHILD));
-                    #[cfg(not(unix))]
-                    let still_owned = true;
-                    if still_owned {
-                        terminate_child(&mut child);
-                    }
-                    join_capture_threads(stdout_thread, stderr_thread);
-                    return ProcessOutcome::Finished(InvocationResult {
-                        launch_failure: false,
-                        success: false,
-                        exit_code: None,
-                        stdout: String::new(),
-                        stderr: e.to_string(),
-                    });
-                }
-            }
+        let mut threads = CaptureThreads {
+            stdout: stdout_thread,
+            stderr: stderr_thread,
+            rx,
         };
 
-        let mut stdout = None;
-        let mut stderr = None;
-        while stdout.is_none() || stderr.is_none() {
-            let wait = if control.is_some() {
-                remaining_until(deadline).min(Duration::from_millis(10))
-            } else {
-                remaining_until(deadline)
-            };
-            if control.is_some() && (stopped(control) || remaining_until(deadline).is_zero()) {
-                terminate_child(&mut child);
-                join_capture_threads(stdout_thread, stderr_thread);
-                return ProcessOutcome::TimedOut;
-            }
-            match rx.recv_timeout(wait) {
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-                    if control.is_some()
-                        && !stopped(control)
-                        && !remaining_until(deadline).is_zero() =>
-                {
-                    continue
-                }
-                Ok((is_stdout, Ok(bytes))) => {
-                    if is_stdout {
-                        stdout = Some(bytes);
-                    } else {
-                        stderr = Some(bytes);
-                    }
-                }
-                Ok((_is_stdout, Err(e))) => {
-                    let message = e.to_string();
-                    terminate_child(&mut child);
-                    join_capture_threads(stdout_thread, stderr_thread);
-                    return ProcessOutcome::Finished(InvocationResult {
-                        launch_failure: false,
-                        success: false,
-                        exit_code: status
-                            .as_ref()
-                            .and_then(|status| status.code())
-                            .filter(|code| *code != 0),
-                        stdout: String::new(),
-                        stderr: message,
-                    });
-                }
-                Err(_) => {
-                    terminate_child(&mut child);
-                    join_capture_threads(stdout_thread, stderr_thread);
-                    tracing::warn!(provider = %id, "peon: provider timed out");
-                    return ProcessOutcome::TimedOut;
-                }
-            }
-        }
+        let status = match wait_for_exit(
+            id,
+            &mut child,
+            deadline,
+            control,
+            &terminate_child,
+            &mut threads,
+        ) {
+            Ok(status) => status,
+            Err(outcome) => return outcome,
+        };
+        let exit_code = status
+            .as_ref()
+            .and_then(|status| status.code())
+            .filter(|code| *code != 0);
+        let (stdout, stderr) = match collect_output(
+            id,
+            &mut child,
+            deadline,
+            control,
+            &terminate_child,
+            &mut threads,
+            exit_code,
+        ) {
+            Ok(output) => output,
+            Err(outcome) => return outcome,
+        };
 
-        join_capture_threads(stdout_thread, stderr_thread);
+        threads.join(control);
         let status = match status {
             Some(status) => status,
             None => match child.wait() {
                 Ok(status) => status,
-                Err(error) => {
-                    return ProcessOutcome::Finished(InvocationResult {
-                        launch_failure: false,
-                        success: false,
-                        exit_code: None,
-                        stdout: String::new(),
-                        stderr: error.to_string(),
-                    })
-                }
+                Err(error) => return failed_outcome(error.to_string(), None),
             },
         };
 
@@ -2019,15 +1851,7 @@ impl ProcessRunner {
         let stdout = if strict_stdout {
             match String::from_utf8(stdout) {
                 Ok(text) => text,
-                Err(_) => {
-                    return ProcessOutcome::Finished(InvocationResult {
-                        launch_failure: false,
-                        success: false,
-                        exit_code: None,
-                        stdout: String::new(),
-                        stderr: "provider stdout is not UTF-8".into(),
-                    })
-                }
+                Err(_) => return failed_outcome("provider stdout is not UTF-8".into(), None),
             }
         } else {
             String::from_utf8_lossy(&stdout).into_owned()
@@ -2040,6 +1864,245 @@ impl ProcessRunner {
             stderr: String::from_utf8_lossy(&stderr.unwrap_or_default()).into_owned(),
         })
     }
+}
+
+type TerminateChild<'a> = &'a dyn Fn(&mut std::process::Child);
+type CaptureMessage = (bool, std::io::Result<Vec<u8>>);
+
+fn failed_outcome(stderr: String, exit_code: Option<i32>) -> ProcessOutcome {
+    ProcessOutcome::Finished(InvocationResult {
+        launch_failure: false,
+        success: false,
+        exit_code,
+        stdout: String::new(),
+        stderr,
+    })
+}
+
+// Controlled calls wait indefinitely so the reserved process identity is never
+// abandoned; legacy calls give a thread one second before moving on.
+fn join_thread(
+    thread: std::thread::JoinHandle<()>,
+    control: Option<&InferenceControl>,
+    deadline: std::time::Instant,
+) {
+    if control.is_some() {
+        let _ = thread.join();
+    } else {
+        join_until(thread, deadline);
+    }
+}
+
+struct CaptureThreads {
+    stdout: Option<std::thread::JoinHandle<()>>,
+    stderr: Option<std::thread::JoinHandle<()>>,
+    rx: std::sync::mpsc::Receiver<CaptureMessage>,
+}
+
+impl CaptureThreads {
+    fn join(&mut self, control: Option<&InferenceControl>) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        for thread in [self.stdout.take(), self.stderr.take()]
+            .into_iter()
+            .flatten()
+        {
+            join_thread(thread, control, deadline);
+        }
+    }
+}
+
+fn recv_timeout_for(rx_wait: Duration, control: Option<&InferenceControl>) -> Duration {
+    if control.is_some() {
+        rx_wait.min(Duration::from_millis(10))
+    } else {
+        rx_wait
+    }
+}
+
+// Writes the prompt on a helper thread. Returns an outcome only when the call
+// must end here; `None` means the prompt was delivered (or there was no stdin).
+fn write_prompt(
+    id: &str,
+    child: &mut std::process::Child,
+    prompt: &str,
+    deadline: std::time::Instant,
+    control: Option<&InferenceControl>,
+    terminate_child: TerminateChild<'_>,
+) -> Option<ProcessOutcome> {
+    let mut stdin = child.stdin.take()?;
+    let prompt = prompt.as_bytes().to_vec();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        let result = stdin.write_all(&prompt);
+        drop(stdin);
+        let _ = tx.send(result);
+    });
+    let join_writer = |thread| {
+        join_thread(
+            thread,
+            control,
+            std::time::Instant::now() + Duration::from_secs(1),
+        );
+    };
+
+    let write_result = loop {
+        if control.is_some() && (stopped(control) || remaining_until(deadline).is_zero()) {
+            break Err(std::sync::mpsc::RecvTimeoutError::Timeout);
+        }
+        let wait = recv_timeout_for(remaining_until(deadline), control);
+        match rx.recv_timeout(wait) {
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                if !stopped(control) && !remaining_until(deadline).is_zero() =>
+            {
+                continue
+            }
+            result => break result,
+        }
+    };
+    match write_result {
+        Ok(Ok(())) => {
+            join_writer(thread);
+            None
+        }
+        Ok(Err(e)) => {
+            let exit_code = exit_code_after_write_failure(child, deadline, control);
+            terminate_child(child);
+            join_writer(thread);
+            tracing::warn!(provider = %id, error = %e, "peon: failed to write prompt");
+            Some(failed_outcome(e.to_string(), exit_code))
+        }
+        Err(_) => {
+            terminate_child(child);
+            join_writer(thread);
+            tracing::warn!(provider = %id, "peon: prompt write timed out");
+            Some(ProcessOutcome::TimedOut)
+        }
+    }
+}
+
+// Legacy calls briefly look for the exit status that explains a failed prompt
+// write; controlled calls must not reap the leader here.
+fn exit_code_after_write_failure(
+    child: &mut std::process::Child,
+    deadline: std::time::Instant,
+    control: Option<&InferenceControl>,
+) -> Option<i32> {
+    if control.is_some() {
+        return None;
+    }
+    let exit_status_deadline =
+        std::time::Instant::now() + PROMPT_WRITE_EXIT_GRACE.min(remaining_until(deadline));
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.code().filter(|code| *code != 0),
+            Ok(None) => {
+                let remaining = remaining_until(exit_status_deadline);
+                if remaining.is_zero() {
+                    return None;
+                }
+                std::thread::sleep(remaining.min(Duration::from_millis(10)));
+            }
+            Err(_) => return None,
+        }
+    }
+}
+
+// `Some(None)` means a controlled call saw the child exit without reaping it.
+fn observe_exit(
+    child: &mut std::process::Child,
+    control: Option<&InferenceControl>,
+) -> std::io::Result<Option<Option<std::process::ExitStatus>>> {
+    #[cfg(unix)]
+    if control.is_some() {
+        return child_exited_unreaped(child).map(|exited| if exited { Some(None) } else { None });
+    }
+    #[cfg(not(unix))]
+    let _ = control;
+    child.try_wait().map(|status| status.map(Some))
+}
+
+fn wait_for_exit(
+    id: &str,
+    child: &mut std::process::Child,
+    deadline: std::time::Instant,
+    control: Option<&InferenceControl>,
+    terminate_child: TerminateChild<'_>,
+    threads: &mut CaptureThreads,
+) -> Result<Option<std::process::ExitStatus>, ProcessOutcome> {
+    loop {
+        match observe_exit(child, control) {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) => {
+                let remaining = remaining_until(deadline);
+                if remaining.is_zero() || stopped(control) {
+                    terminate_child(child);
+                    threads.join(control);
+                    tracing::warn!(provider = %id, "peon: provider timed out");
+                    return Err(ProcessOutcome::TimedOut);
+                }
+                std::thread::sleep(remaining.min(Duration::from_millis(10)));
+            }
+            Err(e) => {
+                // If another owner has reaped the child, its process-group
+                // identity is no longer reserved and must not be signalled.
+                #[cfg(unix)]
+                let still_owned = !(control.is_some() && e.raw_os_error() == Some(libc::ECHILD));
+                #[cfg(not(unix))]
+                let still_owned = true;
+                if still_owned {
+                    terminate_child(child);
+                }
+                threads.join(control);
+                return Err(failed_outcome(e.to_string(), None));
+            }
+        }
+    }
+}
+
+type CapturedOutput = (Option<Vec<u8>>, Option<Vec<u8>>);
+
+fn collect_output(
+    id: &str,
+    child: &mut std::process::Child,
+    deadline: std::time::Instant,
+    control: Option<&InferenceControl>,
+    terminate_child: TerminateChild<'_>,
+    threads: &mut CaptureThreads,
+    exit_code: Option<i32>,
+) -> Result<CapturedOutput, ProcessOutcome> {
+    let mut stdout = None;
+    let mut stderr = None;
+    while stdout.is_none() || stderr.is_none() {
+        let wait = recv_timeout_for(remaining_until(deadline), control);
+        if control.is_some() && (stopped(control) || remaining_until(deadline).is_zero()) {
+            terminate_child(child);
+            threads.join(control);
+            return Err(ProcessOutcome::TimedOut);
+        }
+        match threads.rx.recv_timeout(wait) {
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                if control.is_some()
+                    && !stopped(control)
+                    && !remaining_until(deadline).is_zero() =>
+            {
+                continue
+            }
+            Ok((true, Ok(bytes))) => stdout = Some(bytes),
+            Ok((false, Ok(bytes))) => stderr = Some(bytes),
+            Ok((_, Err(e))) => {
+                terminate_child(child);
+                threads.join(control);
+                return Err(failed_outcome(e.to_string(), exit_code));
+            }
+            Err(_) => {
+                terminate_child(child);
+                threads.join(control);
+                tracing::warn!(provider = %id, "peon: provider timed out");
+                return Err(ProcessOutcome::TimedOut);
+            }
+        }
+    }
+    Ok((stdout, stderr))
 }
 
 struct HttpRunner {
