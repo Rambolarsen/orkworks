@@ -2,6 +2,9 @@
 //! qualified connection may construct these rows, after proving complete
 //! manifest membership, unique keys (including tombstones), source codecs,
 //! and original reservation ownership. There is no production constructor.
+mod ledger;
+#[cfg(test)]
+mod ledger_tests;
 mod proof;
 #[cfg(test)]
 mod proof_tests;
@@ -27,6 +30,7 @@ pub(crate) struct ResearchPreparation {
     // Independently validated changes from the other effect owners.
     // Never fill this from the retained manifest being checked.
     peer_changes: Vec<Value>,
+    history: ledger::SharedHistory,
     commit: Value,
     frozen: Value,
     // The two immutable keys and bodies have separate earlier commits.
@@ -81,6 +85,7 @@ impl ResearchPreparation {
             && self.matches_sources(intent)
             && self.matches_lineage(created_at)
             && self.matches_proof()
+            && self.shared_balances().is_some()
     }
 
     fn matches_authorization(&self, intent: &Value) -> bool {
@@ -252,6 +257,7 @@ mod tests {
         let mut row = ResearchPreparation {
             manifest: Vec::new(),
             peer_changes: Vec::new(),
+            history: Default::default(),
             adoption: Weak::new(),
             lease: Weak::new(),
             workspace_id: "workspace-1".into(),
@@ -271,6 +277,7 @@ mod tests {
             lineage: r["lineage"].clone(),
         };
         attach_proof(&mut row);
+        super::ledger_tests::attach_history(&mut row);
         row
     }
 

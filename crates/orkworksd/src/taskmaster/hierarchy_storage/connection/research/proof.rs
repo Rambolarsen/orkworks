@@ -8,10 +8,10 @@ use crate::taskmaster::root_bootstrap::wire::{canonical, decode, digest};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
-const ROW_DOMAIN: &str = "orkworks.hierarchy-storage-row.v7";
-const CHANGE_DOMAIN: &str = "orkworks.hierarchy-storage-change.v7";
+pub(super) const ROW_DOMAIN: &str = "orkworks.hierarchy-storage-row.v7";
+pub(super) const CHANGE_DOMAIN: &str = "orkworks.hierarchy-storage-change.v7";
 
-const ASSIGNMENT_RESOURCES: [&str; 5] = [
+pub(super) const ASSIGNMENT_RESOURCES: [&str; 5] = [
     "assignment-record-bytes",
     "evaluation-artifact-bytes",
     "evaluation-artifact-read-bytes",
@@ -66,17 +66,7 @@ impl ResearchPreparation {
         // Reconstruct the expected order. Never sort or deduplicate the proof.
         let mut expected = BTreeMap::new();
         for change in inserts.iter().chain(&self.peer_changes) {
-            exact(change, "table key beforeDigest afterDigest").ok()?;
-            let table = change["table"].as_str()?;
-            let before = &change["beforeDigest"];
-            let after = &change["afterDigest"];
-            if before == after
-                || (!before.is_null() && digest(before).is_err())
-                || (!after.is_null() && digest(after).is_err())
-            {
-                return None;
-            }
-            let key = (table, canonical(&change["key"]).ok()?);
+            let key = change_key(change)?;
             if expected.insert(key, change).is_some() {
                 return None;
             }
@@ -128,4 +118,18 @@ impl ResearchPreparation {
 fn insertion(table: &str, key: &Value, body: Value) -> Option<Value> {
     let hash = domain(ROW_DOMAIN, &json!({"table":table,"key":key,"body":body})).ok()?;
     Some(json!({"table":table,"key":key,"beforeDigest":null,"afterDigest":hash}))
+}
+
+pub(super) fn change_key(change: &Value) -> Option<(&str, Vec<u8>)> {
+    exact(change, "table key beforeDigest afterDigest").ok()?;
+    let table = change["table"].as_str()?;
+    let before = &change["beforeDigest"];
+    let after = &change["afterDigest"];
+    if before == after
+        || (!before.is_null() && digest(before).is_err())
+        || (!after.is_null() && digest(after).is_err())
+    {
+        return None;
+    }
+    Some((table, canonical(&change["key"]).ok()?))
 }
