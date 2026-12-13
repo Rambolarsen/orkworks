@@ -53,6 +53,7 @@ interface Generation {
   readinessTimer: unknown;
   ready: boolean;
   port: number | null;
+  coordinatedShutdown: boolean;
   gracefulStop: AbortController | null;
   shutdownAcknowledged: boolean;
   cleanExit: boolean;
@@ -149,7 +150,7 @@ export function createSidecarLifecycle(options: SidecarLifecycleOptions): Sideca
     previous.stopping = true;
     const requestShutdown = options.requestShutdown;
     const port = previous.port;
-    if (requestShutdown && port !== null) {
+    if (requestShutdown && previous.coordinatedShutdown && port !== null) {
       if (previous.gracefulStop) return previous.cleanup;
       const controller = new AbortController();
       previous.gracefulStop = controller;
@@ -234,6 +235,7 @@ export function createSidecarLifecycle(options: SidecarLifecycleOptions): Sideca
       readinessTimer: null,
       ready: false,
       port: null,
+      coordinatedShutdown: false,
       gracefulStop: null,
       shutdownAcknowledged: false,
       cleanExit: false,
@@ -262,11 +264,12 @@ export function createSidecarLifecycle(options: SidecarLifecycleOptions): Sideca
       candidate.process.stdout?.on("data", (data: Buffer | string) => {
         if (!isCurrent(candidate) || candidate.failed || candidate.ready) return;
         const stdout = candidate.stdout + data.toString();
-        const match = stdout.match(/\nORKWORKSD_PORT=(-?\d+)\r?\n/);
+        const match = stdout.match(/\n(ORKWORKSD_SHUTDOWN=1\r?\n)?ORKWORKSD_PORT=(-?\d+)\r?\n/);
         candidate.stdout = stdout.slice(-MAX_READINESS_OUTPUT_LENGTH);
         if (match) {
-          const announcedPort = Number.parseInt(match[1], 10);
+          const announcedPort = Number.parseInt(match[2], 10);
           if (announcedPort >= 1 && announcedPort <= 65_535) {
+            candidate.coordinatedShutdown = match[1] !== undefined;
             ready(candidate, announcedPort);
           } else {
             fail(candidate, new Error("invalid port announcement"));

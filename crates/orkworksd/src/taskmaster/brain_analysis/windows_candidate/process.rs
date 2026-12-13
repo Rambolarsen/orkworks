@@ -149,6 +149,46 @@ impl NativeProcess {
             .as_raw_handle()
     }
 
+    #[cfg(feature = "windows-brain-qualification")]
+    pub(super) fn duplicate_supervisor_handles(
+        &self,
+        supervisor: &std::process::Child,
+    ) -> io::Result<[usize; 3]> {
+        if !self.assigned || self.resume_attempted {
+            return Err(io::Error::other(
+                "supervisor must take custody before resume",
+            ));
+        }
+        // SAFETY: this process and the original Job, worker and supervisor handles
+        // remain live through duplication. None of the duplicates is inheritable.
+        let sidecar = unsafe { GetCurrentProcess() };
+        let mut handles = [0; 3];
+        for (source, destination) in [sidecar, self.job.candidate_handle(), self.handle()]
+            .into_iter()
+            .zip(&mut handles)
+        {
+            let mut remote = null_mut();
+            // SAFETY: source refers to a live handle in this process, and
+            // supervisor owns the exact destination process handle.
+            if unsafe {
+                DuplicateHandle(
+                    sidecar,
+                    source,
+                    supervisor.as_raw_handle(),
+                    &mut remote,
+                    0,
+                    0,
+                    DUPLICATE_SAME_ACCESS,
+                )
+            } == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            *destination = remote as usize;
+        }
+        Ok(handles)
+    }
+
     pub(super) fn resume(&mut self) -> io::Result<()> {
         if !self.assigned {
             return Err(io::Error::other("candidate Job has not been assigned"));

@@ -21,7 +21,7 @@ static SHUTDOWN: OnceLock<watch::Sender<bool>> = OnceLock::new();
 pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/qualification/brain/start", post(start))
-        .route("/qualification/brain/shutdown", post(shutdown))
+        .route("/lifecycle/shutdown", post(shutdown))
 }
 
 #[derive(serde::Deserialize)]
@@ -29,6 +29,8 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
 struct StartOptions {
     #[serde(default)]
     hold_job_query: bool,
+    #[serde(default)]
+    supervise_forced_stop: bool,
 }
 
 async fn start(
@@ -39,8 +41,12 @@ async fn start(
     if !super::api_auth::desktop_token_matches(&headers) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    match crate::taskmaster::brain_analysis::start_packaged_fixture(state, options.hold_job_query)
-        .await
+    match crate::taskmaster::brain_analysis::start_packaged_fixture(
+        state,
+        options.hold_job_query,
+        options.supervise_forced_stop,
+    )
+    .await
     {
         Ok(fixture) => Json(fixture).into_response(),
         Err(error) => {

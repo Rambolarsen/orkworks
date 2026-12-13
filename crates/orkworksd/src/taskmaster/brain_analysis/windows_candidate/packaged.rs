@@ -3,13 +3,24 @@ use super::*;
 use std::io;
 use std::os::windows::io::AsRawHandle;
 
+mod forced_recovery;
+
 const CHILD_ARGUMENT: &str = "--windows-brain-qualification-child";
 const CHILD_MARKER: &str = "brain-child-ready";
 
 pub(crate) fn run_packaged_child() -> bool {
     let mut args = std::env::args_os().skip(1);
-    if args.next().as_deref() != Some(std::ffi::OsStr::new(CHILD_ARGUMENT)) || args.next().is_some()
+    let flag = args.next();
+    if flag.as_deref() == Some(std::ffi::OsStr::new(forced_recovery::ARGUMENT))
+        && args.next().is_none()
     {
+        if let Err(error) = forced_recovery::observe() {
+            eprintln!("Windows Brain recovery witness failed: {error}");
+            std::process::exit(1);
+        }
+        return true;
+    }
+    if flag.as_deref() != Some(std::ffi::OsStr::new(CHILD_ARGUMENT)) || args.next().is_some() {
         return false;
     }
     use std::io::Write as _;
@@ -30,16 +41,24 @@ pub(crate) struct PackagedRun {
     report_path: PathBuf,
     pid: u32,
     job_members: u32,
+    recovery_receipt_path: Option<PathBuf>,
 }
 
 pub(crate) async fn start_packaged_fixture(
     state: Arc<AppState>,
     hold_job_query: bool,
+    supervise_forced_stop: bool,
 ) -> io::Result<PackagedRun> {
     let permit = Permit::try_acquire()?;
     let workspace =
         capture_workspace(&state).ok_or_else(|| io::Error::other("select a workspace"))?;
-    let scratch = tempfile::tempdir()?;
+    let scratch = if supervise_forced_stop {
+        tempfile::Builder::new()
+            .prefix("forced-brain-")
+            .tempdir_in(&workspace.workspace_path)?
+    } else {
+        tempfile::tempdir()?
+    };
     let program = std::env::current_exe()?;
     let mut command = Command::new(&program);
     crate::providers::set_inference_environment(&mut command);
@@ -85,6 +104,9 @@ pub(crate) async fn start_packaged_fixture(
                 native.spawn_isolated(&launch, pipes.child_handles(), |_, _| Ok(()))?;
                 pipes.close_child_ends();
                 native.assign_job()?;
+                let recovery_receipt_path = supervise_forced_stop
+                    .then(|| forced_recovery::retain_before_resume(&native, &launch))
+                    .transpose()?;
                 native.resume()?;
                 drop(control);
                 wait_for_child(&launch.cwd, &native, &mut pipes, active)?;
@@ -108,6 +130,7 @@ pub(crate) async fn start_packaged_fixture(
                     report_path: active.metadata_root.join("brain-analysis.json"),
                     pid,
                     job_members,
+                    recovery_receipt_path,
                 })
             })();
             let failure = readiness.as_ref().err().map(|error| {

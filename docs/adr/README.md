@@ -200,3 +200,5 @@ See [ADR 0001](./0001-record-architecture-decisions.md) for the rationale.
 
 - [Keep Agent Host observation synthetic until native qualification](0134-dormant-agent-host-observation.md) — Accepted test-only pinned protocol observer for #2495; no product or native activation.
 - [Keep Peon capture bytes off disk until Save commit](0135-defer-peon-capture-writes-until-commit.md) — Accepted commit-time export custody for #1077.
+
+- [Coordinate Windows sidecar shutdown with Electron main](0137-windows-sidecar-coordinated-shutdown.md) — Generation-bound shutdown and a disposable forced-recovery witness for #2173.
