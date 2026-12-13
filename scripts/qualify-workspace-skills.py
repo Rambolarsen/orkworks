@@ -101,7 +101,7 @@ def assert_committed_claude_settings(stage):
     assert "SessionStart" not in hooks, "obsolete Claude automatic bootstrap registration"
     commands = {hook["command"] for group in hooks["Stop"] for hook in group["hooks"]}
     assert commands == {'bash "$CLAUDE_PROJECT_DIR/scripts/doc-check.sh"',
-                        'bash "$CLAUDE_PROJECT_DIR/.claude/hooks/worktree-check.sh"'}, "repository Stop hooks changed"
+                        'bash "$CLAUDE_PROJECT_DIR/.claude/hooks/worktree-check.sh" --current'}, "repository Stop hooks changed"
     return settings
 
 
