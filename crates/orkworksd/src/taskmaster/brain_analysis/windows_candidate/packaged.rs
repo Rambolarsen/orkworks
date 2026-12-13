@@ -36,6 +36,7 @@ pub(crate) async fn start_packaged_fixture(
     state: Arc<AppState>,
     hold_job_query: bool,
 ) -> io::Result<PackagedRun> {
+    let permit = Permit::try_acquire()?;
     let workspace =
         capture_workspace(&state).ok_or_else(|| io::Error::other("select a workspace"))?;
     let scratch = tempfile::tempdir()?;
@@ -45,13 +46,23 @@ pub(crate) async fn start_packaged_fixture(
         cwd: scratch.path().to_path_buf(),
         env: Vec::new(),
     };
-    let mut pipes = NativePipes::new_isolated(Vec::new(), 1024, 1024)?;
-    let mut native = NativeProcess::new()?;
     let custody = register_stand_in(state, &workspace)?;
     let (ready, wait) = oneshot::channel();
     std::thread::Builder::new()
         .name("packaged-brain-lifecycle-owner".into())
         .spawn(move || {
+            let _permit = permit;
+            // Overlapped pipe operation storage belongs to this owner thread
+            // from allocation through cancellation and final I/O completion.
+            let (mut native, mut pipes) = match NativeProcess::new().and_then(|native| {
+                NativePipes::new_isolated(Vec::new(), 1024, 1024).map(|pipes| (native, pipes))
+            }) {
+                Ok(resources) => resources,
+                Err(error) => {
+                    let _ = ready.send(Err(error));
+                    return;
+                }
+            };
             let (result, keep_receiver) = oneshot::channel();
             let deadline = Instant::now() + Duration::from_secs(25);
             let active = &custody.active;

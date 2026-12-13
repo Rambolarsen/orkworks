@@ -1042,13 +1042,6 @@ jobs:
       - name: Build release sidecar
         run: cargo build --locked --release --manifest-path crates/orkworksd/Cargo.toml
 
-      - name: Test optimized Windows Brain candidate fixture
-        if: matrix.target == 'win' && needs.changes.outputs.windows_brain_candidate_changed == 'true'
-        run: |
-          cargo test --locked --release --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd taskmaster::brain_analysis::tests::windows_candidate_fixtures -- --include-ignored --test-threads=1 --nocapture
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --release --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd taskmaster::brain_analysis::windows_candidate::pipes::tests:: -- --include-ignored --test-threads=1 --nocapture
-
       - name: Build desktop application
         working-directory: apps/desktop
         run: pnpm build
@@ -1105,6 +1098,13 @@ jobs:
           name: packaged-brain-lifecycle-win-x64
           path: ${{ runner.temp }}/packaged-brain-lifecycle-win-x64.json
           if-no-files-found: error
+
+      - name: Test optimized Windows Brain candidate fixture
+        if: matrix.target == 'win' && needs.changes.outputs.windows_brain_candidate_changed == 'true'
+        run: |
+          cargo test --locked --release --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd taskmaster::brain_analysis::tests::windows_candidate_fixtures -- --include-ignored --test-threads=1 --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --release --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd taskmaster::brain_analysis::windows_candidate::pipes::tests:: -- --include-ignored --test-threads=1 --nocapture
 
   noop:
     name: No relevant code changes
