@@ -125,6 +125,43 @@ impl ProcessJob {
         }
         Ok(())
     }
+
+    #[cfg(all(test, target_arch = "x86_64"))]
+    pub(crate) fn assign_suspended_for_candidate(&self, process: &OwnedHandle) -> io::Result<()> {
+        if ASSIGNMENT_FAILURE.with(|failure| failure.get()) {
+            return Err(io::Error::from_raw_os_error(5)); // ERROR_ACCESS_DENIED
+        }
+        // SAFETY: both handles are live and owned, and the candidate is suspended.
+        if unsafe { AssignProcessToJobObject(self.0.as_raw_handle(), process.as_raw_handle()) } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    #[cfg(all(test, target_arch = "x86_64"))]
+    pub(crate) fn active_processes(&self) -> io::Result<u32> {
+        use windows_sys::Win32::System::JobObjects::{
+            JobObjectBasicAccountingInformation, QueryInformationJobObject,
+            JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+        };
+
+        let mut accounting = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+        // SAFETY: the Job handle is live and accounting points to a writable buffer of the required size.
+        if unsafe {
+            QueryInformationJobObject(
+                self.0.as_raw_handle(),
+                JobObjectBasicAccountingInformation,
+                std::ptr::from_mut(&mut accounting).cast(),
+                std::mem::size_of_val(&accounting) as u32,
+                std::ptr::null_mut(),
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(accounting.ActiveProcesses)
+    }
 }
 
 /// Observe whether the owned child has exited successfully without reaping it.

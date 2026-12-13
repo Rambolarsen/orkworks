@@ -85,6 +85,10 @@ windows_inference:
   - 'rust-toolchain.toml'
   - '.github/workflows/pr-ci.yml'
   - '.github/ci-paths.yml'
+windows_brain_candidate:
+  - 'crates/orkworksd/src/taskmaster/brain_analysis/windows_candidate.rs'
+  - 'crates/orkworksd/src/taskmaster/brain_analysis/windows_candidate/**'
+  - 'crates/orkworksd/src/taskmaster/brain_analysis/windows_candidate_fixtures.rs'
 windows_ownership:
   - 'crates/process-ownership-fixture/**'
   - 'rust-toolchain.toml'
@@ -131,6 +135,9 @@ native_session_app:
   - '.github/workflows/pr-ci.yml'
   - '.github/ci-paths.yml'
 packaged_privacy:
+  - 'crates/orkworksd/src/taskmaster/brain_analysis/windows_candidate.rs'
+  - 'crates/orkworksd/src/taskmaster/brain_analysis/windows_candidate/**'
+  - 'crates/orkworksd/src/taskmaster/brain_analysis/windows_candidate_fixtures.rs'
   - 'crates/orkworksd/src/privacy_authority.rs'
   - 'crates/orkworksd/src/privacy_authority/**'
   - 'crates/orkworksd/src/http/privacy_authority_handlers.rs'
