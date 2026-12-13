@@ -782,3 +782,31 @@ automation and reached the renderer as trusted events.
 The disposable windows closed successfully. Physical-keyboard input and
 spoken VoiceOver announcements remain pending on
 [#836](https://github.com/Rambolarsen/orkworks/issues/836).
+
+### Archived search and saved output
+
+A separate run used source `069fae513efde0db081b5aebc3b093b75d00e7cb`,
+macOS 27.2.1 (26B131) arm64 and Electron 45.5.0. The disposable fixture ran
+the application renderer with one unarchived session, one archived session
+and mock terminal and history transports. At exactly 200% zoom, 1000 × 570
+logical content pixels measured 500 × 285 CSS pixels.
+
+- The fixture's native View menu opened Jump to Session and Sessions.
+  The initial picker showed **All unarchived**, the archive guidance and
+  only the unarchived session. Escape dismissed it.
+- With the Sessions list focused, Shift–Tab reached the **Session state**
+  pop-up. Typing `ar` selected **Archived**. Three more Shift–Tab presses
+  reached the **Jump to Session** button, and Space opened it. The macOS
+  accessibility tree exposed the new State value and the Archived result.
+- Searching for the unarchived session returned no matches in Archived.
+  Searching for the archived session and pressing Return opened **Saved
+  terminal output**, displayed the saved marker at the recorded 80 × 24 size,
+  and left focus on the selected session's heading. The fixture recorded
+  one saved-output request, zero new terminal connections, zero resume or
+  session-creation requests, and zero terminal input in the repeat.
+
+The State change and picker actions used macOS computer-use keyboard input.
+The initial View menu actions used accessibility activation. Exploratory
+shortcut probes sent input to the mock terminal without activating those
+fixture menu items. The repeat used a fresh profile and exercised the
+keyboard path from Sessions through archived replay.
