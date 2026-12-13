@@ -79,6 +79,15 @@ const MAX_RECORD: usize = 1024 * 1024;
 pub(crate) const HISTORY_CURSOR_MAX_BYTES: usize = 2 * 1024;
 pub(crate) const HISTORY_PAGE_MAX_BYTES: usize = 256 * 1024;
 
+pub(crate) const SESSION_SUMMARY_MAX_BYTES: usize = 8 * 1024;
+pub(crate) const LIVE_RESPONSE_MAX_BYTES: usize = 32 * 1024 * 1024;
+
+pub(crate) fn live_response_byte_bound(count: usize) -> usize {
+    count
+        .saturating_mul(SESSION_SUMMARY_MAX_BYTES)
+        .saturating_add(16 * 1024)
+}
+
 #[derive(Debug, serde::Serialize)]
 pub(crate) struct OrganizationRecord {
     pub(crate) document: serde_json::Value,
