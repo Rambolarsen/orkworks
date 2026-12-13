@@ -32,7 +32,7 @@ impl ResearchPreparation {
             return None;
         }
         let inventory = self.inventory.as_ref()?;
-        if inventory.predecessor != self.authorization["body"]["intent"]["expectedCommit"] {
+        if inventory.view.predecessor != self.authorization["body"]["intent"]["expectedCommit"] {
             return None;
         }
         let totals = inventory.recount(&self.frozen)?;

@@ -2,17 +2,11 @@
 //! owner must prove the independent key inventory, source joins (including
 //! custody, permits and receipts), original links and cumulative read budget.
 //! These private projections are neither wire codecs nor a store constructor.
+use super::discovery::Inventory;
 use super::{domain, exact, id, identity, number, proof::ASSIGNMENT_RESOURCES};
 use crate::taskmaster::root_bootstrap::wire::{canonical, digest, hash};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet};
-
-pub(super) struct Inventory {
-    pub(super) predecessor: Value,
-    // Full key to the independently resolved charging assignment.
-    pub(super) expected: BTreeMap<(&'static str, Vec<u8>), Value>,
-    pub(super) rows: Vec<Occurrence>,
-}
+use std::collections::BTreeMap;
 
 pub(super) struct Occurrence {
     pub(super) key: Value,
@@ -62,20 +56,13 @@ impl Charge<'_> {
 
 impl Inventory {
     pub(super) fn recount(&self, child: &Value) -> Option<BTreeMap<&'static str, Totals>> {
-        if self.rows.len() > 4096 || self.rows.len() != self.expected.len() {
+        if child["workspaceId"] != self.view.workspace {
             return None;
         }
         let mut totals = BTreeMap::from(ASSIGNMENT_RESOURCES.map(|name| (name, Totals::default())));
-        let mut seen = BTreeSet::new();
         let mut outputs = BTreeMap::new();
         let mut payloads = BTreeMap::new();
-        for row in &self.rows {
-            let key = canonical(&row.key).ok()?;
-            let slot = (row.source.table(), key);
-            let indexed_owner = self.expected.get(&slot)?;
-            if !seen.insert(slot) {
-                return None;
-            }
+        for (row, indexed_owner) in self.paired()? {
             let charge = row.measure(&mut outputs, &mut payloads)?;
             let owner = charge.owner;
             if owner != indexed_owner

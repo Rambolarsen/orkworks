@@ -148,7 +148,7 @@ pub(super) fn charged() -> ResearchPreparation {
 }
 
 fn bind_predecessor(row: &mut ResearchPreparation, link: Value) {
-    row.inventory.as_mut().unwrap().predecessor = link.clone();
+    super::recount_tests::rebind(row.inventory.as_mut().unwrap(), link.clone());
     row.authorization["body"]["intent"]["expectedCommit"] = link;
     row.authorization["digest"] = json!(domain(
         "orkworks.research-preparation-authorization.v1",

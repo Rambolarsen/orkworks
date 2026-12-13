@@ -2,6 +2,7 @@
 //! qualified connection may construct these rows, after proving complete
 //! manifest membership, unique keys (including tombstones), source codecs,
 //! and original reservation ownership. There is no production constructor.
+mod discovery;
 mod ledger;
 #[cfg(test)]
 mod ledger_tests;
@@ -34,7 +35,7 @@ pub(crate) struct ResearchPreparation {
     // Never fill this from the retained manifest being checked.
     peer_changes: Vec<Value>,
     history: ledger::SharedHistory,
-    inventory: Option<recount::Inventory>,
+    inventory: Option<discovery::Inventory>,
     commit: Value,
     frozen: Value,
     // The two immutable keys and bodies have separate earlier commits.
