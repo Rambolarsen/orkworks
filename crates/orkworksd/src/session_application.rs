@@ -5,6 +5,7 @@ pub(crate) mod identity_completion;
 mod input_submission_scope;
 pub(crate) mod metadata_access;
 mod recommendation_delivery;
+mod research_bridge;
 
 #[cfg(test)]
 #[path = "session_application/ending_history_tests.rs"]
@@ -7537,6 +7538,7 @@ fn apply_session_effort(
 }
 
 struct CreateWorkspaceContext {
+    adoption: Option<Weak<WorkspaceIdentity>>,
     cwd: String,
     parent_path: PathBuf,
     metadata_root: PathBuf,
@@ -7587,6 +7589,7 @@ struct CreatedRuntimeStartup {
 }
 
 struct AdmittedCreatedSession {
+    original: Option<research_bridge::OriginalSession>,
     info: SessionInfo,
     initial_prompt: Option<String>,
     initial_prompt_label: Option<String>,
@@ -7634,6 +7637,7 @@ fn snapshot_create_workspace(
     let ws = workspace.as_ref().ok_or(SessionError::Conflict)?;
     let cwd = ws.path.display().to_string();
     Ok(CreateWorkspaceContext {
+        adoption: ws.adopted_identity.as_ref().map(Arc::downgrade),
         parent_path: PathBuf::from(&cwd),
         cwd,
         metadata_root: ws.metadata.root_path(),
@@ -8424,6 +8428,7 @@ where
     // persistence destination if the workspace changed during detection,
     // rescanning that path and revalidating it before any session side effects.
     let mut meta_git_ctx = git_ctx;
+    let original;
     let persist_result = {
         let Some(creation_workspace) = acquire_create_workspace_for_admission(
             state,
@@ -8440,6 +8445,9 @@ where
         if let Some(ws) = creation_workspace.as_ref() {
             runtime.bind_output_recency_store(ws.metadata.session_reader());
         }
+        original = creation_workspace.as_ref().and_then(|ws| {
+            research_bridge::OriginalSession::capture(workspace_ctx, ws, &info, &runtime)
+        });
         state.sessions.lock().unwrap().insert(
             id.to_string(),
             SessionHandle {
@@ -8491,6 +8499,7 @@ where
     drop((staged_images.record_directory, staged_images.namespace));
 
     Ok(AdmittedCreatedSession {
+        original,
         info,
         initial_prompt,
         initial_prompt_label,
@@ -8704,9 +8713,41 @@ fn spawn_created_session_startup(startup: CreatedRuntimeStartup) {
 
 async fn create_session_workflow(
     state: Arc<AppState>,
-    mut req: CreateSessionCommand,
+    req: CreateSessionCommand,
     detect_git: impl Fn(&Path) -> git::GitContext + Send + Sync + 'static,
 ) -> Result<SessionInfo, crate::session_application::SessionError> {
+    let mut admitted = admit_new_session(state.clone(), req, detect_git).await?;
+    // Ordinary creation grants no research authority.
+    drop(admitted.original);
+    crate::session_projection::SessionProjection::new(state.clone())
+        .project_organization(std::slice::from_mut(&mut admitted.info));
+    if let (Some(prompt), Some(_)) = (
+        admitted.initial_prompt.as_deref(),
+        admitted.initial_prompt_label.as_ref(),
+    ) {
+        crate::runtime::terminal_runtime::queue_initial_prompt_label_hint(
+            &state,
+            &admitted.info.id,
+            prompt.to_string(),
+        );
+    }
+
+    // Spawn detached rather than awaiting: awaiting here would delay this
+    // handler's response until after the PTY spawn completes, so the client
+    // would never actually observe `status: "creating"` (issue #302) — the
+    // response below always reports the pre-spawn record. Mirrors the
+    // pattern resume_session's startup_task already proved safe, including
+    // the generation guards that keep it correct against concurrent deletion.
+    spawn_created_session_startup(admitted.startup);
+
+    Ok(admitted.info)
+}
+
+async fn admit_new_session(
+    state: Arc<AppState>,
+    mut req: CreateSessionCommand,
+    detect_git: impl Fn(&Path) -> git::GitContext + Send + Sync + 'static,
+) -> Result<AdmittedCreatedSession, crate::session_application::SessionError> {
     let id = uuid::Uuid::new_v4().to_string();
     let workspace_ctx = snapshot_create_workspace(&state)?;
     let managed_worktree_base_ref = resolve_create_worktree_base_ref(&req, &workspace_ctx.cwd)?;
@@ -8768,7 +8809,7 @@ async fn create_session_workflow(
         }
     };
 
-    let mut admitted = match admit_created_session_after_provision(
+    match admit_created_session_after_provision(
         CreateAdmissionInputs {
             state: &state,
             id: &id,
@@ -8787,39 +8828,16 @@ async fn create_session_workflow(
     )
     .await
     {
-        Ok(admitted) => admitted,
+        Ok(admitted) => Ok(admitted),
         Err(err) => {
             rollback_provisioned_worktree_if_present(
                 &workspace_ctx.parent_path,
                 provisioned_worktree.as_ref(),
             )
             .await;
-            return Err(err);
+            Err(err)
         }
-    };
-
-    crate::session_projection::SessionProjection::new(state.clone())
-        .project_organization(std::slice::from_mut(&mut admitted.info));
-    if let (Some(prompt), Some(_)) = (
-        admitted.initial_prompt.as_deref(),
-        admitted.initial_prompt_label.as_ref(),
-    ) {
-        crate::runtime::terminal_runtime::queue_initial_prompt_label_hint(
-            &state,
-            &id,
-            prompt.to_string(),
-        );
     }
-
-    // Spawn detached rather than awaiting: awaiting here would delay this
-    // handler's response until after the PTY spawn completes, so the client
-    // would never actually observe `status: "creating"` (issue #302) — the
-    // response below always reports the pre-spawn record. Mirrors the
-    // pattern resume_session's startup_task already proved safe, including
-    // the generation guards that keep it correct against concurrent deletion.
-    spawn_created_session_startup(admitted.startup);
-
-    Ok(admitted.info)
 }
 
 fn normalize_hook_attention_status(status: &str, supports_active_work: bool) -> Option<String> {
@@ -8992,7 +9010,7 @@ mod tests {
         launch.session_harness_id = Some("generic-shell".into());
         assert!(apply_session_effort(&mut launch, Some("high"), &options).is_err());
     }
-    fn git_creation_request(state: &Arc<AppState>) -> CreateSessionCommand {
+    pub(super) fn git_creation_request(state: &Arc<AppState>) -> CreateSessionCommand {
         // Exercise admission and persistence without starting a coding tool.
         state
             .harness_store
