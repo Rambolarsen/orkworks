@@ -110,6 +110,18 @@ export function validateRunnerReceipt(receipt) {
   if (cleanup.targetedStopExitsOwnedProcess !== true) {
     throw new Error('Runner receipt must record a rehearsal where the targeted stop exits the owned process');
   }
+  // "No descendants survive" is vacuously true for a childless substitute, so
+  // the rehearsal must show that a descendant existed and that it exited.
+  const observed = cleanup.descendantsObserved;
+  if (!Array.isArray(observed) || observed.length === 0) {
+    throw new Error('Runner receipt must record at least one observed descendant in the cleanup rehearsal');
+  }
+  if (observed.some(id => !Number.isSafeInteger(id) || id <= 0)) {
+    throw new Error('Runner receipt records a malformed descendant process id');
+  }
+  if (cleanup.descendantExitsConfirmed !== true) {
+    throw new Error('Runner receipt must confirm that every observed descendant exited');
+  }
   if (cleanup.noUnexpectedDescendantsSurvive !== true) {
     throw new Error('Runner receipt must record that no unexpected descendants survive cleanup');
   }
@@ -118,7 +130,7 @@ export function validateRunnerReceipt(receipt) {
     loopback: { ...receipt.loopback },
     isolation: { ...receipt.isolation },
     executables: { ...executables },
-    cleanupRehearsal: { ...cleanup },
+    cleanupRehearsal: { ...cleanup, descendantsObserved: [...observed] },
   });
 }
 

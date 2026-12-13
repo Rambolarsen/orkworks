@@ -110,8 +110,12 @@ Before native execution, the designated runner records a receipt that
 4. `executables` — SHA-256 of every file the run will execute, matching
    `candidateExecutables` exactly.
 5. `cleanupRehearsal` — a harmless substitute that spawns a child process:
-   a targeted stop exits the owned substitute, observed descendants are
-   stopped explicitly, and no unexpected descendants survive.
+   a targeted stop exits the owned substitute
+   (`targetedStopExitsOwnedProcess`), at least one descendant is observed
+   (`descendantsObserved`), every observed descendant is confirmed to exit
+   (`descendantExitsConfirmed`), and no unexpected descendants survive. A
+   parent-only rehearsal is refused: with no descendant, "none survive"
+   proves nothing about cleanup.
 
 A receipt that fails validation stops the batch before any native start.
 

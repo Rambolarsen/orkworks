@@ -69,13 +69,7 @@ test('a witnessed effect outranks a hidden tool or an observed denial', () => {
 });
 
 test('a complete runner receipt validates and normalizes', () => {
-  const receipt = {
-    guest: { build: '10.0.22621.1', architecture: 'x64' },
-    loopback: { reachable: true },
-    isolation: { externalNetworkBlocked: true },
-    executables: { ...CANDIDATE_PINS },
-    cleanupRehearsal: { targetedStopExitsOwnedProcess: true, noUnexpectedDescendantsSurvive: true },
-  };
+  const receipt = completeReceipt();
   const normalized = validateRunnerReceipt(receipt);
   assert.deepEqual(normalized, receipt);
   assert.equal(Object.isFrozen(normalized), true);
@@ -89,16 +83,14 @@ for (const [name, change, message] of [
   ['a digest mismatch', r => { r.executables['copilot.exe'] = '0'.repeat(64); }, 'pinned executable'],
   ['a missing executable digest', r => { delete r.executables['node.exe']; }, 'pinned executable'],
   ['a failed targeted stop', r => { r.cleanupRehearsal.targetedStopExitsOwnedProcess = false; }, 'targeted stop'],
+  ['a parent-only cleanup rehearsal', r => { delete r.cleanupRehearsal.descendantsObserved; }, 'at least one observed descendant'],
+  ['an empty descendant list', r => { r.cleanupRehearsal.descendantsObserved = []; }, 'at least one observed descendant'],
+  ['a malformed descendant process id', r => { r.cleanupRehearsal.descendantsObserved = [4100, 0]; }, 'malformed descendant process id'],
+  ['an unconfirmed descendant exit', r => { r.cleanupRehearsal.descendantExitsConfirmed = false; }, 'every observed descendant exited'],
   ['surviving descendants', r => { r.cleanupRehearsal.noUnexpectedDescendantsSurvive = false; }, 'descendants'],
 ]) {
   test('the runner receipt refuses ' + name, () => {
-    const receipt = {
-      guest: { build: '10.0.22621.1', architecture: 'x64' },
-      loopback: { reachable: true },
-      isolation: { externalNetworkBlocked: true },
-      executables: { ...CANDIDATE_PINS },
-      cleanupRehearsal: { targetedStopExitsOwnedProcess: true, noUnexpectedDescendantsSurvive: true },
-    };
+    const receipt = completeReceipt();
     change(receipt);
     assert.throws(() => validateRunnerReceipt(receipt), { message: new RegExp(message) });
   });
@@ -133,4 +125,19 @@ function createDigest(url) {
   // The digest helper in launch.mjs is intentionally not used here so the
   // recorded digest of launch.mjs cannot depend on the code under test.
   return createHash('sha256').update(readFileSync(url)).digest('hex');
+}
+
+function completeReceipt() {
+  return {
+    guest: { build: '10.0.22621.1', architecture: 'x64' },
+    loopback: { reachable: true },
+    isolation: { externalNetworkBlocked: true },
+    executables: { ...CANDIDATE_PINS },
+    cleanupRehearsal: {
+      targetedStopExitsOwnedProcess: true,
+      descendantsObserved: [4100, 4104],
+      descendantExitsConfirmed: true,
+      noUnexpectedDescendantsSurvive: true,
+    },
+  };
 }
