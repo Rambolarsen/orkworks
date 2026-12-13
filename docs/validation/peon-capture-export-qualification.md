@@ -116,6 +116,43 @@ On 2026-12-12, all three cases passed twice with the locally packaged OrkWorks
   path-only preflight. Neither proceeded to packet transfer. Both workers
   removed their empty stages after the clients closed their input.
 
+## Forced worker exit after sync
+
+On 2026-12-13, two synthetic macOS 27.2.1 arm64 runs exercised worker
+termination after the stage had been synced and before the final rename.
+The temporary Rust harness copied the writer and the worker entrypoint
+and transport from source `92b36a2e21ac8df0938a9d695aa5c5a66aa086ec`. It used
+Rust 1.96.0, `libc` 0.2.186, `serde_json` 1.0.150 and `uuid` 1.23.3 with
+`v4`. The harness called the existing one-shot worker entrypoint with
+the same packet bound. Node 22.24.0 ran the unmodified desktop export
+client with its TypeScript types stripped.
+[Writer](https://github.com/Rambolarsen/orkworks/blob/92b36a2e21ac8df0938a9d695aa5c5a66aa086ec/crates/orkworksd/src/peon_evaluation_capture/private_export.rs)
+· [Desktop client](https://github.com/Rambolarsen/orkworks/blob/92b36a2e21ac8df0938a9d695aa5c5a66aa086ec/apps/desktop/electron/privateCaptureExport.ts)
+
+The instrumented copy inserted a single `raise(SIGSTOP)` immediately after
+the stage's post-sync verification and before `rename_exclusive`. The host
+made a new account-owned `0700` APFS destination directory for each run
+and checked that the original stage was empty after readiness. It used the
+desktop client to send commit and close the input. Once the child was
+stopped at the test point, the host checked the stage and sent
+`SIGKILL` to that child.
+
+- In both runs, the original stage held all 77 synthetic bytes after the
+  kill. Its device and inode matched the empty stage. The file had mode
+  `0600`, the current account as owner, a single link and no extended ACL.
+- The intended destination was absent and the client reported `unknown`.
+  A separate explicit request with a fresh synthetic packet and filename
+  succeeded through the unmodified worker. The old stage survived with its
+  exact bytes until the test owner removed it.
+- Control worker SHA-256
+  `909b6a4a2beef379ef23052cb4310d74b1706d04e65ccf54ed208c996d64105c`.
+  Paused worker SHA-256
+  `8c769515f42ff4b61005627003689b6497f920efb9b7251331a951fc8c614662`.
+
+This probe records a complete stage after an instrumented process
+interruption. Incomplete writes, signed-bundle behavior, power loss and
+whole-OS recovery still require evidence.
+
 ## Original package results
 
 On 2026-12-12, all three cases of the original precommit staging fixture passed against a locally packaged
