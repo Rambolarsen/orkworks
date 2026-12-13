@@ -54,6 +54,11 @@ function makeSidecar(binary, graceful, args = []) {
     desktopToken = token;
     const env = { ...process.env, ORKWORKS_OPEN_PLAN_TOKEN: desktopToken, ORKWORKS_RENDERER_TOKEN: rendererToken };
     delete env.ELECTRON_RUN_AS_NODE;
+    if (args.includes(REGISTERED)) {
+      env.REGISTERED_BRAIN_QUALIFICATION_SENTINEL = "retained";
+      env.ORKWORKS_REGISTERED_BRAIN_SCRUB_SENTINEL = "removed";
+      env.BASH_ENV = "must-not-reach-the-fixture";
+    }
     child = spawn(binary, args, { cwd, stdio: ["ignore", "pipe", "pipe"], env });
     const owned = child;
     children.add(owned);
@@ -254,6 +259,7 @@ async function main() {
     /supervisor custody is missing/);
   assert.equal(withheld.spawnCount(), 0);
 
+  await closeChildren();
   await exerciseRegisteredBrain();
 
   return {
@@ -341,19 +347,23 @@ async function exerciseRegisteredBrain() {
       assert.equal(cancelled.status, 200, cancelled.text);
       assert.equal(cancelled.json.cancelled, true);
     }
-    if (mode === "query") {
+    if (mode !== "descendant") {
       await readRecoveryReceipt(join(workspace, ".brain-launch-qualification-query.json"));
       assert.equal((await sidecar.adopt(workspace)).status, 409);
-      const stopped = await sidecar.desktop(STOP);
-      assert.equal(stopped.status, 409, stopped.text);
-      assert.equal(stopped.json.reason, "cleanup_timeout");
+      if (mode === "query") {
+        const stopped = await sidecar.desktop(STOP);
+        assert.equal(stopped.status, 409, stopped.text);
+        assert.equal(stopped.json.reason, "cleanup_timeout");
+      }
       fs.writeFileSync(join(workspace, ".brain-launch-qualification-release"), "");
     }
     const evidence = await readRecoveryReceipt(join(workspace, ".brain-launch-qualification-settled.json"));
+    if (mode === "cancel") assert.notEqual(evidence.exitCode, 0);
+    else assert.equal(evidence.exitCode, 0);
     assert.equal(evidence.activeJobMembers, 0);
     assert.equal(evidence.pipesSettled, true);
     assert.equal(evidence.helperSettled, true);
-    assert.equal(evidence.publicationSuppressed, mode !== "descendant");
+    assert.equal(evidence.outcome, { descendant: "completed", cancel: "cancelled", query: "job_query_failed" }[mode]);
     if (mode === "descendant") {
       const descendant = await readRecoveryReceipt(join(workspace, ".brain-launch-qualification-descendant.json"));
       assert.equal(evidence.descendantObserved, true);
@@ -362,7 +372,11 @@ async function exerciseRegisteredBrain() {
       for (;;) {
         const status = await sidecar.desktop(BRAIN, undefined, "GET");
         assert.equal(status.status, 200, status.text);
-        if (status.json.latestSnapshot) break;
+        if (status.json.latestSnapshot) {
+          assert.equal(status.json.run?.id, started.json.runId);
+          assert.equal(status.json.run?.state, "succeeded");
+          break;
+        }
         assert.ok(performance.now() < deadline, status.text);
         await new Promise((resolve) => setTimeout(resolve, 25));
       }

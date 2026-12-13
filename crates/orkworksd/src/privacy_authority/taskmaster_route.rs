@@ -202,12 +202,19 @@ impl EffectiveRoute {
                     if selection.provider != config.profile.id() || !safe_text(&config.model, 512) {
                         return Err(Error::Invalid);
                     }
-                    runtime
-                        .bind_ready_evaluation_provider(
-                            &state.harness_store,
-                            workspace,
-                            &mut cli_snapshot,
-                        )
+                    let bind_provider = TaskmasterRuntime::bind_ready_evaluation_provider;
+                    #[cfg(all(
+                        windows,
+                        target_arch = "x86_64",
+                        feature = "windows-brain-qualification"
+                    ))]
+                    let bind_provider =
+                        if crate::taskmaster::brain_analysis::registered_fixture_enabled() {
+                            TaskmasterRuntime::bind_ready_registered_brain_fixture
+                        } else {
+                            bind_provider
+                        };
+                    bind_provider(runtime, &state.harness_store, workspace, &mut cli_snapshot)
                         .map_err(|_| Error::Unavailable)?;
                     let native = cli_snapshot
                         .native_revision

@@ -41,7 +41,10 @@ mod windows_candidate;
     target_arch = "x86_64",
     feature = "windows-brain-qualification"
 ))]
-pub(crate) use windows_candidate::{run_packaged_child, start_packaged_fixture};
+pub(crate) use windows_candidate::{
+    registered_fixture_binding, registered_fixture_enabled, run_packaged_child,
+    start_packaged_fixture,
+};
 
 const DEFAULT_ANALYSIS_TIMEOUT: Duration = Duration::from_secs(180);
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
@@ -738,7 +741,7 @@ impl BrainAnalysisManager {
             target_arch = "x86_64",
             feature = "windows-brain-qualification"
         ))]
-        if windows_candidate::registered_fixture_enabled() {
+        if registered_fixture_enabled() {
             return windows_candidate::registered_fixture_selection(profile);
         }
         #[cfg(all(test, windows, target_arch = "x86_64"))]
@@ -1184,7 +1187,7 @@ impl BrainAnalysisManager {
             target_arch = "x86_64",
             feature = "windows-brain-qualification"
         ))]
-        let candidate = if windows_candidate::registered_fixture_enabled() {
+        let candidate = if registered_fixture_enabled() {
             if privacy_admission.is_none() || executable.registered_codex.is_none() {
                 return blocked(unavailable(
                     "Windows qualification requires registered privacy admission",
@@ -1192,6 +1195,8 @@ impl BrainAnalysisManager {
             }
             match windows_candidate::registered_fixture_launch(
                 &workspace.workspace_path,
+                &config.model,
+                config.reasoning_effort.as_deref(),
                 self.timeout(),
             ) {
                 Ok(owner) => Some(owner),

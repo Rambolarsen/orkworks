@@ -6,8 +6,9 @@ use std::os::windows::io::AsRawHandle;
 mod forced_recovery;
 mod registered;
 pub(super) use registered::RegisteredTrace;
+pub(crate) use registered::{registered_fixture_binding, registered_fixture_enabled};
 pub(in crate::taskmaster::brain_analysis) use registered::{
-    registered_fixture_enabled, registered_fixture_launch, registered_fixture_selection,
+    registered_fixture_launch, registered_fixture_selection,
 };
 
 const CHILD_ARGUMENT: &str = "--windows-brain-qualification-child";
@@ -163,6 +164,7 @@ pub(crate) async fn start_packaged_fixture(
                     }),
                     ..Default::default()
                 },
+                None,
             );
             // Keep both channel and temp root alive until checked settlement.
             drop(keep_receiver);

@@ -1,14 +1,15 @@
 //! Harmless executable and observation hooks for the real registered Brain route.
-use super::{Hooks, Pending, POLL};
+use super::{CliOutcome, Pending, POLL};
 use crate::providers::native_inference::{NativeProfile, RegisteredCodexBinding};
 use std::ffi::OsStr;
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+const MODEL: &str = "gpt-5.4";
 const MODE: &str = ".brain-launch-qualification-mode";
 const LAUNCH: &str = "--windows-brain-registered-qualification";
 const DESCENDANT: &str = "--windows-brain-qualification-descendant";
@@ -38,7 +39,7 @@ impl Mode {
     }
 }
 
-pub(in crate::taskmaster::brain_analysis) fn registered_fixture_enabled() -> bool {
+pub(crate) fn registered_fixture_enabled() -> bool {
     let mut args = std::env::args_os().skip(1);
     args.next().as_deref() == Some(OsStr::new(LAUNCH)) && args.next().is_none()
 }
@@ -49,24 +50,39 @@ pub(in crate::taskmaster::brain_analysis) fn registered_fixture_selection(
     if profile != NativeProfile::Codex {
         return Err("Windows qualification requires the synthetic Codex route".into());
     }
-    let path = std::env::current_exe().map_err(|error| error.to_string())?;
-    RegisteredCodexBinding::fixture_with_selection(&path, registered_fixture_enabled)
+    registered_fixture_binding()
         .map(super::ResolvedCliExecutable::from_registered_codex)
         .map_err(|error| error.to_string())
 }
 
+pub(crate) fn registered_fixture_binding() -> io::Result<RegisteredCodexBinding> {
+    if !registered_fixture_enabled() {
+        return Err(io::Error::other(
+            "registered Brain qualification was not selected",
+        ));
+    }
+    RegisteredCodexBinding::fixture_with_selection(
+        &std::env::current_exe()?,
+        registered_fixture_enabled,
+    )
+}
+
 pub(in crate::taskmaster::brain_analysis) fn registered_fixture_launch(
     workspace: &Path,
+    model: &str,
+    effort: Option<&str>,
     timeout: Duration,
 ) -> io::Result<Pending> {
+    if model != MODEL || effort.is_some() {
+        return Err(io::Error::other(
+            "registered Brain qualification requires gpt-5.4 with default effort",
+        ));
+    }
     let mode = Mode::read(workspace)?;
     Pending::reserve_prepared(
-        Hooks {
-            registered_trace: Some(RegisteredTrace {
-                workspace: workspace.to_path_buf(),
-                mode,
-            }),
-            ..Default::default()
+        RegisteredTrace {
+            workspace: workspace.to_path_buf(),
+            mode,
         },
         timeout,
     )
@@ -79,7 +95,7 @@ pub(in crate::taskmaster::brain_analysis::windows_candidate) struct RegisteredTr
 
 impl RegisteredTrace {
     pub(in crate::taskmaster::brain_analysis::windows_candidate) fn withhold_query(&self) -> bool {
-        if self.mode != Mode::Query || self.workspace.join(RELEASE).is_file() {
+        if self.mode == Mode::Descendant || self.workspace.join(RELEASE).is_file() {
             return false;
         }
         let path = self.workspace.join(QUERY);
@@ -93,8 +109,16 @@ impl RegisteredTrace {
         self,
         exit_code: u32,
         descendant_observed: bool,
-        publication_suppressed: bool,
+        outcome: &CliOutcome,
     ) {
+        let outcome_name = match outcome {
+            CliOutcome::Completed { .. } => "completed",
+            CliOutcome::Cancelled => "cancelled",
+            CliOutcome::Failed(error) if error.contains("qualification Job query withheld") => {
+                "job_query_failed"
+            }
+            _ => "unexpected_failure",
+        };
         let _ = write_evidence(
             &self.workspace.join(SETTLED),
             serde_json::json!({
@@ -103,7 +127,7 @@ impl RegisteredTrace {
                 "pipesSettled": true,
                 "helperSettled": true,
                 "descendantObserved": descendant_observed,
-                "publicationSuppressed": publication_suppressed
+                "outcome": outcome_name
             }),
         );
     }
@@ -126,39 +150,67 @@ fn execute_harmless_cli() -> io::Result<()> {
     let workspace = std::env::current_dir()?;
     let mode = Mode::read(&workspace)?;
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let has_pair = |name: &str, value: &OsStr| {
-        args.windows(2)
-            .any(|pair| pair[0].as_os_str() == OsStr::new(name) && pair[1].as_os_str() == value)
-    };
-    let schema = args
-        .windows(2)
-        .find(|pair| pair[0].as_os_str() == OsStr::new("--output-schema"));
-    if !has_pair("--sandbox", OsStr::new("read-only"))
-        || !has_pair("--model", OsStr::new("gpt-5.4"))
-        || !args.iter().any(|arg| arg == "--ephemeral")
-        || !args.iter().any(|arg| arg == "--json")
-        || args.last().map(|arg| arg.as_os_str()) != Some(OsStr::new("-"))
-        || !schema.is_some_and(|pair| Path::new(&pair[1]).is_file())
+    let expected = [
+        "exec",
+        "--ephemeral",
+        "--skip-git-repo-check",
+        "--sandbox",
+        "read-only",
+        "-C",
+        "",
+        "--model",
+        MODEL,
+        "--color",
+        "never",
+        "--config",
+        "approval_policy=\"never\"",
+        "--config",
+        "web_search=\"disabled\"",
+        "--config",
+        "mcp_servers={}",
+        "--config",
+        "features.apps=false",
+        "--config",
+        "features.plugins=false",
+        "--config",
+        "features.multi_agent=false",
+        "--output-schema",
+        "",
+        "--json",
+        "-",
+    ];
+    let schema_at = expected.len() - 3;
+    let canonical_workspace = fs::canonicalize(&workspace)?;
+    if args.len() != expected.len()
+        || !args
+            .iter()
+            .zip(expected)
+            .enumerate()
+            .all(|(index, (actual, expected))| match index {
+                6 => fs::canonicalize(actual).is_ok_and(|cwd| canonical_workspace == cwd),
+                index if index == schema_at => Path::new(actual).is_file(),
+                _ => actual == OsStr::new(expected),
+            })
     {
         return Err(io::Error::other(
-            "registered invocation arguments were not preserved",
+            "registered invocation arguments or working directory were not preserved",
         ));
     }
-    let matches_cwd = args.windows(2).any(|pair| {
-        pair[0].as_os_str() == OsStr::new("-C")
-            && fs::canonicalize(&pair[1]).ok() == fs::canonicalize(&workspace).ok()
-    });
-    if !matches_cwd
+    if std::env::var("REGISTERED_BRAIN_QUALIFICATION_SENTINEL").as_deref() != Ok("retained")
         || std::env::vars_os().any(|(key, _)| {
             let key = key.to_string_lossy().to_ascii_uppercase();
             key.starts_with("ORKWORKS_") || matches!(key.as_str(), "ENV" | "BASH_ENV")
         })
     {
         return Err(io::Error::other(
-            "registered invocation directory or scrubbed environment was not preserved",
+            "registered invocation scrubbed environment was not preserved",
         ));
     }
-    if io::copy(&mut io::stdin().lock(), &mut io::sink())? == 0 {
+    let mut prompt = String::new();
+    io::stdin().lock().read_to_string(&mut prompt)?;
+    if !prompt.starts_with("You are performing a read-only agent-readiness Brain analysis")
+        || !prompt.contains("## Brain Readiness Rubric")
+    {
         return Err(io::Error::other(
             "prepared prompt did not reach the registered fixture",
         ));

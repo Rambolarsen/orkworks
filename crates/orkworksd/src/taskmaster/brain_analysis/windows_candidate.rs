@@ -10,11 +10,12 @@ mod packaged;
 mod pipes;
 mod process;
 #[cfg(feature = "windows-brain-qualification")]
-pub(super) use packaged::{
-    registered_fixture_enabled, registered_fixture_launch, registered_fixture_selection,
+pub(crate) use packaged::{
+    registered_fixture_binding, registered_fixture_enabled, run_packaged_child,
+    start_packaged_fixture,
 };
 #[cfg(feature = "windows-brain-qualification")]
-pub(crate) use packaged::{run_packaged_child, start_packaged_fixture};
+pub(super) use packaged::{registered_fixture_launch, registered_fixture_selection};
 use pipes::NativePipes;
 pub(super) use process::NativeLaunch;
 use process::NativeProcess;
@@ -54,8 +55,6 @@ pub(super) struct Hooks {
     pub(super) hold_job_query: Option<JobQueryGate>,
     pub(super) remaining_job_members: Option<oneshot::Sender<u32>>,
     pub(super) settled: Option<oneshot::Sender<(u32, u32)>>,
-    #[cfg(feature = "windows-brain-qualification")]
-    registered_trace: Option<packaged::RegisteredTrace>,
 }
 
 pub(super) struct JobQueryGate {
@@ -95,7 +94,7 @@ enum LaunchSource {
     #[cfg(test)]
     Override(FixtureLaunch),
     #[cfg(feature = "windows-brain-qualification")]
-    Prepared(Hooks),
+    Prepared(packaged::RegisteredTrace),
 }
 
 pub(super) struct Pending {
@@ -117,8 +116,11 @@ impl Pending {
     }
 
     #[cfg(feature = "windows-brain-qualification")]
-    pub(super) fn reserve_prepared(hooks: Hooks, timeout: Duration) -> std::io::Result<Self> {
-        Self::reserve_owner(LaunchSource::Prepared(hooks), timeout)
+    fn reserve_prepared(
+        trace: packaged::RegisteredTrace,
+        timeout: Duration,
+    ) -> std::io::Result<Self> {
+        Self::reserve_owner(LaunchSource::Prepared(trace), timeout)
     }
 
     fn reserve_owner(source: LaunchSource, timeout: Duration) -> std::io::Result<Self> {
@@ -165,11 +167,14 @@ fn execute(
     result: &oneshot::Sender<(CliOutcome, ActiveRunGuard)>,
     deadline: Instant,
 ) -> CliOutcome {
+    #[cfg(feature = "windows-brain-qualification")]
+    let mut registered_trace = None;
     let (launch, mut hooks) = match source {
         #[cfg(test)]
         LaunchSource::Override(FixtureLaunch { launch, hooks }) => (launch, hooks),
         #[cfg(feature = "windows-brain-qualification")]
-        LaunchSource::Prepared(hooks) => {
+        LaunchSource::Prepared(trace) => {
+            registered_trace = Some(trace);
             let command = &work.prepared.command;
             let Some(cwd) = command.get_current_dir() else {
                 return CliOutcome::Failed(
@@ -187,7 +192,7 @@ fn execute(
                     })
                     .collect(),
             };
-            (launch, hooks)
+            (launch, Hooks::default())
         }
     };
     if launch.program != work.executable.launch_executable() {
@@ -301,7 +306,17 @@ fn execute(
         Err(reason) => Some(CliOutcome::BlockedPrivacy(reason)),
     };
     if let Some(child) = child {
-        settle(child, pipes, active, result, deadline, failure, hooks)
+        settle(
+            child,
+            pipes,
+            active,
+            result,
+            deadline,
+            failure,
+            hooks,
+            #[cfg(feature = "windows-brain-qualification")]
+            registered_trace,
+        )
     } else {
         failure.expect("a successful start must own the native child")
     }
@@ -321,6 +336,7 @@ fn native_failure(operation: &str, error: std::io::Error) -> CliOutcome {
     CliOutcome::Failed(format!("Failed to {operation}: {error}"))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn settle(
     mut child: NativeProcess,
     mut pipes: NativePipes,
@@ -329,6 +345,9 @@ fn settle(
     deadline: Instant,
     mut failure: Option<CliOutcome>,
     mut hooks: Hooks,
+    #[cfg(feature = "windows-brain-qualification")] mut registered_trace: Option<
+        packaged::RegisteredTrace,
+    >,
 ) -> CliOutcome {
     let mut exit_code = None;
     let mut output = None;
@@ -374,8 +393,7 @@ fn settle(
         let mut job_count = None;
         if exit_code.is_some() {
             #[cfg(feature = "windows-brain-qualification")]
-            let query_withheld = hooks
-                .registered_trace
+            let query_withheld = registered_trace
                 .as_ref()
                 .is_some_and(|trace| trace.withhold_query());
             #[cfg(not(feature = "windows-brain-qualification"))]
@@ -466,12 +484,8 @@ fn settle(
                 }
             });
             #[cfg(feature = "windows-brain-qualification")]
-            if let Some(trace) = hooks.registered_trace.take() {
-                trace.record_settlement(
-                    exit_code,
-                    descendant_observed,
-                    !matches!(&outcome, CliOutcome::Completed { .. }),
-                );
+            if let Some(trace) = registered_trace.take() {
+                trace.record_settlement(exit_code, descendant_observed, &outcome);
             }
             if let Some(settled) = hooks.settled.take() {
                 let _ = settled.send((exit_code, 0));
