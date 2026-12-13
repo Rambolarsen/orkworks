@@ -1,5 +1,6 @@
-//! Direct format-7 proof for the four immutable preparation inserts. The
-//! qualified owner must independently derive the other effects of the same
+//! Direct format-7 proof for immutable preparation inserts and fresh
+//! assignment balances at attachment. The qualified owner
+//! must independently derive the other effects of the same
 //! transaction, including controls, summary and accounting. Neither the
 //! manifest itself nor a caller may supply that expected set.
 use super::{commit, domain, exact, ResearchPreparation};
@@ -9,6 +10,14 @@ use std::collections::BTreeMap;
 
 const ROW_DOMAIN: &str = "orkworks.hierarchy-storage-row.v7";
 const CHANGE_DOMAIN: &str = "orkworks.hierarchy-storage-change.v7";
+
+const ASSIGNMENT_RESOURCES: [&str; 5] = [
+    "assignment-record-bytes",
+    "evaluation-artifact-bytes",
+    "evaluation-artifact-read-bytes",
+    "reporting-receipt-bytes",
+    "result-payload-bytes",
+];
 
 impl ResearchPreparation {
     pub(super) fn matches_proof(&self) -> bool {
@@ -35,15 +44,27 @@ impl ResearchPreparation {
     }
 
     fn matches_changes(&self, changes: &[Value]) -> Option<()> {
-        if changes.len() > 4096
-            || self.peer_changes.is_empty()
-            || changes.len().checked_sub(4)? != self.peer_changes.len()
-        {
+        if changes.len() > 4096 || self.peer_changes.is_empty() {
             return None;
+        }
+        let inserts = self.inserts()?;
+        if changes.len().checked_sub(inserts.len())? != self.peer_changes.len() {
+            return None;
+        }
+        // The ten shared balances already exist. This command must never
+        // initialize or rewrite them. Other accounting effects remain peers.
+        for peer in &self.peer_changes {
+            if peer["table"] == "quota_usage" {
+                let key = &peer["key"];
+                if !matches!(key["owner"]["kind"].as_str()?, "run" | "workspace")
+                    || ASSIGNMENT_RESOURCES.contains(&key["resource"].as_str()?)
+                {
+                    return None;
+                }
+            }
         }
         // Reconstruct the expected order. Never sort or deduplicate the proof.
         let mut expected = BTreeMap::new();
-        let inserts = self.inserts()?;
         for change in inserts.iter().chain(&self.peer_changes) {
             exact(change, "table key beforeDigest afterDigest").ok()?;
             let table = change["table"].as_str()?;
@@ -63,7 +84,7 @@ impl ResearchPreparation {
         expected.into_values().eq(changes).then_some(())
     }
 
-    fn inserts(&self) -> Option<[Value; 4]> {
+    fn inserts(&self) -> Option<Vec<Value>> {
         // Only the named outer links and linkage.preparationCommit are
         // excluded. matches() checks all those links against the original C.
         let mut lineage = self.lineage.clone();
@@ -73,7 +94,7 @@ impl ResearchPreparation {
         let mut authorization = self.authorization.clone();
         authorization.as_object_mut()?.remove("lastCommit")?;
         let object = &self.authorization["body"]["intent"]["producerSource"];
-        Some([
+        let mut inserts = vec![
             insertion("ordinary_child_lineage", &self.frozen, lineage)?,
             insertion(
                 "research_attachments",
@@ -90,7 +111,17 @@ impl ResearchPreparation {
                 &self.frozen,
                 authorization,
             )?,
-        ])
+        ];
+        // Rebuild the original inserts, never today's mutable counters.
+        for resource in ASSIGNMENT_RESOURCES {
+            let key = json!({"owner":{"kind":"assignment","assignmentIdentity":self.frozen},"resource":resource});
+            inserts.push(insertion(
+                "quota_usage",
+                &key,
+                json!({"used":"0","reserved":"0"}),
+            )?);
+        }
+        Some(inserts)
     }
 }
 
