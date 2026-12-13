@@ -34,7 +34,13 @@ export default function SessionJumpPicker({ sessions, recentIds, harnesses, filt
   const highlighted = candidates.find(session => session.id === highlightedId) ?? candidates[0] ?? null;
   useEffect(() => inputRef.current?.focus(), []);
   useEffect(() => {
-    if (highlighted) document.getElementById(`session-jump-${highlighted.id}`)?.scrollIntoView({ block: "nearest" });
+    if (!highlighted) return;
+    const row = document.getElementById(`session-jump-${highlighted.id}`);
+    const results = row?.parentElement;
+    if (!row || !results) return;
+
+    // Nearest-edge scrolling can hide the title when the whole row cannot fit.
+    row.scrollIntoView({ block: row.offsetHeight > results.clientHeight ? "start" : "nearest" });
   }, [highlighted?.id]);
   return <ModalBackdrop className="session-jump-backdrop" labelledBy="session-jump-title" dismissOnBackdrop onCancel={onClose}>
     <div className="session-jump-dialog"

@@ -1050,6 +1050,27 @@ if (process.versions.electron) {
           'the complete search placeholder fits inside the narrow field at 200% zoom');
         assert.equal(narrowPlaceholder.text, 'Title, branch, or worktree');
         await captureReplay('jump-picker-narrow');
+        await evaluate(`fixture.setSessionOverrides({ coding: {
+          branch: "feature/refresh-workspace-history-after-identity-change",
+          worktreeBinding: { root: "/tmp/orkworks-refresh-workspace-history-after-identity-change", commonDir: "/tmp/repo/.git" },
+        } })`);
+        await waitFor('document.querySelector("#session-jump-coding .session-jump-location")');
+        assert.ok(await evaluate('document.getElementById("session-jump-coding").offsetHeight > document.getElementById("session-jump-results").clientHeight'),
+          'the first result is taller than the narrow results viewport');
+        await key('ArrowDown');
+        await waitFor('document.querySelector("#session-jump-other")?.getAttribute("aria-selected")==="true" && document.getElementById("session-jump-results").scrollTop > 0');
+        await key('ArrowUp');
+        await waitFor('document.querySelector("#session-jump-coding")?.getAttribute("aria-selected")==="true"');
+        await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+        assert.ok(await evaluate(`(() => {
+          const viewport = document.getElementById("session-jump-results").getBoundingClientRect();
+          const title = document.querySelector("#session-jump-coding .session-jump-title").getBoundingClientRect();
+          return title.top >= viewport.top - 1 && title.bottom <= viewport.bottom + 1;
+        })()`), 'Arrow Up scrolls the tall highlighted result’s title fully into view');
+        assert.equal(await evaluate('document.activeElement?.getAttribute("aria-label")'), 'Search sessions');
+        await captureReplay('jump-picker-narrow-tall-title');
+        await evaluate('fixture.setSessionOverrides({})');
+        await waitFor('!document.querySelector("#session-jump-coding .session-jump-location")');
         win.webContents.setZoomFactor(1);
         await win.setContentSize(1280,700);
         // Wait for the committed wide layout and attempt focus on its real, connected
