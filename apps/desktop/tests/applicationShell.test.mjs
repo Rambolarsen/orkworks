@@ -2366,7 +2366,7 @@ if (process.versions.electron) {
         };
         await win.setContentSize(483,265);
         await waitFor('document.querySelector(".shell-layout").dataset.mode==="compact"');
-        await evaluate('document.getElementById("root").style.paddingTop="38px";fixture.vscodeInstalled=true;fixture.nativeUnavailable=true;fixture.setSessionState({label:"Inspect a long session title while keeping all navigation controls"})');
+        await evaluate('document.getElementById("root").style.paddingTop="38px";fixture.vscodeInstalled=true;fixture.nativeUnavailable=true;fixture.setSessionState({cwd:"/tmp/available-vscode",label:"Inspect a long session title while keeping all navigation controls"})');
         await evaluate('const b=document.querySelector("[data-session-app-trigger]");b.focus();b.click()');
         await waitFor('document.querySelector("[data-session-app-vscode]")');
         await reachable('.session-app-popover','[data-session-app-vscode]','[data-session-app-trigger]');
