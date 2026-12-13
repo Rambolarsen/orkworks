@@ -80,12 +80,15 @@ pub(crate) const HISTORY_CURSOR_MAX_BYTES: usize = 2 * 1024;
 pub(crate) const HISTORY_PAGE_MAX_BYTES: usize = 256 * 1024;
 
 pub(crate) const SESSION_SUMMARY_MAX_BYTES: usize = 8 * 1024;
+const LIVE_RESPONSE_ENVELOPE_BYTES: usize = 16 * 1024;
 pub(crate) const LIVE_RESPONSE_MAX_BYTES: usize = 32 * 1024 * 1024;
+pub(crate) const LIVE_RESPONSE_MAX_ROWS: usize =
+    (LIVE_RESPONSE_MAX_BYTES - LIVE_RESPONSE_ENVELOPE_BYTES) / SESSION_SUMMARY_MAX_BYTES;
 
 pub(crate) fn live_response_byte_bound(count: usize) -> usize {
     count
         .saturating_mul(SESSION_SUMMARY_MAX_BYTES)
-        .saturating_add(16 * 1024)
+        .saturating_add(LIVE_RESPONSE_ENVELOPE_BYTES)
 }
 
 #[derive(Debug, serde::Serialize)]

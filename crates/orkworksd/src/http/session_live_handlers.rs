@@ -5,7 +5,7 @@
 use crate::{
     session_archive::is_valid_session_id,
     session_store::{
-        live_response_byte_bound, SessionStore, StoreError, Summary, LIVE_RESPONSE_MAX_BYTES,
+        SessionStore, StoreError, Summary, LIVE_RESPONSE_MAX_BYTES, LIVE_RESPONSE_MAX_ROWS,
         SESSION_SUMMARY_MAX_BYTES,
     },
 };
@@ -52,13 +52,11 @@ struct LiveResponse {
 
 impl LiveSnapshot {
     async fn encode(&self) -> Result<Bytes, StoreError> {
-        let count = self.sessions.len();
-        let byte_bound = live_response_byte_bound(count);
-        if byte_bound > LIVE_RESPONSE_MAX_BYTES {
+        if self.sessions.len() > LIVE_RESPONSE_MAX_ROWS {
             return Err(StoreError::TooLarge);
         }
-        let mut ids = Vec::with_capacity(count);
-        let mut unique_ids = HashSet::with_capacity(count);
+        let mut ids = Vec::new();
+        let mut unique_ids = HashSet::new();
         for session in &self.sessions {
             if !is_valid_session_id(&session.id) || !unique_ids.insert(session.id.as_str()) {
                 return Err(StoreError::Conflict);
@@ -67,22 +65,18 @@ impl LiveSnapshot {
         }
 
         self.store
-            .encode_live(ids, |summaries| self.encode_rows(summaries, byte_bound))
+            .encode_live(ids, |summaries| self.encode_rows(summaries))
             .await
             .map(Bytes::from_owner)
     }
 
-    fn encode_rows(
-        &self,
-        summaries: Vec<Summary>,
-        byte_bound: usize,
-    ) -> Result<Vec<u8>, StoreError> {
+    fn encode_rows(&self, summaries: Vec<Summary>) -> Result<Vec<u8>, StoreError> {
         let count = self.sessions.len();
         if summaries.len() != count {
             return Err(StoreError::Conflict);
         }
         let mut encoded_len = br#"{"rows":[]}"#.len() + count.saturating_sub(1);
-        let mut rows = Vec::with_capacity(count);
+        let mut rows = Vec::new();
         for (summary, captured) in summaries.into_iter().zip(&self.sessions) {
             if summary.id != captured.id || summary.created_at != captured.created_at {
                 return Err(StoreError::Conflict);
@@ -104,10 +98,13 @@ impl LiveSnapshot {
                 .cmp(&a.summary.recency)
                 .then_with(|| b.summary.id.cmp(&a.summary.id))
         });
-        if encoded_len > byte_bound {
+        if encoded_len > LIVE_RESPONSE_MAX_BYTES {
             return Err(StoreError::TooLarge);
         }
-        let mut bytes = Vec::with_capacity(encoded_len);
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(encoded_len)
+            .map_err(|_| StoreError::TooLarge)?;
         serde_json::to_writer(&mut bytes, &LiveResponse { rows })?;
         Ok(bytes)
     }
