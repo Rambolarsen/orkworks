@@ -2,24 +2,26 @@ use crate::process_job::ProcessJob;
 use std::cmp::Ordering;
 use std::ffi::{OsStr, OsString};
 use std::io;
+use std::marker::PhantomData;
 use std::mem::{size_of, size_of_val};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{
-    GetHandleInformation, ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER, HANDLE_FLAG_INHERIT,
-    WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    DuplicateHandle, GetHandleInformation, DUPLICATE_SAME_ACCESS, ERROR_ACCESS_DENIED,
+    ERROR_INSUFFICIENT_BUFFER, HANDLE_FLAG_INHERIT, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Globalization::{
     CompareStringOrdinal, CSTR_EQUAL, CSTR_GREATER_THAN, CSTR_LESS_THAN,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
+    CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess, GetExitCodeProcess,
     InitializeProcThreadAttributeList, ResumeThread, TerminateProcess, UpdateProcThreadAttribute,
     WaitForSingleObject, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
     EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
-    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+    PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, STARTF_USESTDHANDLES, STARTUPINFOEXW,
 };
 
 pub(in super::super) struct NativeLaunch {
@@ -36,77 +38,90 @@ struct Leader {
 
 pub(super) struct NativeProcess {
     leader: Option<Leader>,
+    helper: Option<Leader>,
+    isolated: bool,
     job: ProcessJob,
     assigned: bool,
     resume_attempted: bool,
 }
 
 impl NativeProcess {
-    pub(super) fn create(launch: &NativeLaunch, stdio: [&OwnedHandle; 3]) -> io::Result<Self> {
-        if !launch.program.is_absolute()
-            || !launch
-                .program
-                .extension()
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
-            || !launch.cwd.is_absolute()
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "expected an absolute executable and working directory",
-            ));
-        }
-        let mut program = wide(launch.program.as_os_str())?;
-        let mut command = command_line(&program, &launch.args)?;
-        program.push(0);
-        let mut cwd = wide(launch.cwd.as_os_str())?;
-        cwd.push(0);
-        let environment = environment_block(&launch.env)?;
-        let [stdin, stdout, stderr] = stdio.map(AsRawHandle::as_raw_handle);
-        let handles = [stdin, stdout, stderr];
-        let mut attributes = HandleList::new(&handles)?;
-        let mut startup = STARTUPINFOEXW::default();
-        startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
-        startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-        startup.StartupInfo.hStdInput = stdin;
-        startup.StartupInfo.hStdOutput = stdout;
-        startup.StartupInfo.hStdError = stderr;
-        startup.lpAttributeList = attributes.as_mut_ptr();
-
-        let job = ProcessJob::new()?;
-        let mut child = PROCESS_INFORMATION::default();
-        // SAFETY: all UTF-16 inputs are terminated, command is writable, and the
-        // live attribute list permits exactly the three owned standard handles.
-        // STARTUPINFOEXW starts with STARTUPINFOW and child is writable.
-        if unsafe {
-            CreateProcessW(
-                program.as_ptr(),
-                command.as_mut_ptr(),
-                null(),
-                null(),
-                1,
-                CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
-                environment.as_ptr().cast(),
-                cwd.as_ptr(),
-                std::ptr::from_ref(&startup).cast(),
-                &mut child,
-            )
-        } == 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: successful creation transfers both original kernel handles.
-        let leader = unsafe {
-            Leader {
-                process: OwnedHandle::from_raw_handle(child.hProcess),
-                thread: OwnedHandle::from_raw_handle(child.hThread),
-            }
-        };
+    pub(super) fn new() -> io::Result<Self> {
         Ok(Self {
-            leader: Some(leader),
-            job,
+            leader: None,
+            helper: None,
+            isolated: false,
+            job: ProcessJob::new()?,
             assigned: false,
             resume_attempted: false,
         })
+    }
+
+    pub(super) fn create(launch: &NativeLaunch, stdio: [&OwnedHandle; 3]) -> io::Result<Self> {
+        verify_inheritance(stdio, true)?;
+        let mut process = Self::new()?;
+        process.leader = Some(spawn_suspended(
+            launch,
+            Some(stdio.map(AsRawHandle::as_raw_handle)),
+            None,
+            None,
+        )?);
+        Ok(process)
+    }
+
+    pub(super) fn spawn_isolated(
+        &mut self,
+        launch: &NativeLaunch,
+        stdio: [&OwnedHandle; 3],
+        observe_suspended: impl FnOnce(&OwnedHandle, &OwnedHandle) -> io::Result<()>,
+    ) -> io::Result<()> {
+        assert!(!self.isolated && self.leader.is_none());
+        verify_inheritance(stdio, false)?;
+        self.isolated = true;
+        // Use the running test executable as a harmless image. The helper never resumes.
+        let helper_launch = NativeLaunch {
+            program: std::env::current_exe()?,
+            args: Vec::new(),
+            cwd: launch.cwd.clone(),
+            env: Vec::new(),
+        };
+        self.helper = Some(spawn_suspended(
+            &helper_launch,
+            None,
+            None,
+            Some(self.job.candidate_handle()),
+        )?);
+        let helper = &self.helper.as_ref().unwrap().process;
+        let parent = helper.as_raw_handle();
+        let [stdin, stdout, stderr] = stdio;
+        let handles = [
+            duplicate_into_helper(stdin, helper)?,
+            duplicate_into_helper(stdout, helper)?,
+            duplicate_into_helper(stderr, helper)?,
+        ];
+        self.leader = Some(spawn_suspended(launch, Some(handles), Some(parent), None)?);
+        let worker = &self.leader.as_ref().unwrap().process;
+        observe_suspended(helper, worker)?;
+        // The owner still retains the Job and both originals if either operation fails.
+        request_exit(helper)?;
+        if !wait_for_exit(helper, 1000)? {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "reap Brain candidate helper",
+            ));
+        }
+        self.helper = None;
+        Ok(())
+    }
+
+    pub(super) fn reap_helper(&mut self) -> io::Result<bool> {
+        if let Some(helper) = &self.helper {
+            if !wait_for_exit(&helper.process, 0)? {
+                return Ok(false);
+            }
+            self.helper = None;
+        }
+        Ok(true)
     }
 
     pub(super) fn assign_job(&mut self) -> io::Result<()> {
@@ -117,7 +132,11 @@ impl NativeProcess {
             .leader
             .as_ref()
             .ok_or_else(|| io::Error::other("candidate leader already closed"))?;
-        self.job.assign_suspended_for_candidate(&leader.process)?;
+        if self.isolated {
+            self.job.verify_candidate_membership(&leader.process)?;
+        } else {
+            self.job.assign_suspended_for_candidate(&leader.process)?;
+        }
         self.assigned = true;
         Ok(())
     }
@@ -152,42 +171,25 @@ impl NativeProcess {
     }
 
     pub(super) fn exit_code(&self) -> io::Result<Option<u32>> {
-        let process = self.handle();
-        // SAFETY: the candidate still owns this live process handle.
-        match unsafe { WaitForSingleObject(process, 0) } {
-            WAIT_TIMEOUT => Ok(None),
-            WAIT_FAILED => Err(io::Error::last_os_error()),
-            WAIT_OBJECT_0 => {
-                let mut code = 0;
-                // SAFETY: the original process handle is live and code is writable.
-                if unsafe { GetExitCodeProcess(process, &mut code) } == 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                Ok(Some(code))
-            }
-            _ => Err(io::Error::other("unexpected candidate leader wait result")),
+        let Some(leader) = &self.leader else {
+            return Ok(Some(1));
+        };
+        if !wait_for_exit(&leader.process, 0)? {
+            return Ok(None);
         }
+        let mut code = 0;
+        // SAFETY: the original process handle is live and code is writable.
+        if unsafe { GetExitCodeProcess(leader.process.as_raw_handle(), &mut code) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Some(code))
     }
 
     pub(super) fn terminate(&self) -> io::Result<()> {
-        if self.assigned {
-            return self.job.terminate();
-        }
-        let Some(leader) = &self.leader else {
-            return Ok(());
-        };
-        // SAFETY: this is the exact original candidate process handle.
-        if unsafe { TerminateProcess(leader.process.as_raw_handle(), 1) } != 0 {
-            return Ok(());
-        }
-        let error = io::Error::last_os_error();
-        // TerminateProcess can report access denied if the leader already exited.
-        if error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32)
-            && matches!(self.exit_code(), Ok(Some(_)))
-        {
-            return Ok(());
-        }
-        Err(error)
+        let leader = self.leader.as_ref().filter(|_| !self.assigned);
+        let leader_result = leader.map_or(Ok(()), |leader| request_exit(&leader.process));
+        let job_result = self.job.terminate();
+        leader_result.and(job_result)
     }
 
     /// Close both original handles after the owner has observed leader exit.
@@ -210,42 +212,162 @@ impl Drop for NativeProcess {
     }
 }
 
+fn verify_inheritance(stdio: [&OwnedHandle; 3], inheritable: bool) -> io::Result<()> {
+    for handle in stdio {
+        let mut flags = 0;
+        // SAFETY: the borrowed handle is live and flags is writable.
+        if unsafe { GetHandleInformation(handle.as_raw_handle(), &mut flags) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if (flags & HANDLE_FLAG_INHERIT != 0) != inheritable {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "unexpected pipe inheritability",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn duplicate_into_helper(source: &OwnedHandle, helper: &OwnedHandle) -> io::Result<RawHandle> {
+    let mut remote = null_mut();
+    // SAFETY: both borrowed handles are live. The duplicate belongs to the
+    // helper's handle table and stays there until that process is terminated.
+    if unsafe {
+        DuplicateHandle(
+            GetCurrentProcess(),
+            source.as_raw_handle(),
+            helper.as_raw_handle(),
+            &mut remote,
+            0,
+            1,
+            DUPLICATE_SAME_ACCESS,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(remote)
+}
+
+fn request_exit(process: &OwnedHandle) -> io::Result<()> {
+    // SAFETY: this is the exact original process handle.
+    if unsafe { TerminateProcess(process.as_raw_handle(), 1) } != 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) && wait_for_exit(process, 0)? {
+        return Ok(());
+    }
+    Err(error)
+}
+
+fn wait_for_exit(process: &OwnedHandle, timeout_ms: u32) -> io::Result<bool> {
+    // SAFETY: the original process handle is live for the wait.
+    match unsafe { WaitForSingleObject(process.as_raw_handle(), timeout_ms) } {
+        WAIT_TIMEOUT => Ok(false),
+        WAIT_FAILED => Err(io::Error::last_os_error()),
+        WAIT_OBJECT_0 => Ok(true),
+        _ => Err(io::Error::other("unexpected candidate process wait result")),
+    }
+}
+
+fn spawn_suspended(
+    launch: &NativeLaunch,
+    stdio: Option<[RawHandle; 3]>,
+    parent: Option<RawHandle>,
+    job: Option<RawHandle>,
+) -> io::Result<Leader> {
+    if !launch.program.is_absolute()
+        || !launch
+            .program
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
+        || !launch.cwd.is_absolute()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected an absolute executable and working directory",
+        ));
+    }
+    let mut program = wide(launch.program.as_os_str())?;
+    let mut command = command_line(&program, &launch.args)?;
+    program.push(0);
+    let mut cwd = wide(launch.cwd.as_os_str())?;
+    cwd.push(0);
+    let environment = environment_block(&launch.env)?;
+    let jobs = job.map(|job| [job]);
+    let count =
+        u32::from(stdio.is_some()) + u32::from(parent.is_some()) + u32::from(jobs.is_some());
+    let mut attributes = LaunchAttributes::new(count)?;
+    let mut startup = STARTUPINFOEXW::default();
+    startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+    if let Some(handles @ [stdin, stdout, stderr]) = stdio.as_ref() {
+        if stdin == stdout || stdin == stderr || stdout == stderr {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected distinct standard handles",
+            ));
+        }
+        attributes.add(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles)?;
+        startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        startup.StartupInfo.hStdInput = *stdin;
+        startup.StartupInfo.hStdOutput = *stdout;
+        startup.StartupInfo.hStdError = *stderr;
+    }
+    if let Some(parent) = &parent {
+        attributes.add(PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, parent)?;
+    }
+    if let Some(jobs) = &jobs {
+        attributes.add(PROC_THREAD_ATTRIBUTE_JOB_LIST, jobs)?;
+    }
+    startup.lpAttributeList = attributes.as_mut_ptr();
+
+    let mut child = PROCESS_INFORMATION::default();
+    // SAFETY: launch buffers and attribute values outlive CreateProcessW.
+    // The command line is writable and child receives the original handles.
+    if unsafe {
+        CreateProcessW(
+            program.as_ptr(),
+            command.as_mut_ptr(),
+            null(),
+            null(),
+            stdio.is_some().into(),
+            CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
+            environment.as_ptr().cast(),
+            cwd.as_ptr(),
+            std::ptr::from_ref(&startup).cast(),
+            &mut child,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: successful creation transfers both original kernel handles.
+    Ok(unsafe {
+        Leader {
+            process: OwnedHandle::from_raw_handle(child.hProcess),
+            thread: OwnedHandle::from_raw_handle(child.hThread),
+        }
+    })
+}
+
 #[derive(Clone, Copy)]
 #[repr(align(16))]
 struct AttributeStorage {
     _bytes: [u8; 16],
 }
 
-struct HandleList<'a> {
+struct LaunchAttributes<'a> {
     storage: Vec<AttributeStorage>,
-    _handles: &'a [RawHandle; 3],
+    _values: PhantomData<&'a RawHandle>,
 }
 
-impl<'a> HandleList<'a> {
-    fn new(handles: &'a [RawHandle; 3]) -> io::Result<Self> {
-        if handles[0] == handles[1] || handles[0] == handles[2] || handles[1] == handles[2] {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "expected distinct candidate standard handles",
-            ));
-        }
-        for &handle in handles {
-            let mut flags = 0;
-            // SAFETY: the supplied handle is borrowed from OwnedHandle; flags is writable.
-            if unsafe { GetHandleInformation(handle, &mut flags) } == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            if flags & HANDLE_FLAG_INHERIT == 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "candidate standard handle is not inheritable",
-                ));
-            }
-        }
-
+impl<'a> LaunchAttributes<'a> {
+    fn new(count: u32) -> io::Result<Self> {
         let mut size = 0;
-        // SAFETY: a null attribute list requests the required size for one attribute.
-        let result = unsafe { InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut size) };
+        // SAFETY: a null attribute list requests the size for count attributes.
+        let result = unsafe { InitializeProcThreadAttributeList(null_mut(), count, 0, &mut size) };
         let error = io::Error::last_os_error();
         if result != 0
             || size == 0
@@ -257,33 +379,37 @@ impl<'a> HandleList<'a> {
             AttributeStorage { _bytes: [0; 16] };
             size.div_ceil(size_of::<AttributeStorage>())
         ];
-        // SAFETY: storage has Windows x64 heap alignment and at least the requested size.
+        // SAFETY: the storage has Windows x64 heap alignment and at least the requested size.
         if unsafe {
-            InitializeProcThreadAttributeList(storage.as_mut_ptr().cast(), 1, 0, &mut size)
+            InitializeProcThreadAttributeList(storage.as_mut_ptr().cast(), count, 0, &mut size)
         } == 0
         {
             return Err(io::Error::last_os_error());
         }
-        let mut list = Self {
+        Ok(Self {
             storage,
-            _handles: handles,
-        };
-        // SAFETY: the list is initialized, and the handle-array borrow outlives it.
+            _values: PhantomData,
+        })
+    }
+
+    fn add<T>(&mut self, attribute: u32, value: &'a T) -> io::Result<()> {
+        // SAFETY: this list is initialized; callers supply the correctly typed
+        // value for each attribute. The borrowed value outlives this list.
         if unsafe {
             UpdateProcThreadAttribute(
-                list.as_mut_ptr(),
+                self.as_mut_ptr(),
                 0,
-                PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
-                handles.as_ptr().cast(),
-                size_of_val(handles),
+                attribute as usize,
+                std::ptr::from_ref(value).cast(),
+                size_of_val(value),
                 null_mut(),
-                null(),
+                null_mut(),
             )
         } == 0
         {
             return Err(io::Error::last_os_error());
         }
-        Ok(list)
+        Ok(())
     }
 
     fn as_mut_ptr(&mut self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
@@ -291,9 +417,9 @@ impl<'a> HandleList<'a> {
     }
 }
 
-impl Drop for HandleList<'_> {
+impl Drop for LaunchAttributes<'_> {
     fn drop(&mut self) {
-        // SAFETY: the allocation holds a successfully initialized attribute list.
+        // SAFETY: this allocation holds a successfully initialized attribute list.
         unsafe { DeleteProcThreadAttributeList(self.as_mut_ptr()) };
     }
 }

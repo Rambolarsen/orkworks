@@ -46,11 +46,34 @@ impl NativePipes {
         stdout_limit: usize,
         stderr_limit: usize,
     ) -> io::Result<Self> {
-        let (stdin, child_stdin) = pipe(PIPE_ACCESS_OUTBOUND, GENERIC_READ)?;
-        let (stdout, child_stdout) =
-            pipe(PIPE_ACCESS_INBOUND, GENERIC_WRITE | FILE_READ_ATTRIBUTES)?;
-        let (stderr, child_stderr) =
-            pipe(PIPE_ACCESS_INBOUND, GENERIC_WRITE | FILE_READ_ATTRIBUTES)?;
+        Self::with_child_inheritance(input, stdout_limit, stderr_limit, true)
+    }
+
+    pub(super) fn new_isolated(
+        input: Vec<u8>,
+        stdout_limit: usize,
+        stderr_limit: usize,
+    ) -> io::Result<Self> {
+        Self::with_child_inheritance(input, stdout_limit, stderr_limit, false)
+    }
+
+    fn with_child_inheritance(
+        input: Vec<u8>,
+        stdout_limit: usize,
+        stderr_limit: usize,
+        inheritable: bool,
+    ) -> io::Result<Self> {
+        let (stdin, child_stdin) = pipe(PIPE_ACCESS_OUTBOUND, GENERIC_READ, inheritable)?;
+        let (stdout, child_stdout) = pipe(
+            PIPE_ACCESS_INBOUND,
+            GENERIC_WRITE | FILE_READ_ATTRIBUTES,
+            inheritable,
+        )?;
+        let (stderr, child_stderr) = pipe(
+            PIPE_ACCESS_INBOUND,
+            GENERIC_WRITE | FILE_READ_ATTRIBUTES,
+            inheritable,
+        )?;
         Ok(Self {
             child_ends: Some([child_stdin, child_stdout, child_stderr]),
             stdin: Some(stdin),
@@ -183,7 +206,7 @@ fn peer_closed(error: &io::Error) -> bool {
     )
 }
 
-fn pipe(access: u32, child_access: u32) -> io::Result<(PipeIo, OwnedHandle)> {
+fn pipe(access: u32, child_access: u32, inheritable: bool) -> io::Result<(PipeIo, OwnedHandle)> {
     let name: Vec<u16> = format!(r"\\.\pipe\orkworks-brain-fixture-{}", uuid::Uuid::new_v4())
         .encode_utf16()
         .chain(Some(0))
@@ -210,7 +233,7 @@ fn pipe(access: u32, child_access: u32) -> io::Result<(PipeIo, OwnedHandle)> {
     let attributes = SECURITY_ATTRIBUTES {
         nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
         lpSecurityDescriptor: ptr::null_mut(),
-        bInheritHandle: 1,
+        bInheritHandle: inheritable.into(),
     };
     // SAFETY: name and attributes are valid for the call. Opening the one
     // available client endpoint establishes the connection. The pairing does
@@ -591,5 +614,219 @@ mod tests {
                 .map(|count| (count == 0).then_some(()))
         })
         .unwrap();
+    }
+
+    fn fixture_launch(root: &Path) -> NativeLaunch {
+        let program = std::env::current_exe().unwrap();
+        let mut command = Command::new(&program);
+        crate::providers::set_inference_environment(&mut command);
+        command.env(SENTINEL_ROOT, root);
+        NativeLaunch {
+            program,
+            args: ["--exact", INHERITANCE_SENTINEL].map(Into::into).into(),
+            cwd: root.to_path_buf(),
+            env: command
+                .get_envs()
+                .filter_map(|(key, value)| value.map(|value| (key.to_owned(), value.to_owned())))
+                .collect(),
+        }
+    }
+
+    fn unrelated_sentinel(root: &Path) -> io::Result<ReapSentinel> {
+        let mut command = Command::new(std::env::current_exe()?);
+        crate::providers::set_inference_environment(&mut command);
+        command
+            .args(["--exact", INHERITANCE_SENTINEL])
+            .env(SENTINEL_ROOT, root)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map(ReapSentinel)
+    }
+
+    #[test]
+    #[ignore = "requires the isolated serialized Windows candidate suite"]
+    fn isolated_launch_reaches_eof_while_unrelated_child_lives() {
+        let root = tempfile::tempdir().unwrap();
+        let unrelated = tempfile::tempdir().unwrap();
+        let mut pipes = NativePipes::new_isolated(Vec::new(), 4096, 4096).unwrap();
+        let mut owner = NativeProcess::new().unwrap();
+        let mut sentinel = None;
+        owner
+            .spawn_isolated(
+                &fixture_launch(root.path()),
+                pipes.child_handles(),
+                |_, _| {
+                    sentinel = Some(unrelated_sentinel(unrelated.path())?);
+                    wait_for_sentinel(unrelated.path());
+                    Ok(())
+                },
+            )
+            .unwrap();
+        let mut sentinel = sentinel.unwrap();
+        pipes.close_child_ends();
+        owner.assign_job().unwrap();
+        owner.resume().unwrap();
+        wait_for_sentinel(root.path());
+        fs::write(root.path().join("release"), b"release").unwrap();
+        assert_eq!(until_ready(|| owner.exit_code()).unwrap(), 0);
+        owner.close_leader();
+        let (stdout, stderr) = until_ready(|| pipes.poll()).unwrap();
+        assert!(!stdout.is_empty());
+        assert!(stderr.is_empty());
+        assert_eq!(owner.active_processes().unwrap(), 0);
+        assert!(sentinel.0.try_wait().unwrap().is_none());
+        fs::write(unrelated.path().join("release"), b"release").unwrap();
+        assert!(until_ready(|| sentinel.0.try_wait()).unwrap().success());
+    }
+
+    #[test]
+    #[ignore = "requires the isolated serialized Windows candidate suite"]
+    fn isolated_launch_setup_failure_settles_owned_processes_and_pipes() {
+        let root = tempfile::tempdir().unwrap();
+        let mut pipes = NativePipes::new_isolated(Vec::new(), 4096, 4096).unwrap();
+        let mut owner = NativeProcess::new().unwrap();
+        let mut observed = None;
+        let error = owner
+            .spawn_isolated(
+                &fixture_launch(root.path()),
+                pipes.child_handles(),
+                |helper, worker| {
+                    observed = Some([helper.try_clone()?, worker.try_clone()?]);
+                    Err(io::Error::other("fixture refused after suspended creation"))
+                },
+            )
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "fixture refused after suspended creation"
+        );
+        pipes.close_child_ends();
+        assert_eq!(owner.active_processes().unwrap(), 2);
+        owner.terminate().unwrap();
+        for handle in &observed.unwrap() {
+            assert_signalled(handle);
+        }
+        assert!(until_ready(|| owner.exit_code()).unwrap() != 0);
+        owner.close_leader();
+        until_ready(|| owner.reap_helper().map(|done| done.then_some(()))).unwrap();
+        let (stdout, stderr) = until_ready(|| pipes.poll()).unwrap();
+        assert!(stdout.is_empty() && stderr.is_empty());
+        assert!(!root.path().join("ready").exists());
+        assert_eq!(owner.active_processes().unwrap(), 0);
+    }
+
+    fn assert_signalled(handle: &std::os::windows::io::OwnedHandle) {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::{
+            Foundation::WAIT_OBJECT_0, System::Threading::WaitForSingleObject,
+        };
+        // SAFETY: the borrowed original or duplicate is a live process handle.
+        assert_eq!(
+            unsafe { WaitForSingleObject(handle.as_raw_handle(), 5000) },
+            WAIT_OBJECT_0
+        );
+    }
+
+    const ISOLATION_OWNER: &str =
+        "taskmaster::brain_analysis::windows_candidate::pipes::tests::isolated_launch_owner_fixture";
+    const OWNER_ROOT: &str = "ORKWORKS_TEST_BRAIN_ISOLATION_OWNER";
+
+    #[test]
+    fn isolated_launch_owner_fixture() {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::Threading::GetProcessId;
+
+        let Some(root) = std::env::var_os(OWNER_ROOT).map(PathBuf::from) else {
+            return;
+        };
+        let pipes = NativePipes::new_isolated(Vec::new(), 4096, 4096).unwrap();
+        let mut owner = NativeProcess::new().unwrap();
+        let error = owner
+            .spawn_isolated(
+                &fixture_launch(&root),
+                pipes.child_handles(),
+                |helper, worker| {
+                    // SAFETY: both are the live original handles returned by CreateProcessW.
+                    let helper = unsafe { GetProcessId(helper.as_raw_handle()) };
+                    let worker = unsafe { GetProcessId(worker.as_raw_handle()) };
+                    assert!(helper != 0 && worker != 0 && helper != worker);
+                    fs::write(root.join("processes.pending"), format!("{helper} {worker}"))?;
+                    fs::rename(root.join("processes.pending"), root.join("processes"))?;
+                    // If the outer test fails before terminating us, normal unwinding
+                    // still closes the fixture Job and kills both suspended processes.
+                    thread::sleep(Duration::from_secs(25));
+                    Err(io::Error::other("owner fixture was not terminated"))
+                },
+            )
+            .unwrap_err();
+        panic!("{error}");
+    }
+
+    #[test]
+    #[ignore = "requires the isolated serialized Windows candidate suite"]
+    fn isolated_launch_job_closes_when_owner_is_terminated() {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::{
+            Foundation::WAIT_TIMEOUT,
+            Storage::FileSystem::SYNCHRONIZE,
+            System::Threading::{OpenProcess, WaitForSingleObject},
+        };
+
+        let root = tempfile::tempdir().unwrap();
+        let unrelated = tempfile::tempdir().unwrap();
+        let mut sentinel = unrelated_sentinel(unrelated.path()).unwrap();
+        wait_for_sentinel(unrelated.path());
+
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        crate::providers::set_inference_environment(&mut command);
+        let mut owner = ReapSentinel(
+            command
+                .args(["--exact", ISOLATION_OWNER])
+                .env(OWNER_ROOT, root.path())
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let processes = until_ready(|| match fs::read_to_string(root.path().join("processes")) {
+            Ok(contents) => Ok(Some(contents)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        })
+        .unwrap();
+        let (helper, worker) = processes.split_once(' ').unwrap();
+        let observed = [helper, worker].map(|pid| {
+            // SAFETY: request only wait access while the disposable owner still
+            // holds the original process handles, preventing PID reuse.
+            let process = unsafe { OpenProcess(SYNCHRONIZE, 0, pid.parse().unwrap()) };
+            assert!(
+                !process.is_null(),
+                "open fixture child: {}",
+                io::Error::last_os_error()
+            );
+            // SAFETY: successful OpenProcess transfers a kernel handle.
+            let handle = unsafe { OwnedHandle::from_raw_handle(process) };
+            // SAFETY: the borrowed process handle is live.
+            assert_eq!(
+                unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) },
+                WAIT_TIMEOUT
+            );
+            handle
+        });
+        assert!(owner.0.try_wait().unwrap().is_none());
+        assert!(!root.path().join("ready").exists());
+
+        owner.0.kill().unwrap();
+        assert!(!owner.0.wait().unwrap().success());
+        for handle in &observed {
+            assert_signalled(handle);
+        }
+        assert!(!root.path().join("ready").exists());
+        assert!(sentinel.0.try_wait().unwrap().is_none());
+        fs::write(unrelated.path().join("release"), b"release").unwrap();
+        assert!(until_ready(|| sentinel.0.try_wait()).unwrap().success());
     }
 }

@@ -724,6 +724,9 @@ jobs:
             "taskmaster::brain_analysis::tests::windows_candidate_fixtures::windows_candidate_stale_image_resume_and_wait_failures_settle",
             "taskmaster::brain_analysis::tests::windows_candidate_fixtures::windows_candidate_preserves_launch_inputs_and_refuses_breakaway",
             "taskmaster::brain_analysis::windows_candidate::pipes::tests::concurrent_launch_inheritance_is_visible_at_pipe_eof",
+            "taskmaster::brain_analysis::windows_candidate::pipes::tests::isolated_launch_reaches_eof_while_unrelated_child_lives",
+            "taskmaster::brain_analysis::windows_candidate::pipes::tests::isolated_launch_setup_failure_settles_owned_processes_and_pipes",
+            "taskmaster::brain_analysis::windows_candidate::pipes::tests::isolated_launch_job_closes_when_owner_is_terminated",
             "taskmaster::store::deletion_journal::retention_preview::windows_qualification_probe::windows_retention_preview_graph_writer_sharing_witness"
           )
           foreach ($test in $required) {
@@ -1043,7 +1046,7 @@ jobs:
         run: |
           cargo test --locked --release --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd taskmaster::brain_analysis::tests::windows_candidate_fixtures -- --include-ignored --test-threads=1 --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --release --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd taskmaster::brain_analysis::windows_candidate::pipes::tests::concurrent_launch_inheritance_is_visible_at_pipe_eof -- --exact --include-ignored --test-threads=1 --nocapture
+          cargo test --locked --release --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd taskmaster::brain_analysis::windows_candidate::pipes::tests:: -- --include-ignored --test-threads=1 --nocapture
 
       - name: Build desktop application
         working-directory: apps/desktop

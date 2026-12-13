@@ -503,3 +503,5 @@ Dated implementation plans; consult authoritative specs and issues for current s
 - [Complete verified indirect workflow improvements without PTY delivery](2026-12-10-indirect-recommendation-tie-off.md) — Bounded approved #3167 implementation plan.
 
 - [Brain report retention preview implementation](2026-12-10-brain-retention-preview.md) — Approved preview-only sidecar and Settings implementation for #2173; expiry and deletion remain gated.
+
+- [Brain Windows launch isolation qualification](2026-12-13-brain-windows-launch-isolation.md) — Approved test-only Windows x64 qualification for #2173.
