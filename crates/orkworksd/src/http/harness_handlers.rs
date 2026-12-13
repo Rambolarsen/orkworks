@@ -1228,16 +1228,57 @@ mod tests {
 
     #[tokio::test]
     async fn removing_a_profile_keeps_selection_and_cleans_its_shared_integration() {
-        let root = tempfile::tempdir().unwrap();
-        git2::Repository::init(root.path()).unwrap();
+        use crate::harness::definition::LaunchPatch;
+        use crate::test_support::{
+            isolated_git_fixture, test_app_state_with_workspace_and_harness_path,
+        };
+
+        let Some(home) = isolated_git_fixture::home(
+            "http::harness_handlers::tests::removing_a_profile_keeps_selection_and_cleans_its_shared_integration",
+            "orkworks-copilot-profile-",
+            "harness_handlers.rs",
+        )
+        .await
+        else {
+            return;
+        };
+        isolated_git_fixture::bind_installation_home(&home);
+        assert_eq!(
+            crate::harness_integration_application::reporter_assets()
+                .unwrap()
+                .stable_dir,
+            home.join(".orkworks/hook-scripts")
+        );
+
+        let root = home.join("workspace");
+        std::fs::create_dir(&root).unwrap();
+        git2::Repository::init(&root).unwrap();
         std::fs::write(
-            root.path().join(".gitignore"),
+            root.join(".gitignore"),
             ".github/copilot/settings.local.json\n",
         )
         .unwrap();
-        let home = tempfile::tempdir().unwrap();
-        let _fake_home = crate::test_support::FakeHome::set(home.path());
-        let state = crate::test_support::test_app_state_with_workspace(root.path());
+        let state = test_app_state_with_workspace_and_harness_path(
+            &root,
+            root.join("fixture-harnesses.json"),
+        );
+        // Group install and cleanup both probe the canonical Copilot definition.
+        let command = root.join("missing-fixture-copilot.exe");
+        assert!(command.is_absolute());
+        assert!(!command.try_exists().unwrap());
+        let command = command.to_str().unwrap();
+        state
+            .harness_store
+            .mutate(&state.harness_catalog, |document| {
+                let copilot = document.overrides.entry("copilot".into()).or_default();
+                copilot.launch = Some(LaunchPatch {
+                    command: Some(command.into()),
+                    ..Default::default()
+                });
+                Ok(())
+            })
+            .unwrap();
+
         let initial = json_body(list_harnesses(State(state.clone())).await.into_response()).await;
 
         let created = create_harness(
