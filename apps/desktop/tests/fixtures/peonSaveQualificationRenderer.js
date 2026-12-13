@@ -18,6 +18,19 @@ async function initialize() {
     result("restart", await previewAvailable());
     return;
   }
+  if (mode === "custody") {
+    await capture.select(target);
+    if (!await capture.arm()) throw new Error("Capture fixture unavailable");
+    const rows = JSON.parse(await capture.preview()).payload.preparedRows;
+    if (rows.length !== 1 || rows[0] !== "synthetic native Save ☃") {
+      throw new Error("Preview fixture packet mismatch");
+    }
+    status.textContent = rows[0];
+    await capture.discard();
+    status.textContent = "Discarded";
+    result("discarded", await previewAvailable());
+    return;
+  }
   status.textContent = "Ready";
   save.disabled = false;
 }
