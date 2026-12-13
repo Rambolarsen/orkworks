@@ -175,7 +175,8 @@ impl Command {
             // Canonical record plus JSON-escaped creation/session proof and decision.
             Self::Internal { .. } | Self::OwnedAttention { .. } => MAX_RECORD + 4096,
             Self::History(_) => 256 * 1024,
-            Self::Live(ids) => ids.len().saturating_mul(8192).saturating_add(16384),
+            // The indexed rows and their encoded copy can coexist during delivery.
+            Self::Live(ids) => live_response_byte_bound(ids.len()).saturating_mul(2),
             Self::Exists(ids) => ids.iter().map(|id| id.len() + 4).sum(),
             Self::Retention(..) => 256 * 1024,
             Self::Organization { .. } => 32,
@@ -329,6 +330,15 @@ struct Delivered {
     result: Result<Reply>,
     _permit: Reservation,
     resources: Option<RuntimeWriteResources>,
+}
+struct LiveResponseBytes {
+    bytes: Vec<u8>,
+    _permit: Reservation,
+}
+impl AsRef<[u8]> for LiveResponseBytes {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
+    }
 }
 struct Ticket {
     shared: std::sync::Weak<Shared>,
@@ -1006,11 +1016,23 @@ impl SessionStore {
             _ => Err(StoreError::Unavailable),
         }
     }
-    pub(crate) async fn live(&self, ids: Vec<String>) -> Result<Vec<Summary>> {
-        match self.request(Command::Live(ids)).await? {
-            Reply::Rows(value) => Ok(value),
-            _ => Err(StoreError::Unavailable),
+    pub(crate) async fn encode_live(
+        &self,
+        ids: Vec<String>,
+        encode: impl FnOnce(Vec<Summary>) -> Result<Vec<u8>>,
+    ) -> Result<impl AsRef<[u8]> + Send + 'static> {
+        let byte_bound = live_response_byte_bound(ids.len());
+        let Delivered {
+            result, _permit, ..
+        } = receive_delivery(self.submit(Command::Live(ids))?).await?;
+        let Reply::Rows(rows) = result? else {
+            return Err(StoreError::Unavailable);
+        };
+        let bytes = encode(rows)?;
+        if bytes.capacity() > byte_bound {
+            return Err(StoreError::TooLarge);
         }
+        Ok(LiveResponseBytes { bytes, _permit })
     }
     pub(crate) async fn exists(&self, ids: Vec<String>) -> Result<Vec<String>> {
         match self.request(Command::Exists(ids)).await? {
@@ -2406,6 +2428,40 @@ mod tests {
             .unwrap()
             .is_none());
     }
+    #[tokio::test]
+    async fn live_result_retains_its_admission_reservation() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::initialize(dir.path().into(), "/workspace".into())
+            .await
+            .unwrap();
+        let command = Command::Live(vec![]);
+        let budget = command.size().unwrap() + command.result_bound();
+        let response = store
+            .encode_live(vec![], |rows| {
+                assert!(rows.is_empty());
+                assert_eq!(store.shared.queue.lock().unwrap().bytes, budget);
+                Ok(b"[]".to_vec())
+            })
+            .await
+            .unwrap();
+        let body = axum::body::Bytes::from_owner(response);
+        let remaining = body.clone();
+        drop(body);
+        assert_eq!(store.shared.queue.lock().unwrap().bytes, budget);
+        assert_eq!(remaining.as_ref(), b"[]");
+        drop(remaining);
+        assert_eq!(store.shared.queue.lock().unwrap().bytes, 0);
+
+        assert!(matches!(
+            store
+                .encode_live(vec![], |_| Err(StoreError::Conflict))
+                .await,
+            Err(StoreError::Conflict)
+        ));
+        assert_eq!(store.shared.queue.lock().unwrap().bytes, 0);
+        store.close().await.unwrap();
+    }
+
     #[test]
     fn retention_reservation_covers_exact_json_escaped_identity_results() {
         let dir = tempfile::tempdir().unwrap();

@@ -286,7 +286,7 @@ impl Database {
             }
             let row = summary(row)?;
             let size = serde_json::to_vec(&row)?.len();
-            if size > 8192 {
+            if size > SESSION_SUMMARY_MAX_BYTES {
                 return Err(StoreError::TooLarge);
             }
             let size_with_separator = size + usize::from(!page.rows.is_empty());
@@ -326,7 +326,7 @@ impl Database {
         Ok(page)
     }
     pub(super) fn live(&self, ids: &[String]) -> Result<Vec<Summary>> {
-        if ids.len().saturating_mul(8192).saturating_add(16384) > 32 * 1024 * 1024 {
+        if live_response_byte_bound(ids.len()) > LIVE_RESPONSE_MAX_BYTES {
             return Err(StoreError::TooLarge);
         }
         let _budget = ReadBudget::new(&self.conn);
@@ -339,7 +339,7 @@ impl Database {
                 .query_row([id], summary)
                 .optional()?
                 .ok_or(StoreError::Missing)?;
-            if serde_json::to_vec(&row)?.len() > 8192 {
+            if serde_json::to_vec(&row)?.len() > SESSION_SUMMARY_MAX_BYTES {
                 return Err(StoreError::TooLarge);
             }
             result.push(row);
