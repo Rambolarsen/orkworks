@@ -460,7 +460,9 @@ pub(in crate::taskmaster) fn snapshots_for_assignment(
             "requirement sources",
         )?;
     }
-    let rubric = &b["rubric"];
+    validate_rubric(&b["rubric"])
+}
+pub(in crate::taskmaster) fn validate_rubric(rubric: &Value) -> Result<()> {
     exact(rubric, "id version dimensions evaluatorRole")?;
     id(&rubric["id"])?;
     number(&rubric["version"], 1, 2147483647)?;
