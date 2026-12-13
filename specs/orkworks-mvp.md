@@ -1406,6 +1406,36 @@ concrete user need after stabilizing existing functionality (owner decision,
 This removes unfinished UI; it does not change existing runtime state or
 persisted provider contracts.
 
+#### Coding tool allowance overview
+
+Status: approved product scope. Adapter qualification and implementation are
+tracked separately from the existing session usage-limit indicators.
+See the [scope request in #610](https://github.com/Rambolarsen/orkworks/issues/610#issuecomment-7679094744).
+
+Settings → Coding tools shows one usage row for each tool enabled in the
+selected workspace, including tools without a supported quota source. For
+each reported limit, show the remaining allowance in its reported unit, the
+window, the reset time when known, and when the reading last succeeded.
+Identify the models that share an allowance when the provider verifies their
+scope. An unknown reset time can coexist with a known remaining allowance.
+
+A **Refresh** button requests a new read from every supported enabled tool.
+Show progress and independent outcomes so one failed read leaves successful
+rows usable. After a failed read, the previous reading may remain visible
+with its timestamp and stale status. Show “Usage unavailable” when no
+reading is available. Apply results only to the tool configuration and
+account that produced them, including when either changes during refresh.
+
+Use documented, read-only integrations with verified account and limit
+scope. Qualify the Codex account rate-limit interface first, including its
+supported authentication modes. A session limit observation remains a
+session signal under the existing rules above. A reset time describes the
+reported window and does not establish that new allowance is available.
+
+The overview and refresh can ship independently of
+[Taskmaster’s quota-aware delegation](taskmaster.md#quota-aware-delegation).
+The standalone Capacity dashboard remains deferred.
+
 #### Recommendation Engine
 
 - optional brain-informed enrichment and background discovery, with independent
@@ -1593,6 +1623,8 @@ The standalone dashboard is deferred by the 2026-10-28 owner scope decision
 placeholder panel, navigation entry or dedicated shortcut. Preserve working
 session usage-limit awareness and provider availability behavior; improve
 existing functionality before reconsidering a capacity dashboard.
+The approved [coding tool allowance overview](#coding-tool-allowance-overview)
+belongs in Settings.
 
 ### Milestone 9 — Recommendation Engine
 

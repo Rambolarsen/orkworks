@@ -1550,6 +1550,31 @@ Example review preference order:
 
 The explanation must state meaningful trade-offs, such as using the same provider because the preferred reviewer is capped.
 
+### Quota-aware delegation
+
+Status: approved product scope under [#610](https://github.com/Rambolarsen/orkworks/issues/610#issuecomment-7679094744).
+The [coding tool allowance overview](orkworks-mvp.md#coding-tool-allowance-overview)
+and delegated-model selection consume the same verified quota observations.
+Runtime integration follows the ordinary-child orchestration capability and
+implementation gates.
+
+During plan preparation, first establish candidate eligibility using the
+configured role, verified capabilities, permitted profile, and task fit.
+Use remaining allowance and reset time as selection inputs among suitable
+candidates. Prefer sufficient allowance when it materially improves the
+choice and explain the trade-off in the plan. Keep the provider’s units and
+windows intact. Treat unavailable, stale, or mismatched readings as unknown.
+Apply a confirmed cap only to candidates verified to use the affected
+account and quota bucket. Models sharing a bucket draw from the same
+allowance.
+
+Revalidate the applicable quota observation at the existing launch boundary.
+If the approved model is confirmed capped, pause the affected launch and
+show the known reset time. The orchestrator may propose a suitable
+alternative as a new exact plan revision for approval. Refresh and reset
+times update planning evidence and carry no launch authority. All existing
+eligibility, grant, and exact-plan approval checks apply.
+
 ## Optional model assistance
 
 The accepted [brain-informed recommendation extension](taskmaster-knowledge.md)
