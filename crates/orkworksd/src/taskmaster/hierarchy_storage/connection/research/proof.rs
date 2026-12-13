@@ -1,0 +1,100 @@
+//! Direct format-7 proof for the four immutable preparation inserts. The
+//! qualified owner must independently derive the other effects of the same
+//! transaction, including controls, summary and accounting. Neither the
+//! manifest itself nor a caller may supply that expected set.
+use super::{commit, domain, exact, ResearchPreparation};
+use crate::taskmaster::root_bootstrap::wire::{canonical, decode, digest};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+
+const ROW_DOMAIN: &str = "orkworks.hierarchy-storage-row.v7";
+const CHANGE_DOMAIN: &str = "orkworks.hierarchy-storage-change.v7";
+
+impl ResearchPreparation {
+    pub(super) fn matches_proof(&self) -> bool {
+        let Ok(manifest) = decode(&self.manifest, 2 * 1024 * 1024) else {
+            return false;
+        };
+        let predecessor = &self.authorization["body"]["intent"]["expectedCommit"];
+        exact(&manifest, "schemaVersion workspaceId storageEpoch commitSequence predecessor commandKind claim changes").is_ok()
+            && manifest["schemaVersion"] == 7
+            && manifest["workspaceId"] == self.workspace_id
+            && manifest["storageEpoch"] == self.commit["storageEpoch"]
+            && manifest["commitSequence"] == self.commit["commitSequence"]
+            && manifest["commandKind"] == "research-source-attach"
+            && manifest["claim"].is_null()
+            && manifest["predecessor"] == *predecessor
+            && commit(predecessor).is_ok()
+            && predecessor["storageEpoch"] == self.commit["storageEpoch"]
+            && predecessor["commitSequence"].as_str()
+                .and_then(|s| s.parse::<u64>().ok())
+                .and_then(|n| n.checked_add(1))
+                .is_some_and(|n| self.commit["commitSequence"] == n.to_string())
+            && domain(CHANGE_DOMAIN, &manifest).is_ok_and(|hash| self.commit["changeDigest"] == hash)
+            && manifest["changes"].as_array().is_some_and(|changes| self.matches_changes(changes).is_some())
+    }
+
+    fn matches_changes(&self, changes: &[Value]) -> Option<()> {
+        if changes.len() > 4096
+            || self.peer_changes.is_empty()
+            || changes.len().checked_sub(4)? != self.peer_changes.len()
+        {
+            return None;
+        }
+        // Reconstruct the expected order. Never sort or deduplicate the proof.
+        let mut expected = BTreeMap::new();
+        let inserts = self.inserts()?;
+        for change in inserts.iter().chain(&self.peer_changes) {
+            exact(change, "table key beforeDigest afterDigest").ok()?;
+            let table = change["table"].as_str()?;
+            let before = &change["beforeDigest"];
+            let after = &change["afterDigest"];
+            if before == after
+                || (!before.is_null() && digest(before).is_err())
+                || (!after.is_null() && digest(after).is_err())
+            {
+                return None;
+            }
+            let key = (table, canonical(&change["key"]).ok()?);
+            if expected.insert(key, change).is_some() {
+                return None;
+            }
+        }
+        expected.into_values().eq(changes).then_some(())
+    }
+
+    fn inserts(&self) -> Option<[Value; 4]> {
+        // Only the named outer links and linkage.preparationCommit are
+        // excluded. matches() checks all those links against the original C.
+        let mut lineage = self.lineage.clone();
+        lineage["linkage"]
+            .as_object_mut()?
+            .remove("preparationCommit")?;
+        let mut authorization = self.authorization.clone();
+        authorization.as_object_mut()?.remove("lastCommit")?;
+        let object = &self.authorization["body"]["intent"]["producerSource"];
+        Some([
+            insertion("ordinary_child_lineage", &self.frozen, lineage)?,
+            insertion(
+                "research_attachments",
+                &self.frozen["childSessionId"],
+                json!({"schemaVersion":1,"body":self.attachment}),
+            )?,
+            insertion(
+                "research_objects",
+                &object["key"],
+                json!({"body":self.source,"digest":object["digest"]}),
+            )?,
+            insertion(
+                "research_preparation_authorizations",
+                &self.frozen,
+                authorization,
+            )?,
+        ])
+    }
+}
+
+fn insertion(table: &str, key: &Value, body: Value) -> Option<Value> {
+    let hash = domain(ROW_DOMAIN, &json!({"table":table,"key":key,"body":body})).ok()?;
+    Some(json!({"table":table,"key":key,"beforeDigest":null,"afterDigest":hash}))
+}
