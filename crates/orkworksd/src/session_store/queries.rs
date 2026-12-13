@@ -13,6 +13,8 @@ pub(crate) struct HistoryQuery {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Cursor {
     epoch: String,
+    #[serde(default)]
+    instance: String,
     workspace: String,
     generation: i64,
     digest: String,
@@ -175,6 +177,7 @@ impl Database {
         if let Some(c) = &query.cursor {
             if serde_json::to_vec(c)?.len() > 2048
                 || c.epoch != epoch
+                || c.instance != self.history_cursor_instance
                 || c.workspace != workspace
                 || c.generation != generation
                 || c.digest != digest
@@ -241,6 +244,7 @@ impl Database {
             let last = page.rows.last().ok_or(StoreError::TooLarge)?;
             page.cursor = Some(Cursor {
                 epoch,
+                instance: self.history_cursor_instance.clone(),
                 workspace,
                 generation,
                 digest,
@@ -627,6 +631,49 @@ mod tests {
         let plan:String=db.conn.query_row("EXPLAIN QUERY PLAN SELECT id FROM sessions WHERE deleted=0 AND state='closed' ORDER BY recency DESC,id DESC LIMIT 100",[],|r|r.get(3)).unwrap();
         assert!(plan.contains("history_state"), "{plan}");
     }
+    #[test]
+    fn history_cursor_expires_after_reopening_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v1.sqlite");
+        let query = |cursor| HistoryQuery {
+            limit: Some(1),
+            cursor,
+            ..Default::default()
+        };
+
+        let mut db = Database::create(&path, "/workspace").unwrap();
+        for id in ["a", "b"] {
+            db.insert(closed_document(id)).unwrap();
+        }
+        let epoch = db.opening_identity().unwrap();
+        let first = db.history(query(None)).unwrap();
+        assert!(first.has_more);
+        let older = db.history(query(first.cursor.clone())).unwrap();
+        assert_eq!(older.rows[0].id, "a");
+        drop(db);
+
+        let reopened = Database::open(&path, "/workspace").unwrap();
+        assert_eq!(reopened.opening_identity().unwrap(), epoch);
+        let fresh = reopened.history(query(None)).unwrap();
+        assert_eq!(fresh.generation, first.generation);
+        assert!(matches!(
+            reopened.history(query(first.cursor)),
+            Err(StoreError::Conflict)
+        ));
+        let mut old_format = serde_json::to_value(&fresh.cursor).unwrap();
+        old_format.as_object_mut().unwrap().remove("instance");
+        let old_format = serde_json::from_value(old_format).unwrap();
+        assert!(matches!(
+            reopened.history(query(Some(old_format))),
+            Err(StoreError::Conflict)
+        ));
+        let encoded = serde_json::to_string(&fresh.cursor).unwrap();
+        let fresh_cursor = serde_json::from_str(&encoded).unwrap();
+        let older = reopened.history(query(fresh_cursor)).unwrap();
+        assert_eq!(older.rows[0].id, "a");
+        assert!(!older.has_more);
+    }
+
     #[test]
     fn metadata_search_is_literal_bounded_and_transactionally_current() {
         let dir = tempfile::tempdir().unwrap();
