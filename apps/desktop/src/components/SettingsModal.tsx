@@ -6,8 +6,19 @@ import { formatHotkeyLabel } from "../hotkeyLabel";
 import type { AppearanceSettings, AppSettings, DebugSettings, HotkeySettings, ResolvedTheme, RetentionSettings } from "../appSettingsTypes";
 import { getCurrentResolvedAppearance, normalizeAppearanceSettings, previewAppearance, resolveAppearance, subscribeAppearance } from "../theme";
 import { normalizeProviderSettings, type ProviderDefinition, type ProviderId, type ProviderSettings, type PeonSelection, type PeonAppliedState, type PeonProviderVerificationResponse } from "../providerTypes";
-import type { ProviderRuntimeResponse } from "../api";
-import { duplicateHarness, stripDerivedHarnessFields, type HarnessConfigEntry, type HarnessEditorMode, type HarnessListResponse, type HarnessMutationResponse } from "../api";
+import { duplicateHarness, stripDerivedHarnessFields, type ProviderRuntimeResponse, type HarnessConfigEntry, type HarnessEditorMode, type HarnessListResponse, type HarnessMutationResponse } from "../api";
+import {
+  appliedPeonLabel,
+  boundRetentionDays,
+  optimisticTheme,
+  parseRetentionDays,
+  peonFeedback,
+  providerVerifyIdleLabel,
+  toolSelectionFeedback,
+  updateChannelLabel,
+  updateStatusText,
+  verifyElapsedSuffix,
+} from "../settingsPresentation";
 import HarnessConfigEditor from "./HarnessConfigEditor";
 import type { HarnessConfig, HarnessEditorMetadata, IntegrationStatus, IntegrationStatusResult } from "../harnessTypes";
 import {
@@ -126,7 +137,7 @@ function editableHarnessDefinition(harness: HarnessConfigEntry): unknown {
   return stripDerivedHarnessFields(harness);
 }
 
-export default function SettingsModal({ initialSection = "tools", initialSettings, currentWorkspacePath, updateStatus, updateCurrentVersion, updateChannel, onCheckForUpdates, onDownloadUpdate, harnesses, documentRevision, onRefreshHarnesses, activeHarnessIds, providerRuntime, onSectionChange, onClose, onSaved, onSaveActiveHarnesses, onSaveDesktopSessionNotifications }: SettingsModalProps) {
+export default function SettingsModal({ initialSection = "tools", initialSettings, currentWorkspacePath, updateStatus, updateCurrentVersion, updateChannel, onCheckForUpdates, onDownloadUpdate, harnesses, documentRevision, onRefreshHarnesses, activeHarnessIds, providerRuntime, onSectionChange, onClose, onSaved, onSaveActiveHarnesses, onSaveDesktopSessionNotifications }: Readonly<SettingsModalProps>) {
   const savedSettingsRef = useRef<AppSettings>(clone(initialSettings));
   const [recoveryBusy, setRecoveryBusy] = useState(false);
   const [recoveryError, setRecoveryError] = useState<string | null>(null);
@@ -527,13 +538,9 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
     const request = sectionSaves.current.appearance.begin();
     // In Electron, nativeTheme.themeSource overrides matchMedia, so when switching
     // to "system" keep the current resolved theme optimistically until main responds.
-    const optimisticTheme: ResolvedTheme = next.mode === "light"
-      ? "light"
-      : next.mode === "dark"
-        ? "dark"
-        : getCurrentResolvedAppearance().resolvedTheme;
+    const optimisticResolved: ResolvedTheme = optimisticTheme(next.mode, getCurrentResolvedAppearance().resolvedTheme);
     setAppearanceSaveStatus("Saving appearance settings…");
-    const finishPreview = previewAppearance({ ...next, resolvedTheme: optimisticTheme });
+    const finishPreview = previewAppearance({ ...next, resolvedTheme: optimisticResolved });
     try {
       const saveFn = window.orkworks.saveAppearance;
       if (!saveFn) {
@@ -547,10 +554,10 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
         return;
       }
       const result = await saveFn(next);
-      if (!result || !result.ok) throw new Error("save rejected");
+      if (!result?.ok) throw new Error("save rejected");
       const persisted = normalizeAppearanceSettings(result.settings.appearance ?? next);
       request.commit(() => mergeSavedSettings({ appearance: clone(persisted) }));
-      const resolved = result.resolved ?? { ...persisted, resolvedTheme: optimisticTheme };
+      const resolved = result.resolved ?? { ...persisted, resolvedTheme: optimisticResolved };
       finishPreview(resolved);
       if (!request.isCurrent()) return;
       setAppearanceSaveStatus("Saved");
@@ -763,9 +770,7 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
     || savedPeonSelection.model !== currentPeonSelection.model
     || savedPeonSelection.reasoningEffort !== currentPeonSelection.reasoningEffort
     || (currentPeonSelection.provider === "ollama" && savedPeonSelection.ollamaBaseUrl !== currentPeonSelection.ollamaBaseUrl);
-  const providerFeedback = peonApplyMatches ? "Applied; save to persist"
-    : peonDirty ? "Unsaved Peon selection — Apply before Save."
-    : providerSaveStatus === "Saved" ? "Saved" : "No unsaved Peon selection changes.";
+  const providerFeedback = peonFeedback({ applyMatches: peonApplyMatches, dirty: peonDirty, saveStatus: providerSaveStatus });
   const peonOperationStatus = providerSaveStatus === "Saved" ? null : providerSaveStatus;
   const peonModelOptions = peonVerification?.modelOptions
     ?? (peonVerification?.models ?? []).map((id) => ({ id, displayName: id, reasoningEfforts: [], defaultReasoningEffort: null }));
@@ -1179,10 +1184,7 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
                       Save applies drafts, runs pending cleanup, and retries integrations that need attention.
                     </p>
                     <p className="settings-save-feedback" role="status">
-                      {toolSave?.kind === "tool" ? "Saving selection and checking integration…"
-                        : toolSave?.kind === "modal" ? "Saving coding tool selection…"
-                        : toolsDirty ? "Unsaved coding tool selection — Save to persist."
-                        : "Coding tool selection saved."}
+                      {toolSelectionFeedback(toolSave?.kind, toolsDirty)}
                     </p>
                     <div className="settings-subsection-actions">
                       <Button
@@ -1301,7 +1303,7 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
                       setPeonLocallyApplied(false);
                       scheduleVerifyPeonSelection(next);
                     }} placeholder="http://127.0.0.1:11434" />}
-                    <div role="status" aria-live="polite" className="provider-verify-status">{peonBusy ? <><span className="provider-verify-spinner" aria-hidden="true" />{peonOperationStatus ?? "Verifying provider…"}<span aria-hidden="true">{peonBusyElapsedSeconds > 0 ? ` ${peonBusyElapsedSeconds}s elapsed` : ""}{peonBusyElapsedSeconds >= 15 ? " — can take up to a minute" : ""}</span></> : peonVerification?.ok ? "Provider verified." : peonError ? "Provider not verified." : "Choose a provider to verify it."}</div>
+                    <div role="status" aria-live="polite" className="provider-verify-status">{peonBusy ? <><span className="provider-verify-spinner" aria-hidden="true" />{peonOperationStatus ?? "Verifying provider…"}<span aria-hidden="true">{verifyElapsedSuffix(peonBusyElapsedSeconds)}</span></> : providerVerifyIdleLabel({ verified: !!peonVerification?.ok, failed: !!peonError })}</div>
                     {peonError && <p role="alert" className="provider-verify-status">{peonError}</p>}
                     <Button variant="secondary" size="sm" disabled={peonBusy} onClick={() => scheduleVerifyPeonSelection(peonSelection, true)}>Refresh models</Button>
                     <label className="provider-label" htmlFor="peon-model">Peon model</label>
@@ -1322,7 +1324,7 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
                     {manualModelOverride && <input className="provider-model-select" type="text" aria-label="Peon model name" value={peonSelection.model} onChange={(event) => { setPeonSelection({ ...peonSelection, model: event.target.value }); editPeonModel(); }} placeholder="Enter model name" />}
                     <datalist id="peon-selected-models">{peonModelOptions.map((model) => <option key={model.id} value={model.id} />)}</datalist>
                     <div className="provider-label">Applied Peon configuration</div>
-                    <div role="status">{peonApplied?.provider ? `${peonApplied.provider} · ${peonApplied.model ?? "Codex default"}${peonApplied.reasoningEffort ? ` · ${peonApplied.reasoningEffort}` : ""}${peonApplied.ollamaBaseUrl ? ` · ${peonApplied.ollamaBaseUrl}` : ""}` : "No staged configuration applied."}</div>
+                    <div role="status">{appliedPeonLabel(peonApplied)}</div>
                     {peonVerification?.catalogStale && <div className="provider-verify-status">Using the last known model catalog from {peonVerification.catalogObservedAt ? new Date(peonVerification.catalogObservedAt).toLocaleString() : "an earlier check"}; refresh when the coding tool is updated.</div>}
                     {peonVerification?.ok && peonVerification.capabilities.modelDiscovery && peonVerification.models.length === 0 && <div className="provider-verify-status">Live model discovery is unavailable. You can use the coding tool’s default model or enter one manually.</div>}
                     <Button variant="secondary" size="sm" disabled={peonBusy || !peonVerification?.ok || ((peonSelection.provider !== "codex" || manualModelOverride) && !peonSelection.model.trim())} onClick={() => void applyPeonSelection()}>Apply</Button>
@@ -1408,17 +1410,16 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
                           setRetentionInputs((current) => ({ ...current, autoArchiveAfterDays: "" }));
                           return;
                         }
-                        const v = parseInt(e.target.value, 10);
-                        if (!Number.isNaN(v)) {
-                          const bounded = Math.max(0, Math.min(999, v));
+                        const v = parseRetentionDays(e.target.value);
+                        if (v !== null) {
+                          const bounded = boundRetentionDays(v);
                           retentionRef.current = { ...retentionRef.current, version: 2, autoArchiveAfterDays: bounded };
                           setRetention(retentionRef.current);
                           setRetentionInputs((current) => ({ ...current, autoArchiveAfterDays: bounded }));
                         }
                       }}
                       onBlur={(e) => {
-                        const v = parseInt(e.target.value, 10);
-                        const bounded = Number.isNaN(v) ? 0 : Math.max(0, Math.min(999, v));
+                        const bounded = boundRetentionDays(parseRetentionDays(e.target.value));
                         void saveRetention({
                           ...retentionRef.current,
                           version: 2,
@@ -1464,17 +1465,16 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
                           setRetentionInputs((current) => ({ ...current, deleteArchivedAfterDays: "" }));
                           return;
                         }
-                        const v = parseInt(e.target.value, 10);
-                        if (!Number.isNaN(v)) {
-                          const bounded = Math.max(0, Math.min(999, v));
+                        const v = parseRetentionDays(e.target.value);
+                        if (v !== null) {
+                          const bounded = boundRetentionDays(v);
                           retentionRef.current = { ...retentionRef.current, version: 2, deleteArchivedAfterDays: bounded };
                           setRetention(retentionRef.current);
                           setRetentionInputs((current) => ({ ...current, deleteArchivedAfterDays: bounded }));
                         }
                       }}
                       onBlur={(e) => {
-                        const v = parseInt(e.target.value, 10);
-                        const bounded = Number.isNaN(v) ? 0 : Math.max(0, Math.min(999, v));
+                        const bounded = boundRetentionDays(parseRetentionDays(e.target.value));
                         void saveRetention({
                           ...retentionRef.current,
                           version: 2,
@@ -1512,31 +1512,15 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
   );
 }
 
-function UpdatesSection({ status, currentVersion, channel, onCheck, onDownload }: {
+function UpdatesSection({ status, currentVersion, channel, onCheck, onDownload }: Readonly<{
   status: UpdateStatus | null;
   currentVersion: string | null;
   channel: "latest" | "nightly" | null;
   onCheck: () => void;
   onDownload: () => void;
-}) {
+}>) {
   const candidate = status && "candidate" in status ? status.candidate : undefined;
-  const statusText = !status ? "Loading update status..." : (() => {
-    switch (status.state) {
-      case "unavailable": return status.reason === "development"
-        ? "Updates are unavailable in development builds."
-        : status.reason === "unsupported-platform"
-          ? "Updates are unavailable on this platform."
-          : "Updates are unavailable for this version.";
-      case "never-checked": return "Updates have not been checked yet.";
-      case "checking": return "Checking for updates...";
-      case "up-to-date": return "OrkWorks is up-to-date.";
-      case "available": return "An update is available.";
-      case "downloading": return "Downloading update...";
-      case "downloaded": return "Update downloaded. Install the signed release manually.";
-      case "installing": return "Installing update...";
-      case "error": return `Update ${status.operation} failed.`;
-    }
-  })();
+  const statusText = updateStatusText(status);
 
   return (
     <div className="settings-section">
@@ -1546,7 +1530,7 @@ function UpdatesSection({ status, currentVersion, channel, onCheck, onDownload }
 
       <dl className="updates-details">
         <div><dt>Current version</dt><dd>{currentVersion ?? "Unavailable"}</dd></div>
-        <div><dt>Channel</dt><dd>{channel === "latest" ? "Stable" : channel === "nightly" ? "Nightly" : "Unavailable"}</dd></div>
+        <div><dt>Channel</dt><dd>{updateChannelLabel(channel)}</dd></div>
         {candidate && <div><dt>Available version</dt><dd>{candidate.identity.version}</dd></div>}
         {candidate && <div><dt>Release tag</dt><dd>{candidate.identity.tag}</dd></div>}
       </dl>

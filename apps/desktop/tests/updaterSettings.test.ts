@@ -6,8 +6,11 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import * as React from "react";
 import { ModuleKind, ScriptTarget, transpileModule } from "typescript";
+import { updateChannelLabel, updateStatusText } from "../src/settingsPresentation.ts";
 
 const settings = await readFile(new URL("../src/components/SettingsModal.tsx", import.meta.url), "utf8");
+// Status and channel wording lives in the pure presentation module.
+const presentation = await readFile(new URL("../src/settingsPresentation.ts", import.meta.url), "utf8");
 const app = await readFile(new URL("../src/App.tsx", import.meta.url), "utf8");
 const css = await readFile(new URL("../src/App.css", import.meta.url), "utf8");
 const require = createRequire(import.meta.url);
@@ -164,14 +167,14 @@ function navButton(tree: unknown, label: string) {
 
 test("Settings Updates renders every UpdateStatus state explicitly", () => {
   for (const state of ["unavailable", "never-checked", "checking", "up-to-date", "available", "downloading", "downloaded", "installing", "error"]) {
-    assert.match(settings, new RegExp(`case "${state}"`));
+    assert.match(presentation, new RegExp(`case "${state}"`));
   }
 });
 
 test("Settings Updates renders version, channel, candidate, notes, and download progress", () => {
   for (const field of [
     /Current version[\s\S]*currentVersion/,
-    /Channel[\s\S]*channel === "latest"[\s\S]*Stable[\s\S]*channel === "nightly"[\s\S]*Nightly/,
+    /Channel[\s\S]*updateChannelLabel\(channel\)/,
     /Available version[\s\S]*candidate\.identity\.version/,
     /Release tag[\s\S]*candidate\.identity\.tag/,
     /Release notes[\s\S]*candidate\.releaseNotes/,
@@ -179,6 +182,7 @@ test("Settings Updates renders version, channel, candidate, notes, and download 
   ]) {
     assert.match(settings, field);
   }
+  assert.match(presentation, /channel === "latest"[\s\S]*Stable[\s\S]*channel === "nightly"[\s\S]*Nightly/);
 });
 
 test("Settings Updates exposes only supported actions and disables busy actions", () => {
@@ -202,7 +206,7 @@ test("downloaded updates direct users to manual signed-release installation with
     compilerOptions: { target: ScriptTarget.ES2022, module: ModuleKind.CommonJS, jsx: 2 },
   }).outputText;
   const module = { exports: null as any };
-  new Function("module", "React", "Button", compiled)(module, React, "button");
+  new Function("module", "React", "Button", "updateStatusText", "updateChannelLabel", compiled)(module, React, "button", updateStatusText, updateChannelLabel);
   const tree = module.exports({
     status: { state: "downloaded", candidate: { identity: { version: "1.1.0", tag: "v1.1.0" } } },
     currentVersion: "1.0.0",
@@ -235,7 +239,7 @@ test("rendered update status strings have readable ellipses", () => {
     compilerOptions: { target: ScriptTarget.ES2022, module: ModuleKind.CommonJS, jsx: 2 },
   }).outputText;
   const module = { exports: null as any };
-  new Function("module", "React", "Button", compiled)(module, React, "button");
+  new Function("module", "React", "Button", "updateStatusText", "updateChannelLabel", compiled)(module, React, "button", updateStatusText, updateChannelLabel);
   for (const [state, expected] of [
     [null, "Loading update status..."],
     ["checking", "Checking for updates..."],
