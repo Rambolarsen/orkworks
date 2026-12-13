@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 // Bounded membership examples only. The qualified owners still have to
 // establish complete command effects and derive totals from retained sources.
 pub(super) fn attach_history(row: &mut ResearchPreparation) {
+    super::recount_tests::history(row);
     let workspace = json!({"kind":"workspace","workspaceId":row.workspace_id});
     let run = json!({"kind":"run","workspaceId":row.workspace_id,"runId":row.frozen["runId"]});
     let mut previous = Value::Null;
@@ -109,7 +110,7 @@ fn research_bridge_checks_shared_keys_values_and_links() {
 }
 
 // Both scopes have one consumed and one unconsumed receipt slot at H.
-fn charged() -> ResearchPreparation {
+pub(super) fn charged() -> ResearchPreparation {
     let mut row = fixture();
     let indices = [8, 3];
     let changes = indices.map(|i| {
@@ -142,10 +143,12 @@ fn charged() -> ResearchPreparation {
         );
     }
     bind_predecessor(&mut row, link);
+    super::recount_tests::slots(&mut row);
     row
 }
 
 fn bind_predecessor(row: &mut ResearchPreparation, link: Value) {
+    row.inventory.as_mut().unwrap().predecessor = link.clone();
     row.authorization["body"]["intent"]["expectedCommit"] = link;
     row.authorization["digest"] = json!(domain(
         "orkworks.research-preparation-authorization.v1",
@@ -233,4 +236,11 @@ fn research_bridge_rejects_relinked_shared_proofs() {
         bind_predecessor(&mut row, link);
         assert!(!accepted(&row), "mutation {i}");
     }
+}
+
+#[test]
+fn research_bridge_requires_retained_inventory_even_for_zero_balances() {
+    let mut row = fixture();
+    row.inventory = None;
+    assert!(!accepted(&row));
 }

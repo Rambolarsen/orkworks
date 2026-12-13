@@ -8,6 +8,9 @@ mod ledger_tests;
 mod proof;
 #[cfg(test)]
 mod proof_tests;
+mod recount;
+#[cfg(test)]
+mod recount_tests;
 
 use crate::taskmaster::child_sources::wire::{commit, domain, identity, reservation_ref};
 use crate::taskmaster::root_bootstrap::wire::{exact, id, number, sealed};
@@ -31,6 +34,7 @@ pub(crate) struct ResearchPreparation {
     // Never fill this from the retained manifest being checked.
     peer_changes: Vec<Value>,
     history: ledger::SharedHistory,
+    inventory: Option<recount::Inventory>,
     commit: Value,
     frozen: Value,
     // The two immutable keys and bodies have separate earlier commits.
@@ -258,6 +262,7 @@ mod tests {
             manifest: Vec::new(),
             peer_changes: Vec::new(),
             history: Default::default(),
+            inventory: None,
             adoption: Weak::new(),
             lease: Weak::new(),
             workspace_id: "workspace-1".into(),
