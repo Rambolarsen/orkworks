@@ -43,7 +43,8 @@ function makeSidecar(binary, graceful) {
       desktopToken = randomBytes(32).toString("hex");
       const env = { ...process.env, ORKWORKS_OPEN_PLAN_TOKEN: desktopToken, ORKWORKS_RENDERER_TOKEN: rendererToken };
       delete env.ELECTRON_RUN_AS_NODE;
-      const child = spawn(binary, [], { cwd, stdio: ["ignore", "pipe", "pipe"], env, windowsHide: true });
+      // Match the normal desktop main sidecar launch options.
+      const child = spawn(binary, [], { cwd, stdio: ["ignore", "pipe", "pipe"], env });
       children.add(child);
       child.on("exit", () => children.delete(child));
       child.stderr.on("data", (output) => process.stderr.write(output));
