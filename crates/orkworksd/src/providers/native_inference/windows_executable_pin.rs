@@ -288,7 +288,7 @@ impl RegisteredExecutablePin {
 pub(crate) struct RegisteredCodexBinding {
     pin: std::sync::Arc<RegisteredExecutablePin>,
     identity: String,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "windows-brain-qualification"))]
     fixture_current: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
 }
 pub(crate) enum InstalledCodexSelection {
@@ -316,7 +316,7 @@ impl RegisteredCodexBinding {
         Ok(Self {
             pin: std::sync::Arc::new(pin),
             identity: hex::encode(Sha256::digest(bytes)),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "windows-brain-qualification"))]
             fixture_current: None,
         })
     }
@@ -361,7 +361,7 @@ impl RegisteredCodexBinding {
         })
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "windows-brain-qualification"))]
     pub(crate) fn fixture_with_selection(
         path: &Path,
         current: impl Fn() -> bool + Send + Sync + 'static,
@@ -372,7 +372,7 @@ impl RegisteredCodexBinding {
     }
 
     pub(crate) fn is_current(&self) -> bool {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "windows-brain-qualification"))]
         if let Some(current) = &self.fixture_current {
             return current() && self.verify_pinned_source().is_ok();
         }

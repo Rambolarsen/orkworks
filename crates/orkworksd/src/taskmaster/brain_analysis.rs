@@ -41,7 +41,10 @@ mod windows_candidate;
     target_arch = "x86_64",
     feature = "windows-brain-qualification"
 ))]
-pub(crate) use windows_candidate::{run_packaged_child, start_packaged_fixture};
+pub(crate) use windows_candidate::{
+    registered_fixture_binding, registered_fixture_enabled, run_packaged_child,
+    start_packaged_fixture,
+};
 
 const DEFAULT_ANALYSIS_TIMEOUT: Duration = Duration::from_secs(180);
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
@@ -733,6 +736,14 @@ impl BrainAnalysisManager {
         &self,
         profile: NativeProfile,
     ) -> Result<ResolvedCliExecutable, String> {
+        #[cfg(all(
+            windows,
+            target_arch = "x86_64",
+            feature = "windows-brain-qualification"
+        ))]
+        if registered_fixture_enabled() {
+            return windows_candidate::registered_fixture_selection(profile);
+        }
         #[cfg(all(test, windows, target_arch = "x86_64"))]
         if profile == NativeProfile::Codex {
             if let Some(executable) = self.test_candidate_executable.lock().unwrap().clone() {
@@ -1171,6 +1182,37 @@ impl BrainAnalysisManager {
             None => None,
         };
 
+        #[cfg(all(
+            windows,
+            target_arch = "x86_64",
+            feature = "windows-brain-qualification"
+        ))]
+        let candidate = if registered_fixture_enabled() {
+            if privacy_admission.is_none() || executable.registered_codex.is_none() {
+                return blocked(unavailable(
+                    "Windows qualification requires registered privacy admission",
+                ));
+            }
+            match windows_candidate::registered_fixture_launch(
+                &workspace.workspace_path,
+                &config.model,
+                config.reasoning_effort.as_deref(),
+                self.timeout(),
+            ) {
+                Ok(owner) => Some(owner),
+                Err(error) => return blocked(unavailable(error.to_string())),
+            }
+        } else {
+            #[cfg(test)]
+            {
+                candidate
+            }
+            #[cfg(not(test))]
+            {
+                None
+            }
+        };
+
         let git_head = read_git_head(&workspace.workspace_path);
         let today_utc = utc_day_string();
         let store = BrainAnalysisStore::open(&workspace.metadata_root);
@@ -1344,7 +1386,11 @@ impl BrainAnalysisManager {
                 timeout,
                 #[cfg(test)]
                 test_publication,
-                #[cfg(all(test, windows, target_arch = "x86_64"))]
+                #[cfg(all(
+                    windows,
+                    target_arch = "x86_64",
+                    any(test, feature = "windows-brain-qualification")
+                ))]
                 candidate,
             )
             .await;
@@ -1445,9 +1491,12 @@ async fn run_brain_analysis_task(
     is_manual: bool,
     timeout: Duration,
     #[cfg(test)] test_publication: Option<TestPublicationPause>,
-    #[cfg(all(test, windows, target_arch = "x86_64"))] candidate: Option<
-        windows_candidate::Pending,
-    >,
+    #[cfg(all(
+        windows,
+        target_arch = "x86_64",
+        any(test, feature = "windows-brain-qualification")
+    ))]
+    candidate: Option<windows_candidate::Pending>,
 ) {
     let state = &custody.state;
     let active = &custody.active;
@@ -1492,7 +1541,11 @@ async fn run_brain_analysis_task(
             runtime_root: runtime_root.clone(),
             receipt: receipt.clone(),
         });
-    #[cfg(all(test, windows, target_arch = "x86_64"))]
+    #[cfg(all(
+        windows,
+        target_arch = "x86_64",
+        any(test, feature = "windows-brain-qualification")
+    ))]
     let (execution, custody) = if let Some(candidate) = candidate {
         let Some(privacy) = privacy_spawn else {
             return;
@@ -1509,7 +1562,11 @@ async fn run_brain_analysis_task(
             execute_cli_invocation(prepared, &executable, active, timeout, privacy_spawn).await;
         (execution, custody)
     };
-    #[cfg(not(all(test, windows, target_arch = "x86_64")))]
+    #[cfg(not(all(
+        windows,
+        target_arch = "x86_64",
+        any(test, feature = "windows-brain-qualification")
+    )))]
     let execution =
         execute_cli_invocation(prepared, &executable, active, timeout, privacy_spawn).await;
     let state = &custody.state;

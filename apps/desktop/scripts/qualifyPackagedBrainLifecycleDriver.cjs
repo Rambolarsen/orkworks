@@ -17,11 +17,13 @@ const { createUpdateService } = require(join(asar, "dist-electron", "updateServi
 const { DEFAULT_SETTINGS } = require(join(asar, "dist-electron", "settingsMemory.js"));
 const START = "/qualification/brain/start";
 const STOP = "/lifecycle/shutdown";
+const BRAIN = "/taskmaster/brain-analysis";
+const REGISTERED = "--windows-brain-registered-qualification";
 const children = new Set();
 
-async function request(port, route, token, desktop, body, signal = AbortSignal.timeout(12000)) {
+async function request(port, route, token, desktop, body, signal = AbortSignal.timeout(12000), method = "POST") {
   const response = await fetch("http://127.0.0.1:" + port + route, {
-    method: "POST",
+    method,
     headers: {
       [desktop ? "x-orkworks-open-plan-token" : "x-orkworks-renderer-token"]: token,
       "content-type": "application/json",
@@ -52,6 +54,11 @@ function makeSidecar(binary, graceful, args = []) {
     desktopToken = token;
     const env = { ...process.env, ORKWORKS_OPEN_PLAN_TOKEN: desktopToken, ORKWORKS_RENDERER_TOKEN: rendererToken };
     delete env.ELECTRON_RUN_AS_NODE;
+    if (args.includes(REGISTERED)) {
+      env.REGISTERED_BRAIN_QUALIFICATION_SENTINEL = "retained";
+      env.ORKWORKS_REGISTERED_BRAIN_SCRUB_SENTINEL = "removed";
+      env.BASH_ENV = "must-not-reach-the-fixture";
+    }
     child = spawn(binary, args, { cwd, stdio: ["ignore", "pipe", "pipe"], env });
     const owned = child;
     children.add(owned);
@@ -143,7 +150,9 @@ function makeSidecar(binary, graceful, args = []) {
         workspaceIdentity: toNamespacedPath(workspace),
       });
     },
-    desktop(route) { return request(port, route, desktopToken, true); },
+    desktop(route, body, method) {
+      return request(port, route, desktopToken, true, body, undefined, method);
+    },
     renderer(route) { return request(port, route, rendererToken, false); },
   };
 }
@@ -167,6 +176,11 @@ async function main() {
   assert.equal((await ordinary.desktop(START)).status, 404, "ordinary artifact must exclude fixture routes");
   assert.equal((await ordinary.desktop(STOP)).status, 404, "ordinary artifact must exclude the qualification stop route");
   await ordinary.lifecycle.stop();
+  const ordinaryDescendant = makeSidecar(ordinaryBinary, false, ["--windows-brain-qualification-descendant"]);
+  await ordinaryDescendant.lifecycle.start(a);
+  await ordinaryDescendant.lifecycle.stop();
+  assert.equal(fs.existsSync(join(a, ".brain-launch-qualification-descendant.json")), false);
+
 
   const happy = makeSidecar(qualificationBinary, true);
   await happy.open(a);
@@ -245,6 +259,9 @@ async function main() {
     /supervisor custody is missing/);
   assert.equal(withheld.spawnCount(), 0);
 
+  await closeChildren();
+  await exerciseRegisteredBrain();
+
   return {
     status: "passed",
     electron: process.versions.electron,
@@ -264,8 +281,115 @@ async function main() {
       timeoutClosesAdmission: true,
       forcedRecoveryRequiresNativeCustodyAndWorkspaceLease: true,
       missingNativeCustodyRefusesRecovery: true,
+      registeredInvocationSettlesPipesAndDescendants: true,
+      registeredCancellationRetainsNativeCustody: true,
+      registeredQueryFailureBlocksAdoptionAndShutdown: true,
     },
   };
+}
+
+async function configureRegisteredBrain(sidecar) {
+  const settingsRoute = "/settings/taskmaster";
+  const current = await sidecar.desktop(settingsRoute, undefined, "GET");
+  assert.equal(current.status, 200, current.text);
+  const settings = await sidecar.desktop(settingsRoute, {
+    ...current.json.settings,
+    selection: { provider: "codex", model: "gpt-5.4" },
+    backgroundBrainAnalysis: false,
+  });
+  assert.equal(settings.status, 200, settings.text);
+  const starter = JSON.parse(fs.readFileSync(join(process.resourcesPath, "knowledge", "starter.json"), "utf8"));
+  const knowledge = await sidecar.desktop(settingsRoute + "/knowledge", starter);
+  assert.equal(knowledge.status, 200, knowledge.text);
+}
+
+async function approveRegisteredBrain(sidecar) {
+  const review = await sidecar.desktop("/settings/privacy/taskmaster-disclosure/review", {
+    purpose: "taskmaster_manual",
+  });
+  assert.equal(review.status, 200, review.text);
+  const approved = await sidecar.desktop("/settings/privacy/authority", {
+    action: "approveTaskmasterManual",
+    expectedRevision: review.json.expectedRevision,
+    reviewToken: review.json.reviewToken,
+  });
+  assert.equal(approved.status, 200, approved.text);
+}
+
+async function exerciseRegisteredBrain() {
+  for (const mode of ["descendant", "cancel", "query"]) {
+    const requested = join(root, "Registered Brain qualification " + mode + " ø");
+    fs.mkdirSync(requested);
+    const workspace = fs.realpathSync.native(requested);
+    fs.writeFileSync(join(workspace, "AGENTS.md"), "# Disposable qualification workspace\n");
+    fs.writeFileSync(join(workspace, ".brain-launch-qualification-mode"), mode);
+    const sidecar = makeSidecar(qualificationBinary, true, [REGISTERED]);
+    await sidecar.lifecycle.start(workspace);
+    assert.equal((await sidecar.adopt(workspace)).status, 200);
+    await configureRegisteredBrain(sidecar);
+
+    const denied = await sidecar.desktop(BRAIN);
+    assert.equal(denied.status, 200, denied.text);
+    assert.notEqual(denied.json.outcome, "started");
+    assert.equal(fs.existsSync(join(workspace, ".brain-launch-qualification-started.json")), false);
+    const prior = await sidecar.desktop(BRAIN, undefined, "GET");
+    assert.equal(prior.status, 200, prior.text);
+    assert.equal(prior.json.run, undefined);
+
+    await approveRegisteredBrain(sidecar);
+    const started = await sidecar.desktop(BRAIN);
+    assert.equal(started.status, 200, started.text);
+    assert.equal(started.json.outcome, "started", started.text);
+    const child = await readRecoveryReceipt(join(workspace, ".brain-launch-qualification-started.json"));
+    assert.ok(child.pid > 0);
+    if (mode === "cancel") {
+      const cancelled = await sidecar.desktop(BRAIN + "/cancel");
+      assert.equal(cancelled.status, 200, cancelled.text);
+      assert.equal(cancelled.json.cancelled, true);
+    }
+    if (mode !== "descendant") {
+      await readRecoveryReceipt(join(workspace, ".brain-launch-qualification-query.json"));
+      assert.equal((await sidecar.adopt(workspace)).status, 409);
+      if (mode === "query") {
+        const stopped = await sidecar.desktop(STOP);
+        assert.equal(stopped.status, 409, stopped.text);
+        assert.equal(stopped.json.reason, "cleanup_timeout");
+      }
+      fs.writeFileSync(join(workspace, ".brain-launch-qualification-release"), "");
+    }
+    const evidence = await readRecoveryReceipt(join(workspace, ".brain-launch-qualification-settled.json"));
+    if (mode === "cancel") assert.notEqual(evidence.exitCode, 0);
+    else assert.equal(evidence.exitCode, 0);
+    assert.equal(evidence.activeJobMembers, 0);
+    assert.equal(evidence.pipesSettled, true);
+    assert.equal(evidence.helperSettled, true);
+    assert.equal(evidence.outcome, { descendant: "completed", cancel: "cancelled", query: "job_query_failed" }[mode]);
+    if (mode === "descendant") {
+      const descendant = await readRecoveryReceipt(join(workspace, ".brain-launch-qualification-descendant.json"));
+      assert.equal(evidence.descendantObserved, true);
+      assertReaped(descendant.pid);
+      const deadline = performance.now() + 8000;
+      for (;;) {
+        const status = await sidecar.desktop(BRAIN, undefined, "GET");
+        assert.equal(status.status, 200, status.text);
+        // A published snapshot can be observable before the publishing
+        // guard leaves the registry. Require both parts of the handoff.
+        if (status.json.latestSnapshot && status.json.run?.state === "succeeded") {
+          assert.equal(status.json.run.id, started.json.runId);
+          break;
+        }
+        assert.ok(performance.now() < deadline, status.text);
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+    }
+    assertReaped(child.pid);
+    if (mode !== "descendant") {
+      const status = await sidecar.desktop(BRAIN, undefined, "GET");
+      assert.equal(status.status, 200, status.text);
+      assert.equal(status.json.latestSnapshot, undefined);
+    }
+    await sidecar.lifecycle.stop();
+  }
 }
 
 async function installSyntheticUpdate(sidecar, workerPid) {

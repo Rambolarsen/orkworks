@@ -225,6 +225,48 @@ impl TaskmasterRuntime {
         workspace: &Path,
         snapshot: &mut EvaluationSnapshot,
     ) -> Result<(), ProviderBindError> {
+        self.bind_ready_evaluation_provider_using(
+            harnesses,
+            workspace,
+            snapshot,
+            Self::bind_evaluation_transport,
+        )
+    }
+
+    #[cfg(all(
+        windows,
+        target_arch = "x86_64",
+        feature = "windows-brain-qualification"
+    ))]
+    pub(crate) fn bind_ready_registered_brain_fixture(
+        &self,
+        harnesses: &HarnessStore,
+        workspace: &Path,
+        snapshot: &mut EvaluationSnapshot,
+    ) -> Result<(), ProviderBindError> {
+        self.bind_ready_evaluation_provider_using(
+            harnesses,
+            workspace,
+            snapshot,
+            |runtime, harnesses, workspace, snapshot, transport| {
+                runtime.bind_evaluation_transport_with_capture(
+                    harnesses,
+                    workspace,
+                    snapshot,
+                    transport,
+                    || crate::taskmaster::brain_analysis::registered_fixture_binding().map(Some),
+                )
+            },
+        )
+    }
+
+    fn bind_ready_evaluation_provider_using(
+        &self,
+        harnesses: &HarnessStore,
+        workspace: &Path,
+        snapshot: &mut EvaluationSnapshot,
+        bind: impl FnOnce(&Self, &HarnessStore, &Path, &mut EvaluationSnapshot, Transport) -> bool,
+    ) -> Result<(), ProviderBindError> {
         let trust = InferenceTrustStore::new(self.root.clone());
         let providers = provider_catalog::inspect(harnesses, Some(&trust))
             .map_err(|_| ProviderBindError::CatalogUnavailable)?;
@@ -241,7 +283,7 @@ impl TaskmasterRuntime {
             .find(|provider| provider.id == selection.provider)
             .map(|provider| provider.transport.clone())
             .ok_or(ProviderBindError::ProviderUnavailable)?;
-        if !self.bind_evaluation_transport(harnesses, workspace, snapshot, transport) {
+        if !bind(self, harnesses, workspace, snapshot, transport) {
             return Err(ProviderBindError::ProviderChanged);
         }
         Ok(())

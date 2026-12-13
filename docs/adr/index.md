@@ -200,3 +200,5 @@ Decision records and their original rationale and consequences.
 - [Qualify Windows Brain adoption and shutdown before activation](0136-windows-brain-lifecycle-qualification.md) — Release-excluded Windows package qualification for #2173.
 
 - [Coordinate Windows sidecar shutdown with Electron main](0137-windows-sidecar-coordinated-shutdown.md) — Generation-bound shutdown and a disposable forced-recovery witness for #2173.
+
+- [Qualify registered Windows Brain through normal admission](0138-windows-registered-brain-qualification.md) — Release-excluded Windows x64 launch and settlement qualification for #2173.
