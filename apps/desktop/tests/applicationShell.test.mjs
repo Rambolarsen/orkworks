@@ -1062,8 +1062,29 @@ if (process.versions.electron) {
           worktreeBinding: { root: "/tmp/orkworks-refresh-workspace-history-after-identity-change", commonDir: "/tmp/repo/.git" },
         } })`);
         await waitFor('document.querySelector("#session-jump-coding .session-jump-location")');
-        assert.ok(await evaluate('document.getElementById("session-jump-coding").offsetHeight > document.getElementById("session-jump-results").clientHeight'),
-          'the first result is taller than the narrow results viewport');
+        const firstResultFits = 'document.getElementById("session-jump-coding").offsetHeight <= document.getElementById("session-jump-results").clientHeight';
+        assert.ok(await evaluate(firstResultFits), 'the default location preview leaves room for a complete result');
+        const locationLines = await evaluate(`[...document.querySelectorAll("#session-jump-coding .session-jump-location > span")]
+          .map(line => ({ text: line.textContent, clipped: line.scrollWidth > line.clientWidth }))`);
+        assert.deepEqual(locationLines, [
+          { text: 'Branch: feature/refresh-workspace-history-after-identity-change', clipped: true },
+          { text: 'Worktree: orkworks-refresh-workspace-history-after-identity-change', clipped: true },
+        ]);
+        await captureReplay('jump-picker-narrow-location-preview');
+        const fullNamesButton = 'document.querySelector("button[aria-controls=session-jump-results]")';
+        const fullNamesPressed = fullNamesButton + '?.getAttribute("aria-pressed")';
+        assert.equal(await evaluate(fullNamesPressed), 'false');
+        const pressPickerKey = (keyCode, modifiers = []) => {
+          win.webContents.sendInputEvent({ type: 'keyDown', keyCode, modifiers });
+          win.webContents.sendInputEvent({ type: 'keyUp', keyCode, modifiers });
+        };
+        pressPickerKey('Tab', ['shift']);
+        await waitFor('document.activeElement === ' + fullNamesButton);
+        pressPickerKey('Space');
+        await waitFor(fullNamesPressed + ' === "true"');
+        assert.equal(await evaluate(firstResultFits), false, 'the expanded result is taller than the narrow results viewport');
+        pressPickerKey('Tab');
+        await waitFor('document.activeElement?.getAttribute("aria-label")==="Search sessions"');
         await key('ArrowDown');
         await waitFor('document.querySelector("#session-jump-other")?.getAttribute("aria-selected")==="true" && document.getElementById("session-jump-results").scrollTop > 0');
         await key('ArrowUp');
@@ -1076,8 +1097,15 @@ if (process.versions.electron) {
         })()`), 'Arrow Up scrolls the tall highlighted result’s title fully into view');
         assert.equal(await evaluate('document.activeElement?.getAttribute("aria-label")'), 'Search sessions');
         await captureReplay('jump-picker-narrow-tall-title');
+        pressPickerKey('Tab', ['shift']);
+        await waitFor('document.activeElement === ' + fullNamesButton);
+        pressPickerKey('Space');
+        await waitFor(fullNamesPressed + ' === "false"');
+        assert.ok(await evaluate(firstResultFits), 'the location can be collapsed from the keyboard');
         await evaluate('fixture.setSessionOverrides({})');
-        await waitFor('!document.querySelector("#session-jump-coding .session-jump-location")');
+        await waitFor('!' + fullNamesButton);
+        assert.equal(await evaluate('document.activeElement?.getAttribute("aria-label")'), 'Search sessions',
+          'focus returns to search when the focused toggle goes away');
         win.webContents.setZoomFactor(1);
         await win.setContentSize(1280,700);
         // Wait for the committed wide layout and attempt focus on its real, connected

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { SessionInfo } from "../api";
 import type { HarnessConfig } from "../harnessTypes";
 import type { formatHotkeyLabel } from "../hotkeyLabel";
@@ -24,7 +24,11 @@ interface Props {
 export default function SessionJumpPicker({ sessions, recentIds, harnesses, filter, shortcut, sourceStatus, onPick, onClose }: Props) {
   const [query, setQuery] = useState("");
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
+  const [locationDisplay, setLocationDisplay] = useState<"unavailable" | "preview" | "full">("unavailable");
+  const fullNames = locationDisplay === "full";
   const inputRef = useRef<HTMLInputElement>(null);
+  const fullNamesRef = useRef<HTMLButtonElement>(null);
+  const resultsRef = useRef<HTMLUListElement>(null);
   const candidates = jumpCandidates(sessions, query, recentIds);
   const scopeLabel = SESSION_LIST_FILTER_LABELS[filter];
   const sourceHint = sourceStatus === "partial" ? "The session list is incomplete."
@@ -33,6 +37,25 @@ export default function SessionJumpPicker({ sessions, recentIds, harnesses, filt
   const recent = new Set(recentIds);
   const highlighted = candidates.find(session => session.id === highlightedId) ?? candidates[0] ?? null;
   useEffect(() => inputRef.current?.focus(), []);
+  useLayoutEffect(() => {
+    const results = resultsRef.current;
+    if (!results) return;
+
+    const updateToggle = () => {
+      const lines = results.querySelectorAll<HTMLElement>(".session-jump-location > span");
+      // Keep the collapse control while any location is shown in full.
+      if (fullNames && lines.length > 0) return;
+
+      const clipped = Array.from(lines).some(line => line.scrollWidth > line.clientWidth);
+      if (!clipped && document.activeElement === fullNamesRef.current) inputRef.current?.focus();
+      setLocationDisplay(clipped ? "preview" : "unavailable");
+    };
+
+    updateToggle();
+    const observer = new ResizeObserver(updateToggle);
+    observer.observe(results);
+    return () => observer.disconnect();
+  }, [fullNames, query, recentIds, sessions]);
   useEffect(() => {
     if (!highlighted) return;
     const row = document.getElementById(`session-jump-${highlighted.id}`);
@@ -41,7 +64,7 @@ export default function SessionJumpPicker({ sessions, recentIds, harnesses, filt
 
     // Nearest-edge scrolling can hide the title when the whole row cannot fit.
     row.scrollIntoView({ block: row.offsetHeight > results.clientHeight ? "start" : "nearest" });
-  }, [highlighted?.id]);
+  }, [fullNames, highlighted?.id]);
   return <ModalBackdrop className="session-jump-backdrop" labelledBy="session-jump-title" dismissOnBackdrop onCancel={onClose}>
     <div className="session-jump-dialog"
       onKeyDown={event => {
@@ -66,10 +89,15 @@ export default function SessionJumpPicker({ sessions, recentIds, harnesses, filt
         </div>
         <button type="button" onClick={onClose} aria-label="Close Jump to Session">Close</button>
       </div>
-      <p id="session-jump-scope" className="session-jump-scope">
-        <strong>State: {scopeLabel}</strong>
+      <div id="session-jump-scope" className="session-jump-scope">
+        <div className="session-jump-scope-heading">
+          <strong>State: {scopeLabel}</strong>
+          {locationDisplay !== "unavailable" && <button ref={fullNamesRef} type="button"
+            aria-controls="session-jump-results" aria-pressed={fullNames}
+            onClick={() => setLocationDisplay(fullNames ? "preview" : "full")}>Full names</button>}
+        </div>
         <span>Loaded sessions in this view. Change State in Sessions {filter === "all" ? "to search archives." : "for another view."} {sourceHint}</span>
-      </p>
+      </div>
       <input ref={inputRef} type="search" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-label="Search sessions" aria-controls="session-jump-results" aria-describedby="session-jump-scope"
         aria-activedescendant={highlighted ? `session-jump-${highlighted.id}` : undefined}
         placeholder="Title, branch, or worktree"
@@ -86,13 +114,9 @@ export default function SessionJumpPicker({ sessions, recentIds, harnesses, filt
             event.preventDefault(); onPick(highlighted.id);
           }
         }} />
-      <ul id="session-jump-results" role="listbox" aria-label="Sessions">
+      <ul ref={resultsRef} id="session-jump-results" role="listbox" aria-label="Sessions" data-full-names={fullNames}>
         {candidates.map(session => {
           const { branch, worktrees } = sessionJumpLocation(session);
-          const location = [
-            branch && `Branch: ${branch}`,
-            ...worktrees.map(name => `Worktree: ${name}`),
-          ].filter(Boolean).join(" · ");
           const historical = isHistoricalSession(session) || session.sessionState === "closed";
           const status = historical ? session.terminalOutcome ?? "neutral" : sessionAttentionStatus(session);
           const attention = attentionRowLabel(status, historical ? undefined : liveAttentionReason(session, status));
@@ -112,7 +136,10 @@ export default function SessionJumpPicker({ sessions, recentIds, harnesses, filt
               <span className="session-jump-meta">{harnessDisplayName(harnesses, sessionCodingTool(session))} | {statusLabel}
                 {recent.has(session.id) && <> | <span className="session-jump-recent">Recent</span></>}
               </span>
-              {location && <span className="session-jump-meta session-jump-location">{location}</span>}
+              {(branch || worktrees.length > 0) && <span className="session-jump-meta session-jump-location">
+                {branch && <span>Branch: {branch}</span>}
+                {worktrees.length > 0 && <span>Worktree: {worktrees.join(" · ")}</span>}
+              </span>}
             </li>
           );
         })}

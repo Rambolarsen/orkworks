@@ -196,11 +196,14 @@ You can combine words from different fields. Each word must match the same
 session. Results show the coding tool, status, available branch and worktree
 names; recently selected sessions are marked **Recent** and appear first.
 Historical results show Closed or Archived, plus the known terminal outcome.
-While the picker is open, focus stays inside it. Tab moves between the search
-field and **Close**. Arrow keys move the highlight, Enter
-opens the highlighted session, and Escape returns to where you were. Opening a Closed session shows
-its saved terminal history without resuming it. Older published installers may
-not include this picker.
+Branch and worktree names each use one preview line. If a name is clipped, use
+**Full names** beside **State** to expand the names in place or collapse them.
+Search matches the full names either way. While the picker is open, Tab moves
+between **Close**, **Full names** when available, and the search field. Press
+Space or Enter on **Full names** to toggle it. In the search field, arrow keys
+move the highlight and Enter opens the highlighted session. Escape returns to
+where you were. Opening a Closed session shows its saved terminal history
+without resuming it. Older published installers may not include this picker.
 
 ## Name a session
 
