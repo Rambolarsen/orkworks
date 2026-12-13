@@ -15,6 +15,7 @@ const TOKEN: &str = "history-test-renderer-token";
 const WORKSPACE: &str = "/workspace";
 const CREATED: &str = "2026-01-01T00:00:00Z";
 const PAGE_BYTES: usize = 256 * 1024;
+const DETAIL_BYTES: usize = 2 * 1024 * 1024;
 
 fn document(id: &str, title: &str, status: &str) -> Value {
     let mut metadata =
@@ -44,6 +45,10 @@ async fn fixture() -> (tempfile::TempDir, Arc<SessionStore>, Router) {
             "/sessions/history",
             get(super::session_history_handlers::list_history),
         )
+        .route(
+            "/sessions/:id",
+            get(super::session_history_handlers::get_session_detail),
+        )
         .layer(middleware::from_fn_with_state(
             ApiAccess::enforced(TOKEN.into()),
             require_api_access,
@@ -54,11 +59,11 @@ async fn fixture() -> (tempfile::TempDir, Arc<SessionStore>, Router) {
 
 async fn request(
     router: &Router,
-    query: &str,
+    path: &str,
     token: Option<&str>,
     origin: Option<&str>,
 ) -> (StatusCode, Bytes) {
-    let mut request = Request::builder().uri(format!("/sessions/history{query}"));
+    let mut request = Request::builder().uri(path);
     if let Some(token) = token {
         request = request.header(RENDERER_TOKEN_HEADER, token);
     }
@@ -71,14 +76,20 @@ async fn request(
         .await
         .unwrap();
     let status = response.status();
-    let bytes = to_bytes(response.into_body(), PAGE_BYTES + 1)
+    let bytes = to_bytes(response.into_body(), DETAIL_BYTES + 1)
         .await
         .unwrap();
     (status, bytes)
 }
 
 async fn page(router: &Router, query: &str) -> Value {
-    let (status, bytes) = request(router, query, Some(TOKEN), None).await;
+    let (status, bytes) = request(
+        router,
+        &format!("/sessions/history{query}"),
+        Some(TOKEN),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert!(bytes.len() <= PAGE_BYTES);
     serde_json::from_slice(&bytes).unwrap()
@@ -121,7 +132,13 @@ async fn history_continues_with_an_opaque_cursor_and_reports_a_changed_generatio
         .create(document("c", "Typing backlog", "ended"))
         .await
         .unwrap();
-    let (status, body) = request(&router, &next, Some(TOKEN), None).await;
+    let (status, body) = request(
+        &router,
+        &format!("/sessions/history{next}"),
+        Some(TOKEN),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(
         serde_json::from_slice::<Value>(&body).unwrap()["reasonCode"],
@@ -141,7 +158,13 @@ async fn history_rejects_bad_requests_and_reports_an_unavailable_store() {
         "?state=active",
         &oversized,
     ] {
-        let (status, body) = request(&router, query, Some(TOKEN), None).await;
+        let (status, body) = request(
+            &router,
+            &format!("/sessions/history{query}"),
+            Some(TOKEN),
+            None,
+        )
+        .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{query}");
         assert_eq!(
             serde_json::from_slice::<Value>(&body).unwrap()["reasonCode"],
@@ -149,7 +172,7 @@ async fn history_rejects_bad_requests_and_reports_an_unavailable_store() {
         );
     }
     store.close().await.unwrap();
-    let (status, body) = request(&router, "", Some(TOKEN), None).await;
+    let (status, body) = request(&router, "/sessions/history", Some(TOKEN), None).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(
         serde_json::from_slice::<Value>(&body).unwrap()["reasonCode"],
@@ -221,20 +244,156 @@ async fn history_byte_limit_still_allows_paging_to_the_last_row() {
 async fn history_uses_the_existing_renderer_authorization_and_origin_checks() {
     let (_root, store, router) = fixture().await;
     assert_eq!(
-        request(&router, "", None, None).await.0,
+        request(&router, "/sessions/history", None, None).await.0,
         StatusCode::UNAUTHORIZED
     );
     assert_eq!(
-        request(&router, "", Some(TOKEN), Some("https://example.invalid"))
-            .await
-            .0,
+        request(
+            &router,
+            "/sessions/history",
+            Some(TOKEN),
+            Some("https://example.invalid")
+        )
+        .await
+        .0,
         StatusCode::FORBIDDEN
     );
     assert_eq!(
-        request(&router, "", Some(TOKEN), Some("http://127.0.0.1:5173"))
-            .await
-            .0,
+        request(
+            &router,
+            "/sessions/history",
+            Some(TOKEN),
+            Some("http://127.0.0.1:5173")
+        )
+        .await
+        .0,
         StatusCode::OK
     );
     store.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn detail_returns_complete_metadata_for_an_off_page_archived_session() {
+    let (_root, store, router) = fixture().await;
+    let mut value = document("history", "Archived task", "ended");
+    value["summary"] = serde_json::json!("retained detail ".repeat(700));
+    value["extension"] = serde_json::json!({ "proof": "x".repeat(PAGE_BYTES) });
+    value["resume"] = serde_json::json!({
+        "state": "available",
+        "preferredStrategy": "exact",
+        "harnessSessionId": "recorded-native-id",
+        "latestFallback": false,
+    });
+    store.create(value.clone()).await.unwrap();
+    store
+        .organize(
+            "history".into(),
+            CREATED.into(),
+            "0".into(),
+            "archived".into(),
+        )
+        .await
+        .unwrap();
+    store
+        .create(document("recent", "Recent task", "ended"))
+        .await
+        .unwrap();
+    store
+        .organize(
+            "recent".into(),
+            CREATED.into(),
+            "0".into(),
+            "archived".into(),
+        )
+        .await
+        .unwrap();
+    let first = page(&router, "?state=archived&limit=1").await;
+    assert_eq!(first["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(first["rows"][0]["id"], "recent");
+    assert_eq!(first["hasMore"], true);
+
+    // Encode the first letter of an ID that also names a static route.
+    let (status, body) = request(&router, "/sessions/%68istory", Some(TOKEN), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!((PAGE_BYTES + 1..=DETAIL_BYTES).contains(&body.len()));
+    let detail: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        detail["document"],
+        store.get("history".into()).await.unwrap().unwrap()
+    );
+    for field in [
+        "id",
+        "createdAt",
+        "branch",
+        "repoRoot",
+        "summary",
+        "extension",
+        "resume",
+    ] {
+        assert_eq!(detail["document"][field], value[field]);
+    }
+    assert_eq!(detail["document"]["metadataRevision"], "1");
+    assert_eq!(detail["organization"]["state"], "archived");
+    assert_eq!(detail["organization"]["revision"], "1");
+    for resource in ["worktree", "plan", "replay", "nativeResume"] {
+        assert_eq!(detail["availability"][resource], "not_checked");
+    }
+    store.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn detail_validates_exact_identity_and_distinguishes_absence_from_read_failure() {
+    let (_root, store, router) = fixture().await;
+    store
+        .create(document("selected", "Selected task", "ended"))
+        .await
+        .unwrap();
+    assert_eq!(
+        request(&router, "/sessions/selected", None, None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        request(
+            &router,
+            "/sessions/selected",
+            Some(TOKEN),
+            Some("https://example.invalid")
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    let oversized = format!("/sessions/{}", "a".repeat(257));
+    for path in ["/sessions/selected%2Fother", &oversized] {
+        assert_eq!(
+            request(&router, path, Some(TOKEN), None).await.0,
+            StatusCode::BAD_REQUEST,
+            "{path}"
+        );
+    }
+    for path in ["/sessions/SELECTED", "/sessions/unknown"] {
+        let (status, body) = request(&router, path, Some(TOKEN), None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap()["reasonCode"],
+            "session_not_found"
+        );
+    }
+    store
+        .begin_delete("selected".into(), CREATED.into(), "1".into(), "0".into())
+        .await
+        .unwrap();
+    assert_eq!(
+        request(&router, "/sessions/selected", Some(TOKEN), None)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    store.close().await.unwrap();
+    let (status, body) = request(&router, "/sessions/selected", Some(TOKEN), None).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap()["reasonCode"],
+        "session_detail_unavailable"
+    );
 }
