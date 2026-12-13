@@ -372,9 +372,10 @@ async function exerciseRegisteredBrain() {
       for (;;) {
         const status = await sidecar.desktop(BRAIN, undefined, "GET");
         assert.equal(status.status, 200, status.text);
-        if (status.json.latestSnapshot) {
-          assert.equal(status.json.run?.id, started.json.runId);
-          assert.equal(status.json.run?.state, "succeeded");
+        // A published snapshot can be observable before the publishing
+        // guard leaves the registry. Require both parts of the handoff.
+        if (status.json.latestSnapshot && status.json.run?.state === "succeeded") {
+          assert.equal(status.json.run.id, started.json.runId);
           break;
         }
         assert.ok(performance.now() < deadline, status.text);
