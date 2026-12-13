@@ -163,11 +163,12 @@ export function parseMacOsSampleSummary(
   };
 }
 
-const unavailableSampleProcess = member => ({
+const unavailableSampleProcess = (member, reason) => ({
   pid: member.pid,
   comm: member.comm,
   stat: member.stat,
   status: 'unavailable',
+  reason,
   threadCount: 0,
   truncated: false,
   threads: [],
@@ -193,7 +194,11 @@ function sampleOneProcess(
         args,
         { encoding: 'utf8', timeout, maxBuffer: 2 * 1024 * 1024 },
         (error, stdout) => {
-          if (!error) {
+          let reason = 'sampler-error';
+          if (error?.killed && error.signal) {
+            reason = 'sample-timeout';
+          } else if (!error) {
+            reason = 'report-unreadable';
             let report = null;
             if (samplePath) {
               try {
@@ -214,11 +219,11 @@ function sampleOneProcess(
               return;
             }
           }
-          resolve(unavailableSampleProcess(member));
+          resolve(unavailableSampleProcess(member, reason));
         },
       );
     } catch {
-      resolve(unavailableSampleProcess(member));
+      resolve(unavailableSampleProcess(member, 'sampler-spawn-failed'));
     }
   });
 }

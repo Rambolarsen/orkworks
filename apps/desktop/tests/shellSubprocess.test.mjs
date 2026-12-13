@@ -297,7 +297,7 @@ test('classifyShellSubprocessTimeout distinguishes startup, renderer work, post-
   );
 });
 
-test('runShellSubprocess classifies post-quit stall with pre-kill owned process snapshot and cleans up descendants', async () => {
+test('runShellSubprocess classifies post-quit stall with pre-kill owned process snapshot and cleans up descendants', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'orkworks-shell-post-quit-'));
   const pidFile = join(dir, 'post-quit-descendant.pid');
   const sampleDirPrefix = `orkworks-shell-sample-${process.pid}-`;
@@ -330,14 +330,26 @@ test('runShellSubprocess classifies post-quit stall with pre-kill owned process 
     }
     const stack = result.lifecycle.timeout.preKillStackSummary;
     if (process.platform === 'darwin') {
-      assert.equal(stack.status, 'captured');
-      assert.ok(stack.processes.length >= 1);
-      assert.equal(stack.processes[0].pid, result.pid);
-      assert.ok(stack.processes[0].threads.length >= 1);
-      assert.ok(stack.processes[0].threads[0].frames.length >= 1);
-      const serialized = JSON.stringify(stack);
-      assert.ok(!serialized.includes('/Users/'));
-      assert.ok(!/0x[0-9a-f]+/i.test(serialized));
+      // `sample` can exceed its bounded timeout when the full suite loads the
+      // machine; that degradation is covered by the sample-timeout test below.
+      // Any other unavailable reason (spawn/exit/report failure) is a real defect.
+      const loadTimedOut = stack.status === 'unavailable' &&
+        stack.processes.length >= 1 &&
+        stack.processes.every(proc => proc.status === 'unavailable' && proc.reason === 'sample-timeout');
+      if (loadTimedOut) {
+        t.diagnostic('macOS sample timed out under load; skipping stack-detail assertions');
+      } else {
+        assert.equal(stack.status, 'captured', JSON.stringify(stack));
+      }
+      if (stack.status === 'captured') {
+        assert.ok(stack.processes.length >= 1);
+        assert.equal(stack.processes[0].pid, result.pid);
+        assert.ok(stack.processes[0].threads.length >= 1);
+        assert.ok(stack.processes[0].threads[0].frames.length >= 1);
+        const serialized = JSON.stringify(stack);
+        assert.ok(!serialized.includes('/Users/'));
+        assert.ok(!/0x[0-9a-f]+/i.test(serialized));
+      }
       assert.deepEqual(
         readdirSync(tmpdir()).filter(name => name.startsWith(sampleDirPrefix)),
         [],
@@ -392,7 +404,7 @@ test('runShellSubprocess degrades cleanly on sample timeout without leaking temp
     if (process.platform === 'darwin') {
       assert.equal(stack.status, 'unavailable');
       assert.ok(stack.processes.length >= 1);
-      assert.ok(stack.processes.every(proc => proc.status === 'unavailable'));
+      assert.ok(stack.processes.every(proc => proc.status === 'unavailable' && proc.reason === 'sample-timeout'));
       assert.deepEqual(
         readdirSync(tmpdir()).filter(name => name.startsWith(sampleDirPrefix)),
         [],
