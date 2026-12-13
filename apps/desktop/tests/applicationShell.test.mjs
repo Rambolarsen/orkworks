@@ -19,7 +19,13 @@ if (process.versions.electron) {
   progress('waiting for app ready');
   app.whenReady().then(async () => {
     progress('creating window');
-    const win = new BrowserWindow({ show: false, width: 1280, height: 700 });
+    const win = new BrowserWindow({
+      show: false,
+      width: 1280,
+      height: 700,
+      // An unprefixed partition avoids on-disk BTM initialization for this fixture.
+      webPreferences: { partition: 'orkworks-fixed-shell' },
+    });
     win.webContents.on('console-message', event => {
       console.error('Renderer console:', event.message);
     });
@@ -70,6 +76,7 @@ if (process.versions.electron) {
     };
     let exitCode = 0;
     try {
+      assert.equal(win.webContents.session.isPersistent(), false, 'fixed-shell fixtures must use an in-memory renderer session');
       await fresh();
       const scenario = process.env.ORKWORKS_SHELL_SCENARIO;
       const click = async command => evaluate('(()=>{const b=document.querySelector("[data-shell-command=' + command + ']");b.focus();b.click()})()');
