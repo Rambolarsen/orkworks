@@ -76,6 +76,8 @@ impl From<serde_json::Error> for StoreError {
 type Result<T> = std::result::Result<T, StoreError>;
 const APP_ID: i64 = 0x4f575353;
 const MAX_RECORD: usize = 1024 * 1024;
+pub(crate) const HISTORY_CURSOR_MAX_BYTES: usize = 2 * 1024;
+pub(crate) const HISTORY_PAGE_MAX_BYTES: usize = 256 * 1024;
 
 #[derive(Debug, serde::Serialize)]
 pub(crate) struct OrganizationRecord {
