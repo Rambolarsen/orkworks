@@ -544,7 +544,7 @@ executable handoff.
 | Dependent runtime/qualification work | #742, #1176, #610, #738 | Unchanged; their own approval and capability gates remain binding. |
 
 This closeout changes no store, artifact byte, protocol, cap or fixture input.
-Reverting it reverts documentation only. The specification-scope closeout
-follows the tracker pattern and does not by itself check the issue checklist;
-owner approval of this recorded disposition is required before #1689's
-checklist is marked and its specification scope is closed.
+Reverting it reverts documentation only. The owner approved this recorded
+disposition in-session on 2026-12-13 (explicit approval of the closeout,
+including checking the five checklist items and transferring the remaining
+gates unchanged). Gate 2 remains Investigate.
