@@ -53,7 +53,7 @@ pub(in crate::taskmaster) fn identity(x: &Value) -> ByteResult<()> {
     digest(&x["configurationDigest"])?;
     Ok(())
 }
-pub(super) fn criteria(xs: &Value, ordered: bool) -> ByteResult<()> {
+pub(in crate::taskmaster) fn criteria(xs: &Value, ordered: bool) -> ByteResult<()> {
     let xs = list(xs, 32, 1)?;
     let mut ids = std::collections::BTreeSet::new();
     let mut required = false;

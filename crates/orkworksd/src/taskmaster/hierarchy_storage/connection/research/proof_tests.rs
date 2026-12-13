@@ -15,16 +15,48 @@ pub(super) fn attach_proof(row: &mut ResearchPreparation) {
     authorization.as_object_mut().unwrap().remove("lastCommit");
     let object = &authorization["body"]["intent"]["producerSource"];
     let mut changes: Vec<_> = [
-            ("ordinary_child_lineage", p, lineage),
-            ("research_attachments", &p["childSessionId"], json!({"schemaVersion":1,"body":row.attachment})),
-            ("research_objects", &object["key"], json!({"body":row.source,"digest":object["digest"]})),
-            ("research_preparation_authorizations", p, authorization.clone()),
-            ("summary_state",p,json!({"subjectRevision":"1","row":null,"checkpoint":null,"admission":"never-initialized"})),
-        ].into_iter().map(|(table,key,body)| {
-            let digest = domain("orkworks.hierarchy-storage-row.v7", &json!({"table":table,"key":key,"body":body})).unwrap();
-            json!({"table":table,"key":key,"beforeDigest":null,"afterDigest":digest})
-        }).collect();
-    row.peer_changes = vec![changes.last().unwrap().clone()];
+        ("ordinary_child_lineage", p, lineage),
+        (
+            "research_attachments",
+            &p["childSessionId"],
+            json!({"schemaVersion":1,"body":row.attachment}),
+        ),
+        (
+            "research_objects",
+            &object["key"],
+            json!({"body":row.source,"digest":object["digest"]}),
+        ),
+        (
+            "research_preparation_authorizations",
+            p,
+            authorization.clone(),
+        ),
+    ]
+    .into_iter()
+    .map(|(table, key, body)| {
+        let digest = domain(
+            "orkworks.hierarchy-storage-row.v7",
+            &json!({"table":table,"key":key,"body":body}),
+        )
+        .unwrap();
+        json!({"table":table,"key":key,"beforeDigest":null,"afterDigest":digest})
+    })
+    .collect();
+    // One independently supplied accounting example. Neither its amounts
+    // nor this bounded packet establish complete control accounting.
+    let owner = json!({"kind":"run","workspaceId":row.workspace_id,"runId":p["runId"]});
+    let control = |n: &str| {
+        quota(
+            owner.clone(),
+            "child-control-retained-bytes",
+            json!({"used":n,"reserved":"0"}),
+        )
+    };
+    let mut peer = control("11");
+    peer["beforeDigest"] = control("10")["afterDigest"].clone();
+    row.peer_changes = vec![peer.clone()];
+    changes.push(peer);
+    changes.extend(row.prepared_changes().unwrap());
     changes.splice(
         1..1,
         RESOURCES.map(|resource| {
@@ -35,12 +67,20 @@ pub(super) fn attach_proof(row: &mut ResearchPreparation) {
             )
         }),
     );
+    order(&mut changes);
     let manifest = json!({
         "schemaVersion":7,"workspaceId":row.workspace_id,"storageEpoch":row.commit["storageEpoch"],
         "commitSequence":row.commit["commitSequence"],"predecessor":authorization["body"]["intent"]["expectedCommit"],
         "commandKind":"research-source-attach","claim":null,"changes":changes
     });
     relink(row, &manifest);
+}
+
+fn order(changes: &mut [Value]) {
+    changes.sort_by_cached_key(|c| {
+        let (table, key) = super::proof::change_key(c).unwrap();
+        (table.to_owned(), key)
+    });
 }
 
 fn relink(row: &mut ResearchPreparation, manifest: &Value) {
@@ -83,9 +123,9 @@ fn research_bridge_rejects_rehashed_manifest_substitutions() {
             m["changes"].as_array_mut().unwrap().insert(6, duplicate);
         },
         |m| m["changes"].as_array_mut().unwrap().swap(6, 7),
-        |m| m["changes"][6]["beforeDigest"] = json!("1".repeat(64)),
-        |m| m["changes"][7]["key"]["kind"] = json!("child-assignment-source"),
-        |m| m["changes"][8]["extra"] = json!(true),
+        |m| m["changes"][7]["beforeDigest"] = json!("1".repeat(64)),
+        |m| m["changes"][9]["key"]["kind"] = json!("child-assignment-source"),
+        |m| m["changes"][10]["extra"] = json!(true),
     ];
     for (index, change) in changes.iter().enumerate() {
         let mut row = fixture();
@@ -98,7 +138,7 @@ fn research_bridge_rejects_rehashed_manifest_substitutions() {
 
 #[test]
 fn research_bridge_rejects_wrong_row_commitments_even_when_relinked() {
-    for index in 0..10 {
+    for index in 0..15 {
         let mut row = fixture();
         let mut manifest: Value = serde_json::from_slice(&row.manifest).unwrap();
         manifest["changes"][index]["afterDigest"] = json!("0".repeat(64));
@@ -110,10 +150,10 @@ fn research_bridge_rejects_wrong_row_commitments_even_when_relinked() {
 #[test]
 fn research_bridge_requires_exact_manifest_bytes_and_original_digest() {
     let mut row = fixture();
-    // Independent Python hashlib vector over the canonical ten changes.
+    // Independent Python hashlib vector over the canonical fifteen changes.
     assert_eq!(
         row.commit["changeDigest"],
-        "55af139d701beaa0eda01292dfad76ccc03231d95dd0a6c0184b499341368d1a"
+        "7500c59568ea0df1ebb08b9dfc726820c9976a4f285514a54d289ab114c7b1b9"
     );
     assert!(accepted(&row));
     set_digest(&mut row, &"0".repeat(64));
@@ -144,7 +184,7 @@ fn research_bridge_requires_assignment_quota_inserts() {
     manifest["changes"]
         .as_array_mut()
         .unwrap()
-        .retain(|c| c["table"] != "quota_usage");
+        .retain(|c| c["key"]["owner"]["kind"] != "assignment");
     relink(&mut row, &manifest);
     assert!(!accepted(&row));
 }
@@ -204,7 +244,9 @@ fn accepts_peer(change: Value) -> bool {
     let mut row = fixture();
     let mut m: Value = serde_json::from_slice(&row.manifest).unwrap();
     row.peer_changes.push(change.clone());
-    m["changes"].as_array_mut().unwrap().insert(6, change);
+    let changes = m["changes"].as_array_mut().unwrap();
+    changes.push(change);
+    order(changes);
     relink(&mut row, &m);
     accepted(&row)
 }
@@ -235,4 +277,158 @@ fn research_bridge_protects_existing_quota_balances_from_peer_changes() {
         "unexpected",
         json!({"used":"0","reserved":"0"})
     )));
+}
+
+#[test]
+fn research_bridge_rejects_substituted_summary_even_if_peers_agree() {
+    let mut row = fixture();
+    let mut m: Value = serde_json::from_slice(&row.manifest).unwrap();
+    let summary = m["changes"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|c| c["table"] == "summary_state")
+        .unwrap();
+    summary["afterDigest"] = json!("1".repeat(64));
+    row.peer_changes.retain(|c| c["table"] != "summary_state");
+    row.peer_changes.push(summary.clone());
+    relink(&mut row, &m);
+    assert!(!accepted(&row));
+}
+
+#[test]
+fn research_bridge_requires_prepared_controls() {
+    for table in [
+        "research_launch_controls",
+        "research_session_states",
+        "research_run_controls",
+        "research_task_controls",
+    ] {
+        let mut row = fixture();
+        let mut m: Value = serde_json::from_slice(&row.manifest).unwrap();
+        m["changes"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|c| c["table"] != table);
+        relink(&mut row, &m);
+        assert!(!accepted(&row), "{table}");
+    }
+}
+
+#[test]
+fn research_bridge_derives_initialized_summary_and_replacements() {
+    let mut row = fixture();
+    row.summary_usage.count = 0;
+    row.summary_usage.row_bytes = 0;
+    row.summary_usage.lineage_bytes = 0;
+    attach_proof(&mut row);
+    // Independent Python hashlib vector including 1,485 row and 955 material bytes.
+    assert_eq!(
+        row.commit["changeDigest"],
+        "184c7da21b59185255dc2e2c1f0de0c476bd731d36177c9fd4675e816e782f5f"
+    );
+    assert!(accepted(&row));
+    let m: Value = serde_json::from_slice(&row.manifest).unwrap();
+    for index in 0..18 {
+        let mut changed = m.clone();
+        changed["changes"][index]["beforeDigest"] = json!("b".repeat(64));
+        relink(&mut row, &changed);
+        assert!(!accepted(&row), "change {index}");
+    }
+    relink(&mut row, &m);
+    row.summary_usage.count = 1;
+    assert!(!accepted(&row));
+}
+
+#[test]
+fn research_bridge_requires_summary_capacity_at_original_predecessor() {
+    let mut row = fixture();
+    row.summary_usage.count = 4095;
+    row.summary_usage.row_bytes = 256 * 1024 * 1024 - 1485;
+    row.summary_usage.lineage_bytes = 64 * 1024 * 1024 - 955;
+    assert!(!accepted(&row));
+    attach_proof(&mut row);
+    assert!(accepted(&row));
+    row.summary_usage.row_bytes += 1;
+    assert!(!accepted(&row));
+    attach_proof(&mut row);
+    assert!(accepted(&row));
+    row.summary_usage.row_bytes -= 1;
+    row.summary_usage.lineage_bytes += 1;
+    assert!(accepted(&row));
+    row.summary_usage.lineage_bytes = 64 * 1024 * 1024 + 1;
+    assert!(!accepted(&row));
+    row.summary_usage.lineage_bytes = 64 * 1024 * 1024;
+    row.summary_usage.predecessor["commitSequence"] = json!("2");
+    assert!(!accepted(&row));
+}
+
+#[test]
+fn research_bridge_denies_control_version_exhaustion_and_early_spawn() {
+    for (name, field, value) in [
+        ("run", "runVersion", json!(2147483647)),
+        ("task", "taskVersion", json!(2147483647)),
+        ("launch", "spawnRuntime", json!({})),
+        ("task", "status", json!("running")),
+    ] {
+        let mut row = fixture();
+        row.authorization["body"]["intent"]["controls"][name]["value"]["body"][field] = value;
+        assert!(row.prepared_changes().is_none());
+    }
+}
+
+#[test]
+fn research_bridge_rejects_unavailable_preparation_snapshots_and_peer_effects() {
+    let cases: &[fn(&mut ResearchPreparation)] = &[
+        |r| {
+            r.authorization["body"]["intent"]["controls"]["task"]["value"]["body"]
+                .as_object_mut()
+                .unwrap()
+                .remove("coordinationResult");
+        },
+        |r| {
+            r.authorization["body"]["intent"]["controls"]["run"]["value"]["lastCommit"] =
+                r.commit.clone()
+        },
+        |r| {
+            r.authorization["body"]["intent"]["controls"]["launch"]["value"]["body"]["unexpected"] =
+                json!(1)
+        },
+        |r| {
+            r.authorization["body"]["intent"]["controls"]["plan"]["value"]["body"]["status"] =
+                json!("retired")
+        },
+        |r| {
+            r.authorization["body"]["intent"]["controls"]["run"]["value"]["body"]["state"] =
+                json!("paused")
+        },
+        |r| r.source["rubric"]["dimensions"] = json!([]),
+    ];
+    for (i, change) in cases.iter().enumerate() {
+        let mut row = fixture();
+        change(&mut row);
+        assert!(row.prepared_changes().is_none(), "case {i}");
+    }
+    for table in [
+        "pending_material",
+        "research_plan_controls",
+        "research_runtime_attachments",
+        "summary_state",
+    ] {
+        assert!(!accepts_peer(
+            json!({"table":table,"key":"other","beforeDigest":null,"afterDigest":"a".repeat(64)})
+        ));
+    }
+    for name in [
+        "summary-pending-count",
+        "summary-row-count",
+        "summary-row-bytes",
+        "summary-lineage-bytes",
+    ] {
+        assert!(!accepts_peer(quota(
+            json!({"kind":"workspace","workspaceId":"workspace-1"}),
+            name,
+            json!({"used":"1","reserved":"0"})
+        )));
+    }
 }

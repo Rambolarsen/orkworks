@@ -1,8 +1,7 @@
 //! Direct format-7 proof for immutable preparation inserts and fresh
-//! assignment balances at attachment. The qualified owner
-//! must independently derive the other effects of the same
-//! transaction, including controls, summary and accounting. Neither the
-//! manifest itself nor a caller may supply that expected set.
+//! balances, initial summary and prepared controls. The qualified owner
+//! must independently derive other effects including source and control
+//! accounting. Neither the manifest nor a caller may supply that set.
 use super::{commit, domain, exact, ResearchPreparation};
 use crate::taskmaster::root_bootstrap::wire::{canonical, decode, digest};
 use serde_json::{json, Value};
@@ -47,13 +46,17 @@ impl ResearchPreparation {
         if changes.len() > 4096 || self.peer_changes.is_empty() {
             return None;
         }
-        let inserts = self.inserts()?;
-        if changes.len().checked_sub(inserts.len())? != self.peer_changes.len() {
+        let mut derived = self.inserts()?;
+        derived.extend(self.prepared_changes()?);
+        if changes.len().checked_sub(derived.len())? != self.peer_changes.len() {
             return None;
         }
         // The ten shared balances already exist. This command must never
         // initialize or rewrite them. Other accounting effects remain peers.
         for peer in &self.peer_changes {
+            if super::prepared::owned(peer) {
+                return None;
+            }
             if peer["table"] == "quota_usage" {
                 let key = &peer["key"];
                 if !matches!(key["owner"]["kind"].as_str()?, "run" | "workspace")
@@ -65,7 +68,7 @@ impl ResearchPreparation {
         }
         // Reconstruct the expected order. Never sort or deduplicate the proof.
         let mut expected = BTreeMap::new();
-        for change in inserts.iter().chain(&self.peer_changes) {
+        for change in derived.iter().chain(&self.peer_changes) {
             let key = change_key(change)?;
             if expected.insert(key, change).is_some() {
                 return None;
@@ -115,7 +118,7 @@ impl ResearchPreparation {
     }
 }
 
-fn insertion(table: &str, key: &Value, body: Value) -> Option<Value> {
+pub(super) fn insertion(table: &str, key: &Value, body: Value) -> Option<Value> {
     let hash = domain(ROW_DOMAIN, &json!({"table":table,"key":key,"body":body})).ok()?;
     Some(json!({"table":table,"key":key,"beforeDigest":null,"afterDigest":hash}))
 }

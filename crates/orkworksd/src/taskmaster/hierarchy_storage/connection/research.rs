@@ -6,6 +6,7 @@ mod discovery;
 mod ledger;
 #[cfg(test)]
 mod ledger_tests;
+mod prepared;
 mod proof;
 #[cfg(test)]
 mod proof_tests;
@@ -35,6 +36,7 @@ pub(crate) struct ResearchPreparation {
     // Never fill this from the retained manifest being checked.
     peer_changes: Vec<Value>,
     history: ledger::SharedHistory,
+    summary_usage: prepared::SummaryUsage,
     inventory: Option<discovery::Inventory>,
     commit: Value,
     frozen: Value,
@@ -263,6 +265,12 @@ mod tests {
             manifest: Vec::new(),
             peer_changes: Vec::new(),
             history: Default::default(),
+            summary_usage: prepared::SummaryUsage {
+                predecessor: packet["authorization"]["body"]["intent"]["expectedCommit"].clone(),
+                count: 4096,
+                row_bytes: 8 * 1024 * 1024,
+                lineage_bytes: 4 * 1024 * 1024,
+            },
             inventory: None,
             adoption: Weak::new(),
             lease: Weak::new(),
