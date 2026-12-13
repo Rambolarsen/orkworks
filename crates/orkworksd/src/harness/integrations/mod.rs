@@ -2986,14 +2986,28 @@ function Invoke-RestMethod {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn portable_reporter_path_rewrites_the_resolved_path_as_home_relative() {
-        let home = tempfile::tempdir().unwrap();
-        let _fake_home = FakeHome::set(home.path());
+    async fn portable_reporter_fixture_home(test: &str) -> Option<PathBuf> {
+        let exact = format!("harness::integrations::tests::{test}");
+        crate::test_support::isolated_git_fixture::home(
+            &exact,
+            "orkworks-portable-reporter-",
+            "integrations/mod.rs",
+        )
+        .await
+    }
 
-        let reporter = home
-            .path()
-            .join(".orkworks/hook-scripts/report-harness-event.sh");
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn portable_reporter_path_rewrites_the_resolved_path_as_home_relative() {
+        let Some(home) = portable_reporter_fixture_home(
+            "portable_reporter_path_rewrites_the_resolved_path_as_home_relative",
+        )
+        .await
+        else {
+            return;
+        };
+
+        let reporter = home.join(".orkworks/hook-scripts/report-harness-event.sh");
         let result = portable_reporter_path(&reporter);
 
         assert_eq!(
@@ -3003,12 +3017,17 @@ function Invoke-RestMethod {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn portable_reporter_path_errors_when_reporter_is_not_under_home() {
-        let home = tempfile::tempdir().unwrap();
-        let _fake_home = FakeHome::set(home.path());
+    #[tokio::test]
+    async fn portable_reporter_path_errors_when_reporter_is_not_under_home() {
+        let Some(home) = portable_reporter_fixture_home(
+            "portable_reporter_path_errors_when_reporter_is_not_under_home",
+        )
+        .await
+        else {
+            return;
+        };
 
-        let outside = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir_in(home.parent().unwrap()).unwrap();
         let reporter = outside.path().join("report-harness-event.sh");
         let result = portable_reporter_path(&reporter);
 
@@ -3016,28 +3035,29 @@ function Invoke-RestMethod {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn portable_reporter_invocation_expands_home_and_actually_invokes_the_script() {
+    #[tokio::test]
+    async fn portable_reporter_invocation_expands_home_and_actually_invokes_the_script() {
         use std::os::unix::fs::PermissionsExt;
 
-        let home = tempfile::tempdir().unwrap();
-        let _fake_home = FakeHome::set(home.path());
-        let script_dir = home.path().join(".orkworks").join("hook-scripts");
+        let Some(home) = portable_reporter_fixture_home(
+            "portable_reporter_invocation_expands_home_and_actually_invokes_the_script",
+        )
+        .await
+        else {
+            return;
+        };
+        let script_dir = home.join(".orkworks").join("hook-scripts");
         fs::create_dir_all(&script_dir).unwrap();
         let script = script_dir.join("report-harness-event.sh");
-        let marker_file = home.path().join("invoked");
-        fs::write(
-            &script,
-            format!("#!/bin/sh\ntouch '{}'\n", marker_file.display()),
-        )
-        .unwrap();
+        let marker_file = home.join("invoked");
+        fs::write(&script, "#!/bin/sh\n: > \"$HOME/invoked\"\n").unwrap();
         let mut perms = fs::metadata(&script).unwrap().permissions();
         perms.set_mode(perms.mode() | 0o111);
         fs::set_permissions(&script, perms).unwrap();
 
         let invocation =
             portable_reporter_invocation(&script, "orkworks:harness-integration:v2:codex").unwrap();
-        let status = std::process::Command::new("sh")
+        let status = std::process::Command::new("/bin/sh")
             .arg("-c")
             .arg(&invocation.shell_command)
             .status()
