@@ -823,7 +823,7 @@ test("recommendation history links explicitly reveal the shared destination", ()
 
 test("recommendation history labels expose a distinguishing id suffix", () => {
   const panel = readFileSync(
-    new URL("../src/components/SessionDetailPanel.tsx", import.meta.url),
+    new URL("../src/components/SessionDetailSections.tsx", import.meta.url),
     "utf8",
   );
 
@@ -1016,19 +1016,16 @@ test("SessionDetailPanel gates Peon diagnostics behind debug metadata", () => {
   assert.ok(debugGateIndex > factsGridIndex, "expected the existing debug metadata gate in the facts grid");
   assert.ok(debugGateEndIndex > debugGateIndex, "expected the debug metadata gate to close in the facts grid");
 
+  // The grid is rendered inside the gate; its rows live in the sections module.
   const debugBlock = source.slice(debugGateIndex, debugGateEndIndex);
-  assert.match(debugBlock, /Peon diagnostics/);
-  assert.match(debugBlock, /peonDiagnostics/);
-  assert.match(debugBlock, /schedulerState/);
-  assert.match(debugBlock, /lastAttemptAt/);
-  assert.match(debugBlock, /lastSuccessfulInferenceAt/);
-  assert.match(debugBlock, /providerId/);
-  assert.match(debugBlock, /providerModel/);
-  assert.match(debugBlock, /attemptCount/);
-  assert.match(debugBlock, /errorSummary/);
-  assert.match(debugBlock, /observationCount/);
-  assert.match(debugBlock, /errorSummary[^\n]*\?\? "—"/);
-  assert.doesNotMatch(source.slice(0, debugGateIndex), /Peon diagnostics/);
+  assert.match(debugBlock, /<PeonDiagnosticsGrid diagnostics=\{active\.peonDiagnostics\}/);
+  const sections = readFileSync(new URL("../src/components/SessionDetailSections.tsx", import.meta.url), "utf8");
+  assert.match(sections, /Peon diagnostics/);
+  for (const field of ["schedulerState", "lastAttemptAt", "lastSuccessfulInferenceAt", "providerId", "providerModel", "attemptCount", "errorSummary", "observationCount"]) {
+    assert.match(sections, new RegExp(field));
+  }
+  assert.match(sections, /errorSummary[^\n]*\?\? "—"/);
+  assert.doesNotMatch(source, /Peon diagnostics/);
 });
 
 test("Recommendations panel does not poll the sidecar before a workspace is loaded", () => {
