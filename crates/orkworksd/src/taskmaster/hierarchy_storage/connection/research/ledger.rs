@@ -31,6 +31,11 @@ impl ResearchPreparation {
         if h.rows.len() != count || h.retained.len() != count || h.proofs.len() > count {
             return None;
         }
+        let inventory = self.inventory.as_ref()?;
+        if inventory.predecessor != self.authorization["body"]["intent"]["expectedCommit"] {
+            return None;
+        }
+        let totals = inventory.recount(&self.frozen)?;
         let mut required = BTreeSet::new();
         let workspace = json!({"kind":"workspace","workspaceId":self.workspace_id});
         let run =
@@ -41,7 +46,10 @@ impl ResearchPreparation {
             let workspace_key = key(&workspace)?;
             let part = h.retained.get(&run_key)?;
             let total = h.retained.get(&workspace_key)?;
-            if part.used > total.used || part.reserved > total.reserved {
+            let charges = totals.get(resource)?;
+            if charges.run != (part.used, part.reserved)
+                || charges.workspace != (total.used, total.reserved)
+            {
                 return None;
             }
             required.insert(run_key);
