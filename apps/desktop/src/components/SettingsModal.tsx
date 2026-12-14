@@ -66,6 +66,8 @@ const NAV_ITEMS: Array<{ key: SettingsSection; label: string }> = [
 
 interface SettingsModalProps {
   initialSection?: SettingsSection;
+  focusUsage?: boolean;
+  returnFocusTo?: HTMLElement;
   initialSettings: AppSettings;
   currentWorkspacePath: string | null;
   workspaceGeneration: number | null;
@@ -139,7 +141,7 @@ function editableHarnessDefinition(harness: HarnessConfigEntry): unknown {
   return stripDerivedHarnessFields(harness);
 }
 
-export default function SettingsModal({ initialSection = "tools", initialSettings, currentWorkspacePath, workspaceGeneration, updateStatus, updateCurrentVersion, updateChannel, onCheckForUpdates, onDownloadUpdate, harnesses, documentRevision, onRefreshHarnesses, activeHarnessIds, providerRuntime, onSectionChange, onClose, onSaved, onSaveActiveHarnesses, onSaveDesktopSessionNotifications }: Readonly<SettingsModalProps>) {
+export default function SettingsModal({ initialSection = "tools", focusUsage, returnFocusTo, initialSettings, currentWorkspacePath, workspaceGeneration, updateStatus, updateCurrentVersion, updateChannel, onCheckForUpdates, onDownloadUpdate, harnesses, documentRevision, onRefreshHarnesses, activeHarnessIds, providerRuntime, onSectionChange, onClose, onSaved, onSaveActiveHarnesses, onSaveDesktopSessionNotifications }: Readonly<SettingsModalProps>) {
   const savedSettingsRef = useRef<AppSettings>(clone(initialSettings));
   const [recoveryBusy, setRecoveryBusy] = useState(false);
   const [recoveryError, setRecoveryError] = useState<string | null>(null);
@@ -998,7 +1000,13 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
   }
 
   return (
-    <ModalBackdrop className="settings-backdrop" labelledBy="settings-title" onCancel={discardDraftsAndClose}>
+    <ModalBackdrop
+      className="settings-backdrop"
+      labelledBy="settings-title"
+      focusOnOpen={focusUsage ? ".settings-tool-usage button" : undefined}
+      returnFocusTo={returnFocusTo}
+      onCancel={discardDraftsAndClose}
+    >
       <section className="settings-modal">
         <header className="settings-modal-header">
           <div>

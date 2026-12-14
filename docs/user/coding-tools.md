@@ -200,6 +200,9 @@ In current source builds, open **Settings → Coding tools → Usage** and selec
 data, OrkWorks shows the remaining allowance, the reported reset time, and
 when it last checked. Tools without a verified reading show **Usage unavailable**.
 
+From **New session**, select **Check tool usage** while choosing a coding tool.
+Close Settings to return to your draft with your choices and prompt intact.
+
 The first integration supports the built-in Codex configuration with native
 Codex CLI 0.177.4 on Apple Silicon and a verified ChatGPT billing workspace.
 The signed-in account stays managed by Codex. A reset time describes the

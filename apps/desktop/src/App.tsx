@@ -103,6 +103,7 @@ function App() {
     setSettings(current => current && { ...current, desktopSessionNotifications: enabled });
   }, []);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("tools");
+  const [settingsUsageOpener, setSettingsUsageOpener] = useState<HTMLButtonElement>();
   const [updateState, setUpdateState] = useState<{
     status: UpdateStatus | null;
     currentVersion: string | null;
@@ -471,11 +472,12 @@ function App() {
     return window.orkworks.onAppearanceChange?.(applyMainProcessAppearance);
   }, []);
 
-  const openSettings = useCallback(async (section: SettingsSection = "tools") => {
+  const openSettings = useCallback(async (section: SettingsSection = "tools", usageOpener?: HTMLButtonElement) => {
     setSettingsSection(section);
     try {
       const loaded = await window.orkworks.getSettings();
       setSettings(loaded);
+      setSettingsUsageOpener(usageOpener);
       setSettingsOpen(true);
     } catch {
       pushToast("error", "Couldn't open settings.");
@@ -947,6 +949,7 @@ function App() {
               restore: id => draftRecovery.restore(creationScope, id),
               discard: id => draftRecovery.discard(creationScope, id),
             }}
+            onOpenUsage={trigger => void openSettings("tools", trigger)}
             onConfirm={handleConfirmNewSession} onCancel={() => requestShellCommand("cancel-new-session")} /> : null,
           onCreate: handleCreateSession,
           onCancel: cancelNewSession,
@@ -999,6 +1002,8 @@ function App() {
       {settingsOpen && settings && (
         <SettingsModal
           initialSection={settingsSection}
+          focusUsage={settingsUsageOpener !== undefined}
+          returnFocusTo={settingsUsageOpener}
           initialSettings={settings}
           currentWorkspacePath={workspace?.workspaceIdentity ?? workspace?.path ?? null}
           workspaceGeneration={backendStatus === "connected" && !isSwitchingWorkspace && sessionAdmissionEnabled
@@ -1015,7 +1020,10 @@ function App() {
           activeHarnessIds={activeHarnessIds}
           providerRuntime={providerRuntime}
           onSectionChange={setSettingsSection}
-          onClose={() => setSettingsOpen(false)}
+          onClose={() => {
+            setSettingsOpen(false);
+            setSettingsUsageOpener(undefined);
+          }}
           onSaved={(nextSettings) => setSettings(current => ({ ...nextSettings, desktopSessionNotifications: current?.desktopSessionNotifications }))}
           onSaveActiveHarnesses={handleSaveActiveHarnesses}
           onSaveDesktopSessionNotifications={saveDesktopSessionNotifications}

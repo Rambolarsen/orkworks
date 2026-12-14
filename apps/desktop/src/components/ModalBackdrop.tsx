@@ -5,6 +5,8 @@ interface ModalBackdropProps {
   labelledBy: string;
   describedBy?: string;
   dismissOnBackdrop?: boolean;
+  focusOnOpen?: string;
+  returnFocusTo?: HTMLElement;
   onCancel: () => void;
   children: ReactNode;
 }
@@ -17,17 +19,24 @@ const fallbackSelectors = [
   "[data-shell-terminal-focus]",
 ];
 
-export default function ModalBackdrop({ className, labelledBy, describedBy, dismissOnBackdrop, onCancel, children }: ModalBackdropProps) {
+export default function ModalBackdrop({ className, labelledBy, describedBy, dismissOnBackdrop, focusOnOpen, returnFocusTo, onCancel, children }: ModalBackdropProps) {
   const ref = useRef<HTMLDialogElement>(null);
+  const focusTargets = useRef({ focusOnOpen, returnFocusTo });
   useLayoutEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
+    const { focusOnOpen, returnFocusTo } = focusTargets.current;
     dialog.showModal();
+    if (focusOnOpen) dialog.querySelector<HTMLElement>(focusOnOpen)?.focus();
     return () => {
       dialog.close();
       // Wait for layout switches and a possible handoff to another dialog.
       requestAnimationFrame(() => {
-        if (document.activeElement !== document.body || document.querySelector("dialog[open]")) return;
+        if (document.querySelector("dialog[open]")) return;
+        if (returnFocusTo?.isConnected && returnFocusTo.getClientRects().length > 0 && !returnFocusTo.matches(":disabled")) {
+          returnFocusTo.focus({ preventScroll: true });
+        }
+        if (document.activeElement !== document.body) return;
         for (const selector of fallbackSelectors) {
           const target = [...document.querySelectorAll<HTMLElement>(selector)]
             .find(element => element.getClientRects().length > 0 && !element.matches(":disabled"));
