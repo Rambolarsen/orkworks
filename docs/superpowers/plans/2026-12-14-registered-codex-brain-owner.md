@@ -14,6 +14,9 @@ status: stable
 1. Test the disabled, registered and unrelated route decisions. Test the
    shared registered gate in the existing Windows package for manual and
    background runs, stale suspended selection and failure to publish.
+   Preserve the registered case's disposable counter after every registered
+   sidecar exits. Start the four inherited scenarios with their own counter
+   so each exercises the normal daily limit.
 2. Separate prepared native launch from its optional fixture trace and
    compile the native owner in ordinary Windows x64 builds. Reserve it
    through one registered admission branch for both ordinary and fixture

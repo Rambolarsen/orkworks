@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const { join, toNamespacedPath } = require("node:path");
 const { app } = require("electron");
 
-const [asar, ordinaryBinary, qualificationBinary, root, receiptPath] =
+const [asar, ordinaryBinary, qualificationBinary, root, receiptPath, profileRoot] =
   JSON.parse(process.env.ORKWORKS_BRAIN_LIFECYCLE_ARGS);
 const userData = join(root, "electron-profile");
 fs.mkdirSync(userData);
@@ -275,6 +275,14 @@ async function main() {
   await closeChildren();
   await exerciseRegisteredBrain();
   await exerciseStaleRegisteredBrain();
+  // All registered runs have settled and their sidecars have exited. Preserve
+  // the disposable counter separately so the four inherited runs can each
+  // exercise ordinary admission under the real daily limit.
+  assert.equal(children.size, 0);
+  const usagePath = join(profileRoot, "taskmaster", "brain-analysis-usage.json");
+  const registeredUsage = JSON.parse(fs.readFileSync(usagePath, "utf8"));
+  assert.equal(registeredUsage.count, 1);
+  fs.renameSync(usagePath, join(root, "registered-brain-analysis-usage.json"));
   await exerciseInheritedBrain(DIRECT);
   await exerciseInheritedBrain(WRAPPER);
 

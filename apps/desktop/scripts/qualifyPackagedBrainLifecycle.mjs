@@ -37,7 +37,7 @@ try {
   fs.writeFileSync(join(entry, "main.cjs"), "require(" + JSON.stringify(driver) + ");\n");
   const env = {
     ...process.env,
-    ORKWORKS_BRAIN_LIFECYCLE_ARGS: JSON.stringify([originalAsar, layout.sidecarBinary, qualificationPath, root, desktopReceipt]),
+    ORKWORKS_BRAIN_LIFECYCLE_ARGS: JSON.stringify([originalAsar, layout.sidecarBinary, qualificationPath, root, desktopReceipt, profile.orkworksDir]),
   };
   delete env.ELECTRON_RUN_AS_NODE;
   execFileSync(layout.appBinary, [], { env, stdio: "inherit", timeout: 140_000, windowsHide: true });
