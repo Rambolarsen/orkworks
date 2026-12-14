@@ -413,6 +413,7 @@ mod tests {
             ("GET", format!("/sessions/{session}/terminal-output")),
             ("DELETE", format!("/sessions/{session}")),
             ("POST", "/harnesses".to_string()),
+            ("POST", "/harnesses/usage/refresh".to_string()),
             ("POST", "/workspace".to_string()),
             (
                 "POST",

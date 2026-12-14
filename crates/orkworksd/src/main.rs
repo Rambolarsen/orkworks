@@ -736,6 +736,10 @@ pub(crate) fn build_router_with_access(
             )),
         )
         .route("/harnesses", get(list_harnesses).post(create_harness))
+        .route(
+            "/harnesses/usage/refresh",
+            post(http::quota_handlers::refresh),
+        )
         .route("/harnesses/:source_id/duplicate", post(duplicate_harness))
         .route(
             "/harnesses/:id/remove-profile",
