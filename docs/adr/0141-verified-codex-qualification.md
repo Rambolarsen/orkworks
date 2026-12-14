@@ -58,8 +58,18 @@ cargo test --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd privacy_a
 
 Expect three passing tests. The native test copies the five pinned files
 from each package, validates the product identities and checks exact CLI
-and execution server versions. It uses `exec --help` to exercise command
-parsing. On both private copies it runs the standalone `codex sandbox`
+and execution server versions.
+
+For each release the fixture loads the built-in Peon definition and builds
+its arguments with and without explicit model and effort. It also prepares
+the Brain invocation shared by both Taskmaster modes using a synthetic
+bundle and workspace. It checks that the generated output schema is readable
+JSON. It appends `--help` to each command so the real parser sees the flags
+without starting a turn. A deliberately unknown option must produce its
+specific diagnostic. In a separate `features list` probe, the Brain config
+overrides must leave apps, plugins and multi-agent mode disabled.
+
+On both private copies it runs the standalone `codex sandbox`
 command with an explicit read-only policy and a disposable working
 directory. An unsandboxed control first creates and removes the output file.
 Inside the sandbox the shell checks the working directory and resolves
@@ -72,7 +82,8 @@ A nested sandbox that prevents policy installation cannot qualify a release.
 The user-supplied fixture directories remain intact. Remove the disposable
 input directories after the run.
 
-This evidence covers search discovery and read-only writes in the
-standalone utility. It does not establish model-session equivalence,
+This evidence covers CLI flag parsing, selected configuration overrides,
+search discovery and write denial in the standalone utility. It does not
+establish server acceptance of the schema, model-session equivalence,
 network isolation, other helper invocation or packaged OrkWorks behavior.
 Keep the production gates in the provider controls spec.

@@ -3063,6 +3063,9 @@ fn privacy_blocked(
     }
 }
 
+#[cfg(all(test, target_os = "macos", target_arch = "aarch64"))]
+pub(crate) use tests::codex_fixture_command;
+
 #[cfg(test)]
 mod tests {
     #[cfg(all(windows, target_arch = "x86_64"))]
@@ -3726,6 +3729,24 @@ mod tests {
         assert_eq!(fs::read(store.path()).unwrap(), before);
         assert!(!marker.exists());
         assert!(!runtime_root.join("brain-analysis-usage.json").exists());
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub(crate) fn codex_fixture_command(tool: &Path, workspace: &Path) -> (Command, impl Sized) {
+        let bundle: KnowledgeBundle =
+            serde_json::from_value(make_signed_bundle("brain-5", 1, vec![])).unwrap();
+        let fixture = build_cli_invocation(
+            NativeProfile::Codex,
+            tool,
+            workspace,
+            "gpt-5.4",
+            Some("medium"),
+            &bundle,
+            bundle.readiness_rubric.as_ref().unwrap(),
+            &[],
+        )
+        .unwrap();
+        (fixture.command, fixture._temp_files)
     }
 
     #[test]
