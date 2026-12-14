@@ -310,3 +310,34 @@ only confirms a local write and flush. Both fields are null if initialization
 never runs or the provider sentinel interrupts it before it returns.
 No raw frames or stderr are retained. Any native attempt requires a new
 exact packet and separate approval. The previous packet remains spent.
+
+## Thread startup diagnostics — 2026-12-14
+
+The next spent run completed initialization in 3,305 ms and stopped with
+`native-startup`. Cleanup succeeded with zero provider connections. That
+receipt cannot distinguish a timeout from an unexpected first frame or a
+failed metadata check. The pinned server can send
+[initialization notifications](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/app-server/src/message_processor.rs#L871-L896).
+No retained evidence identifies which case occurred.
+
+For [#610](https://github.com/Rambolarsen/orkworks/issues/610), the offline
+runner now records a fixed failure reason such as `native-startup-timeout`
+or `native-startup-shape`. The separate two-second deadline still covers
+the entire `thread/start` exchange. `startupElapsedMs` measures monotonic
+time from exchange entry to return. Both it and `lastStartupStep` are null
+when startup never begins or the sentinel interrupts it before return.
+
+| Last startup step | Evidence |
+| --- | --- |
+| `started` | The exchange began. |
+| `request-sent` | The local request write and flush completed. |
+| `frame-received` | A bounded, newline-terminated frame failed strict reply decoding. |
+| `error-envelope` or `notification-envelope` | The rejected frame had the corresponding outer shape. This does not establish correlation or validate its contents. |
+| `reply-decoded` | The expected reply structure decoded. |
+| `provider-verified` | Both provider fields matched the local sentinel. |
+| `root-projected` | The root structure passed projection checks. Request identity and metadata still require validation. |
+| `reply-validated` | The one-shot transaction accepted the projected reply. This remains an unverified observation. |
+
+The runner rejects the first unexpected frame even if a valid response
+follows. No message, method name, peer error text or raw frame enters the
+receipt. The earlier packet remains spent. No new native run is authorized.

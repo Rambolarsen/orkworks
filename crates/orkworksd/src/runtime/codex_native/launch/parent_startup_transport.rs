@@ -22,6 +22,48 @@ pub(super) enum InitializeStep {
     InitializedSent,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(super) enum StartupStep {
+    Started,
+    RequestSent,
+    FrameReceived,
+    ErrorEnvelope,
+    NotificationEnvelope,
+    ReplyDecoded,
+    ProviderVerified,
+    RootProjected,
+    ReplyValidated,
+}
+
+// Only inspect envelopes after strict decoding has failed. Neither shape can
+// authorize a second read. Discard all peer-controlled values.
+fn rejected_frame_step(bytes: &[u8]) -> StartupStep {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ErrorEnvelope {
+        #[serde(rename = "id")]
+        _id: u64,
+        #[serde(rename = "error")]
+        _error: IgnoredAny,
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct NotificationEnvelope {
+        #[serde(rename = "method")]
+        _method: String,
+        #[serde(rename = "params", default)]
+        _params: Option<IgnoredAny>,
+    }
+    if serde_json::from_slice::<ErrorEnvelope>(bytes).is_ok() {
+        StartupStep::ErrorEnvelope
+    } else if serde_json::from_slice::<NotificationEnvelope>(bytes).is_ok() {
+        StartupStep::NotificationEnvelope
+    } else {
+        StartupStep::FrameReceived
+    }
+}
+
 // The borrow pins the existing direct-child owner for the lifetime of its
 // taken pipe handles. A matching reply is not native executable provenance.
 pub(super) struct OwnedParentStartupTransport<'a> {
@@ -71,7 +113,10 @@ impl<'a> OwnedParentStartupTransport<'a> {
             .map_err(|_| NativeError::Disconnected)
     }
 
-    async fn receive<T: serde::de::DeserializeOwned>(&mut self) -> Result<T, NativeError> {
+    async fn receive<T: serde::de::DeserializeOwned>(
+        &mut self,
+        startup: Option<&mut StartupStep>,
+    ) -> Result<T, NativeError> {
         let mut bytes = Vec::new();
         let mut bounded = (&mut self.output).take((LIMIT + 1) as u64);
         let size = bounded
@@ -87,7 +132,15 @@ impl<'a> OwnedParentStartupTransport<'a> {
         if bytes.last() != Some(&b'\n') {
             return Err(NativeError::Shape);
         }
-        let reply = serde_json::from_slice(&bytes).map_err(|_| NativeError::Shape)?;
+        let decoded = serde_json::from_slice(&bytes);
+        if let Some(step) = startup {
+            *step = if decoded.is_ok() {
+                StartupStep::ReplyDecoded
+            } else {
+                rejected_frame_step(&bytes)
+            };
+        }
+        let reply = decoded.map_err(|_| NativeError::Shape)?;
         if !self.owner.is_alive() {
             return Err(NativeError::Unavailable);
         }
@@ -111,7 +164,7 @@ impl<'a> OwnedParentStartupTransport<'a> {
         tokio::time::timeout(INITIALIZE_TIMEOUT, async {
             self.send(json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"codex_app_server_daemon","version":"0.0.1"},"capabilities":{"experimentalApi":false}}})).await?;
             self.step = InitializeStep::RequestSent;
-            let reply: InitReply = self.receive().await?;
+            let reply: InitReply = self.receive(None).await?;
             let r = reply.result;
             if reply.id != 1 || r.codex_home != codex_home || r.platform_os != "macos" || r.platform_family != "unix"
                 || r.user_agent.len() > 512 || !r.user_agent.contains("0.173.0") {
@@ -129,7 +182,8 @@ impl<'a> OwnedParentStartupTransport<'a> {
         self,
         transaction: CodexParentStartup,
     ) -> Result<UnverifiedParentStartupObservation, NativeError> {
-        self.exchange_checked(transaction, false).await
+        self.exchange_checked(transaction, false, &mut StartupStep::Started)
+            .await
     }
 
     /// The qualification path additionally requires the fixed local provider
@@ -137,26 +191,35 @@ impl<'a> OwnedParentStartupTransport<'a> {
     pub(super) async fn exchange_for_qualification(
         self,
         transaction: CodexParentStartup,
+        step: &mut StartupStep,
     ) -> Result<UnverifiedParentStartupObservation, NativeError> {
         if self.step != InitializeStep::InitializedSent || transaction.request_id() == 1 {
             return Err(NativeError::Shape);
         }
-        self.exchange_checked(transaction, true).await
+        self.exchange_checked(transaction, true, step).await
     }
 
     async fn exchange_checked(
         mut self,
         transaction: CodexParentStartup,
         require_provider: bool,
+        step: &mut StartupStep,
     ) -> Result<UnverifiedParentStartupObservation, NativeError> {
         tokio::time::timeout(STARTUP_TIMEOUT, async {
             self.send(json!({"id": transaction.request_id(), "method":"thread/start", "params":transaction.request_params()})).await?;
-            let reply: Reply = self.receive().await?;
+            *step = StartupStep::RequestSent;
+            let reply: Reply = self.receive(Some(step)).await?;
             if require_provider && (reply.result.model_provider.as_deref() != Some("ork610-local") || reply.result.thread.model_provider.as_deref() != Some("ork610-local")) {
                 return Err(NativeError::Shape);
             }
+            if require_provider {
+                *step = StartupStep::ProviderVerified;
+            }
             let projected = reply.project(transaction.source_binding())?;
-            transaction.finish(&projected).map_err(|_| NativeError::Shape)
+            *step = StartupStep::RootProjected;
+            let observation = transaction.finish(&projected).map_err(|_| NativeError::Shape)?;
+            *step = StartupStep::ReplyValidated;
+            Ok(observation)
         }).await.map_err(|_| NativeError::Timeout)?
     }
 }

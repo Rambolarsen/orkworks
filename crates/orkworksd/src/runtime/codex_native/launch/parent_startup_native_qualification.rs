@@ -2,7 +2,8 @@
 //! This module is absent from production and does not run in the default suite.
 use super::{
     parent_startup_transport::{
-        InitializeStep, OwnedParentStartupTransport, INITIALIZE_TIMEOUT, STARTUP_TIMEOUT,
+        InitializeStep, OwnedParentStartupTransport, StartupStep, INITIALIZE_TIMEOUT,
+        STARTUP_TIMEOUT,
     },
     process_group_exists, NativeError, OwnedProcess,
 };
@@ -258,6 +259,7 @@ supports_websockets = false
 #[derive(Default)]
 struct Observation {
     initialization: Option<(Duration, InitializeStep)>,
+    startup: Option<(Duration, StartupStep)>,
     attempted: bool,
     spawned: bool,
     group_gone: bool,
@@ -310,6 +312,20 @@ fn native_initialize_reason(error: NativeError) -> &'static str {
     }
 }
 
+fn native_startup_reason(error: NativeError) -> &'static str {
+    match error {
+        NativeError::Disconnected => "native-startup-disconnected",
+        NativeError::Authentication => "native-startup-authentication",
+        NativeError::Shape => "native-startup-shape",
+        NativeError::UnsupportedRequest => "native-startup-unsupported-request",
+        NativeError::Limit => "native-startup-limit",
+        NativeError::Timeout => "native-startup-timeout",
+        NativeError::Stale => "native-startup-stale",
+        NativeError::Root => "native-startup-root",
+        NativeError::Unavailable => "native-startup-unavailable",
+    }
+}
+
 async fn run_startup_transport(
     mut transport: OwnedParentStartupTransport<'_>,
     codex_home: &str,
@@ -320,10 +336,13 @@ async fn run_startup_transport(
     let result = transport.initialize_for_qualification(codex_home).await;
     observation.initialization = Some((start.elapsed(), transport.initialize_step()));
     result.map_err(native_initialize_reason)?;
-    let matched = transport
-        .exchange_for_qualification(transaction)
-        .await
-        .map_err(|_| "native-startup")?;
+    let mut step = StartupStep::Started;
+    let start = tokio::time::Instant::now();
+    let result = transport
+        .exchange_for_qualification(transaction, &mut step)
+        .await;
+    observation.startup = Some((start.elapsed(), step));
+    let matched = result.map_err(native_startup_reason)?;
     if matched.classification() != "unverified-parent-startup-match-only" {
         return Err("native-classification");
     }
@@ -339,6 +358,8 @@ fn write_receipt(dir: &Path, result: Result<()>, obs: &Observation) -> Result<&'
     let receipt = fixed_bytes(&json!({
         "initializeElapsedMs": obs.initialization.map(|(elapsed, _)| elapsed.as_millis()),
         "lastInitializeStep": obs.initialization.map(|(_, step)| step),
+        "startupElapsedMs": obs.startup.map(|(elapsed, _)| elapsed.as_millis()),
+        "lastStartupStep": obs.startup.map(|(_, step)| step),
         "outcome": outcome,
         "reason": result.err(),
         "nativeAttempted": obs.attempted,
@@ -498,7 +519,7 @@ fn spawn_init_failure_peer(args: &[&str]) -> OwnedProcess {
 }
 
 #[test]
-fn native_parent_initialize_reason_maps_every_native_error_discriminant() {
+fn native_parent_reasons_map_every_native_error_discriminant() {
     let cases = [
         (NativeError::Disconnected, "native-initialize-disconnected"),
         (
@@ -520,6 +541,10 @@ fn native_parent_initialize_reason_maps_every_native_error_discriminant() {
     for (error, expected) in cases {
         let actual = native_initialize_reason(error);
         assert_eq!(actual, expected);
+        assert_eq!(
+            native_startup_reason(error),
+            expected.replace("initialize", "startup")
+        );
         assert_ne!(actual, "native-initialize");
         assert!(seen.insert(actual), "duplicate reason {actual}");
     }
@@ -527,21 +552,77 @@ fn native_parent_initialize_reason_maps_every_native_error_discriminant() {
 }
 
 #[tokio::test]
-async fn scripted_parent_receipt_records_completed_handshake() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut owner = super::parent_startup_transport_tests::peer("init");
-    let transport = OwnedParentStartupTransport::take(&mut owner).unwrap();
-    let transaction = crate::taskmaster::codex_parent_startup_test_fixture(7);
-    let mut obs = Observation::default();
-    let result = run_startup_transport(transport, "/fixture/home", transaction, &mut obs).await;
-    owner.shutdown().await;
-    result.unwrap();
-    obs.roots_removed = true;
-    write_receipt(dir.path(), result, &obs).unwrap();
-    let receipt: Value =
-        serde_json::from_slice(&bounded_read(&dir.path().join("receipt.json")).unwrap()).unwrap();
-    assert_eq!(receipt["lastInitializeStep"], "initialized-sent");
-    assert!(receipt["initializeElapsedMs"].is_u64());
+async fn scripted_parent_receipt_distinguishes_startup_failures() {
+    for (mode, reason, step) in [
+        ("init", None, "reply-validated"),
+        (
+            "init-start-timeout",
+            Some("native-startup-timeout"),
+            "request-sent",
+        ),
+        (
+            "init-start-overlong",
+            Some("native-startup-limit"),
+            "request-sent",
+        ),
+        (
+            "init-start-error",
+            Some("native-startup-shape"),
+            "error-envelope",
+        ),
+        (
+            "init-start-notification",
+            Some("native-startup-shape"),
+            "notification-envelope",
+        ),
+        (
+            "init-start-malformed",
+            Some("native-startup-shape"),
+            "frame-received",
+        ),
+        (
+            "init-start-duplicate",
+            Some("native-startup-shape"),
+            "frame-received",
+        ),
+        (
+            "init-start-provider",
+            Some("native-startup-shape"),
+            "reply-decoded",
+        ),
+        (
+            "init-start-preview",
+            Some("native-startup-shape"),
+            "provider-verified",
+        ),
+        (
+            "init-start-wrong-id",
+            Some("native-startup-shape"),
+            "root-projected",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = super::parent_startup_transport_tests::peer(mode);
+        let transport = OwnedParentStartupTransport::take(&mut owner).unwrap();
+        let transaction = crate::taskmaster::codex_parent_startup_test_fixture(7);
+        let mut obs = Observation::default();
+        let result = run_startup_transport(transport, "/fixture/home", transaction, &mut obs).await;
+        owner.shutdown().await;
+        assert_eq!(result.err(), reason, "{mode}");
+        obs.roots_removed = true;
+        write_receipt(dir.path(), result, &obs).unwrap();
+        let raw = bounded_read(&dir.path().join("receipt.json")).unwrap();
+        assert!(!std::str::from_utf8(&raw).unwrap().contains("SECRET_"));
+        let receipt: Value = serde_json::from_slice(&raw).unwrap();
+        assert_eq!(receipt["lastInitializeStep"], "initialized-sent");
+        assert!(receipt["initializeElapsedMs"].is_u64());
+        assert_eq!(receipt["lastStartupStep"], step, "{mode}");
+        assert_eq!(receipt["reason"], json!(reason), "{mode}");
+        let elapsed = receipt["startupElapsedMs"].as_u64().unwrap();
+        if mode == "init-start-timeout" {
+            assert!(elapsed >= 2000);
+        }
+    }
 }
 
 #[tokio::test]
@@ -558,6 +639,7 @@ async fn native_parent_initialize_failure_records_fixed_discriminant_receipt() {
         let transaction = codex_parent_startup_native_fixture(2, "/fixture/work", MODEL);
         let mut obs = Observation {
             initialization: None,
+            startup: None,
             attempted: true,
             spawned: true,
             group_gone: true,
@@ -582,6 +664,8 @@ async fn native_parent_initialize_failure_records_fixed_discriminant_receipt() {
             json!({
                 "outcome": "stopped-unverified",
                 "reason": expected_reason,
+                "startupElapsedMs": null,
+                "lastStartupStep": null,
                 "lastInitializeStep": "request-sent",
                 "initializeElapsedMs": elapsed,
                 "nativeAttempted": true,
@@ -624,6 +708,7 @@ async fn native_parent_initialize_unavailable_records_fixed_discriminant_receipt
     let transaction = codex_parent_startup_native_fixture(2, "/fixture/work", MODEL);
     let mut obs = Observation {
         initialization: None,
+        startup: None,
         attempted: true,
         spawned: true,
         group_gone: true,
@@ -641,6 +726,8 @@ async fn native_parent_initialize_unavailable_records_fixed_discriminant_receipt
         json!({
             "outcome": "stopped-unverified",
             "reason": "native-initialize-unavailable",
+            "startupElapsedMs": null,
+            "lastStartupStep": null,
             "lastInitializeStep": "started",
             "initializeElapsedMs": receipt["initializeElapsedMs"].as_u64().unwrap(),
             "nativeAttempted": true,
@@ -665,7 +752,7 @@ async fn native_parent_root_failure_records_stopped_receipt() {
         serde_json::from_slice(&bounded_read(&dir.path().join("receipt.json")).unwrap()).unwrap();
     assert_eq!(
         receipt,
-        json!({"initializeElapsedMs":null,"lastInitializeStep":null,"outcome":"stopped-unverified","reason":"private-root","nativeAttempted":false,"nativeSpawned":false,"groupGone":false,"providerConnections":0,"rawRootsRemoved":false,"turnsRequested":0,"childLaunchesRequested":0})
+        json!({"startupElapsedMs":null,"lastStartupStep":null,"initializeElapsedMs":null,"lastInitializeStep":null,"outcome":"stopped-unverified","reason":"private-root","nativeAttempted":false,"nativeSpawned":false,"groupGone":false,"providerConnections":0,"rawRootsRemoved":false,"turnsRequested":0,"childLaunchesRequested":0})
     );
 }
 
