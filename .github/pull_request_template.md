@@ -4,6 +4,13 @@
 
 -
 
+## Privacy impact
+
+<!-- Replace this comment with one standalone line. See privacy/README.md.
+Use "Privacy: unchanged - reason" or "Privacy: changed [activity-id, other-id] - before and after".
+For changed processing update the register and link tests, notice impact and review decision.
+Keep real data and private assessments out of the PR. -->
+
 ## Test plan
 
 <!-- For each changed surface (e.g. desktop, Rust, or docs), name the smallest

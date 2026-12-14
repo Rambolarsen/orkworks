@@ -1,0 +1,354 @@
+{
+  "recipients": {
+    "local": {
+      "destination": "OrkWorks on the device",
+      "region": "Device location, backup locations unverified"
+    },
+    "native": {
+      "destination": "User-selected coding tool and its account services",
+      "region": "Depends on tool and account, review pending"
+    },
+    "model": {
+      "destination": "Configured CLI or inference endpoint and its onward providers",
+      "region": "Verify endpoint, region and transfers per deployment"
+    },
+    "github": {
+      "destination": "GitHub hosting and distribution infrastructure",
+      "region": "Hosting regions and transfers pending review"
+    },
+    "public": {
+      "destination": "GitHub Issues and public readers",
+      "region": "Worldwide public access"
+    },
+    "operator": {
+      "destination": "Restricted operator channel, provider unconfirmed",
+      "region": "Pending channel selection"
+    }
+  },
+  "policies": {
+    "session": {
+      "duration": "Source defaults to archive after 7 days and delete after 30 archived days, configurable with protections",
+      "removal": "Delete or Forget owned records. Verify partial cleanup, retries and restore"
+    },
+    "derived": {
+      "duration": "Independent lifetime pending qualification",
+      "removal": "Inspect by workspace and report. Verify redaction, removal and recovery separately"
+    },
+    "git": {
+      "duration": "Until eligible clean archive or deletion",
+      "removal": "Preserve dirty or failed worktrees and independent branches"
+    },
+    "temporary": {
+      "duration": "Operation lifetime intended, residual files possible",
+      "removal": "Check failure, restart and residual copies before claiming cleanup"
+    },
+    "settings": {
+      "duration": "Persistent across restarts",
+      "removal": "Review settings, revoke grants and verify recovered preferences separately"
+    },
+    "backup": {
+      "duration": "Rotation and expiry unconfirmed",
+      "removal": "Verify restore suppression and independent backup owner action"
+    },
+    "diagnostic": {
+      "duration": "Producer dependent, seven-day direction unactivated",
+      "removal": "Identify owned completed artifacts before removal, exclude redirected copies"
+    },
+    "external": {
+      "duration": "Depends on actual service, terms unverified",
+      "removal": "Route requests to recipient and verify disposition separately"
+    },
+    "hosting": {
+      "duration": "Host logs unverified, local caches separate",
+      "removal": "Review host request route and local cache independently"
+    },
+    "support": {
+      "duration": "Operator retention decision pending",
+      "removal": "Verify authority, redact, route recipient requests and confirm removal"
+    },
+    "export": {
+      "duration": "Owner-controlled after export",
+      "removal": "Owner handles exported copies separately"
+    }
+  },
+  "reviews": {
+    "workspace": {
+      "owner": "Workspace operator",
+      "role": "Confirm controller per deployment",
+      "basis": "Customer purpose and legal basis require assessment",
+      "rights": "Use scoped local inspection and verify removal using the privacy request guide",
+      "reviewed": "2026-12-14",
+      "next": "2027-03-14"
+    },
+    "handoff": {
+      "owner": "Workspace integration owner",
+      "role": "Check who selects service and instructs processing",
+      "basis": "Determine per account and purpose before use, local authorization alone insufficient",
+      "rights": "Contact workspace operator and recipient for independent copies",
+      "reviewed": "2026-12-14",
+      "next": "2027-03-14"
+    },
+    "service": {
+      "owner": "Project operator, assignment pending",
+      "role": "Assess operator and vendor roles per purpose",
+      "basis": "Document necessity and lawful basis before release",
+      "rights": "Verify private contact and recipient handoff under #2177",
+      "reviewed": "2026-12-14",
+      "next": "2027-03-14"
+    }
+  },
+  "activities": {
+    "sessions": {
+      "purpose": "Resume and identify sessions",
+      "people": "Operators and people referenced in workspace data",
+      "fields": "Titles, summaries, paths, native IDs and events",
+      "trigger": "Session creation and updates",
+      "route": "Workspace sessions, session-state and events",
+      "access": "Device user and authorized local processes",
+      "recipient": "local",
+      "retention": "session",
+      "review": "workspace",
+      "evidence": "docs/user/privacy-requests.md"
+    },
+    "replay": {
+      "purpose": "Reopen terminal history",
+      "people": "Operators and people referenced in workspace data",
+      "fields": "Raw output and terminal dimensions",
+      "trigger": "Session output by default",
+      "route": "Workspace events/*.terminal and *.terminal-size",
+      "access": "Device user and authorized local processes",
+      "recipient": "local",
+      "retention": "session",
+      "review": "workspace",
+      "evidence": "docs/user/privacy-requests.md"
+    },
+    "observations": {
+      "purpose": "Identify workflow changes",
+      "people": "Operators and people referenced in workspace data",
+      "fields": "Session signals and inferred observations",
+      "trigger": "Observed activity",
+      "route": "Workspace workflow-observations",
+      "access": "Device user and authorized local processes",
+      "recipient": "local",
+      "retention": "derived",
+      "review": "workspace",
+      "evidence": "docs/user/privacy-requests.md"
+    },
+    "reports": {
+      "purpose": "Review recommendations and analyses",
+      "people": "Operators and people referenced in workspace data",
+      "fields": "Derived facts, snapshots and reports",
+      "trigger": "Manual or eligible background analysis",
+      "route": "Workspace recommendations and brain-analysis.json",
+      "access": "Device user and authorized local processes",
+      "recipient": "local",
+      "retention": "derived",
+      "review": "workspace",
+      "evidence": "docs/user/privacy-requests.md"
+    },
+    "plans": {
+      "purpose": "Review selected plans",
+      "people": "Operators and people referenced in workspace data",
+      "fields": "Document paths and selected content",
+      "trigger": "Selected session review",
+      "route": "Workspace branch-documents",
+      "access": "Device user and authorized local processes",
+      "recipient": "local",
+      "retention": "derived",
+      "review": "workspace",
+      "evidence": "docs/user/privacy-requests.md"
+    },
+    "worktrees": {
+      "purpose": "Isolate tasks",
+      "people": "Operators and people referenced in workspace data",
+      "fields": "Branch, path, hooks and repository files",
+      "trigger": "Opt-in launch",
+      "route": "Managed worktrees and Git metadata",
+      "access": "Device user and authorized local processes",
+      "recipient": "local",
+      "retention": "git",
+      "review": "workspace",
+      "evidence": "docs/adr/0125-opt-in-worktree-launch-for-new-sessions.md"
+    },
+    "images": {
+      "purpose": "Reuse accepted images",
+      "people": "Operators and people referenced in workspace data",
+      "fields": "Image content, paths and ownership",
+      "trigger": "User attaches an image",
+      "route": "Workspace session-images",
+      "access": "Device user and authorized local processes",
+      "recipient": "local",
+      "retention": "session",
+      "review": "workspace",
+      "evidence": "specs/session-image-context.md"
+    },
+    "staging": {
+      "purpose": "Prepare attachment handoff",
+      "people": "Operators and people referenced in workspace data",
+      "fields": "Image bytes and temporary names",
+      "trigger": "During image intake",
+      "route": "Temporary staging files",
+      "access": "Device user and authorized local processes",
+      "recipient": "local",
+      "retention": "temporary",
+      "review": "workspace",
+      "evidence": "specs/session-image-context.md"
+    },
+    "hooks": {
+      "purpose": "Link native activity",
+      "people": "Operators and people referenced in workspace data",
+      "fields": "Session IDs, plan paths and transient report capability",
+      "trigger": "Supported hook reports",
+      "route": "Temporary mailbox and local metadata endpoint",
+      "access": "Device user and authorized local processes",
+      "recipient": "local",
+      "retention": "temporary",
+      "review": "workspace",
+      "evidence": "docs/agents/architecture.md"
+    },
+    "settings": {
+      "purpose": "Remember selections and access",
+      "people": "Operators and people referenced in workspace data",
+      "fields": "Workspace paths, provider choices and grants",
+      "trigger": "Configuration and startup",
+      "route": "Electron userData and Taskmaster settings",
+      "access": "Device user and authorized local processes",
+      "recipient": "local",
+      "retention": "settings",
+      "review": "workspace",
+      "evidence": "docs/user/privacy-requests.md"
+    },
+    "recovery": {
+      "purpose": "Recover configuration and data",
+      "people": "Operators and people referenced in workspace data",
+      "fields": "Settings and backed-up store contents",
+      "trigger": "Settings writes or backup procedures",
+      "route": "Settings recovery files and owned backup locations",
+      "access": "Device user and authorized local processes",
+      "recipient": "local",
+      "retention": "backup",
+      "review": "workspace",
+      "evidence": "docs/validation/backup-maintenance-writer-audit.md"
+    },
+    "diagnostics": {
+      "purpose": "Troubleshoot startup and runtime",
+      "people": "Operators and people referenced in workspace data",
+      "fields": "Failure details, paths and bounded output",
+      "trigger": "Startup, errors and optional health sampling",
+      "route": "Process memory and console streams",
+      "access": "Device user and authorized local processes",
+      "recipient": "local",
+      "retention": "diagnostic",
+      "review": "workspace",
+      "evidence": "docs/validation/routine-diagnostic-retention-qualification.md"
+    },
+    "capture": {
+      "purpose": "Evaluate Peon output",
+      "people": "Operators and people referenced in workspace data",
+      "fields": "Evidence window and candidate text",
+      "trigger": "Production gate closed, owner-confirmed fixture only",
+      "route": "Local evaluation export",
+      "access": "Device user and authorized local processes",
+      "recipient": "local",
+      "retention": "export",
+      "review": "workspace",
+      "evidence": "docs/validation/peon-capture-export-qualification.md"
+    },
+    "native-tools": {
+      "purpose": "Run a selected tool",
+      "people": "Operators and people referenced in workspace data",
+      "fields": "Instructions, files, image references and tool-owned login context",
+      "trigger": "User launches tool",
+      "route": "Native process and tool account",
+      "access": "Selected tool and its services",
+      "recipient": "native",
+      "retention": "external",
+      "review": "handoff",
+      "evidence": "docs/agents/harness-integration-contracts.md"
+    },
+    "peon": {
+      "purpose": "Assess session state and title",
+      "people": "Operators and people referenced in workspace data",
+      "fields": "Bounded terminal and title context",
+      "trigger": "Configured authorized inference, selection initially unset",
+      "route": "Peon dispatch",
+      "access": "Configured endpoint or CLI operator",
+      "recipient": "model",
+      "retention": "external",
+      "review": "handoff",
+      "evidence": "specs/gdpr-provider-controls.md"
+    },
+    "taskmaster": {
+      "purpose": "Assess workflow and recommendations",
+      "people": "Operators and people referenced in workspace data",
+      "fields": "Observations, permitted excerpts and repository facts",
+      "trigger": "Authorized manual or background request, selection initially unset",
+      "route": "Taskmaster Brain dispatch",
+      "access": "Configured endpoint or CLI operator",
+      "recipient": "model",
+      "retention": "external",
+      "review": "handoff",
+      "evidence": "specs/gdpr-provider-controls.md"
+    },
+    "knowledge": {
+      "purpose": "Refresh signed knowledge",
+      "people": "Visitors or app users",
+      "fields": "IP and request metadata",
+      "trigger": "Automatic by default subject to settings and cache",
+      "route": "GitHub Pages manifest and bundle requests",
+      "access": "Hosting service",
+      "recipient": "github",
+      "retention": "hosting",
+      "review": "service",
+      "evidence": "specs/taskmaster-knowledge.md"
+    },
+    "updates": {
+      "purpose": "Check and download app releases",
+      "people": "Visitors or app users",
+      "fields": "IP, release and request metadata",
+      "trigger": "Manual packaged app action",
+      "route": "GitHub release feed and artifacts",
+      "access": "Hosting service",
+      "recipient": "github",
+      "retention": "hosting",
+      "review": "service",
+      "evidence": "docs/user/updates.md"
+    },
+    "site": {
+      "purpose": "Serve documentation and downloads",
+      "people": "Visitors or app users",
+      "fields": "IP and request metadata",
+      "trigger": "Browser visit or download",
+      "route": "GitHub Pages and release hosting",
+      "access": "Hosting service",
+      "recipient": "github",
+      "retention": "hosting",
+      "review": "service",
+      "evidence": "docs/agents/site-maintenance.md"
+    },
+    "issues": {
+      "purpose": "Respond to public bug reports",
+      "people": "Reporters, requesters and people mentioned",
+      "fields": "Account, version and volunteered content",
+      "trigger": "User posts publicly",
+      "route": "Project GitHub issues",
+      "access": "Anyone",
+      "recipient": "public",
+      "retention": "external",
+      "review": "service",
+      "evidence": "specs/gdpr-readiness.md"
+    },
+    "requests": {
+      "purpose": "Handle private support and individual rights",
+      "people": "Reporters, requesters and people mentioned",
+      "fields": "Contact, scope, verification outcome and decision",
+      "trigger": "On request, operating channel pending",
+      "route": "Restricted case records",
+      "access": "Assigned case handlers",
+      "recipient": "operator",
+      "retention": "support",
+      "review": "service",
+      "evidence": "docs/user/privacy-requests.md"
+    }
+  }
+}

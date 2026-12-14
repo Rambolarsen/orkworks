@@ -1,0 +1,21 @@
+name: Privacy review
+
+"on":
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, edited, ready_for_review]
+
+permissions:
+  contents: read
+
+jobs:
+  privacy:
+    name: Processing register and PR declaration
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - run: python3 -B scripts/privacy_review_test.py
+      - run: python3 -B scripts/privacy_review.py --pr
