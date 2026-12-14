@@ -59,6 +59,20 @@ cargo test --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd privacy_a
 Expect three passing tests. The native test copies the five pinned files
 from each package, validates the product identities and checks exact CLI
 and execution server versions. It uses `exec --help` to exercise command
-parsing. It does not test a model request, tool execution or the sandbox
-inside a real session. The user-supplied fixture directories remain intact.
-Remove the disposable input directories after the run.
+parsing. On both private copies it runs the standalone `codex sandbox`
+command with an explicit read-only policy and a disposable working
+directory. An unsandboxed control first creates and removes the output file.
+Inside the sandbox the shell checks the working directory and resolves
+`rg` to the exact private package path before searching a synthetic input.
+The same write must fail and leave no output file. A missing search tool,
+unexpected stdout or stderr, or changed source or snapshot fails the test.
+
+Run on a Mac that permits the standalone utility to apply its own sandbox.
+A nested sandbox that prevents policy installation cannot qualify a release.
+The user-supplied fixture directories remain intact. Remove the disposable
+input directories after the run.
+
+This evidence covers search discovery and read-only writes in the
+standalone utility. It does not establish model-session equivalence,
+network isolation, other helper invocation or packaged OrkWorks behavior.
+Keep the production gates in the provider controls spec.

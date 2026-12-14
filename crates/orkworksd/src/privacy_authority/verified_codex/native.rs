@@ -95,12 +95,15 @@ fn measure(root: &Path) -> io::Result<[u8; 32]> {
 }
 
 async fn probe(cmd: &mut Command, limit: usize) -> io::Result<Vec<u8>> {
+    probe_in(cmd, limit, private_dir()?.path()).await
+}
+
+async fn probe_in(cmd: &mut Command, limit: usize, cwd: &Path) -> io::Result<Vec<u8>> {
     // Codex rejects helper alias creation when CODEX_HOME is under TMPDIR.
     let home = private_dir()?;
     let scratch = private_dir()?;
-    let cwd = private_dir()?;
     cmd.env_clear()
-        .current_dir(cwd.path())
+        .current_dir(cwd)
         .env("HOME", home.path())
         .env("CODEX_HOME", home.path())
         .env("TMPDIR", scratch.path())
@@ -216,6 +219,45 @@ impl Candidate {
         self.guarded(probe(command.args(args), limit)).await
     }
 
+    // Use the non-agent sandbox command. No model, session, real workspace or login.
+    async fn qualify_read_only(&self) -> io::Result<()> {
+        let cwd = private_dir()?;
+        let input = cwd.path().join("input.txt");
+        let output = cwd.path().join("output.txt");
+        fs::write(&input, b"fixture-marker\n")?;
+        // Demonstrate that ordinary filesystem permissions allow this exact write.
+        fs::write(&output, b"control")?;
+        fs::remove_file(&output)?;
+        let search = self.copy.path().join("codex-path/rg");
+        let mut cmd = Command::new(self.copy.path().join("bin/codex"));
+        cmd.args([
+            "sandbox",
+            "-c",
+            r#"sandbox_mode="read-only""#,
+            "--",
+            "/bin/sh",
+            "-c",
+        ])
+        .arg(
+            r#"
+                set -eu
+                [ "$PWD" = "$1" ]
+                [ "$(command -v rg)" = "$2" ]
+                rg --no-config --no-heading --no-filename --color never -x fixture-marker input.txt
+                if (printf control >output.txt) 2>/dev/null; then exit 1; fi
+                printf 'write-denied\n'
+            "#,
+        )
+        .arg("qualification")
+        .arg(cwd.path())
+        .arg(search);
+        let result = self.guarded(probe_in(&mut cmd, 128, cwd.path())).await?;
+        assert_eq!(result, b"fixture-marker\nwrite-denied\n");
+        assert!(!output.try_exists()?);
+        assert_eq!(fs::read(input)?, b"fixture-marker\n");
+        Ok(())
+    }
+
     async fn guarded(
         &self,
         launch: impl std::future::Future<Output = io::Result<Vec<u8>>>,
@@ -249,6 +291,7 @@ pub(super) async fn qualify() -> io::Result<()> {
     assert!(Candidate::prepare(prefix, A).await.is_err());
     select(A)?;
     let old = Candidate::prepare(prefix, A).await?;
+    old.qualify_read_only().await?;
     assert!(
         signature(&old.copy.path().join("bin/codex-exec-server"), "codex")
             .await
@@ -282,6 +325,7 @@ pub(super) async fn qualify() -> io::Result<()> {
         .await
         .is_err());
     let new = Candidate::prepare(prefix, B).await?;
+    new.qualify_read_only().await?;
     assert!(old.release.accepts(&new.release));
     assert!(!new.release.accepts(&old.release));
     let help = new.invoke("bin/codex", &["exec", "--help"], 65536).await?;
