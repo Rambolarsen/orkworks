@@ -2,7 +2,7 @@
 //! A future caller must serialize all managed effects under its checked
 //! owner/cache. Stamps detect observed changes, not arbitrary namespace edits.
 use super::*;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 #[derive(Clone, Copy)]
 pub(super) struct Limits {
@@ -67,7 +67,7 @@ impl OrdinaryIo {
         limits: Limits,
         decode: impl FnOnce(Inventory) -> io::Result<T>,
     ) -> io::Result<T> {
-        let deadline = deadline.min(Instant::now() + Duration::from_secs(2));
+        let deadline = deadline.min(Instant::now() + crate::workflow_observations::OPERATION_BOUND);
         check(deadline)?;
         let dir = self.directory()?;
         check(deadline)?;

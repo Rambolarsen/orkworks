@@ -13,7 +13,7 @@ impl OrdinaryIo {
         now: DateTime<Utc>,
         deadline: Instant,
     ) -> io::Result<StoreInner> {
-        let deadline = deadline.min(Instant::now() + Duration::from_secs(2));
+        let deadline = deadline.min(Instant::now() + crate::workflow_observations::OPERATION_BOUND);
         self.reject_sql_markers(deadline)?;
         let dir = self.directory()?;
         let mut manifest = Manifest::capture_recovery(&dir, deadline, Limits::DEFAULT)?;

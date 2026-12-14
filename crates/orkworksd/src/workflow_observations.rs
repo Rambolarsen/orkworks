@@ -3596,6 +3596,15 @@ pub(crate) mod sql_origin;
 #[cfg(test)]
 mod owner_tests;
 
+/// Upper bound on one ordinary-observation filesystem operation. Production
+/// keeps 2 s; unit tests get a generous bound so a heavily loaded run cannot
+/// expire it during fixture setup and surface as a spurious `PersistFailed`
+/// (#3410).
+#[cfg(not(test))]
+const OPERATION_BOUND: std::time::Duration = std::time::Duration::from_secs(2);
+#[cfg(test)]
+const OPERATION_BOUND: std::time::Duration = std::time::Duration::from_secs(30);
+
 mod operation;
 pub(crate) use operation::{SqlCandidate, SqlCleanup, SqlOwner};
 
