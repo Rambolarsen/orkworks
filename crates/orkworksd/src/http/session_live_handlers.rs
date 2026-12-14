@@ -1,6 +1,9 @@
 //! Live summary transport for the workspace runtime inventory.
 
+mod socket;
 mod updates;
+#[allow(unused_imports)] // The production routing gate remains closed.
+pub(crate) use socket::{subscribe_v2, SessionSocket};
 #[allow(unused_imports)] // The connection owner will use this after qualification.
 pub(crate) use updates::SessionUpdateSource;
 

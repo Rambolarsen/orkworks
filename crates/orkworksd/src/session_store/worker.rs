@@ -341,6 +341,15 @@ pub(crate) struct LiveResponseBytes {
     bytes: Vec<u8>,
     _permit: Reservation,
 }
+impl LiveResponseBytes {
+    /// Transfer the buffer to the WebSocket without copying it. The caller
+    /// retains the accompanying admission reservation through the send.
+    pub(crate) fn into_text(self) -> Result<(String, impl Send)> {
+        let text = String::from_utf8(self.bytes).map_err(|_| StoreError::Unavailable)?;
+        Ok((text, self._permit))
+    }
+}
+
 impl AsRef<[u8]> for LiveResponseBytes {
     fn as_ref(&self) -> &[u8] {
         &self.bytes
@@ -532,6 +541,8 @@ struct Shared {
     lanes: Mutex<std::collections::HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
     #[cfg(test)]
     after_claim: Mutex<Option<(String, oneshot::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
+    #[cfg(test)]
+    before_live: Mutex<Option<(oneshot::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
     #[cfg(test)]
     before_get: Mutex<
         Option<(
@@ -790,6 +801,8 @@ impl SessionStore {
             lanes: Mutex::new(Default::default()),
             #[cfg(test)]
             after_claim: Mutex::new(None),
+            #[cfg(test)]
+            before_live: Mutex::new(None),
             #[cfg(test)]
             before_get: Mutex::new(None),
         });
@@ -1382,6 +1395,13 @@ impl Drop for SessionStore {
 fn execute_command(_shared: &Shared, command: Command, db: &mut Database) -> Result<Reply> {
     #[cfg(test)]
     {
+        if matches!(&command, Command::Live { .. }) {
+            let live = _shared.before_live.lock().unwrap().take();
+            if let Some((entered, release)) = live {
+                let _ = entered.send(());
+                let _ = release.recv();
+            }
+        }
         let read = {
             let mut gate = _shared.before_get.lock().unwrap();
             if let (
@@ -1579,6 +1599,15 @@ pub(crate) mod testing {
             if let Some(release) = self.release.take() {
                 let _ = release.send(());
             }
+        }
+    }
+    pub(crate) fn hold_next_live_read(store: &SessionStore) -> ClaimPause {
+        let (entered, received) = oneshot::channel();
+        let (release, waiting) = std::sync::mpsc::channel();
+        *store.shared.before_live.lock().unwrap() = Some((entered, waiting));
+        ClaimPause {
+            entered: Some(received),
+            release: Some(release),
         }
     }
     pub(crate) fn hold_nth_get(store: &SessionStore, id: &str, nth: usize) -> ClaimPause {
@@ -2481,6 +2510,16 @@ mod tests {
         assert_eq!(store.shared.queue.lock().unwrap().bytes, budget);
         assert_eq!(remaining.as_ref(), b"[]");
         drop(remaining);
+        assert_eq!(store.shared.queue.lock().unwrap().bytes, 0);
+
+        let response = store
+            .encode_live(vec![], 0, |_, _| Ok(b"[]".to_vec()))
+            .await
+            .unwrap();
+        let (text, reservation) = response.into_text().unwrap();
+        assert_eq!(text, "[]");
+        assert_eq!(store.shared.queue.lock().unwrap().bytes, budget);
+        drop((text, reservation));
         assert_eq!(store.shared.queue.lock().unwrap().bytes, 0);
 
         assert!(matches!(

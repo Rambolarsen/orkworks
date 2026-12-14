@@ -10,12 +10,16 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, sync::Arc};
 
+pub(super) const SESSION_READ_PROTOCOL: u8 = 2;
+
 pub(crate) struct SessionUpdateSource {
+    instance: String,
     owner: Arc<SessionWrites>,
     previous: Option<Baseline>,
 }
 
 struct Baseline {
+    sequence: u64,
     rows: BTreeMap<String, RowVersion>,
     history_generation: i64,
 }
@@ -28,6 +32,11 @@ struct RowVersion {
 
 #[derive(Serialize)]
 struct Update<'a> {
+    version: u8,
+    instance: &'a str,
+    sequence: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    base: Option<u64>,
     reset: bool,
     changed: &'a [LiveRow],
     removed: &'a [&'a str],
@@ -38,13 +47,14 @@ struct Update<'a> {
 impl SessionUpdateSource {
     pub(crate) fn new(owner: Arc<SessionWrites>) -> Self {
         Self {
+            instance: uuid::Uuid::new_v4().to_string(),
             owner,
             previous: None,
         }
     }
 
     /// A new source starts with a complete snapshot and a history invalidation.
-    /// A connection with a gap or a failed send discards its source.
+    /// A connection with a gap or a failed send discards its source and instance.
     pub(crate) async fn next(&mut self) -> Result<Option<LiveResponseBytes>, StoreError> {
         let previous_ids = self
             .previous
@@ -97,10 +107,18 @@ impl SessionUpdateSource {
         let history_changed = previous
             .is_none_or(|old| old.history_generation != history_generation)
             .then(|| history_generation.to_string());
-        let bytes = if changed.is_empty() && removed.is_empty() && history_changed.is_none() {
-            Vec::new()
-        } else {
+        let has_changes = !changed.is_empty() || !removed.is_empty() || history_changed.is_some();
+        let base = previous.map(|old| old.sequence);
+        let sequence = match (has_changes, base) {
+            (true, Some(last)) => last.checked_add(1).ok_or(StoreError::TooLarge)?,
+            (_, last) => last.unwrap_or(0),
+        };
+        let bytes = if has_changes {
             let mut update = Update {
+                version: SESSION_READ_PROTOCOL,
+                instance: &self.instance,
+                sequence,
+                base,
                 reset: previous.is_none(),
                 changed: &[],
                 removed: &[],
@@ -116,10 +134,13 @@ impl SessionUpdateSource {
             update.changed = &changed;
             update.removed = &removed;
             encode_bounded(&update, encoded_len)?
+        } else {
+            Vec::new()
         };
         Ok((
             bytes,
             Baseline {
+                sequence,
                 rows: current,
                 history_generation,
             },
