@@ -394,21 +394,6 @@ mod tests {
         assert!(!ctx.is_worktree);
     }
 
-    #[test]
-    fn detect_in_git_repo_has_repo_root_and_branch() {
-        let ctx = detect(&std::env::current_dir().unwrap());
-        assert!(ctx.repo_root.is_some());
-        assert!(ctx.branch.is_some());
-    }
-
-    #[test]
-    fn dirty_repo_has_changed_files() {
-        let ctx = detect(&std::env::current_dir().unwrap());
-        if ctx.dirty {
-            assert!(ctx.changed_files > 0);
-        }
-    }
-
     fn git(dir: &Path, args: &[&str]) {
         let out = std::process::Command::new("git")
             .args(["-c", "protocol.file.allow=always"])
@@ -423,6 +408,53 @@ mod tests {
     fn init_repo(dir: &Path) {
         git(dir, &["init", "-q"]);
         git(dir, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    }
+
+    #[test]
+    fn detect_reports_repo_root_and_checked_out_branch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        init_repo(dir);
+        git(dir, &["checkout", "-q", "-b", "feature/pinned-branch"]);
+        let sub = dir.join("nested");
+        std::fs::create_dir(&sub).unwrap();
+
+        // Detection from a subdirectory must still report the repository root.
+        let ctx = detect(&sub);
+        let root = ctx.repo_root.expect("repo root detected");
+        assert_eq!(
+            Path::new(&root).canonicalize().unwrap(),
+            dir.canonicalize().unwrap()
+        );
+        assert_eq!(ctx.branch.as_deref(), Some("feature/pinned-branch"));
+        assert!(!ctx.is_worktree);
+    }
+
+    #[test]
+    fn detect_on_detached_head_reports_head_as_branch() {
+        // libgit2 reports the shorthand "HEAD" for a detached HEAD; it is not a
+        // branch name and callers must not treat it as one.
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        init_repo(dir);
+        git(dir, &["checkout", "-q", "--detach"]);
+        assert_eq!(detect(dir).branch.as_deref(), Some("HEAD"));
+    }
+
+    #[test]
+    fn detect_tracks_dirty_state_from_clean_to_untracked_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        init_repo(dir);
+
+        let clean = detect(dir);
+        assert!(!clean.dirty);
+        assert_eq!(clean.changed_files, 0);
+
+        std::fs::write(dir.join("new.txt"), "uncommitted\n").unwrap();
+        let dirty = detect(dir);
+        assert!(dirty.dirty);
+        assert_eq!(dirty.changed_files, 1);
     }
 
     fn projected_git(dir: &Path) -> serde_json::Value {
