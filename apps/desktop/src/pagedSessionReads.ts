@@ -1,0 +1,125 @@
+import { backendFetch, openBackendSocket } from "./backendAccess.ts";
+import {
+  createPagedSessionStream, decodeHistoryPage, decodeLiveResponse, HISTORY_BYTES, HISTORY_LIMIT,
+  LIVE_BYTES, readSessionJson, SESSION_READ_PROTOCOL, type HistoryPage, type LiveSummary,
+} from "./pagedSessionWire.ts";
+import { browserScheduler, startAbortablePolling, type AbortablePoller, type PollScheduler } from "./sessionPolling.ts";
+
+export type SessionReadEvent =
+  | { source: "stream"; live?: readonly LiveSummary[]; historyGeneration?: string }
+  | { source: "rest"; live: readonly LiveSummary[]; history: HistoryPage }
+  | { source: "unavailable" };
+
+interface Options {
+  binding: { backendUrl: string; workspaceIdentity: string; sessionReadProtocol?: unknown };
+  onEvent(event: SessionReadEvent): void;
+  createSocket?: (url: string) => WebSocket;
+  fetch?: typeof backendFetch;
+  scheduler?: PollScheduler;
+}
+
+/** One renderer subscription to a negotiated workspace opening.
+ * The caller disposes it before switching or reopening the workspace.
+ */
+export function startPagedSessionReads(options: Options): { dispose(): void } | null {
+  const { backendUrl, workspaceIdentity, sessionReadProtocol } = options.binding;
+  if (sessionReadProtocol !== SESSION_READ_PROTOCOL || !workspaceIdentity) return null;
+  const base = URL.parse(backendUrl);
+  if (!base || base.username || base.password
+    || (base.protocol !== "http:" && base.protocol !== "https:")
+    || !["127.0.0.1", "localhost", "[::1]"].includes(base.hostname)) return null;
+
+  const socketUrl = new URL("/workspace/updates", base);
+  socketUrl.protocol = base.protocol === "https:" ? "wss:" : "ws:";
+  socketUrl.searchParams.set("workspace", workspaceIdentity);
+  socketUrl.searchParams.set("sessionReadProtocol", String(SESSION_READ_PROTOCOL));
+  const liveUrl = new URL("/sessions/live", base).href;
+  const historyUrl = new URL("/sessions/history", base);
+  historyUrl.searchParams.set("limit", String(HISTORY_LIMIT));
+  const request = options.fetch ?? backendFetch;
+  const openSocket = options.createSocket ?? openBackendSocket;
+  const scheduler = options.scheduler ?? browserScheduler;
+
+  let disposed = false, failures = 0;
+  let socket: WebSocket | null = null;
+  let fallback: AbortablePoller | null = null;
+  let retry: unknown, handshake: unknown;
+
+  function stopFallback(): void {
+    fallback?.stop();
+    fallback = null;
+  }
+
+  function retireSocket(): void {
+    scheduler.clear(handshake);
+    handshake = undefined;
+    const retired = socket;
+    socket = null;
+    if (retired) {
+      retired.onmessage = retired.onerror = retired.onclose = null;
+      retired.close();
+    }
+  }
+
+  async function readFallback(signal: AbortSignal): Promise<void> {
+    const init = { signal, redirect: "error" as const };
+    try {
+      const live = decodeLiveResponse(await readSessionJson(await request(liveUrl, init), LIVE_BYTES));
+      if (disposed || signal.aborted) return;
+      const history = decodeHistoryPage(await readSessionJson(await request(historyUrl.href, init), HISTORY_BYTES));
+      if (!disposed && !signal.aborted) options.onEvent({ source: "rest", live, history });
+    } catch {
+      if (!disposed && !signal.aborted) options.onEvent({ source: "unavailable" });
+    }
+  }
+
+  function fail(candidate: WebSocket | null): void {
+    if (disposed || candidate !== socket) return;
+    retireSocket();
+    if (!fallback) fallback = startAbortablePolling(readFallback, 2_000, 10_000, scheduler);
+    const delay = Math.min(30_000, 1_000 * 2 ** Math.min(failures++, 5));
+    retry = scheduler.set(connect, delay);
+    options.onEvent({ source: "unavailable" });
+  }
+
+  function connect(): void {
+    if (disposed) return;
+    let candidate: WebSocket;
+    try {
+      candidate = openSocket(socketUrl.href);
+    } catch {
+      fail(null);
+      return;
+    }
+    socket = candidate;
+    const apply = createPagedSessionStream();
+    handshake = scheduler.set(() => fail(candidate), 10_000);
+    candidate.onmessage = event => {
+      if (disposed || socket !== candidate) return;
+      let update;
+      try {
+        update = apply(event.data);
+      } catch {
+        fail(candidate);
+        return;
+      }
+      scheduler.clear(handshake);
+      handshake = undefined;
+      failures = 0;
+      stopFallback();
+      options.onEvent({ source: "stream", ...update });
+    };
+    candidate.onerror = candidate.onclose = () => fail(candidate);
+  }
+
+  connect();
+  return {
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      scheduler.clear(retry);
+      stopFallback();
+      retireSocket();
+    },
+  };
+}

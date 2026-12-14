@@ -5,6 +5,8 @@
 #![allow(dead_code)]
 
 mod catalog_revocation;
+#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
+mod codex_catalog;
 #[cfg(test)]
 mod verified_codex;
 pub(crate) use catalog_revocation::{

@@ -8,7 +8,7 @@ status: stable
 
 # Qualify fixed Windows Brain batch wrappers
 
-[Approved decision](../../adr/0142-windows-batch-brain-qualification.md) ·
+[Approved decision](../../adr/0143-windows-batch-brain-qualification.md) ·
 [Scoped claim](https://github.com/Rambolarsen/orkworks/issues/2173#issuecomment-7702557743)
 
 1. Extend the packaged witness to approve the ordinary inherited route and

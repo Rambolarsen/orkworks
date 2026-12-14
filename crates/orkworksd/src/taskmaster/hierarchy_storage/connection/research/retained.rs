@@ -37,11 +37,20 @@ pub(super) struct Row {
 struct Balances {
     source: Pool,
     control: Pool,
+    preparation: Pool,
+    report: Pool,
 }
 
 impl Balances {
     fn pool(&mut self, row: &Row) -> Option<&mut Pool> {
         match row.table {
+            "root_drafts"
+            | "root_preparations"
+            | "run_states"
+            | "parent_attachments"
+            | "preparation_artifacts" => Some(&mut self.preparation),
+            "report_heads" | "report_receipts" => Some(&mut self.report),
+            "objects" if row.key["kind"] == "research-report" => Some(&mut self.report),
             "research_objects" => match row.key["kind"].as_str()? {
                 "research-source-capture"
                 | "research-source-scope"
@@ -82,6 +91,52 @@ impl Balances {
             | "research_clarification_answers" => Some(&mut self.control),
             _ => None,
         }
+    }
+}
+
+impl Row {
+    // The qualified owner validates full source codecs, report histories,
+    // artifact reference sets and links. Join their accounting owners here.
+    fn check_owner(&self, local: bool, parent: &Value) -> Option<()> {
+        let key = &self.key;
+        let value = &self.committed;
+        let owner = match self.table {
+            "root_drafts" => {
+                if local || key != &self.run["workspaceId"] {
+                    return None;
+                }
+                &value["draft"]
+            }
+            "root_preparations" | "run_states" | "parent_attachments" => {
+                let body = match self.table {
+                    "root_preparations" => {
+                        if value["receipt"].get("commit").is_some() {
+                            return None;
+                        }
+                        &value["bootstrap"]
+                    }
+                    "run_states" => &value["state"],
+                    _ => &value["attachment"],
+                };
+                if self.table == "parent_attachments" {
+                    if key != &body["parentSessionId"] {
+                        return None;
+                    }
+                } else if key != &self.run {
+                    return None;
+                }
+                if local && &body["parentSessionId"] != parent {
+                    return None;
+                }
+                body
+            }
+            "preparation_artifacts" | "report_heads" => key,
+            "report_receipts" => &key["stream"],
+            "objects" => &key["identity"],
+            _ => return Some(()),
+        };
+        (owner["workspaceId"] == self.run["workspaceId"] && owner["runId"] == self.run["runId"])
+            .then_some(())
     }
 }
 
@@ -131,6 +186,11 @@ impl ResearchPreparation {
                 &c["value"]["body"],
             );
         }
+        let mut roots = std::collections::BTreeSet::from([
+            "root_preparations",
+            "run_states",
+            "parent_attachments",
+        ]);
         let mut sums = Balances::default();
         traverse(&retained.rows, view, budget, |row, b| {
             b.charge(row.table.len())?;
@@ -170,6 +230,10 @@ impl ResearchPreparation {
             if digest != entry.digest || self.fresh_row(row) {
                 return None;
             }
+            row.check_owner(local, &self.frozen["parentSessionId"])?;
+            if local {
+                roots.remove(row.table);
+            }
             let pool = sums.pool(row)?;
             let bytes =
                 (key.len() as u64).checked_add(canonical(&row.committed).ok()?.len() as u64)?;
@@ -186,6 +250,9 @@ impl ResearchPreparation {
         })?;
         (index.is_empty()
             && required.is_empty()
+            && roots.is_empty()
+            && usage.preparation == sums.preparation
+            && usage.report == sums.report
             && usage.source == sums.source
             && usage.control == sums.control)
             .then_some(())
