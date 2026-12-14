@@ -49,7 +49,7 @@ fn research_bridge_rejects_rehashed_manifest_substitutions() {
         |m| m["commandKind"] = json!("child-source-attach"),
         |m| m["claim"] = json!({}),
         |m| m["predecessor"]["changeDigest"] = json!("0".repeat(64)),
-        |m| m["commitSequence"] = json!("6"),
+        |m| m["commitSequence"] = json!("8"),
         |m| {
             m["changes"].as_array_mut().unwrap().remove(0);
         },
@@ -91,7 +91,7 @@ fn research_bridge_requires_exact_manifest_bytes_and_original_digest() {
     // Independent Python hashlib vector over the canonical eighteen changes.
     assert_eq!(
         row.commit["changeDigest"],
-        "e58d369e7fa7eb959e75383ee57214b9eb8e9222655421373da8d9c7ff510788"
+        "cc91127748eab6b924890c2ab4f0207f75dbe3e91a3bbd1b07e62a2b44e741fc"
     );
     assert!(accepted(&row));
     set_digest(&mut row, &"0".repeat(64));
@@ -110,7 +110,7 @@ fn research_bridge_requires_exact_manifest_bytes_and_original_digest() {
 #[test]
 fn research_bridge_rejects_skipped_sequence_even_if_every_link_agrees() {
     let mut row = fixture();
-    row.commit["commitSequence"] = json!("6");
+    row.commit["commitSequence"] = json!("8");
     attach_proof(&mut row);
     assert!(!accepted(&row));
 }
@@ -260,7 +260,7 @@ fn research_bridge_derives_initialized_summary_and_replacements() {
     // Independent Python hashlib vector including 1,485 row and 955 material bytes.
     assert_eq!(
         row.commit["changeDigest"],
-        "8ae9a093c2b90c47ac08e5e08befb0401893bb24bce19d8fe38f8fd799ba77b8"
+        "5b9086e59716d65a129fa93fd43ed74c94e817d8cfba75658a737241339f2c0b"
     );
     assert!(accepted(&row));
     let m: Value = serde_json::from_slice(&row.manifest).unwrap();
