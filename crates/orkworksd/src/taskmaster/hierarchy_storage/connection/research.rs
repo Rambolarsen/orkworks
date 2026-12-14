@@ -14,6 +14,9 @@ mod proof_tests;
 mod recount;
 #[cfg(test)]
 mod recount_tests;
+mod retained;
+#[cfg(test)]
+mod retained_tests;
 
 use crate::taskmaster::child_sources::wire::{commit, domain, identity, reservation_ref};
 use crate::taskmaster::root_bootstrap::wire::{exact, id, number, sealed};
@@ -465,7 +468,7 @@ mod tests {
             let mut row = fixture();
             change(&mut row.reservation);
             refresh_links(&mut row);
-            attach_proof(&mut row);
+            super::ledger_tests::bind_controls(&mut row);
             assert!(
                 !row.matches("prefix-child", row.lineage["createdAt"].as_str().unwrap()),
                 "mutation {index}"

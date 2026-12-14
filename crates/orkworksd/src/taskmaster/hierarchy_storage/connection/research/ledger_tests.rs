@@ -182,19 +182,6 @@ pub(super) fn charged() -> ResearchPreparation {
 }
 
 fn bind_predecessor(row: &mut ResearchPreparation, link: Value) {
-    use super::accounting::{Pool, RetainedUsage};
-    row.retained_usage = Some(RetainedUsage {
-        predecessor: link.clone(),
-        source: Pool {
-            run: 65536,
-            workspace: 131072,
-        },
-        control: Pool {
-            run: 32768,
-            workspace: 98304,
-        },
-        other_run_bytes: 8192,
-    });
     row.summary_usage.predecessor = link.clone();
     super::recount_tests::rebind(row.inventory.as_mut().unwrap(), link.clone());
     row.authorization["body"]["intent"]["expectedCommit"] = link;
@@ -203,6 +190,7 @@ fn bind_predecessor(row: &mut ResearchPreparation, link: Value) {
         &row.authorization["body"]
     )
     .unwrap());
+    super::retained_tests::capture(row);
     attach_proof(row);
 }
 

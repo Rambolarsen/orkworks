@@ -55,14 +55,22 @@ impl Charge<'_> {
 }
 
 impl Inventory {
+    #[cfg(test)]
     pub(super) fn recount(&self, child: &Value) -> Option<BTreeMap<&'static str, Totals>> {
+        self.recount_with_budget(child, self.budget)
+    }
+    pub(super) fn recount_with_budget(
+        &self,
+        child: &Value,
+        budget: super::discovery::Budget,
+    ) -> Option<BTreeMap<&'static str, Totals>> {
         if child["workspaceId"] != self.view.workspace {
             return None;
         }
         let mut totals = BTreeMap::from(ASSIGNMENT_RESOURCES.map(|name| (name, Totals::default())));
         let mut outputs = BTreeMap::new();
         let mut payloads = BTreeMap::new();
-        for (row, indexed_owner) in self.paired()? {
+        for (row, indexed_owner) in self.paired(budget)? {
             let charge = row.measure(&mut outputs, &mut payloads)?;
             let owner = charge.owner;
             if owner != indexed_owner

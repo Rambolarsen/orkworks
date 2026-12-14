@@ -23,6 +23,7 @@ pub(super) fn history(row: &mut ResearchPreparation) {
     row.inventory = Some(Inventory {
         view,
         ranges,
+        retained: Default::default(),
         budget: Budget::new(),
     });
 }

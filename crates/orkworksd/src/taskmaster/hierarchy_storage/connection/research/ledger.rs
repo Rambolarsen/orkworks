@@ -64,7 +64,9 @@ impl ResearchPreparation {
         if inventory.view.predecessor != self.authorization["body"]["intent"]["expectedCommit"] {
             return None;
         }
-        let totals = inventory.recount(&self.frozen)?;
+        let mut budget = inventory.budget;
+        self.check_retained(inventory, &mut budget)?;
+        let totals = inventory.recount_with_budget(&self.frozen, budget)?;
         let mut required = BTreeSet::new();
         let workspace = json!({"kind":"workspace","workspaceId":self.workspace_id});
         let run =
