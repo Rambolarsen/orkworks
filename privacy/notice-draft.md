@@ -1,0 +1,71 @@
+# OrkWorks privacy notice — working draft
+
+**Draft 1 · 14 December 2026 · No effective date.** This text describes
+[development source f5d05d90](https://github.com/Rambolarsen/orkworks/tree/f5d05d90601119779e3d0aa426dcb2a9df82f842).
+Published installers may differ. The [release checklist](operations.md#before-publishing)
+identifies decisions still required. Do not present this draft as an effective notice.
+
+## Who handles your information?
+
+The person or organization running your workspace chooses what to put in it
+and which coding tools to use. If you use a work device, ask your organization
+who is responsible for the workspace and its providers. Someone whose details
+appear in a terminal, screenshot or ticket may have no OrkWorks account.
+
+The project also provides a website, downloads, reference updates and support.
+**Pending confirmation** — the responsible operator's legal name, location,
+private contact and any applicable representative or data protection officer.
+
+## What stays on your device?
+
+OrkWorks saves session details so you can reopen work. These can include
+workspace paths, titles, coding-tool identifiers, terminal output, events,
+attached images, observations and reports. Terminal output and screenshots
+can contain other people's information or secrets. Review them before sharing.
+Settings, temporary files, diagnostics and recovery copies can also contain
+information about your workspace. The [local data guide](../docs/user/privacy-requests.md)
+describes where to inspect these records.
+
+In **Settings → Session retention**, the source defaults archive inactive
+sessions after seven days and delete eligible sessions after 30 days in the
+archive. Idle active sessions get a warning. You can change or disable both
+timers. Favorites and dirty managed worktrees have additional protections.
+Closing a session keeps its history. **Delete / Forget** removes eligible
+session records, saved replay and owned attachments. Check for incomplete
+cleanup. Independent reports, Git history, backups, exports and coding-tool
+copies can remain. These timers do not describe every copy.
+
+## What can leave your device?
+
+| When | What happens and what you can control |
+| --- | --- |
+| You launch a coding tool | Your tool can process instructions, files, images and account information using its own services and settings. Review the tool and account before use. |
+| You enable Peon or use Taskmaster Brain | Peon can send recent terminal and title context for status and summaries. Brain can send repository information for analysis through Codex or Claude Code. Check **Settings → Model providers → Workspace permissions** to review or revoke each use. Turning off background analysis still permits manual requests. Revocation cannot recall data already sent. |
+| The app checks for signed reference updates | Even with model analysis off, source builds enable reference updates by default. When due, the app checks GitHub Pages at startup and every six hours while running. It can fetch a manifest and signed bundle. The request has no workspace-content body. [GitHub Pages logs visitor IPs](https://docs.github.com/en/pages/getting-started-with-github-pages/what-is-github-pages#data-collection) for security. The desktop control for this setting still needs verification. |
+| You visit the site, download a release or manually check for app updates | GitHub hosts the site and releases. It receives connection and request information such as your IP address and the requested resource. Application update checks are separate from reference updates. |
+| You ask for help | A public GitHub issue exposes your account and submitted details to readers. Use fictional examples. Never post private reports, logs, credentials or identity documents there. A private request may require contact details and enough information to identify the relevant records and respond. |
+
+The [recipient assessment](recipient-assessment.md) explains how account
+type, model and hosting choices affect handling. Providers can process data
+outside the EEA. [GitHub describes international processing](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement#international-data-transfers),
+including in the US. A locally launched tool can still use an external service.
+
+**Pending confirmation** — for each project-controlled purpose, the legal
+basis and any legitimate interests, recipients, actual transfer destinations
+and safeguards, how to obtain a copy, and retention periods or criteria.
+Confirm these separately for support records, logs and recovery copies.
+
+## Your choices and rights
+
+You can request access, correction, deletion or restriction of your personal
+data. You may also have rights to object or receive a portable copy. Where
+processing relies on consent, you can withdraw it without affecting earlier
+lawful processing. You can complain to a supervisory authority, including
+where you live, work or believe an infringement happened.
+
+For workspace data, contact the responsible workspace operator. For project
+services, **the private request route is pending verification**. Describe
+the service, approximate date and help you need. You do not need to send a
+whole workspace. The responsible controller may need to verify your identity
+and protect other people's information. For provider copies, the provider or
+its customer may need to act separately.
