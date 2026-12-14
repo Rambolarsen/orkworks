@@ -100,9 +100,18 @@ every six hours while the app is running, with a startup check when due. Both
 Electron and the sidecar verify signatures, privacy policy, content hashes and
 matching manifest proof. Offline operation or a failed update retains eligible
 cached knowledge or the signed starter; verified guidance has no age expiry.
-Legacy unsigned snapshots cannot enable analysis. You can disable knowledge
-updates independently of AI analysis. Settings shows version, last successful
-check, and remaining background evaluations.
+Legacy unsigned snapshots cannot enable analysis.
+
+In current source builds, open **Settings → Recommendations**, clear
+**Update shared knowledge automatically**, then choose **Save recommendation
+settings**. Wait for the saved confirmation. This stops future GitHub Pages
+feed requests across all workspaces. Verified cached or bundled guidance
+remains available. Select the same checkbox and save to resume checks.
+
+The feed is enabled by default. GitHub receives your IP address when the app
+checks for guidance, even if no AI provider is configured. This setting is
+independent of Brain analysis and application updates. Older installers may
+lack the checkbox.
 Knowledge page IDs use bounded ASCII relative Markdown paths ending in lowercase
 `.md`. Spaces, Unicode, absolute paths, traversal components and control
 characters are rejected.

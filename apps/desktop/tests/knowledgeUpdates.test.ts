@@ -101,6 +101,32 @@ test("same bundle in a new manifest remains idempotent", async t => {
   assert.equal(updates.status().lastError, null);
   assert.equal(calls.length, 1);
 });
+test("disabled startup and scheduled sync reuse verified cache without fetching until re-enabled", async t => {
+  const f = await setup(t);
+  await new KnowledgeUpdates(f.options).check();
+  assert.equal(f.calls.length, 2);
+  f.calls.length = 0;
+  let now = f.options.now();
+  const sixHours = 6 * 60 * 60 * 1000;
+  const updates = new KnowledgeUpdates({ ...f.options, now: () => now });
+  updates.setEnabled(false);
+  let activations = 0;
+  const sync = () => synchronizeKnowledge(updates, async activation => {
+    activations++;
+    assert.deepEqual(activation, f.next.verified.activation);
+  }, () => true);
+  for (let cycle = 0; cycle < 2; cycle++) {
+    now += sixHours;
+    await sync();
+    assert.equal(activations, cycle + 1);
+    assert.equal(updates.status().version, "2");
+    assert.deepEqual(f.calls, []);
+  }
+  updates.setEnabled(true);
+  await sync();
+  assert.deepEqual(f.calls, [f.options.feedUrl]);
+});
+
 test("disabled updates load proof without network and disabling cancels pending request", async t => {
   const f = await setup(t);
   const disabled = new KnowledgeUpdates(f.options);

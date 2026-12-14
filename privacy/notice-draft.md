@@ -1,7 +1,8 @@
 # OrkWorks privacy notice — working draft
 
-**Draft 1 · 14 December 2026 · No effective date.** This text describes
-[development source f5d05d90](https://github.com/Rambolarsen/orkworks/tree/f5d05d90601119779e3d0aa426dcb2a9df82f842).
+**Draft 2 · 14 December 2026 · No effective date.** This text describes
+[development source f5d05d90](https://github.com/Rambolarsen/orkworks/tree/f5d05d90601119779e3d0aa426dcb2a9df82f842)
+with the [knowledge update control](https://github.com/Rambolarsen/orkworks/issues/3490).
 Published installers may differ. The [release checklist](operations.md#before-publishing)
 identifies decisions still required. Do not present this draft as an effective notice.
 
@@ -41,7 +42,7 @@ copies can remain. These timers do not describe every copy.
 | --- | --- |
 | You launch a coding tool | Your tool can process instructions, files, images and account information using its own services and settings. Review the tool and account before use. |
 | You enable Peon or use Taskmaster Brain | Peon can send recent terminal and title context for status and summaries. Brain can send repository information for analysis through Codex or Claude Code. Check **Settings → Model providers → Workspace permissions** to review or revoke each use. Turning off background analysis still permits manual requests. Revocation cannot recall data already sent. |
-| The app checks for signed reference updates | Even with model analysis off, source builds enable reference updates by default. When due, the app checks GitHub Pages at startup and every six hours while running. It can fetch a manifest and signed bundle. The request has no workspace-content body. [GitHub Pages logs visitor IPs](https://docs.github.com/en/pages/getting-started-with-github-pages/what-is-github-pages#data-collection) for security. The desktop control for this setting still needs verification. |
+| The app checks for signed reference updates | Even with model analysis off, source builds enable reference updates by default. When due, the app checks GitHub Pages at startup and every six hours while running. It can fetch a manifest and signed bundle. The request has no workspace-content body. [GitHub Pages logs visitor IPs](https://docs.github.com/en/pages/getting-started-with-github-pages/what-is-github-pages#data-collection) for security. In [source builds with the update control](../docs/user/taskmaster-knowledge.md), clear **Update shared knowledge automatically** in **Settings → Recommendations** and choose **Save recommendation settings**. This stops future feed checks for all workspaces. Verify availability for the installed version. |
 | You visit the site, download a release or manually check for app updates | GitHub hosts the site and releases. It receives connection and request information such as your IP address and the requested resource. Application update checks are separate from reference updates. |
 | You ask for help | A public GitHub issue exposes your account and submitted details to readers. Use fictional examples. Never post private reports, logs, credentials or identity documents there. A private request may require contact details and enough information to identify the relevant records and respond. |
 

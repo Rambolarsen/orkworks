@@ -294,7 +294,7 @@
       "purpose": "Refresh signed knowledge",
       "people": "Visitors or app users",
       "fields": "IP and request metadata",
-      "trigger": "Automatic by default subject to settings and cache",
+      "trigger": "Enabled by default, checks when due at startup and every six hours. Disable in Recommendations and save for all workspaces",
       "route": "GitHub Pages manifest and bundle requests with host IP logging",
       "access": "Hosting service",
       "recipient": "github",

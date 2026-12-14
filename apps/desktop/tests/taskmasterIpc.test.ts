@@ -140,7 +140,10 @@ test('consolidated IPC owns settings and model refresh handlers with generation 
     getToken: () => 'test-authority',
     setKnowledgeUpdatesEnabled: (enabled) => { knowledgeEnabled = enabled; },
     getKnowledgeUpdateStatus: () => ({ version: '1.0', lastSuccessfulUpdate: null, lastError: null }),
-    refreshKnowledge: () => { knowledgeRefreshes += 1; },
+    refreshKnowledge: () => {
+      assert.equal(knowledgeEnabled, false, "apply the saved preference before refreshing");
+      knowledgeRefreshes += 1;
+    },
     enqueueSettingsWrite: async (operation) => { writesQueued += 1; return operation(); },
     fetcher: async (url, init) => {
       calls.push({ url, init });
@@ -154,7 +157,9 @@ test('consolidated IPC owns settings and model refresh handlers with generation 
   assert.equal(knowledgeEnabled, false);
   assert.deepEqual(loaded.knowledgeUpdate, { version: '1.0', lastSuccessfulUpdate: null, lastError: null });
 
-  await invoke('save-taskmaster-settings', { enabled: true });
+  knowledgeEnabled = true;
+  await invoke('save-taskmaster-settings', { enabled: true, automaticKnowledgeUpdates: false });
+  assert.equal(JSON.parse(calls[1].init?.body as string).automaticKnowledgeUpdates, false);
   assert.equal(writesQueued, 1);
   assert.equal(knowledgeRefreshes, 1);
 

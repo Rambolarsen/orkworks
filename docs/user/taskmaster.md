@@ -183,7 +183,8 @@ data already sent. Older installers may have different controls.
 ## Model choices and analysis status
 
 In current source builds, **Settings → Recommendations** keeps configuration
-minimal: an opt-in **Run Brain analysis automatically in the background** toggle
+separate for [automatic knowledge updates](taskmaster-knowledge.md) and
+Brain analysis. The latter has an opt-in **Run Brain analysis automatically in the background** toggle
 (default off), provider selection (**Codex** or **Claude Code**), model dropdown
 with editable model ID (Codex loads live suggestions with **Refresh model
 suggestions**), and optional reasoning effort. Changes wait for **Save
