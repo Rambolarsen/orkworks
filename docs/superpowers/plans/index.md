@@ -510,3 +510,5 @@ Dated implementation plans; consult authoritative specs and issues for current s
 - [Coordinate Windows sidecar shutdown and qualify forced recovery](2026-12-13-windows-sidecar-shutdown-recovery.md) — Electron lifecycle integration and disposable recovery witness for #2173.
 - [Qualify the registered Windows Brain launcher](2026-12-13-windows-registered-brain-launch.md) — Real admission with a harmless registered executable for #2173.
 - [Qualify inherited Codex and Claude Code direct launches on Windows](2026-12-13-windows-direct-path-brain.md) — Packaged direct executable qualification for #2173.
+
+- [Qualify fixed Windows Brain batch wrappers](2026-12-14-windows-batch-brain.md) — Windows x64 package verification for #2173.

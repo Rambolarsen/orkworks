@@ -158,6 +158,8 @@ impl CandidateFixture {
             command.env(MODE, "hold");
         }
         let launch = windows_candidate::NativeLaunch {
+            #[cfg(feature = "windows-brain-qualification")]
+            batch: None,
             program,
             args: ["--exact", CHILD, "--nocapture"]
                 .into_iter()

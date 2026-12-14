@@ -20,6 +20,8 @@ const STOP = "/lifecycle/shutdown";
 const BRAIN = "/taskmaster/brain-analysis";
 const REGISTERED = "--windows-brain-registered-qualification";
 const DIRECT = "--windows-brain-direct-path-qualification";
+const WRAPPER = "--windows-brain-wrapper-qualification";
+const WRAPPER_WORKER = "--windows-brain-wrapper-worker";
 const children = new Set();
 
 async function request(port, route, token, desktop, body, signal = AbortSignal.timeout(12000), method = "POST") {
@@ -55,14 +57,14 @@ function makeSidecar(binary, graceful, args = []) {
     desktopToken = token;
     const env = { ...process.env, ORKWORKS_OPEN_PLAN_TOKEN: desktopToken, ORKWORKS_RENDERER_TOKEN: rendererToken };
     delete env.ELECTRON_RUN_AS_NODE;
-    if (args[0] === DIRECT) {
+    if (args[0] === DIRECT || args[0] === WRAPPER) {
       for (const key of Object.keys(env)) {
         if (["PATH", "PATHEXT"].includes(key.toUpperCase())) delete env[key];
       }
-      env.Path = args[1];
-      env.PATHEXT = ".EXE";
+      env.Path = args[0] === WRAPPER ? [join(args[1], "shadow"), args[1]].join(";") : args[1];
+      env.PATHEXT = args[0] === WRAPPER ? ".CMD;.BAT" : ".EXE";
     }
-    if (args.includes(REGISTERED) || args[0] === DIRECT) {
+    if (args.includes(REGISTERED) || args[0] === DIRECT || args[0] === WRAPPER) {
       env.REGISTERED_BRAIN_QUALIFICATION_SENTINEL = "retained";
       env.ORKWORKS_REGISTERED_BRAIN_SCRUB_SENTINEL = "removed";
       env.BASH_ENV = "must-not-reach-the-fixture";
@@ -187,6 +189,9 @@ async function main() {
   const ordinaryDescendant = makeSidecar(ordinaryBinary, false, ["--windows-brain-qualification-descendant"]);
   await ordinaryDescendant.lifecycle.start(a);
   await ordinaryDescendant.lifecycle.stop();
+  const ordinaryWrapper = makeSidecar(ordinaryBinary, false, [WRAPPER_WORKER, "codex"]);
+  await ordinaryWrapper.lifecycle.start(a);
+  await ordinaryWrapper.lifecycle.stop();
   assert.equal(fs.existsSync(join(a, ".brain-launch-qualification-descendant.json")), false);
 
 
@@ -269,7 +274,8 @@ async function main() {
 
   await closeChildren();
   await exerciseRegisteredBrain();
-  await exerciseDirectBrain();
+  await exerciseInheritedBrain(DIRECT);
+  await exerciseInheritedBrain(WRAPPER);
 
   return {
     status: "passed",
@@ -295,6 +301,9 @@ async function main() {
       registeredQueryFailureBlocksAdoptionAndShutdown: true,
       inheritedCodexDirectManualAndBackgroundSettle: true,
       claudeDirectManualAndBackgroundSettle: true,
+      inheritedCodexCmdManualAndBackgroundSettle: true,
+      claudeBatManualAndBackgroundSettle: true,
+      changedAndShadowedWrappersRefuseLaunch: true,
     },
   };
 }
@@ -403,23 +412,43 @@ async function exerciseRegisteredBrain() {
   }
 }
 
-async function exerciseDirectBrain() {
-  const directory = join(root, "Inherited fixture executables ø");
+function inheritedWorkspace(label) {
+  const requested = join(root, label + " ø");
+  fs.mkdirSync(requested);
+  const workspace = fs.realpathSync.native(requested);
+  fs.writeFileSync(join(workspace, "AGENTS.md"), "# Disposable inherited Brain workspace\n");
+  fs.writeFileSync(join(workspace, ".brain-launch-qualification-mode"), "descendant");
+  return workspace;
+}
+
+async function exerciseInheritedBrain(selection) {
+  const wrapper = selection === WRAPPER;
+  const label = wrapper ? "Wrapper" : "Direct";
+  const directory = join(root, label + " inherited fixtures ø");
   fs.mkdirSync(directory);
   const fixturePath = fs.realpathSync.native(directory);
-  for (const name of ["codex.exe", "claude.exe"]) {
-    fs.copyFileSync(qualificationBinary, join(fixturePath, name), fs.constants.COPYFILE_EXCL);
+  if (wrapper) {
+    fs.mkdirSync(join(fixturePath, "shadow"));
+    fs.copyFileSync(qualificationBinary, join(fixturePath, "brain-wrapper-worker.exe"), fs.constants.COPYFILE_EXCL);
+    for (const [script, profile] of [["codex.cmd", "codex"], ["claude.bat", "claude"]]) {
+      fs.writeFileSync(join(fixturePath, script),
+        "@echo off\r\n.\\brain-wrapper-worker.exe --windows-brain-wrapper-worker " + profile + "\r\n");
+    }
+    await exerciseWrapperRefusals(fixturePath);
+  } else {
+    for (const name of ["codex.exe", "claude.exe"]) {
+      fs.copyFileSync(qualificationBinary, join(fixturePath, name), fs.constants.COPYFILE_EXCL);
+    }
   }
-  for (const [provider, model] of [["codex", "gpt-5.4"], ["claude-code", "claude-sonnet-4-6"]]) {
+  for (const [provider, model, script] of [
+    ["codex", "gpt-5.4", "codex.cmd"],
+    ["claude-code", "claude-sonnet-4-6", "claude.bat"],
+  ]) {
     for (const background of [false, true]) {
-      const requested = join(root, "Direct " + provider + (background ? " background" : " manual") + " ø");
-      fs.mkdirSync(requested);
-      const workspace = fs.realpathSync.native(requested);
+      const workspace = inheritedWorkspace(label + " " + provider + (background ? " background" : " manual"));
       const marker = (suffix) => join(workspace, ".brain-launch-qualification-" + suffix);
-      fs.writeFileSync(join(workspace, "AGENTS.md"), "# Disposable direct Brain workspace\n");
-      fs.writeFileSync(marker("mode"), "descendant");
 
-      const sidecar = makeSidecar(qualificationBinary, true, [DIRECT, fixturePath]);
+      const sidecar = makeSidecar(qualificationBinary, true, [selection, fixturePath]);
       await sidecar.lifecycle.start(workspace);
       assert.equal((await sidecar.adopt(workspace)).status, 200);
       await configureBrain(sidecar, provider, model, background);
@@ -441,6 +470,16 @@ async function exerciseDirectBrain() {
       }
       const child = await readRecoveryReceipt(marker("started.json"));
       const descendant = await readRecoveryReceipt(marker("descendant.json"));
+      let interpreter;
+      if (wrapper) {
+        interpreter = await readRecoveryReceipt(marker("interpreter.json"));
+        assert.ok(interpreter.pid > 0);
+        assert.notEqual(interpreter.pid, child.pid);
+        assert.doesNotThrow(() => process.kill(interpreter.pid, 0));
+        assert.throws(() => fs.closeSync(fs.openSync(join(fixturePath, script), "r+")), {
+          code: /^(EBUSY|EACCES|EPERM)$/,
+        });
+      }
       const running = await sidecar.desktop(BRAIN, undefined, "GET");
       assert.equal(running.status, 200, running.text);
       assert.equal(running.json.run?.provider, provider);
@@ -454,6 +493,7 @@ async function exerciseDirectBrain() {
       fs.writeFileSync(marker("release"), "");
       const postLeader = await readRecoveryReceipt(marker("post-leader.json"));
       assert.ok(postLeader.activeJobMembers > 0);
+      if (interpreter) assertReaped(interpreter.pid);
       assertReaped(child.pid);
       assert.doesNotThrow(() => process.kill(descendant.pid, 0));
       assert.equal((await sidecar.adopt(workspace)).status, 409);
@@ -484,6 +524,46 @@ async function exerciseDirectBrain() {
       }
       await sidecar.lifecycle.stop();
     }
+  }
+}
+
+async function exerciseWrapperRefusals(fixturePath) {
+  for (const [provider, model, filename, shadowed] of [
+    ["codex", "gpt-5.4", "codex.cmd", false],
+    ["claude-code", "claude-sonnet-4-6", "claude.bat", true],
+  ]) {
+    const workspace = inheritedWorkspace("Refused wrapper " + provider);
+    const sidecar = makeSidecar(qualificationBinary, true, [WRAPPER, fixturePath]);
+    await sidecar.lifecycle.start(workspace);
+    assert.equal((await sidecar.adopt(workspace)).status, 200);
+    await configureBrain(sidecar, provider, model);
+    await approveBrain(sidecar);
+    const original = join(fixturePath, filename);
+    const originalBytes = fs.readFileSync(original);
+    const changed = shadowed ? join(fixturePath, "shadow", filename) : original;
+    if (shadowed) {
+      fs.writeFileSync(changed, "@echo off\r\nexit /b 97\r\n");
+    } else {
+      const changedBytes = originalBytes.toString("ascii").replace("@echo off", "@echo OFF");
+      assert.equal(Buffer.byteLength(changedBytes), originalBytes.length);
+      fs.writeFileSync(changed, changedBytes);
+    }
+    const refused = await sidecar.desktop(BRAIN);
+    assert.equal(refused.status, 200, refused.text);
+    assert.equal(refused.json.outcome, "unavailable", refused.text);
+    assert.equal(refused.json.reason, shadowed
+      ? "ordinary lookup did not select the expected inherited fixture"
+      : "batch fixture script contents changed", refused.text);
+    const status = await sidecar.desktop(BRAIN, undefined, "GET");
+    assert.equal(status.status, 200, status.text);
+    assert.equal(status.json.run, undefined);
+    assert.equal(status.json.latestSnapshot, undefined);
+    for (const suffix of ["interpreter", "started", "descendant", "settled"]) {
+      assert.equal(fs.existsSync(join(workspace, `.brain-launch-qualification-${suffix}.json`)), false);
+    }
+    if (shadowed) fs.rmSync(changed);
+    else fs.writeFileSync(original, originalBytes);
+    await sidecar.lifecycle.stop();
   }
 }
 

@@ -11,7 +11,7 @@ mod pipes;
 mod process;
 #[cfg(feature = "windows-brain-qualification")]
 pub(super) use packaged::{
-    direct_fixture_enabled, direct_fixture_launch, direct_fixture_selection,
+    inherited_fixture_enabled, inherited_fixture_launch, inherited_fixture_selection,
     registered_fixture_launch, registered_fixture_selection,
 };
 #[cfg(feature = "windows-brain-qualification")]
@@ -188,6 +188,7 @@ fn execute(
                 program: command.get_program().into(),
                 args: command.get_args().map(ToOwned::to_owned).collect(),
                 cwd: cwd.to_path_buf(),
+                batch: None,
                 env: command
                     .get_envs()
                     .filter_map(|(key, value)| {
@@ -202,6 +203,17 @@ fn execute(
         return CliOutcome::Failed(
             "Candidate fixture differs from the registered executable".into(),
         );
+    }
+    #[cfg(feature = "windows-brain-qualification")]
+    let mut launch = launch;
+    #[cfg(feature = "windows-brain-qualification")]
+    if let Some(wrapper) = registered_trace
+        .as_ref()
+        .and_then(|trace| trace.wrapper.as_ref())
+    {
+        if let Err(error) = wrapper.prepare(&mut launch) {
+            return native_failure("prepare Brain batch fixture", error);
+        }
     }
     #[cfg(test)]
     if let Some(pause) = hooks.before_start.take() {
@@ -267,22 +279,43 @@ fn execute(
                             })?;
                             pause.wait(members);
                         }
-                        let binding = work.executable.registered_codex.as_ref();
                         #[cfg(feature = "windows-brain-qualification")]
-                        let binding = binding.or_else(|| {
-                            registered_trace
+                        let wrapper = registered_trace.as_ref().and_then(|trace| {
+                            trace
+                                .wrapper
                                 .as_ref()
-                                .and_then(|trace| trace.direct_pin.as_ref())
+                                .map(|fixture| (fixture, trace.workspace.as_path()))
                         });
-                        let binding = binding.ok_or_else(|| {
-                            CliOutcome::Failed(
-                                "Candidate requires the exact pinned fixture image".into(),
-                            )
-                        })?;
-                        // SAFETY: The owner holds the original suspended process handle.
-                        unsafe { binding.verify_child_handle(child.handle()) }.map_err(
-                            |error| native_failure("verify Brain candidate image", error),
-                        )?;
+                        #[cfg(not(feature = "windows-brain-qualification"))]
+                        let wrapper = None::<()>;
+                        match wrapper {
+                            #[cfg(feature = "windows-brain-qualification")]
+                            Some((fixture, workspace)) => {
+                                // SAFETY: The owner holds the original suspended interpreter.
+                                unsafe { fixture.verify_suspended(child.handle(), workspace) }
+                                    .map_err(|error| {
+                                        native_failure("verify Brain batch fixture", error)
+                                    })?;
+                            }
+                            _ => {
+                                let binding = work.executable.registered_codex.as_ref();
+                                #[cfg(feature = "windows-brain-qualification")]
+                                let binding = binding.or_else(|| {
+                                    registered_trace
+                                        .as_ref()
+                                        .and_then(|trace| trace.direct_pin.as_ref())
+                                });
+                                let binding = binding.ok_or_else(|| {
+                                    CliOutcome::Failed(
+                                        "Candidate requires the exact pinned fixture image".into(),
+                                    )
+                                })?;
+                                // SAFETY: The owner holds the original suspended process handle.
+                                unsafe { binding.verify_child_handle(child.handle()) }.map_err(
+                                    |error| native_failure("verify Brain candidate image", error),
+                                )?;
+                            }
+                        }
                         check_start(control.cancelled, result.is_closed(), deadline)?;
                         #[cfg(test)]
                         if hooks.fail_resume {

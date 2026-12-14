@@ -1,7 +1,7 @@
 //! Harmless executable and observation hooks for the real registered Brain route.
-use super::{CliOutcome, Pending, POLL};
+use super::{wrapper, CliOutcome, Pending, POLL};
 use crate::providers::native_inference::{NativeProfile, RegisteredCodexBinding};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Read};
 use std::os::windows::process::CommandExt;
@@ -46,16 +46,26 @@ pub(crate) fn registered_fixture_enabled() -> bool {
     args.next().as_deref() == Some(OsStr::new(LAUNCH)) && args.next().is_none()
 }
 
-pub(in crate::taskmaster::brain_analysis) fn direct_fixture_enabled() -> bool {
-    std::env::args_os().nth(1).as_deref() == Some(OsStr::new(DIRECT_LAUNCH))
+pub(in crate::taskmaster::brain_analysis) fn inherited_fixture_enabled() -> bool {
+    std::env::args_os().nth(1).as_deref().is_some_and(|flag| {
+        flag == OsStr::new(DIRECT_LAUNCH) || flag == OsStr::new(wrapper::LAUNCH)
+    })
 }
 
-fn direct_fixture_path(profile: NativeProfile) -> io::Result<PathBuf> {
-    let name = match profile {
-        NativeProfile::Codex => "codex.exe",
-        NativeProfile::Claude => "claude.exe",
-        NativeProfile::Ollama => {
-            return Err(io::Error::other("direct qualification requires a CLI"))
+pub(super) fn wrapper_fixture_enabled() -> bool {
+    std::env::args_os().nth(1).as_deref() == Some(OsStr::new(wrapper::LAUNCH))
+}
+
+fn inherited_fixture_path(profile: NativeProfile) -> io::Result<PathBuf> {
+    let name = if wrapper_fixture_enabled() {
+        wrapper::filename(profile)?
+    } else {
+        match profile {
+            NativeProfile::Codex => "codex.exe",
+            NativeProfile::Claude => "claude.exe",
+            NativeProfile::Ollama => {
+                return Err(io::Error::other("inherited qualification requires a CLI"))
+            }
         }
     };
     let mut args = std::env::args_os().skip(2);
@@ -64,36 +74,38 @@ fn direct_fixture_path(profile: NativeProfile) -> io::Result<PathBuf> {
         .map(PathBuf::from)
         .filter(|path| path.is_absolute());
     let Some(root) = root.filter(|_| args.next().is_none()) else {
-        return Err(io::Error::other("missing disposable direct fixture PATH"));
+        return Err(io::Error::other(
+            "missing disposable inherited fixture PATH",
+        ));
     };
     Ok(root.join(name))
 }
 
-fn verify_direct_fixture_path(
+fn verify_inherited_fixture_path(
     profile: NativeProfile,
     executable: &super::ResolvedCliExecutable,
 ) -> io::Result<()> {
-    let expected = direct_fixture_path(profile)?;
+    let expected = inherited_fixture_path(profile)?;
     if executable.registered_codex.is_some()
         || executable.invocation_path() != expected
         || fs::symlink_metadata(&expected)?.file_type().is_symlink()
     {
         return Err(io::Error::other(
-            "ordinary lookup did not select the expected direct fixture",
+            "ordinary lookup did not select the expected inherited fixture",
         ));
     }
     Ok(())
 }
 
-pub(in crate::taskmaster::brain_analysis) fn direct_fixture_selection(
+pub(in crate::taskmaster::brain_analysis) fn inherited_fixture_selection(
     profile: NativeProfile,
 ) -> Result<super::ResolvedCliExecutable, String> {
     let executable = crate::taskmaster::brain_analysis::resolve_cli_executable(profile)?;
-    verify_direct_fixture_path(profile, &executable).map_err(|error| error.to_string())?;
+    verify_inherited_fixture_path(profile, &executable).map_err(|error| error.to_string())?;
     Ok(executable)
 }
 
-pub(in crate::taskmaster::brain_analysis) fn direct_fixture_launch(
+pub(in crate::taskmaster::brain_analysis) fn inherited_fixture_launch(
     workspace: &Path,
     profile: NativeProfile,
     model: &str,
@@ -108,16 +120,27 @@ pub(in crate::taskmaster::brain_analysis) fn direct_fixture_launch(
     };
     if !correct_model || effort.is_some() || Mode::read(workspace)? != Mode::Descendant {
         return Err(io::Error::other(
-            "unsupported direct Brain fixture configuration",
+            "unsupported inherited Brain fixture configuration",
         ));
     }
-    verify_direct_fixture_path(profile, executable)?;
+    verify_inherited_fixture_path(profile, executable)?;
+    if wrapper_fixture_enabled() {
+        return Pending::reserve_prepared(
+            RegisteredTrace {
+                workspace: workspace.to_path_buf(),
+                mode: Mode::Descendant,
+                direct_pin: None,
+                wrapper: Some(wrapper::WrapperFixture::open(profile, executable)?),
+            },
+            timeout,
+        );
+    }
     // This pin authenticates the suspended fixture independently of the
     // normal, unregistered disclosure identity. Pin before comparing bytes
     // so the executable cannot change between the comparison and resume.
     let pin =
         RegisteredCodexBinding::fixture_with_selection(executable.invocation_path(), move || {
-            direct_fixture_enabled() && direct_fixture_selection(profile).is_ok()
+            inherited_fixture_enabled() && inherited_fixture_selection(profile).is_ok()
         })?;
     if fs::read(pin.program())? != fs::read(std::env::current_exe()?)? {
         return Err(io::Error::other(
@@ -129,6 +152,7 @@ pub(in crate::taskmaster::brain_analysis) fn direct_fixture_launch(
             workspace: workspace.to_path_buf(),
             mode: Mode::Descendant,
             direct_pin: Some(pin),
+            wrapper: None,
         },
         timeout,
     )
@@ -174,16 +198,19 @@ pub(in crate::taskmaster::brain_analysis) fn registered_fixture_launch(
             workspace: workspace.to_path_buf(),
             mode,
             direct_pin: None,
+            wrapper: None,
         },
         timeout,
     )
 }
 
 pub(in crate::taskmaster::brain_analysis::windows_candidate) struct RegisteredTrace {
-    workspace: PathBuf,
+    pub(in crate::taskmaster::brain_analysis::windows_candidate) workspace: PathBuf,
     mode: Mode,
     pub(in crate::taskmaster::brain_analysis::windows_candidate) direct_pin:
         Option<RegisteredCodexBinding>,
+    pub(in crate::taskmaster::brain_analysis::windows_candidate) wrapper:
+        Option<wrapper::WrapperFixture>,
 }
 
 impl RegisteredTrace {
@@ -191,7 +218,7 @@ impl RegisteredTrace {
         &self,
         members: u32,
     ) -> bool {
-        if self.direct_pin.is_none()
+        if (self.direct_pin.is_none() && self.wrapper.is_none())
             || self
                 .workspace
                 .join(".brain-launch-qualification-release-descendant")
@@ -249,8 +276,11 @@ impl RegisteredTrace {
 
 pub(super) fn run_registered_child(flag: Option<&OsStr>) -> bool {
     let outcome = match flag.and_then(OsStr::to_str) {
-        Some("exec") => execute_harmless_cli(false),
-        Some("-p") => execute_harmless_cli(true),
+        Some("exec" | "-p") => {
+            let args: Vec<_> = std::env::args_os().skip(1).collect();
+            execute_harmless_cli(flag == Some(OsStr::new("-p")), &args)
+        }
+        Some(wrapper::WORKER) => wrapper::run_worker(),
         Some(DESCENDANT) => run_descendant(),
         _ => return false,
     };
@@ -261,10 +291,9 @@ pub(super) fn run_registered_child(flag: Option<&OsStr>) -> bool {
     true
 }
 
-fn execute_harmless_cli(claude: bool) -> io::Result<()> {
+pub(super) fn execute_harmless_cli(claude: bool, args: &[OsString]) -> io::Result<()> {
     let workspace = std::env::current_dir()?;
     let mode = Mode::read(&workspace)?;
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
     let expected_claude = [
         "-p",
         "--model",
@@ -370,12 +399,14 @@ fn execute_harmless_cli(claude: bool) -> io::Result<()> {
         start_descendant(&workspace)?;
         let image = std::env::current_exe()?;
         if image.file_name().is_some_and(|name| {
-            name.eq_ignore_ascii_case("codex.exe") || name.eq_ignore_ascii_case("claude.exe")
+            ["codex.exe", "claude.exe", wrapper::WORKER_FILE]
+                .iter()
+                .any(|expected| name.eq_ignore_ascii_case(expected))
         }) {
             let deadline = Instant::now() + Duration::from_secs(12);
             while !workspace.join(RELEASE).is_file() {
                 if Instant::now() >= deadline {
-                    return Err(io::Error::other("direct fixture was not released"));
+                    return Err(io::Error::other("inherited fixture was not released"));
                 }
                 std::thread::sleep(POLL);
             }
@@ -444,7 +475,7 @@ fn run_descendant() -> io::Result<()> {
     Err(io::Error::other("fixture descendant was not terminated"))
 }
 
-fn write_evidence(path: &Path, value: serde_json::Value) -> io::Result<()> {
+pub(super) fn write_evidence(path: &Path, value: serde_json::Value) -> io::Result<()> {
     let temp = path.with_extension("tmp");
     fs::write(&temp, value.to_string())?;
     fs::rename(temp, path)

@@ -588,6 +588,8 @@ mod tests {
         let mut own_stdio = NativePipes::new(Vec::new(), 4096, 4096).unwrap();
         command.env(SENTINEL_ROOT, limited_root.path());
         let launch = NativeLaunch {
+            #[cfg(feature = "windows-brain-qualification")]
+            batch: None,
             program,
             args: ["--exact", INHERITANCE_SENTINEL].map(Into::into).into(),
             cwd: limited_root.path().to_path_buf(),
@@ -622,6 +624,8 @@ mod tests {
         crate::providers::set_inference_environment(&mut command);
         command.env(SENTINEL_ROOT, root);
         NativeLaunch {
+            #[cfg(feature = "windows-brain-qualification")]
+            batch: None,
             program,
             args: ["--exact", INHERITANCE_SENTINEL].map(Into::into).into(),
             cwd: root.to_path_buf(),

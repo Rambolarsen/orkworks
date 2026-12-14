@@ -50,6 +50,9 @@ try {
   assert.equal(receipt.scenarios.registeredQueryFailureBlocksAdoptionAndShutdown, true);
   assert.equal(receipt.scenarios.inheritedCodexDirectManualAndBackgroundSettle, true);
   assert.equal(receipt.scenarios.claudeDirectManualAndBackgroundSettle, true);
+  assert.equal(receipt.scenarios.inheritedCodexCmdManualAndBackgroundSettle, true);
+  assert.equal(receipt.scenarios.claudeBatManualAndBackgroundSettle, true);
+  assert.equal(receipt.scenarios.changedAndShadowedWrappersRefuseLaunch, true);
   settled = true;
   fs.writeFileSync(resolve(output), JSON.stringify({ ...receipt, buildId: process.env.GITHUB_SHA }, null, 2) + "\n");
   process.stdout.write(JSON.stringify(receipt) + "\n");
