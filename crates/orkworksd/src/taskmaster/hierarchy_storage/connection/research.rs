@@ -92,7 +92,7 @@ impl ResearchPreparation {
             && self.matches_sources(intent)
             && self.matches_lineage(created_at)
             && self.matches_proof()
-            && self.shared_balances().is_some()
+            && self.check_history().is_some()
     }
 
     fn matches_authorization(&self, intent: &Value) -> bool {
@@ -290,7 +290,6 @@ mod tests {
             member: packet["ordinaryMember"].clone(),
             lineage: r["lineage"].clone(),
         };
-        attach_proof(&mut row);
         super::ledger_tests::attach_history(&mut row);
         row
     }
@@ -316,7 +315,7 @@ mod tests {
             |r| r.command = "child-source-attach".into(),
             |r| r.frozen["taskVersion"] = json!(4),
             |r| r.frozen["configurationId"] = json!("replacement"),
-            |r| r.commit["commitSequence"] = json!("5"),
+            |r| r.commit["commitSequence"] = json!("6"),
             |r| r.attachment_commit["changeDigest"] = json!("0".repeat(64)),
             |r| r.source_commit["storageEpoch"] = json!("0".repeat(64)),
             |r| r.authorization["lastCommit"] = Value::Null,
@@ -403,7 +402,7 @@ mod tests {
             row.frozen.clone();
         row.authorization["body"]["intent"]["attachment"]["childSessionId"] = json!(id);
         refresh_links(&mut row);
-        attach_proof(&mut row);
+        super::ledger_tests::bind_controls(&mut row);
         row
     }
 
