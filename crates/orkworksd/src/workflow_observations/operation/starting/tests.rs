@@ -371,13 +371,25 @@ fn concurrent_start_attempts_publish_only_one_cache() {
 }
 
 fn record(domain: &StartingDomain, session: &str, key: &str) -> Result<RecordOutcome, RecordError> {
-    domain.record(
+    let started = Instant::now();
+    let result = domain.record(
         session,
         ObservationOrigin::Agent,
         key,
         candidate(),
         deadline(),
-    )
+    );
+    if matches!(result, Err(RecordError::PersistFailed)) {
+        // Shown only when a test fails (cargo captures output otherwise). An
+        // elapsed time near the product's 2 s `bounded_deadline` cap points to
+        // deadline expiry under load (#3410); a much shorter one points to a
+        // different persistence/validation failure.
+        eprintln!(
+            "record({session:?}, {key:?}) returned PersistFailed after {} ms (product cap: 2000 ms)",
+            started.elapsed().as_millis()
+        );
+    }
+    result
 }
 
 #[test]
