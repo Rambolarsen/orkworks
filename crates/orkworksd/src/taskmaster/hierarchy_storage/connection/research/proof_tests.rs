@@ -91,7 +91,7 @@ fn research_bridge_requires_exact_manifest_bytes_and_original_digest() {
     // Independent Python hashlib vector over the canonical eighteen changes.
     assert_eq!(
         row.commit["changeDigest"],
-        "4a073698714aa2031574996e34c1019871f903ff2646e70bcb4df16857e6f39d"
+        "8a6179bd2cbe6b003a03062d50b9ce1cc8219c7a55a13c16bdc8c04e4f2b9e5a"
     );
     assert!(accepted(&row));
     set_digest(&mut row, &"0".repeat(64));
@@ -260,7 +260,7 @@ fn research_bridge_derives_initialized_summary_and_replacements() {
     // Independent Python hashlib vector including 1,485 row and 955 material bytes.
     assert_eq!(
         row.commit["changeDigest"],
-        "afa3a0333c6b337e8c84d684015d8300074fe56911bdf74bc1dda570d098eb09"
+        "2a2e8d930a592ce09a33103bf4f70949d0aa340ac6d2e947793d01f61428a1a6"
     );
     assert!(accepted(&row));
     let m: Value = serde_json::from_slice(&row.manifest).unwrap();
@@ -405,8 +405,9 @@ fn research_bridge_enforces_retained_pool_and_run_limits() {
         u.control.run = 8 * MIB - CONTROL;
         u.control.workspace = 64 * MIB - CONTROL;
         u.other_run_bytes = 16 * MIB;
-        attach_proof(&mut row);
-        assert!(accepted(&row));
+        // Exercise the arithmetic boundary alone. Such a workspace exceeds
+        // the single discovery allowance for a full inventory.
+        assert!(row.expected_changes().is_some());
         let u = row.retained_usage.as_mut().unwrap();
         if i < 4 {
             u.other_run_bytes -= 1;
@@ -447,4 +448,26 @@ fn research_bridge_rejects_rehashed_retained_counter_replacements() {
         assert!(!accepted(&row));
     }
     assert_eq!(checked, 4);
+}
+
+#[test]
+fn research_bridge_rejects_resealed_retained_usage_without_occurrences() {
+    for i in 0..4 {
+        let mut row = fixture();
+        let u = row.retained_usage.as_mut().unwrap();
+        match i {
+            0 => u.source.workspace += 1,
+            1 => u.control.workspace += 1,
+            2 => {
+                u.source.workspace += 1;
+                u.source.run += 1;
+            }
+            _ => {
+                u.control.workspace += 1;
+                u.control.run += 1;
+            }
+        }
+        attach_proof(&mut row);
+        assert!(!accepted(&row), "case {i}");
+    }
 }

@@ -1,5 +1,5 @@
-//! Original retained usage at H. The qualified reader must independently
-//! recount both pools (reserved zero) and the other run aggregate components.
+//! Original retained usage at H. The qualified reader must establish
+//! original counters (reserved zero) and the other run aggregate components.
 //! No current counters or deltas from the attachment manifest are inputs.
 use super::{prepared::replace, ResearchPreparation};
 use crate::taskmaster::root_bootstrap::wire::canonical;
@@ -14,6 +14,7 @@ pub(super) struct RetainedUsage {
     pub(super) other_run_bytes: u64,
 }
 
+#[derive(Default, PartialEq)]
 pub(super) struct Pool {
     pub(super) run: u64,
     pub(super) workspace: u64,

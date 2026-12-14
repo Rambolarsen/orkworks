@@ -27,6 +27,7 @@ pub(super) struct View {
 
 pub(super) struct Inventory {
     pub(super) view: View,
+    pub(super) retained: super::retained::Retained,
     pub(super) ranges: BTreeMap<&'static str, Ranges>,
     // Remainder after other work in this admission. One allowance across
     // all families, both directions and all pages.
@@ -78,7 +79,7 @@ impl Budget {
 
     // Compact JSON has the same byte length in any key order. Stream into
     // the limit instead of allocating another canonical body to measure it.
-    fn json(&mut self, value: &impl serde::Serialize) -> Option<()> {
+    pub(super) fn json(&mut self, value: &impl serde::Serialize) -> Option<()> {
         serde_json::to_writer(self, value).ok()
     }
 }
@@ -95,11 +96,10 @@ impl Write for Budget {
 }
 
 impl Inventory {
-    pub(super) fn paired(&self) -> Option<Vec<(&Occurrence, &Value)>> {
+    pub(super) fn paired(&self, mut budget: Budget) -> Option<Vec<(&Occurrence, &Value)>> {
         if self.ranges.len() != FAMILIES.len() {
             return None;
         }
-        let mut budget = self.budget;
         let mut pairs = Vec::new();
         for family in FAMILIES {
             let ranges = self.ranges.get(family)?;
@@ -145,7 +145,7 @@ impl Inventory {
     }
 }
 
-fn traverse<'a, T>(
+pub(super) fn traverse<'a, T>(
     pages: &'a [Page<T>],
     view: &View,
     budget: &mut Budget,
