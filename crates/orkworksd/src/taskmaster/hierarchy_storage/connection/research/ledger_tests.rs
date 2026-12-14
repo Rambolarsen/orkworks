@@ -12,36 +12,72 @@ use serde_json::{json, Value};
 // establish complete command effects and derive totals from retained sources.
 pub(super) fn attach_history(row: &mut ResearchPreparation) {
     super::recount_tests::history(row);
+    bind_controls(row);
+}
+
+pub(super) fn bind_controls(row: &mut ResearchPreparation) {
+    super::retained_tests::capture(row);
+    bind_balances(row);
+}
+
+pub(super) fn bind_balances(row: &mut ResearchPreparation) {
+    row.history = Default::default();
     let workspace = json!({"kind":"workspace","workspaceId":row.workspace_id});
     let run = json!({"kind":"run","workspaceId":row.workspace_id,"runId":row.frozen["runId"]});
-    let mut previous = Value::Null;
-    for (index, (kind, owner)) in [
-        ("initialize-store", workspace),
-        ("subject-preparation", run),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let changes =
-            RESOURCES.map(|name| quota(owner.clone(), name, json!({"used":"0","reserved":"0"})));
-        previous = record(row, index as u64 + 1, kind, previous, &changes);
-        for change in changes {
-            let key = change["key"].clone();
-            row.history.retained.insert(
-                canonical(&key).unwrap(),
-                RetainedBalance {
-                    used: 0,
-                    reserved: 0,
-                    last_commit: previous.clone(),
-                },
-            );
-            row.history.rows.push((
-                key,
-                json!({"used":"0","reserved":"0","lastCommit":previous}),
-            ));
+    let zero =
+        |owner: &Value, name: &str| quota(owner.clone(), name, json!({"used":"0","reserved":"0"}));
+    let mut init = RESOURCES.map(|n| zero(&workspace, n)).to_vec();
+    let mut admission = RESOURCES.map(|n| zero(&run, n)).to_vec();
+    let mut balances = vec![];
+    for owner in [&workspace, &run] {
+        for name in RESOURCES {
+            balances.push((zero(owner, name)["key"].clone(), 0, owner == &workspace));
         }
     }
-    bind_controls(row);
+    for (name, pool) in row.retained_usage.as_ref().unwrap().pools() {
+        let initial = zero(&workspace, name);
+        init.push(initial.clone());
+        for (owner, n) in [(&run, pool.run), (&workspace, pool.workspace)] {
+            let mut change = quota(
+                owner.clone(),
+                name,
+                json!({"used":n.to_string(),"reserved":"0"}),
+            );
+            let unchanged = owner == &workspace && n == 0;
+            balances.push((change["key"].clone(), n, unchanged));
+            if !unchanged {
+                if n > 0 {
+                    change["beforeDigest"] = if owner == &workspace {
+                        initial["afterDigest"].clone()
+                    } else {
+                        json!("1".repeat(64))
+                    };
+                }
+                admission.push(change);
+            }
+        }
+    }
+    for changes in [&mut init, &mut admission] {
+        changes.sort_by_cached_key(|v| canonical(&v["key"]).unwrap());
+    }
+    let first = record(row, 1, "initialize-store", Value::Null, &init);
+    let second = record(row, 2, "subject-preparation", first.clone(), &admission);
+    for (key, used, initial) in balances {
+        let link = if initial { &first } else { &second };
+        row.history.retained.insert(
+            canonical(&key).unwrap(),
+            RetainedBalance {
+                used,
+                reserved: 0,
+                last_commit: link.clone(),
+            },
+        );
+        row.history.rows.push((
+            key,
+            json!({"used":used.to_string(),"reserved":"0","lastCommit":link}),
+        ));
+    }
+    bind_control_proofs(row, second);
 }
 
 fn relink_controls(row: &mut ResearchPreparation, names: &[&str], link: &Value) {
@@ -58,8 +94,7 @@ fn relink_controls(row: &mut ResearchPreparation, names: &[&str], link: &Value) 
     }
 }
 
-pub(super) fn bind_controls(row: &mut ResearchPreparation) {
-    let mut prev = row.history.rows[8].1["lastCommit"].clone();
+fn bind_control_proofs(row: &mut ResearchPreparation, mut prev: Value) {
     for (seq, kind, names) in [
         (3, "test-plan", &["plan"][..]),
         (4, "test-allocation", &["launch", "run", "task"][..]),
@@ -101,12 +136,12 @@ fn research_bridge_requires_shared_history() {
     let mut row = fixture();
     row.history = Default::default();
     assert!(!accepted(&row));
-    for i in 0..10 {
+    for i in 0..18 {
         let mut row = fixture();
         row.history.rows.remove(i);
         assert!(!accepted(&row));
         let mut row = fixture();
-        row.history.rows[i] = row.history.rows[(i + 1) % 10].clone();
+        row.history.rows[i] = row.history.rows[(i + 1) % 18].clone();
         assert!(!accepted(&row));
         let mut row = fixture();
         let key = canonical(&row.history.rows[i].0).unwrap();
@@ -190,7 +225,14 @@ fn bind_predecessor(row: &mut ResearchPreparation, link: Value) {
         &row.authorization["body"]
     )
     .unwrap());
-    super::retained_tests::capture(row);
+    let h = row.inventory.as_mut().unwrap();
+    row.retained_usage.as_mut().unwrap().predecessor = h.view.predecessor.clone();
+    for page in &mut h.retained.index {
+        page.view = h.view.clone();
+    }
+    for page in &mut h.retained.rows {
+        page.view = h.view.clone();
+    }
     attach_proof(row);
 }
 
@@ -219,6 +261,10 @@ fn research_bridge_checks_shared_resource_ceilings() {
         ("result-payload-bytes", 128, 256),
         ("evaluation-artifact-bytes", 32, 64),
         ("evaluation-artifact-read-bytes", 64, 128),
+        ("preparation-retained-bytes", 8, 128),
+        ("report-retained-bytes", 32, 256),
+        ("child-source-retained-bytes", 8, 64),
+        ("child-control-retained-bytes", 8, 64),
     ] {
         for (kind, mib) in [("run", run), ("workspace", workspace)] {
             let key = json!({"owner":{"kind":kind},"resource":resource});
@@ -283,14 +329,23 @@ fn research_bridge_requires_retained_inventory_even_for_zero_balances() {
 
 #[test]
 fn research_bridge_rejects_resealed_controls_without_original_commitments() {
-    for (name, field, value) in [
-        ("run", "runVersion", json!(29)),
-        ("task", "taskVersion", json!(28)),
-        ("plan", "planVersion", json!(18)),
-        ("launch", "observedDirectories", json!([])),
+    // Keep the original byte charge and refresh the matching inventory.
+    // Only the original direct control commitment should disagree.
+    for (name, path, value) in [
+        ("run", "/runVersion", json!(8)),
+        ("task", "/taskVersion", json!(5)),
+        ("plan", "/planVersion", json!(3)),
+        (
+            "launch",
+            "/observedDirectories/0/object/fileId",
+            json!("1903"),
+        ),
     ] {
         let mut row = fixture();
-        row.authorization["body"]["intent"]["controls"][name]["value"]["body"][field] = value;
+        *row.authorization["body"]["intent"]["controls"][name]["value"]["body"]
+            .pointer_mut(path)
+            .unwrap() = value;
+        super::retained_tests::capture(&mut row);
         let predecessor = row.authorization["body"]["intent"]["expectedCommit"].clone();
         bind_predecessor(&mut row, predecessor);
         assert!(!accepted(&row), "{name}");
@@ -370,4 +425,37 @@ fn research_bridge_requires_head_but_not_unreferenced_intermediate_proofs() {
     assert!(accepted(&row));
     row.history.proofs.remove(&6);
     assert!(!accepted(&row));
+}
+
+#[test]
+fn research_bridge_rejects_rehashed_retained_quota_origins() {
+    for i in 10..18 {
+        let mut row = fixture();
+        super::retained_tests::with_report(&mut row);
+        assert!(accepted(&row));
+        let target = row.history.rows[i].0.clone();
+        let mut manifest: Value = serde_json::from_slice(&row.history.proofs[&2]).unwrap();
+        let changes = manifest["changes"].as_array_mut().unwrap();
+        let change = changes.iter_mut().find(|c| c["key"] == target).unwrap();
+        change["afterDigest"] = json!("a".repeat(64));
+        let link = record(
+            &mut row,
+            2,
+            "subject-preparation",
+            manifest["predecessor"].clone(),
+            manifest["changes"].as_array().unwrap(),
+        );
+        for (key, value) in &mut row.history.rows {
+            if value["lastCommit"]["commitSequence"] == "2" {
+                value["lastCommit"] = link.clone();
+                row.history
+                    .retained
+                    .get_mut(&canonical(key).unwrap())
+                    .unwrap()
+                    .last_commit = link.clone();
+            }
+        }
+        bind_control_proofs(&mut row, link);
+        assert!(!accepted(&row), "{target}");
+    }
 }

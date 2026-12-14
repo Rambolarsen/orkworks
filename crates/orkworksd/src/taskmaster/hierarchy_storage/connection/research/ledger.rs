@@ -52,7 +52,8 @@ impl ResearchPreparation {
         expected: &mut BTreeMap<RowKey, Commitment>,
     ) -> Option<()> {
         let h = &self.history;
-        let count = 2 * ASSIGNMENT_RESOURCES.len();
+        let pools = self.retained_usage.as_ref()?.pools();
+        let count = 2 * (ASSIGNMENT_RESOURCES.len() + pools.len());
         if h.rows.len() != count
             || h.retained.len() != count
             || h.control_origins.len() != 4
@@ -71,15 +72,22 @@ impl ResearchPreparation {
         let workspace = json!({"kind":"workspace","workspaceId":self.workspace_id});
         let run =
             json!({"kind":"run","workspaceId":self.workspace_id,"runId":self.frozen["runId"]});
-        for resource in ASSIGNMENT_RESOURCES {
+        let assignments = ASSIGNMENT_RESOURCES.into_iter().map(|resource| {
+            let t = totals.get(resource)?;
+            Some((resource, t.run, t.workspace))
+        });
+        let retained = pools
+            .into_iter()
+            .map(|(resource, pool)| Some((resource, (pool.run, 0), (pool.workspace, 0))));
+        for entry in assignments.chain(retained) {
+            let (resource, run_charge, workspace_charge) = entry?;
             let key = |owner: &Value| canonical(&json!({"owner":owner,"resource":resource})).ok();
             let run_key = key(&run)?;
             let workspace_key = key(&workspace)?;
             let part = h.retained.get(&run_key)?;
             let total = h.retained.get(&workspace_key)?;
-            let charges = totals.get(resource)?;
-            if charges.run != (part.used, part.reserved)
-                || charges.workspace != (total.used, total.reserved)
+            if run_charge != (part.used, part.reserved)
+                || workspace_charge != (total.used, total.reserved)
             {
                 return None;
             }
@@ -108,7 +116,7 @@ impl ResearchPreparation {
                 Commitment {
                     seq,
                     digest,
-                    can_insert: balance.used == 0 && balance.reserved == 0,
+                    can_insert: balance.can_insert(key, seq),
                 },
             );
         }
@@ -177,9 +185,27 @@ impl SharedHistory {
 }
 
 impl RetainedBalance {
+    // Workspace counters originate at initialization. Draft preparation and
+    // root admission can create charged run preparation and control rows.
+    fn can_insert(&self, key: &Value, seq: u64) -> bool {
+        let zero = self.used == 0 && self.reserved == 0;
+        if key["owner"]["kind"] == "workspace" {
+            return seq == 1 && zero;
+        }
+        seq > 1
+            && (zero
+                || matches!(
+                    key["resource"].as_str(),
+                    Some("preparation-retained-bytes" | "child-control-retained-bytes")
+                ))
+    }
+
     pub(super) fn matches(&self, key: &Value, value: &Value) -> bool {
         let receipt = key["resource"] == "reporting-receipt-bytes";
         let (run, workspace) = match key["resource"].as_str() {
+            Some("preparation-retained-bytes") => (8, 128),
+            Some("report-retained-bytes") => (32, 256),
+            Some("child-source-retained-bytes" | "child-control-retained-bytes") => (8, 64),
             Some("reporting-receipt-bytes") => (64, 256),
             Some("assignment-record-bytes" | "result-payload-bytes") => (128, 256),
             Some("evaluation-artifact-bytes") => (32, 64),
