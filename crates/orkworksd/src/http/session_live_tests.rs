@@ -1,4 +1,4 @@
-use super::session_live_handlers::list_live;
+use super::session_live_handlers::{list_live, SessionUpdateSource};
 use crate::http::api_auth::{require_api_access, ApiAccess, RENDERER_TOKEN_HEADER};
 use crate::session_application::sql_writes::SessionWrites;
 use crate::{session_store::SessionStore, AppState};
@@ -345,7 +345,7 @@ async fn live_owner_rechecks_the_same_runtimes_phase_after_encoding() {
 
     let result = fixture
         .owner
-        .encode_live(|rows, captured| {
+        .encode_live([], |rows, captured, _| {
             assert_eq!(rows.len(), 1);
             assert!(matches!(
                 captured[0].phase,
@@ -386,5 +386,254 @@ async fn live_rejects_a_new_runtime_registered_during_sql_read() {
     fixture.install("new-runtime", "active", CREATED);
     drop(pause);
     assert_unavailable(response.await);
+    fixture.store.close().await.unwrap();
+}
+
+async fn next_update(updates: &mut SessionUpdateSource) -> Value {
+    let body = updates.next().await.unwrap().expect("an update");
+    serde_json::from_slice(body.as_ref()).unwrap()
+}
+
+#[tokio::test]
+async fn staged_updates_split_live_changes_from_history_and_reset_on_reconnect() {
+    use crate::session_store::{HistoryQuery, StoreError};
+    use serde_json::json;
+
+    let fixture = Fixture::open().await;
+    insert(&fixture.store, "live", false).await;
+    fixture.install("live", "active", CREATED);
+    insert(&fixture.store, "closed-first", true).await;
+    insert(&fixture.store, "closed-second", true).await;
+    let page = fixture
+        .store
+        .history(HistoryQuery {
+            limit: Some(1),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let mut updates = SessionUpdateSource::new(fixture.owner.clone());
+    let initial = next_update(&mut updates).await;
+    assert_eq!(initial["reset"], true);
+    assert_eq!(initial["changed"].as_array().unwrap().len(), 1);
+    assert_eq!(initial["changed"][0]["id"], "live");
+    assert_eq!(initial["history_changed"], page.generation.to_string());
+    assert!(updates.next().await.unwrap().is_none());
+
+    fixture
+        .store
+        .patch(
+            "live".into(),
+            json!({
+                "metadataRevision": initial["changed"][0]["revision"],
+                "patch": { "agentMetadata": { "summary": "New live summary" } }
+            }),
+        )
+        .await
+        .unwrap();
+    let live = next_update(&mut updates).await;
+    assert_eq!(live["reset"], false);
+    assert_eq!(live["changed"][0]["summary"], "New live summary");
+    assert_eq!(live["changed"][0]["createdAt"], CREATED);
+    assert_eq!(live["removed"], json!([]));
+    assert!(!live.as_object().unwrap().contains_key("history_changed"));
+
+    let continuation = HistoryQuery {
+        cursor: page.cursor,
+        limit: Some(1),
+        ..Default::default()
+    };
+    assert!(fixture.store.history(continuation.clone()).await.is_ok());
+    insert(&fixture.store, "closed-third", true).await;
+    insert(&fixture.store, "closed-fourth", true).await;
+    let history = next_update(&mut updates).await;
+    assert_eq!(history["reset"], false);
+    assert_eq!(history["changed"], json!([]));
+    assert_eq!(history["removed"], json!([]));
+    assert!(matches!(
+        fixture.store.history(continuation).await,
+        Err(StoreError::Conflict)
+    ));
+    let latest = fixture
+        .store
+        .history(HistoryQuery::default())
+        .await
+        .unwrap();
+    assert_eq!(history["history_changed"], latest.generation.to_string());
+    assert!(updates.next().await.unwrap().is_none());
+
+    let mut reconnected = SessionUpdateSource::new(fixture.owner.clone());
+    let fresh = next_update(&mut reconnected).await;
+    assert_eq!(fresh["reset"], true);
+    assert_eq!(fresh["changed"][0]["summary"], "New live summary");
+    assert_eq!(fresh["history_changed"], latest.generation.to_string());
+    assert_eq!(fresh["changed"].as_array().unwrap().len(), 1);
+    fixture.store.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn staged_updates_remove_a_finalized_runtime_and_invalidate_history() {
+    use crate::session_application::sql_writes::lifecycle::LifecycleWrite;
+    use crate::session_store::HistoryQuery;
+    use serde_json::json;
+
+    let fixture = Fixture::open().await;
+    insert(&fixture.store, "finished", false).await;
+    fixture.install("finished", "active", CREATED);
+    let runtime = fixture.state.sessions.lock().unwrap()["finished"]
+        .runtime
+        .identity();
+    let mut updates = SessionUpdateSource::new(fixture.owner.clone());
+    let initial = next_update(&mut updates).await;
+    fixture
+        .owner
+        .lifecycle(
+            "finished".into(),
+            runtime.clone(),
+            LifecycleWrite::Transition {
+                status: "ended".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let ending = next_update(&mut updates).await;
+    assert_eq!(ending["changed"][0]["lifecyclePhase"], "ending");
+    assert_eq!(ending["removed"], json!([]));
+    assert!(!ending.as_object().unwrap().contains_key("history_changed"));
+
+    fixture
+        .owner
+        .lifecycle(
+            "finished".into(),
+            runtime,
+            LifecycleWrite::Finalize {
+                snapshot: crate::metadata::ObservedStatusSnapshotMetadata {
+                    value: None,
+                    source: "peon".into(),
+                    confidence: None,
+                    observed_at: None,
+                    attention_origin: None,
+                },
+                fallback_status: "ended".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let finalized = next_update(&mut updates).await;
+    assert_eq!(finalized["changed"], json!([]));
+    assert_eq!(finalized["removed"], json!(["finished"]));
+    assert_ne!(finalized["history_changed"], initial["history_changed"]);
+    let page = fixture
+        .store
+        .history(HistoryQuery::default())
+        .await
+        .unwrap();
+    assert_eq!(page.rows[0].id, "finished");
+    assert_eq!(finalized["history_changed"], page.generation.to_string());
+    assert_eq!(
+        fixture.state.sessions.lock().unwrap()["finished"]
+            .info
+            .lifecycle_phase,
+        "ended"
+    );
+    assert!(updates.next().await.unwrap().is_none());
+    fixture.store.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn staged_updates_discard_a_read_from_a_replaced_workspace() {
+    use crate::session_store::StoreError;
+
+    let fixture = Fixture::open().await;
+    insert(&fixture.store, "live", false).await;
+    fixture.install("live", "active", CREATED);
+    let mut updates = SessionUpdateSource::new(fixture.owner.clone());
+    let initial = next_update(&mut updates).await;
+    let pause = crate::session_store::test_worker::pause(&fixture.store);
+    let mut pending = Box::pin(updates.next());
+    assert_request_waiting(pending.as_mut()).await;
+    assert!(crate::session_store::test_worker::live_read_is_queued(
+        &fixture.store,
+        "live"
+    ));
+    {
+        let mut workspace = fixture.state.workspace.lock().unwrap();
+        let ws = workspace.as_mut().unwrap();
+        ws.metadata = crate::metadata::MetadataStore::new(&ws.metadata.root_path());
+    }
+    drop(pause);
+    assert!(matches!(pending.await, Err(StoreError::Conflict)));
+
+    let owner = SessionWrites::bind(fixture.state.clone(), fixture.store.clone()).unwrap();
+    let mut reconnected = SessionUpdateSource::new(owner);
+    let fresh = next_update(&mut reconnected).await;
+    assert_eq!(
+        fresh, initial,
+        "reconnect resets even with unchanged durable history"
+    );
+    fixture.store.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn staged_updates_keep_all_removals_when_the_live_set_becomes_empty() {
+    use serde_json::json;
+    let fixture = Fixture::open().await;
+    let ids: Vec<String> = (0..72)
+        .map(|i| format!("{}-{i:03}", "x".repeat(250)))
+        .collect();
+    for id in &ids {
+        insert(&fixture.store, id, false).await;
+        fixture.install(id, "active", CREATED);
+    }
+    let mut updates = SessionUpdateSource::new(fixture.owner.clone());
+    assert_eq!(
+        next_update(&mut updates).await["changed"]
+            .as_array()
+            .unwrap()
+            .len(),
+        ids.len()
+    );
+    fixture.state.sessions.lock().unwrap().clear();
+
+    let removed = updates.next().await.unwrap().unwrap();
+    assert!(removed.as_ref().len() > crate::session_store::live_response_byte_bound(0));
+    let value: Value = serde_json::from_slice(removed.as_ref()).unwrap();
+    assert_eq!(value["changed"], json!([]));
+    assert_eq!(value["removed"], json!(ids));
+    assert!(!value.as_object().unwrap().contains_key("history_changed"));
+    fixture.store.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn staged_updates_do_not_reserve_removals_for_ids_still_present() {
+    use crate::session_store::StoreError;
+
+    let fixture = Fixture::open().await;
+    for i in 0..72 {
+        let id = format!("{}-{i:03}", "x".repeat(250));
+        insert(&fixture.store, &id, false).await;
+        fixture.install(&id, "active", CREATED);
+    }
+    let mut updates = SessionUpdateSource::new(fixture.owner.clone());
+    assert_eq!(
+        next_update(&mut updates).await["changed"]
+            .as_array()
+            .unwrap()
+            .len(),
+        72
+    );
+
+    // Short additional IDs bring the command close to the queue's byte limit.
+    // Every original ID still exists. The first short ID has no SQLite row
+    // and must fail at the indexed read, after admission.
+    for i in 0..(2044 - 72) {
+        fixture.install(&format!("{i:04x}"), "creating", CREATED);
+    }
+    let error = updates
+        .next()
+        .await
+        .err()
+        .expect("the missing row fails the read");
+    assert!(matches!(error, StoreError::Missing), "{error:?}");
     fixture.store.close().await.unwrap();
 }

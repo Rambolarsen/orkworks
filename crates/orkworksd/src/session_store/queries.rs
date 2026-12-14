@@ -60,6 +60,12 @@ pub(crate) struct Summary {
     pub(crate) native_id: Option<String>,
     pub(crate) preview_truncated: bool,
 }
+#[derive(Debug)]
+pub(super) struct LiveRows {
+    pub(super) rows: Vec<Summary>,
+    pub(super) history_generation: i64,
+}
+
 #[derive(Debug, Serialize)]
 pub(crate) struct Page {
     pub(crate) rows: Vec<Summary>,
@@ -325,12 +331,14 @@ impl Database {
         }
         Ok(page)
     }
-    pub(super) fn live(&self, ids: &[String]) -> Result<Vec<Summary>> {
+    pub(super) fn live(&self, ids: &[String]) -> Result<LiveRows> {
         if live_response_byte_bound(ids.len()) > LIVE_RESPONSE_MAX_BYTES {
             return Err(StoreError::TooLarge);
         }
         let _budget = ReadBudget::new(&self.conn);
         let tx = self.conn.unchecked_transaction()?;
+        let history_generation =
+            tx.query_row("SELECT generation FROM store_header", [], |row| row.get(0))?;
         let mut statement =
             tx.prepare(&format!("{SUMMARY_SELECT} WHERE s.deleted=0 AND s.id=?1"))?;
         let mut result = Vec::with_capacity(ids.len());
@@ -346,7 +354,10 @@ impl Database {
         }
         drop(statement);
         tx.commit()?;
-        Ok(result)
+        Ok(LiveRows {
+            rows: result,
+            history_generation,
+        })
     }
     pub(super) fn exists(&self, ids: &[String]) -> Result<Vec<String>> {
         if ids.len() > 256 {
@@ -480,7 +491,7 @@ mod tests {
                 .len(),
             2000
         );
-        assert_eq!(db.live(&["escaped".into()]).unwrap().len(), 1);
+        assert_eq!(db.live(&["escaped".into()]).unwrap().rows.len(), 1);
     }
     #[test]
     fn recorded_git_facts_survive_checkout_changes_removal_and_store_reopen() {
@@ -688,7 +699,7 @@ mod tests {
             }),
             Err(StoreError::Conflict)
         ));
-        assert_eq!(db.live(&["live".into()]).unwrap().len(), 1);
+        assert_eq!(db.live(&["live".into()]).unwrap().rows.len(), 1);
         assert_eq!(db.exists(&["a".into(), "missing".into()]).unwrap(), ["a"]);
         let plan:String=db.conn.query_row("EXPLAIN QUERY PLAN SELECT id FROM sessions WHERE deleted=0 AND state='closed' ORDER BY recency DESC,id DESC LIMIT 100",[],|r|r.get(3)).unwrap();
         assert!(plan.contains("history_state"), "{plan}");

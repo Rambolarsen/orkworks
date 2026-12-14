@@ -1,5 +1,5 @@
 use super::internal_mutations::InternalMutationResult;
-use super::queries::{HistoryQuery, Page, Summary};
+use super::queries::{HistoryQuery, LiveRows, Page, Summary};
 use super::*;
 use crate::metadata::{
     internal_mutations::InternalMutation, session_transactions::MetadataRevision,
@@ -51,7 +51,10 @@ enum Command {
         created: String,
     },
     History(HistoryQuery),
-    Live(Vec<String>),
+    Live {
+        ids: Vec<String>,
+        response_bound: usize,
+    },
     Exists(Vec<String>),
     Retention(i64, usize),
     Patch {
@@ -117,7 +120,7 @@ impl Command {
             | Self::DeletionRecord(..)
             | Self::OwnedAttention { .. }
             | Self::History(_)
-            | Self::Live(_)
+            | Self::Live { .. }
             | Self::Exists(_)
             | Self::Retention(..) => true,
             #[cfg(test)]
@@ -176,7 +179,10 @@ impl Command {
             Self::Internal { .. } | Self::OwnedAttention { .. } => MAX_RECORD + 4096,
             Self::History(_) => 256 * 1024,
             // The indexed rows and their encoded copy can coexist during delivery.
-            Self::Live(ids) => live_response_byte_bound(ids.len()).saturating_mul(2),
+            Self::Live {
+                ids,
+                response_bound,
+            } => live_response_byte_bound(ids.len()).saturating_add(*response_bound),
             Self::Exists(ids) => ids.iter().map(|id| id.len() + 4).sum(),
             Self::Retention(..) => 256 * 1024,
             Self::Organization { .. } => 32,
@@ -240,7 +246,7 @@ impl Command {
                 Ok(Reply::DeletionRecord(db.deletion_record(&id, &created)?))
             }
             Self::History(query) => Ok(Reply::Page(db.history(query)?)),
-            Self::Live(ids) => Ok(Reply::Rows(db.live(&ids)?)),
+            Self::Live { ids, .. } => Ok(Reply::LiveRows(db.live(&ids)?)),
             Self::Exists(ids) => Ok(Reply::Ids(db.exists(&ids)?)),
             Self::Retention(before, limit) => Ok(Reply::Candidates(db.retention(before, limit)?)),
             Self::Patch { id, envelope } => Ok(Reply::Detail(Some(db.patch(&id, envelope)?))),
@@ -312,7 +318,7 @@ enum Reply {
     DeletionRecord(Option<DeletionRecord>),
     WorkflowProgress(u8),
     Page(Page),
-    Rows(Vec<Summary>),
+    LiveRows(LiveRows),
     Ids(Vec<String>),
     Candidates(Vec<(String, String)>),
     Revision(String),
@@ -1019,17 +1025,27 @@ impl SessionStore {
     pub(crate) async fn encode_live(
         &self,
         ids: Vec<String>,
-        encode: impl FnOnce(Vec<Summary>) -> Result<Vec<u8>>,
+        removal_bytes: usize,
+        encode: impl FnOnce(Vec<Summary>, i64) -> Result<Vec<u8>>,
     ) -> Result<LiveResponseBytes> {
-        let byte_bound = live_response_byte_bound(ids.len());
+        if ids.len() > LIVE_RESPONSE_MAX_ROWS {
+            return Err(StoreError::TooLarge);
+        }
+        let response_bound = live_response_byte_bound(ids.len())
+            .saturating_add(removal_bytes)
+            .min(LIVE_RESPONSE_MAX_BYTES);
         let Delivered {
             result, _permit, ..
-        } = receive_delivery(self.submit(Command::Live(ids))?).await?;
-        let Reply::Rows(rows) = result? else {
+        } = receive_delivery(self.submit(Command::Live {
+            ids,
+            response_bound,
+        })?)
+        .await?;
+        let Reply::LiveRows(live) = result? else {
             return Err(StoreError::Unavailable);
         };
-        let bytes = encode(rows)?;
-        if bytes.capacity() > byte_bound {
+        let bytes = encode(live.rows, live.history_generation)?;
+        if bytes.capacity() > response_bound {
             return Err(StoreError::TooLarge);
         }
         Ok(LiveResponseBytes { bytes, _permit })
@@ -1513,7 +1529,7 @@ pub(crate) mod testing {
             .unwrap()
             .reads
             .iter()
-            .any(|job| matches!(&job.command, Command::Live(ids) if ids.len() == 1 && ids[0] == id))
+            .any(|job| matches!(&job.command, Command::Live { ids, .. } if ids.len() == 1 && ids[0] == id))
     }
 
     pub(crate) async fn wait_for_get(store: &SessionStore, id: &str) {
@@ -2445,11 +2461,15 @@ mod tests {
         let store = SessionStore::initialize(dir.path().into(), "/workspace".into())
             .await
             .unwrap();
-        let command = Command::Live(vec![]);
+        let command = Command::Live {
+            ids: vec![],
+            response_bound: live_response_byte_bound(0),
+        };
         let budget = command.size().unwrap() + command.result_bound();
         let response = store
-            .encode_live(vec![], |rows| {
+            .encode_live(vec![], 0, |rows, generation| {
                 assert!(rows.is_empty());
+                assert_eq!(generation, 0);
                 assert_eq!(store.shared.queue.lock().unwrap().bytes, budget);
                 Ok(b"[]".to_vec())
             })
@@ -2465,7 +2485,7 @@ mod tests {
 
         assert!(matches!(
             store
-                .encode_live(vec![], |_| Err(StoreError::Conflict))
+                .encode_live(vec![], 0, |_, _| Err(StoreError::Conflict))
                 .await,
             Err(StoreError::Conflict)
         ));
