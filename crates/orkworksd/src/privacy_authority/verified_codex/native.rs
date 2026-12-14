@@ -99,6 +99,19 @@ async fn probe(cmd: &mut Command, limit: usize) -> io::Result<Vec<u8>> {
 }
 
 async fn probe_in(cmd: &mut Command, limit: usize, cwd: &Path) -> io::Result<Vec<u8>> {
+    let output = capture(cmd, limit, cwd, true).await?;
+    if !output.stderr.is_empty() {
+        return Err(invalid());
+    }
+    Ok(output.stdout)
+}
+
+async fn capture(
+    cmd: &mut Command,
+    limit: usize,
+    cwd: &Path,
+    require_success: bool,
+) -> io::Result<crate::probe_process::CapturedOutput> {
     // Codex rejects helper alias creation when CODEX_HOME is under TMPDIR.
     let home = private_dir()?;
     let scratch = private_dir()?;
@@ -108,21 +121,17 @@ async fn probe_in(cmd: &mut Command, limit: usize, cwd: &Path) -> io::Result<Vec
         .env("CODEX_HOME", home.path())
         .env("TMPDIR", scratch.path())
         .env("PATH", "/usr/bin:/bin");
-    let output = run(
+    run(
         cmd,
         ProbePolicy {
             max_bytes: limit,
             reject_overflow: true,
-            require_success: true,
+            require_success,
         },
         Duration::from_secs(10),
     )
     .await
-    .map_err(|e| io::Error::other(format!("isolated probe: {e:?}")))?;
-    if !output.stderr.is_empty() {
-        return Err(invalid());
-    }
-    Ok(output.stdout)
+    .map_err(|e| io::Error::other(format!("isolated probe: {e:?}")))
 }
 
 async fn signature(path: &Path, product: &str) -> io::Result<()> {
@@ -219,6 +228,102 @@ impl Candidate {
         self.guarded(probe(command.args(args), limit)).await
     }
 
+    async fn qualify_routes(&self) -> io::Result<()> {
+        use crate::harness::{
+            definition::{BuiltinDocument, HarnessUserDocument, EMBEDDED_BUILTINS},
+            registry::resolve_document,
+        };
+        use crate::providers::build_peon_cli_args_and_stdin;
+
+        let tool = self.copy.path().join("bin/codex");
+        let workspace = private_dir()?;
+        let catalog = resolve_document(
+            &BuiltinDocument::parse(EMBEDDED_BUILTINS).unwrap(),
+            &HarnessUserDocument::default(),
+        )
+        .unwrap();
+        let peon = catalog
+            .providers()
+            .iter()
+            .find(|d| d.id == "codex")
+            .unwrap();
+        assert_eq!(peon.command, "codex");
+        for (model, effort) in [(None, None), (Some("gpt-5.4"), Some("medium"))] {
+            let (args, stdin) = build_peon_cli_args_and_stdin(
+                &peon.default_args,
+                peon.model_arg_template.as_deref(),
+                peon.supports_model,
+                &peon.prompt_transport,
+                &peon.reasoning_effort_args,
+                model,
+                effort,
+                "fixture-only".to_owned(),
+            );
+            assert_eq!(stdin, "fixture-only");
+            let mut command = Command::new(&tool);
+            command.args(args);
+            self.check_exec_parser(command, workspace.path()).await?;
+        }
+
+        // Both on-demand and automatic Brain analysis use this builder.
+        let (command, _files) =
+            crate::taskmaster::brain_analysis::codex_fixture_command(&tool, workspace.path());
+        assert_eq!(command.get_current_dir(), Some(workspace.path()));
+        let args: Vec<_> = command.get_args().collect();
+        let schema = args
+            .windows(2)
+            .find(|pair| pair[0] == "--output-schema")
+            .unwrap();
+        let _: serde_json::Value = serde_json::from_slice(&fs::read(schema[1])?)?;
+        // Check the effective feature settings separately. Help only parses CLI flags.
+        let mut features = Command::new(&tool);
+        features.args(["features", "list"]);
+        for pair in args.windows(2).filter(|p| p[0] == "--config") {
+            features.args(pair);
+        }
+        let flags = self
+            .guarded(probe_in(&mut features, 65536, workspace.path()))
+            .await?;
+        let flags = String::from_utf8(flags).unwrap();
+        for feature in ["apps", "plugins", "multi_agent"] {
+            let row = flags
+                .lines()
+                .find(|line| line.split_whitespace().next() == Some(feature))
+                .unwrap();
+            assert_eq!(row.split_whitespace().last(), Some("false"), "{feature}");
+        }
+        self.check_exec_parser(command, workspace.path()).await?;
+
+        // A parser that preempts all argument validation on --help would give false passes.
+        let mut bad = Command::new(&tool);
+        bad.args(["exec", "--orkworks-invalid-option", "--help"]);
+        let diagnostic = self
+            .guarded(async {
+                let output = capture(&mut bad, 4096, workspace.path(), false).await?;
+                assert!(output.stdout.is_empty());
+                Ok(output.stderr)
+            })
+            .await?;
+        assert!(String::from_utf8_lossy(&diagnostic)
+            .contains("unexpected argument '--orkworks-invalid-option'"));
+        Ok(())
+    }
+
+    async fn check_exec_parser(&self, mut command: Command, cwd: &Path) -> io::Result<()> {
+        assert_eq!(command.get_program(), self.copy.path().join("bin/codex"));
+        assert_eq!(command.get_args().next().unwrap(), "exec");
+        assert!(!command
+            .get_args()
+            .any(|arg| arg == "--" || arg == "fixture-only"));
+        let help = self
+            .guarded(probe_in(command.arg("--help"), 65536, cwd))
+            .await?;
+        if !String::from_utf8_lossy(&help).contains("Usage: codex exec ") {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
     // Use the non-agent sandbox command. No model, session, real workspace or login.
     async fn qualify_read_only(&self) -> io::Result<()> {
         let cwd = private_dir()?;
@@ -292,6 +397,7 @@ pub(super) async fn qualify() -> io::Result<()> {
     select(A)?;
     let old = Candidate::prepare(prefix, A).await?;
     old.qualify_read_only().await?;
+    old.qualify_routes().await?;
     assert!(
         signature(&old.copy.path().join("bin/codex-exec-server"), "codex")
             .await
@@ -328,10 +434,7 @@ pub(super) async fn qualify() -> io::Result<()> {
     new.qualify_read_only().await?;
     assert!(old.release.accepts(&new.release));
     assert!(!new.release.accepts(&old.release));
-    let help = new.invoke("bin/codex", &["exec", "--help"], 65536).await?;
-    assert!(String::from_utf8(help)
-        .unwrap()
-        .contains("--skip-git-repo-check"));
+    new.qualify_routes().await?;
     // Switch a source subdirectory without modifying the snapshot. Restore
     // the original directory and require it to pass before testing copy drift.
     let active = package(B).join("codex-path");
