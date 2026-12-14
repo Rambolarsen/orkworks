@@ -5,7 +5,7 @@ use std::os::windows::io::AsRawHandle;
 
 mod forced_recovery;
 mod registered;
-mod wrapper;
+pub(super) mod wrapper;
 pub(super) use registered::RegisteredTrace;
 pub(in crate::taskmaster::brain_analysis) use registered::{
     inherited_fixture_enabled, inherited_fixture_launch, inherited_fixture_selection,

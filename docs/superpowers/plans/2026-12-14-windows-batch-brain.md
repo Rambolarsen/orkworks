@@ -16,10 +16,11 @@ status: stable
    exact interpreter and worker evidence and retain a live pipe-owning
    descendant after interpreter exit. Assert adoption and publication stay
    blocked until the positive Job, pipe and workspace settlement.
-2. Exercise an edited script and a higher-priority PATH entry after
-   disclosure approval. Expect refusal, no interpreter or worker marker
-   and no snapshot. During an admitted fixture run, require the batch file
-   to reject writes while held.
+2. Edit the script after disclosure approval and expect refusal before
+   reserving a run. Add a higher-priority PATH entry after the interpreter
+   is suspended and expect refusal before resume, with positive cleanup and
+   no worker or snapshot. During an admitted fixture run, require the batch
+   file to reject writes while held.
 3. In the opt-in sidecar, bind the trusted system interpreter and verify
    the exact suspended handle. Pin the script namespace and its fixed
    bytes, keep a byte-verified worker pinned, and recheck ordinary selection

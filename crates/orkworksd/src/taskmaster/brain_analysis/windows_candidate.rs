@@ -279,43 +279,31 @@ fn execute(
                             })?;
                             pause.wait(members);
                         }
+                        let binding = work.executable.registered_codex.as_ref();
                         #[cfg(feature = "windows-brain-qualification")]
-                        let wrapper = registered_trace.as_ref().and_then(|trace| {
-                            trace
-                                .wrapper
-                                .as_ref()
-                                .map(|fixture| (fixture, trace.workspace.as_path()))
-                        });
-                        #[cfg(not(feature = "windows-brain-qualification"))]
-                        let wrapper = None::<()>;
-                        match wrapper {
-                            #[cfg(feature = "windows-brain-qualification")]
-                            Some((fixture, workspace)) => {
-                                // SAFETY: The owner holds the original suspended interpreter.
-                                unsafe { fixture.verify_suspended(child.handle(), workspace) }
+                        let binding = if let Some(trace) = registered_trace.as_ref() {
+                            if let Some(wrapper) = trace.wrapper.as_ref() {
+                                packaged::wrapper::pause_before_resume(&trace.workspace, deadline)
+                                    .and_then(|()| wrapper.verify_worker())
                                     .map_err(|error| {
-                                        native_failure("verify Brain batch fixture", error)
+                                        native_failure("verify Brain batch fixture worker", error)
                                     })?;
+                                Some(&wrapper.interpreter)
+                            } else {
+                                binding.or(trace.direct_pin.as_ref())
                             }
-                            _ => {
-                                let binding = work.executable.registered_codex.as_ref();
-                                #[cfg(feature = "windows-brain-qualification")]
-                                let binding = binding.or_else(|| {
-                                    registered_trace
-                                        .as_ref()
-                                        .and_then(|trace| trace.direct_pin.as_ref())
-                                });
-                                let binding = binding.ok_or_else(|| {
-                                    CliOutcome::Failed(
-                                        "Candidate requires the exact pinned fixture image".into(),
-                                    )
-                                })?;
-                                // SAFETY: The owner holds the original suspended process handle.
-                                unsafe { binding.verify_child_handle(child.handle()) }.map_err(
-                                    |error| native_failure("verify Brain candidate image", error),
-                                )?;
-                            }
-                        }
+                        } else {
+                            binding
+                        };
+                        let binding = binding.ok_or_else(|| {
+                            CliOutcome::Failed(
+                                "Candidate requires the exact pinned fixture image".into(),
+                            )
+                        })?;
+                        // SAFETY: The owner holds the original suspended process handle.
+                        unsafe { binding.verify_child_handle(child.handle()) }.map_err(
+                            |error| native_failure("verify Brain candidate image", error),
+                        )?;
                         check_start(control.cancelled, result.is_closed(), deadline)?;
                         #[cfg(test)]
                         if hooks.fail_resume {
@@ -342,6 +330,21 @@ fn execute(
             if let Some(pause) = hooks.after_resume.take() {
                 pause.wait(());
             }
+            #[cfg(feature = "windows-brain-qualification")]
+            if let Some(trace) = registered_trace
+                .as_ref()
+                .filter(|trace| trace.wrapper.is_some())
+            {
+                let child = child.as_ref().expect("resumed interpreter must be owned");
+                // SAFETY: The original interpreter remains owned. The admission
+                // closure has returned, so file I/O does not delay its resume.
+                unsafe { packaged::wrapper::record_interpreter(child.handle(), &trace.workspace) }
+                    .err()
+                    .map(|error| native_failure("record Brain batch fixture interpreter", error))
+            } else {
+                None
+            }
+            #[cfg(not(feature = "windows-brain-qualification"))]
             None
         }
         Ok(Err(failure)) => Some(failure),

@@ -522,6 +522,16 @@ async function exerciseInheritedBrain(selection) {
         assert.ok(performance.now() < deadline, status.text);
         await new Promise((resolve) => setTimeout(resolve, 25));
       }
+      if (wrapper) {
+        const reopenDeadline = performance.now() + 8000;
+        for (;;) {
+          const adopted = await sidecar.adopt(workspace);
+          if (adopted.status === 200) break;
+          assert.equal(adopted.status, 409, adopted.text);
+          assert.ok(performance.now() < reopenDeadline, adopted.text);
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+      }
       await sidecar.lifecycle.stop();
     }
   }
@@ -540,29 +550,55 @@ async function exerciseWrapperRefusals(fixturePath) {
     await approveBrain(sidecar);
     const original = join(fixturePath, filename);
     const originalBytes = fs.readFileSync(original);
-    const changed = shadowed ? join(fixturePath, "shadow", filename) : original;
+    const marker = (suffix) => join(workspace, ".brain-launch-qualification-" + suffix);
     if (shadowed) {
-      fs.writeFileSync(changed, "@echo off\r\nexit /b 97\r\n");
+      fs.writeFileSync(marker("shadow-gate"), "");
+      const admitted = await sidecar.desktop(BRAIN);
+      assert.equal(admitted.status, 200, admitted.text);
+      assert.equal(admitted.json.outcome, "started", admitted.text);
+      assert.deepEqual(await readRecoveryReceipt(marker("suspended.json")), {
+        awaitingSelectionCheck: true,
+      });
+      const shadow = join(fixturePath, "shadow", filename);
+      fs.writeFileSync(shadow, "@echo off\r\nexit /b 97\r\n");
+      fs.writeFileSync(marker("release-shadow"), "");
+      const settled = await readRecoveryReceipt(marker("settled.json"));
+      assert.equal(settled.activeJobMembers, 0);
+      assert.equal(settled.pipesSettled, true);
+      assert.equal(settled.helperSettled, true);
+      assert.equal(settled.outcome, "unexpected_failure");
+      const deadline = performance.now() + 8000;
+      for (;;) {
+        const status = await sidecar.desktop(BRAIN, undefined, "GET");
+        assert.equal(status.status, 200, status.text);
+        assert.equal(status.json.run?.id, admitted.json.runId);
+        assert.equal(status.json.latestSnapshot, undefined);
+        if (status.json.run.state === "failed") {
+          assert.match(status.json.run.error, /selection changed before resume/);
+          break;
+        }
+        assert.ok(performance.now() < deadline, status.text);
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      fs.rmSync(shadow);
     } else {
       const changedBytes = originalBytes.toString("ascii").replace("@echo off", "@echo OFF");
       assert.equal(Buffer.byteLength(changedBytes), originalBytes.length);
-      fs.writeFileSync(changed, changedBytes);
+      fs.writeFileSync(original, changedBytes);
+      const refused = await sidecar.desktop(BRAIN);
+      assert.equal(refused.status, 200, refused.text);
+      assert.equal(refused.json.outcome, "unavailable", refused.text);
+      assert.equal(refused.json.reason, "batch fixture script contents changed", refused.text);
+      const status = await sidecar.desktop(BRAIN, undefined, "GET");
+      assert.equal(status.status, 200, status.text);
+      assert.equal(status.json.run, undefined);
+      assert.equal(status.json.latestSnapshot, undefined);
+      assert.equal(fs.existsSync(marker("settled.json")), false);
+      fs.writeFileSync(original, originalBytes);
     }
-    const refused = await sidecar.desktop(BRAIN);
-    assert.equal(refused.status, 200, refused.text);
-    assert.equal(refused.json.outcome, "unavailable", refused.text);
-    assert.equal(refused.json.reason, shadowed
-      ? "ordinary lookup did not select the expected inherited fixture"
-      : "batch fixture script contents changed", refused.text);
-    const status = await sidecar.desktop(BRAIN, undefined, "GET");
-    assert.equal(status.status, 200, status.text);
-    assert.equal(status.json.run, undefined);
-    assert.equal(status.json.latestSnapshot, undefined);
-    for (const suffix of ["interpreter", "started", "descendant", "settled"]) {
-      assert.equal(fs.existsSync(join(workspace, `.brain-launch-qualification-${suffix}.json`)), false);
+    for (const suffix of ["interpreter", "started", "descendant"]) {
+      assert.equal(fs.existsSync(marker(suffix + ".json")), false);
     }
-    if (shadowed) fs.rmSync(changed);
-    else fs.writeFileSync(original, originalBytes);
     await sidecar.lifecycle.stop();
   }
 }

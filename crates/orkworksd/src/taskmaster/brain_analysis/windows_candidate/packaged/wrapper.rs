@@ -1,6 +1,6 @@
 //! Only the fixed scripts in the disposable package can reach this launcher.
 use super::super::process::FixtureBatch;
-use super::{NativeLaunch, ResolvedCliExecutable};
+use super::{NativeLaunch, ResolvedCliExecutable, POLL};
 use crate::providers::native_inference::{NativeProfile, RegisteredCodexBinding};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
@@ -11,6 +11,7 @@ use std::os::windows::{
     io::RawHandle,
 };
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use windows_sys::Win32::{
     Storage::FileSystem::{
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
@@ -56,7 +57,8 @@ pub(super) fn filename(profile: NativeProfile) -> io::Result<&'static str> {
 
 pub(in crate::taskmaster::brain_analysis::windows_candidate) struct WrapperFixture {
     batch: FixtureBatch,
-    interpreter: RegisteredCodexBinding,
+    pub(in crate::taskmaster::brain_analysis::windows_candidate) interpreter:
+        RegisteredCodexBinding,
     worker: RegisteredCodexBinding,
     directory: PathBuf,
     _script_namespace: Vec<File>,
@@ -134,25 +136,56 @@ impl WrapperFixture {
         Ok(())
     }
 
-    /// The native owner holds the original suspended process handle.
-    pub(in crate::taskmaster::brain_analysis::windows_candidate) unsafe fn verify_suspended(
+    pub(in crate::taskmaster::brain_analysis::windows_candidate) fn verify_worker(
         &self,
-        handle: RawHandle,
-        workspace: &Path,
     ) -> io::Result<()> {
-        // SAFETY: The owner still holds the original suspended process with query access.
-        unsafe { self.interpreter.verify_child_handle(handle) }?;
-        self.worker.verify_pinned_source()?;
-        // SAFETY: Same live original process handle.
-        let pid = unsafe { GetProcessId(handle) };
-        if pid == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        super::registered::write_evidence(
-            &workspace.join(".brain-launch-qualification-interpreter.json"),
-            serde_json::json!({ "pid": pid }),
-        )
+        self.worker.verify_pinned_source()
     }
+}
+
+pub(in crate::taskmaster::brain_analysis::windows_candidate) fn pause_before_resume(
+    workspace: &Path,
+    deadline: Instant,
+) -> io::Result<()> {
+    if !workspace
+        .join(".brain-launch-qualification-shadow-gate")
+        .is_file()
+    {
+        return Ok(());
+    }
+    super::registered::write_evidence(
+        &workspace.join(".brain-launch-qualification-suspended.json"),
+        serde_json::json!({ "awaitingSelectionCheck": true }),
+    )?;
+    let deadline = deadline.min(Instant::now() + Duration::from_secs(8));
+    while !workspace
+        .join(".brain-launch-qualification-release-shadow")
+        .is_file()
+    {
+        if Instant::now() >= deadline {
+            return Err(io::Error::other(
+                "batch fixture selection probe was not released",
+            ));
+        }
+        std::thread::sleep(POLL);
+    }
+    Ok(())
+}
+
+/// The native owner holds the original interpreter process handle.
+pub(in crate::taskmaster::brain_analysis::windows_candidate) unsafe fn record_interpreter(
+    handle: RawHandle,
+    workspace: &Path,
+) -> io::Result<()> {
+    // SAFETY: The caller holds the original process handle with query access.
+    let pid = unsafe { GetProcessId(handle) };
+    if pid == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    super::registered::write_evidence(
+        &workspace.join(".brain-launch-qualification-interpreter.json"),
+        serde_json::json!({ "pid": pid }),
+    )
 }
 
 fn open_script(path: &Path, expected: &[u8]) -> io::Result<File> {
