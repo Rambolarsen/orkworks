@@ -123,9 +123,9 @@ requires backup coverage, tested private escalation and operator review.
   [#2176](https://github.com/Rambolarsen/orkworks/issues/2176) against
   fresh and upgraded signed macOS and Windows builds. Check retention,
   recovery, rights, disclosures and destinations. Verify an accessible
-  knowledge refresh control and disabled-state trace. The [source default](../crates/orkworksd/src/taskmaster/runtime.rs)
-  and [Electron switch](../apps/desktop/electron/main.ts) do not demonstrate
-  that users can reach the setting described in the [guide](../docs/user/taskmaster-knowledge.md).
+  knowledge refresh control and disabled-state trace. Repeat the [source
+  control](../docs/user/taskmaster-knowledge.md) and [disabled network
+  checks](../apps/desktop/tests/knowledgeUpdates.test.ts) on the packaged builds.
 - Obtain operator approval for the dated notice, scope, exclusions and drill
   outcomes. Publish accessible links from both the site and desktop, verify
   the links in the named builds and record the version and sanitized evidence

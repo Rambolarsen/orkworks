@@ -21,6 +21,7 @@ async function fixture(t, {
   supportsEffort = false,
   provider = "codex",
   backgroundBrainAnalysis,
+  automaticKnowledgeUpdates = true,
   workspacePath = "/workspace",
   pendingModels = null,
   model = " vendor/opaque model ",
@@ -34,7 +35,7 @@ async function fixture(t, {
     excludedPaths: ["dist/**"],
     dailyEvaluationLimit: 8,
     minIntervalMinutes: 60,
-    automaticKnowledgeUpdates: true,
+    automaticKnowledgeUpdates,
     workspaceOverrides,
   };
   const providers = ["custom", "codex", "ollama", "claude-code"].map((id) => ({
@@ -130,9 +131,16 @@ function text(tree) {
   return tree == null || typeof tree === "boolean" ? "" : String(tree);
 }
 
+function checkboxByLabel(tree, name) {
+  const label = nodes(tree).find(node => node.type === "label" && text(node).includes(name));
+  const input = nodes(label).find(node => node.type === "input" && node.props.type === "checkbox");
+  assert.ok(input, `Missing checkbox: ${name}`);
+  return input;
+}
+
 test("recommendation settings show unsaved changes until the explicit Save", async (t) => {
   const view = await fixture(t, { provider: "codex", model: "saved-model" });
-  const checkbox = nodes(view.render()).find(node => node.type === "input" && node.props.type === "checkbox");
+  const checkbox = checkboxByLabel(view.render(), "Run Brain analysis");
   checkbox.props.onChange({ target: { checked: true } });
   assert.match(text(view.render()), /Unsaved recommendation changes/);
   assert.deepEqual(view.saves, []);
@@ -143,7 +151,35 @@ test("recommendation settings show unsaved changes until the explicit Save", asy
   assert.equal(view.saves.length, 1);
 });
 
-test("minimal Recommendations form shows only toggle+disclosure, CLI providers, model, reasoning effort, and Save", async (t) => {
+test("knowledge updates save independently of Brain analysis without a configured provider", async (t) => {
+  const view = await fixture(t, { provider: "", backgroundBrainAnalysis: false });
+  const control = () => checkboxByLabel(view.render(), "Update shared knowledge automatically");
+  assert.equal(control().props.checked, true);
+  assert.match(text(view.render()), /GitHub Pages/);
+  control().props.onChange({ target: { checked: false } });
+  assert.match(text(view.render()), /Unsaved recommendation changes/);
+  assert.deepEqual(view.saves, []);
+  nodes(view.render()).find(node => node.type === "button" && text(node) === "Save recommendation settings").props.onClick();
+  await view.settle();
+  assert.equal(control().props.checked, false);
+  assert.equal(view.saves[0].automaticKnowledgeUpdates, false);
+  assert.equal(view.saves[0].backgroundBrainAnalysis, false);
+  assert.equal(view.saves[0].selection, null);
+  assert.match(text(view.render()), /Recommendation settings saved/);
+});
+
+test("disabled knowledge updates survive opening settings and saving a Brain change", async (t) => {
+  const view = await fixture(t, { automaticKnowledgeUpdates: false });
+  const tree = view.render();
+  assert.equal(checkboxByLabel(tree, "Update shared knowledge automatically").props.checked, false);
+  checkboxByLabel(tree, "Run Brain analysis").props.onChange({ target: { checked: true } });
+  nodes(view.render()).find(node => node.type === "button" && text(node) === "Save recommendation settings").props.onClick();
+  await view.settle();
+  assert.equal(view.saves[0].automaticKnowledgeUpdates, false);
+  assert.equal(view.saves[0].backgroundBrainAnalysis, true);
+});
+
+test("minimal Recommendations form shows Brain and knowledge controls, CLI providers, model, reasoning effort, and Save", async (t) => {
   const view = await fixture(t, { provider: "codex", supportsEffort: true });
   const tree = view.render();
   const rendered = text(tree);
@@ -160,7 +196,6 @@ test("minimal Recommendations form shows only toggle+disclosure, CLI providers, 
     /Excluded paths/,
     /Minimum interval/,
     /Daily background AI evaluations/,
-    /Update shared knowledge automatically/,
     /Background evaluations left today/,
     /Knowledge version/,
     /Analysis run/,
@@ -174,8 +209,7 @@ test("minimal Recommendations form shows only toggle+disclosure, CLI providers, 
   assert.equal(view.runStatusCalls(), 0);
   assert.equal(view.inferenceTrustCalls(), 0);
 
-  const checkbox = nodes(tree).find((node) => node.type === "input" && node.props.type === "checkbox");
-  assert.ok(checkbox);
+  const checkbox = checkboxByLabel(tree, "Run Brain analysis");
   assert.equal(checkbox.props.checked, false);
   checkbox.props.onChange({ target: { checked: true } });
   view.render(); await view.settle();

@@ -124,6 +124,7 @@ export default function TaskmasterSettings(_props: { currentWorkspacePath?: stri
   }
 
   const dirty = (draft.backgroundBrainAnalysis ?? false) !== (status.settings.backgroundBrainAnalysis ?? false)
+    || draft.automaticKnowledgeUpdates !== status.settings.automaticKnowledgeUpdates
     || draft.selection?.provider !== status.settings.selection?.provider
     || draft.selection?.model !== status.settings.selection?.model
     || draft.selection?.reasoningEffort !== status.settings.selection?.reasoningEffort;
@@ -213,6 +214,21 @@ export default function TaskmasterSettings(_props: { currentWorkspacePath?: stri
         </select>
       </label>
     </>}
+
+    <label className="taskmaster-checkbox">
+      <input
+        type="checkbox"
+        aria-describedby="knowledge-updates-description"
+        checked={draft.automaticKnowledgeUpdates}
+        disabled={busy}
+        onChange={(event) => edit({ automaticKnowledgeUpdates: event.target.checked })}
+      />{" "}
+      Update shared knowledge automatically
+    </label>
+    <p id="knowledge-updates-description" className="settings-section-copy">
+      Checks GitHub Pages for signed guidance across all workspaces, even when Brain analysis is off.
+      GitHub receives your IP address. Turn this off and save to use only verified local guidance.
+    </p>
 
     {error && <p role="alert">{error}</p>}
     <p role="status" className="settings-save-feedback">{busy ? "Saving recommendation settings…"
