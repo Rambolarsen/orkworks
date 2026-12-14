@@ -172,7 +172,10 @@ pub(super) async fn fetch_windows(
     let after_sessions = client
         .call(6, "accountSession/list", sessions_params())
         .await?;
-    if client.account_changed || account_scope(&after_account, &after_sessions)? != scope {
+    if client.account_changed
+        || account_scope(&after_account, &after_sessions)? != scope
+        || result["accountId"].as_str() != Some(scope.workspace_id)
+    {
         return None;
     }
     let windows = quota_windows(&result);
