@@ -843,3 +843,22 @@ test("Peon-affecting authority changes invalidate the local capture at dispatch"
   await assert.rejects(stale.invoke("mutate-privacy-authority", { action: "revokeAll", expectedRevision: null }), /Sidecar changed/);
   assert.deepEqual(stale.dispatchOrder, []);
 });
+
+test("private previews pass bounded authorization results only", async () => {
+  const peon = {...peonPreview, authorization:"changed"};
+  assert.deepEqual(await fixture(peon).invoke("get-peon-disclosure"), peon);
+  const tm = {...taskmasterPreview, manualAuthorization:"authorized", backgroundAuthorization:"missing"};
+  assert.deepEqual(await fixture(tm).invoke("get-taskmaster-disclosure"), tm);
+  await assert.rejects(fixture({...peon, authorization:"secret"}).invoke("get-peon-disclosure"), /Invalid Peon/);
+  await assert.rejects(fixture({...tm, manualAuthorization:true}).invoke("get-taskmaster-disclosure"), /Invalid Taskmaster/);
+});
+
+test("workspace notice groups only actionable enabled permissions", async () => {
+  const { permissionNotice } = await import("../src/privacyAuthority.ts");
+  const tm = {...taskmasterPreview, manualAuthorization:"missing", backgroundAuthorization:"changed"};
+  assert.equal(permissionNotice({...peonPreview, authorization:"changed"}, tm),
+    "Provider approval needed for Peon, Taskmaster on request and automatic Taskmaster.");
+  assert.equal(permissionNotice(null, {...tm, background:null}), "Provider approval needed for Taskmaster on request.");
+  assert.equal(permissionNotice({...peonPreview, authorization:"authorized"}, null), null);
+  assert.equal(permissionNotice({...peonPreview, authorization:"unavailable"}, null), null);
+});

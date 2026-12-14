@@ -166,18 +166,19 @@ behavior.
 
 ## Stored provider authorizations
 
-Current source builds include **Stored provider authorizations** under
-**Settings → Model providers** for Peon and Taskmaster across workspaces.
-Inspect the recorded destination, model, execution classification and content
-scope, remove an individual grant or all stored grants, or explicitly recover
-an interrupted or corrupt authority document as empty. The same section also
-includes a read-only Peon disclosure preview and an explicit two-step Peon
-disclosure review and approval flow for the current workspace. These actions
-apply immediately and independently of **Save recommendation settings**. Refresh
-before retrying an unconfirmed update. Taskmaster grant issuance and live
-provider dispatch enforcement are not integrated yet; creating or removing a
-stored grant does not start or stop current provider requests or change
-preferences. Older installers may not have this section.
+In current source builds, **Settings → Model providers → Workspace permissions**
+shows Peon, Taskmaster on request and automatic Taskmaster separately.
+**Approval needed** means there is no permission for this workspace and use.
+**Review changed setup** means a permission exists but no longer matches.
+A tool update can cause this even if the model name stays the same. If the
+check is unavailable, refresh and follow the setup or recovery message.
+
+Review and confirm only the uses you want. Changes apply immediately,
+independently of **Save recommendation settings**. Expand **What data can be
+sent?** for a preview. Expand **Stored provider authorizations across all
+workspaces** to inspect and revoke saved grants, including older setups.
+Revocation blocks future sends and discards pending results. It cannot recall
+data already sent. Older installers may have different controls.
 
 ## Model choices and analysis status
 

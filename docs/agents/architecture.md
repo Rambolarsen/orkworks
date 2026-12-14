@@ -783,12 +783,11 @@ approval/removal/recovery actions through the ready-runtime and settings-write
 owners (keeping Peon desktop settings recovery scoped strictly to Peon review
 and `approvePeon`). Main validates bounded requests and responses, omits
 unknown response fields, rejects redirects and stale generations, and does not
-expose credentials or a generic privileged fetch. The Recommendations settings
-section consumes this bridge for profile-wide stored grant inspection, exact
-revocation, explicit empty recovery, read-only Peon and Taskmaster disclosure
-previews, and explicit two-step Peon and independent manual/background
-Taskmaster disclosure review/approval; it states that live dispatch
-enforcement is not integrated. The internal Peon Save
+expose credentials or a generic privileged fetch. Model providers shows per-purpose current workspace permissions
+before profile-wide grant management, with separate review and confirmation.
+[ADR 0139](../adr/0139-provider-authorization-status.md) keeps the exact
+comparison private. A workspace notice groups missing or changed permissions
+and opens Model providers. The internal Peon Save
 transaction also uses the fixed bridge to revoke Peon grants at the observed
 authority revision before persisting a changed selection, under the existing
 ready-generation and settings-write owners. The Rust provider manager orders

@@ -39,7 +39,10 @@ export interface PeonDisclosureContextLimits {
   titleIncludesContextualRefinementFlag: true;
 }
 
+export type AuthorizationStatus = "authorized" | "missing" | "changed" | "unavailable";
+
 export interface PeonDisclosurePreview {
+  authorization?: AuthorizationStatus;
   state: "preview-only";
   dispatchIntegration: "active";
   workspace: string;
@@ -123,6 +126,8 @@ export interface TaskmasterPurposeDisclosure {
 }
 
 export interface TaskmasterDisclosurePreview {
+  manualAuthorization?: AuthorizationStatus;
+  backgroundAuthorization?: AuthorizationStatus;
   state: "preview-only";
   dispatchIntegration: "active";
   workspace: string;
@@ -136,4 +141,15 @@ export interface TaskmasterDisclosureReview extends TaskmasterPurposeDisclosure 
   workspace: string;
   expectedRevision: PrivacyRevision | null;
   reviewToken: number[];
+}
+
+export function permissionNotice(peon: PeonDisclosurePreview | null, taskmaster: TaskmasterDisclosurePreview | null): string | null {
+  const needsReview = (state?: AuthorizationStatus) => state === "missing" || state === "changed";
+  const names: string[] = [];
+  if (needsReview(peon?.authorization)) names.push("Peon");
+  if (taskmaster?.manual && needsReview(taskmaster.manualAuthorization)) names.push("Taskmaster on request");
+  if (taskmaster?.background && needsReview(taskmaster.backgroundAuthorization)) names.push("automatic Taskmaster");
+  if (!names.length) return null;
+  const list = new Intl.ListFormat("en-GB").format(names);
+  return `Provider approval needed for ${list}.`;
 }

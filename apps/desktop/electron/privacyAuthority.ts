@@ -78,6 +78,8 @@ export interface TaskmasterPurposeDisclosure {
 }
 
 export interface TaskmasterDisclosurePreview {
+  manualAuthorization?: AuthorizationStatus;
+  backgroundAuthorization?: AuthorizationStatus;
   state: "preview-only";
   dispatchIntegration: "active";
   workspace: string;
@@ -106,7 +108,10 @@ export interface PeonDisclosureContextLimits {
   titleIncludesContextualRefinementFlag: true;
 }
 
+export type AuthorizationStatus = "authorized" | "missing" | "changed" | "unavailable";
+
 export interface PeonDisclosurePreview {
+  authorization?: AuthorizationStatus;
   state: "preview-only";
   dispatchIntegration: "active";
   workspace: string;
@@ -287,7 +292,17 @@ function peonDisclosureFields<State extends "preview-only" | "review-ready">(
 }
 
 function peonDisclosure(raw: unknown): PeonDisclosurePreview {
-  return peonDisclosureFields(raw, "preview-only", "Invalid Peon disclosure response");
+  const message = "Invalid Peon disclosure response";
+  const preview = peonDisclosureFields(raw, "preview-only", message);
+  if (record(raw) && Object.hasOwn(raw, "authorization")) {
+    preview.authorization = authorizationStatus(raw.authorization, message);
+  }
+  return preview;
+}
+
+function authorizationStatus(value: unknown, message: string): AuthorizationStatus {
+  if (!oneOf(value, ["authorized", "missing", "changed", "unavailable"] as const)) invalidResponse(message);
+  return value;
 }
 
 function peonDisclosureReview(raw: unknown): PeonDisclosureReview {
@@ -462,7 +477,8 @@ function taskmasterPurposeDisclosure(
 function taskmasterDisclosure(raw: unknown): TaskmasterDisclosurePreview {
   const invalidMessage = "Invalid Taskmaster disclosure response";
   if (!record(raw)
-    || !exactKeys(raw, ["state", "dispatchIntegration", "workspace", "manual", "background"])
+    || !exactKeys(raw, ["state", "dispatchIntegration", "workspace", "manual", "background",
+      ...["manualAuthorization", "backgroundAuthorization"].filter(key => Object.hasOwn(raw, key))])
     || raw.state !== "preview-only"
     || raw.dispatchIntegration !== "active"
     || !text(raw.workspace, 4096)) invalidResponse(invalidMessage);
@@ -475,6 +491,8 @@ function taskmasterDisclosure(raw: unknown): TaskmasterDisclosurePreview {
     workspace: raw.workspace,
     manual,
     background,
+    ...(Object.hasOwn(raw, "manualAuthorization") && {manualAuthorization: authorizationStatus(raw.manualAuthorization, invalidMessage)}),
+    ...(Object.hasOwn(raw, "backgroundAuthorization") && {backgroundAuthorization: authorizationStatus(raw.backgroundAuthorization, invalidMessage)}),
   };
 }
 

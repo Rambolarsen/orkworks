@@ -839,3 +839,25 @@ fn encode(document: &Document) -> Result<Vec<u8>, Error> {
     }
     Ok(bytes)
 }
+
+/// Informational only. Dispatch still captures and revalidates a grant revision.
+fn preview_status(store: Option<&Store>, binding: &Binding) -> &'static str {
+    let Some(store) = store.filter(|s| !s.locally_denied() && binding.valid()) else {
+        return "unavailable";
+    };
+    let Ok(snapshot) = store.inspect() else {
+        return "unavailable";
+    };
+    if store.locally_denied() {
+        return "unavailable";
+    }
+    match snapshot
+        .grants
+        .iter()
+        .find(|g| g.binding.key() == binding.key())
+    {
+        Some(grant) if grant.binding == *binding => "authorized",
+        Some(_) => "changed",
+        None => "missing",
+    }
+}

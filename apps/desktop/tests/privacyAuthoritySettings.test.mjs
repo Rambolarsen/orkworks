@@ -185,7 +185,7 @@ async function fixture(t, view=stored, fail=false, pending=null, previewOpts={},
  let tmReviewPending = tmReviewOpts.pending ?? null;
  let mutateFail = fail;
  globalThis.window={orkworks:{
-  getPrivacyAuthority:async()=>structuredClone(nextView),
+  getPrivacyAuthority:async()=>{if (view instanceof Error) throw view; return structuredClone(nextView);},
   mutatePrivacyAuthority:async request=>{calls.push(structuredClone(request));if(mutateFail)throw Error("conflict");if(pending)await pending;if(request.action==="approvePeon")return {...stored,revision:revision.map((v,i)=>i===0?55:v),grants:[...stored.grants,approvedGrant]};if(request.action==="approveTaskmasterManual")return {...stored,revision:revision.map((v,i)=>i===0?56:v),grants:[...stored.grants,approvedTaskmasterManualGrant]};if(request.action==="approveTaskmasterBackground")return {...stored,revision:revision.map((v,i)=>i===0?57:v),grants:[...stored.grants,approvedTaskmasterBackgroundGrant]};return {...stored,grants:request.action==="revokeGrant"?stored.grants.filter(g=>JSON.stringify(g.grantRevision)!==JSON.stringify(request.grantRevision)):[]};},
   getPeonDisclosure:async()=>{previewCalls.push(1);if(previewPending)await previewPending;if(previewErr)throw previewErr;return structuredClone(previewNext);},
   preparePeonDisclosureReview:async()=>{reviewCalls.push(1);if(reviewPending)await reviewPending;if(reviewErr)throw reviewErr;return structuredClone(reviewNext);},
@@ -665,4 +665,68 @@ test("taskmaster CLI disclosure preview and review render direct read-only inspe
   assert.match(reviewText, /codex \/ gpt-5\.4/);
   assert.match(reviewText, /Managed by CLI tool/i);
   assert.match(reviewText, /read-only direct workspace inspection/i);
+});
+
+test("current permissions precede stored grants and refresh after approval", async t => {
+  const f = await fixture(t, stored, false, null,
+    {preview:{...peonPreview, authorization:"changed"}}, {},
+    {preview:{...taskmasterPreview, manualAuthorization:"authorized", backgroundAuthorization:"missing"}});
+  const page = text(f.render());
+  assert.match(page, /Review changed setup/);
+  assert.match(page, /Approval needed/);
+  assert.ok(page.indexOf("Review changed setup") < page.indexOf("/example"));
+  assert.ok(nodes(f.render()).some(n => n.type === "details" && text(n).includes("/example") && !n.props.open));
+  await f.click("Review Peon disclosure for approval");
+  f.setPreview({...peonPreview, authorization:"authorized"});
+  await f.click("Confirm Peon approval");
+  assert.doesNotMatch(text(f.render()), /Review changed setup/);
+  assert.equal(f.previewCalls.length, 2);
+});
+
+test("permission notice ignores stale focus and unmounted workspace checks", async t => {
+  const bundle = await build({
+    entryPoints: [fileURLToPath(new URL("../src/components/ProviderPermissionNotice.tsx", import.meta.url))],
+    bundle: true, write: false, platform: "node", format: "cjs", packages: "external",
+  });
+  const previous = globalThis.window;
+  t.after(() => { globalThis.window = previous; });
+  const pending = [];
+  const listeners = new EventTarget();
+  globalThis.window = Object.assign(listeners, {orkworks: {
+    getPeonDisclosure: () => new Promise(resolve => pending.push(resolve)),
+    getTaskmasterDisclosure: () => { throw Error("unavailable"); },
+  }});
+  const updates = [];
+  let cleanup;
+  const hooks = {
+    ...React,
+    useState: () => [null, value => updates.push(value)],
+    useEffect: fn => { cleanup = fn(); },
+  };
+  const mod = {exports:{}};
+  new Function("require", "module", "exports", bundle.outputFiles[0].text)(
+    id => id === "react" ? hooks : require(id), mod, mod.exports);
+  mod.exports.default({onReview() {}});
+  listeners.dispatchEvent(new Event("focus"));
+  pending[1]({...peonPreview, authorization:"changed"});
+  await new Promise(setImmediate);
+  pending[0]({...peonPreview, authorization:"authorized"});
+  await new Promise(setImmediate);
+  listeners.dispatchEvent(new Event("focus"));
+  cleanup();
+  pending[2]({...peonPreview, authorization:"authorized"});
+  listeners.dispatchEvent(new Event("focus"));
+  await new Promise(setImmediate);
+  assert.equal(pending.length, 3);
+  assert.deepEqual(updates, ["Provider approval needed for Peon."]);
+});
+
+test("failed authority read still settles both independent previews", async t => {
+  const f = await fixture(t, Error("inspection failed"));
+  assert.doesNotMatch(text(f.render()), /Checking…/);
+  assert.match(text(f.render()), /Cannot verify permission/);
+  assert.equal(f.previewCalls.length, 1);
+  assert.equal(f.tmPreviewCalls.length, 1);
+  await f.click("Refresh Peon preview");
+  await f.click("Refresh Taskmaster preview");
 });

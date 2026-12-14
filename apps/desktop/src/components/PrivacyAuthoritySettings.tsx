@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type {
+  AuthorizationStatus,
   PeonDisclosurePreview,
   PeonDisclosureReview,
   PrivacyAuthorityMutation,
@@ -187,7 +188,15 @@ export default function PrivacyAuthoritySettings({ settingsRecoveryRequired = fa
             : "Stored authority update not confirmed. Refresh before retrying."
         : "Stored authorizations unavailable. Refresh to retry.");
     } finally {
-      if (generation.current === current) { inFlight.current = false; setBusy(false); }
+      if (generation.current === current) {
+        inFlight.current = false;
+        setBusy(false);
+        // Supersede reads started before a mutation or explicit refresh.
+        previewInFlight.current = false;
+        tmPreviewInFlight.current = false;
+        void refreshPreview();
+        void refreshTaskmasterPreview();
+      }
     }
   }
   async function refreshPreview() {
@@ -262,8 +271,6 @@ export default function PrivacyAuthoritySettings({ settingsRecoveryRequired = fa
   }
   useEffect(() => {
     void update();
-    void refreshPreview();
-    void refreshTaskmasterPreview();
     return () => {
       generation.current += 1; inFlight.current = false;
       previewGeneration.current += 1; previewInFlight.current = false;
@@ -276,26 +283,28 @@ export default function PrivacyAuthoritySettings({ settingsRecoveryRequired = fa
   const canStartPeonReview = !settingsRecoveryRequired && !busy && !reviewBusy && view?.state === "stored" && !view.locallyDenied;
   const canStartTaskmasterReview = !busy && !tmReviewBusy && view?.state === "stored" && !view.locallyDenied;
 
-  return <section aria-labelledby="privacy-authority-heading" className="settings-section">
-    <h3 id="privacy-authority-heading">Stored provider authorizations</h3>
-    <p className="settings-section-copy">Peon and Taskmaster authorizations across all workspaces. Live model dispatch requires a matching authorization for the current workspace and pauses when unapproved, changed, or revoked. Revoking stops future sends immediately and discards in-flight results before publication, but cannot recall data already sent. Changes apply immediately, independently of Save recommendation settings.</p>
+  function statusLine(route: {provider: string; model: string} | null | undefined, status: AuthorizationStatus | undefined, loading: boolean, recovery: boolean, label?: string) {
+    const blocked = recovery || view?.state !== "stored" || view.locallyDenied;
+    const state = busy || loading ? "checking" : blocked ? "unavailable" : status ?? "unavailable";
+    const labels = {
+      authorized: "Authorized",
+      changed: "Review changed setup",
+      missing: "Approval needed",
+      unavailable: "Cannot verify permission",
+      checking: "Checking…",
+    };
+    return <div className="permission-line">
+      <span>{label && <strong>{label} · </strong>}{route && <>{route.provider} / {route.model}</>}</span>
+      <strong role="status" data-state={state}>{labels[state]}</strong>
+    </div>;
+  }
+
+  return <section aria-labelledby="privacy-authority-heading" className="settings-section provider-permissions">
+    <h3 id="privacy-authority-heading">Workspace permissions</h3>
+    <p className="settings-section-copy">Live model dispatch requires a matching authorization for each use. Approval is separate from provider sign-in and takes effect immediately. An update can change the tool’s location even when its name stays the same.</p>
+    {(preview || tmPreview) && <div className="permission-workspace">{preview?.workspace ?? tmPreview?.workspace}</div>}
     {view?.state === "stored" && <>
       {view.locallyDenied && <p role="alert">The authority owner has a pending local denial. Refresh, then retry the same failed revocation or explicitly revoke all stored grants.</p>}
-      {view.grants.length === 0 && <p>No stored grants.</p>}
-      {view.grants.map(grant => <fieldset key={grant.grantRevision.join("-")}>
-        <legend>{purposes[grant.purpose]}</legend>
-        <dl className="recommendation-facts" style={{overflowWrap:"anywhere"}}>
-          <div><dt>Workspace</dt><dd>{grant.workspace}</dd></div>
-          <div><dt>Provider / model</dt><dd>{grant.provider} / {grant.model}</dd></div>
-          <div><dt>Configured endpoint</dt><dd>{grant.endpoint ?? "Managed by CLI tool (no direct URL)"}</dd></div>
-          <div><dt>Execution</dt><dd>{execution[grant.execution]}</dd></div>
-          <div><dt>Content scope</dt><dd>{contexts[grant.context]}</dd></div>
-          <div><dt>Excluded paths</dt><dd>{grant.exclusions.length ? <ul>{grant.exclusions.map((path, index) => <li key={index}>{path}</li>)}</ul> : "None recorded"}</dd></div>
-          <div><dt>Disclosure version</dt><dd>{grant.disclosureVersion}</dd></div>
-        </dl>
-        <button type="button" aria-label={`Revoke stored grant: ${purposes[grant.purpose]} for ${grant.workspace}`} disabled={busy} onClick={() => void update({action:"revokeGrant",expectedRevision:view.revision,grantRevision:grant.grantRevision})}>Revoke stored grant</button>
-      </fieldset>)}
-      <button type="button" disabled={busy || (!view.grants.length && !view.locallyDenied)} onClick={() => void update({action:"revokeAll",expectedRevision:view.revision})}>Revoke all stored grants across workspaces</button>
     </>}
     {(view?.state === "recovery-required" || view?.state === "corrupt") && <>
       <p role="alert">{view.state === "corrupt" ? "Stored authority is corrupt." : "Stored authority requires recovery."} Recovery replaces the authority document with an empty document for all workspaces. Existing grants will not be restored.</p>
@@ -305,45 +314,25 @@ export default function PrivacyAuthoritySettings({ settingsRecoveryRequired = fa
     {message && <p role="status">{message}</p>}
     <button type="button" disabled={busy} onClick={() => void update()}>{busy ? "Loading stored authorizations…" : "Refresh stored authorizations"}</button>
 
-    <fieldset aria-labelledby="peon-disclosure-preview-heading">
-      <legend id="peon-disclosure-preview-heading">Current Peon disclosure preview</legend>
-      <p className="settings-section-copy">Preview only. Shows the sidecar-derived Peon route and outgoing context limits for the current workspace. Reviewing this preview does not store an authorization.</p>
-      {preview && renderPeonDisclosureFacts(preview)}
-      {previewError && <p role="status">{previewError}</p>}
-      <button type="button" disabled={previewBusy} onClick={() => void refreshPreview()}>{previewBusy ? "Loading Peon preview…" : "Refresh Peon preview"}</button>
-    </fieldset>
-
     <fieldset aria-labelledby="peon-consent-review-heading">
-      <legend id="peon-consent-review-heading">Approve Peon automatic observation</legend>
+      <legend id="peon-consent-review-heading">Peon · Automatic observation</legend>
+      {statusLine(preview, preview?.authorization, previewBusy, settingsRecoveryRequired)}
+      {previewError && <p role="status">{previewError}</p>}
       {review ? <>
-        <p className="settings-section-copy">Review this exact sidecar-derived disclosure before approving. Approving authorizes Peon automatic observation for this workspace only until revoked or the route changes.</p>
+        <p className="settings-section-copy">Check the workspace and data below. Approving authorizes Peon automatic observation for this workspace only until revoked or the route changes.</p>
         {renderPeonDisclosureFacts(review)}
         <button type="button" disabled={busy || reviewBusy || settingsRecoveryRequired} onClick={() => void update({ action: "approvePeon", expectedRevision: review.expectedRevision, reviewToken: review.reviewToken })}>Confirm Peon approval</button>
         <button type="button" disabled={busy} onClick={clearReview}>Cancel review</button>
       </> : <>
-        <p className="settings-section-copy">Review a fresh sidecar disclosure before authorizing Peon automatic observation for the current workspace.</p>
         {reviewError && <p role="alert">{reviewError}</p>}
         <button type="button" disabled={!canStartPeonReview} onClick={() => void startPeonReview()}>{reviewBusy ? "Preparing Peon review…" : "Review Peon disclosure for approval"}</button>
       </>}
     </fieldset>
 
-    <fieldset aria-labelledby="taskmaster-disclosure-preview-heading">
-      <legend id="taskmaster-disclosure-preview-heading">Current Taskmaster disclosure preview</legend>
-      <p className="settings-section-copy">Preview only. Shows the sidecar-derived Taskmaster explicit and automatic routes and outgoing context limits for the current workspace. Reviewing this preview does not store an authorization.</p>
-      {tmPreview && <>
-        {tmPreview.manual && renderTaskmasterDisclosureFacts(tmPreview.manual, tmPreview.workspace)}
-        {tmPreview.background
-          ? renderTaskmasterDisclosureFacts(tmPreview.background, tmPreview.workspace)
-          : <p>Background automatic analysis is currently disabled for this workspace.</p>}
-      </>}
-      {tmPreviewError && <p role="status">{tmPreviewError}</p>}
-      <button type="button" disabled={tmPreviewBusy} onClick={() => void refreshTaskmasterPreview()}>{tmPreviewBusy ? "Loading Taskmaster preview…" : "Refresh Taskmaster preview"}</button>
-    </fieldset>
-
     <fieldset aria-labelledby="taskmaster-consent-review-heading">
-      <legend id="taskmaster-consent-review-heading">Approve Taskmaster analysis</legend>
+      <legend id="taskmaster-consent-review-heading">Taskmaster</legend>
       {tmReview ? <>
-        <p className="settings-section-copy">Review this exact sidecar-derived disclosure before approving. Approving authorizes this single Taskmaster purpose for this workspace only until revoked or the route or settings change.</p>
+        <p className="settings-section-copy">Check the workspace and data below. Approving authorizes this single Taskmaster purpose for this workspace only until revoked or the route or settings change.</p>
         {renderTaskmasterDisclosureFacts(tmReview, tmReview.workspace)}
         <button
           type="button"
@@ -360,11 +349,53 @@ export default function PrivacyAuthoritySettings({ settingsRecoveryRequired = fa
         </button>
         <button type="button" disabled={busy} onClick={clearTaskmasterReview}>Cancel Taskmaster review</button>
       </> : <>
-        <p className="settings-section-copy">Review a fresh sidecar disclosure before authorizing explicit or automatic Taskmaster analysis for the current workspace.</p>
+        {tmPreviewError && <p role="status">{tmPreviewError}</p>}
+        {statusLine(tmPreview?.manual, tmPreview?.manualAuthorization, tmPreviewBusy, false, "On request")}
         {tmReviewError && <p role="alert">{tmReviewError}</p>}
         <button type="button" disabled={!canStartTaskmasterReview} onClick={() => void startTaskmasterReview("taskmaster_manual")}>{tmReviewBusy ? "Preparing Taskmaster review…" : "Review Taskmaster explicit analysis"}</button>
-        <button type="button" disabled={!canStartTaskmasterReview} onClick={() => void startTaskmasterReview("taskmaster_background")}>{tmReviewBusy ? "Preparing Taskmaster review…" : "Review Taskmaster automatic analysis"}</button>
+        {tmPreview && !tmPreview.background ? <p>Automatic analysis is off.</p> :
+          statusLine(tmPreview?.background, tmPreview?.backgroundAuthorization, tmPreviewBusy, false, "Automatic")}
+        <button type="button" disabled={!canStartTaskmasterReview || (!!tmPreview && !tmPreview.background)} onClick={() => void startTaskmasterReview("taskmaster_background")}>{tmReviewBusy ? "Preparing Taskmaster review…" : "Review Taskmaster automatic analysis"}</button>
       </>}
     </fieldset>
+    <details>
+      <summary>What data can be sent?</summary>
+      <fieldset aria-labelledby="peon-disclosure-preview-heading">
+        <legend id="peon-disclosure-preview-heading">Current Peon disclosure preview</legend>
+        <p className="settings-section-copy">Preview only. These limits apply to the current Peon setup. Reviewing this preview does not store an authorization.</p>
+        {preview && renderPeonDisclosureFacts(preview)}
+        <button type="button" disabled={previewBusy} onClick={() => void refreshPreview()}>{previewBusy ? "Loading Peon preview…" : "Refresh Peon preview"}</button>
+      </fieldset>
+      <fieldset aria-labelledby="taskmaster-disclosure-preview-heading">
+        <legend id="taskmaster-disclosure-preview-heading">Current Taskmaster disclosure preview</legend>
+        <p className="settings-section-copy">Preview only. These limits apply to the current Taskmaster setup. Reviewing this preview does not store an authorization.</p>
+        {tmPreview && <>
+          {tmPreview.manual && renderTaskmasterDisclosureFacts(tmPreview.manual, tmPreview.workspace)}
+          {tmPreview.background
+            ? renderTaskmasterDisclosureFacts(tmPreview.background, tmPreview.workspace)
+            : <p>Background automatic analysis is currently disabled for this workspace.</p>}
+        </>}
+        <button type="button" disabled={tmPreviewBusy} onClick={() => void refreshTaskmasterPreview()}>{tmPreviewBusy ? "Loading Taskmaster preview…" : "Refresh Taskmaster preview"}</button>
+      </fieldset>
+    </details>
+    {view?.state === "stored" && <details open={view.locallyDenied || undefined}>
+      <summary>Stored provider authorizations across all workspaces ({view.grants.length})</summary>
+      <p>These include older setups. Revoking stops future sends immediately and discards in-flight results, but cannot recall data already sent.</p>
+      {view.grants.length === 0 && <p>No stored grants.</p>}
+      {view.grants.map(grant => <fieldset key={grant.grantRevision.join("-")}>
+        <legend>{purposes[grant.purpose]}</legend>
+        <dl className="recommendation-facts" style={{overflowWrap:"anywhere"}}>
+          <div><dt>Workspace</dt><dd>{grant.workspace}</dd></div>
+          <div><dt>Provider / model</dt><dd>{grant.provider} / {grant.model}</dd></div>
+          <div><dt>Configured endpoint</dt><dd>{grant.endpoint ?? "Managed by CLI tool (no direct URL)"}</dd></div>
+          <div><dt>Execution</dt><dd>{execution[grant.execution]}</dd></div>
+          <div><dt>Content scope</dt><dd>{contexts[grant.context]}</dd></div>
+          <div><dt>Excluded paths</dt><dd>{grant.exclusions.length ? <ul>{grant.exclusions.map((path, index) => <li key={index}>{path}</li>)}</ul> : "None recorded"}</dd></div>
+          <div><dt>Disclosure version</dt><dd>{grant.disclosureVersion}</dd></div>
+        </dl>
+        <button type="button" aria-label={`Revoke stored grant: ${purposes[grant.purpose]} for ${grant.workspace}`} disabled={busy} onClick={() => void update({action:"revokeGrant",expectedRevision:view.revision,grantRevision:grant.grantRevision})}>Revoke stored grant</button>
+      </fieldset>)}
+      <button type="button" disabled={busy || (!view.grants.length && !view.locallyDenied)} onClick={() => void update({action:"revokeAll",expectedRevision:view.revision})}>Revoke all stored grants across workspaces</button>
+    </details>}
   </section>;
 }
