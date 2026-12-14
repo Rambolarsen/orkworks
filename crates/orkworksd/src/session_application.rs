@@ -10,6 +10,9 @@ mod research_bridge;
 #[cfg(test)]
 #[path = "session_application/ending_history_tests.rs"]
 mod ending_history_tests;
+#[cfg(test)]
+#[path = "session_application/erasure_recovery_tests.rs"]
+mod erasure_recovery_tests;
 
 #[path = "branch_documents_application.rs"]
 mod branch_documents_application;

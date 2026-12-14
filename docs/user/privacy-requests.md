@@ -112,9 +112,9 @@ For an eligible whole local session:
    `DELETE /sessions/:id`, which stops the live runtime and marks the session
    `killed` while keeping saved metadata and replay on disk; see
    [Follow your sessions](sessions.md#close-archive-favorite-or-delete-a-session)).
-2. **Run Delete / Forget for permanent erasure** from the session menu (backed
+2. **Run Delete / Forget on the live workspace** from the session menu (backed
    by `DELETE /sessions/:id/forget`). Unlike Close (`DELETE /sessions/:id`),
-   Forget permanently removes the closed session's metadata, `session-state/`
+   a successful Forget removes the closed session's metadata, `session-state/`
    organization record, events, saved replay, and owned `session-images/<id>/`
    bundle, and attempts removal of a clean managed worktree.
 3. **Handle exceptions explicitly.**
@@ -132,7 +132,16 @@ For an eligible whole local session:
    on-disk workspace root) and verify individually that the target
    `sessions/<id>.json`, `session-state/<id>.json`, `events/<id>.*`, and
    `session-images/<id>/` records are absent while unrelated sessions remain
-   intact.
+   intact. Check `workflow-observations/<id>.ndjson` and recommendations
+   that reference the session, including after recommendations refresh.
+5. **Keep older copies isolated.** Restoring files from before Forget can
+   bring back session content or regenerate recommendations. Do not copy
+   them into a live profile or open a backup in OrkWorks to check it.
+   Have the backup owner compare the isolated copy against an independent
+   record of completed erasures. If the owner cannot verify that erased
+   records and their derivatives are excluded, keep the copy out of service
+   and record the recovery risk. If data has already returned, stop further
+   use, restrict access and escalate for incident assessment.
 
 If a requester is a third party mentioned inside a shared or mixed session
 record where whole-session deletion is not appropriate, assess a targeted

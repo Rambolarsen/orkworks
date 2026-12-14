@@ -16,6 +16,9 @@ See [privacy operations and incident response](operations.md) for role
 assignments, breach decisions, tabletop results and publication checks.
 The [working notice](notice-draft.md) remains a draft pending those checks.
 
+See the [erasure recovery drill](erasure-recovery.md) for what can return
+when older files are copied back after Forget.
+
 ## On each pull request to main
 
 Include exactly one standalone declaration in the description. For example,
