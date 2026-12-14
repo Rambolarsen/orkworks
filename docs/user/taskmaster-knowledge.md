@@ -108,6 +108,10 @@ settings**. Wait for the saved confirmation. This stops future GitHub Pages
 feed requests across all workspaces. Verified cached or bundled guidance
 remains available. Select the same checkbox and save to resume checks.
 
+If saving fails, the previous update setting still applies. If the selected
+provider no longer supports the saved reasoning effort, choose **Provider
+default** under **Reasoning effort**, then save again.
+
 The feed is enabled by default. GitHub receives your IP address when the app
 checks for guidance, even if no AI provider is configured. This setting is
 independent of Brain analysis and application updates. Older installers may
