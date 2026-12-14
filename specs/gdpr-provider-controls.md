@@ -7,6 +7,10 @@ accepted [readiness scope §2](gdpr-readiness.md#2-specify-what-content-can-leav
 This is a local product authorization control, not a declaration of legal basis
 or a release compliance certification.
 
+The [verified Codex update proposal](#verified-codex-updates-on-macos)
+has its own approval and qualification gates. The 2026-12-03 decision does
+not activate it.
+
 ## Evidence and boundaries
 
 The [development evidence](https://github.com/Rambolarsen/orkworks/issues/2172#issuecomment-7353647758)
@@ -595,6 +599,137 @@ unconfigured, awaiting acknowledgement, changed route/scope, revoked,
 recovery unavailable, and existing provider/proof failures. Do not label
 blocked or pending work as a failed external request. Deterministic local
 observations, existing session reads and retention continue.
+
+## Verified Codex updates on macOS
+
+Proposed for [#3467](https://github.com/Rambolarsen/orkworks/issues/3467).
+The existing exact-path contracts above remain in effect until qualification.
+The goal is to keep a reviewed permission across a routine Codex upgrade
+without letting a different tool inherit access to workspace content.
+
+### User choice and scope
+
+- Offer **Trust verified Codex updates** unchecked during a fresh review for
+  each of Peon automatic observation, Taskmaster on request and automatic
+  Taskmaster. Explain which tool, publisher, version, workspace and data are
+  covered. Show the choice and newest accepted release in grant management.
+  Users can revoke or replace one permission with an exact review.
+- Keep all existing approvals exact. Bind the choice and observed executable
+  to a single-use review token and the current document revision. A switch
+  of policy requires a fresh disclosure. Confirmation cannot supply paths,
+  publisher, version or measured evidence. An upgrade during review requires
+  a new review. A preview never advances trust or starts a model request.
+- Only the built-in Codex CLI invoked through the fixed Homebrew launcher
+  under `/opt/homebrew` or `/usr/local` can qualify. Pin that prefix, command
+  and invocation path. Require the direct link to the matching
+  `Caskroom/codex/<release>/bin/codex` regular native executable. Reject
+  nested redirects, overrides, wrappers, scripts, aliases and other installs.
+  Other providers and platforms keep their existing behavior.
+- Preserve every other binding input, including directory identity, purpose,
+  model, effort, argument templates, prompt transport, execution, exclusions,
+  context and disclosure version. Compute the stable transport digest from
+  the same typed inputs as each exact route, substituting a versioned verified
+  product identity only for the changing executable target. Separate the
+  digest domain from legacy grants. A mismatch requires review.
+
+### Evidence and launch
+
+1. The sidecar validates the actual executable against a fixed Apple Developer
+   ID Application requirement for OpenAI team `2DC432GLL2` and product
+   identifier `codex`, including the Apple chain and Developer ID certificate
+   constraints. Verify the signature strictly across slices. A team label,
+   file name or ad hoc signature is insufficient. A publisher change requires
+   a new product decision.
+2. Measure the executable bytes and obtain a bounded, exact stable
+   `codex-cli MAJOR.MINOR.PATCH` version from the same verified image.
+   Use a private, empty working directory, closed stdin, minimal environment,
+   no workspace, user configuration or credentials and a short timeout.
+   Reject extra output, prereleases, overflow, ambiguous components, failed
+   probes and disagreement with the install directory. A signing timestamp
+   cannot establish release ordering. Never execute an unverified candidate
+   to establish eligibility. Keep probes off the renderer and outside locks.
+3. Bind both the probe and the actual launch to the verified bytes. Qualify
+   an owner-private native executable snapshot under sidecar custody, created
+   from an opened source with replacement checks. Pin it through launch,
+   verify its signature and digest, and preserve Codex invocation semantics.
+   Do not launch through the mutable Homebrew link after checking it.
+   Clean temporary copies on every exit and recover orphaned copies safely.
+   If signing, executable custody, sandbox behavior or resource discovery
+   cannot be established, leave the option unavailable. Never substitute
+   an unchecked launch. An exact review remains available separately.
+4. Revalidate current source and launcher identity, workspace generation,
+   settings, scope, revocation and observed grant revision at admission.
+   Pin the exact image for each attempt. A changed target during preparation
+   cancels that attempt. A change during execution invalidates publication,
+   even if the next attempt could accept the new target. Cover Peon title,
+   output, ending scan and capture paths plus manual and background Brain
+   analysis. No fallback, budget consumption on denial or stale result reuse.
+
+### Persistence, compatibility and recovery
+
+Use the existing authority owner, bounds, denial fence and atomic publication
+protocol. Version 1 continues to represent exact grants only. Read both
+versions. Write version 2 only while an opted-in grant is present. Each
+opted-in grant retains the stable binding, the highest admitted numeric
+release tuple and its exact image digest. Reject malformed or misplaced
+update evidence and unknown policies. Keep measurements private.
+
+An equal version requires the same digest. A lower version or a rebuilt
+same-version binary needs fresh review. For a higher verified version, compare
+the observed grant and document revisions and durably advance that grant's
+version and digest **before** any workspace-bearing launch. Rotate both
+revisions, preserve unrelated grants, then revalidate under the existing
+admission order. A conflict restarts preparation. A failed write blocks
+dispatch. An unsuccessful launch never lowers the recorded version.
+Read-only checks may report eligibility but cannot advance the stored floor.
+
+Older strict readers reject version 2. Explain this before opting in.
+Before downgrading OrkWorks, revoke or replace all update grants in a
+supporting build to publish version 1. Verify that rollback preserves
+unrelated exact grants. Never advise resetting all permissions to downgrade.
+Interrupted publication and unreadable state retain existing recovery rules.
+The floor protects against a tool downgrade with intact authority storage.
+It cannot detect restoration of the entire machine to an older snapshot.
+
+### Implementation and acceptance
+
+1. Qualify the isolated macOS verifier and launch mechanism first. Exercise
+   genuine signed stable releases A and B, a moved link, wrong signer or
+   product, modified bytes, malformed versions, same-version replacement,
+   rollback, missing tool and a swap between measurement and launch. Prove
+   no candidate receives workspace data before admission. Use synthetic
+   inputs and no model account. Gate availability on native evidence.
+2. Add dual-version storage tests for mixed grants, interrupted writes,
+   concurrent upgrade and revoke, restart after B, B to A rollback and
+   downgrade to an exact-only document. Test that unused previews and
+   cancelled reviews never mutate state.
+3. Wire the private review contract and both dispatch implementations.
+   Verify exact scope isolation, disabled background mode, unchanged legacy
+   behavior, failure notices, reapproval, revocation and discarded in-flight
+   results. Check that neither tokens nor image digests appear in logs.
+4. Verify source and packaged macOS behavior independently before advertising
+   support. Test unaffected platforms and current exact authorization routes.
+   Record the implementation decision in an ADR before dependent code.
+
+**Plan review — Investigate.** Dependencies 4/5 (macOS signing, Homebrew,
+sidecar and desktop). Blast radius 5/5 (three outbound uses). State changes
+4/5 (mixed grants and strict old readers). Reversibility 3/5 (explicit
+conversion before app downgrade). Uncertainty 5/5 (native launch custody
+and two-release evidence still required). Total 21/25. Gate runtime work on
+owner approval and native evidence.
+
+**Development evidence, macOS arm64.** The Homebrew 0.177.4 executable
+passed strict all-architecture validation against the product requirement.
+The same-team `codex-exec-server` failed that requirement. An unbound
+Info.plist and zero source version ruled out metadata-only comparison.
+A byte-identical, privately copied and reverified executable reported
+`codex-cli 0.177.4` with empty stderr and closed stdin in an isolated home.
+The generic version parser accepts loose text, so it cannot establish the
+floor. This check proves neither a second release nor workspace launch
+equivalence. The package also ships `codex-code-mode-host` and
+`codex-exec-server`. Qualify any required helper under its own product
+requirement and the same release custody, or keep the option unavailable.
+Never search the ambient path to recover a missing helper.
 
 ## Implementation sequence and review gates
 
