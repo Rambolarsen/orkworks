@@ -571,6 +571,11 @@ async fn scripted_parent_receipt_distinguishes_startup_failures() {
             "error-envelope",
         ),
         (
+            "init-start-status",
+            Some("native-startup-shape"),
+            "notification-envelope",
+        ),
+        (
             "init-start-notification",
             Some("native-startup-shape"),
             "notification-envelope",

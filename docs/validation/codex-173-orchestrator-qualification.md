@@ -341,3 +341,25 @@ when startup never begins or the sentinel interrupts it before return.
 The runner rejects the first unexpected frame even if a valid response
 follows. No message, method name, peer error text or raw frame enters the
 receipt. The earlier packet remains spent. No new native run is authorized.
+
+## Startup notification opt-out — 2026-12-14
+
+The next spent run finished initialization in 2,337 ms. The first startup
+frame failed decoding in under a millisecond (`native-startup-shape`,
+`frame-received`). No raw frame survives, so its identity remains unknown.
+A synthetic status notification with the pinned server's
+[`emittedAtMs` field](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/app-server-protocol/src/protocol/common.rs#L2217-L2233)
+reproduced that classification in the previous decoder.
+
+The pinned server [queues a remote-control status notification after initialization](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/app-server/src/lib.rs#L1292-L1306).
+For [#610](https://github.com/Rambolarsen/orkworks/issues/610), only the
+qualification connection requests the
+[exact method opt-out](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/app-server-protocol/src/protocol/v1.rs#L66-L69)
+for `remoteControl/status/changed`. Experimental features stay disabled.
+
+The scripted peer checks the exact capability set. If a status notification
+still arrives, the runner stops on that first frame. Only the diagnostic
+classifier recognizes the optional timestamp on a rejected notification.
+Neither the timestamp nor the payload enters the receipt. The ten-second
+initialization and two-second startup limits remain unchanged. Native
+verification requires a fresh packet and separate approval.
