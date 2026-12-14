@@ -567,10 +567,10 @@ async fn staged_updates_discard_a_read_from_a_replaced_workspace() {
     let owner = SessionWrites::bind(fixture.state.clone(), fixture.store.clone()).unwrap();
     let mut reconnected = SessionUpdateSource::new(owner);
     let fresh = next_update(&mut reconnected).await;
-    assert_eq!(
-        fresh, initial,
-        "reconnect resets even with unchanged durable history"
-    );
+    assert_eq!(fresh["changed"], initial["changed"]);
+    assert_eq!(fresh["history_changed"], initial["history_changed"]);
+    assert_eq!(fresh["reset"], true);
+    assert_ne!(fresh["instance"], initial["instance"]);
     fixture.store.close().await.unwrap();
 }
 
@@ -637,3 +637,6 @@ async fn staged_updates_do_not_reserve_removals_for_ids_still_present() {
     assert!(matches!(error, StoreError::Missing), "{error:?}");
     fixture.store.close().await.unwrap();
 }
+
+#[path = "session_live_socket_tests.rs"]
+mod socket;

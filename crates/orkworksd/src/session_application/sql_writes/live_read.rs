@@ -118,9 +118,16 @@ impl SessionWrites {
         Ok(body)
     }
 
-    fn with_live_handles<T>(
+    pub(crate) fn validate_live_subscription(&self, workspace: &str) -> Result<(), StoreError> {
+        if workspace != self.store.location().1 {
+            return Err(StoreError::Conflict);
+        }
+        self.with_live_workspace(|_| Ok(()))
+    }
+
+    fn with_live_workspace<T>(
         &self,
-        check: impl FnOnce(&SessionRegistry, &Arc<WorkspaceLease>) -> Result<T, StoreError>,
+        check: impl FnOnce(&crate::WorkspaceState) -> Result<T, StoreError>,
     ) -> Result<T, StoreError> {
         let workspace = self
             .state
@@ -132,12 +139,21 @@ impl SessionWrites {
         {
             return Err(StoreError::Conflict);
         }
-        let lease = ws.lease.as_ref().ok_or(StoreError::Conflict)?;
-        let handles = self
-            .state
-            .sessions
-            .try_lock()
-            .map_err(|_| StoreError::Unavailable)?;
-        check(&handles, lease)
+        check(ws)
+    }
+
+    fn with_live_handles<T>(
+        &self,
+        check: impl FnOnce(&SessionRegistry, &Arc<WorkspaceLease>) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        self.with_live_workspace(|ws| {
+            let lease = ws.lease.as_ref().ok_or(StoreError::Conflict)?;
+            let handles = self
+                .state
+                .sessions
+                .try_lock()
+                .map_err(|_| StoreError::Unavailable)?;
+            check(&handles, lease)
+        })
     }
 }
