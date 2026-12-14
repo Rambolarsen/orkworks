@@ -10,12 +10,15 @@ mod packaged;
 mod pipes;
 mod process;
 #[cfg(feature = "windows-brain-qualification")]
+pub(super) use packaged::{
+    direct_fixture_enabled, direct_fixture_launch, direct_fixture_selection,
+    registered_fixture_launch, registered_fixture_selection,
+};
+#[cfg(feature = "windows-brain-qualification")]
 pub(crate) use packaged::{
     registered_fixture_binding, registered_fixture_enabled, run_packaged_child,
     start_packaged_fixture,
 };
-#[cfg(feature = "windows-brain-qualification")]
-pub(super) use packaged::{registered_fixture_launch, registered_fixture_selection};
 use pipes::NativePipes;
 pub(super) use process::NativeLaunch;
 use process::NativeProcess;
@@ -264,12 +267,18 @@ fn execute(
                             })?;
                             pause.wait(members);
                         }
-                        let binding =
-                            work.executable.registered_codex.as_ref().ok_or_else(|| {
-                                CliOutcome::Failed(
-                                    "Candidate requires a registered fixture image".into(),
-                                )
-                            })?;
+                        let binding = work.executable.registered_codex.as_ref();
+                        #[cfg(feature = "windows-brain-qualification")]
+                        let binding = binding.or_else(|| {
+                            registered_trace
+                                .as_ref()
+                                .and_then(|trace| trace.direct_pin.as_ref())
+                        });
+                        let binding = binding.ok_or_else(|| {
+                            CliOutcome::Failed(
+                                "Candidate requires the exact pinned fixture image".into(),
+                            )
+                        })?;
                         // SAFETY: The owner holds the original suspended process handle.
                         unsafe { binding.verify_child_handle(child.handle()) }.map_err(
                             |error| native_failure("verify Brain candidate image", error),
@@ -420,6 +429,18 @@ fn settle(
                         }
                         if let Some(observer) = hooks.remaining_job_members.take() {
                             let _ = observer.send(count);
+                        }
+                        #[cfg(feature = "windows-brain-qualification")]
+                        if failure.is_none()
+                            && registered_trace
+                                .as_ref()
+                                .is_some_and(|trace| trace.hold_after_leader_exit(count))
+                        {
+                            // The witness samples the real post-leader Job before
+                            // allowing this owner to terminate the live descendant.
+                            // Cancellation and the deadline still win on the next poll.
+                            std::thread::sleep(POLL);
+                            continue;
                         }
                     }
                 }

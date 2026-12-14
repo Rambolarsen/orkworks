@@ -206,3 +206,5 @@ See [ADR 0001](./0001-record-architecture-decisions.md) for the rationale.
 - [Qualify registered Windows Brain through normal admission](0138-windows-registered-brain-qualification.md) — Release-excluded Windows x64 launch and settlement qualification for #2173.
 
 - [Check current provider permissions in disclosure previews](0139-provider-authorization-status.md) — Exact per-purpose checks for #3454.
+
+- [Qualify direct Windows Brain executables on PATH](0140-windows-direct-path-brain-qualification.md) — Release-excluded inherited Codex and Claude Code evidence for #2173.

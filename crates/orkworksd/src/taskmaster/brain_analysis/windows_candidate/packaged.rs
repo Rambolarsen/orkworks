@@ -6,10 +6,11 @@ use std::os::windows::io::AsRawHandle;
 mod forced_recovery;
 mod registered;
 pub(super) use registered::RegisteredTrace;
-pub(crate) use registered::{registered_fixture_binding, registered_fixture_enabled};
 pub(in crate::taskmaster::brain_analysis) use registered::{
+    direct_fixture_enabled, direct_fixture_launch, direct_fixture_selection,
     registered_fixture_launch, registered_fixture_selection,
 };
+pub(crate) use registered::{registered_fixture_binding, registered_fixture_enabled};
 
 const CHILD_ARGUMENT: &str = "--windows-brain-qualification-child";
 const CHILD_MARKER: &str = "brain-child-ready";
