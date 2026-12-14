@@ -44,6 +44,7 @@ if mode=='provider': thread['modelProvider']='SECRET_PROVIDER_CANARY'
 reply={'id':7,'result':result}
 if mode=='wrong-id': reply['id']=8
 if mode=='callback': reply={'id':7,'method':'server/request','params':{}}
+if mode=='array': reply=['SECRET_ARRAY',{}]
 if mode=='notification':
     # The valid reply below must not rescue an unexpected first frame.
     sys.stdout.write(json.dumps({'method':'SECRET_NOTIFICATION','params':{}})+'\n')

@@ -576,6 +576,11 @@ async fn scripted_parent_receipt_distinguishes_startup_failures() {
             "notification-envelope",
         ),
         (
+            "init-start-array",
+            Some("native-startup-shape"),
+            "frame-received",
+        ),
+        (
             "init-start-malformed",
             Some("native-startup-shape"),
             "frame-received",

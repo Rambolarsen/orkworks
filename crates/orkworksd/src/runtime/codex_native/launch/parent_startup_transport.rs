@@ -55,6 +55,10 @@ fn rejected_frame_step(bytes: &[u8]) -> StartupStep {
         #[serde(rename = "params", default)]
         _params: Option<IgnoredAny>,
     }
+    // Serde also accepts positional arrays for structs. Only objects are envelopes.
+    if !bytes.trim_ascii_start().starts_with(b"{") {
+        return StartupStep::FrameReceived;
+    }
     if serde_json::from_slice::<ErrorEnvelope>(bytes).is_ok() {
         StartupStep::ErrorEnvelope
     } else if serde_json::from_slice::<NotificationEnvelope>(bytes).is_ok() {
