@@ -997,6 +997,9 @@ function App() {
           initialSection={settingsSection}
           initialSettings={settings}
           currentWorkspacePath={workspace?.workspaceIdentity ?? workspace?.path ?? null}
+          workspaceGeneration={backendStatus === "connected" && !isSwitchingWorkspace && sessionAdmissionEnabled
+            ? shellNavigation.workspaceGeneration
+            : null}
           updateStatus={updateState.status}
           updateCurrentVersion={updateState.currentVersion}
           updateChannel={updateState.channel}

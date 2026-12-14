@@ -22,6 +22,26 @@ export type { StartupFailure, StartupFailureCode } from "./startupDiagnostics.ts
 
 export type { HarnessConfigEntry, HarnessEditorMode, HarnessListResponse } from "./harnessTypes.ts";
 
+export interface CodingToolQuotaWindow {
+  bucket: string;
+  remainingPercent: number;
+  minutes: number | null;
+  resetsAt: number | null;
+}
+
+export interface CodingToolUsageResponse {
+  codex: {
+    observedAt: string;
+    windows: CodingToolQuotaWindow[];
+  } | null;
+}
+
+export async function refreshCodingToolUsage(baseUrl: string, signal?: AbortSignal): Promise<CodingToolUsageResponse> {
+  const response = await backendFetch(`${baseUrl}/harnesses/usage/refresh`, { method: "POST", signal });
+  if (!response.ok) throw new Error(`Usage refresh failed: ${response.status}`);
+  return response.json();
+}
+
 export type MemoryState = "live" | "remembered" | "resumable" | "unsupported";
 export type ResumeStrategy = "exact" | "latest_cwd" | "latest_repo" | "none";
 export type SessionConnectivity = "online" | "offline";

@@ -135,6 +135,26 @@ confinement or immediate physical-exit proof. See the
 [approved contract](../superpowers/specs/2026-11-07-probe-process-ownership-design.md).
 Published installers may predate these source changes.
 
+### Codex account quota
+
+The initial Settings quota adapter supports the built-in Codex launch
+configuration and a native 0.177.4 executable on macOS arm64. The installed
+CLI qualification returned a quota window with a reset timestamp. The
+active login's selected account matched the provider routing identity
+before and after that read. No account identifiers or raw protocol
+responses were retained. This evidence covers the tested version and
+sign-in path.
+
+The adapter uses the [Codex App Server account protocol](https://learn.chatgpt.com/docs/app-server#6-rate-limits-chatgpt).
+It compares the scope reported by `account/read` and `accountSession/list`
+on both sides of `account/rateLimits/read`, with token refresh and workspace
+metadata refresh flags off. Requests to sign in, switch accounts, start a
+thread, or consume a reset are outside the exchange. Unsupported account
+types, unverified billing routes, account changes, and unavailable quota
+all produce an unavailable reading. The operation uses a private temporary
+working directory, bounded stdio, and the existing owned Codex process
+cleanup.
+
 ### OpenCode server isolation
 
 OpenCode 2.2.5's installed `--help` advertises `--standalone` for a private

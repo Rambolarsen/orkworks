@@ -20,6 +20,7 @@ import {
   verifyElapsedSuffix,
 } from "../settingsPresentation";
 import HarnessConfigEditor from "./HarnessConfigEditor";
+import CodingToolUsage from "./CodingToolUsage";
 import type { HarnessConfig, HarnessEditorMetadata, IntegrationStatus, IntegrationStatusResult } from "../harnessTypes";
 import {
   deriveIntegrationDisplayState,
@@ -67,6 +68,7 @@ interface SettingsModalProps {
   initialSection?: SettingsSection;
   initialSettings: AppSettings;
   currentWorkspacePath: string | null;
+  workspaceGeneration: number | null;
   updateStatus: UpdateStatus | null;
   updateCurrentVersion: string | null;
   updateChannel: "latest" | "nightly" | null;
@@ -137,7 +139,7 @@ function editableHarnessDefinition(harness: HarnessConfigEntry): unknown {
   return stripDerivedHarnessFields(harness);
 }
 
-export default function SettingsModal({ initialSection = "tools", initialSettings, currentWorkspacePath, updateStatus, updateCurrentVersion, updateChannel, onCheckForUpdates, onDownloadUpdate, harnesses, documentRevision, onRefreshHarnesses, activeHarnessIds, providerRuntime, onSectionChange, onClose, onSaved, onSaveActiveHarnesses, onSaveDesktopSessionNotifications }: Readonly<SettingsModalProps>) {
+export default function SettingsModal({ initialSection = "tools", initialSettings, currentWorkspacePath, workspaceGeneration, updateStatus, updateCurrentVersion, updateChannel, onCheckForUpdates, onDownloadUpdate, harnesses, documentRevision, onRefreshHarnesses, activeHarnessIds, providerRuntime, onSectionChange, onClose, onSaved, onSaveActiveHarnesses, onSaveDesktopSessionNotifications }: Readonly<SettingsModalProps>) {
   const savedSettingsRef = useRef<AppSettings>(clone(initialSettings));
   const [recoveryBusy, setRecoveryBusy] = useState(false);
   const [recoveryError, setRecoveryError] = useState<string | null>(null);
@@ -1062,6 +1064,13 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
                     Installs and repairs require confirmation.
                   </p>
                   {activeSaveStatus && <p className="settings-config-status" role="alert">{activeSaveStatus}</p>}
+                  {currentWorkspacePath && workspaceGeneration !== null && (
+                    <CodingToolUsage
+                      key={JSON.stringify([workspaceGeneration, currentWorkspacePath, documentRevision, savedToolIds])}
+                      tools={toolHarnesses.filter((tool) => savedToolIds.includes(tool.id))}
+                    />
+                  )}
+
 
                   <div className="settings-config-list">
                     {toolHarnesses.map((h) => {
