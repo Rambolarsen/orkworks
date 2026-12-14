@@ -5,6 +5,8 @@
 #![allow(dead_code)]
 
 mod catalog_revocation;
+#[cfg(test)]
+mod verified_codex;
 pub(crate) use catalog_revocation::{
     revoke_for_harness_catalog_change, revoke_taskmaster_for_inference_trust_change,
 };

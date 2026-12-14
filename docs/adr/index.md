@@ -206,3 +206,5 @@ Decision records and their original rationale and consequences.
 - [Check current provider permissions in disclosure previews](0139-provider-authorization-status.md) — Exact per-purpose checks for #3454.
 
 - [Qualify direct Windows Brain executables on PATH](0140-windows-direct-path-brain-qualification.md) — Release-excluded inherited Codex and Claude Code evidence for #2173.
+
+- [Qualify signed Codex upgrades before changing grants](0141-verified-codex-qualification.md) — Isolated macOS executable checks for #3467.
