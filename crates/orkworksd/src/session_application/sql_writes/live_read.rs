@@ -1,18 +1,17 @@
-//! Live reads validate the workspace binding and exact runtime identities at
-//! capture and delivery. The upstream inventory owns complete membership.
+//! Live reads validate the workspace binding and complete runtime inventory at
+//! capture and delivery.
 
 use super::SessionWrites;
 use crate::{
     runtime::session_runtime::RuntimeIdentity,
     session_archive::is_valid_session_id,
+    session_registry::SessionRegistry,
     session_store::{LiveResponseBytes, StoreError, Summary, LIVE_RESPONSE_MAX_ROWS},
+    workspace_runtime::WorkspaceLease,
     SessionHandle,
 };
 use serde::Serialize;
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -41,37 +40,39 @@ pub(crate) struct LiveSession {
 }
 
 impl LiveSession {
-    fn is_current(&self, handles: &HashMap<String, SessionHandle>) -> bool {
-        handles.get(&self.id).is_some_and(|handle| {
-            handle.info.id == self.id
-                && handle.info.created_at == self.created_at
-                && LivePhase::of(handle) == Some(self.phase)
-                && handle.runtime.identity() == self.runtime
-        })
+    fn is_current(&self, handles: &SessionRegistry, lease: &Arc<WorkspaceLease>) -> bool {
+        handles.live_ids().contains(&self.id)
+            && handles.get(&self.id).is_some_and(|handle| {
+                handle.info.id == self.id
+                    && handle.info.created_at == self.created_at
+                    && handle.info.has_live_runtime()
+                    && LivePhase::of(handle) == Some(self.phase)
+                    && handle.runtime.matches_identity(&self.runtime)
+                    && handle.runtime.matches_workspace_lease(lease)
+            })
     }
 }
 
 impl SessionWrites {
     pub(crate) async fn encode_live(
         &self,
-        ids: &[String],
         encode: impl FnOnce(Vec<Summary>, &[LiveSession]) -> Result<Vec<u8>, StoreError>,
     ) -> Result<LiveResponseBytes, StoreError> {
-        if ids.len() > LIVE_RESPONSE_MAX_ROWS {
-            return Err(StoreError::TooLarge);
-        }
-        let mut unique_ids = HashSet::new();
-        for id in ids {
-            if !is_valid_session_id(id) || !unique_ids.insert(id.as_str()) {
-                return Err(StoreError::Conflict);
+        let captured = self.with_live_handles(|handles, lease| {
+            let ids = handles.live_ids();
+            if ids.len() > LIVE_RESPONSE_MAX_ROWS {
+                return Err(StoreError::TooLarge);
             }
-        }
-        let captured = self.with_live_handles(|handles| {
             ids.iter()
                 .map(|id| {
                     let handle = handles
                         .get(id)
-                        .filter(|handle| &handle.info.id == id)
+                        .filter(|handle| {
+                            is_valid_session_id(id)
+                                && &handle.info.id == id
+                                && handle.info.has_live_runtime()
+                                && handle.runtime.matches_workspace_lease(lease)
+                        })
                         .ok_or(StoreError::Conflict)?;
                     Ok(LiveSession {
                         id: id.clone(),
@@ -83,13 +84,18 @@ impl SessionWrites {
                 .collect::<Result<Vec<_>, StoreError>>()
         })?;
 
+        let ids = captured.iter().map(|session| session.id.clone()).collect();
         let body = self
             .store
-            .encode_live(ids.to_vec(), |summaries| encode(summaries, &captured))
+            .encode_live(ids, |summaries| encode(summaries, &captured))
             .await?;
 
-        self.with_live_handles(|handles| {
-            if captured.iter().all(|session| session.is_current(handles)) {
+        self.with_live_handles(|handles, lease| {
+            if captured.len() == handles.live_ids().len()
+                && captured
+                    .iter()
+                    .all(|session| session.is_current(handles, lease))
+            {
                 Ok(())
             } else {
                 Err(StoreError::Conflict)
@@ -100,7 +106,7 @@ impl SessionWrites {
 
     fn with_live_handles<T>(
         &self,
-        check: impl FnOnce(&HashMap<String, SessionHandle>) -> Result<T, StoreError>,
+        check: impl FnOnce(&SessionRegistry, &Arc<WorkspaceLease>) -> Result<T, StoreError>,
     ) -> Result<T, StoreError> {
         let workspace = self
             .state
@@ -112,11 +118,12 @@ impl SessionWrites {
         {
             return Err(StoreError::Conflict);
         }
+        let lease = ws.lease.as_ref().ok_or(StoreError::Conflict)?;
         let handles = self
             .state
             .sessions
             .try_lock()
             .map_err(|_| StoreError::Unavailable)?;
-        check(&handles)
+        check(&handles, lease)
     }
 }

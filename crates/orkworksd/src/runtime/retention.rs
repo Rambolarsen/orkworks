@@ -358,7 +358,7 @@ pub(crate) async fn retention_cleanup_once(
     retention_cleanup_once_with_close_wait(state, now, AUTO_ARCHIVE_CLOSE_TIMEOUT).await;
 }
 
-type SessionHandles = std::collections::HashMap<String, crate::SessionHandle>;
+type SessionHandles = crate::session_registry::SessionRegistry;
 type Stage1Outcome = (
     Vec<ClosedWorktreeArchiveCandidate>,
     Vec<ActiveArchiveCandidate>,

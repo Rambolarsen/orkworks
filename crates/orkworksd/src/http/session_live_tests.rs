@@ -1,4 +1,4 @@
-use super::session_live_handlers::{list_live, LiveRead};
+use super::session_live_handlers::list_live;
 use crate::http::api_auth::{require_api_access, ApiAccess, RENDERER_TOKEN_HEADER};
 use crate::session_application::sql_writes::SessionWrites;
 use crate::{session_store::SessionStore, AppState};
@@ -34,14 +34,12 @@ async fn insert(store: &SessionStore, id: &str, ended: bool) {
         .unwrap();
 }
 
-fn router(fixture: &Fixture, ids: Option<Vec<String>>) -> Router {
+fn router(fixture: &Fixture, with_owner: bool) -> Router {
     let router = Router::new().route("/sessions/live", get(list_live));
-    let router = match ids {
-        Some(ids) => router.layer(Extension(Arc::new(LiveRead {
-            owner: fixture.owner.clone(),
-            ids,
-        }))),
-        None => router,
+    let router = if with_owner {
+        router.layer(Extension(fixture.owner.clone()))
+    } else {
+        router
     };
     router.layer(middleware::from_fn_with_state(
         ApiAccess::enforced(TOKEN.into()),
@@ -71,22 +69,20 @@ async fn request(router: Router, token: Option<&str>, origin: Option<&str>) -> (
 #[tokio::test]
 async fn live_returns_every_captured_row_beyond_the_history_page_limits() {
     let fixture = Fixture::open().await;
-    let mut ids = Vec::new();
     insert(&fixture.store, "pending", true).await;
     fixture.install("pending", "ending", CREATED);
-    ids.push("pending".into());
     for index in 0..101 {
         let id = format!("running-{index:03}");
         insert(&fixture.store, &id, false).await;
         fixture.install(&id, "active", CREATED);
-        ids.push(id);
     }
     insert(&fixture.store, "uncaptured", false).await;
-    fixture.install("uncaptured", "active", CREATED);
     insert(&fixture.store, "history", true).await;
     fixture.install("history", "ended", CREATED);
-    let count = ids.len();
-    let (status, bytes) = request(router(&fixture, Some(ids)), Some(TOKEN), None).await;
+    insert(&fixture.store, "creating", false).await;
+    fixture.install("creating", "creating", CREATED);
+    let count = 103;
+    let (status, bytes) = request(router(&fixture, true), Some(TOKEN), None).await;
     assert_eq!(status, StatusCode::OK);
     assert!(bytes.len() > 256 * 1024);
     assert!(bytes.len() <= 8 * 1024 * count + 16 * 1024);
@@ -101,9 +97,11 @@ async fn live_returns_every_captured_row_beyond_the_history_page_limits() {
         assert_eq!(row["organizationRevision"], "0");
         assert_eq!(row["previewTruncated"], true);
     }
-    let pending = rows.last().unwrap();
+    let pending = &rows[101];
     assert_eq!(pending["id"], "pending");
     assert_eq!(pending["lifecyclePhase"], "ending");
+    assert_eq!(rows[102]["id"], "creating");
+    assert_eq!(rows[102]["lifecyclePhase"], "creating");
     assert!(rows
         .iter()
         .all(|row| serde_json::to_vec(row).unwrap().len() <= 8192));
@@ -111,28 +109,39 @@ async fn live_returns_every_captured_row_beyond_the_history_page_limits() {
 }
 
 #[tokio::test]
-async fn live_fails_closed_on_missing_stale_duplicate_or_unavailable_captures() {
+async fn live_fails_closed_on_missing_stale_unbound_or_unavailable_captures() {
     let fixture = Fixture::open().await;
-    insert(&fixture.store, "running", false).await;
-    fixture.install("running", "active", CREATED);
+    assert_unavailable(request(router(&fixture, false), Some(TOKEN), None).await);
+
+    fixture.install("missing-record", "active", CREATED);
+    assert_unavailable(request(router(&fixture, true), Some(TOKEN), None).await);
+    fixture
+        .state
+        .sessions
+        .lock()
+        .unwrap()
+        .remove("missing-record");
+
     insert(&fixture.store, "stale", false).await;
     fixture.install("stale", "active", "2026-01-02T00:00:00Z");
-    fixture.install("missing-record", "active", CREATED);
-    insert(&fixture.store, "history", true).await;
-    fixture.install("history", "ended", CREATED);
+    assert_unavailable(request(router(&fixture, true), Some(TOKEN), None).await);
+    fixture.state.sessions.lock().unwrap().remove("stale");
 
-    for ids in [
-        None,
-        Some(vec!["running".into(), "missing-runtime".into()]),
-        Some(vec!["running".into(), "missing-record".into()]),
-        Some(vec!["stale".into()]),
-        Some(vec!["history".into()]),
-        Some(vec!["running".into(), "running".into()]),
-    ] {
-        assert_unavailable(request(router(&fixture, ids), Some(TOKEN), None).await);
-    }
+    insert(&fixture.store, "unbound", false).await;
+    fixture.install("unbound", "active", CREATED);
+    fixture
+        .state
+        .sessions
+        .lock()
+        .unwrap()
+        .get_mut("unbound")
+        .unwrap()
+        .runtime
+        .bind_workspace_lease(None);
+    assert_unavailable(request(router(&fixture, true), Some(TOKEN), None).await);
+    fixture.state.sessions.lock().unwrap().remove("unbound");
 
-    let (status, body) = request(router(&fixture, Some(vec![])), Some(TOKEN), None).await;
+    let (status, body) = request(router(&fixture, true), Some(TOKEN), None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         serde_json::from_slice::<Value>(&body).unwrap()["rows"],
@@ -140,14 +149,16 @@ async fn live_fails_closed_on_missing_stale_duplicate_or_unavailable_captures() 
     );
 
     fixture.store.close().await.unwrap();
-    assert_unavailable(request(router(&fixture, Some(vec![])), Some(TOKEN), None).await);
+    assert_unavailable(request(router(&fixture, true), Some(TOKEN), None).await);
 }
 
 #[tokio::test]
 async fn live_uses_renderer_access_checks_and_rejects_an_over_budget_capture() {
     let fixture = Fixture::open().await;
-    let ids = (0..4095).map(|n| format!("live-{n}")).collect();
-    let router = router(&fixture, Some(ids));
+    for index in 0..=crate::session_store::LIVE_RESPONSE_MAX_ROWS {
+        fixture.install(&format!("live-{index}"), "creating", CREATED);
+    }
+    let router = router(&fixture, true);
     assert_eq!(
         request(router.clone(), None, None).await.0,
         StatusCode::UNAUTHORIZED
@@ -205,6 +216,7 @@ impl Fixture {
 
     fn install(&self, id: &str, phase: &str, created_at: &str) {
         let (status, lifecycle) = match phase {
+            "creating" => ("creating", "creating"),
             "active" => ("running", "alive"),
             "ending" => ("running", "stopping"),
             "ended" => ("ended", "dead"),
@@ -220,6 +232,9 @@ impl Fixture {
         info.lifecycle_phase = phase.into();
         info.lifecycle = lifecycle.into();
         let (kill_tx, _) = tokio::sync::watch::channel(false);
+        let workspace = self.state.workspace.lock().unwrap();
+        let mut runtime = crate::runtime::session_runtime::SessionRuntime::detached_test();
+        runtime.bind_workspace_lease(workspace.as_ref().unwrap().lease.as_ref());
         self.state.sessions.lock().unwrap().insert(
             id.into(),
             crate::SessionHandle {
@@ -229,7 +244,7 @@ impl Fixture {
                 output_buffer: crate::peon::RingBuffer::new(200),
                 scan_buf: String::new(),
                 pending_work_signal: None,
-                runtime: crate::runtime::session_runtime::SessionRuntime::detached_test(),
+                runtime,
                 terminal_attached: false,
                 resume_in_progress: false,
                 capacity: Default::default(),
@@ -259,7 +274,7 @@ async fn live_rejects_same_path_workspace_replacement_during_sql_read() {
     let fixture = Fixture::open().await;
     insert(&fixture.store, "running", false).await;
     fixture.install("running", "active", CREATED);
-    let route = router(&fixture, Some(vec!["running".into()]));
+    let route = router(&fixture, true);
     let pause = crate::session_store::test_worker::pause(&fixture.store);
     let mut response = Box::pin(request(route, Some(TOKEN), None));
     assert_request_waiting(response.as_mut()).await;
@@ -282,7 +297,7 @@ async fn live_rejects_replaced_runtime_with_same_creation_during_sql_read() {
     let fixture = Fixture::open().await;
     insert(&fixture.store, "running", false).await;
     fixture.install("running", "active", CREATED);
-    let route = router(&fixture, Some(vec!["running".into()]));
+    let route = router(&fixture, true);
     let pause = crate::session_store::test_worker::pause(&fixture.store);
     let mut response = Box::pin(request(route, Some(TOKEN), None));
     assert_request_waiting(response.as_mut()).await;
@@ -299,7 +314,7 @@ async fn live_rejects_replaced_runtime_with_same_creation_during_sql_read() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn live_returns_unavailable_when_the_workspace_owner_is_busy() {
     let fixture = Fixture::open().await;
-    let route = router(&fixture, Some(vec![]));
+    let route = router(&fixture, true);
     let state = fixture.state.clone();
     let (locked, acquired) = tokio::sync::oneshot::channel();
     let (release, waiting) = tokio::sync::oneshot::channel();
@@ -330,7 +345,7 @@ async fn live_owner_rechecks_the_same_runtimes_phase_after_encoding() {
 
     let result = fixture
         .owner
-        .encode_live(&["running".into()], |rows, captured| {
+        .encode_live(|rows, captured| {
             assert_eq!(rows.len(), 1);
             assert!(matches!(
                 captured[0].phase,
@@ -351,5 +366,25 @@ async fn live_owner_rechecks_the_same_runtimes_phase_after_encoding() {
         result,
         Err(crate::session_store::StoreError::Conflict)
     ));
+    fixture.store.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn live_rejects_a_new_runtime_registered_during_sql_read() {
+    let fixture = Fixture::open().await;
+    insert(&fixture.store, "running", false).await;
+    fixture.install("running", "active", CREATED);
+    insert(&fixture.store, "new-runtime", false).await;
+    let route = router(&fixture, true);
+    let pause = crate::session_store::test_worker::pause(&fixture.store);
+    let mut response = Box::pin(request(route, Some(TOKEN), None));
+    assert_request_waiting(response.as_mut()).await;
+    assert!(crate::session_store::test_worker::live_read_is_queued(
+        &fixture.store,
+        "running"
+    ));
+    fixture.install("new-runtime", "active", CREATED);
+    drop(pause);
+    assert_unavailable(response.await);
     fixture.store.close().await.unwrap();
 }

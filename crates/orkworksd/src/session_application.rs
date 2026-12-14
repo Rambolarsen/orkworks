@@ -2337,28 +2337,29 @@ impl SessionApplication {
         &self,
         id: &str,
     ) -> crate::runtime::session_runtime::RuntimeGeneration {
-        self.state
-            .sessions
-            .lock()
-            .unwrap()
-            .entry(id.into())
-            .or_insert_with(|| {
-                let (kill_tx, _) = tokio::sync::watch::channel(false);
-                SessionHandle {
-                    info: crate::test_support::test_session_info(id, id, ".", "running", "now"),
-                    runtime: crate::runtime::session_runtime::SessionRuntime::detached_test(),
-                    kill_tx,
-                    active_work_hook: false,
-                    output_buffer: crate::peon::RingBuffer::new(200),
-                    scan_buf: String::new(),
-                    pending_work_signal: None,
-                    terminal_attached: false,
-                    resume_in_progress: false,
-                    capacity: Default::default(),
-                }
-            })
-            .runtime
-            .run_generation()
+        let mut sessions = self.state.sessions.lock().unwrap();
+        if let Some(handle) = sessions.get(id) {
+            return handle.runtime.run_generation();
+        }
+        let (kill_tx, _) = tokio::sync::watch::channel(false);
+        let runtime = crate::runtime::session_runtime::SessionRuntime::detached_test();
+        let generation = runtime.run_generation();
+        sessions.insert(
+            id.into(),
+            SessionHandle {
+                info: crate::test_support::test_session_info(id, id, ".", "running", "now"),
+                runtime,
+                kill_tx,
+                active_work_hook: false,
+                output_buffer: crate::peon::RingBuffer::new(200),
+                scan_buf: String::new(),
+                pending_work_signal: None,
+                terminal_attached: false,
+                resume_in_progress: false,
+                capacity: Default::default(),
+            },
+        );
+        generation
     }
 
     /// Appends one already-parsed terminal-output batch without holding the
@@ -5666,7 +5667,7 @@ fn transition_status_blocking(
 
 /// The sessions-lock mutation step of a status transition.
 fn transition_handle_session(
-    sessions: &mut std::collections::HashMap<String, SessionHandle>,
+    sessions: &mut crate::session_registry::SessionRegistry,
     id: &str,
     status: &str,
     expected_generation: Option<crate::runtime::session_runtime::RuntimeGeneration>,
@@ -5698,8 +5699,10 @@ fn transition_handle_session(
         transition_handle_non_terminal(handle, status);
         handle.info.last_activity_at = Some(now);
     }
+    let resume = (handle.info.resume.clone(), handle.info.resumed_from.clone());
+    sessions.refresh_live_membership(id);
     HandleTransition::Applied {
-        resume: (handle.info.resume.clone(), handle.info.resumed_from.clone()),
+        resume,
         entered_running,
         already_ending,
     }
@@ -6657,12 +6660,10 @@ pub(crate) fn try_install_claimed_resume_handle(
         handle.close();
     }
     let workspace = state.workspace.lock().unwrap();
-    if !workspace
+    let ws = workspace
         .as_ref()
-        .is_some_and(|ws| Arc::ptr_eq(&reader, &ws.metadata.session_reader()))
-    {
-        return Err(());
-    }
+        .filter(|ws| Arc::ptr_eq(&reader, &ws.metadata.session_reader()))
+        .ok_or(())?;
     let mut sessions = state.sessions.lock().unwrap();
     if sessions.get(id).map(|h| h.runtime.identity()) != before
         || state.session_pids.lock().unwrap().contains_key(id)
@@ -6672,6 +6673,7 @@ pub(crate) fn try_install_claimed_resume_handle(
     {
         return Err(());
     }
+    replacement.runtime.bind_workspace_lease(ws.lease.as_ref());
     replacement.runtime.bind_output_recency_store(reader);
     replacement.resume_in_progress = true;
     let generation = replacement.runtime.run_generation();
@@ -8459,6 +8461,7 @@ where
             return Err(SessionError::Conflict);
         };
         if let Some(ws) = creation_workspace.as_ref() {
+            runtime.bind_workspace_lease(ws.lease.as_ref());
             runtime.bind_output_recency_store(ws.metadata.session_reader());
         }
         original = creation_workspace.as_ref().and_then(|ws| {

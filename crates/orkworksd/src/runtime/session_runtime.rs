@@ -939,6 +939,7 @@ pub(crate) struct SessionRuntime {
     pub(crate) min_peon_output_revision: u64,
     pub(crate) peon_output_capture: Option<peon::PeonOutputCapture>,
     output_recency_reader: Option<Arc<crate::metadata::session_reader::SessionReader>>,
+    workspace_lease: Option<std::sync::Weak<crate::workspace_runtime::WorkspaceLease>>,
     last_output_persisted_at: Option<tokio::time::Instant>,
     pending_output_at: Option<String>,
     output_flush_scheduled: bool,
@@ -1174,6 +1175,7 @@ impl SessionRuntime {
                 min_peon_output_revision: 0,
                 peon_output_capture: None,
                 output_recency_reader: None,
+                workspace_lease: None,
                 last_output_persisted_at: None,
                 pending_output_at: None,
                 output_flush_scheduled: false,
@@ -1241,6 +1243,23 @@ impl SessionRuntime {
             runtime_instance_id: self.runtime_instance_id.clone(),
             run_generation: self.run_generation,
         }
+    }
+
+    pub(crate) fn bind_workspace_lease(
+        &mut self,
+        lease: Option<&Arc<crate::workspace_runtime::WorkspaceLease>>,
+    ) {
+        self.workspace_lease = lease.map(Arc::downgrade);
+    }
+
+    pub(crate) fn matches_workspace_lease(
+        &self,
+        lease: &Arc<crate::workspace_runtime::WorkspaceLease>,
+    ) -> bool {
+        self.workspace_lease
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+            .is_some_and(|binding| Arc::ptr_eq(&binding, lease))
     }
 
     pub(crate) fn matches_identity(&self, identity: &RuntimeIdentity) -> bool {
@@ -2080,6 +2099,7 @@ pub(crate) async fn handle_runtime_exit(
                         handle,
                         crate::workspace_runtime::iso_now(),
                     );
+                    sessions.refresh_live_membership(id);
                     (true, true)
                 }
             }
@@ -6016,7 +6036,7 @@ mod tests {
 
     pub(super) fn test_state_with_runtime_session(id: &str) -> Arc<crate::AppState> {
         let state = Arc::new(crate::AppState {
-            sessions: Mutex::new(HashMap::new()),
+            sessions: Default::default(),
             projection_lock: Mutex::new(()),
             input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),
