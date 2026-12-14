@@ -2,6 +2,11 @@ import { useEffect, useState } from "react";
 import { permissionNotice } from "../privacyAuthority";
 import WorkspaceAlerts from "./WorkspaceAlerts";
 
+// A limited preload (for example offline replay) can lack either method.
+// Isolate synchronous bridge errors just like rejected IPC requests.
+async function readPeon() { return window.orkworks.getPeonDisclosure(); }
+async function readTaskmaster() { return window.orkworks.getTaskmasterDisclosure(); }
+
 export default function ProviderPermissionNotice({ onReview }: { onReview: () => void }) {
   const [message, setMessage] = useState<string | null>(null);
   useEffect(() => {
@@ -9,8 +14,8 @@ export default function ProviderPermissionNotice({ onReview }: { onReview: () =>
     async function refresh() {
       const current = ++generation;
       const [peon, taskmaster] = await Promise.allSettled([
-        window.orkworks.getPeonDisclosure(),
-        window.orkworks.getTaskmasterDisclosure(),
+        readPeon(),
+        readTaskmaster(),
       ]);
       if (current === generation) setMessage(permissionNotice(
         peon.status === "fulfilled" ? peon.value : null,

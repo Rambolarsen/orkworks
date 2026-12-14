@@ -167,11 +167,6 @@ export default function PrivacyAuthoritySettings({ settingsRecoveryRequired = fa
       const next = request ? await window.orkworks.mutatePrivacyAuthority(request) : await window.orkworks.getPrivacyAuthority();
       if (generation.current !== current) return;
       setView(next);
-      // Supersede reads started before a mutation or explicit refresh.
-      previewInFlight.current = false;
-      tmPreviewInFlight.current = false;
-      void refreshPreview();
-      void refreshTaskmasterPreview();
       if (request) {
         window.dispatchEvent?.(new Event("orkworks:privacy-authority-changed"));
         setMessage(request.action === "approvePeon"
@@ -193,7 +188,15 @@ export default function PrivacyAuthoritySettings({ settingsRecoveryRequired = fa
             : "Stored authority update not confirmed. Refresh before retrying."
         : "Stored authorizations unavailable. Refresh to retry.");
     } finally {
-      if (generation.current === current) { inFlight.current = false; setBusy(false); }
+      if (generation.current === current) {
+        inFlight.current = false;
+        setBusy(false);
+        // Supersede reads started before a mutation or explicit refresh.
+        previewInFlight.current = false;
+        tmPreviewInFlight.current = false;
+        void refreshPreview();
+        void refreshTaskmasterPreview();
+      }
     }
   }
   async function refreshPreview() {
