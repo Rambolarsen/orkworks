@@ -54,6 +54,8 @@ fn rejected_frame_step(bytes: &[u8]) -> StartupStep {
         _method: String,
         #[serde(rename = "params", default)]
         _params: Option<IgnoredAny>,
+        #[serde(rename = "emittedAtMs", default)]
+        _emitted_at_ms: Option<i64>,
     }
     // Serde also accepts positional arrays for structs. Only objects are envelopes.
     if !bytes.trim_ascii_start().starts_with(b"{") {
@@ -166,19 +168,39 @@ impl<'a> OwnedParentStartupTransport<'a> {
         }
         self.step = InitializeStep::Started;
         tokio::time::timeout(INITIALIZE_TIMEOUT, async {
-            self.send(json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"codex_app_server_daemon","version":"0.0.1"},"capabilities":{"experimentalApi":false}}})).await?;
+            // Suppress the unsolicited status at the source. The first
+            // frame after initialization must still be the startup reply.
+            self.send(json!({
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "clientInfo": {"name": "codex_app_server_daemon", "version": "0.0.1"},
+                    "capabilities": {
+                        "experimentalApi": false,
+                        "optOutNotificationMethods": ["remoteControl/status/changed"]
+                    }
+                }
+            }))
+            .await?;
             self.step = InitializeStep::RequestSent;
             let reply: InitReply = self.receive(None).await?;
             let r = reply.result;
-            if reply.id != 1 || r.codex_home != codex_home || r.platform_os != "macos" || r.platform_family != "unix"
-                || r.user_agent.len() > 512 || !r.user_agent.contains("0.173.0") {
+            if reply.id != 1
+                || r.codex_home != codex_home
+                || r.platform_os != "macos"
+                || r.platform_family != "unix"
+                || r.user_agent.len() > 512
+                || !r.user_agent.contains("0.173.0")
+            {
                 return Err(NativeError::Shape);
             }
             self.step = InitializeStep::ReplyValidated;
             self.send(json!({"method":"initialized"})).await?;
             self.step = InitializeStep::InitializedSent;
             Ok(())
-        }).await.map_err(|_| NativeError::Timeout)?
+        })
+        .await
+        .map_err(|_| NativeError::Timeout)?
     }
 
     /// Pre-initialized model-free peer path retained for the existing tests.

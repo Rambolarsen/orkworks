@@ -16,6 +16,10 @@ if mode=='init' or mode.startswith('init-'):
     initialize=json.loads(sys.stdin.readline())
     assert initialize['id']==1 and initialize['method']=='initialize'
     assert initialize['params']['clientInfo']['name']=='codex_app_server_daemon'
+    assert initialize['params']['capabilities']=={
+        'experimentalApi':False,
+        'optOutNotificationMethods':['remoteControl/status/changed']
+    }
     if mode=='init-delayed':
         import time
         time.sleep(2.25)
@@ -27,6 +31,11 @@ if mode=='init' or mode.startswith('init-'):
     if mode=='init-family':response['result']['platformFamily']='windows'
     if mode=='init-version':response['result']['userAgent']='fixture/0.174.0'
     sys.stdout.write(json.dumps(response)+'\n');sys.stdout.flush()
+    if mode=='init-start-status':
+        # Simulate a server that ignores the opt-out, before the valid reply.
+        status={'installationId':'SECRET_INSTALLATION','serverName':'SECRET_SERVER','status':'disabled','environmentId':None}
+        sys.stdout.write(json.dumps({'method':'remoteControl/status/changed','params':status,'emittedAtMs':1234})+'\n')
+        sys.stdout.flush()
     if mode!='init' and not mode.startswith('init-start-'):sys.stdin.read();sys.exit(0)
     assert json.loads(sys.stdin.readline())=={'method':'initialized'}
 request=json.loads(sys.stdin.readline())
