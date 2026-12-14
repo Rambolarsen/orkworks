@@ -1,0 +1,21 @@
+name: Quarterly privacy review
+
+"on":
+  schedule:
+    - cron: "17 8 14 3,6,9,12 *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  register:
+    name: Review processing deadlines
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Publish review summary and flag outstanding decisions
+        run: python3 -B scripts/privacy_review.py --quarterly

@@ -82,11 +82,57 @@ def review(body, activities, paths):
     return False
 
 
+def quarterly_report(data, today):
+    """Render only validated IDs and dates from the public register."""
+    validate(data)
+    due = []
+    lines = [
+        f"# Processing review for {today}",
+        "",
+        "Open privacy/processing-register.json at the run commit for owners and evidence.",
+        "Keep agreements, personal data and decisions in restricted records.",
+        "",
+        "- Compare actual handlers, fields and destinations with every activity below.",
+        "- Check vendor terms, subprocessors, training use, regions and transfer safeguards.",
+        "- Confirm retention, erasure, backup recovery and rights evidence.",
+        "- Resolve notice and risk changes before activation. Update dates by reviewed PR only.",
+    ]
+    for key, row in sorted(data["reviews"].items()):
+        reviewed = datetime.date.fromisoformat(row["reviewed"])
+        deadline = datetime.date.fromisoformat(row["next"])
+        if reviewed > today:
+            raise ValueError(f"Future review date for {key}")
+        status = "Upcoming"
+        if deadline <= today:
+            due.append(key)
+            status = "Due today" if deadline == today else "Overdue"
+        lines.extend([
+            "", f"## {key} — {status}", "",
+            f"Last inventory review {reviewed} · Next review {deadline}", "",
+            "| Activity | Recipient | Retention policy |", "| --- | --- | --- |",
+        ])
+        for name, activity in sorted(data["activities"].items()):
+            if activity["review"] == key:
+                lines.append(f"| `{name}` | `{activity['recipient']}` | `{activity['retention']}` |")
+    return "\n".join(lines), due
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--pr", action="store_true", help="Check the GitHub pull_request merge event")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--quarterly", action="store_true", help="Report deadlines as of today in UTC")
+    mode.add_argument("--pr", action="store_true", help="Check the GitHub pull_request merge event")
     args = parser.parse_args()
     data = load_register()
+    if args.quarterly:
+        report, due = quarterly_report(data, datetime.datetime.now(datetime.timezone.utc).date())
+        print(report)
+        if os.environ.get("GITHUB_STEP_SUMMARY"):
+            with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+                print(report, file=summary)
+        if due:
+            raise SystemExit("Privacy review due for " + ", ".join(due))
+        return
     validate(data)
     print(f"Validated {len(data['activities'])} processing activities")
     if args.pr:
