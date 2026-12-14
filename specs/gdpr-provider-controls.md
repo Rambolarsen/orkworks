@@ -602,7 +602,9 @@ observations, existing session reads and retention continue.
 
 ## Verified Codex updates on macOS
 
-Proposed for [#3467](https://github.com/Rambolarsen/orkworks/issues/3467).
+[Issue #3467](https://github.com/Rambolarsen/orkworks/issues/3467) is in
+native qualification. See [ADR 0141](../docs/adr/0141-verified-codex-qualification.md)
+for the isolated test procedure.
 The existing exact-path contracts above remain in effect until qualification.
 The goal is to keep a reviewed permission across a routine Codex upgrade
 without letting a different tool inherit access to workspace content.
@@ -730,6 +732,17 @@ equivalence. The package also ships `codex-code-mode-host` and
 `codex-exec-server`. Qualify any required helper under its own product
 requirement and the same release custody, or keep the option unavailable.
 Never search the ambient path to recover a missing helper.
+
+**Release provenance boundary.** In the official Apple silicon packages
+0.177.3 and 0.177.4, the main tool and execution server report their
+respective versions. The code-mode host rejects `--version`. Its signature
+identifies the product but does not independently establish membership in
+the selected release. The native fixture pins the combined contents against
+the two reviewed archives. Those test pins confer no runtime authority.
+Future packages require authenticated release evidence covering the complete
+set of required helpers. A local package manifest or an incidental version
+string in an executable cannot establish that evidence. Qualification must
+also establish resource lookup and actual sandbox behavior before activation.
 
 ## Implementation sequence and review gates
 
