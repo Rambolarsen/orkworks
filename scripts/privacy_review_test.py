@@ -1,13 +1,15 @@
 import copy
+from datetime import date
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 
-from privacy_review import load_register, review, validate, unique_keys
+from privacy_review import quarterly_report, load_register, review, validate, unique_keys
 
 
 class PrivacyReviewTest(unittest.TestCase):
@@ -67,6 +69,55 @@ class PrivacyReviewTest(unittest.TestCase):
                 self.assertEqual(result.returncode, expected, result.stderr)
                 if body is None:
                     self.assertIn("exactly one", result.stderr)
+
+    def test_quarterly_review_deadlines_and_scope(self):
+        for row in self.data["reviews"].values():
+            row.update(reviewed="2026-12-14", next="2027-03-14")
+        original = copy.deepcopy(self.data)
+        for day, label in [(13, "Upcoming"), (14, "Due today"), (15, "Overdue")]:
+            report, due = quarterly_report(self.data, date(2027, 3, day))
+            self.assertEqual(bool(due), day >= 14)
+            self.assertIn(label, report)
+            for key in self.ids:
+                self.assertIn(f"`{key}`", report)
+        self.assertEqual(self.data, original)
+
+    def test_due_cli_publishes_summary_before_failing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "scripts").mkdir()
+            (root / "privacy").mkdir()
+            script = root / "scripts/privacy_review.py"
+            shutil.copyfile(Path(__file__).with_name(script.name), script)
+            (root / "source.md").write_text("Synthetic evidence")
+            for activity in self.ids.values():
+                activity["evidence"] = "source.md"
+            for row in self.data["reviews"].values():
+                row.update(reviewed="2000-01-01", next="2000-04-01")
+            register = root / "privacy/processing-register.json"
+            register.write_text(json.dumps(self.data))
+            summary = root / "summary.md"
+            result = subprocess.run(
+                [sys.executable, "-B", script, "--quarterly"],
+                env=dict(os.environ, GITHUB_STEP_SUMMARY=str(summary)),
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("Privacy review due for", result.stderr)
+            self.assertIn("Overdue", summary.read_text(encoding="utf-8"))
+            self.assertEqual(summary.read_text(encoding="utf-8"), result.stdout)
+            self.assertEqual(json.loads(register.read_text()), self.data)
+
+    def test_mixed_deadlines_and_future_review(self):
+        for row in self.data["reviews"].values():
+            row.update(reviewed="2026-12-14", next="2027-06-14")
+        self.data["reviews"]["handoff"]["next"] = "2027-03-14"
+        report, due = quarterly_report(self.data, date(2027, 3, 14))
+        self.assertEqual(due, ["handoff"])
+        self.assertIn("subprocessors", report)
+        self.data["reviews"]["handoff"]["reviewed"] = "2027-03-13"
+        with self.assertRaises(ValueError):
+            quarterly_report(self.data, date(2027, 3, 12))
 
     def test_duplicate_ids(self):
         with self.assertRaises(ValueError):

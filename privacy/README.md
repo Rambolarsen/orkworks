@@ -41,8 +41,7 @@ diverge. Record the minimum fields required, justification, access and
 recovery route. Link a repository Markdown file that describes the flow.
 Preserve retired IDs while copies or obligations remain.
 
-Review dates describe this source inventory and a proposed quarterly
-follow-up. Owner roles are routing suggestions pending confirmation.
+Review dates describe the source inventory and its quarterly follow-up. Owner roles are routing suggestions pending confirmation.
 Unknown regions, vendor terms, lawful bases, retention and deletion coverage
 remain open decisions. Keep personal data, credentials, agreements and
 assessment records outside the repository.
@@ -54,6 +53,27 @@ Record the decision privately and update the sanitized entry. Verify
 [local rights procedures](../docs/user/privacy-requests.md) and the
 [release matrix](https://github.com/Rambolarsen/orkworks/issues/2171)
 separately before activation.
+
+## Quarterly review
+
+[Quarterly privacy review](https://github.com/Rambolarsen/orkworks/actions/workflows/quarterly-privacy.yml)
+runs on March 14, June 14, September 14 and December 14 at 08:17 UTC.
+Use **Run workflow** on main after a material change or to recheck a decision.
+For a local preview run `python3 -B scripts/privacy_review.py --quarterly`.
+
+Open the run summary for activities grouped by review ID, recipient and
+retention policy. A deadline on or before the UTC run date fails the job
+after publishing the summary. Invalid inventory entries or future review
+dates stop the report. This job runs separately from required PR checks.
+A green run only confirms register validity and dates.
+
+The operator compares each group with the deployed services and restricted
+records. Verify vendor terms, subprocessors, transfers, retention and rights
+handling. Record the decision and unresolved risks privately. Update the
+sanitized evidence, `reviewed` and `next` in a PR after completing the review.
+Keep unresolved groups due. Arrange earlier reviews separately if deadlines
+fall between runs. Check Actions notifications for failures and use the manual
+run if a scheduled review was missed.
 
 ## Local checks
 
