@@ -2,6 +2,7 @@
 //! qualified connection may construct these rows, after proving complete
 //! manifest membership, unique keys (including tombstones), source codecs,
 //! and original reservation ownership. There is no production constructor.
+mod accounting;
 mod discovery;
 mod ledger;
 #[cfg(test)]
@@ -32,9 +33,7 @@ pub(crate) struct ResearchPreparation {
     workspace_id: String,
     command: String,
     manifest: Vec<u8>,
-    // Independently validated changes from the other effect owners.
-    // Never fill this from the retained manifest being checked.
-    peer_changes: Vec<Value>,
+    retained_usage: Option<accounting::RetainedUsage>,
     history: ledger::SharedHistory,
     summary_usage: prepared::SummaryUsage,
     inventory: Option<discovery::Inventory>,
@@ -263,7 +262,7 @@ mod tests {
         let commit = &r["originalCommand"]["commit"];
         let mut row = ResearchPreparation {
             manifest: Vec::new(),
-            peer_changes: Vec::new(),
+            retained_usage: None,
             history: Default::default(),
             summary_usage: prepared::SummaryUsage {
                 predecessor: packet["authorization"]["body"]["intent"]["expectedCommit"].clone(),
