@@ -1,5 +1,9 @@
 //! Live summary transport for the workspace runtime inventory.
 
+mod updates;
+#[allow(unused_imports)] // The connection owner will use this after qualification.
+pub(crate) use updates::SessionUpdateSource;
+
 use crate::{
     session_application::sql_writes::{
         live_read::{LivePhase, LiveSession},
@@ -29,27 +33,45 @@ struct LiveResponse {
     rows: Vec<LiveRow>,
 }
 
-fn encode_rows(summaries: Vec<Summary>, sessions: &[LiveSession]) -> Result<Vec<u8>, StoreError> {
-    let count = sessions.len();
-    if summaries.len() != count {
+fn live_rows(
+    summaries: Vec<Summary>,
+    sessions: &[LiveSession],
+) -> Result<Vec<LiveRow>, StoreError> {
+    if summaries.len() != sessions.len() {
         return Err(StoreError::Conflict);
     }
-    let mut encoded_len = br#"{"rows":[]}"#.len() + count.saturating_sub(1);
-    let mut rows = Vec::new();
-    for (summary, captured) in summaries.into_iter().zip(sessions) {
-        if summary.id != captured.id || summary.created_at != captured.created_at {
-            return Err(StoreError::Conflict);
-        }
-        let row = LiveRow {
-            summary,
-            lifecycle_phase: captured.phase,
-        };
-        let row_len = serde_json::to_vec(&row)?.len();
-        if row_len > SESSION_SUMMARY_MAX_BYTES {
-            return Err(StoreError::TooLarge);
-        }
-        encoded_len += row_len;
-        rows.push(row);
+    summaries
+        .into_iter()
+        .zip(sessions)
+        .map(|(summary, captured)| {
+            if summary.id != captured.id || summary.created_at != captured.created_at {
+                return Err(StoreError::Conflict);
+            }
+            Ok(LiveRow {
+                summary,
+                lifecycle_phase: captured.phase,
+            })
+        })
+        .collect()
+}
+
+fn encode_row(row: &LiveRow) -> Result<Vec<u8>, StoreError> {
+    let bytes = serde_json::to_vec(row)?;
+    if bytes.len() > SESSION_SUMMARY_MAX_BYTES {
+        return Err(StoreError::TooLarge);
+    }
+    Ok(bytes)
+}
+
+fn encode_rows(
+    summaries: Vec<Summary>,
+    sessions: &[LiveSession],
+    _: i64,
+) -> Result<Vec<u8>, StoreError> {
+    let mut rows = live_rows(summaries, sessions)?;
+    let mut encoded_len = br#"{"rows":[]}"#.len() + rows.len().saturating_sub(1);
+    for row in &rows {
+        encoded_len += encode_row(row)?.len();
     }
     rows.sort_unstable_by(|a, b| {
         b.summary
@@ -57,6 +79,10 @@ fn encode_rows(summaries: Vec<Summary>, sessions: &[LiveSession]) -> Result<Vec<
             .cmp(&a.summary.recency)
             .then_with(|| b.summary.id.cmp(&a.summary.id))
     });
+    encode_bounded(&LiveResponse { rows }, encoded_len)
+}
+
+fn encode_bounded(value: &impl Serialize, encoded_len: usize) -> Result<Vec<u8>, StoreError> {
     if encoded_len > LIVE_RESPONSE_MAX_BYTES {
         return Err(StoreError::TooLarge);
     }
@@ -64,13 +90,16 @@ fn encode_rows(summaries: Vec<Summary>, sessions: &[LiveSession]) -> Result<Vec<
     bytes
         .try_reserve_exact(encoded_len)
         .map_err(|_| StoreError::TooLarge)?;
-    serde_json::to_writer(&mut bytes, &LiveResponse { rows })?;
+    serde_json::to_writer(&mut bytes, value)?;
     Ok(bytes)
 }
 
 pub(crate) async fn list_live(read: Option<Extension<Arc<SessionWrites>>>) -> Response {
     let result = match read {
-        Some(Extension(owner)) => owner.encode_live(encode_rows).await.map(Bytes::from_owner),
+        Some(Extension(owner)) => owner
+            .encode_live([], encode_rows)
+            .await
+            .map(Bytes::from_owner),
         None => Err(StoreError::Unavailable),
     };
     match result {

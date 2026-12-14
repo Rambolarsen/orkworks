@@ -36,7 +36,7 @@ pub(crate) struct LiveSession {
     pub(crate) id: String,
     pub(crate) created_at: String,
     pub(crate) phase: LivePhase,
-    runtime: RuntimeIdentity,
+    pub(crate) runtime: RuntimeIdentity,
 }
 
 impl LiveSession {
@@ -54,9 +54,10 @@ impl LiveSession {
 }
 
 impl SessionWrites {
-    pub(crate) async fn encode_live(
+    pub(crate) async fn encode_live<'a>(
         &self,
-        encode: impl FnOnce(Vec<Summary>, &[LiveSession]) -> Result<Vec<u8>, StoreError>,
+        previous_ids: impl IntoIterator<Item = &'a str>,
+        encode: impl FnOnce(Vec<Summary>, &[LiveSession], i64) -> Result<Vec<u8>, StoreError>,
     ) -> Result<LiveResponseBytes, StoreError> {
         let captured = self.with_live_handles(|handles, lease| {
             let ids = handles.live_ids();
@@ -84,10 +85,23 @@ impl SessionWrites {
                 .collect::<Result<Vec<_>, StoreError>>()
         })?;
 
+        // Capture follows the sorted inventory. Reserve removal bytes only
+        // for IDs absent from this very read, after releasing the registry lock.
+        let removal_bytes = previous_ids
+            .into_iter()
+            .filter(|id| {
+                captured
+                    .binary_search_by(|session| session.id.as_str().cmp(id))
+                    .is_err()
+            })
+            .map(|id| id.len() + 3) // ASCII ID, JSON quotes and separator
+            .sum();
         let ids = captured.iter().map(|session| session.id.clone()).collect();
         let body = self
             .store
-            .encode_live(ids, |summaries| encode(summaries, &captured))
+            .encode_live(ids, removal_bytes, |summaries, history_generation| {
+                encode(summaries, &captured, history_generation)
+            })
             .await?;
 
         self.with_live_handles(|handles, lease| {
