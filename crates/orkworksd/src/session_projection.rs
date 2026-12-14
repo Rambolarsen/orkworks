@@ -2330,7 +2330,7 @@ fn write_back_session_capacity_handle(
 }
 
 fn write_back_capacity_observations(
-    sessions: &mut HashMap<String, crate::SessionHandle>,
+    sessions: &mut crate::session_registry::SessionRegistry,
     infos: &[SessionInfo],
     input_guards: &HashMap<String, tokio::sync::OwnedMutexGuard<()>>,
     ctx: &CapacityWriteBackContext<'_>,
@@ -2369,7 +2369,7 @@ fn apply_refreshed_capacity_evidence(
 }
 
 fn advance_pending_capacity_visibility(
-    sessions: &mut HashMap<String, crate::SessionHandle>,
+    sessions: &mut crate::session_registry::SessionRegistry,
     pending_transitions: &[(String, bool)],
     write_back_snapshot_ids: &HashSet<String>,
 ) {

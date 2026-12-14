@@ -3649,7 +3649,7 @@ mod tests {
         std::fs::create_dir_all(orkworks.join("sessions")).unwrap();
         std::fs::create_dir_all(orkworks.join("events")).unwrap();
         let state = Arc::new(crate::AppState {
-            sessions: Mutex::new(HashMap::new()),
+            sessions: Default::default(),
             projection_lock: Mutex::new(()),
             input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),
@@ -5617,7 +5617,7 @@ mod tests {
     #[test]
     fn mark_usage_limit_recheck_on_input_sets_origin_once() {
         let state = Arc::new(crate::AppState {
-            sessions: std::sync::Mutex::new(std::collections::HashMap::new()),
+            sessions: Default::default(),
             projection_lock: std::sync::Mutex::new(()),
             input_fence_metrics: Default::default(),
             prompt_transition_lock: std::sync::Mutex::new(()),
@@ -5729,7 +5729,7 @@ mod tests {
     #[tokio::test]
     async fn set_session_status_updates_registry() {
         let state = Arc::new(crate::AppState {
-            sessions: std::sync::Mutex::new(std::collections::HashMap::new()),
+            sessions: Default::default(),
             projection_lock: std::sync::Mutex::new(()),
             input_fence_metrics: Default::default(),
             prompt_transition_lock: std::sync::Mutex::new(()),
@@ -6092,7 +6092,7 @@ mod tests {
     #[tokio::test]
     async fn set_session_status_seeds_peon_last_output_when_session_enters_running() {
         let state = Arc::new(crate::AppState {
-            sessions: std::sync::Mutex::new(std::collections::HashMap::new()),
+            sessions: Default::default(),
             projection_lock: std::sync::Mutex::new(()),
             input_fence_metrics: Default::default(),
             prompt_transition_lock: std::sync::Mutex::new(()),
@@ -6162,7 +6162,7 @@ mod tests {
     #[tokio::test]
     async fn set_session_status_running_does_not_reset_existing_peon_last_output() {
         let state = Arc::new(crate::AppState {
-            sessions: std::sync::Mutex::new(std::collections::HashMap::new()),
+            sessions: Default::default(),
             projection_lock: std::sync::Mutex::new(()),
             input_fence_metrics: Default::default(),
             prompt_transition_lock: std::sync::Mutex::new(()),
@@ -6236,7 +6236,7 @@ mod tests {
     #[tokio::test]
     async fn terminal_status_exit_paths_should_transition_through_ending_lifecycle() {
         let state = Arc::new(crate::AppState {
-            sessions: std::sync::Mutex::new(std::collections::HashMap::new()),
+            sessions: Default::default(),
             projection_lock: std::sync::Mutex::new(()),
             input_fence_metrics: Default::default(),
             prompt_transition_lock: std::sync::Mutex::new(()),
@@ -6311,7 +6311,7 @@ mod tests {
         std::fs::create_dir_all(orkworks.join("events")).unwrap();
 
         let state = Arc::new(crate::AppState {
-            sessions: Mutex::new(HashMap::new()),
+            sessions: Default::default(),
             projection_lock: Mutex::new(()),
             input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),
@@ -6473,7 +6473,7 @@ mod tests {
         std::fs::create_dir_all(orkworks.join("events")).unwrap();
 
         let state = Arc::new(crate::AppState {
-            sessions: Mutex::new(HashMap::new()),
+            sessions: Default::default(),
             projection_lock: Mutex::new(()),
             input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),
@@ -6671,7 +6671,7 @@ mod tests {
         config.final_scan_timeout_secs = 0;
 
         let state = Arc::new(crate::AppState {
-            sessions: Mutex::new(HashMap::new()),
+            sessions: Default::default(),
             projection_lock: Mutex::new(()),
             input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),
@@ -6918,7 +6918,7 @@ mod tests {
         );
 
         let state = Arc::new(crate::AppState {
-            sessions: Mutex::new(HashMap::new()),
+            sessions: Default::default(),
             projection_lock: Mutex::new(()),
             input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),

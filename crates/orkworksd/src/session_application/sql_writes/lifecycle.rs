@@ -173,7 +173,9 @@ impl SessionWrites {
         {
             return Ok(None);
         }
-        Ok(Some(apply(ws, h)))
+        let result = apply(ws, h);
+        sessions.refresh_live_membership(id);
+        Ok(Some(result))
     }
     fn lifecycle_current<T>(
         &self,
@@ -198,7 +200,9 @@ impl SessionWrites {
         {
             return None;
         }
-        Some(apply(ws, h))
+        let result = apply(ws, h);
+        sessions.refresh_live_membership(id);
+        Some(result)
     }
     /// Metadata only: does not request process exit, persist replay size, append events or spawn.
     pub(crate) async fn lifecycle(

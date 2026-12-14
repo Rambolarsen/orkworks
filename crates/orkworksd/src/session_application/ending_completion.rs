@@ -344,6 +344,7 @@ impl SessionApplication {
                 final_snapshot.value,
                 now,
             );
+            sessions.refresh_live_membership(id);
             outcome.published = true;
         }
         outcome

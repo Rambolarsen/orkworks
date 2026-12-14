@@ -1,4 +1,4 @@
-//! Live summary transport for IDs supplied by the workspace's runtime inventory.
+//! Live summary transport for the workspace runtime inventory.
 
 use crate::{
     session_application::sql_writes::{
@@ -15,11 +15,6 @@ use axum::{
 };
 use serde::Serialize;
 use std::sync::Arc;
-
-pub(crate) struct LiveRead {
-    pub(crate) owner: Arc<SessionWrites>,
-    pub(crate) ids: Vec<String>,
-}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -73,13 +68,9 @@ fn encode_rows(summaries: Vec<Summary>, sessions: &[LiveSession]) -> Result<Vec<
     Ok(bytes)
 }
 
-pub(crate) async fn list_live(read: Option<Extension<Arc<LiveRead>>>) -> Response {
+pub(crate) async fn list_live(read: Option<Extension<Arc<SessionWrites>>>) -> Response {
     let result = match read {
-        Some(Extension(read)) => read
-            .owner
-            .encode_live(&read.ids, encode_rows)
-            .await
-            .map(Bytes::from_owner),
+        Some(Extension(owner)) => owner.encode_live(encode_rows).await.map(Bytes::from_owner),
         None => Err(StoreError::Unavailable),
     };
     match result {
