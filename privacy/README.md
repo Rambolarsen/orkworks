@@ -7,6 +7,11 @@ and the linked repository evidence. It covers source at b561dede, including
 dormant paths and proposed operations identified in the trigger field.
 No entry qualifies an installer, approves a vendor or establishes a legal basis.
 
+Use the [recipient assessment](recipient-assessment.md) to identify vendor
+terms, subprocessor notice deadlines and outstanding deployment evidence
+for each external route. Act on notices when received, even between scheduled
+reviews.
+
 ## On each pull request to main
 
 Include exactly one standalone declaration in the description. For example,
