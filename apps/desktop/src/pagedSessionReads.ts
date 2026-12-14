@@ -10,28 +10,40 @@ export type SessionReadEvent =
   | { source: "rest"; live: readonly LiveSummary[]; history: HistoryPage }
   | { source: "unavailable" };
 
-interface Options {
-  binding: { backendUrl: string; workspaceIdentity: string; sessionReadProtocol?: unknown };
+export interface SessionReadBinding {
+  backendUrl: string;
+  workspaceIdentity: string;
+  sessionReadProtocol?: unknown;
+}
+
+export interface PagedSessionReadOptions {
+  binding: SessionReadBinding;
   onEvent(event: SessionReadEvent): void;
   createSocket?: (url: string) => WebSocket;
   fetch?: typeof backendFetch;
   scheduler?: PollScheduler;
 }
 
-/** One renderer subscription to a negotiated workspace opening.
- * The caller disposes it before switching or reopening the workspace.
- */
-export function startPagedSessionReads(options: Options): { dispose(): void } | null {
-  const { backendUrl, workspaceIdentity, sessionReadProtocol } = options.binding;
+export function negotiatedSessionReadBase(binding: SessionReadBinding): URL | null {
+  const { backendUrl, workspaceIdentity, sessionReadProtocol } = binding;
   if (sessionReadProtocol !== SESSION_READ_PROTOCOL || !workspaceIdentity) return null;
   const base = URL.parse(backendUrl);
   if (!base || base.username || base.password
     || (base.protocol !== "http:" && base.protocol !== "https:")
     || !["127.0.0.1", "localhost", "[::1]"].includes(base.hostname)) return null;
+  return base;
+}
+
+/** One renderer subscription to a negotiated workspace opening.
+ * The caller disposes it before switching or reopening the workspace.
+ */
+export function startPagedSessionReads(options: PagedSessionReadOptions): { dispose(): void } | null {
+  const base = negotiatedSessionReadBase(options.binding);
+  if (!base) return null;
 
   const socketUrl = new URL("/workspace/updates", base);
   socketUrl.protocol = base.protocol === "https:" ? "wss:" : "ws:";
-  socketUrl.searchParams.set("workspace", workspaceIdentity);
+  socketUrl.searchParams.set("workspace", options.binding.workspaceIdentity);
   socketUrl.searchParams.set("sessionReadProtocol", String(SESSION_READ_PROTOCOL));
   const liveUrl = new URL("/sessions/live", base).href;
   const historyUrl = new URL("/sessions/history", base);
@@ -46,8 +58,9 @@ export function startPagedSessionReads(options: Options): { dispose(): void } | 
   let retry: unknown, handshake: unknown;
 
   function stopFallback(): void {
-    fallback?.stop();
+    const retired = fallback;
     fallback = null;
+    retired?.stop();
   }
 
   function retireSocket(): void {
@@ -63,6 +76,11 @@ export function startPagedSessionReads(options: Options): { dispose(): void } | 
 
   async function readFallback(signal: AbortSignal): Promise<void> {
     const init = { signal, redirect: "error" as const };
+    function onAbort(): void {
+      // Retirement clears fallback before stopping it. An active abort is the poll deadline.
+      if (!disposed && fallback) options.onEvent({ source: "unavailable" });
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
     try {
       const live = decodeLiveResponse(await readSessionJson(await request(liveUrl, init), LIVE_BYTES));
       if (disposed || signal.aborted) return;
@@ -70,16 +88,20 @@ export function startPagedSessionReads(options: Options): { dispose(): void } | 
       if (!disposed && !signal.aborted) options.onEvent({ source: "rest", live, history });
     } catch {
       if (!disposed && !signal.aborted) options.onEvent({ source: "unavailable" });
+    } finally {
+      signal.removeEventListener("abort", onAbort);
     }
   }
 
   function fail(candidate: WebSocket | null): void {
     if (disposed || candidate !== socket) return;
     retireSocket();
-    if (!fallback) fallback = startAbortablePolling(readFallback, 2_000, 10_000, scheduler);
+    const needsFallback = fallback === null;
+    if (needsFallback) fallback = startAbortablePolling(readFallback, 2_000, 10_000, scheduler);
     const delay = Math.min(30_000, 1_000 * 2 ** Math.min(failures++, 5));
     retry = scheduler.set(connect, delay);
-    options.onEvent({ source: "unavailable" });
+    // Reconnect attempts cannot revoke a healthy bounded REST fallback.
+    if (needsFallback) options.onEvent({ source: "unavailable" });
   }
 
   function connect(): void {
