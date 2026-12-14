@@ -1,7 +1,9 @@
 # Privacy operations and incident response
 
 Proposed operating procedure · 14 December 2026 · [#2177](https://github.com/Rambolarsen/orkworks/issues/2177).
-Assignments and channels await operator confirmation. This document contains
+The project owner initially leads requests, incident response and vendor review.
+The legal operator and country remain undecided. No monitored private intake
+channel has been designated. This document contains
 only public instructions and fictional exercises. Keep real cases, names of
 on-call staff, vendor agreements and evidence in restricted storage.
 
@@ -15,7 +17,8 @@ on-call staff, vendor agreements and evidence in restricted storage.
 | Vendor lead | Act on [recipient notices](recipient-assessment.md#act-on-vendor-notices-immediately) and quarterly reviews | Tested subscriptions, contract deadlines and authority to suspend transfers |
 | Release owner | Tie claims to shipped configurations and retain the evidence | Signed build identifiers, test matrix and approval record |
 
-One person may hold multiple roles. Record acceptance and cover for absence.
+The initial assignment does not establish the legal controller or appoint a
+data protection officer. Record backup coverage and the release owner separately.
 Before publishing a route, test receipt and reply with a synthetic reference,
 verify only intended responders have access and exercise escalation when the
 primary is unavailable. Check both directions for unwanted public forwarding.
@@ -98,7 +101,7 @@ authority submission or external communication was used.
   or availability changes.
 
 The exercises cover decisions and elapsed time. Operational readiness still
-requires the named responders, tested private escalation and operator review.
+requires backup coverage, tested private escalation and operator review.
 
 ## Before publishing
 

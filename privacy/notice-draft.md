@@ -64,8 +64,9 @@ lawful processing. You can complain to a supervisory authority, including
 where you live, work or believe an infringement happened.
 
 For workspace data, contact the responsible workspace operator. For project
-services, **the private request route is pending verification**. Describe
-the service, approximate date and help you need. You do not need to send a
-whole workspace. The responsible controller may need to verify your identity
+services, **there is currently no designated private request channel**.
+Do not send personal details through a public issue. Once a private contact
+is available, describe the service, approximate date and help you need. You
+do not need to send a whole workspace. The responsible controller may need to verify your identity
 and protect other people's information. For provider copies, the provider or
 its customer may need to act separately.

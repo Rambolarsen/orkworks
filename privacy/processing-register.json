@@ -21,7 +21,7 @@
       "region": "Worldwide public access"
     },
     "operator": {
-      "destination": "Restricted operator channel, provider unconfirmed",
+      "destination": "Planned private operator channel, none designated",
       "region": "Pending channel selection"
     }
   },
@@ -89,7 +89,7 @@
       "next": "2027-03-14"
     },
     "service": {
-      "owner": "Project operator, assignment pending",
+      "owner": "Project owner for requests, incidents and vendor review. Legal operator undecided",
       "role": "Assess operator and vendor roles per purpose",
       "basis": "Document necessity and lawful basis before release",
       "rights": "Verify private contact and recipient handoff under #2177",
