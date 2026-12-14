@@ -856,7 +856,7 @@ fn preview_taskmaster_with_runtime(
         (None, Some(_)) => return Err(Error::Conflict),
         (None, None) => return Err(Error::Unavailable),
     };
-    let preview = serde_json::to_value(TaskmasterDisclosurePreview {
+    let mut preview = serde_json::to_value(TaskmasterDisclosurePreview {
         state: "preview-only",
         dispatch_integration: "active",
         workspace,
@@ -866,6 +866,15 @@ fn preview_taskmaster_with_runtime(
             .map(TaskmasterPurposeDisclosure::from_route),
     })
     .map_err(|_| Error::Invalid)?;
+    let store = state.providers.privacy_authority();
+    for (field, route) in [
+        ("manualAuthorization", &manual),
+        ("backgroundAuthorization", &background),
+    ] {
+        if let Some(route) = route {
+            preview[field] = super::preview_status(store.as_deref(), &route.binding()?).into();
+        }
+    }
     if let Some(route) = &manual {
         route.revalidate(state, runtime)?;
     }

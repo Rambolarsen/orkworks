@@ -419,6 +419,15 @@ metadata via a non-error `role="status"` notice (`peonPrivacyBlockedNotice`)
 that opens Settings -> Model providers directly for review/approval or recovery.
 Live Peon enforcement is now active (`dispatchIntegration: "active"`).
 
+As specified in [ADR 0139](../docs/adr/0139-provider-authorization-status.md),
+the read-only previews include informational status for each available purpose
+(`authorization` for Peon, `manualAuthorization` and `backgroundAuthorization`
+for Taskmaster). An exact binding is `authorized`, a different binding for
+the same workspace identity and purpose is `changed`, and absence is
+`missing`. A failed authority check is `unavailable`. Older responses without
+status cannot establish permission. The desktop groups changed or missing
+permissions in a workspace notice. Preview status never authorizes dispatch.
+
 The read-only desktop-main Peon disclosure preview derives the current
 retained workspace and exact applied/saved qualified Peon route (direct Ollama
 HTTP with canonical origin endpoint, or resolved CLI provider with

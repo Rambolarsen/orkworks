@@ -8,6 +8,7 @@ import WorkspaceHookNotice from "./components/WorkspaceHookNotice";
 import { useShellPreferences } from "./useShellPreferences";
 import NewSessionDialog from "./components/NewSessionDialog";
 import FixWithAiDialog from "./components/FixWithAiDialog";
+import ProviderPermissionNotice from "./components/ProviderPermissionNotice";
 import SettingsModal from "./components/SettingsModal";
 import ModalBackdrop from "./components/ModalBackdrop";
 import type { SettingsSection } from "./components/SettingsModal";
@@ -857,6 +858,9 @@ function App() {
           settingsOpen={settingsOpen}
           onOpenSettings={() => void openSettings("tools")}
         />
+      )}
+      {workspace && backendStatus === "connected" && sessionAdmissionEnabled && !isSwitchingWorkspace && !settingsOpen && (
+        <ProviderPermissionNotice key={shellNavigation.workspaceGeneration} onReview={() => void openSettings("providers")} />
       )}
       {!showWorkspacePicker && <ShellPreferencesNotice migrationNotice={shellMigrationNotice} needsRebuild={shellNeedsRebuild}
         dismissMigrationNotice={dismissMigrationNotice} onCommand={requestShellCommand} />}

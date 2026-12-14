@@ -81,17 +81,23 @@ menu keyboard shortcuts remain available while it is hidden.
 5. To enable AI observation, configure a model provider and Peon selection in
    Settings. Check that the provider works before relying on its summaries.
 
-Current source builds can block a changed Peon selection when removing its
-stored provider authority does not complete. Inspect **Model providers →
-Privacy & Authority**, resolve the reported recovery or revocation issue,
-then retry the selection change. This is preparation for provider privacy
-enforcement, not a claim that live dispatch is already gated; published
-installers may differ.
+In current source builds, open **Settings → Model providers → Workspace
+permissions**. Check the workspace and Peon model. Choose **Review Peon
+disclosure for approval**, read what Peon can send, then choose **Confirm
+Peon approval** if you agree. **Authorized** means the permission matches
+the current setup. It does not confirm that a model request succeeded.
+
+If a coding tool update changes the executable path, choose **Review
+permissions** in the workspace notice and review the affected uses again.
+You can approve Peon independently of Taskmaster. There is no need to revoke
+all grants first. If a selection change is blocked by a failed revocation,
+resolve the reported issue and retry the change. Published installers may
+show different controls.
 
 Current source builds also leave missing, invalid, backup or migrated settings
 pending until Peon authority is durably revoked. Open a workspace to finish
 recovery; desktop preference writes and Peon approval are paused while it is
-pending. If it fails, inspect **Model providers → Privacy & Authority**, resolve
+pending. If it fails, inspect **Model providers → Workspace permissions**, resolve
 the authority issue, and choose **Retry settings recovery**. If the settings
 file is recovered but syncing the provider fails, retry remains available and
 only Peon provider changes and approval remain paused. Recovered settings do
@@ -121,7 +127,7 @@ from immediate actions and displays pending, saved, or failed outcomes:
 - **Model providers**: verification discovers available Peon models; **Apply**
   tests and applies the selection, and **Save** persists that matching applied
   selection. Changing the selection or refreshing models requires a fresh
-  Apply. Privacy & Authority actions have their own controls.
+  Apply. Workspace permissions actions have their own controls.
 - **Recommendations** and **Hotkeys**: use their own Save buttons.
 - **Appearance**, **Notifications**, and **Debug & diagnostics**: changes save
   immediately; Session retention day values save when you leave their fields,

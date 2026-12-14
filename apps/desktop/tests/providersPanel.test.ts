@@ -17,7 +17,7 @@ test("SettingsModal mounts PrivacyAuthoritySettings inside Model providers inste
   assert.doesNotMatch(recSection, /<PrivacyAuthoritySettings/);
   const providersBlocks = source.match(/activeSection === "providers"[\s\S]{0,12000}/g) ?? [];
   assert.ok(providersBlocks.some((block) => /<PrivacyAuthoritySettings/.test(block)), "expected PrivacyAuthoritySettings inside providers section");
-  assert.match(source, /Model providers → Privacy & Authority/);
+  assert.match(source, /Model providers → Workspace permissions/);
 });
 
 test("SettingsModal mounts a per-harness command path control for command-template tools", () => {

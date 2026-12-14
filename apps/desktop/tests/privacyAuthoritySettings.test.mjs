@@ -666,3 +666,57 @@ test("taskmaster CLI disclosure preview and review render direct read-only inspe
   assert.match(reviewText, /Managed by CLI tool/i);
   assert.match(reviewText, /read-only direct workspace inspection/i);
 });
+
+test("current permissions precede stored grants and refresh after approval", async t => {
+  const f = await fixture(t, stored, false, null,
+    {preview:{...peonPreview, authorization:"changed"}}, {},
+    {preview:{...taskmasterPreview, manualAuthorization:"authorized", backgroundAuthorization:"missing"}});
+  const page = text(f.render());
+  assert.match(page, /Review changed setup/);
+  assert.match(page, /Approval needed/);
+  assert.ok(page.indexOf("Review changed setup") < page.indexOf("/example"));
+  assert.ok(nodes(f.render()).some(n => n.type === "details" && text(n).includes("/example") && !n.props.open));
+  await f.click("Review Peon disclosure for approval");
+  f.setPreview({...peonPreview, authorization:"authorized"});
+  await f.click("Confirm Peon approval");
+  assert.doesNotMatch(text(f.render()), /Review changed setup/);
+  assert.equal(f.previewCalls.length, 2);
+});
+
+test("permission notice ignores stale focus and unmounted workspace checks", async t => {
+  const bundle = await build({
+    entryPoints: [fileURLToPath(new URL("../src/components/ProviderPermissionNotice.tsx", import.meta.url))],
+    bundle: true, write: false, platform: "node", format: "cjs", packages: "external",
+  });
+  const previous = globalThis.window;
+  t.after(() => { globalThis.window = previous; });
+  const pending = [];
+  const listeners = new EventTarget();
+  globalThis.window = Object.assign(listeners, {orkworks: {
+    getPeonDisclosure: () => new Promise(resolve => pending.push(resolve)),
+    getTaskmasterDisclosure: async () => { throw Error("unavailable"); },
+  }});
+  const updates = [];
+  let cleanup;
+  const hooks = {
+    ...React,
+    useState: () => [null, value => updates.push(value)],
+    useEffect: fn => { cleanup = fn(); },
+  };
+  const mod = {exports:{}};
+  new Function("require", "module", "exports", bundle.outputFiles[0].text)(
+    id => id === "react" ? hooks : require(id), mod, mod.exports);
+  mod.exports.default({onReview() {}});
+  listeners.dispatchEvent(new Event("focus"));
+  pending[1]({...peonPreview, authorization:"changed"});
+  await new Promise(setImmediate);
+  pending[0]({...peonPreview, authorization:"authorized"});
+  await new Promise(setImmediate);
+  listeners.dispatchEvent(new Event("focus"));
+  cleanup();
+  pending[2]({...peonPreview, authorization:"authorized"});
+  listeners.dispatchEvent(new Event("focus"));
+  await new Promise(setImmediate);
+  assert.equal(pending.length, 3);
+  assert.deepEqual(updates, ["Provider approval needed for Peon."]);
+});
