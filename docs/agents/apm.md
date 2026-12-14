@@ -445,6 +445,7 @@ Skill creation guidance (`writing-skills`) is supplied by the APM-pinned `obra/s
 | `working-on-recommendation` | Resolves a Taskmaster recommendation, scopes the work, and reports verified completion |
 | `reviewing-plans` | Delivery complexity assessment and scope, simplicity, clarity, and verification checks before plan handoff |
 | `reviewing-maintainability` | On-demand diff review for needless indirection, complexity, dependencies, and recurring fixes |
+| `diagnosing-harness-upgrades` | Isolates executable, capability and approval changes after a coding tool update |
 | `troubleshooting-github-connectivity` | Separates stale RTK output, network failures, and GitHub authentication errors |
 | `clean-ddd-hexagonal` | Backend domain and dependency boundary decisions; not routine CRUD |
 | `surfacing-blind-spots` | Planning checkpoint, end-of-session self-critique, and quality-improvement audit for investigated quality risks |

@@ -1,0 +1,201 @@
+use super::quota::{account_scope, fetch_windows, quota_windows, QuotaWindow};
+use serde_json::{json, Value};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+fn account(workspace: &str, origin: &str) -> Value {
+    json!({
+        "account": {"type": "chatgpt", "email": "private@example.test"},
+        "workspaceRouting": {"chatgptAccountId": workspace, "backendOrigin": origin}
+    })
+}
+
+fn sessions(workspace: &str) -> Value {
+    json!({
+        "activeSessionId": "login-a",
+        "sessions": [
+            {"sessionId": "login-b", "isActive": false, "selectedWorkspaceAccountId": workspace},
+            {"sessionId": "login-a", "isActive": true, "selectedWorkspaceAccountId": workspace}
+        ]
+    })
+}
+
+fn limits() -> Value {
+    json!({
+        "rateLimits": {"limitId": "codex", "primary": {"usedPercent": 90}},
+        "rateLimitsByLimitId": {
+            "codex": {
+                "limitId": "codex",
+                "primary": {"usedPercent": 25, "windowDurationMins": 300, "resetsAt": 1800000000},
+                "secondary": {"usedPercent": 100, "windowDurationMins": 10080}
+            },
+            "other": {"limitId": "unrelated", "primary": {"usedPercent": 50}},
+            "invalid": {"limitId": "invalid", "primary": {"usedPercent": -1}}
+        }
+    })
+}
+
+#[test]
+fn account_scope_requires_the_active_chatgpt_billing_workspace() {
+    let valid = account("workspace-a", "https://chatgpt.com");
+    assert!(account_scope(&valid, &sessions("workspace-a")).is_some());
+    assert!(account_scope(&valid, &sessions("workspace-b")).is_none());
+    assert!(account_scope(
+        &account("workspace-a", "https://chatgpt.com.example.test"),
+        &sessions("workspace-a")
+    )
+    .is_none());
+    assert!(account_scope(
+        &json!({"account": {"type": "apiKey"}}),
+        &sessions("workspace-a")
+    )
+    .is_none());
+}
+
+#[test]
+fn quota_windows_prefers_verified_multi_bucket_shape_and_keeps_missing_reset() {
+    assert_eq!(
+        quota_windows(&limits()),
+        vec![
+            QuotaWindow {
+                bucket: "codex".into(),
+                remaining_percent: 75.0,
+                minutes: Some(300),
+                resets_at: Some(1800000000)
+            },
+            QuotaWindow {
+                bucket: "codex".into(),
+                remaining_percent: 0.0,
+                minutes: Some(10080),
+                resets_at: None
+            },
+        ]
+    );
+    assert_eq!(
+        quota_windows(&json!({
+            "rateLimits": {"limitId": "legacy", "primary": {"usedPercent": 40}}
+        }))[0]
+            .remaining_percent,
+        60.0
+    );
+}
+
+async fn exchange(switch_account: bool) -> Option<Vec<QuotaWindow>> {
+    let (client, server) = tokio::io::duplex(4096);
+    let (client_read, client_write) = tokio::io::split(client);
+    let (server_read, mut server_write) = tokio::io::split(server);
+    let peer = async {
+        let mut lines = BufReader::new(server_read).lines();
+        let sequence = [
+            ("initialize", json!({})),
+            ("initialized", Value::Null),
+            (
+                "account/read",
+                account("workspace-a", "https://chatgpt.com"),
+            ),
+            ("accountSession/list", sessions("workspace-a")),
+            ("account/rateLimits/read", limits()),
+            (
+                "account/read",
+                account(
+                    if switch_account {
+                        "workspace-b"
+                    } else {
+                        "workspace-a"
+                    },
+                    "https://chatgpt.com",
+                ),
+            ),
+            (
+                "accountSession/list",
+                sessions(if switch_account {
+                    "workspace-b"
+                } else {
+                    "workspace-a"
+                }),
+            ),
+        ];
+        for (index, (method, result)) in sequence.into_iter().enumerate() {
+            let frame: Value =
+                serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+            assert_eq!(frame["method"], method);
+            let id = match index {
+                1 => None,
+                0 => Some(1),
+                _ => Some(index as u64),
+            };
+            assert_eq!(frame["id"].as_u64(), id);
+            if id.is_none() {
+                assert!(frame.get("id").is_none());
+            }
+            match method {
+                "account/read" => assert_eq!(frame["params"], json!({"refreshToken": false})),
+                "accountSession/list" => {
+                    assert_eq!(frame["params"], json!({"refreshWorkspaceMetadata": false}))
+                }
+                _ => {}
+            }
+            if let Some(id) = frame.get("id") {
+                let reply = format!("{}\n", json!({"id": id, "result": result}));
+                server_write.write_all(reply.as_bytes()).await.unwrap();
+            }
+        }
+    };
+    let (result, ()) = tokio::join!(fetch_windows(client_read, client_write), peer);
+    result
+}
+
+#[tokio::test]
+async fn read_only_exchange_returns_windows_for_the_same_scope() {
+    assert_eq!(exchange(false).await.unwrap(), quota_windows(&limits()));
+    assert_eq!(exchange(true).await, None);
+}
+
+#[tokio::test]
+async fn quota_exchange_rejects_server_callbacks_and_overlong_frames() {
+    for reply in [
+        b"{\"id\":123,\"method\":\"account/chatgptAuthTokens/refresh\"}\n".to_vec(),
+        vec![b'x'; 512 * 1024 + 1],
+    ] {
+        let (client, server) = tokio::io::duplex(4096);
+        let (client_read, client_write) = tokio::io::split(client);
+        let (server_read, mut server_write) = tokio::io::split(server);
+        let peer = async {
+            let mut lines = BufReader::new(server_read).lines();
+            assert!(lines.next_line().await.unwrap().is_some());
+            let _ = server_write.write_all(&reply).await;
+            assert!(
+                lines.next_line().await.unwrap().is_none(),
+                "client must not answer a callback"
+            );
+        };
+        let (result, ()) = tokio::join!(fetch_windows(client_read, client_write), peer);
+        assert_eq!(result, None);
+    }
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[tokio::test]
+async fn quota_timeout_disposes_the_owned_child() {
+    use super::{process_group_exists, quota::read_owned_allowance, OwnedProcess};
+    use std::process::{Command, Stdio};
+    use std::time::Duration;
+
+    let mut command = Command::new("/bin/sleep");
+    command
+        .arg("30")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
+    let owner = OwnedProcess::spawn(command).unwrap();
+    let pid = owner.child.as_ref().unwrap().id() as libc::pid_t;
+    assert_eq!(
+        read_owned_allowance(owner, Duration::from_millis(30)).await,
+        None
+    );
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while process_group_exists(pid) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("timed-out quota process group must be gone");
+}

@@ -2,9 +2,12 @@
 //! qualified connection may construct these rows, after proving complete
 //! manifest membership, unique keys (including tombstones), source codecs,
 //! and original reservation ownership. There is no production constructor.
+mod accounting;
+mod discovery;
 mod ledger;
 #[cfg(test)]
 mod ledger_tests;
+mod prepared;
 mod proof;
 #[cfg(test)]
 mod proof_tests;
@@ -30,11 +33,10 @@ pub(crate) struct ResearchPreparation {
     workspace_id: String,
     command: String,
     manifest: Vec<u8>,
-    // Independently validated changes from the other effect owners.
-    // Never fill this from the retained manifest being checked.
-    peer_changes: Vec<Value>,
+    retained_usage: Option<accounting::RetainedUsage>,
     history: ledger::SharedHistory,
-    inventory: Option<recount::Inventory>,
+    summary_usage: prepared::SummaryUsage,
+    inventory: Option<discovery::Inventory>,
     commit: Value,
     frozen: Value,
     // The two immutable keys and bodies have separate earlier commits.
@@ -89,7 +91,7 @@ impl ResearchPreparation {
             && self.matches_sources(intent)
             && self.matches_lineage(created_at)
             && self.matches_proof()
-            && self.shared_balances().is_some()
+            && self.check_history().is_some()
     }
 
     fn matches_authorization(&self, intent: &Value) -> bool {
@@ -260,8 +262,14 @@ mod tests {
         let commit = &r["originalCommand"]["commit"];
         let mut row = ResearchPreparation {
             manifest: Vec::new(),
-            peer_changes: Vec::new(),
+            retained_usage: None,
             history: Default::default(),
+            summary_usage: prepared::SummaryUsage {
+                predecessor: packet["authorization"]["body"]["intent"]["expectedCommit"].clone(),
+                count: 4096,
+                row_bytes: 8 * 1024 * 1024,
+                lineage_bytes: 4 * 1024 * 1024,
+            },
             inventory: None,
             adoption: Weak::new(),
             lease: Weak::new(),
@@ -281,7 +289,6 @@ mod tests {
             member: packet["ordinaryMember"].clone(),
             lineage: r["lineage"].clone(),
         };
-        attach_proof(&mut row);
         super::ledger_tests::attach_history(&mut row);
         row
     }
@@ -307,7 +314,7 @@ mod tests {
             |r| r.command = "child-source-attach".into(),
             |r| r.frozen["taskVersion"] = json!(4),
             |r| r.frozen["configurationId"] = json!("replacement"),
-            |r| r.commit["commitSequence"] = json!("5"),
+            |r| r.commit["commitSequence"] = json!("6"),
             |r| r.attachment_commit["changeDigest"] = json!("0".repeat(64)),
             |r| r.source_commit["storageEpoch"] = json!("0".repeat(64)),
             |r| r.authorization["lastCommit"] = Value::Null,
@@ -394,7 +401,7 @@ mod tests {
             row.frozen.clone();
         row.authorization["body"]["intent"]["attachment"]["childSessionId"] = json!(id);
         refresh_links(&mut row);
-        attach_proof(&mut row);
+        super::ledger_tests::bind_controls(&mut row);
         row
     }
 

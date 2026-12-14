@@ -48,6 +48,7 @@ mod session_application;
 mod session_archive;
 mod session_location;
 mod session_projection;
+mod session_registry;
 mod session_store;
 mod session_types;
 mod session_view;
@@ -228,7 +229,7 @@ impl Default for RetentionConfig {
 }
 
 struct AppState {
-    sessions: Mutex<HashMap<String, SessionHandle>>,
+    sessions: Mutex<session_registry::SessionRegistry>,
     // Coordinates complete session projections with workspace replacement.
     projection_lock: Mutex<()>,
     // Lock-free wait/hold timings for `projection_lock` (#1222).
@@ -351,7 +352,7 @@ async fn run_sidecar() {
     };
 
     let state = Arc::new(AppState {
-        sessions: Mutex::new(HashMap::new()),
+        sessions: Default::default(),
         projection_lock: Mutex::new(()),
         input_fence_metrics: Default::default(),
         prompt_transition_lock: Mutex::new(()),
@@ -736,6 +737,10 @@ pub(crate) fn build_router_with_access(
             )),
         )
         .route("/harnesses", get(list_harnesses).post(create_harness))
+        .route(
+            "/harnesses/usage/refresh",
+            post(http::quota_handlers::refresh),
+        )
         .route("/harnesses/:source_id/duplicate", post(duplicate_harness))
         .route(
             "/harnesses/:id/remove-profile",
@@ -991,7 +996,7 @@ pub(crate) mod test_support {
         let metadata_root = path.join(".orkworks-test");
         let (harness_catalog, harness_store) = test_harness_components_at(harness_path);
         Arc::new(AppState {
-            sessions: Mutex::new(HashMap::new()),
+            sessions: Default::default(),
             projection_lock: Mutex::new(()),
             input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),
@@ -1547,7 +1552,7 @@ mod tests {
     #[test]
     fn session_registry_create_and_list() {
         let state = Arc::new(AppState {
-            sessions: Mutex::new(HashMap::new()),
+            sessions: Default::default(),
             projection_lock: Mutex::new(()),
             input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),

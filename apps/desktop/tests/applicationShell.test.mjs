@@ -147,6 +147,18 @@ if (process.versions.electron) {
         assert.match(toolGuidance.saveCopy, /Turning off.*draft.*Save.*cleanup.*retries/);
         const healthySwitch = '.settings-modal [role="switch"][aria-label="Codex"].ui-toggle--healthy.ui-toggle--on';
         await waitFor('document.querySelector(' + javascriptLiteral(healthySwitch) + ')');
+        await evaluate('document.querySelector(".settings-tool-usage button").focus()');
+        win.webContents.sendInputEvent({type:'keyDown',keyCode:'Space'});
+        win.webContents.sendInputEvent({type:'keyUp',keyCode:'Space'});
+        await waitFor('document.querySelector(".settings-tool-usage")?.textContent.includes("75% remaining")');
+        assert.equal(await evaluate('fixture.quotaMethod'), 'POST');
+        assert.equal(await evaluate('document.querySelector(".settings-tool-usage li time").dateTime'), '2027-01-15T08:00:00.000Z');
+        assert.match(await evaluate('document.querySelector(".settings-tool-usage").textContent'), /Last checked/);
+        await evaluate('fixture.quotaUnavailable = true; document.querySelector(".settings-tool-usage button").click()');
+        await waitFor('fixture.quotaRefreshes === 2 && document.querySelector(".settings-tool-usage button:not([disabled])")');
+        assert.match(await evaluate('document.querySelector(".settings-tool-usage").textContent'), /Usage unavailable/);
+        assert.doesNotMatch(await evaluate('document.querySelector(".settings-tool-usage").textContent'), /75% remaining/);
+
         const healthyPaint = await evaluate(`(() => {
           const root = document.documentElement;
           const toggle = document.querySelector(${javascriptLiteral(healthySwitch)});
@@ -216,7 +228,7 @@ if (process.versions.electron) {
         await evaluate('document.querySelector(' + javascriptLiteral(healthySwitch) + ').click()');
         await waitFor('document.querySelector(".settings-modal .settings-save-feedback[role=status]")?.textContent.includes("Unsaved coding tool selection")');
         assert.equal(await evaluate('document.querySelector(".settings-modal [role=switch][aria-label=Codex]").getAttribute("aria-checked")'), 'false');
-        assert.match(await evaluate('document.querySelector(".settings-modal .settings-config-status")?.textContent'), /Pending Save/);
+        assert.match(await evaluate('document.querySelector(".settings-config-list .settings-config-status")?.textContent'), /Pending Save/);
         assert.deepEqual(await evaluate('fixture.toolSaves'), []);
         await captureReplay('settings-coding-tools-pending');
         await evaluate('Array.from(document.querySelectorAll(".settings-nav-button")).find(button=>button.textContent==="Model providers").click()');
@@ -412,12 +424,21 @@ if (process.versions.electron) {
         await evaluate('Array.from(document.querySelectorAll(".settings-nav-button")).find(button=>button.textContent==="Coding tools").click()');
         await waitFor('document.querySelector(' + javascriptLiteral(healthySwitch) + ')');
         assert.deepEqual(await evaluate('fixture.toolSaves'), [], 'closing Settings discarded the draft-only tool disable');
+        await evaluate('fixture.quotaUnavailable = false; fixture.deferQuotaRefresh = true; document.querySelector(".settings-tool-usage button").click()');
+        await waitFor('typeof fixture.releaseQuota === "function"');
+
         await win.setContentSize(640,700);
         await waitFor('!fixture.settingsOpener.isConnected && document.querySelector(".shell-navigation-menu > summary")');
         win.webContents.sendInputEvent({type:'keyDown',keyCode:'Escape'});
         win.webContents.sendInputEvent({type:'keyUp',keyCode:'Escape'});
         await waitFor('!document.querySelector(".settings-modal")');
         await waitFor('document.activeElement.matches(".shell-navigation-menu > summary")');
+        await waitFor('fixture.quotaSignal.aborted');
+        await evaluate('fixture.lifecycle({state:"opening"}); fixture.lifecycle({state:"ready",workspace:{path:"/tmp/next-workspace",workspaceIdentity:"/tmp/next-workspace",lastActiveSessionId:null,activeHarnessIds:["codex","generic-shell"]},historyDiagnostic:null});fixture.releaseQuota()');
+        await waitFor('document.querySelector(".shell-navigation-menu > summary")');
+        await evaluate('document.querySelector(".shell-navigation-menu > summary").click();document.querySelector("[data-shell-settings]").click()');
+        await waitFor('document.querySelector(".settings-tool-usage")?.textContent.includes("Usage unavailable")');
+        assert.doesNotMatch(await evaluate('document.querySelector(".settings-tool-usage").textContent'), /75% remaining/);
         return;
       } else if (scenario === 'app-review-inert-improvement') {
         let firstAdviceCase=true;
@@ -4023,6 +4044,27 @@ if (process.versions.electron) {
           await waitFor('document.querySelector("#nsd-effort")');
           await choose('#nsd-effort','high');
           await setPrompt(prompt);
+          const usageButton = '.new-session-tool-usage button';
+          await waitFor('document.querySelector(' + javascriptLiteral(usageButton) + ')');
+          await evaluate('fixture.getUsageSettings = window.orkworks.getSettings; window.orkworks.getSettings = () => new Promise(resolve => { fixture.releaseUsageSettings = () => resolve(fixture.getUsageSettings()); });');
+          await evaluate('document.querySelector(' + javascriptLiteral(usageButton) + ').focus()');
+          win.webContents.sendInputEvent({type:'keyDown',keyCode:'Space'});
+          win.webContents.sendInputEvent({type:'keyUp',keyCode:'Space'});
+          await waitFor('typeof fixture.releaseUsageSettings === "function"');
+          await evaluate('document.querySelector("#nsd-prompt").focus()');
+          assert.equal(await evaluate('document.activeElement.id'), 'nsd-prompt');
+          await evaluate('window.orkworks.getSettings = fixture.getUsageSettings; fixture.releaseUsageSettings()');
+          await waitFor('document.activeElement.matches(".settings-tool-usage button")');
+          assert.equal(await evaluate('document.querySelector(".settings-nav-button--active").textContent'), 'Coding tools');
+          assert.equal(await evaluate('fixture.quotaMethod'), undefined, 'opening Usage leaves Refresh explicit');
+          win.webContents.sendInputEvent({type:'keyDown',keyCode:'Space'});
+          win.webContents.sendInputEvent({type:'keyUp',keyCode:'Space'});
+          await waitFor('document.querySelector(".settings-tool-usage")?.textContent.includes("75% remaining")');
+          win.webContents.sendInputEvent({type:'keyDown',keyCode:'Escape'});
+          win.webContents.sendInputEvent({type:'keyUp',keyCode:'Escape'});
+          await waitFor('!document.querySelector(".settings-modal") && document.activeElement.matches(' + javascriptLiteral(usageButton) + ')');
+          assert.deepEqual(await evaluate('["#nsd-harness","#nsd-model","#nsd-effort","#nsd-prompt"].map(selector=>document.querySelector(selector).value)'), ['codex','fixture-model','high',prompt]);
+          assert.equal(await evaluate('fixture.posts'), 0, 'checking allowance does not launch a session');
           await captureReplay('composer-wide');
           const wideStartVisible = await evaluate('(()=>{const frame=document.querySelector(".new-session-composer").getBoundingClientRect();const button=document.querySelector(".new-session-confirm").getBoundingClientRect();return button.top>=Math.max(0,frame.top)-1&&button.bottom<=Math.min(frame.bottom,innerHeight)+1})()');
           await win.setContentSize(1000,570);
@@ -5866,6 +5908,9 @@ if (process.versions.electron) {
                     expectedSelection: [tokenColor('surface-3'), getComputedStyle(probe).boxShadow],
                     attention: [getComputedStyle(indicator).color, getComputedStyle(label).color],
                     expectedAttention: tokenColor('attention-needs-you'),
+                    rememberedTitle: getComputedStyle(remembered.querySelector('.session-row-label')).color,
+                    timestamp: getComputedStyle(remembered.querySelector('.session-row-time')).color,
+                    expectedMetadata: tokenColor('text-secondary'),
                     states: [
                       selected.querySelector('.session-row-select').getAttribute('aria-pressed'),
                       attention.querySelector('.session-row-select').getAttribute('aria-pressed'),
@@ -5890,7 +5935,9 @@ if (process.versions.electron) {
             const context = sample.palette + ' ' + sample.mode;
             assert.deepEqual(sample.selection, sample.expectedSelection, context + ' selected row');
             assert.deepEqual(sample.attention, [sample.expectedAttention, sample.expectedAttention], context + ' attention indicator and text');
-            assert.deepEqual(sample.states, ['true', 'false', 'Needs you', 'Needs you', true, '0.62'], context + ' accessible row state');
+            assert.equal(sample.rememberedTitle, sample.expectedMetadata, context + ' remembered title');
+            assert.equal(sample.timestamp, sample.expectedMetadata, context + ' timestamp');
+            assert.deepEqual(sample.states, ['true', 'false', 'Needs you', 'Needs you', true, '1'], context + ' accessible row state');
           }
           const readsBeforeBrowsing = await evaluate('fixture.summaryReads');
           assert.ok(readsBeforeBrowsing > 0, 'the initial Actions overview read the probe');
@@ -7119,9 +7166,9 @@ if (process.versions.electron) {
               window.orkworks.showSessionAttentionNotification=(id,kind)=>new Promise(complete=>fixture.desktopAlerts.push({id,kind,complete}));
               window.orkworks.closeSessionAttentionNotification=async id=>{fixture.closedAlerts.push(id)};
             }
-            if (${['app-workspace-hook-notice','app-session-attention-alerts','app-session-auto-archive-alerts','app-settings-keyboard','app-coding-tools-keyboard'].includes(scenario)}) {
+            if (${['app-workspace-hook-notice','app-session-attention-alerts','app-session-auto-archive-alerts','app-settings-keyboard','app-coding-tools-keyboard','app-creation-draft-selection'].includes(scenario)}) {
               window.orkworks.getSettings=async()=>({
-                hotkeys:${scenario === 'app-settings-keyboard' ? '{newSession:"CmdOrCtrl+Shift+S"}' : '{}'},defaultHotkeys:{},retention:{version:2,autoArchiveAfterDays:7,autoArchiveActiveSessions:true,deleteArchivedAfterDays:30},desktopSessionNotifications:fixture.desktopEnabled,
+                hotkeys:${scenario === 'app-settings-keyboard' ? '{newSession:"CmdOrCtrl+Shift+S"}' : '{}'},defaultHotkeys:{},retention:{version:2,autoArchiveAfterDays:7,autoArchiveActiveSessions:${scenario !== 'app-creation-draft-selection'},deleteArchivedAfterDays:30},desktopSessionNotifications:fixture.desktopEnabled,
                 debug:{showSessionIds:false,rendererHealthLogMs:0},
                 providers:{
                   version:2,revision:0,peonModel:null,ollamaBaseUrl:"http://localhost:11434",providers:${scenario === 'app-settings-keyboard' ? '[{id:"codex",model:"fixture-model",enabled:true,fallbackOrder:0,defaultState:"unknown",overrideState:null},{id:"ollama",model:"fixture-model",enabled:true,fallbackOrder:1,defaultState:"unknown",overrideState:null}]' : '[]'},
@@ -7201,6 +7248,16 @@ if (process.versions.electron) {
                 ] : [group(state)]);
               }
               if(path==='/harnesses')return response({harnesses:${['app-creation-draft-selection','app-creation-draft-predispatch','app-settings-keyboard'].includes(scenario)}?[{id:'codex',name:'Codex',retired:false,launch:{kind:'command-template',command:'codex',args:[],modelPrefix:null},defaultModel:null,integration:${scenario === 'app-settings-keyboard'}?{kind:'codex'}:null},{id:'generic-shell',name:'Shell',retired:false,launch:{kind:'platform-shell',login:true},defaultModel:null,integration:null}].map(definition=>({definition,origin:'builtin',compatibility:{profile:null,sessionSignals:null,integration:null}})):[],documentRevision:null});
+              if(path==='/harnesses/usage/refresh'){
+                fixture.quotaMethod=options.method;
+                fixture.quotaRefreshes=(fixture.quotaRefreshes??0)+1;
+                const result=response({codex:fixture.quotaUnavailable?null:{observedAt:'2026-12-14T12:00:00Z',windows:[{bucket:'codex',remainingPercent:75,minutes:300,resetsAt:1800000000}]}});
+                if(fixture.deferQuotaRefresh){
+                  fixture.quotaSignal=options.signal;
+                  return new Promise(resolve=>{fixture.releaseQuota=()=>resolve(result);});
+                }
+                return result;
+              }
               if(path==='/providers')return response({providers:[],appliedRevision:null});
               if(path==='/workspace/active-session'){
                 fixture.activeWrites++;

@@ -4270,7 +4270,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let id = "label-only".to_string();
         let state = Arc::new(crate::AppState {
-            sessions: Mutex::new(HashMap::new()),
+            sessions: Default::default(),
             projection_lock: Mutex::new(()),
             input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),
@@ -4386,7 +4386,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let id = "label-survives-in-flight".to_string();
         let state = Arc::new(crate::AppState {
-            sessions: Mutex::new(HashMap::new()),
+            sessions: Default::default(),
             projection_lock: Mutex::new(()),
             input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),
@@ -4518,7 +4518,7 @@ mod tests {
         std::fs::create_dir_all(orkworks.join("events")).unwrap();
         let id = "label-persist".to_string();
         let state = Arc::new(crate::AppState {
-            sessions: Mutex::new(HashMap::new()),
+            sessions: Default::default(),
             projection_lock: Mutex::new(()),
             input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),
@@ -4682,7 +4682,7 @@ mod tests {
         std::fs::create_dir_all(orkworks.join("events")).unwrap();
         let id = "label-blank-rejected".to_string();
         let state = Arc::new(crate::AppState {
-            sessions: Mutex::new(HashMap::new()),
+            sessions: Default::default(),
             projection_lock: Mutex::new(()),
             input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),
@@ -4837,7 +4837,7 @@ mod tests {
         let fallback_label: String = input_hint.chars().take(100).collect();
         let call_counter = Arc::new(AtomicUsize::new(0));
         let state = Arc::new(crate::AppState {
-            sessions: Mutex::new(HashMap::new()),
+            sessions: Default::default(),
             projection_lock: Mutex::new(()),
             input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),
@@ -5010,7 +5010,7 @@ mod tests {
         }
 
         let state = Arc::new(crate::AppState {
-            sessions: Mutex::new(HashMap::new()),
+            sessions: Default::default(),
             projection_lock: Mutex::new(()),
             input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),
@@ -5242,7 +5242,7 @@ mod tests {
         let call_counter = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
 
         let state = Arc::new(crate::AppState {
-            sessions: Mutex::new(HashMap::new()),
+            sessions: Default::default(),
             projection_lock: Mutex::new(()),
             input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),
@@ -5371,7 +5371,7 @@ mod tests {
         let call_counter = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
 
         let state = Arc::new(crate::AppState {
-            sessions: Mutex::new(HashMap::new()),
+            sessions: Default::default(),
             projection_lock: Mutex::new(()),
             input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),
@@ -5502,7 +5502,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
 
         let state = Arc::new(crate::AppState {
-            sessions: Mutex::new(HashMap::new()),
+            sessions: Default::default(),
             projection_lock: Mutex::new(()),
             input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),
@@ -5619,7 +5619,7 @@ mod tests {
         std::fs::create_dir_all(orkworks.join("events")).unwrap();
 
         let state = Arc::new(crate::AppState {
-            sessions: Mutex::new(HashMap::new()),
+            sessions: Default::default(),
             projection_lock: Mutex::new(()),
             input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),
@@ -5804,7 +5804,7 @@ mod tests {
         std::fs::create_dir_all(orkworks.join("events")).unwrap();
 
         let state = Arc::new(crate::AppState {
-            sessions: Mutex::new(HashMap::new()),
+            sessions: Default::default(),
             projection_lock: Mutex::new(()),
             input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),
@@ -6007,7 +6007,7 @@ mod tests {
         std::fs::create_dir_all(orkworks.join("events")).unwrap();
 
         let state = Arc::new(crate::AppState {
-            sessions: Mutex::new(HashMap::new()),
+            sessions: Default::default(),
             projection_lock: Mutex::new(()),
             input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),
@@ -6186,7 +6186,7 @@ mod tests {
         std::fs::create_dir_all(orkworks.join("events")).unwrap();
 
         let state = Arc::new(crate::AppState {
-            sessions: Mutex::new(HashMap::new()),
+            sessions: Default::default(),
             projection_lock: Mutex::new(()),
             input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),
@@ -6363,7 +6363,7 @@ mod tests {
         std::fs::create_dir_all(orkworks.join("events")).unwrap();
 
         let state = Arc::new(crate::AppState {
-            sessions: Mutex::new(HashMap::new()),
+            sessions: Default::default(),
             projection_lock: Mutex::new(()),
             input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),
@@ -6545,7 +6545,7 @@ mod tests {
         std::fs::create_dir_all(orkworks.join("events")).unwrap();
 
         let state = Arc::new(crate::AppState {
-            sessions: Mutex::new(HashMap::new()),
+            sessions: Default::default(),
             projection_lock: Mutex::new(()),
             input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),
@@ -6726,7 +6726,7 @@ mod tests {
         std::fs::create_dir_all(orkworks.join("events")).unwrap();
 
         let state = Arc::new(crate::AppState {
-            sessions: Mutex::new(HashMap::new()),
+            sessions: Default::default(),
             projection_lock: Mutex::new(()),
             input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),
@@ -6923,7 +6923,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
 
         let state = Arc::new(crate::AppState {
-            sessions: Mutex::new(HashMap::new()),
+            sessions: Default::default(),
             projection_lock: Mutex::new(()),
             input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),
@@ -7291,7 +7291,7 @@ mod tests {
         let release_barrier = Arc::new(Barrier::new(3));
 
         let state = Arc::new(crate::AppState {
-            sessions: Mutex::new(HashMap::new()),
+            sessions: Default::default(),
             projection_lock: Mutex::new(()),
             input_fence_metrics: Default::default(),
             prompt_transition_lock: Mutex::new(()),

@@ -1,11 +1,11 @@
-import type { ReactNode } from "react";
+import type { MouseEventHandler, ReactNode } from "react";
 
 interface ButtonProps {
   variant?: "primary" | "secondary" | "ghost";
   size?: "sm" | "md";
   type?: "button" | "submit";
   disabled?: boolean;
-  onClick?: () => void;
+  onClick?: MouseEventHandler<HTMLButtonElement>;
   ariaLabel?: string;
   children: ReactNode;
 }

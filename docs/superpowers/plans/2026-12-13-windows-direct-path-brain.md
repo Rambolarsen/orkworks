@@ -9,7 +9,7 @@ status: draft
 # Qualify inherited Codex and Claude Code direct launches on Windows
 
 [Task claim](https://github.com/Rambolarsen/orkworks/issues/2173#issuecomment-7679092686) ·
-[Decision](../../adr/0139-windows-direct-path-brain-qualification.md) ·
+[Decision](../../adr/0140-windows-direct-path-brain-qualification.md) ·
 [Registered qualification](../../adr/0138-windows-registered-brain-qualification.md)
 
 1. Stage harmless fixture copies on a disposable PATH. Assert the normal

@@ -3904,6 +3904,12 @@ mod tests {
             .await
             .expect("startup reaches the post-check transition gap")
             .expect("startup test hook remains installed");
+        assert!(state
+            .sessions
+            .lock()
+            .unwrap()
+            .live_ids()
+            .contains(&session_id));
 
         let response = delete_session(State(state.clone()), Path(session_id.clone()))
             .await
@@ -3943,6 +3949,12 @@ mod tests {
         })
         .await
         .expect("deleted startup generation is finalized");
+        assert!(!state
+            .sessions
+            .lock()
+            .unwrap()
+            .live_ids()
+            .contains(&session_id));
 
         let metadata = state
             .workspace
@@ -4389,6 +4401,12 @@ mod tests {
             Some(old_generation),
         )
         .unwrap();
+        assert!(state
+            .sessions
+            .lock()
+            .unwrap()
+            .live_ids()
+            .contains(session_id));
         admission.arm_rollback(dir.path().to_path_buf(), metadata.clone(), Some((120, 40)));
         {
             let ws_guard = state.workspace.lock().unwrap();
@@ -4410,6 +4428,7 @@ mod tests {
         let restored = &sessions[session_id];
         assert_eq!(restored.runtime.run_generation(), old_generation);
         assert_eq!(restored.info.lifecycle_phase, "ended");
+        assert!(!sessions.live_ids().contains(session_id));
         assert!(!restored.resume_in_progress);
         drop(sessions);
         let ws_guard = state.workspace.lock().unwrap();
@@ -8082,7 +8101,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let orkworks = dir.path().join(".orkworks");
         let state = Arc::new(crate::AppState {
-            sessions: std::sync::Mutex::new(std::collections::HashMap::new()),
+            sessions: Default::default(),
             projection_lock: std::sync::Mutex::new(()),
             input_fence_metrics: Default::default(),
             prompt_transition_lock: std::sync::Mutex::new(()),
@@ -8598,7 +8617,7 @@ mod tests {
     #[tokio::test]
     async fn list_sessions_uses_live_session_contract_fields_without_metadata() {
         let state = Arc::new(crate::AppState {
-            sessions: std::sync::Mutex::new(std::collections::HashMap::new()),
+            sessions: Default::default(),
             projection_lock: std::sync::Mutex::new(()),
             input_fence_metrics: Default::default(),
             prompt_transition_lock: std::sync::Mutex::new(()),
@@ -8696,7 +8715,7 @@ mod tests {
     async fn list_sessions_keeps_pending_without_fresh_resume_output() {
         let dir = tempfile::tempdir().unwrap();
         let state = Arc::new(crate::AppState {
-            sessions: std::sync::Mutex::new(std::collections::HashMap::new()),
+            sessions: Default::default(),
             projection_lock: std::sync::Mutex::new(()),
             input_fence_metrics: Default::default(),
             prompt_transition_lock: std::sync::Mutex::new(()),
@@ -8805,7 +8824,7 @@ mod tests {
             }],
         };
         let state = Arc::new(crate::AppState {
-            sessions: std::sync::Mutex::new(std::collections::HashMap::new()),
+            sessions: Default::default(),
             projection_lock: std::sync::Mutex::new(()),
             input_fence_metrics: Default::default(),
             prompt_transition_lock: std::sync::Mutex::new(()),
@@ -8894,7 +8913,7 @@ mod tests {
     async fn list_sessions_requires_one_visible_fresh_output_cycle_before_clearing_pending() {
         let dir = tempfile::tempdir().unwrap();
         let state = Arc::new(crate::AppState {
-            sessions: std::sync::Mutex::new(std::collections::HashMap::new()),
+            sessions: Default::default(),
             projection_lock: std::sync::Mutex::new(()),
             input_fence_metrics: Default::default(),
             prompt_transition_lock: std::sync::Mutex::new(()),
@@ -9538,7 +9557,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let orkworks = dir.path().join(".orkworks");
         let state = Arc::new(crate::AppState {
-            sessions: std::sync::Mutex::new(std::collections::HashMap::new()),
+            sessions: Default::default(),
             projection_lock: std::sync::Mutex::new(()),
             input_fence_metrics: Default::default(),
             prompt_transition_lock: std::sync::Mutex::new(()),

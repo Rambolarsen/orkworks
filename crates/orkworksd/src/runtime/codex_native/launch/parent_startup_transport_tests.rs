@@ -1,4 +1,9 @@
-use super::{parent_startup_transport::OwnedParentStartupTransport, NativeError, OwnedProcess};
+use super::{
+    parent_startup_transport::{
+        InitializeStep, OwnedParentStartupTransport, INITIALIZE_TIMEOUT, STARTUP_TIMEOUT,
+    },
+    NativeError, OwnedProcess,
+};
 use crate::taskmaster::codex_parent_startup_test_fixture;
 use std::process::{Command, Stdio};
 
@@ -10,6 +15,10 @@ if mode=='init' or mode.startswith('init-'):
     initialize=json.loads(sys.stdin.readline())
     assert initialize['id']==1 and initialize['method']=='initialize'
     assert initialize['params']['clientInfo']['name']=='codex_app_server_daemon'
+    if mode=='init-delayed':
+        import time
+        time.sleep(2.25)
+        mode='init'
     response={'id':1,'result':{'platformOs':'macos','platformFamily':'unix','codexHome':'/fixture/home','userAgent':'fixture/0.173.0'}}
     if mode=='init-id':response['id']=2
     if mode=='init-home':response['result']['codexHome']='/other/home'
@@ -46,7 +55,7 @@ sys.stdout.flush()
 sys.stdin.read()
 "#;
 
-fn peer(mode: &str) -> OwnedProcess {
+pub(super) fn peer(mode: &str) -> OwnedProcess {
     let mut command = Command::new("python3");
     command
         .args(["-I", "-B", "-c", PEER, mode])
@@ -118,12 +127,15 @@ async fn parent_startup_owned_pipe_bounds_timeout_and_frame() {
 
 #[tokio::test]
 async fn parent_startup_owned_pipe_initialization_is_fixed_and_uses_same_pipes() {
-    let mut owner = peer("init");
+    assert_eq!(INITIALIZE_TIMEOUT, std::time::Duration::from_secs(10));
+    assert_eq!(STARTUP_TIMEOUT, std::time::Duration::from_secs(2));
+    let mut owner = peer("init-delayed");
     let mut transport = OwnedParentStartupTransport::take(&mut owner).unwrap();
     transport
         .initialize_for_qualification("/fixture/home")
         .await
         .unwrap();
+    assert_eq!(transport.initialize_step(), InitializeStep::InitializedSent);
     let result = transport
         .exchange_for_qualification(codex_parent_startup_test_fixture(7))
         .await

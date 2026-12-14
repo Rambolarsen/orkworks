@@ -7,6 +7,8 @@ use crate::harness::{
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 mod launch;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(crate) use launch::quota::read_installed_allowance;
 // Dormant until all-client identity and independent rollout gates are satisfied.
 #[allow(dead_code)]
 mod listener_identity;

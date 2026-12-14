@@ -20,6 +20,7 @@ import {
   verifyElapsedSuffix,
 } from "../settingsPresentation";
 import HarnessConfigEditor from "./HarnessConfigEditor";
+import CodingToolUsage from "./CodingToolUsage";
 import type { HarnessConfig, HarnessEditorMetadata, IntegrationStatus, IntegrationStatusResult } from "../harnessTypes";
 import {
   deriveIntegrationDisplayState,
@@ -65,8 +66,11 @@ const NAV_ITEMS: Array<{ key: SettingsSection; label: string }> = [
 
 interface SettingsModalProps {
   initialSection?: SettingsSection;
+  focusUsage?: boolean;
+  returnFocusTo?: HTMLElement;
   initialSettings: AppSettings;
   currentWorkspacePath: string | null;
+  workspaceGeneration: number | null;
   updateStatus: UpdateStatus | null;
   updateCurrentVersion: string | null;
   updateChannel: "latest" | "nightly" | null;
@@ -137,7 +141,7 @@ function editableHarnessDefinition(harness: HarnessConfigEntry): unknown {
   return stripDerivedHarnessFields(harness);
 }
 
-export default function SettingsModal({ initialSection = "tools", initialSettings, currentWorkspacePath, updateStatus, updateCurrentVersion, updateChannel, onCheckForUpdates, onDownloadUpdate, harnesses, documentRevision, onRefreshHarnesses, activeHarnessIds, providerRuntime, onSectionChange, onClose, onSaved, onSaveActiveHarnesses, onSaveDesktopSessionNotifications }: Readonly<SettingsModalProps>) {
+export default function SettingsModal({ initialSection = "tools", focusUsage, returnFocusTo, initialSettings, currentWorkspacePath, workspaceGeneration, updateStatus, updateCurrentVersion, updateChannel, onCheckForUpdates, onDownloadUpdate, harnesses, documentRevision, onRefreshHarnesses, activeHarnessIds, providerRuntime, onSectionChange, onClose, onSaved, onSaveActiveHarnesses, onSaveDesktopSessionNotifications }: Readonly<SettingsModalProps>) {
   const savedSettingsRef = useRef<AppSettings>(clone(initialSettings));
   const [recoveryBusy, setRecoveryBusy] = useState(false);
   const [recoveryError, setRecoveryError] = useState<string | null>(null);
@@ -996,7 +1000,13 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
   }
 
   return (
-    <ModalBackdrop className="settings-backdrop" labelledBy="settings-title" onCancel={discardDraftsAndClose}>
+    <ModalBackdrop
+      className="settings-backdrop"
+      labelledBy="settings-title"
+      focusOnOpen={focusUsage ? ".settings-tool-usage button" : undefined}
+      returnFocusTo={returnFocusTo}
+      onCancel={discardDraftsAndClose}
+    >
       <section className="settings-modal">
         <header className="settings-modal-header">
           <div>
@@ -1011,7 +1021,7 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
         {peonSettingsBlocked && (
           <div className="settings-section" role="status">
             <p>{recoveryRequired
-              ? "Settings recovery is pending. Desktop preference writes are paused until Peon authority is durably revoked. Open a workspace and inspect Model providers → Privacy & Authority if recovery fails."
+              ? "Settings recovery is pending. Desktop preference writes are paused until Peon authority is durably revoked. Open a workspace and inspect Model providers → Workspace permissions if recovery fails."
               : "Peon provider settings have not finished restoring. Other desktop preferences remain available."}</p>
             <Button variant="secondary" size="sm" disabled={recoveryBusy || !currentWorkspacePath} onClick={() => void retrySettingsRecovery()}>
               {recoveryBusy ? "Recovering…" : "Retry settings recovery"}
@@ -1042,6 +1052,9 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
           </nav>
 
           <div className="settings-content">
+            {activeSection === "providers" && (
+              <PrivacyAuthoritySettings key={JSON.stringify([currentWorkspacePath, providerDraft.revision, peonApplied])} settingsRecoveryRequired={peonSettingsBlocked} />
+            )}
             <fieldset className="settings-content-fieldset" disabled={preferenceControlsBlocked}>
             {activeSection === "tools" && (
               <div className="settings-section">
@@ -1062,6 +1075,13 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
                     Installs and repairs require confirmation.
                   </p>
                   {activeSaveStatus && <p className="settings-config-status" role="alert">{activeSaveStatus}</p>}
+                  {currentWorkspacePath && workspaceGeneration !== null && (
+                    <CodingToolUsage
+                      key={JSON.stringify([workspaceGeneration, currentWorkspacePath, documentRevision, savedToolIds])}
+                      tools={toolHarnesses.filter((tool) => savedToolIds.includes(tool.id))}
+                    />
+                  )}
+
 
                   <div className="settings-config-list">
                     {toolHarnesses.map((h) => {
@@ -1275,7 +1295,7 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
               <div className="settings-section">
                 <h3>Model providers</h3>
                 <p className="settings-section-copy">
-                  Choose the one provider and model Peon should use. Selecting a provider verifies it before models are shown. Apply tests and changes the running configuration; Save persists the applied selection. Refreshing models requires Apply again. Privacy &amp; Authority controls below have their own actions.
+                  Choose the one provider and model Peon should use. Selecting a provider verifies it before models are shown. Apply tests and changes the running configuration; Save persists the applied selection. Refreshing models requires Apply again. Workspace permission controls above have their own actions.
                 </p>
 
                 <div className="provider-list">
@@ -1502,9 +1522,6 @@ export default function SettingsModal({ initialSection = "tools", initialSetting
             )}
             </fieldset>
             {activeSection === "retention" && <BrainRetentionPreview key={currentWorkspacePath ?? "no-workspace"} workspacePath={currentWorkspacePath} />}
-            {activeSection === "providers" && (
-              <PrivacyAuthoritySettings key={currentWorkspacePath ?? "no-workspace"} settingsRecoveryRequired={peonSettingsBlocked} />
-            )}
           </div>
         </div>
       </section>

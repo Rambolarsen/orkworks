@@ -2105,6 +2105,76 @@ fn collect_output(
     Ok((stdout, stderr))
 }
 
+// Model descriptors can be larger than a normal provider reply. Bound total
+// bytes, including a single unterminated line, and the number of queued
+// messages before the consumer reads them.
+const MAX_MODEL_LIST_BYTES: usize = 1024 * 1024;
+
+fn spawn_bounded_line_reader(
+    stdout: impl std::io::Read + Send + 'static,
+    limit: usize,
+) -> std::sync::mpsc::Receiver<std::io::Result<String>> {
+    let (tx, rx) = std::sync::mpsc::sync_channel::<std::io::Result<String>>(8);
+    std::thread::spawn(move || {
+        let mut reader = std::io::BufReader::new(stdout.take((limit + 1) as u64));
+        let mut total = 0usize;
+        loop {
+            let mut line = String::new();
+            let outcome = match reader.read_line(&mut line) {
+                Ok(0) => return,
+                Ok(count) => {
+                    total += count;
+                    if total > limit {
+                        Err(std::io::Error::other("model-list output exceeded limit"))
+                    } else {
+                        Ok(line)
+                    }
+                }
+                Err(error) => Err(error),
+            };
+            let failed = outcome.is_err();
+            if tx.send(outcome).is_err() || failed {
+                return;
+            }
+        }
+    });
+    rx
+}
+
+fn read_initialize_response(
+    receive_line: &dyn Fn() -> Result<String, String>,
+) -> Result<(), String> {
+    loop {
+        let line = receive_line()?;
+        let value: serde_json::Value = serde_json::from_str(line.trim())
+            .map_err(|error| format!("failed to parse Codex app-server response: {error}"))?;
+        if value.get("id").and_then(serde_json::Value::as_i64) != Some(1) {
+            continue;
+        }
+        if let Some(error) = value.get("error") {
+            let message = error
+                .get("message")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("Codex app-server initialization failed");
+            return Err(message.to_string());
+        }
+        return Ok(());
+    }
+}
+
+fn read_model_list_response(
+    receive_line: &dyn Fn() -> Result<String, String>,
+) -> Result<Vec<ProviderModelOption>, String> {
+    loop {
+        let line = receive_line()?;
+        match parse_codex_model_list(line.trim()) {
+            Ok(models) => return Ok(models),
+            Err(_error) if !line.contains("\"error\"") => continue,
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 struct HttpRunner {
     settings: Arc<RwLock<ProviderSettingsPayload>>,
 }
@@ -4142,38 +4212,7 @@ impl ProviderManager {
         command: &str,
         timeout_secs: u64,
     ) -> Result<Vec<ProviderModelOption>, String> {
-        // Model descriptors can be larger than a normal provider reply.
-        // Bound total bytes, including a single unterminated line, and
-        // the number of queued messages before the consumer reads them.
-        const MAX_MODEL_LIST_BYTES: usize = 1024 * 1024;
-        let (tx, rx) = std::sync::mpsc::sync_channel::<std::io::Result<String>>(8);
-        std::thread::spawn(move || {
-            let mut reader =
-                std::io::BufReader::new(stdout.take((MAX_MODEL_LIST_BYTES + 1) as u64));
-            let mut total = 0usize;
-            loop {
-                let mut line = String::new();
-                match reader.read_line(&mut line) {
-                    Ok(0) => break,
-                    Ok(count) => {
-                        total += count;
-                        if total > MAX_MODEL_LIST_BYTES {
-                            let _ = tx.send(Err(std::io::Error::other(
-                                "model-list output exceeded limit",
-                            )));
-                            break;
-                        }
-                        if tx.send(Ok(line)).is_err() {
-                            break;
-                        }
-                    }
-                    Err(error) => {
-                        let _ = tx.send(Err(error));
-                        break;
-                    }
-                }
-            }
-        });
+        let rx = spawn_bounded_line_reader(stdout, MAX_MODEL_LIST_BYTES);
         let started = Instant::now();
         let timeout = Duration::from_secs(timeout_secs);
         let receive_line = || -> Result<String, String> {
@@ -4199,36 +4238,11 @@ impl ProviderManager {
             env!("CARGO_PKG_VERSION")
         );
         write_request(&initialize_request)?;
-        loop {
-            let line = receive_line()?;
-            let value: serde_json::Value = serde_json::from_str(line.trim())
-                .map_err(|error| format!("failed to parse Codex app-server response: {error}"))?;
-            if value.get("id").and_then(serde_json::Value::as_i64) != Some(1) {
-                continue;
-            }
-            if let Some(error) = value.get("error") {
-                let message = error
-                    .get("message")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or("Codex app-server initialization failed");
-                return Err(message.to_string());
-            }
-            break;
-        }
+        read_initialize_response(&receive_line)?;
         write_request(r#"{"method":"initialized"}"#)?;
         write_request(r#"{"method":"model/list","id":2,"params":{}}"#)?;
         // Keep stdin open until the response arrives: EOF shuts down app-server.
-        loop {
-            let line = match receive_line() {
-                Ok(line) => line,
-                Err(error) => break Err(error),
-            };
-            match parse_codex_model_list(line.trim()) {
-                Ok(models) => break Ok(models),
-                Err(_error) if !line.contains("\"error\"") => continue,
-                Err(error) => break Err(error),
-            }
-        }
+        read_model_list_response(&receive_line)
     }
 
     pub fn verify_ollama(&self, base_url: &str) -> OllamaVerificationResponse {

@@ -703,8 +703,10 @@ pub(crate) fn preview_peon(state: &AppState) -> Result<serde_json::Value, Error>
             return Err(Error::Invalid);
         }
     }
-    let preview = serde_json::to_value(disclosure_view(&route, "preview-only"))
+    let mut preview = serde_json::to_value(disclosure_view(&route, "preview-only"))
         .map_err(|_| Error::Invalid)?;
+    let store = state.providers.privacy_authority();
+    preview["authorization"] = super::preview_status(store.as_deref(), &route.binding()?).into();
     route.revalidate(state)?;
     Ok(preview)
 }

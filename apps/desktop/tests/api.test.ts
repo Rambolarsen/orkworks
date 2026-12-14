@@ -13,12 +13,28 @@ import {
   getAdviceRecommendations,
   sessionAction,
   resumeSession,
+  refreshCodingToolUsage,
   getSessionWorkflowObservations,
   listHarnesses,
   negotiateTerminalColorMode,
   removeHarnessProfile,
   saveHarnessConfiguration,
 } from "../src/api.ts";
+
+test("coding tool usage refresh uses the sidecar POST and rejects a failed refresh", async (t) => {
+  let available = true;
+  const codex = { observedAt: "2026-12-14T12:00:00Z", windows: [
+    { bucket: "codex", remainingPercent: 75, minutes: 300, resetsAt: 1800000000 },
+  ] };
+  t.mock.method(globalThis, "fetch", async (url: string, options?: RequestInit) => {
+    assert.equal(url, "http://fixture/harnesses/usage/refresh");
+    assert.equal(options?.method, "POST");
+    return available ? Response.json({ codex }) : new Response(null, { status: 503 });
+  });
+  assert.deepEqual(await refreshCodingToolUsage("http://fixture"), { codex });
+  available = false;
+  await assert.rejects(refreshCodingToolUsage("http://fixture"));
+});
 
 test("terminal color negotiation uses committed mode and keeps legacy resume bodies", async (t) => {
   const globals = globalThis as unknown as { window?: unknown };

@@ -44,10 +44,11 @@ async fn sql_lifecycle_transition_and_finalization_share_committed_fields() {
         }
     );
     assert_eq!(store.get(ID.into()).await.unwrap().unwrap(), ending);
-    assert_eq!(
-        state.sessions.lock().unwrap()[ID].info.lifecycle,
-        "stopping"
-    );
+    {
+        let sessions = state.sessions.lock().unwrap();
+        assert_eq!(sessions[ID].info.lifecycle, "stopping");
+        assert!(sessions.live_ids().contains(ID));
+    }
     assert_eq!(
         writes
             .lifecycle(
@@ -74,6 +75,7 @@ async fn sql_lifecycle_transition_and_finalization_share_committed_fields() {
     let sessions = state.sessions.lock().unwrap();
     assert_eq!(sessions[ID].info.status, "killed");
     assert_eq!(sessions[ID].info.lifecycle, "dead");
+    assert!(!sessions.live_ids().contains(ID));
     assert_eq!(
         sessions[ID].info.final_observed_status.as_deref(),
         Some("blocked")

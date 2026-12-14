@@ -80,6 +80,102 @@ Publish an accessible, versioned privacy notice linked from the site and desktop
 
 A release can claim the specific controls verified for its named build and configurations after the maintainer reviews the evidence, operating procedures and applicable legal obligations. The verification packet covers fresh install and upgrade, outbound payloads and destinations, retention and recovery, access and erasure, isolation, and the request/incident drills. Record build IDs, covered configurations and any unresolved scope. Use the [release pipeline](release-pipeline.md) for artifact identity. Record the actual release candidate tested, the prior build used for upgrades and the signing evidence. An earlier published build or current-source fixture can establish its own behavior only. A Norwegian employer considering monitoring individual workers needs its own assessment of workplace rules and impact. [Datatilsynet workplace-monitoring guidance](https://www.datatilsynet.no/personvern-pa-ulike-omrader/personvern-pa-arbeidsplassen/overvaking-av-ansattes-bruk-av-elektronisk-utstyr/)
 
+### Proposed procedure for reviewing processing changes
+
+Status — proposal for [#2177](https://github.com/Rambolarsen/orkworks/issues/2177).
+The existing requirement to reassess material changes before enabling them
+stands. These review steps and intervals await owner adoption. No automated
+gate, vendor approval or release qualification follows from this proposal.
+
+#### Decide what changed
+
+For each PR the author records either **unchanged** with a reason or
+**changed** with the affected processing IDs and a short before/after summary.
+The reviewer checks the declaration against the final diff, including
+dependencies, configuration, migrations and failure paths. Revisit it when
+the scope changes. Treat uncertainty as changed until resolved.
+
+| Example | Review outcome |
+| --- | --- |
+| Restyle a Settings heading without changing disclosures, controls or events | Explain why processing stays the same. No register edit needed. |
+| Add a handler that copies a session title to an existing local diagnostic log | Review the extra copy even if the original field is already registered. Prefer omitting the title. If necessary, justify access and lifetime and test retrieval and removal. |
+| Expand Peon input or change a model endpoint, region or provider default | Compare allowed fields and recipients, reassess the provider and verify that prior grants cannot silently authorize wider use. |
+| A support vendor announces a new subprocessor without a code change | The vendor owner opens a restricted review before the change takes effect and checks notice and objection deadlines. |
+
+A handler is a code path. Determine separately who decides the purpose and
+means of processing and who acts on whose instructions. Review changes to
+people affected, purpose, collection, inference, access, disclosure, retention,
+restore behavior and rights even when data stays on the device.
+
+#### Record the decision
+
+Maintain one versioned, machine-readable register based on §1. Give each
+activity a stable ID and link its recipients and retention rules by ID. Map
+the handler, store or outbound route to the activity so reviewers can trace
+new copies. Include the §1 fields, applicable legal basis and rationale,
+minimum necessary fields, default state, deletion and recovery behavior,
+owner, review date, next review and evidence references. Retain retired
+entries until remaining copies and obligations are accounted for.
+
+For each changed activity the feature owner records the alternatives considered,
+the smallest workable scope, effects on §§2–5 and any notice changes or reason
+the notice remains accurate. The designated privacy reviewer records risk to
+individuals and the DPIA screening rationale. Where likely high risk requires
+a DPIA, complete it before processing and assess prior consultation if high
+residual risk remains. Hosted services and workplace monitoring still require
+the separate scope decision above.
+
+Keep contracts, named contacts, personal data, raw traces and legal assessments
+in restricted records. Publish only sanitized summaries, synthetic evidence
+and opaque references. The operator maintains applicable Article 30 records
+and verifies the restricted evidence behind those references.
+
+#### Review recipients throughout their lifetime
+
+For each purpose, the vendor owner distinguishes a customer-selected tool,
+an independent or joint controller and a processor or subprocessor. Record
+who contracts with whom. A local dispatch grant alone establishes neither
+the role nor the lawful basis.
+
+Before enabling a new or expanded recipient, verify the service and entity,
+data fields, processing and remote access locations, onward recipients,
+secondary use including training, security, retention, deletion, incident
+support, rights assistance and exit terms. Document applicable transfer
+mechanisms and supplementary measures. Where Article 28 applies, verify
+sufficient guarantees and binding terms, including audit and return or
+deletion obligations. For subprocessors verify prior authorization and
+equivalent obligations. Under general authorization track advance notices
+and the controller's opportunity to object.
+
+The operator records the approved scope, reviewer, date and evidence or
+blocks the affected use. Reopen review on changed terms, subprocessors,
+locations, incidents or new uses. As a proposed quarterly backstop, reconcile
+active services against the register and check overdue decisions. If a change
+cannot be cleared in time, suspend affected operator-controlled transfers,
+notify the responsible controller where applicable and document remediation.
+On exit revoke access, verify return or deletion and track backup expiry.
+
+#### Verify before activation
+
+- The author links synthetic tests to each affected activity. Exercise permitted
+  and denied paths, exact payloads, log redaction, access, removal, retry,
+  restore and isolation as applicable. Explain exclusions.
+- Proposed CI checks reject missing declarations, unknown recipient or policy
+  IDs and missing evidence references. Flag changed storage, logging and
+  network paths for review even with an unchanged declaration. Reviewers
+  still inspect new paths and decide whether evidence and terms suffice.
+- The release owner links the reviewed register revision, operator decision,
+  notice version, applicable drills and named build evidence to
+  [#2171](https://github.com/Rambolarsen/orkworks/issues/2171). Verify the
+  fresh-install and upgrade matrix in §1. Source tests alone cannot qualify
+  a packaged configuration.
+- Missing ownership, unresolved risks or missing applicable evidence block
+  activation. A disabled feature can ship only with evidence that startup,
+  upgrade and background paths cannot start the proposed processing.
+  Otherwise exclude it from the release. If a regression appears after
+  release, contain the affected flow, assess incident and rights obligations,
+  reconcile existing copies and repeat review before resuming.
+
 ## Delivery order and review
 
 Start the inventory and synthetic fixtures. Use its findings to confirm the release scope and propose specific retention defaults and permitted provider inputs. After owner approval, deliver provider controls and data lifecycle work in parallel where their boundaries allow it. Use both to finalize rights procedures and the notice, then qualify the packaged release. The tracking issue records dependencies and acceptance evidence.

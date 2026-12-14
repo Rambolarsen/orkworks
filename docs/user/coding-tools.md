@@ -193,6 +193,21 @@ session if needed. OrkWorks never restarts a running session for a skill install
 
 This describes current source, not availability in every published installer.
 
+## Check remaining allowance
+
+In current source builds, open **Settings → Coding tools → Usage** and select
+**Refresh** to check your enabled coding tools. When a tool exposes quota
+data, OrkWorks shows the remaining allowance, the reported reset time, and
+when it last checked. Tools without a verified reading show **Usage unavailable**.
+
+From **New session**, select **Check tool usage** while choosing a coding tool.
+Close Settings to return to your draft with your choices and prompt intact.
+
+The first integration supports the built-in Codex configuration with native
+Codex CLI 0.177.4 on Apple Silicon and a verified ChatGPT billing workspace.
+The signed-in account stays managed by Codex. A reset time describes the
+reported window. Select **Refresh** again to check the allowance after reset.
+
 ## Coding tools and model providers
 
 A **coding tool** runs your interactive coding session. A **model provider**

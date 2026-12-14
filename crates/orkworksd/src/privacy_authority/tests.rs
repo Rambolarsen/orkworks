@@ -816,7 +816,8 @@ fn adopted_peon_route_child() {
             assert!(preview.get("grantRevision").is_none() && preview.get("approvalToken").is_none());
             assert!(!preview.to_string().contains("fingerprint"));
             let fields = preview.as_object().unwrap().keys().map(String::as_str).collect::<std::collections::BTreeSet<_>>();
-            assert_eq!(fields, std::collections::BTreeSet::from(["state", "dispatchIntegration", "workspace", "purpose", "provider", "model", "endpoint", "execution", "automatic", "context", "disclosureVersion", "terminalMayContainPrivateContent", "contextLimits"]));
+            assert_eq!(preview["authorization"], "missing");
+            assert_eq!(fields, std::collections::BTreeSet::from(["authorization", "state", "dispatchIntegration", "workspace", "purpose", "provider", "model", "endpoint", "execution", "automatic", "context", "disclosureVersion", "terminalMayContainPrivateContent", "contextLimits"]));
             state.providers.set_peon_applied_for_privacy_tests(PeonAppliedState::default());
             let unavailable = router.oneshot(request(None)).await.unwrap();
             assert_eq!(unavailable.status(), StatusCode::SERVICE_UNAVAILABLE);
@@ -2221,4 +2222,19 @@ fn fresh_install_creates_missing_immediate_orkworks_root_and_rejects_deep_or_sym
         std::os::unix::fs::symlink(&target, &link).unwrap();
         assert_eq!(Store::new(link).inspect(), Err(Error::Unavailable));
     }
+}
+
+#[test]
+fn preview_status_compares_private_transport_and_workspace_identity() {
+    let (_temp, store, mut route, other) = fixture();
+    let status = |route: &Binding| super::preview_status(Some(&store), route);
+    assert_eq!(status(&route), "missing");
+    store.approve(None, route.clone()).unwrap();
+    assert_eq!(status(&route), "authorized");
+    assert_eq!(status(&other), "missing");
+    route.transport_fingerprint = "f".repeat(64);
+    assert_eq!(status(&route), "changed");
+    route.workspace.directory_fingerprint = "e".repeat(64);
+    assert_eq!(status(&route), "missing");
+    assert_eq!(super::preview_status(None, &route), "unavailable");
 }

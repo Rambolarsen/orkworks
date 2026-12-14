@@ -338,6 +338,7 @@ fn taskmaster_disclosure_preview_child() {
                 "dispatchIntegration",
                 "workspace",
                 "manual",
+                "manualAuthorization",
                 "background",
             ])
         );

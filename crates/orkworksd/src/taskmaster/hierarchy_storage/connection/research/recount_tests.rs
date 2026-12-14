@@ -1,14 +1,54 @@
-use super::recount::{Inventory, Occurrence, Source};
+use super::discovery::{Budget, IndexEntry, Inventory, Page, Ranges, View, FAMILIES};
+use super::recount::{Occurrence, Source};
 use super::{domain, tests::fixture, ResearchPreparation};
 use crate::taskmaster::root_bootstrap::wire::{canonical, hash};
 use serde_json::{json, Value};
 
 pub(super) fn history(row: &mut ResearchPreparation) {
-    row.inventory = Some(Inventory {
+    let view = View {
+        workspace: row.workspace_id.clone(),
         predecessor: row.authorization["body"]["intent"]["expectedCommit"].clone(),
-        expected: Default::default(),
-        rows: vec![],
+    };
+    let ranges = FAMILIES
+        .map(|name| {
+            (
+                name,
+                Ranges {
+                    owners: vec![end(&view)],
+                    sources: vec![end(&view)],
+                },
+            )
+        })
+        .into();
+    row.inventory = Some(Inventory {
+        view,
+        ranges,
+        budget: Budget::new(),
     });
+}
+
+fn end<T>(view: &View) -> Page<T> {
+    Page {
+        view: view.clone(),
+        offset: 0,
+        entries: vec![],
+    }
+}
+
+pub(super) fn rebind(h: &mut Inventory, link: Value) {
+    h.view.predecessor = link;
+    for r in h.ranges.values_mut() {
+        for page in &mut r.sources {
+            page.view = h.view.clone();
+        }
+        for page in &mut r.owners {
+            page.view = h.view.clone();
+        }
+    }
+}
+
+fn receipts(h: &mut Inventory) -> &mut Ranges {
+    h.ranges.get_mut("receipt_slots").unwrap()
 }
 
 fn add(inventory: &mut Inventory, key: Value, source: Source) {
@@ -21,10 +61,18 @@ fn add(inventory: &mut Inventory, key: Value, source: Source) {
         Source::Debit(intent) => &intent["reviewerAssignment"],
         _ => &key["assignmentIdentity"],
     };
-    inventory
-        .expected
-        .insert((source.table(), canonical(&key).unwrap()), owner.clone());
-    inventory.rows.push(Occurrence { key, source });
+    let r = inventory.ranges.get_mut(source.table()).unwrap();
+    if r.owners.len() == 1 {
+        r.owners.insert(0, end(&inventory.view));
+        r.sources.insert(0, end(&inventory.view));
+    }
+    r.owners[1].offset += 1;
+    r.sources[1].offset += 1;
+    r.owners[0].entries.push(IndexEntry {
+        key: canonical(&key).unwrap(),
+        owner: owner.clone(),
+    });
+    r.sources[0].entries.push(Occurrence { key, source });
 }
 
 pub(super) fn slots(row: &mut ResearchPreparation) {
@@ -44,15 +92,40 @@ pub(super) fn slots(row: &mut ResearchPreparation) {
 fn research_bridge_recounts_receipts_and_requires_exact_coverage() {
     let changes: &[fn(&mut Inventory)] = &[
         |h| {
-            h.rows.pop();
+            receipts(h).sources[0].entries.pop();
         },
-        |h| h.expected.clear(),
-        |h| h.rows[1].key = h.rows[0].key.clone(),
-        |h| h.rows[0].source = Source::Receipt { consumed: false },
-        |h| h.predecessor["commitSequence"] = json!("1"),
         |h| {
-            h.rows.clear();
-            h.expected.clear();
+            receipts(h).owners[0].entries.pop();
+        },
+        |h| {
+            let rows = &mut receipts(h).sources[0].entries;
+            rows[1].key = rows[0].key.clone();
+        },
+        |h| {
+            let entries = &mut receipts(h).owners[0].entries;
+            entries[1].key = entries[0].key.clone();
+        },
+        |h| receipts(h).sources[0].entries[0].source = Source::Receipt { consumed: false },
+        |h| h.view.predecessor["commitSequence"] = json!("1"),
+        |h| {
+            receipts(h).sources.remove(0);
+            receipts(h).owners.remove(0);
+        },
+        |h| {
+            receipts(h).owners.pop();
+        },
+        |h| {
+            receipts(h).sources.pop();
+        },
+        |h| receipts(h).sources[0].view.workspace = "stale".into(),
+        |h| receipts(h).owners[1].view.predecessor["commitSequence"] = json!("1"),
+        |h| {
+            h.ranges.remove("objects");
+        },
+        |h| h.ranges.get_mut("payloads").unwrap().sources.clear(),
+        |h| {
+            let view = h.view.clone();
+            receipts(h).owners.insert(0, end(&view));
         },
     ];
     for (i, change) in changes.iter().enumerate() {
@@ -98,6 +171,8 @@ fn research_bridge_recounts_archived_candidate_and_result_across_runs() {
         );
     }
     let mut child = row.frozen.clone();
+    h.view.workspace = subject["workspaceId"].as_str().unwrap().to_owned();
+    rebind(h, h.view.predecessor.clone());
     child["workspaceId"] = subject["workspaceId"].clone();
     let totals = h.recount(&child).unwrap();
     assert_eq!(totals["assignment-record-bytes"].workspace, (1362, 0));
@@ -108,7 +183,9 @@ fn research_bridge_recounts_archived_candidate_and_result_across_runs() {
         (1362, 0)
     );
     assert!(h.recount(&row.frozen).is_none());
-    if let Source::Object { body, digest } = &mut h.rows[0].source {
+    if let Source::Object { body, digest } =
+        &mut h.ranges.get_mut("objects").unwrap().sources[0].entries[0].source
+    {
         body["assignmentIdentity"]["runId"] = json!("other-run");
         *digest = json!(domain("orkworks.assignment-result-candidate.v1", body).unwrap());
     }
@@ -142,9 +219,11 @@ fn research_bridge_counts_equal_payloads_and_requires_empty_payloads() {
         h.recount(&row.frozen).unwrap()["result-payload-bytes"].run,
         (8, 0)
     );
-    let empty = h.rows.remove(2);
-    h.expected
-        .remove(&("payloads", canonical(&empty.key).unwrap()));
+    let r = h.ranges.get_mut("payloads").unwrap();
+    r.owners[0].entries.remove(2);
+    r.sources[0].entries.remove(2);
+    r.sources[1].offset -= 1;
+    r.owners[1].offset -= 1;
     assert!(h.recount(&row.frozen).is_none());
 }
 
@@ -196,8 +275,83 @@ fn research_bridge_charges_artifact_mapping_versions_and_each_read_to_producer()
         (2 * bound as u64, 0)
     );
     assert_eq!(totals["evaluation-artifact-read-bytes"].run, (0, 0));
-    if let Source::Debit(intent) = &mut h.rows.last_mut().unwrap().source {
+    if let Source::Debit(intent) = &mut h.ranges.get_mut("artifact_read_debits").unwrap().sources[0]
+        .entries
+        .last_mut()
+        .unwrap()
+        .source
+    {
         intent["replyBound"] = json!("1");
     }
+    assert!(h.recount(&row.frozen).is_none());
+}
+
+#[test]
+fn research_bridge_counts_both_sides_and_range_exhaustion() {
+    let mut row = fixture();
+    let h = row.inventory.as_mut().unwrap();
+    for child in ["old-a", "old-b"] {
+        let mut owner = row.frozen.clone();
+        owner["childSessionId"] = json!(child);
+        for slot in 0..1024 {
+            add(
+                h,
+                json!({"assignmentIdentity":owner,"slotId":slot}),
+                Source::Receipt { consumed: true },
+            );
+        }
+    }
+    // 2,048 sources and 2,048 index entries leave no room for range probes.
+    assert!(h.recount(&row.frozen).is_none());
+}
+
+#[test]
+fn research_bridge_discovery_counts_pages_and_end_probes_across_families() {
+    let mut row = super::ledger_tests::charged();
+    let h = row.inventory.as_mut().unwrap();
+    let view = h.view.clone();
+    let r = receipts(h);
+    let second = r.sources[0].entries.pop().unwrap();
+    r.sources.insert(
+        1,
+        Page {
+            view,
+            offset: 1,
+            entries: vec![second],
+        },
+    );
+    // Ten terminal probes, three nonempty pages and four entries.
+    for _ in 0..4096 - 17 {
+        h.budget.observe().unwrap();
+    }
+    assert!(h.recount(&row.frozen).is_some());
+    h.budget.observe().unwrap();
+    assert!(h.recount(&row.frozen).is_none());
+}
+
+#[test]
+fn research_bridge_discovery_applies_one_byte_budget_to_all_projections() {
+    let mut row = super::ledger_tests::charged();
+    let h = row.inventory.as_mut().unwrap();
+    let r = receipts(h);
+    let cost: usize = r.owners[0]
+        .entries
+        .iter()
+        .map(|e| 3 * e.key.len() + canonical(&e.owner).unwrap().len())
+        .sum::<usize>()
+        + b"truefalse".len();
+    h.budget.charge(16 * 1024 * 1024 - cost).unwrap();
+    assert!(h.recount(&row.frozen).is_some());
+    h.budget.charge(1).unwrap();
+    assert!(h.recount(&row.frozen).is_none());
+}
+
+#[test]
+fn research_bridge_rejects_missing_pages_even_when_both_ranges_agree() {
+    let mut row = super::ledger_tests::charged();
+    let h = row.inventory.as_mut().unwrap();
+    let r = receipts(h);
+    r.sources.remove(0);
+    r.owners.remove(0);
     assert!(h.recount(&row.frozen).is_none());
 }
