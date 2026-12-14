@@ -97,17 +97,40 @@ fn relink_controls(row: &mut ResearchPreparation, names: &[&str], link: &Value) 
 fn bind_control_proofs(row: &mut ResearchPreparation, mut prev: Value) {
     for (seq, kind, names) in [
         (3, "test-plan", &["plan"][..]),
-        (4, "test-allocation", &["launch", "run", "task"][..]),
+        (6, "test-allocation", &["launch", "run", "task"][..]),
     ] {
-        let changes:Vec<_>=names.iter().map(|name|{
+        let mut changes:Vec<_>=names.iter().map(|name|{
             let c=&row.authorization["body"]["intent"]["controls"][*name];
             let digest=domain("orkworks.hierarchy-storage-row.v7",&json!({"table":c["table"],"key":c["key"],"body":{"schemaVersion":1,"body":c["value"]["body"]}})).unwrap();
             json!({"table":c["table"],"key":c["key"],"beforeDigest":"1".repeat(64),"afterDigest":digest})
         }).collect();
+        if seq == 6 {
+            let reservation = super::proof::insertion(
+                "research_reservations",
+                &row.reservation_key,
+                json!({"schemaVersion":1,"body":row.reservation}),
+            )
+            .unwrap();
+            row.reservation_commit = record(row, 4, "test-reservation", prev, &[reservation]);
+            // The intervening intent is outside the direct proof set.
+            prev = json!({"storageEpoch":row.commit["storageEpoch"],"commitSequence":"5","changeDigest":"5".repeat(64)});
+            changes.insert(
+                0,
+                super::proof::insertion(
+                    "research_allocations",
+                    &row.allocation_key,
+                    json!({"schemaVersion":1,"body":row.allocation}),
+                )
+                .unwrap(),
+            );
+        }
         prev = record(row, seq, kind, prev, &changes);
+        if seq == 6 {
+            row.allocation_commit = prev.clone();
+        }
         relink_controls(row, names, &prev);
     }
-    row.commit["commitSequence"] = json!("5");
+    row.commit["commitSequence"] = json!("7");
     bind_predecessor(row, prev);
 }
 
@@ -181,24 +204,34 @@ fn research_bridge_checks_shared_keys_values_and_links() {
 pub(super) fn charged() -> ResearchPreparation {
     let mut row = fixture();
     let indices = [8, 3];
+    // Anchor both prior balances in the adjacent direct proof. The
+    // earlier zero counters precede a gap in the retained history.
+    let mut allocation: Value = serde_json::from_slice(&row.history.proofs[&6]).unwrap();
+    let mut reserved = vec![];
     let changes = indices.map(|i| {
         let owner = &row.history.rows[i].0["owner"];
-        let mut change = quota(
-            owner.clone(),
-            RESOURCES[3],
-            json!({"used":"16384","reserved":"16384"}),
-        );
-        change["beforeDigest"] = quota(
-            owner.clone(),
-            RESOURCES[3],
-            json!({"used":"0","reserved":"0"}),
-        )["afterDigest"]
-            .clone();
+        let counters = |used: &str, held: &str| {
+            quota(
+                owner.clone(),
+                RESOURCES[3],
+                json!({"used":used,"reserved":held}),
+            )
+        };
+        let mut before = counters("0", "32768");
+        before["beforeDigest"] = counters("0", "0")["afterDigest"].clone();
+        let mut change = counters("16384", "16384");
+        change["beforeDigest"] = before["afterDigest"].clone();
+        reserved.push(before);
         change
     });
+    allocation["changes"]
+        .as_array_mut()
+        .unwrap()
+        .splice(0..0, reserved);
+    rebind_allocation(&mut row, &allocation);
     let prev = row.authorization["body"]["intent"]["expectedCommit"].clone();
-    row.commit["commitSequence"] = json!("6");
-    let link = record(&mut row, 5, "candidate-admission", prev, &changes);
+    row.commit["commitSequence"] = json!("8");
+    let link = record(&mut row, 7, "candidate-admission", prev, &changes);
     for i in indices {
         let (key, value) = &mut row.history.rows[i];
         *value = json!({"used":"16384","reserved":"16384","lastCommit":link});
@@ -301,11 +334,11 @@ fn research_bridge_rejects_relinked_shared_proofs() {
     ];
     for (i, modify) in cases.iter().enumerate() {
         let mut row = charged();
-        let mut m: Value = serde_json::from_slice(&row.history.proofs[&5]).unwrap();
+        let mut m: Value = serde_json::from_slice(&row.history.proofs[&7]).unwrap();
         modify(&mut m);
         let mut link = row.authorization["body"]["intent"]["expectedCommit"].clone();
         link["changeDigest"] = json!(domain("orkworks.hierarchy-storage-change.v7", &m).unwrap());
-        row.history.proofs.insert(5, canonical(&m).unwrap());
+        row.history.proofs.insert(7, canonical(&m).unwrap());
         for index in [3, 8] {
             let (key, value) = &mut row.history.rows[index];
             value["lastCommit"] = link.clone();
@@ -354,7 +387,7 @@ fn research_bridge_rejects_resealed_controls_without_original_commitments() {
 
 #[test]
 fn research_bridge_requires_independent_control_links_and_proofs() {
-    for seq in [3, 4] {
+    for seq in [3, 6] {
         let mut row = fixture();
         row.history.proofs.remove(&seq);
         assert!(!accepted(&row));
@@ -381,31 +414,23 @@ fn research_bridge_checks_rehashed_control_membership() {
     for case in 0..5 {
         let mut row = fixture();
         let plan: Value = serde_json::from_slice(&row.history.proofs[&3]).unwrap();
-        let mut m: Value = serde_json::from_slice(&row.history.proofs[&4]).unwrap();
+        let mut m: Value = serde_json::from_slice(&row.history.proofs[&6]).unwrap();
         let changes = m["changes"].as_array_mut().unwrap();
         match case {
             0 => {
                 changes.pop();
             }
-            1 => changes[0]["key"] = json!({"other":"task"}),
-            2 => changes[1]["afterDigest"] = json!("a".repeat(64)),
-            3 => changes[2]["afterDigest"] = Value::Null,
+            1 => changes[1]["key"] = json!({"other":"task"}),
+            2 => changes[2]["afterDigest"] = json!("a".repeat(64)),
+            3 => changes[3]["afterDigest"] = Value::Null,
             _ => {
                 let mut replacement = plan["changes"][0].clone();
                 replacement["beforeDigest"] = replacement["afterDigest"].clone();
                 replacement["afterDigest"] = json!("a".repeat(64));
-                changes.insert(1, replacement);
+                changes.insert(2, replacement);
             }
         }
-        let link = record(
-            &mut row,
-            4,
-            "test-allocation",
-            m["predecessor"].clone(),
-            m["changes"].as_array().unwrap(),
-        );
-        relink_controls(&mut row, &["launch", "run", "task"], &link);
-        bind_predecessor(&mut row, link);
+        rebind_allocation(&mut row, &m);
         assert!(!accepted(&row), "case {case}");
     }
 }
@@ -413,17 +438,17 @@ fn research_bridge_checks_rehashed_control_membership() {
 #[test]
 fn research_bridge_requires_head_but_not_unreferenced_intermediate_proofs() {
     let mut row = fixture();
-    let prev = json!({"storageEpoch":row.commit["storageEpoch"],"commitSequence":"5","changeDigest":"a".repeat(64)});
+    let prev = json!({"storageEpoch":row.commit["storageEpoch"],"commitSequence":"7","changeDigest":"a".repeat(64)});
     let other = quota(
         json!({"kind":"run","workspaceId":row.workspace_id,"runId":"other"}),
         RESOURCES[0],
         json!({"used":"0","reserved":"0"}),
     );
-    let head = record(&mut row, 6, "test-unrelated", prev, &[other]);
-    row.commit["commitSequence"] = json!("7");
+    let head = record(&mut row, 8, "test-unrelated", prev, &[other]);
+    row.commit["commitSequence"] = json!("9");
     bind_predecessor(&mut row, head);
     assert!(accepted(&row));
-    row.history.proofs.remove(&6);
+    row.history.proofs.remove(&8);
     assert!(!accepted(&row));
 }
 
@@ -457,5 +482,125 @@ fn research_bridge_rejects_rehashed_retained_quota_origins() {
         }
         bind_control_proofs(&mut row, link);
         assert!(!accepted(&row), "{target}");
+    }
+}
+
+#[test]
+fn research_bridge_requires_direct_original_source_proofs() {
+    for table in ["research_reservations", "research_allocations"] {
+        let mut row = fixture();
+        row.history.proofs.retain(|_, bytes| {
+            let manifest: Value = serde_json::from_slice(bytes).unwrap();
+            !manifest["changes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|change| change["table"] == table)
+        });
+        assert!(!accepted(&row), "{table}");
+    }
+}
+
+fn rebind_allocation(row: &mut ResearchPreparation, m: &Value) {
+    let link = record(
+        row,
+        6,
+        "test-allocation",
+        m["predecessor"].clone(),
+        m["changes"].as_array().unwrap(),
+    );
+    row.allocation_commit = link.clone();
+    relink_controls(row, &["launch", "run", "task"], &link);
+    bind_predecessor(row, link);
+}
+
+#[test]
+fn research_bridge_checks_immutable_source_insert_membership_after_rehash() {
+    for seq in [4, 6] {
+        for case in 0..5 {
+            let mut row = fixture();
+            let mut m: Value = serde_json::from_slice(&row.history.proofs[&seq]).unwrap();
+            let changes = m["changes"].as_array_mut().unwrap();
+            match case {
+                0 => {
+                    changes.remove(0);
+                }
+                1 => changes[0]["beforeDigest"] = json!("a".repeat(64)),
+                2 => changes[0]["afterDigest"] = json!("a".repeat(64)),
+                3 => changes[0]["key"] = json!({"task":"other"}),
+                _ => changes.insert(0, changes[0].clone()),
+            }
+            if seq == 4 {
+                row.reservation_commit = record(
+                    &mut row,
+                    4,
+                    "test-reservation",
+                    m["predecessor"].clone(),
+                    m["changes"].as_array().unwrap(),
+                );
+            } else {
+                rebind_allocation(&mut row, &m);
+            }
+            assert!(!accepted(&row), "seq {seq} case {case}");
+        }
+    }
+}
+
+#[test]
+fn research_bridge_rejects_earlier_allocation_even_across_a_proof_gap() {
+    let mut row = fixture();
+    let reservation: Value = serde_json::from_slice(&row.history.proofs[&4]).unwrap();
+    let allocation: Value = serde_json::from_slice(&row.history.proofs[&6]).unwrap();
+    row.reservation_commit = record(
+        &mut row,
+        4,
+        "test-reservation",
+        reservation["predecessor"].clone(),
+        &[
+            allocation["changes"][0].clone(),
+            reservation["changes"][0].clone(),
+        ],
+    );
+    assert!(!accepted(&row));
+}
+
+#[test]
+fn research_bridge_requires_room_for_separate_allocation_intent() {
+    let mut row = fixture();
+    let reservation: Value =
+        serde_json::from_slice(&row.history.proofs.remove(&4).unwrap()).unwrap();
+    let mut allocation: Value = serde_json::from_slice(&row.history.proofs[&6]).unwrap();
+    let prev = json!({"storageEpoch":row.commit["storageEpoch"],"commitSequence":"4","changeDigest":"a".repeat(64)});
+    row.reservation_commit = record(
+        &mut row,
+        5,
+        "test-reservation",
+        prev,
+        reservation["changes"].as_array().unwrap(),
+    );
+    allocation["predecessor"] = row.reservation_commit.clone();
+    rebind_allocation(&mut row, &allocation);
+    assert!(!accepted(&row));
+}
+
+#[test]
+fn research_bridge_checks_source_links_against_the_original_view() {
+    for name in ["reservation", "allocation"] {
+        for case in 0..5 {
+            let mut row = fixture();
+            let link = if name == "reservation" {
+                &mut row.reservation_commit
+            } else {
+                &mut row.allocation_commit
+            };
+            match case {
+                0 => *link = Value::Null,
+                1 => link["storageEpoch"] = json!("c".repeat(64)),
+                2 => link["changeDigest"] = json!("a".repeat(64)),
+                3 => *link = row.commit.clone(),
+                _ => link["commitSequence"] = json!("04"),
+            }
+            assert!(!accepted(&row), "{name} {case}");
+        }
     }
 }

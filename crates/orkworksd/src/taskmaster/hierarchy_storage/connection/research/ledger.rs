@@ -1,4 +1,4 @@
-//! Shared balances and control snapshots at the original attachment predecessor.
+//! Immutable sources, shared balances and control snapshots at the original attachment predecessor.
 //! Only a qualified connection can supply complete retained charges,
 //! independently resolved latest links and command-authorized direct proofs.
 //! Do not derive the retained map from these rows or accept caller totals.
@@ -16,7 +16,12 @@ type RowKey = (String, Vec<u8>);
 struct Commitment {
     seq: u64,
     digest: String,
-    can_insert: bool,
+    origin: Origin,
+}
+
+enum Origin {
+    ImmutableInsert,
+    Mutable { can_insert: bool },
 }
 
 #[derive(Default)]
@@ -41,6 +46,7 @@ impl ResearchPreparation {
         let mut expected = BTreeMap::new();
         self.shared_balances(predecessor, &mut links, &mut expected)?;
         self.control_snapshots(predecessor, &mut links, &mut expected)?;
+        self.source_origins(predecessor, &mut links, &mut expected)?;
         self.history
             .check_proofs(&self.workspace_id, &links, &expected)
     }
@@ -57,7 +63,7 @@ impl ResearchPreparation {
         if h.rows.len() != count
             || h.retained.len() != count
             || h.control_origins.len() != 4
-            || h.proofs.len() > count + 4 + 1
+            || h.proofs.len() > count + 4 + 2 + 1
         {
             return None;
         }
@@ -116,7 +122,65 @@ impl ResearchPreparation {
                 Commitment {
                     seq,
                     digest,
-                    can_insert: balance.can_insert(key, seq),
+                    origin: Origin::Mutable {
+                        can_insert: balance.can_insert(key, seq),
+                    },
+                },
+            );
+        }
+        Some(())
+    }
+
+    fn source_origins<'a>(
+        &'a self,
+        predecessor: &Value,
+        links: &mut BTreeMap<u64, &'a Value>,
+        expected: &mut BTreeMap<RowKey, Commitment>,
+    ) -> Option<()> {
+        // Reservation precedes a separate durable allocation intent and
+        // outcome. Sequence spacing cannot itself qualify the intent.
+        let reserved = add_link(links, predecessor, &self.reservation_commit)?;
+        let allocated = add_link(links, predecessor, &self.allocation_commit)?;
+        let launch = &self.authorization["body"]["intent"]["controls"]["launch"];
+        if reserved <= 1
+            || reserved.checked_add(2)? > allocated
+            || allocated > sequence(&launch["value"]["lastCommit"])?
+        {
+            return None;
+        }
+        for (table, key, body, link, seq) in [
+            (
+                "research_reservations",
+                &self.reservation_key,
+                &self.reservation,
+                &self.reservation_commit,
+                reserved,
+            ),
+            (
+                "research_allocations",
+                &self.allocation_key,
+                &self.allocation,
+                &self.allocation_commit,
+                allocated,
+            ),
+        ] {
+            let bytes = canonical(key).ok()?;
+            let value = json!({"schemaVersion":1,"body":body,"lastCommit":link});
+            if bytes.len().checked_add(canonical(&value).ok()?.len())? > 16 * 1024 {
+                return None;
+            }
+            let committed = json!({"schemaVersion":1,"body":body});
+            let digest = domain(
+                ROW_DOMAIN,
+                &json!({"table":table,"key":key,"body":committed}),
+            )
+            .ok()?;
+            expected.insert(
+                (table.to_owned(), bytes),
+                Commitment {
+                    seq,
+                    digest,
+                    origin: Origin::ImmutableInsert,
                 },
             );
         }
@@ -149,7 +213,7 @@ impl ResearchPreparation {
                 Commitment {
                     seq,
                     digest,
-                    can_insert: true,
+                    origin: Origin::Mutable { can_insert: true },
                 },
             );
         }
@@ -313,9 +377,19 @@ fn check_changes(
             {
                 return None;
             }
+            // An immutable source may occur in exactly one direct manifest,
+            // even when a gap prevents checking adjacent before digests.
+            if matches!(row.origin, Origin::ImmutableInsert)
+                && (row.seq != seq || !before.is_null())
+            {
+                return None;
+            }
             prior.insert(ordered.clone(), after.clone());
             if row.seq == seq {
-                if after != &row.digest || (before.is_null() && !row.can_insert) {
+                if after != &row.digest
+                    || (before.is_null()
+                        && matches!(row.origin, Origin::Mutable { can_insert: false }))
+                {
                     return None;
                 }
                 remaining -= 1;
