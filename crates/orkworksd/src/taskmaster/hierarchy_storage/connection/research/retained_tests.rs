@@ -76,6 +76,23 @@ pub(super) fn capture(row: &mut ResearchPreparation) {
             committed,
         });
     }
+    // Bounded owner projections for accounting only. No root codec or
+    // native admission is established by these test rows.
+    let parent = &row.frozen["parentSessionId"];
+    let owner =
+        json!({"workspaceId":row.workspace_id,"runId":run["runId"],"parentSessionId":parent});
+    for (table, key, field) in [
+        ("root_preparations", &run, "bootstrap"),
+        ("run_states", &run, "state"),
+        ("parent_attachments", parent, "attachment"),
+    ] {
+        rows.push(Row {
+            table,
+            key: key.clone(),
+            run: run.clone(),
+            committed: json!({"schemaVersion":1,(field):owner}),
+        });
+    }
     let pool = |n| Pool {
         run: n,
         workspace: n,
@@ -83,8 +100,9 @@ pub(super) fn capture(row: &mut ResearchPreparation) {
     row.retained_usage = Some(RetainedUsage {
         predecessor: inventory.view.predecessor.clone(),
         source: pool(rows[..2].iter().map(size).sum()),
-        control: pool(rows[2..].iter().map(size).sum()),
-        other_run_bytes: 8192,
+        control: pool(rows[2..6].iter().map(size).sum()),
+        preparation: pool(rows[6..].iter().map(size).sum()),
+        report: pool(0),
     });
     inventory.retained = Retained {
         index: pages(&inventory.view, rows.iter().rev().map(entry).collect()),
@@ -117,7 +135,7 @@ fn research_bridge_pairs_retained_pages_and_known_original_rows() {
         |h| {
             let r = &mut h.rows[0].entries[0];
             r.committed["body"]["reservationDigest"] = json!("b".repeat(64));
-            h.index[0].entries[5] = entry(r);
+            h.index[0].entries[8] = entry(r);
         },
     ];
     for (i, modify) in cases.iter().enumerate() {
@@ -133,7 +151,7 @@ fn research_bridge_checks_retained_rows_even_if_both_ranges_omit_them() {
         let mut row = fixture();
         let h = &mut row.inventory.as_mut().unwrap().retained;
         let removed = h.rows[0].entries.remove(i);
-        h.index[0].entries.remove(5 - i);
+        h.index[0].entries.remove(8 - i);
         h.index[1].offset -= 1;
         h.rows[1].offset -= 1;
         // Keep the exact same byte charge and match the index, but remove
@@ -187,11 +205,11 @@ fn research_bridge_other_runs_charge_workspace_only() {
         h.index[1].offset += 1;
         h.rows[1].offset += 1;
     }
-    super::proof_tests::attach_proof(&mut row);
+    super::ledger_tests::bind_balances(&mut row);
     assert!(accepted(&row));
     let u = row.retained_usage.as_mut().unwrap();
     u.source.run = u.source.workspace;
-    super::proof_tests::attach_proof(&mut row);
+    super::ledger_tests::bind_balances(&mut row);
     assert!(!accepted(&row));
 }
 
@@ -199,8 +217,8 @@ fn research_bridge_other_runs_charge_workspace_only() {
 fn research_bridge_discovery_budget_spans_retained_and_assignment_ranges() {
     let mut row = fixture();
     let h = row.inventory.as_mut().unwrap();
-    // Six paired entries, two data pages, two EOFs, ten assignment EOFs.
-    for _ in 0..4096 - 26 {
+    // Nine paired entries, two data pages, two EOFs, ten assignment EOFs.
+    for _ in 0..4096 - 32 {
         h.budget.observe().unwrap();
     }
     assert!(accepted(&row));
@@ -225,7 +243,7 @@ fn research_bridge_rejects_already_retained_attachment_even_if_charged() {
     h.rows[0].entries.push(extra);
     h.index[1].offset += 1;
     h.rows[1].offset += 1;
-    super::proof_tests::attach_proof(&mut row);
+    super::ledger_tests::bind_balances(&mut row);
     assert!(!accepted(&row));
 }
 
@@ -256,4 +274,97 @@ fn research_bridge_retained_and_receipt_bytes_share_one_allowance() {
     assert!(accepted(&row));
     row.inventory.as_mut().unwrap().budget.charge(1).unwrap();
     assert!(!accepted(&row));
+}
+
+#[test]
+fn research_bridge_requires_evidence_for_remaining_run_usage() {
+    let mut row = fixture();
+    let usage = row.retained_usage.as_mut().unwrap();
+    usage.preparation.run += 1;
+    usage.preparation.workspace += 1;
+    super::ledger_tests::bind_balances(&mut row);
+    assert!(!accepted(&row));
+}
+
+// Accounting projections only. Report codec and stream history checks belong
+// to the report owner, prior to supplying these retained ranges.
+pub(super) fn with_report(row: &mut ResearchPreparation) {
+    let h = &mut row.inventory.as_mut().unwrap().retained;
+    let run = h.rows[0].entries[0].run.clone();
+    let mut stream = run.clone();
+    stream["childSessionId"] = json!("older-child");
+    let mut identity = stream.clone();
+    identity["reportVersion"] = json!(1);
+    let pool = &mut row.retained_usage.as_mut().unwrap().report;
+    for (table, key, committed) in [
+        (
+            "objects",
+            json!({"kind":"research-report","identity":identity}),
+            json!({"body":identity,"digest":"a".repeat(64)}),
+        ),
+        (
+            "report_heads",
+            stream.clone(),
+            json!({"schemaVersion":1,"head":{"reportVersion":1}}),
+        ),
+        (
+            "report_receipts",
+            json!({"stream":stream,"reportVersion":1}),
+            json!({"schemaVersion":1,"response":{"reportVersion":1}}),
+        ),
+    ] {
+        let r = Row {
+            table,
+            key,
+            run: run.clone(),
+            committed,
+        };
+        pool.run += size(&r);
+        pool.workspace += size(&r);
+        h.index[0].entries.push(entry(&r));
+        h.rows[0].entries.push(r);
+        h.index[1].offset += 1;
+        h.rows[1].offset += 1;
+    }
+    super::ledger_tests::bind_balances(row);
+}
+
+#[test]
+fn research_bridge_recounts_root_and_report_owners() {
+    for i in 6..12 {
+        let mut row = fixture();
+        with_report(&mut row);
+        assert!(accepted(&row));
+        let h = &mut row.inventory.as_mut().unwrap().retained;
+        let r = &mut h.rows[0].entries[i];
+        let other = json!(format!("{}-1", "b".repeat(64)));
+        match i {
+            6 => r.committed["bootstrap"]["runId"] = other,
+            7 => r.committed["state"]["runId"] = other,
+            8 => r.committed["attachment"]["runId"] = other,
+            9 => r.key["identity"]["runId"] = other,
+            10 => r.key["runId"] = other,
+            _ => r.key["stream"]["runId"] = other,
+        }
+        let captured = entry(r);
+        h.index[0].entries[if i < 9 { 8 - i } else { i }] = captured;
+        assert!(!accepted(&row), "row {i}");
+    }
+}
+
+#[test]
+fn research_bridge_requires_retained_root_even_when_quota_is_rebalanced() {
+    for i in 6..9 {
+        let mut row = fixture();
+        let h = &mut row.inventory.as_mut().unwrap().retained;
+        let removed = h.rows[0].entries.remove(i);
+        h.index[0].entries.remove(8 - i);
+        h.rows[1].offset -= 1;
+        h.index[1].offset -= 1;
+        let pool = &mut row.retained_usage.as_mut().unwrap().preparation;
+        pool.run -= size(&removed);
+        pool.workspace -= size(&removed);
+        super::ledger_tests::bind_balances(&mut row);
+        assert!(!accepted(&row));
+    }
 }

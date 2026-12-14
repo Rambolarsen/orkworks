@@ -1,5 +1,5 @@
 //! Original retained usage at H. The qualified reader must establish
-//! original counters (reserved zero) and the other run aggregate components.
+//! original counters (reserved zero) independently of the retained inventory.
 //! No current counters or deltas from the attachment manifest are inputs.
 use super::{prepared::replace, ResearchPreparation};
 use crate::taskmaster::root_bootstrap::wire::canonical;
@@ -11,7 +11,19 @@ pub(super) struct RetainedUsage {
     pub(super) predecessor: Value,
     pub(super) source: Pool,
     pub(super) control: Pool,
-    pub(super) other_run_bytes: u64,
+    pub(super) preparation: Pool,
+    pub(super) report: Pool,
+}
+
+impl RetainedUsage {
+    pub(super) fn pools(&self) -> [(&'static str, &Pool); 4] {
+        [
+            ("preparation-retained-bytes", &self.preparation),
+            ("report-retained-bytes", &self.report),
+            ("child-source-retained-bytes", &self.source),
+            ("child-control-retained-bytes", &self.control),
+        ]
+    }
 }
 
 #[derive(Default, PartialEq)]
@@ -58,7 +70,16 @@ impl ResearchPreparation {
         let run =
             json!({"kind":"run","workspaceId":self.workspace_id,"runId":self.frozen["runId"]});
         let workspace = json!({"kind":"workspace","workspaceId":self.workspace_id});
-        let mut before = usage.other_run_bytes;
+        // Neither root preparation nor report history changes at attachment.
+        if usage.preparation.run > 8 * MIB
+            || usage.preparation.workspace > 128 * MIB
+            || usage.preparation.workspace < usage.preparation.run
+            || usage.report.workspace > 256 * MIB
+            || usage.report.workspace < usage.report.run
+        {
+            return None;
+        }
+        let mut before = usage.preparation.run.checked_add(usage.report.run)?;
         let mut after = before;
         for (resource, pool, charge) in [
             ("child-source-retained-bytes", &usage.source, source),
