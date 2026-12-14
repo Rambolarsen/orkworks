@@ -21,6 +21,7 @@ fn sessions(workspace: &str) -> Value {
 
 fn limits() -> Value {
     json!({
+        "accountId": "workspace-a",
         "rateLimits": {"limitId": "codex", "primary": {"usedPercent": 90}},
         "rateLimitsByLimitId": {
             "codex": {
@@ -79,7 +80,7 @@ fn quota_windows_prefers_verified_multi_bucket_shape_and_keeps_missing_reset() {
     );
 }
 
-async fn exchange(switch_account: bool) -> Option<Vec<QuotaWindow>> {
+async fn exchange(switch_account: bool, response: Value) -> Option<Vec<QuotaWindow>> {
     let (client, server) = tokio::io::duplex(4096);
     let (client_read, client_write) = tokio::io::split(client);
     let (server_read, mut server_write) = tokio::io::split(server);
@@ -93,7 +94,7 @@ async fn exchange(switch_account: bool) -> Option<Vec<QuotaWindow>> {
                 account("workspace-a", "https://chatgpt.com"),
             ),
             ("accountSession/list", sessions("workspace-a")),
-            ("account/rateLimits/read", limits()),
+            ("account/rateLimits/read", response),
             (
                 "account/read",
                 account(
@@ -146,8 +147,22 @@ async fn exchange(switch_account: bool) -> Option<Vec<QuotaWindow>> {
 
 #[tokio::test]
 async fn read_only_exchange_returns_windows_for_the_same_scope() {
-    assert_eq!(exchange(false).await.unwrap(), quota_windows(&limits()));
-    assert_eq!(exchange(true).await, None);
+    assert_eq!(
+        exchange(false, limits()).await.unwrap(),
+        quota_windows(&limits())
+    );
+    assert_eq!(exchange(true, limits()).await, None);
+}
+
+#[tokio::test]
+async fn read_only_exchange_requires_the_response_billing_account() {
+    let mut response = limits();
+    for account_id in [json!("workspace-b"), json!(""), json!(42), Value::Null] {
+        response["accountId"] = account_id;
+        assert_eq!(exchange(false, response.clone()).await, None);
+    }
+    response.as_object_mut().unwrap().remove("accountId");
+    assert_eq!(exchange(false, response).await, None);
 }
 
 #[tokio::test]
