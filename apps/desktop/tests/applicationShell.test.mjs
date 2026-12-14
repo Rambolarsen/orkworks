@@ -4044,6 +4044,27 @@ if (process.versions.electron) {
           await waitFor('document.querySelector("#nsd-effort")');
           await choose('#nsd-effort','high');
           await setPrompt(prompt);
+          const usageButton = '.new-session-tool-usage button';
+          await waitFor('document.querySelector(' + javascriptLiteral(usageButton) + ')');
+          await evaluate('fixture.getUsageSettings = window.orkworks.getSettings; window.orkworks.getSettings = () => new Promise(resolve => { fixture.releaseUsageSettings = () => resolve(fixture.getUsageSettings()); });');
+          await evaluate('document.querySelector(' + javascriptLiteral(usageButton) + ').focus()');
+          win.webContents.sendInputEvent({type:'keyDown',keyCode:'Space'});
+          win.webContents.sendInputEvent({type:'keyUp',keyCode:'Space'});
+          await waitFor('typeof fixture.releaseUsageSettings === "function"');
+          await evaluate('document.querySelector("#nsd-prompt").focus()');
+          assert.equal(await evaluate('document.activeElement.id'), 'nsd-prompt');
+          await evaluate('window.orkworks.getSettings = fixture.getUsageSettings; fixture.releaseUsageSettings()');
+          await waitFor('document.activeElement.matches(".settings-tool-usage button")');
+          assert.equal(await evaluate('document.querySelector(".settings-nav-button--active").textContent'), 'Coding tools');
+          assert.equal(await evaluate('fixture.quotaMethod'), undefined, 'opening Usage leaves Refresh explicit');
+          win.webContents.sendInputEvent({type:'keyDown',keyCode:'Space'});
+          win.webContents.sendInputEvent({type:'keyUp',keyCode:'Space'});
+          await waitFor('document.querySelector(".settings-tool-usage")?.textContent.includes("75% remaining")');
+          win.webContents.sendInputEvent({type:'keyDown',keyCode:'Escape'});
+          win.webContents.sendInputEvent({type:'keyUp',keyCode:'Escape'});
+          await waitFor('!document.querySelector(".settings-modal") && document.activeElement.matches(' + javascriptLiteral(usageButton) + ')');
+          assert.deepEqual(await evaluate('["#nsd-harness","#nsd-model","#nsd-effort","#nsd-prompt"].map(selector=>document.querySelector(selector).value)'), ['codex','fixture-model','high',prompt]);
+          assert.equal(await evaluate('fixture.posts'), 0, 'checking allowance does not launch a session');
           await captureReplay('composer-wide');
           const wideStartVisible = await evaluate('(()=>{const frame=document.querySelector(".new-session-composer").getBoundingClientRect();const button=document.querySelector(".new-session-confirm").getBoundingClientRect();return button.top>=Math.max(0,frame.top)-1&&button.bottom<=Math.min(frame.bottom,innerHeight)+1})()');
           await win.setContentSize(1000,570);
@@ -7145,9 +7166,9 @@ if (process.versions.electron) {
               window.orkworks.showSessionAttentionNotification=(id,kind)=>new Promise(complete=>fixture.desktopAlerts.push({id,kind,complete}));
               window.orkworks.closeSessionAttentionNotification=async id=>{fixture.closedAlerts.push(id)};
             }
-            if (${['app-workspace-hook-notice','app-session-attention-alerts','app-session-auto-archive-alerts','app-settings-keyboard','app-coding-tools-keyboard'].includes(scenario)}) {
+            if (${['app-workspace-hook-notice','app-session-attention-alerts','app-session-auto-archive-alerts','app-settings-keyboard','app-coding-tools-keyboard','app-creation-draft-selection'].includes(scenario)}) {
               window.orkworks.getSettings=async()=>({
-                hotkeys:${scenario === 'app-settings-keyboard' ? '{newSession:"CmdOrCtrl+Shift+S"}' : '{}'},defaultHotkeys:{},retention:{version:2,autoArchiveAfterDays:7,autoArchiveActiveSessions:true,deleteArchivedAfterDays:30},desktopSessionNotifications:fixture.desktopEnabled,
+                hotkeys:${scenario === 'app-settings-keyboard' ? '{newSession:"CmdOrCtrl+Shift+S"}' : '{}'},defaultHotkeys:{},retention:{version:2,autoArchiveAfterDays:7,autoArchiveActiveSessions:${scenario !== 'app-creation-draft-selection'},deleteArchivedAfterDays:30},desktopSessionNotifications:fixture.desktopEnabled,
                 debug:{showSessionIds:false,rendererHealthLogMs:0},
                 providers:{
                   version:2,revision:0,peonModel:null,ollamaBaseUrl:"http://localhost:11434",providers:${scenario === 'app-settings-keyboard' ? '[{id:"codex",model:"fixture-model",enabled:true,fallbackOrder:0,defaultState:"unknown",overrideState:null},{id:"ollama",model:"fixture-model",enabled:true,fallbackOrder:1,defaultState:"unknown",overrideState:null}]' : '[]'},

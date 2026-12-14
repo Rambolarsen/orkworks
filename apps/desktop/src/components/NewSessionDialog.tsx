@@ -1,3 +1,4 @@
+import Button from "./Button";
 import { backendFetch } from "../backendAccess.ts";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpRight, ChevronDown, Paperclip } from "lucide-react";
@@ -18,6 +19,7 @@ interface NewSessionDialogProps {
   recovery?: CreationDraftRecoveryControls;
   onConfirm: (opts: CreateSessionOptions, attemptId?: number) => Promise<void>;
   onCancel: () => void;
+  onOpenUsage?: (trigger: HTMLButtonElement) => void;
 }
 
 const recoveryOutcomeMessage: Record<CreationDraftOutcome, string> = {
@@ -77,6 +79,7 @@ export default function NewSessionDialog({
   recovery,
   onConfirm,
   onCancel,
+  onOpenUsage,
 }: NewSessionDialogProps) {
   const harnessesKey = useMemo(
     () => JSON.stringify(harnesses.map((harness) => [harness.id, harness.name, harness.retired, harness.launch, harness.integration])),
@@ -667,7 +670,14 @@ export default function NewSessionDialog({
             )}
           </p>
           {workspacePath && (
-            <p className="new-session-workspace-context">{startInWorktree ? "Base workspace: " : "Workspace: "}{workspaceDisplayPath || workspacePath}</p>
+            <div className="new-session-context-row">
+              <p className="new-session-workspace-context">{startInWorktree ? "Base workspace: " : "Workspace: "}{workspaceDisplayPath || workspacePath}</p>
+              {onOpenUsage && harnesses.some(tool => tool.id !== "generic-shell") && (
+                <span className="new-session-tool-usage">
+                  <Button variant="ghost" size="sm" disabled={confirmBusy} onClick={event => onOpenUsage(event.currentTarget)}>Check tool usage</Button>
+                </span>
+              )}
+            </div>
           )}
           <p id="nsd-model-status" className="new-session-lookup-status" role="status">
             {modelLookupPending ? "Checking available models…" : ""}
