@@ -9,7 +9,18 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, ChildStdout};
 
 const LIMIT: usize = 1024 * 1024;
-const TIMEOUT: Duration = Duration::from_secs(2);
+pub(super) const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(10);
+pub(super) const STARTUP_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(super) enum InitializeStep {
+    NotStarted,
+    Started,
+    RequestSent,
+    ReplyValidated,
+    InitializedSent,
+}
 
 // The borrow pins the existing direct-child owner for the lifetime of its
 // taken pipe handles. A matching reply is not native executable provenance.
@@ -17,8 +28,7 @@ pub(super) struct OwnedParentStartupTransport<'a> {
     owner: &'a OwnedProcess,
     input: ChildStdin,
     output: BufReader<ChildStdout>,
-    initialize_attempted: bool,
-    initialized: bool,
+    step: InitializeStep,
 }
 
 impl<'a> OwnedParentStartupTransport<'a> {
@@ -38,8 +48,7 @@ impl<'a> OwnedParentStartupTransport<'a> {
             owner,
             input,
             output: BufReader::new(output),
-            initialize_attempted: false,
-            initialized: false,
+            step: InitializeStep::NotStarted,
         })
     }
 
@@ -85,26 +94,32 @@ impl<'a> OwnedParentStartupTransport<'a> {
         Ok(reply)
     }
 
+    pub(super) fn initialize_step(&self) -> InitializeStep {
+        self.step
+    }
+
     /// Fixed non-originating initialization for the qualification fixture.
     /// No generic method selection, callbacks or implicit login request.
     pub(super) async fn initialize_for_qualification(
         &mut self,
         codex_home: &str,
     ) -> Result<(), NativeError> {
-        if self.initialize_attempted {
+        if self.step != InitializeStep::NotStarted {
             return Err(NativeError::Shape);
         }
-        self.initialize_attempted = true;
-        tokio::time::timeout(TIMEOUT, async {
+        self.step = InitializeStep::Started;
+        tokio::time::timeout(INITIALIZE_TIMEOUT, async {
             self.send(json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"codex_app_server_daemon","version":"0.0.1"},"capabilities":{"experimentalApi":false}}})).await?;
+            self.step = InitializeStep::RequestSent;
             let reply: InitReply = self.receive().await?;
             let r = reply.result;
             if reply.id != 1 || r.codex_home != codex_home || r.platform_os != "macos" || r.platform_family != "unix"
                 || r.user_agent.len() > 512 || !r.user_agent.contains("0.173.0") {
                 return Err(NativeError::Shape);
             }
+            self.step = InitializeStep::ReplyValidated;
             self.send(json!({"method":"initialized"})).await?;
-            self.initialized = true;
+            self.step = InitializeStep::InitializedSent;
             Ok(())
         }).await.map_err(|_| NativeError::Timeout)?
     }
@@ -123,7 +138,7 @@ impl<'a> OwnedParentStartupTransport<'a> {
         self,
         transaction: CodexParentStartup,
     ) -> Result<UnverifiedParentStartupObservation, NativeError> {
-        if !self.initialized || transaction.request_id() == 1 {
+        if self.step != InitializeStep::InitializedSent || transaction.request_id() == 1 {
             return Err(NativeError::Shape);
         }
         self.exchange_checked(transaction, true).await
@@ -134,7 +149,7 @@ impl<'a> OwnedParentStartupTransport<'a> {
         transaction: CodexParentStartup,
         require_provider: bool,
     ) -> Result<UnverifiedParentStartupObservation, NativeError> {
-        tokio::time::timeout(TIMEOUT, async {
+        tokio::time::timeout(STARTUP_TIMEOUT, async {
             self.send(json!({"id": transaction.request_id(), "method":"thread/start", "params":transaction.request_params()})).await?;
             let reply: Reply = self.receive().await?;
             if require_provider && (reply.result.model_provider.as_deref() != Some("ork610-local") || reply.result.thread.model_provider.as_deref() != Some("ork610-local")) {

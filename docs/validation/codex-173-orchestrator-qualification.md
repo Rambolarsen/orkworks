@@ -284,9 +284,29 @@ shape mismatches stop, not broaden the parser.
 
 Reuse the existing owned-child shutdown, check the process group is gone,
 observe zero sentinel connections, discard bounded raw temporary contents, and
-retain only fixed pass/failure outcome. File-size checks inspect metadata,
-not a hard OS resource quota. One two-second initialize deadline, one two-second
-startup deadline, bounded owned cleanup; no raw line or prompt retained.
+retain only the sanitized receipt described below. File-size checks inspect
+metadata without imposing a hard OS resource quota. Allow ten seconds for
+initialization and two seconds for thread start. Keep cleanup bounded and
+discard raw lines and prompts.
 Explicitly review the final generated packet and get fresh exact owner approval
 before invoking the ignored test. Preparation and model-free tests spend zero
 native budget; even failure of the separately authorized batch ends it.
+
+## Initialization timing diagnostic — 2026-12-14
+
+The December 13 run stopped with `native-initialize-timeout`. Its receipt
+confirms process cleanup and zero provider connections. It cannot distinguish
+a slow response from a stalled handshake. The owner-approved offline change
+for [#610](https://github.com/Rambolarsen/orkworks/issues/610) uses the
+[pinned upstream initialization test budget](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/app-server/tests/suite/v2/initialize.rs#L27-L52)
+of ten seconds for the entire initialize exchange. The separate thread start
+still has two seconds.
+
+For each returned initialization result, `initializeElapsedMs` measures
+monotonic time from entering the handshake to its return, excluding process
+spawn, thread start and cleanup. `lastInitializeStep` records `started`,
+`request-sent`, `reply-validated` or `initialized-sent`. A sent request
+only confirms a local write and flush. Both fields are null if initialization
+never runs or the provider sentinel interrupts it before it returns.
+No raw frames or stderr are retained. Any native attempt requires a new
+exact packet and separate approval. The previous packet remains spent.
