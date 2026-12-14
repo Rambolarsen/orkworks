@@ -749,8 +749,8 @@ impl BrainAnalysisManager {
             target_arch = "x86_64",
             feature = "windows-brain-qualification"
         ))]
-        if windows_candidate::direct_fixture_enabled() {
-            return windows_candidate::direct_fixture_selection(profile);
+        if windows_candidate::inherited_fixture_enabled() {
+            return windows_candidate::inherited_fixture_selection(profile);
         }
         #[cfg(all(test, windows, target_arch = "x86_64"))]
         if profile == NativeProfile::Codex {
@@ -1195,13 +1195,13 @@ impl BrainAnalysisManager {
             target_arch = "x86_64",
             feature = "windows-brain-qualification"
         ))]
-        let candidate = if windows_candidate::direct_fixture_enabled() {
+        let candidate = if windows_candidate::inherited_fixture_enabled() {
             if privacy_admission.is_none() {
                 return blocked(unavailable(
-                    "Direct Windows Brain qualification requires privacy admission",
+                    "Inherited Windows Brain qualification requires privacy admission",
                 ));
             }
-            match windows_candidate::direct_fixture_launch(
+            match windows_candidate::inherited_fixture_launch(
                 &workspace.workspace_path,
                 config.profile,
                 &config.model,

@@ -29,6 +29,34 @@ pub(in super::super) struct NativeLaunch {
     pub args: Vec<OsString>,
     pub cwd: PathBuf,
     pub env: Vec<(OsString, OsString)>,
+    #[cfg(feature = "windows-brain-qualification")]
+    pub batch: Option<FixtureBatch>,
+}
+
+#[cfg(feature = "windows-brain-qualification")]
+#[derive(Clone, Copy)]
+pub(in super::super) enum FixtureBatch {
+    Codex,
+    Claude,
+}
+
+#[cfg(feature = "windows-brain-qualification")]
+impl FixtureBatch {
+    pub(super) fn filename(self) -> &'static str {
+        match self {
+            Self::Codex => "codex.cmd",
+            Self::Claude => "claude.bat",
+        }
+    }
+
+    fn command_line(self, program: &[u16]) -> io::Result<Vec<u16>> {
+        let mut command = command_line(program, &[])?;
+        command.pop(); // Append the fixed interpreter operands before the terminator.
+        command.extend(r" /D /V:OFF /C .\".encode_utf16());
+        command.extend(self.filename().encode_utf16());
+        command.push(0);
+        Ok(command)
+    }
 }
 
 struct Leader {
@@ -84,6 +112,8 @@ impl NativeProcess {
             args: Vec::new(),
             cwd: launch.cwd.clone(),
             env: Vec::new(),
+            #[cfg(feature = "windows-brain-qualification")]
+            batch: None,
         };
         self.helper = Some(spawn_suspended(
             &helper_launch,
@@ -331,6 +361,12 @@ fn spawn_suspended(
         ));
     }
     let mut program = wide(launch.program.as_os_str())?;
+    #[cfg(feature = "windows-brain-qualification")]
+    let mut command = match launch.batch {
+        Some(batch) => batch.command_line(&program)?,
+        None => command_line(&program, &launch.args)?,
+    };
+    #[cfg(not(feature = "windows-brain-qualification"))]
     let mut command = command_line(&program, &launch.args)?;
     program.push(0);
     let mut cwd = wide(launch.cwd.as_os_str())?;

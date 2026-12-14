@@ -11,7 +11,7 @@ mod pipes;
 mod process;
 #[cfg(feature = "windows-brain-qualification")]
 pub(super) use packaged::{
-    direct_fixture_enabled, direct_fixture_launch, direct_fixture_selection,
+    inherited_fixture_enabled, inherited_fixture_launch, inherited_fixture_selection,
     registered_fixture_launch, registered_fixture_selection,
 };
 #[cfg(feature = "windows-brain-qualification")]
@@ -188,6 +188,7 @@ fn execute(
                 program: command.get_program().into(),
                 args: command.get_args().map(ToOwned::to_owned).collect(),
                 cwd: cwd.to_path_buf(),
+                batch: None,
                 env: command
                     .get_envs()
                     .filter_map(|(key, value)| {
@@ -202,6 +203,17 @@ fn execute(
         return CliOutcome::Failed(
             "Candidate fixture differs from the registered executable".into(),
         );
+    }
+    #[cfg(feature = "windows-brain-qualification")]
+    let mut launch = launch;
+    #[cfg(feature = "windows-brain-qualification")]
+    if let Some(wrapper) = registered_trace
+        .as_ref()
+        .and_then(|trace| trace.wrapper.as_ref())
+    {
+        if let Err(error) = wrapper.prepare(&mut launch) {
+            return native_failure("prepare Brain batch fixture", error);
+        }
     }
     #[cfg(test)]
     if let Some(pause) = hooks.before_start.take() {
@@ -269,11 +281,20 @@ fn execute(
                         }
                         let binding = work.executable.registered_codex.as_ref();
                         #[cfg(feature = "windows-brain-qualification")]
-                        let binding = binding.or_else(|| {
-                            registered_trace
-                                .as_ref()
-                                .and_then(|trace| trace.direct_pin.as_ref())
-                        });
+                        let binding = if let Some(trace) = registered_trace.as_ref() {
+                            if let Some(wrapper) = trace.wrapper.as_ref() {
+                                packaged::wrapper::pause_before_resume(&trace.workspace, deadline)
+                                    .and_then(|()| wrapper.verify_worker())
+                                    .map_err(|error| {
+                                        native_failure("verify Brain batch fixture worker", error)
+                                    })?;
+                                Some(&wrapper.interpreter)
+                            } else {
+                                binding.or(trace.direct_pin.as_ref())
+                            }
+                        } else {
+                            binding
+                        };
                         let binding = binding.ok_or_else(|| {
                             CliOutcome::Failed(
                                 "Candidate requires the exact pinned fixture image".into(),
@@ -309,6 +330,21 @@ fn execute(
             if let Some(pause) = hooks.after_resume.take() {
                 pause.wait(());
             }
+            #[cfg(feature = "windows-brain-qualification")]
+            if let Some(trace) = registered_trace
+                .as_ref()
+                .filter(|trace| trace.wrapper.is_some())
+            {
+                let child = child.as_ref().expect("resumed interpreter must be owned");
+                // SAFETY: The original interpreter remains owned. The admission
+                // closure has returned, so file I/O does not delay its resume.
+                unsafe { packaged::wrapper::record_interpreter(child.handle(), &trace.workspace) }
+                    .err()
+                    .map(|error| native_failure("record Brain batch fixture interpreter", error))
+            } else {
+                None
+            }
+            #[cfg(not(feature = "windows-brain-qualification"))]
             None
         }
         Ok(Err(failure)) => Some(failure),

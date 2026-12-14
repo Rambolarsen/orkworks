@@ -5,9 +5,10 @@ use std::os::windows::io::AsRawHandle;
 
 mod forced_recovery;
 mod registered;
+pub(super) mod wrapper;
 pub(super) use registered::RegisteredTrace;
 pub(in crate::taskmaster::brain_analysis) use registered::{
-    direct_fixture_enabled, direct_fixture_launch, direct_fixture_selection,
+    inherited_fixture_enabled, inherited_fixture_launch, inherited_fixture_selection,
     registered_fixture_launch, registered_fixture_selection,
 };
 pub(crate) use registered::{registered_fixture_binding, registered_fixture_enabled};
@@ -73,6 +74,8 @@ pub(crate) async fn start_packaged_fixture(
     let mut command = Command::new(&program);
     crate::providers::set_inference_environment(&mut command);
     let launch = NativeLaunch {
+        #[cfg(feature = "windows-brain-qualification")]
+        batch: None,
         program,
         args: vec![CHILD_ARGUMENT.into()],
         cwd: scratch.path().to_path_buf(),
