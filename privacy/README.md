@@ -12,6 +12,10 @@ terms, subprocessor notice deadlines and outstanding deployment evidence
 for each external route. Act on notices when received, even between scheduled
 reviews.
 
+See [privacy operations and incident response](operations.md) for role
+assignments, breach decisions, tabletop results and publication checks.
+The [working notice](notice-draft.md) remains a draft pending those checks.
+
 ## On each pull request to main
 
 Include exactly one standalone declaration in the description. For example,
