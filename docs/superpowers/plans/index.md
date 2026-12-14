@@ -512,3 +512,5 @@ Dated implementation plans; consult authoritative specs and issues for current s
 - [Qualify inherited Codex and Claude Code direct launches on Windows](2026-12-13-windows-direct-path-brain.md) — Packaged direct executable qualification for #2173.
 
 - [Qualify fixed Windows Brain batch wrappers](2026-12-14-windows-batch-brain.md) — Windows x64 package verification for #2173.
+
+- [Connect the default-off registered Codex Brain owner](2026-12-14-registered-codex-brain-owner.md) — Windows x64 launch proof for #2173.

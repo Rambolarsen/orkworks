@@ -274,6 +274,7 @@ async function main() {
 
   await closeChildren();
   await exerciseRegisteredBrain();
+  await exerciseStaleRegisteredBrain();
   await exerciseInheritedBrain(DIRECT);
   await exerciseInheritedBrain(WRAPPER);
 
@@ -299,6 +300,8 @@ async function main() {
       registeredInvocationSettlesPipesAndDescendants: true,
       registeredCancellationRetainsNativeCustody: true,
       registeredQueryFailureBlocksAdoptionAndShutdown: true,
+      registeredSharedOwnerManualAndBackgroundSettle: true,
+      registeredSharedOwnerStaleSelectionNeverResumes: true,
       inheritedCodexDirectManualAndBackgroundSettle: true,
       claudeDirectManualAndBackgroundSettle: true,
       inheritedCodexCmdManualAndBackgroundSettle: true,
@@ -337,8 +340,10 @@ async function approveBrain(sidecar, background = false) {
 }
 
 async function exerciseRegisteredBrain() {
-  for (const mode of ["descendant", "cancel", "query"]) {
-    const requested = join(root, "Registered Brain qualification " + mode + " ø");
+  for (const [mode, background] of [
+    ["descendant", false], ["descendant", true], ["cancel", false], ["query", false],
+  ]) {
+    const requested = join(root, "Registered Brain qualification " + mode + (background ? " background" : "") + " ø");
     fs.mkdirSync(requested);
     const workspace = fs.realpathSync.native(requested);
     fs.writeFileSync(join(workspace, "AGENTS.md"), "# Disposable qualification workspace\n");
@@ -346,7 +351,10 @@ async function exerciseRegisteredBrain() {
     const sidecar = makeSidecar(qualificationBinary, true, [REGISTERED]);
     await sidecar.lifecycle.start(workspace);
     assert.equal((await sidecar.adopt(workspace)).status, 200);
-    await configureBrain(sidecar);
+    await configureBrain(sidecar, "codex", "gpt-5.4", background);
+    if (mode === "descendant") {
+      fs.writeFileSync(join(workspace, ".brain-launch-qualification-hold-leader"), "");
+    }
 
     const denied = await sidecar.desktop(BRAIN);
     assert.equal(denied.status, 200, denied.text);
@@ -356,12 +364,31 @@ async function exerciseRegisteredBrain() {
     assert.equal(prior.status, 200, prior.text);
     assert.equal(prior.json.run, undefined);
 
-    await approveBrain(sidecar);
-    const started = await sidecar.desktop(BRAIN);
-    assert.equal(started.status, 200, started.text);
-    assert.equal(started.json.outcome, "started", started.text);
+    await approveBrain(sidecar, background);
+    let runId;
+    if (background) {
+      const adopted = await sidecar.adopt(workspace);
+      assert.ok([200, 409].includes(adopted.status), adopted.text);
+    } else {
+      const started = await sidecar.desktop(BRAIN);
+      assert.equal(started.status, 200, started.text);
+      assert.equal(started.json.outcome, "started", started.text);
+      runId = started.json.runId;
+    }
     const child = await readRecoveryReceipt(join(workspace, ".brain-launch-qualification-started.json"));
     assert.ok(child.pid > 0);
+    if (mode === "descendant") {
+      const running = await sidecar.desktop(BRAIN, undefined, "GET");
+      assert.equal(running.status, 200, running.text);
+      assert.equal(running.json.run?.state, "running");
+      assert.equal(running.json.run?.provider, "codex");
+      assert.equal(running.json.run?.isManual, !background);
+      if (runId !== undefined) assert.equal(running.json.run.id, runId);
+      runId = running.json.run.id;
+      assert.equal(running.json.latestSnapshot, undefined);
+      assert.equal((await sidecar.adopt(workspace)).status, 409);
+      fs.writeFileSync(join(workspace, ".brain-launch-qualification-release"), "");
+    }
     if (mode === "cancel") {
       const cancelled = await sidecar.desktop(BRAIN + "/cancel");
       assert.equal(cancelled.status, 200, cancelled.text);
@@ -395,7 +422,7 @@ async function exerciseRegisteredBrain() {
         // A published snapshot can be observable before the publishing
         // guard leaves the registry. Require both parts of the handoff.
         if (status.json.latestSnapshot && status.json.run?.state === "succeeded") {
-          assert.equal(status.json.run.id, started.json.runId);
+          assert.equal(status.json.run.id, runId);
           break;
         }
         assert.ok(performance.now() < deadline, status.text);
@@ -410,6 +437,46 @@ async function exerciseRegisteredBrain() {
     }
     await sidecar.lifecycle.stop();
   }
+}
+
+async function exerciseStaleRegisteredBrain() {
+  const workspace = inheritedWorkspace("Stale registered Brain selection");
+  const marker = (suffix) => join(workspace, ".brain-launch-qualification-" + suffix);
+  const sidecar = makeSidecar(qualificationBinary, true, [REGISTERED]);
+  await sidecar.lifecycle.start(workspace);
+  assert.equal((await sidecar.adopt(workspace)).status, 200);
+  await configureBrain(sidecar);
+  await approveBrain(sidecar);
+  fs.writeFileSync(marker("selection-gate"), "");
+  const admitted = await sidecar.desktop(BRAIN);
+  assert.equal(admitted.status, 200, admitted.text);
+  assert.equal(admitted.json.outcome, "started", admitted.text);
+  assert.deepEqual(await readRecoveryReceipt(marker("suspended.json")), {
+    awaitingSelectionCheck: true,
+  });
+  fs.writeFileSync(marker("selection-stale"), "");
+  fs.writeFileSync(marker("release-selection-check"), "");
+  const settled = await readRecoveryReceipt(marker("settled.json"));
+  assert.equal(settled.activeJobMembers, 0);
+  assert.equal(settled.pipesSettled, true);
+  assert.equal(settled.helperSettled, true);
+  assert.equal(settled.outcome, "unexpected_failure");
+  const deadline = performance.now() + 8000;
+  for (;;) {
+    const status = await sidecar.desktop(BRAIN, undefined, "GET");
+    assert.equal(status.status, 200, status.text);
+    assert.equal(status.json.run?.id, admitted.json.runId);
+    assert.equal(status.json.latestSnapshot, undefined);
+    if (status.json.run.state === "failed") {
+      assert.match(status.json.run.error, /selection changed before resume/);
+      break;
+    }
+    assert.ok(performance.now() < deadline, status.text);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.equal(fs.existsSync(marker("started.json")), false);
+  assert.equal(fs.existsSync(marker("descendant.json")), false);
+  await sidecar.lifecycle.stop();
 }
 
 function inheritedWorkspace(label) {
@@ -552,7 +619,7 @@ async function exerciseWrapperRefusals(fixturePath) {
     const originalBytes = fs.readFileSync(original);
     const marker = (suffix) => join(workspace, ".brain-launch-qualification-" + suffix);
     if (shadowed) {
-      fs.writeFileSync(marker("shadow-gate"), "");
+      fs.writeFileSync(marker("selection-gate"), "");
       const admitted = await sidecar.desktop(BRAIN);
       assert.equal(admitted.status, 200, admitted.text);
       assert.equal(admitted.json.outcome, "started", admitted.text);
@@ -561,7 +628,7 @@ async function exerciseWrapperRefusals(fixturePath) {
       });
       const shadow = join(fixturePath, "shadow", filename);
       fs.writeFileSync(shadow, "@echo off\r\nexit /b 97\r\n");
-      fs.writeFileSync(marker("release-shadow"), "");
+      fs.writeFileSync(marker("release-selection-check"), "");
       const settled = await readRecoveryReceipt(marker("settled.json"));
       assert.equal(settled.activeJobMembers, 0);
       assert.equal(settled.pipesSettled, true);

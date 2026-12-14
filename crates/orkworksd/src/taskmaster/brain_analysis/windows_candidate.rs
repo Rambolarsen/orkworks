@@ -12,7 +12,7 @@ mod process;
 #[cfg(feature = "windows-brain-qualification")]
 pub(super) use packaged::{
     inherited_fixture_enabled, inherited_fixture_launch, inherited_fixture_selection,
-    registered_fixture_launch, registered_fixture_selection,
+    registered_fixture_selection,
 };
 #[cfg(feature = "windows-brain-qualification")]
 pub(crate) use packaged::{
@@ -96,8 +96,10 @@ impl Drop for Permit {
 enum LaunchSource {
     #[cfg(test)]
     Override(FixtureLaunch),
-    #[cfg(feature = "windows-brain-qualification")]
-    Prepared(packaged::RegisteredTrace),
+    Prepared {
+        #[cfg(feature = "windows-brain-qualification")]
+        trace: Option<packaged::RegisteredTrace>,
+    },
 }
 
 pub(super) struct Pending {
@@ -123,7 +125,24 @@ impl Pending {
         trace: packaged::RegisteredTrace,
         timeout: Duration,
     ) -> std::io::Result<Self> {
-        Self::reserve_owner(LaunchSource::Prepared(trace), timeout)
+        Self::reserve_owner(LaunchSource::Prepared { trace: Some(trace) }, timeout)
+    }
+
+    pub(super) fn reserve_registered(
+        timeout: Duration,
+        #[cfg(feature = "windows-brain-qualification")] fixture: (&Path, &str, Option<&str>),
+    ) -> std::io::Result<Self> {
+        #[cfg(feature = "windows-brain-qualification")]
+        let trace = registered_fixture_enabled()
+            .then(|| packaged::registered_fixture_trace(fixture.0, fixture.1, fixture.2))
+            .transpose()?;
+        Self::reserve_owner(
+            LaunchSource::Prepared {
+                #[cfg(feature = "windows-brain-qualification")]
+                trace,
+            },
+            timeout,
+        )
     }
 
     fn reserve_owner(source: LaunchSource, timeout: Duration) -> std::io::Result<Self> {
@@ -175,9 +194,14 @@ fn execute(
     let (launch, mut hooks) = match source {
         #[cfg(test)]
         LaunchSource::Override(FixtureLaunch { launch, hooks }) => (launch, hooks),
-        #[cfg(feature = "windows-brain-qualification")]
-        LaunchSource::Prepared(trace) => {
-            registered_trace = Some(trace);
+        LaunchSource::Prepared {
+            #[cfg(feature = "windows-brain-qualification")]
+            trace,
+        } => {
+            #[cfg(feature = "windows-brain-qualification")]
+            {
+                registered_trace = trace;
+            }
             let command = &work.prepared.command;
             let Some(cwd) = command.get_current_dir() else {
                 return CliOutcome::Failed(
@@ -188,6 +212,7 @@ fn execute(
                 program: command.get_program().into(),
                 args: command.get_args().map(ToOwned::to_owned).collect(),
                 cwd: cwd.to_path_buf(),
+                #[cfg(feature = "windows-brain-qualification")]
                 batch: None,
                 env: command
                     .get_envs()
@@ -282,12 +307,13 @@ fn execute(
                         let binding = work.executable.registered_codex.as_ref();
                         #[cfg(feature = "windows-brain-qualification")]
                         let binding = if let Some(trace) = registered_trace.as_ref() {
+                            trace.pause_before_resume(deadline).map_err(|error| {
+                                native_failure("pause for Brain fixture selection check", error)
+                            })?;
                             if let Some(wrapper) = trace.wrapper.as_ref() {
-                                packaged::wrapper::pause_before_resume(&trace.workspace, deadline)
-                                    .and_then(|()| wrapper.verify_worker())
-                                    .map_err(|error| {
-                                        native_failure("verify Brain batch fixture worker", error)
-                                    })?;
+                                wrapper.verify_worker().map_err(|error| {
+                                    native_failure("verify Brain batch fixture worker", error)
+                                })?;
                                 Some(&wrapper.interpreter)
                             } else {
                                 binding.or(trace.direct_pin.as_ref())
