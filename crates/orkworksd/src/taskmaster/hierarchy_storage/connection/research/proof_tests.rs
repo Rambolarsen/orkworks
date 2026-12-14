@@ -1,76 +1,14 @@
 use super::{domain, tests::fixture, ResearchPreparation};
 use serde_json::{json, Value};
 
-// The authorization packet supplies component bytes, not an original
-// manifest. Build a bounded membership example with one independent peer.
-// This does not model all effects or qualify a storage profile.
+// Rebuild mutated fixtures. Independent canonical digest vectors below pin
+// both summary branches and the four retained pool replacements.
 pub(super) fn attach_proof(row: &mut ResearchPreparation) {
-    let p = &row.frozen;
-    let mut lineage = row.lineage.clone();
-    lineage["linkage"]
-        .as_object_mut()
-        .unwrap()
-        .remove("preparationCommit");
-    let mut authorization = row.authorization.clone();
-    authorization.as_object_mut().unwrap().remove("lastCommit");
-    let object = &authorization["body"]["intent"]["producerSource"];
-    let mut changes: Vec<_> = [
-        ("ordinary_child_lineage", p, lineage),
-        (
-            "research_attachments",
-            &p["childSessionId"],
-            json!({"schemaVersion":1,"body":row.attachment}),
-        ),
-        (
-            "research_objects",
-            &object["key"],
-            json!({"body":row.source,"digest":object["digest"]}),
-        ),
-        (
-            "research_preparation_authorizations",
-            p,
-            authorization.clone(),
-        ),
-    ]
-    .into_iter()
-    .map(|(table, key, body)| {
-        let digest = domain(
-            "orkworks.hierarchy-storage-row.v7",
-            &json!({"table":table,"key":key,"body":body}),
-        )
-        .unwrap();
-        json!({"table":table,"key":key,"beforeDigest":null,"afterDigest":digest})
-    })
-    .collect();
-    // One independently supplied accounting example. Neither its amounts
-    // nor this bounded packet establish complete control accounting.
-    let owner = json!({"kind":"run","workspaceId":row.workspace_id,"runId":p["runId"]});
-    let control = |n: &str| {
-        quota(
-            owner.clone(),
-            "child-control-retained-bytes",
-            json!({"used":n,"reserved":"0"}),
-        )
-    };
-    let mut peer = control("11");
-    peer["beforeDigest"] = control("10")["afterDigest"].clone();
-    row.peer_changes = vec![peer.clone()];
-    changes.push(peer);
-    changes.extend(row.prepared_changes().unwrap());
-    changes.splice(
-        1..1,
-        RESOURCES.map(|resource| {
-            quota(
-                json!({"kind":"assignment","assignmentIdentity":p}),
-                resource,
-                json!({"used":"0","reserved":"0"}),
-            )
-        }),
-    );
+    let mut changes = row.expected_changes().unwrap();
     order(&mut changes);
     let manifest = json!({
         "schemaVersion":7,"workspaceId":row.workspace_id,"storageEpoch":row.commit["storageEpoch"],
-        "commitSequence":row.commit["commitSequence"],"predecessor":authorization["body"]["intent"]["expectedCommit"],
+        "commitSequence":row.commit["commitSequence"],"predecessor":row.authorization["body"]["intent"]["expectedCommit"],
         "commandKind":"research-source-attach","claim":null,"changes":changes
     });
     relink(row, &manifest);
@@ -124,7 +62,7 @@ fn research_bridge_rejects_rehashed_manifest_substitutions() {
         },
         |m| m["changes"].as_array_mut().unwrap().swap(6, 7),
         |m| m["changes"][7]["beforeDigest"] = json!("1".repeat(64)),
-        |m| m["changes"][9]["key"]["kind"] = json!("child-assignment-source"),
+        |m| m["changes"][12]["key"]["kind"] = json!("child-assignment-source"),
         |m| m["changes"][10]["extra"] = json!(true),
     ];
     for (index, change) in changes.iter().enumerate() {
@@ -138,7 +76,7 @@ fn research_bridge_rejects_rehashed_manifest_substitutions() {
 
 #[test]
 fn research_bridge_rejects_wrong_row_commitments_even_when_relinked() {
-    for index in 0..15 {
+    for index in 0..18 {
         let mut row = fixture();
         let mut manifest: Value = serde_json::from_slice(&row.manifest).unwrap();
         manifest["changes"][index]["afterDigest"] = json!("0".repeat(64));
@@ -150,10 +88,10 @@ fn research_bridge_rejects_wrong_row_commitments_even_when_relinked() {
 #[test]
 fn research_bridge_requires_exact_manifest_bytes_and_original_digest() {
     let mut row = fixture();
-    // Independent Python hashlib vector over the canonical fifteen changes.
+    // Independent Python hashlib vector over the canonical eighteen changes.
     assert_eq!(
         row.commit["changeDigest"],
-        "c0e730722a85917dee13f00ce1416f6b17f67cbc552cf571aeb043d26fe1e585"
+        "4a073698714aa2031574996e34c1019871f903ff2646e70bcb4df16857e6f39d"
     );
     assert!(accepted(&row));
     set_digest(&mut row, &"0".repeat(64));
@@ -165,7 +103,7 @@ fn research_bridge_requires_exact_manifest_bytes_and_original_digest() {
     row.manifest.clear();
     assert!(!accepted(&row));
     let mut row = fixture();
-    row.peer_changes.clear();
+    row.retained_usage = None;
     assert!(!accepted(&row));
 }
 
@@ -243,7 +181,6 @@ fn research_bridge_rejects_missing_or_substituted_quota() {
 fn accepts_peer(change: Value) -> bool {
     let mut row = fixture();
     let mut m: Value = serde_json::from_slice(&row.manifest).unwrap();
-    row.peer_changes.push(change.clone());
     let changes = m["changes"].as_array_mut().unwrap();
     changes.push(change);
     order(changes);
@@ -270,7 +207,7 @@ fn research_bridge_protects_existing_quota_balances_from_peer_changes() {
             json!({"used":"1","reserved":"0"}),
         );
         retained["beforeDigest"] = json!("1".repeat(64));
-        assert!(accepts_peer(retained));
+        assert!(!accepts_peer(retained));
     }
     assert!(!accepts_peer(quota(
         json!({"kind":"assignment","assignmentIdentity":p}),
@@ -280,7 +217,7 @@ fn research_bridge_protects_existing_quota_balances_from_peer_changes() {
 }
 
 #[test]
-fn research_bridge_rejects_substituted_summary_even_if_peers_agree() {
+fn research_bridge_rejects_substituted_summary_even_when_rehashed() {
     let mut row = fixture();
     let mut m: Value = serde_json::from_slice(&row.manifest).unwrap();
     let summary = m["changes"]
@@ -290,8 +227,6 @@ fn research_bridge_rejects_substituted_summary_even_if_peers_agree() {
         .find(|c| c["table"] == "summary_state")
         .unwrap();
     summary["afterDigest"] = json!("1".repeat(64));
-    row.peer_changes.retain(|c| c["table"] != "summary_state");
-    row.peer_changes.push(summary.clone());
     relink(&mut row, &m);
     assert!(!accepted(&row));
 }
@@ -325,11 +260,11 @@ fn research_bridge_derives_initialized_summary_and_replacements() {
     // Independent Python hashlib vector including 1,485 row and 955 material bytes.
     assert_eq!(
         row.commit["changeDigest"],
-        "0df09539e4c670f97e03d462d1950ee1b4b872e4156f1766b573ad1c243fa50f"
+        "afa3a0333c6b337e8c84d684015d8300074fe56911bdf74bc1dda570d098eb09"
     );
     assert!(accepted(&row));
     let m: Value = serde_json::from_slice(&row.manifest).unwrap();
-    for index in 0..18 {
+    for index in 0..21 {
         let mut changed = m.clone();
         changed["changes"][index]["beforeDigest"] = json!("b".repeat(64));
         relink(&mut row, &changed);
@@ -373,7 +308,7 @@ fn research_bridge_denies_control_version_exhaustion_and_early_spawn() {
     ] {
         let mut row = fixture();
         row.authorization["body"]["intent"]["controls"][name]["value"]["body"][field] = value;
-        assert!(row.prepared_changes().is_none());
+        assert!(row.prepared_changes(&mut Default::default()).is_none());
     }
 }
 
@@ -407,7 +342,10 @@ fn research_bridge_rejects_unavailable_preparation_snapshots_and_peer_effects() 
     for (i, change) in cases.iter().enumerate() {
         let mut row = fixture();
         change(&mut row);
-        assert!(row.prepared_changes().is_none(), "case {i}");
+        assert!(
+            row.prepared_changes(&mut Default::default()).is_none(),
+            "case {i}"
+        );
     }
     for table in [
         "pending_material",
@@ -431,4 +369,82 @@ fn research_bridge_rejects_unavailable_preparation_snapshots_and_peer_effects() 
             json!({"used":"1","reserved":"0"})
         )));
     }
+}
+
+#[test]
+fn research_bridge_checks_retained_usage_at_attachment_predecessor() {
+    let cases: &[fn(&mut super::accounting::RetainedUsage)] = &[
+        |u| u.predecessor["changeDigest"] = json!("b".repeat(64)),
+        |u| u.source.run = 0,
+        |u| u.control.run = 1,
+        |u| u.source.workspace = u.source.run - 1,
+        |u| u.control.workspace = u.control.run - 1,
+        |u| u.source.run = u64::MAX,
+        |u| u.control.workspace = u64::MAX,
+        |u| u.other_run_bytes = u64::MAX,
+    ];
+    for (i, mutate) in cases.iter().enumerate() {
+        let mut row = fixture();
+        mutate(row.retained_usage.as_mut().unwrap());
+        assert!(row.expected_changes().is_none(), "case {i}");
+        assert!(!accepted(&row));
+    }
+}
+
+#[test]
+fn research_bridge_enforces_retained_pool_and_run_limits() {
+    const MIB: u64 = 1024 * 1024;
+    // Independent canonical key + committed value vectors for this fixture.
+    const SOURCE: u64 = 16280;
+    const CONTROL: u64 = 1292;
+    for i in 0..5 {
+        let mut row = fixture();
+        let u = row.retained_usage.as_mut().unwrap();
+        u.source.run = 8 * MIB - SOURCE;
+        u.source.workspace = 64 * MIB - SOURCE;
+        u.control.run = 8 * MIB - CONTROL;
+        u.control.workspace = 64 * MIB - CONTROL;
+        u.other_run_bytes = 16 * MIB;
+        attach_proof(&mut row);
+        assert!(accepted(&row));
+        let u = row.retained_usage.as_mut().unwrap();
+        if i < 4 {
+            u.other_run_bytes -= 1;
+        }
+        match i {
+            0 => u.source.run += 1,
+            1 => u.source.workspace += 1,
+            2 => u.control.run += 1,
+            3 => u.control.workspace += 1,
+            _ => u.other_run_bytes += 1,
+        }
+        assert!(row.expected_changes().is_none(), "limit {i}");
+    }
+}
+
+#[test]
+fn research_bridge_rejects_rehashed_retained_counter_replacements() {
+    let mut row = fixture();
+    let m: Value = serde_json::from_slice(&row.manifest).unwrap();
+    let mut checked = 0;
+    for (index, change) in m["changes"].as_array().unwrap().iter().enumerate() {
+        if !matches!(
+            change["key"]["resource"].as_str(),
+            Some("child-source-retained-bytes" | "child-control-retained-bytes")
+        ) {
+            continue;
+        }
+        checked += 1;
+        for field in ["beforeDigest", "afterDigest"] {
+            let mut altered = m.clone();
+            altered["changes"][index][field] = json!("c".repeat(64));
+            relink(&mut row, &altered);
+            assert!(!accepted(&row));
+        }
+        let mut omitted = m.clone();
+        omitted["changes"].as_array_mut().unwrap().remove(index);
+        relink(&mut row, &omitted);
+        assert!(!accepted(&row));
+    }
+    assert_eq!(checked, 4);
 }

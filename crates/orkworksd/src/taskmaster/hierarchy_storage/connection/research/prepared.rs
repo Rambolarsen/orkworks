@@ -24,27 +24,7 @@ const COUNT: &str = "summary-row-count";
 const ROWS: &str = "summary-row-bytes";
 const LINEAGE: &str = "summary-lineage-bytes";
 
-pub(super) fn owned(change: &Value) -> bool {
-    match change["table"].as_str() {
-        Some(
-            "summary_state"
-            | "pending_material"
-            | "research_session_states"
-            | "research_launch_controls"
-            | "research_task_controls"
-            | "research_run_controls"
-            | "research_plan_controls"
-            | "research_runtime_attachments",
-        ) => true,
-        Some("quota_usage") => matches!(
-            change["key"]["resource"].as_str(),
-            Some(COUNT | ROWS | LINEAGE | "summary-pending-count")
-        ),
-        _ => false,
-    }
-}
-
-fn replace(table: &str, key: &Value, before: Value, after: Value) -> Option<Value> {
+pub(super) fn replace(table: &str, key: &Value, before: Value, after: Value) -> Option<Value> {
     let mut change = insertion(table, key, after)?;
     change["beforeDigest"] =
         json!(domain(ROW_DOMAIN, &json!({"table":table,"key":key,"body":before})).ok()?);
@@ -52,7 +32,10 @@ fn replace(table: &str, key: &Value, before: Value, after: Value) -> Option<Valu
 }
 
 impl ResearchPreparation {
-    pub(super) fn prepared_changes(&self) -> Option<Vec<Value>> {
+    pub(super) fn prepared_changes(
+        &self,
+        charge: &mut super::accounting::Charge,
+    ) -> Option<Vec<Value>> {
         let intent = &self.authorization["body"]["intent"];
         let controls = &intent["controls"];
         let reservation = &self.source["reservation"];
@@ -99,11 +82,14 @@ impl ResearchPreparation {
             {
                 return None;
             }
+            let original = wrapper(body);
             if name == "plan" {
                 number(&body["planVersion"], 1, 2_147_483_647).ok()?;
                 if body["plan"] != *key || body["status"] != "active" || body["task"] != *task {
                     return None;
                 }
+                // The unchanged plan is part of the retained control floor.
+                charge.record(key, Some(&original), &original)?;
                 continue;
             }
             let mut next = body.clone();
@@ -159,7 +145,9 @@ impl ResearchPreparation {
                 }
                 _ => return None,
             }
-            changes.push(replace(table, key, wrapper(body), wrapper(&next))?);
+            let next = wrapper(&next);
+            charge.record(key, Some(&original), &next)?;
+            changes.push(replace(table, key, original, next)?);
         }
         let session = json!({
             "schemaVersion":1,"task":task,"reservation":reservation,
@@ -167,11 +155,9 @@ impl ResearchPreparation {
             "sessionId":self.frozen["childSessionId"],"producerRevision":"1",
             "state":"prepared","runtime":null
         });
-        changes.push(insertion(
-            "research_session_states",
-            task,
-            wrapper(&session),
-        )?);
+        let session = wrapper(&session);
+        charge.record(task, None, &session)?;
+        changes.push(insertion("research_session_states", task, session)?);
         self.append_summary(&mut changes)?;
         Some(changes)
     }

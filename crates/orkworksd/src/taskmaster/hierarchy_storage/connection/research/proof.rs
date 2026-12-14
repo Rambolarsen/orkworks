@@ -1,7 +1,6 @@
 //! Direct format-7 proof for immutable preparation inserts and fresh
-//! balances, initial summary and prepared controls. The qualified owner
-//! must independently derive other effects including source and control
-//! accounting. Neither the manifest nor a caller may supply that set.
+//! balances, initial summary, prepared controls and retained quota deltas.
+use super::accounting::Charge;
 use super::{commit, domain, exact, ResearchPreparation};
 use crate::taskmaster::root_bootstrap::wire::{canonical, decode, digest};
 use serde_json::{json, Value};
@@ -43,32 +42,13 @@ impl ResearchPreparation {
     }
 
     fn matches_changes(&self, changes: &[Value]) -> Option<()> {
-        if changes.len() > 4096 || self.peer_changes.is_empty() {
+        if changes.len() > 4096 {
             return None;
         }
-        let mut derived = self.inserts()?;
-        derived.extend(self.prepared_changes()?);
-        if changes.len().checked_sub(derived.len())? != self.peer_changes.len() {
-            return None;
-        }
-        // The ten shared balances already exist. This command must never
-        // initialize or rewrite them. Other accounting effects remain peers.
-        for peer in &self.peer_changes {
-            if super::prepared::owned(peer) {
-                return None;
-            }
-            if peer["table"] == "quota_usage" {
-                let key = &peer["key"];
-                if !matches!(key["owner"]["kind"].as_str()?, "run" | "workspace")
-                    || ASSIGNMENT_RESOURCES.contains(&key["resource"].as_str()?)
-                {
-                    return None;
-                }
-            }
-        }
+        let derived = self.expected_changes()?;
         // Reconstruct the expected order. Never sort or deduplicate the proof.
         let mut expected = BTreeMap::new();
-        for change in derived.iter().chain(&self.peer_changes) {
+        for change in &derived {
             let key = change_key(change)?;
             if expected.insert(key, change).is_some() {
                 return None;
@@ -77,7 +57,16 @@ impl ResearchPreparation {
         expected.into_values().eq(changes).then_some(())
     }
 
-    fn inserts(&self) -> Option<Vec<Value>> {
+    pub(super) fn expected_changes(&self) -> Option<Vec<Value>> {
+        let mut source = Charge::default();
+        let mut control = Charge::default();
+        let mut changes = self.inserts(&mut source)?;
+        changes.extend(self.prepared_changes(&mut control)?);
+        self.append_accounting(&mut changes, source, control)?;
+        Some(changes)
+    }
+
+    fn inserts(&self, source: &mut Charge) -> Option<Vec<Value>> {
         // Only the named outer links and linkage.preparationCommit are
         // excluded. matches() checks all those links against the original C.
         let mut lineage = self.lineage.clone();
@@ -87,24 +76,37 @@ impl ResearchPreparation {
         let mut authorization = self.authorization.clone();
         authorization.as_object_mut()?.remove("lastCommit")?;
         let object = &self.authorization["body"]["intent"]["producerSource"];
-        let mut inserts = vec![
-            insertion("ordinary_child_lineage", &self.frozen, lineage)?,
-            insertion(
+        // Already retained at H. Count them on both sides to enforce a
+        // minimum starting balance without charging them again.
+        for (key, body) in [
+            (&self.reservation_key, &self.reservation),
+            (&self.allocation_key, &self.allocation),
+        ] {
+            let value = json!({"schemaVersion":1,"body":body});
+            source.record(key, Some(&value), &value)?;
+        }
+        let mut inserts = Vec::new();
+        for (table, key, body) in [
+            ("ordinary_child_lineage", &self.frozen, lineage),
+            (
                 "research_attachments",
                 &self.frozen["childSessionId"],
                 json!({"schemaVersion":1,"body":self.attachment}),
-            )?,
-            insertion(
+            ),
+            (
                 "research_objects",
                 &object["key"],
                 json!({"body":self.source,"digest":object["digest"]}),
-            )?,
-            insertion(
+            ),
+            (
                 "research_preparation_authorizations",
                 &self.frozen,
                 authorization,
-            )?,
-        ];
+            ),
+        ] {
+            source.record(key, None, &body)?;
+            inserts.push(insertion(table, key, body)?);
+        }
         // Rebuild the original inserts, never today's mutable counters.
         for resource in ASSIGNMENT_RESOURCES {
             let key = json!({"owner":{"kind":"assignment","assignmentIdentity":self.frozen},"resource":resource});
