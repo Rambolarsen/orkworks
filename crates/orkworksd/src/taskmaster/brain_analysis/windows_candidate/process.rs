@@ -219,6 +219,11 @@ impl NativeProcess {
         Ok(handles)
     }
 
+    #[cfg(feature = "windows-brain-qualification")]
+    pub(super) fn resume_attempted(&self) -> bool {
+        self.resume_attempted
+    }
+
     pub(super) fn resume(&mut self) -> io::Result<()> {
         if !self.assigned {
             return Err(io::Error::other("candidate Job has not been assigned"));

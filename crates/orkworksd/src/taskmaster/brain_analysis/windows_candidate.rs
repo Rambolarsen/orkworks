@@ -568,7 +568,12 @@ fn settle(
             });
             #[cfg(feature = "windows-brain-qualification")]
             if let Some(trace) = registered_trace.take() {
-                trace.record_settlement(exit_code, descendant_observed, &outcome);
+                trace.record_settlement(
+                    exit_code,
+                    descendant_observed,
+                    child.resume_attempted(),
+                    &outcome,
+                );
             }
             if let Some(settled) = hooks.settled.take() {
                 let _ = settled.send((exit_code, 0));

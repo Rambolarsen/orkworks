@@ -34,10 +34,12 @@ legacy fallback. The original owner retains process, Job, pipes, run guard
 and workspace lease through positive settlement.
 
 Qualify the shared branch using harmless manual and background cases and
-a stale selection inserted after suspension. Independently check the
-installed Store executable through the normal registered resolver and the
-existing reviewed Store identity checks when the exact package is
-available. This read-only check runs no provider process.
+a stale selection inserted after suspension. When the reviewed Store
+package is installed, check its identity under the existing protected
+package anchor and independently observe whether the ordinary registered
+resolver can bind that exact executable. Record an unavailable selection
+if a different executable wins or the normal pin is rejected. The
+read-only checks run no provider process.
 
 ## Consequences
 

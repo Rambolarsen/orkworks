@@ -410,6 +410,7 @@ async function exerciseRegisteredBrain() {
     assert.equal(evidence.activeJobMembers, 0);
     assert.equal(evidence.pipesSettled, true);
     assert.equal(evidence.helperSettled, true);
+    assert.equal(evidence.nativeResumeAttempted, true);
     assert.equal(evidence.outcome, { descendant: "completed", cancel: "cancelled", query: "job_query_failed" }[mode]);
     if (mode === "descendant") {
       const descendant = await readRecoveryReceipt(join(workspace, ".brain-launch-qualification-descendant.json"));
@@ -460,6 +461,7 @@ async function exerciseStaleRegisteredBrain() {
   assert.equal(settled.activeJobMembers, 0);
   assert.equal(settled.pipesSettled, true);
   assert.equal(settled.helperSettled, true);
+  assert.equal(settled.nativeResumeAttempted, false);
   assert.equal(settled.outcome, "unexpected_failure");
   const deadline = performance.now() + 8000;
   for (;;) {
@@ -574,7 +576,7 @@ async function exerciseInheritedBrain(selection) {
       const evidence = await readRecoveryReceipt(marker("settled.json"));
       assert.deepEqual(evidence, {
         exitCode: 0, activeJobMembers: 0, pipesSettled: true, helperSettled: true,
-        descendantObserved: true, outcome: "completed",
+        descendantObserved: true, nativeResumeAttempted: true, outcome: "completed",
       });
       assertReaped(child.pid);
       assertReaped(descendant.pid);
@@ -633,6 +635,7 @@ async function exerciseWrapperRefusals(fixturePath) {
       assert.equal(settled.activeJobMembers, 0);
       assert.equal(settled.pipesSettled, true);
       assert.equal(settled.helperSettled, true);
+      assert.equal(settled.nativeResumeAttempted, false);
       assert.equal(settled.outcome, "unexpected_failure");
       const deadline = performance.now() + 8000;
       for (;;) {

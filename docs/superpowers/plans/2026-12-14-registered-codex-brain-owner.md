@@ -19,9 +19,10 @@ status: stable
    through one registered admission branch for both ordinary and fixture
    builds. Latch registered routing across selection and receipt capture.
 3. Run the installed identity check through the reviewed Store pin and
-   normal registered resolver. Distinguish verified identity, no package
-   and unreviewed package. A changed identity or failed native check cannot
-   supply a verified receipt. Never invoke a provider for this check.
+   normal registered resolver. Report reviewed package identity separately
+   from the ordinary route's ability to bind it. Distinguish absent and
+   unreviewed packages. A changed identity cannot supply verified evidence.
+   Never invoke a provider for this check.
 4. Verify local regression checks, Windows compiled defaults, the exact
    packaged receipt and the installed identity observation. Leave release
    advertisement and enablement gated.

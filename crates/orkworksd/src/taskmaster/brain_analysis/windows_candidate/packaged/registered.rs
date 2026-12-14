@@ -279,6 +279,7 @@ impl RegisteredTrace {
         self,
         exit_code: u32,
         descendant_observed: bool,
+        resume_attempted: bool,
         outcome: &CliOutcome,
     ) {
         let outcome_name = match outcome {
@@ -297,6 +298,7 @@ impl RegisteredTrace {
                 "pipesSettled": true,
                 "helperSettled": true,
                 "descendantObserved": descendant_observed,
+                "nativeResumeAttempted": resume_attempted,
                 "outcome": outcome_name
             }),
         );

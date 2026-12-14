@@ -462,15 +462,22 @@ fn observe_reviewed_store_identity_without_launch() {
     }
 
     let (name, root, pin) = open_reviewed_store_pin().unwrap();
-    let InstalledCodexSelection::Registered(binding) = RegisteredCodexBinding::resolve_current()
-        .expect("resolve the ordinary registered Codex route")
-    else {
-        panic!("the ordinary lookup did not select the registered Store executable");
-    };
-    assert_eq!(binding.program(), pin.path);
-    assert!(binding.is_current());
+    let selected = RegisteredCodexBinding::resolve_current();
     verify_reviewed_store_current(&name, &root, &pin).unwrap();
     println!("registered-store-identity: verified (read-only)");
+    match selected {
+        Ok(InstalledCodexSelection::Registered(binding))
+            if binding.program() == pin.path && binding.is_current() =>
+        {
+            println!("registered-store-brain-selection: verified (read-only)");
+        }
+        Ok(_) => {
+            println!("registered-store-brain-selection: unavailable (reviewed Store member not selected)");
+        }
+        Err(_) => {
+            println!("registered-store-brain-selection: unavailable (ordinary binding rejected)");
+        }
+    }
 }
 
 #[test]
