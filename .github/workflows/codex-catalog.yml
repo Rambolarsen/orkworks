@@ -1,0 +1,73 @@
+name: Signed Codex catalog
+on:
+  pull_request:
+    paths:
+      - .github/workflows/codex-catalog.yml
+      - scripts/*codex*.mjs
+      - scripts/codex-catalog.sh
+      - crates/orkworksd/resources/codex-catalog.pub
+  schedule:
+    - cron: '23 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      bootstrap:
+        description: Create the first catalog if the publication branch is absent
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: node --test scripts/codex-catalog.test.mjs
+
+  measure:
+    needs: test
+    if: >-
+      github.repository_id == '1270107877' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+      vars.CODEX_CATALOG_ENABLED == 'true'
+    runs-on: macos-15
+    timeout-minutes: 12
+    outputs:
+      entries: ${{ steps.package.outputs.entries }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api repos/openai/codex/releases/latest > "$RUNNER_TEMP/release.json"
+      - id: package
+        run: |
+          entries=$(node scripts/measure-codex-package.mjs "$RUNNER_TEMP/release.json")
+          echo "entries=$entries" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: measure
+    if: >-
+      github.repository_id == '1270107877' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+      vars.CODEX_CATALOG_ENABLED == 'true'
+    environment: codex-catalog
+    concurrency: codex-catalog-publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - run: bash scripts/codex-catalog.sh read
+        env:
+          BOOTSTRAP: ${{ inputs.bootstrap }}
+      - run: node scripts/codex-catalog.mjs "$(cat "$RUNNER_TEMP/source")" "$RUNNER_TEMP/new.json"
+        env:
+          CODEX_CATALOG_SIGNING_KEY: ${{ secrets.CODEX_CATALOG_SIGNING_KEY }}
+          CANDIDATES: ${{ needs.measure.outputs.entries }}
+      - run: bash scripts/codex-catalog.sh publish

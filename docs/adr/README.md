@@ -210,3 +210,5 @@ See [ADR 0001](./0001-record-architecture-decisions.md) for the rationale.
 - [Qualify direct Windows Brain executables on PATH](0140-windows-direct-path-brain-qualification.md) — Release-excluded inherited Codex and Claude Code evidence for #2173.
 
 - [Qualify signed Codex upgrades before changing grants](0141-verified-codex-qualification.md) — Isolated macOS executable checks for #3467.
+
+- [Authenticate the complete Codex package with an independent signed list](0142-signed-codex-catalog.md) — Release evidence for #3467.
