@@ -744,6 +744,18 @@ set of required helpers. A local package manifest or an incidental version
 string in an executable cannot establish that evidence. Qualification must
 also establish resource lookup and actual sandbox behavior before activation.
 
+### Authenticated release list
+
+The owner approved an automatically refreshed OrkWorks-signed list for
+[#3467](https://github.com/Rambolarsen/orkworks/issues/3467). See
+[ADR 0142](../docs/adr/0142-signed-codex-catalog.md). Cover the main tool,
+execution server, code-mode host, packaged search tool and package manifest
+together. The signed list supplies the expected digest for an exact stable
+version. It cannot replace the opt-in, on-device product checks, image
+custody or per-grant rollback floor. Never query a remote service with the
+installed version, package digest, session, grant or workspace identity.
+No automatic app or coding-tool installation is authorized.
+
 ## Implementation sequence and review gates
 
 1. Implement the versioned authority format and innermost lock/admission order
