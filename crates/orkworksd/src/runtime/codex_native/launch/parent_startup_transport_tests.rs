@@ -1,6 +1,7 @@
 use super::{
     parent_startup_transport::{
-        InitializeStep, OwnedParentStartupTransport, INITIALIZE_TIMEOUT, STARTUP_TIMEOUT,
+        InitializeStep, OwnedParentStartupTransport, StartupStep, INITIALIZE_TIMEOUT,
+        STARTUP_TIMEOUT,
     },
     NativeError, OwnedProcess,
 };
@@ -26,7 +27,7 @@ if mode=='init' or mode.startswith('init-'):
     if mode=='init-family':response['result']['platformFamily']='windows'
     if mode=='init-version':response['result']['userAgent']='fixture/0.174.0'
     sys.stdout.write(json.dumps(response)+'\n');sys.stdout.flush()
-    if mode!='init':sys.stdin.read();sys.exit(0)
+    if mode!='init' and not mode.startswith('init-start-'):sys.stdin.read();sys.exit(0)
     assert json.loads(sys.stdin.readline())=={'method':'initialized'}
 request=json.loads(sys.stdin.readline())
 assert set(request)=={'id','method','params'} and request['id']==7 and request['method']=='thread/start'
@@ -36,11 +37,18 @@ assert p['approvalPolicy']=='never' and p['sandbox']=='read-only' and p['model']
 assert hashlib.sha256(p['developerInstructions'].encode()).hexdigest()=='10e7e36996018b1e1aae8a5d1209aa8b0642f19d74e95019165c000f343cba5d'
 thread={'id':'native-thread','sessionId':'native-session','cliVersion':'0.173.0','cwd':'/fixture/main','parentThreadId':None,'forkedFromId':None,'turns':[],'preview':''}
 result={'approvalPolicy':'never','sandbox':{'type':'readOnly','networkAccess':False},'model':'fixture-model','cwd':'/fixture/main','thread':thread}
-if mode=='init': result['modelProvider']='ork610-local';thread['modelProvider']='ork610-local'
+if mode=='init' or mode.startswith('init-start-'):
+    result['modelProvider']=thread['modelProvider']='ork610-local'
+    mode=mode.removeprefix('init-start-')
+if mode=='provider': thread['modelProvider']='SECRET_PROVIDER_CANARY'
 reply={'id':7,'result':result}
 if mode=='wrong-id': reply['id']=8
 if mode=='callback': reply={'id':7,'method':'server/request','params':{}}
-if mode=='error': reply={'id':7,'error':{'code':-1,'message':'discard'}}
+if mode=='array': reply=['SECRET_ARRAY',{}]
+if mode=='notification':
+    # The valid reply below must not rescue an unexpected first frame.
+    sys.stdout.write(json.dumps({'method':'SECRET_NOTIFICATION','params':{}})+'\n')
+if mode=='error': reply={'id':7,'error':{'code':-1,'message':'SECRET_WIRE_CANARY'}}
 if mode=='extra-envelope': reply['unexpected']=True
 if mode=='preview': thread['preview']='not retained'
 if mode=='turns': thread['turns']=[{}]
@@ -137,7 +145,10 @@ async fn parent_startup_owned_pipe_initialization_is_fixed_and_uses_same_pipes()
         .unwrap();
     assert_eq!(transport.initialize_step(), InitializeStep::InitializedSent);
     let result = transport
-        .exchange_for_qualification(codex_parent_startup_test_fixture(7))
+        .exchange_for_qualification(
+            codex_parent_startup_test_fixture(7),
+            &mut StartupStep::Started,
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -173,7 +184,10 @@ async fn parent_startup_owned_pipe_rejects_invalid_or_repeated_initialization() 
             "{mode} repeated"
         );
         assert!(transport
-            .exchange_for_qualification(codex_parent_startup_test_fixture(7))
+            .exchange_for_qualification(
+                codex_parent_startup_test_fixture(7),
+                &mut StartupStep::Started
+            )
             .await
             .is_err());
         owner.shutdown().await;
@@ -191,7 +205,10 @@ async fn parent_startup_owned_pipe_rejects_invalid_or_repeated_initialization() 
         Err(NativeError::Shape)
     );
     transport
-        .exchange_for_qualification(codex_parent_startup_test_fixture(7))
+        .exchange_for_qualification(
+            codex_parent_startup_test_fixture(7),
+            &mut StartupStep::Started,
+        )
         .await
         .unwrap();
     owner.shutdown().await;
