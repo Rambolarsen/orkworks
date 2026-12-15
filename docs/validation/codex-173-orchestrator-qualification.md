@@ -363,3 +363,52 @@ classifier recognizes the optional timestamp on a rejected notification.
 Neither the timestamp nor the payload enters the receipt. The ten-second
 initialization and two-second startup limits remain unchanged. Native
 verification requires a fresh packet and separate approval.
+
+## Separate one-turn fixture — 2026-12-15
+
+[#610](https://github.com/Rambolarsen/orkworks/issues/610) permits offline
+preparation of a second ignored macOS arm64 test. The startup-only case still
+rejects every provider connection and has no turn budget. Never reuse its
+packet, decision or spent marker. Neither test runs in production.
+
+The new fixture uses the same pinned archive, binary, private roots, strict
+initialization and thread checks. It retains the same pipes for one fixed
+`turn/start`. The [pinned client](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/codex-api/src/endpoint/responses.rs)
+supplies the thread header. The loopback provider checks that header against
+the startup result and requires the model label, exact rendered developer
+instructions, final synthetic user text and empty tool catalog. The fixture
+disables shell, multi-agent and utility features. It also disables optional
+context blocks and requires exactly those two input messages. Assistant
+output before the provider writes its response stops the test. Unexpected exposure stops
+the batch. The empty catalog is a requirement for this test and remains
+unverified for the native binary.
+
+Allow one IPv4 loopback connection and one HTTP/1.1 POST to `/v1/responses`
+within the 15-second turn budget. Reject early or additional connections,
+unknown headers, ambiguous framing and malformed or duplicate JSON keys.
+Cap headers at 16 KiB, the request body at 1 MiB and the scripted response at
+8 KiB. The three fixed stream events supply the answer that Task A awaits
+plan approval. They cannot call tools or authorize work.
+
+The [pinned event mapping](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/app-server/src/bespoke_event_handling.rs)
+allows the start reply and start notification to correlate by turn ID.
+Check the thread for notifications, the fixed assistant item and text, and
+successful completion with no error. Bound the stream to 64 frames of at most
+1 MiB each and 4 MiB total. Only matching thread startup, status, token usage,
+user and assistant items and assistant text deltas may accompany that sequence.
+Unknown events, requests, extra output, incomplete evidence and uncertain
+cleanup preclude success. The receipt retains fixed outcomes, counts, timings
+and cleanup facts. A match only demonstrates scripted transport and delivery.
+It cannot establish model judgment, confinement or child eligibility.
+
+For offline preparation, use a new private directory directly under
+`/private/tmp` with prefix `ork610-codex173-turn.` and set
+`ORKWORKS_PARENT_TURN_PACKET_DIR` to its canonical path. Place the pinned
+archive and non-executable `codex.bin` alongside the compiled
+`qualification-runner`. Select only the exact ignored
+`synthetic_turn::generate_parent_turn_packet` test by its full name.
+Review the resulting packet, source hashes, runner and artifact identities.
+The separate native test requires fresh owner approval of the exact packet
+digest with decision `approve-one-parent-synthetic-turn`. It consumes that
+decision before binding or launching. Stop after any outcome. No execution
+permission follows from building, reviewing or merging this fixture.

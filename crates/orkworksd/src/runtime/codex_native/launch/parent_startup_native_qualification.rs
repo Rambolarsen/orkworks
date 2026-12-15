@@ -89,7 +89,10 @@ fn create_new(path: &Path, bytes: &[u8]) -> Result<()> {
         .map_err(|_| "packet-directory-sync")
 }
 fn packet_dir() -> Result<PathBuf> {
-    let dir = PathBuf::from(std::env::var(PACKET_ENV).map_err(|_| "packet-missing")?);
+    private_dir(PACKET_ENV, "ork610-codex173-pin.")
+}
+fn private_dir(env: &str, prefix: &str) -> Result<PathBuf> {
+    let dir = PathBuf::from(std::env::var(env).map_err(|_| "packet-missing")?);
     let meta = fs::symlink_metadata(&dir).map_err(|_| "packet-directory")?;
     if !meta.file_type().is_dir()
         || meta.permissions().mode() & 0o077 != 0
@@ -98,7 +101,7 @@ fn packet_dir() -> Result<PathBuf> {
         || !dir
             .file_name()
             .and_then(|n| n.to_str())
-            .is_some_and(|n| n.starts_with("ork610-codex173-pin."))
+            .is_some_and(|n| n.starts_with(prefix))
     {
         return Err("packet-directory");
     }
@@ -142,11 +145,16 @@ fn consume(dir: &Path) -> Result<()> {
     consume_checked(dir, &expected_packet(dir)?)
 }
 fn consume_checked(dir: &Path, expected: &[u8]) -> Result<()> {
+    consume_decision(dir, expected, "approve-one-parent-startup")
+}
+fn consume_decision(dir: &Path, expected: &[u8], decision: &str) -> Result<()> {
     let packet = bounded_read(&dir.join("packet.json"))?;
     if packet != expected {
         return Err("packet-drift");
     }
-    if bounded_read(&dir.join("approval.json"))? != approval_bytes(&packet) {
+    if bounded_read(&dir.join("approval.json"))?
+        != fixed_bytes(&json!({"decision":decision,"packetSha256":sha(&packet)}))
+    {
         return Err("approval-mismatch");
     }
     create_new(
@@ -265,6 +273,9 @@ struct Observation {
     group_gone: bool,
     provider_connections: usize,
     roots_removed: bool,
+    turn_requested: bool,
+    provider_replied: bool,
+    turn_elapsed: Option<Duration>,
 }
 fn check_raw_metadata(root: &Path, binary: &Path) -> Result<()> {
     let mut dirs = vec![root.to_path_buf()];
@@ -326,12 +337,12 @@ fn native_startup_reason(error: NativeError) -> &'static str {
     }
 }
 
-async fn run_startup_transport(
-    mut transport: OwnedParentStartupTransport<'_>,
+async fn run_startup_transport<'a>(
+    mut transport: OwnedParentStartupTransport<'a>,
     codex_home: &str,
     transaction: CodexParentStartup,
     observation: &mut Observation,
-) -> Result<()> {
+) -> Result<(OwnedParentStartupTransport<'a>, String)> {
     let start = tokio::time::Instant::now();
     let result = transport.initialize_for_qualification(codex_home).await;
     observation.initialization = Some((start.elapsed(), transport.initialize_step()));
@@ -339,14 +350,14 @@ async fn run_startup_transport(
     let mut step = StartupStep::Started;
     let start = tokio::time::Instant::now();
     let result = transport
-        .exchange_for_qualification(transaction, &mut step)
+        .start_retaining_pipes(transaction, &mut step)
         .await;
     observation.startup = Some((start.elapsed(), step));
-    let matched = result.map_err(native_startup_reason)?;
+    let (matched, transport) = result.map_err(native_startup_reason)?;
     if matched.classification() != "unverified-parent-startup-match-only" {
         return Err("native-classification");
     }
-    Ok(())
+    Ok((transport, matched.thread_id().to_owned()))
 }
 
 fn write_receipt(dir: &Path, result: Result<()>, obs: &Observation) -> Result<&'static str> {
@@ -374,7 +385,18 @@ fn write_receipt(dir: &Path, result: Result<()>, obs: &Observation) -> Result<&'
     Ok(outcome)
 }
 
-async fn live_once(dir: &Path, root: &Path, observation: &mut Observation) -> Result<()> {
+#[derive(Clone, Copy, PartialEq)]
+enum Scope {
+    Startup,
+    Turn,
+}
+
+async fn live_once(
+    scope: Scope,
+    dir: &Path,
+    root: &Path,
+    observation: &mut Observation,
+) -> Result<()> {
     let home = root.join("home");
     let codex = root.join("codex-home");
     let tmp = root.join("tmp");
@@ -391,7 +413,11 @@ async fn live_once(dir: &Path, root: &Path, observation: &mut Observation) -> Re
     let transaction =
         codex_parent_startup_native_fixture(2, cwd.to_str().ok_or("private-root")?, MODEL);
     let sentinel = Sentinel::start().await?;
-    fs::write(codex.join("config.toml"), config(sentinel.port)).map_err(|_| "private-config")?;
+    let settings = match scope {
+        Scope::Startup => config(sentinel.port),
+        Scope::Turn => synthetic_turn::settings(sentinel.port),
+    };
+    fs::write(codex.join("config.toml"), settings).map_err(|_| "private-config")?;
     let mut command = Command::new(&binary);
     command
         .args(["app-server", "--stdio", "--strict-config"])
@@ -413,6 +439,7 @@ async fn live_once(dir: &Path, root: &Path, observation: &mut Observation) -> Re
         .as_ref()
         .and_then(|c| libc::pid_t::try_from(c.id()).ok())
         .ok_or("native-owner")?;
+    let params = transaction.request_params();
     let startup = async {
         let transport =
             OwnedParentStartupTransport::take(&mut owner).map_err(|_| "native-pipes")?;
@@ -424,7 +451,7 @@ async fn live_once(dir: &Path, root: &Path, observation: &mut Observation) -> Re
         )
         .await
     };
-    let result: Result<()> = tokio::select! {
+    let startup_result = tokio::select! {
         biased;
         connection = sentinel.listener.accept() => {
             match connection {
@@ -437,6 +464,26 @@ async fn live_once(dir: &Path, root: &Path, observation: &mut Observation) -> Re
         }
         result = startup => result,
     };
+    let mut tail = None;
+    let result = match startup_result {
+        Ok((transport, thread)) if scope == Scope::Turn => {
+            let (input, mut output) = transport.into_turn_pipes();
+            let start = tokio::time::Instant::now();
+            let result = synthetic_turn::exchange(
+                input,
+                &mut output,
+                &thread,
+                params["developerInstructions"].as_str().unwrap_or_default(),
+                &sentinel,
+                observation,
+            )
+            .await;
+            observation.turn_elapsed = Some(start.elapsed());
+            tail = Some(output);
+            result
+        }
+        other => other.map(drop),
+    };
     owner.shutdown().await;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
     while process_group_exists(pid) && tokio::time::Instant::now() < deadline {
@@ -447,10 +494,22 @@ async fn live_once(dir: &Path, root: &Path, observation: &mut Observation) -> Re
         return Err("native-owner-cleanup");
     }
     if sentinel.pending_connection().await? {
-        observation.provider_connections = 1;
-    }
-    if observation.provider_connections != 0 {
+        observation.provider_connections += 1;
         return Err("provider-connection");
+    }
+    if result.is_ok() && observation.provider_connections != usize::from(scope == Scope::Turn) {
+        return Err("provider-connection");
+    }
+    if result.is_ok() {
+        if let Some(mut output) = tail {
+            use tokio::io::AsyncBufReadExt;
+            if !matches!(
+                tokio::time::timeout_at(deadline, output.fill_buf()).await,
+                Ok(Ok([]))
+            ) {
+                return Err("turn-trailing");
+            }
+        }
     }
     check_raw_metadata(root, &binary)?;
     result
@@ -459,10 +518,17 @@ async fn live_once(dir: &Path, root: &Path, observation: &mut Observation) -> Re
 // In particular, a spent packet with a failed root allocation still gets a
 // fixed stopped receipt. The synthetic test supplies an error, not a root.
 async fn run_batch(dir: &Path, root: std::io::Result<tempfile::TempDir>) -> Result<&'static str> {
+    run_scoped_batch(dir, root, Scope::Startup).await
+}
+async fn run_scoped_batch(
+    dir: &Path,
+    root: std::io::Result<tempfile::TempDir>,
+    scope: Scope,
+) -> Result<&'static str> {
     let mut obs = Observation::default();
     let result = match root {
         Ok(root) => {
-            let result = live_once(dir, root.path(), &mut obs).await;
+            let result = live_once(scope, dir, root.path(), &mut obs).await;
             // Never claim cleanup when process ownership could not be settled.
             if !obs.spawned || obs.group_gone {
                 obs.roots_removed = root.close().is_ok();
@@ -473,7 +539,10 @@ async fn run_batch(dir: &Path, root: std::io::Result<tempfile::TempDir>) -> Resu
         }
         Err(_) => Err("private-root"),
     };
-    write_receipt(dir, result, &obs)
+    match scope {
+        Scope::Startup => write_receipt(dir, result, &obs),
+        Scope::Turn => synthetic_turn::receipt(dir, result, &obs),
+    }
 }
 
 const INIT_FAILURE_PEER: &str = r#"
@@ -616,7 +685,9 @@ async fn scripted_parent_receipt_distinguishes_startup_failures() {
         let transport = OwnedParentStartupTransport::take(&mut owner).unwrap();
         let transaction = crate::taskmaster::codex_parent_startup_test_fixture(7);
         let mut obs = Observation::default();
-        let result = run_startup_transport(transport, "/fixture/home", transaction, &mut obs).await;
+        let result = run_startup_transport(transport, "/fixture/home", transaction, &mut obs)
+            .await
+            .map(drop);
         owner.shutdown().await;
         assert_eq!(result.err(), reason, "{mode}");
         obs.roots_removed = true;
@@ -655,8 +726,11 @@ async fn native_parent_initialize_failure_records_fixed_discriminant_receipt() {
             group_gone: true,
             provider_connections: 0,
             roots_removed: true,
+            ..Default::default()
         };
-        let result = run_startup_transport(transport, "/fixture/home", transaction, &mut obs).await;
+        let result = run_startup_transport(transport, "/fixture/home", transaction, &mut obs)
+            .await
+            .map(drop);
         owner.shutdown().await;
         let outcome = write_receipt(dir.path(), result, &obs).unwrap();
         assert_eq!(outcome, "stopped-unverified", "{mode}");
@@ -724,8 +798,11 @@ async fn native_parent_initialize_unavailable_records_fixed_discriminant_receipt
         group_gone: true,
         provider_connections: 0,
         roots_removed: true,
+        ..Default::default()
     };
-    let result = run_startup_transport(transport, "/fixture/home", transaction, &mut obs).await;
+    let result = run_startup_transport(transport, "/fixture/home", transaction, &mut obs)
+        .await
+        .map(drop);
     owner.shutdown().await;
     let outcome = write_receipt(dir.path(), result, &obs).unwrap();
     assert_eq!(outcome, "stopped-unverified");
@@ -780,3 +857,6 @@ async fn native_parent_startup_qualification_one_batch() {
         "bounded native batch stopped; see sanitized receipt"
     );
 }
+
+#[path = "synthetic_turn/mod.rs"]
+mod synthetic_turn;
