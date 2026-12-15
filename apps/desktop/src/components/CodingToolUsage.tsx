@@ -19,7 +19,7 @@ function QuotaWindow({ window }: { window: CodingToolQuotaWindow }) {
     <li>
       {window.bucket === "codex" ? "" : `${window.bucket} · `}
       {windowLabel(window.minutes)} · {percentage.format(window.remainingPercent / 100)} remaining
-      {reset ? <> · Resets <time dateTime={reset.toISOString()}>{dateTime.format(reset)}</time></> : " · Reset time unavailable"}
+      {reset ? <> · Resets <time dateTime={reset.toISOString()}>{dateTime.format(reset)}</time></> : null}
     </li>
   );
 }
