@@ -43,9 +43,45 @@ drill ran. **Any true flag or nonzero count after rollback means recovery
 failed the erasure check.** Record the revision, platform, scenario and
 counts privately when repeating the drill. Keep session content out of tickets.
 
+## Run the proposed recovery rules in memory
+
+```sh
+python3 -B scripts/erasure_model_test.py
+```
+
+The model in `scripts/erasure_model.py` and its tests in `scripts/erasure_model_test.py`
+run in the PR privacy check. They exercise one synthetic workspace at a time.
+The four file types from the JSON drill must be rejected together
+and individually in the model, even when copied into a newer manifest. An older
+complete set must also be rejected if it contains no targeted files but carries
+an earlier checkpoint. A clean backup after Forget must still open.
+
+Each step returns a new immutable state. The model treats one step as atomic
+and interleaves other requests between steps. Restart discards an uncommitted
+preparation only when the old checkpoint is still authoritative. Once committed,
+the model holds access through each owner acknowledgment and the final check.
+A restore keeps both manifests fenced until revalidation. A mixed record with
+surviving references blocks Forget before commitment.
+
+The fixtures use opaque Python objects for independent decision IDs and state
+identity for publication leases. Account, profile, workspace lineage and session
+generation are synthetic. Moving a workspace preserves its lineage. Inventory
+completeness, integrity, key access and capacity are supplied facts. The model
+assumes trusted transitions, an independent current anchor and an independent
+maintenance owner. That owner holds the expected job as an immutable value.
+Changing the job or the selected restore point invalidates the operation.
+Replacing all independent evidence together is outside the model.
+It does not implement authentication, physical storage, real concurrent writers,
+cross-device recovery or platform crash safety.
+
+**A passing model does not fix the JSON behavior above.** Repeat the real
+owner drill separately when changing Forget, storage or recovery. The model
+cannot detect a change in production code unless the modeled behavior and its
+tests are updated too.
+
 ## Before enabling recovery
 
-The [proposed recovery design](../docs/superpowers/specs/2026-12-15-session-erasure-recovery-design.md) describes how to reject stale backups and check loose files. It awaits owner review.
+The [proposed recovery design](../docs/superpowers/specs/2026-12-15-session-erasure-recovery-design.md) describes how to reject stale backups and check loose files. Only the synthetic model is approved. Runtime implementation still needs review.
 
 For [#2173](https://github.com/Rambolarsen/orkworks/issues/2173), require
 evidence that a candidate cannot reintroduce erased data even if the copy
