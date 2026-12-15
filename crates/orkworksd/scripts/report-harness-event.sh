@@ -148,7 +148,7 @@ for src, dst in (("five_hour", "fiveHour"), ("seven_day", "sevenDay")):
 if out:
     print(json.dumps(out, separators=(",", ":")))' 2>/dev/null)" || true
     if [ -n "$rate_limits_payload" ]; then
-      printf '%b' "header = \"Authorization: Bearer ${ORKWORKS_REPORT_TOKEN:-}\"\n" |
+      printf '%s\n' "header = \"Authorization: Bearer ${ORKWORKS_REPORT_TOKEN:-}\"" |
       curl --config - -sS --max-time 5 --connect-timeout 2 -X POST \
         "http://127.0.0.1:$ORKWORKS_PORT/sessions/$ORKWORKS_SESSION_ID/rate-limits" \
         -H "Content-Type: application/json" \

@@ -256,17 +256,24 @@ fn probe(
         &LEGACY_EVENTS,
         |_profile, group| marker_state(group, None, None, AsyncSpec::Any),
     )?;
-    if hooks_state == FragmentState::Installed {
-        if let Some(status_line) = document.get("statusLine") {
-            if is_owned_status_line(status_line)
-                && !status_line_matches(
-                    status_line,
-                    &status_line_command_for_platform(platform, reporter),
-                )
+    match hooks_state {
+        FragmentState::Installed => match document.get("statusLine") {
+            None => return Ok(FragmentState::Drifted),
+            Some(status_line)
+                if is_owned_status_line(status_line)
+                    && !status_line_matches(
+                        status_line,
+                        &status_line_command_for_platform(platform, reporter),
+                    ) =>
             {
                 return Ok(FragmentState::Drifted);
             }
+            Some(_) => {}
+        },
+        FragmentState::Absent if document.get("statusLine").is_some_and(is_owned_status_line) => {
+            return Ok(FragmentState::Drifted);
         }
+        _ => {}
     }
     Ok(hooks_state)
 }
@@ -319,16 +326,21 @@ fn merge(document: &mut Map<String, Value>, reporter: &Path) -> Result<(), Integ
 }
 
 fn remove(document: &mut Map<String, Value>) -> Result<FragmentState, IntegrationError> {
-    if document.get("statusLine").is_some_and(is_owned_status_line) {
+    let removed_status_line = document.get("statusLine").is_some_and(is_owned_status_line);
+    if removed_status_line {
         document.remove("statusLine");
     }
-    hooks_map::remove_event_bundle(
+    let hooks_state = hooks_map::remove_event_bundle(
         document,
         TOOL_LABEL,
         &ALL_EVENTS,
         |profile| profile.event_name(),
         |_profile, group| marker_state(group, None, None, AsyncSpec::Any),
-    )
+    )?;
+    if removed_status_line && hooks_state == FragmentState::Absent {
+        return Ok(FragmentState::Drifted);
+    }
+    Ok(hooks_state)
 }
 
 #[cfg(test)]
@@ -667,6 +679,25 @@ mod tests {
 
         remove(&mut owned).unwrap();
         assert!(!owned.contains_key("statusLine"));
+
+        // Orphaned owned statusLine without hooks is detected as Drifted and removed cleanly.
+        let mut orphaned = Map::new();
+        orphaned.insert(
+            "statusLine".into(),
+            json!({ "type": "command", "command": format!("echo {MARKER}") }),
+        );
+        assert_eq!(probe(&orphaned, reporter).unwrap(), FragmentState::Drifted);
+        assert_eq!(remove(&mut orphaned).unwrap(), FragmentState::Drifted);
+        assert!(!orphaned.contains_key("statusLine"));
+
+        // Hooks without statusLine report Drifted so existing installs converge on reconcile.
+        let mut missing_status_line = Map::new();
+        merge(&mut missing_status_line, reporter).unwrap();
+        missing_status_line.remove("statusLine");
+        assert_eq!(
+            probe(&missing_status_line, reporter).unwrap(),
+            FragmentState::Drifted
+        );
 
         let mut custom = Map::new();
         custom.insert(

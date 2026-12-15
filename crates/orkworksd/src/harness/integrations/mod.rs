@@ -750,9 +750,9 @@ mod tests {
         let script = include_str!("../../../scripts/report-harness-event.sh");
         let max_time_count = script.matches("--max-time").count();
         assert_eq!(
-            max_time_count, 5,
+            max_time_count, 6,
             "every possible curl call (Codex attention, prompt attention, harness-session, plan-path, \
-             Antigravity identity/attention) must cap its own runtime so a stuck orkworksd cannot hang the \
+             rate-limits, Antigravity identity/attention) must cap its own runtime so a stuck orkworksd cannot hang the \
              harness's own hook mechanism"
         );
     }
@@ -1601,9 +1601,9 @@ function Invoke-RestMethod {
         let script = include_str!("../../../scripts/report-harness-event.ps1");
         let timeout_count = script.matches("-TimeoutSec").count();
         assert_eq!(
-            timeout_count, 6,
+            timeout_count, 7,
             "every possible Invoke-RestMethod call (Codex attention, prompt attention, harness-session, \
-             plan-path, Antigravity identity and attention) must cap its own runtime so a stuck orkworksd cannot \
+             plan-path, rate-limits, Antigravity identity and attention) must cap its own runtime so a stuck orkworksd cannot \
              hang the harness's own hook mechanism"
         );
     }
