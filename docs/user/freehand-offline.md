@@ -67,6 +67,38 @@ The terminal prints `OW-PILOT exact single-file Git diff verified`, followed by
 repository. The fixture provider issues one permitted shell command per
 launch. Each session has a three-minute limit.
 
+## Preview the fixture patch in Changes
+
+Build and check the kit as described above. Prepare a fresh checkout from a
+standalone Terminal. Keep this terminal open for the preview request.
+
+```sh
+fixture_workspace="$("$kit/launch.py" --prepare-preview)"
+printf '%s\n' "$fixture_workspace"
+```
+
+1. Open the printed checkout path in the disposable OrkWorks profile.
+2. Set the custom tool's launch arguments to
+   `["--preview-session", "--model", "{model}"]`. Use the same launcher and
+   model label as above. Start the session and send the same fixture prompt.
+3. Wait for `Fixture test passed` in the session terminal. While that
+   session is open, request the preview in the standalone Terminal.
+
+   ```sh
+   (cd "$fixture_workspace" && "$kit/launch.py" --show-preview)
+   ```
+
+4. With the same session selected, open **Changes** and choose **Uncommitted changes**.
+   Select `message.txt` to review the change from `draft` to `approved`.
+5. Choose **Close** and verify that the container is gone using the check
+   below. The disposable checkout retains the unstaged patch for review.
+
+If you request the preview before the fixture passes, wait for the test
+message and try again while the same session is open. If the session closes
+or you change the prepared checkout, create a fresh preview checkout for
+the next run. If the import stops during publication, inspect the
+disposable checkout in **Changes** and use a fresh checkout for another run.
+
 ## Close and remove the fixture
 
 Choose **Close** from the session's actions menu. The startup line names the
@@ -81,8 +113,9 @@ echo "$?"
 After **Close**, exit status `1` confirms the container is gone. Status `0`
 means it still exists. OrkWorks keeps the closed session in the temporary
 profile. Quit the disposable app and discard its temporary profile directory
-to remove the setup. To remove the image as well, run the following before
-discarding the kit directory.
+to remove the setup. For a preview run, discard the kit-created checkout's
+temporary parent directory when you are done reviewing the patch. To remove
+the image as well, run the following before discarding the kit directory.
 
 ```sh
 podman --connection podman-machine-default image rm "$(cat "$kit/image.iid")"

@@ -6,9 +6,10 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from edit_fixture import MODEL, PROMPT, REPLY, TOOL_ARGS, EditFailure, guard_tool, init_repo, status, verify_edit
+from edit_fixture import APPROVED, MODEL, PROMPT, REPLY, TOOL_ARGS, EditFailure, guard_tool, init_repo, status, verify_edit
 
 WORK = Path("/pilot/work")
+PREVIEW_RECEIPT = Path("/pilot/preview-ready")
 BLOCKED_ENV = {"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "SSH_AUTH_SOCK", "GITHUB_TOKEN", "GH_TOKEN",
                "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"}
 
@@ -41,7 +42,7 @@ def request_edit(body):
     return [call("bash", 1, **TOOL_ARGS)]
 
 
-def verify_and_reply(body):
+def verify_and_reply(body, preview):
     from fakes import say
 
     results = [item for item in body["input"] if item.get("type") == "function_call_output"]
@@ -49,6 +50,10 @@ def verify_and_reply(body):
         raise EditFailure("The fixture did not receive a successful bash result")
     verify_edit(WORK)
     print("OW-PILOT exact single-file Git diff verified", flush=True)
+    if preview:
+        with PREVIEW_RECEIPT.open("x", encoding="ascii") as stream:
+            stream.write(preview)
+        print("Fixture test passed. Request the preview while this session is open.", flush=True)
     return [say(REPLY)]
 
 
@@ -76,8 +81,27 @@ def probe_components():
 
 
 def main():
-    mode, = sys.argv[1:]
+    mode, *run = sys.argv[1:]
     isolation()
+    if mode in {"preview", "export"} and len(run) == 1:
+        preview, = run
+    elif mode in {"components", "interactive"} and not run:
+        preview = None
+    else:
+        raise EditFailure("Unknown guest scenario")
+
+    if mode == "export":
+        try:
+            with PREVIEW_RECEIPT.open(encoding="ascii") as stream:
+                ready = stream.read(len(preview) + 1)
+        except FileNotFoundError:
+            raise EditFailure("The fixture check has not passed.") from None
+        if ready != preview:
+            raise EditFailure("The preview belongs to a different session.")
+        verify_edit(WORK)
+        print(json.dumps({"run": preview, "replacement": APPROVED.decode("ascii")}))
+        return
+
     sys.path.extend(("/opt/freehand/src", "/opt/freehand/tests"))
     from fakes import FakeResponses
     from freehand import cli, session, ui
@@ -88,7 +112,7 @@ def main():
     session.set_trust(WORK, False)
     ui.WARM = False
     Agent.tool_bash = guard_tool(WORK, Agent.tool_bash)
-    server = FakeResponses([request_edit, verify_and_reply])
+    server = FakeResponses([request_edit, lambda body: verify_and_reply(body, preview)])
     try:
         settings = {"api_base": server.url, "model": MODEL, "auth": "none", "session_titles": "off",
                     "model_catalog_url": "", "progress_updates": False, "compaction": {"enabled": False},
@@ -102,7 +126,7 @@ def main():
                 raise EditFailure("Unexpected number of fixture requests")
             isolation()
             print("Offline Freehand fixture passed. OpenAI model requests: 0.", flush=True)
-        elif mode == "interactive":
+        elif mode in {"interactive", "preview"}:
             if not sys.stdin.isatty() or not sys.stdout.isatty():
                 raise EditFailure("The desktop guest needs an attached PTY")
             sys.argv[1:] = ["--model", MODEL]

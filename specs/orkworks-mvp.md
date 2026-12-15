@@ -1331,6 +1331,19 @@ this kit. Real workspaces and live inference require separate scope approval.
 A clean setup must reproduce the exact fixture edit and verify guest exit
 after OrkWorks Close. [Freehand scope and evidence](https://github.com/Rambolarsen/orkworks/issues/3216#issuecomment-7668925995)
 
+An opt-in preview path creates a disposable checkout of the same fixture.
+The operator opens that checkout and starts the pinned coding tool from it.
+After the guest's fixed test passes, the operator explicitly requests a
+preview through the kit. The launcher ties the export to that guest and
+checks the exact baseline, file, and replacement before publishing the
+single unstaged edit in the prepared checkout. A failed or interrupted
+export leaves the checkout as it was before the request. The existing
+read-only Changes view displays the patch. Close removes the same guest.
+A second operator must reproduce the flow from the starter-kit instructions
+using a clean desktop setup and zero model requests. The preview is limited
+to the bundled fixture and its fixed check.
+[Approved preview scope](https://github.com/Rambolarsen/orkworks/issues/3216#issuecomment-7750889499)
+
 #### Usage-limit awareness
 
 Retain existing session usage-limit detection, reset hints, and provider
