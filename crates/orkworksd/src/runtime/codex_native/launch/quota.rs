@@ -80,6 +80,7 @@ pub(super) fn quota_windows(result: &Value) -> Vec<QuotaWindow> {
                         resets_at: window["resetsAt"].as_i64().filter(|seconds| {
                             *seconds > 0 && chrono::DateTime::from_timestamp(*seconds, 0).is_some()
                         }),
+                        unlimited: None,
                     })
                 })
         })

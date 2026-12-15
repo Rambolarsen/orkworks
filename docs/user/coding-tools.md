@@ -204,11 +204,13 @@ From **New session**, select **Check tool usage** while choosing a coding tool.
 Close Settings to return to your draft with your choices and prompt intact.
 
 In current source builds, usage reads support enabled Codex (`codex` on
-macOS/Linux) and Antigravity CLI (`agy`). Codex confirms that the usage
-belongs to the signed-in ChatGPT billing workspace, and Antigravity reads its
-account quota through `agy usage --json`. Signed-in accounts stay managed by
-each tool. A reset time describes the reported window. Select **Refresh**
-again to check the allowance after reset.
+macOS/Linux), Antigravity CLI (`agy`), and GitHub Copilot CLI (`copilot` on
+macOS/Linux). Codex confirms that the usage belongs to the signed-in ChatGPT
+billing workspace, Antigravity reads its account quota through
+`agy usage --json`, and Copilot reads its account quota through headless
+`copilot` JSON-RPC. Signed-in accounts stay managed by each tool. A reset time
+describes the reported window. Select **Refresh** again to check the allowance
+after reset.
 
 ## Coding tools and model providers
 

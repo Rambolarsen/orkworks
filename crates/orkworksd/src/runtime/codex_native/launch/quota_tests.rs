@@ -61,13 +61,15 @@ fn quota_windows_prefers_verified_multi_bucket_shape_and_keeps_missing_reset() {
                 bucket: "codex".into(),
                 remaining_percent: 75.0,
                 minutes: Some(300),
-                resets_at: Some(1800000000)
+                resets_at: Some(1800000000),
+                unlimited: None,
             },
             QuotaWindow {
                 bucket: "codex".into(),
                 remaining_percent: 0.0,
                 minutes: Some(10080),
-                resets_at: None
+                resets_at: None,
+                unlimited: None,
             },
         ]
     );

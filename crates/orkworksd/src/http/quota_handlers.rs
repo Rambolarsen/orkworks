@@ -33,6 +33,7 @@ struct Scope {
     config_revision: Option<HarnessDocumentRevision>,
     codex_enabled: bool,
     antigravity_enabled: bool,
+    copilot_enabled: bool,
 }
 
 impl Scope {
@@ -43,7 +44,8 @@ impl Scope {
         let memory = workspace.metadata.read_workspace_memory()?;
         let codex_enabled = tool_enabled_with_command(&store, &memory, "codex", "codex");
         let antigravity_enabled = tool_enabled_with_command(&store, &memory, "antigravity", "agy");
-        if !codex_enabled && !antigravity_enabled {
+        let copilot_enabled = tool_enabled_with_command(&store, &memory, "copilot", "copilot");
+        if !codex_enabled && !antigravity_enabled && !copilot_enabled {
             return None;
         }
         Some(Self {
@@ -52,6 +54,7 @@ impl Scope {
             config_revision: store.document_revision,
             codex_enabled,
             antigravity_enabled,
+            copilot_enabled,
         })
     }
 
@@ -61,17 +64,20 @@ impl Scope {
             && self.config_revision == other.config_revision
             && self.codex_enabled == other.codex_enabled
             && self.antigravity_enabled == other.antigravity_enabled
+            && self.copilot_enabled == other.copilot_enabled
     }
 }
 
 pub(crate) async fn refresh(State(state): State<Arc<AppState>>) -> Result<Json<Value>, StatusCode> {
     let Some(scope) = Scope::current(&state) else {
-        return Ok(Json(json!({"codex": null, "antigravity": null})));
+        return Ok(Json(
+            json!({"codex": null, "antigravity": null, "copilot": null}),
+        ));
     };
     let _refresh = REFRESH
         .try_lock()
         .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
-    let (codex_windows, antigravity_windows) = tokio::join!(
+    let (codex_windows, antigravity_windows, copilot_windows) = tokio::join!(
         async {
             if scope.codex_enabled {
                 crate::runtime::codex_native::read_installed_allowance().await
@@ -86,6 +92,13 @@ pub(crate) async fn refresh(State(state): State<Arc<AppState>>) -> Result<Json<V
                 None
             }
         },
+        async {
+            if scope.copilot_enabled {
+                crate::runtime::copilot_quota::read_copilot_allowance().await
+            } else {
+                None
+            }
+        },
     );
     if !Scope::current(&state).is_some_and(|current| scope.matches(&current)) {
         return Err(StatusCode::CONFLICT);
@@ -94,6 +107,7 @@ pub(crate) async fn refresh(State(state): State<Arc<AppState>>) -> Result<Json<V
     Ok(Json(json!({
         "codex": codex_windows.map(|windows| json!({"observedAt": observed_at, "windows": windows})),
         "antigravity": antigravity_windows.map(|windows| json!({"observedAt": observed_at, "windows": windows})),
+        "copilot": copilot_windows.map(|windows| json!({"observedAt": observed_at, "windows": windows})),
     })))
 }
 
@@ -108,6 +122,7 @@ fn allowance_scope_rejects_replacement_workspace_and_changed_revisions() {
         config_revision: None,
         codex_enabled: true,
         antigravity_enabled: true,
+        copilot_enabled: true,
     };
     let mut current = Scope {
         workspace,
@@ -115,6 +130,7 @@ fn allowance_scope_rejects_replacement_workspace_and_changed_revisions() {
         config_revision: None,
         codex_enabled: true,
         antigravity_enabled: true,
+        copilot_enabled: true,
     };
     assert!(initial.matches(&current));
     current.active_revision += 1;
@@ -134,6 +150,9 @@ fn allowance_scope_rejects_replacement_workspace_and_changed_revisions() {
     current.codex_enabled = false;
     assert!(!initial.matches(&current));
     current.codex_enabled = true;
+    current.copilot_enabled = false;
+    assert!(!initial.matches(&current));
+    current.copilot_enabled = true;
     current.workspace = Arc::new(WorkspaceIdentity::resolve(dir.path()).unwrap());
     assert!(!initial.matches(&current));
 }
