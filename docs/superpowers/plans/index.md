@@ -4,6 +4,8 @@ Dated implementation plans; consult authoritative specs and issues for current s
 
 ## Documents
 
+- [Qualify persistent session erasure evidence](2026-12-15-session-erasure-custody.md) — Proposed fault tests and platform gates for #2173.
+
 - [Brain report run-admission coordination prerequisite](2026-12-11-brain-run-admission.md) — #2173 dormant run-side reservation witness and later logical writer/cleanup/privacy boundaries; no expiry activation.
 
 - [Brain expiry custody prerequisites](2026-12-11-brain-expiry-custody.md) — Owner-authorized non-destructive admission map and first reserved-reader witness for #2173; no expiry activation.
