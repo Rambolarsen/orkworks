@@ -93,15 +93,23 @@ pub(super) fn capture(row: &mut ResearchPreparation) {
             committed: json!({"schemaVersion":1,(field):owner}),
         });
     }
+    for (table, key, committed) in row.approved.rows().unwrap() {
+        rows.push(Row {
+            table,
+            key,
+            run: run.clone(),
+            committed,
+        });
+    }
     let pool = |n| Pool {
         run: n,
         workspace: n,
     };
     row.retained_usage = Some(RetainedUsage {
         predecessor: inventory.view.predecessor.clone(),
-        source: pool(rows[..2].iter().map(size).sum()),
+        source: pool(rows[..2].iter().chain(&rows[9..]).map(size).sum()),
         control: pool(rows[2..6].iter().map(size).sum()),
-        preparation: pool(rows[6..].iter().map(size).sum()),
+        preparation: pool(rows[6..9].iter().map(size).sum()),
         report: pool(0),
     });
     inventory.retained = Retained {
@@ -135,7 +143,7 @@ fn research_bridge_pairs_retained_pages_and_known_original_rows() {
         |h| {
             let r = &mut h.rows[0].entries[0];
             r.committed["body"]["reservationDigest"] = json!("b".repeat(64));
-            h.index[0].entries[8] = entry(r);
+            h.index[0].entries[10] = entry(r);
         },
     ];
     for (i, modify) in cases.iter().enumerate() {
@@ -147,18 +155,22 @@ fn research_bridge_pairs_retained_pages_and_known_original_rows() {
 
 #[test]
 fn research_bridge_checks_retained_rows_even_if_both_ranges_omit_them() {
-    for i in 0..6 {
+    for i in (0..6).chain(9..11) {
         let mut row = fixture();
         let h = &mut row.inventory.as_mut().unwrap().retained;
         let removed = h.rows[0].entries.remove(i);
-        h.index[0].entries.remove(8 - i);
+        h.index[0].entries.remove(10 - i);
         h.index[1].offset -= 1;
         h.rows[1].offset -= 1;
         // Keep the exact same byte charge and match the index, but remove
         // the required key. No quota-floor rejection can mask this check.
         let bytes = size(&removed);
         let mut replacement = removed;
-        let key = if i == 1 {
+        let key = if i == 9 {
+            &mut replacement.key["identity"]
+        } else if i == 10 {
+            &mut replacement.key["plan"]
+        } else if i == 1 {
             &mut replacement.key["task"]
         } else {
             &mut replacement.key
@@ -184,7 +196,7 @@ fn research_bridge_other_runs_charge_workspace_only() {
     let mut row = fixture();
     let h = &mut row.inventory.as_mut().unwrap().retained;
     let u = row.retained_usage.as_mut().unwrap();
-    assert_eq!((u.source.run, u.control.run), (3310, 6488));
+    assert_eq!((u.source.run, u.control.run), (6726, 6488));
     for (i, pool) in [(0, &mut u.source), (3, &mut u.control)] {
         let original = &h.rows[0].entries[i];
         let mut other = Row {
@@ -217,8 +229,8 @@ fn research_bridge_other_runs_charge_workspace_only() {
 fn research_bridge_discovery_budget_spans_retained_and_assignment_ranges() {
     let mut row = fixture();
     let h = row.inventory.as_mut().unwrap();
-    // Nine paired entries, two data pages, two EOFs, ten assignment EOFs.
-    for _ in 0..4096 - 32 {
+    // Eleven paired entries, two data pages, two EOFs, ten assignment EOFs.
+    for _ in 0..4096 - 36 {
         h.budget.observe().unwrap();
     }
     assert!(accepted(&row));
@@ -331,7 +343,7 @@ pub(super) fn with_report(row: &mut ResearchPreparation) {
 
 #[test]
 fn research_bridge_recounts_root_and_report_owners() {
-    for i in 6..12 {
+    for i in (6..9).chain(11..14) {
         let mut row = fixture();
         with_report(&mut row);
         assert!(accepted(&row));
@@ -342,12 +354,12 @@ fn research_bridge_recounts_root_and_report_owners() {
             6 => r.committed["bootstrap"]["runId"] = other,
             7 => r.committed["state"]["runId"] = other,
             8 => r.committed["attachment"]["runId"] = other,
-            9 => r.key["identity"]["runId"] = other,
-            10 => r.key["runId"] = other,
+            11 => r.key["identity"]["runId"] = other,
+            12 => r.key["runId"] = other,
             _ => r.key["stream"]["runId"] = other,
         }
         let captured = entry(r);
-        h.index[0].entries[if i < 9 { 8 - i } else { i }] = captured;
+        h.index[0].entries[if i < 9 { 10 - i } else { i }] = captured;
         assert!(!accepted(&row), "row {i}");
     }
 }
@@ -358,7 +370,7 @@ fn research_bridge_requires_retained_root_even_when_quota_is_rebalanced() {
         let mut row = fixture();
         let h = &mut row.inventory.as_mut().unwrap().retained;
         let removed = h.rows[0].entries.remove(i);
-        h.index[0].entries.remove(8 - i);
+        h.index[0].entries.remove(10 - i);
         h.rows[1].offset -= 1;
         h.index[1].offset -= 1;
         let pool = &mut row.retained_usage.as_mut().unwrap().preparation;

@@ -3,6 +3,7 @@
 //! manifest membership, unique keys (including tombstones), source codecs,
 //! and original reservation ownership. There is no production constructor.
 mod accounting;
+mod approval;
 mod discovery;
 mod ledger;
 #[cfg(test)]
@@ -44,6 +45,7 @@ pub(crate) struct ResearchPreparation {
     frozen: Value,
     // The two immutable keys and bodies have separate earlier commits.
     // Capture each outer lastCommit from its original source row.
+    approved: approval::ApprovedPlan,
     reservation_key: Value,
     reservation: Value,
     reservation_commit: Value,
@@ -283,6 +285,15 @@ mod tests {
             commit: commit.clone(),
             frozen: packet["authorizationKey"].clone(),
             reservation_commit: reservation["value"]["lastCommit"].clone(),
+            approved: approval::ApprovedPlan {
+                plan: prefix["chain"]["plan"].clone(),
+                plan_commit: Value::Null,
+                key: find("research_plan_approvals")["key"].clone(),
+                approval: find("research_plan_approvals")["value"].clone(),
+                activated: packet["authorization"]["body"]["intent"]["controls"]["plan"]["value"]
+                    ["body"]
+                    .clone(),
+            },
             reservation_key: reservation["key"].clone(),
             reservation: reservation["value"]["body"].clone(),
             allocation_commit: allocation["value"]["lastCommit"].clone(),
