@@ -29,11 +29,14 @@ export interface CodingToolQuotaWindow {
   resetsAt: number | null;
 }
 
+export interface CodingToolUsageReading {
+  observedAt: string;
+  windows: CodingToolQuotaWindow[];
+}
+
 export interface CodingToolUsageResponse {
-  codex: {
-    observedAt: string;
-    windows: CodingToolQuotaWindow[];
-  } | null;
+  codex: CodingToolUsageReading | null;
+  antigravity?: CodingToolUsageReading | null;
 }
 
 export async function refreshCodingToolUsage(baseUrl: string, signal?: AbortSignal): Promise<CodingToolUsageResponse> {
