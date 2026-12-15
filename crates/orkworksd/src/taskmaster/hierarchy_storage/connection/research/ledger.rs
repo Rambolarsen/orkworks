@@ -22,6 +22,7 @@ struct Commitment {
 enum Origin {
     ImmutableInsert,
     Launch(BTreeMap<u64, Value>),
+    Versions(BTreeMap<u64, Value>),
     Mutable { can_insert: bool },
 }
 
@@ -33,6 +34,9 @@ pub(super) struct SharedHistory {
     pub(super) control_origins: BTreeMap<RowKey, Value>,
     // Resolved by the owner for this attempt, never inferred from adjacency.
     pub(super) allocation_intent: Value,
+    // Independently captured run bodies before reservation, intent and outcome.
+    // Other tasks can advance the same run between these commits.
+    pub(super) run_before: [Value; 3],
     pub(super) proofs: BTreeMap<u64, Vec<u8>>,
 }
 
@@ -211,6 +215,8 @@ impl ResearchPreparation {
                     return None;
                 }
                 self.launch_origin(table, key, body)?
+            } else if name == "run" || name == "task" {
+                self.version_origin(name, table, key, body, seq)?
             } else {
                 Origin::Mutable { can_insert: true }
             };
@@ -224,6 +230,83 @@ impl ResearchPreparation {
             );
         }
         Some(())
+    }
+
+    fn version_origin(
+        &self,
+        name: &str,
+        table: &str,
+        key: &Value,
+        latest: Value,
+        latest_seq: u64,
+    ) -> Option<Origin> {
+        use super::prepared::{advance, replace};
+        let steps = [
+            sequence(&self.reservation_commit)?,
+            sequence(&self.history.allocation_intent)?,
+            sequence(&self.allocation_commit)?,
+        ];
+        let mut changes = BTreeMap::new();
+        if name == "task" {
+            if latest_seq != steps[2] {
+                return None;
+            }
+            let mut before = latest.clone();
+            before["body"]["taskVersion"] = self.reservation["expectedTaskVersion"].clone();
+            before["body"]["status"] = json!("pending");
+            before["body"]["reservation"] = Value::Null;
+            for seq in steps {
+                let mut after = latest.clone();
+                after["body"]["taskVersion"] = advance(&before["body"]["taskVersion"])?;
+                changes.insert(seq, replace(table, key, before, after.clone())?);
+                before = after;
+            }
+            if before != latest {
+                return None;
+            }
+        } else {
+            for (i, seq) in steps.into_iter().enumerate() {
+                let body = &self.history.run_before[i];
+                exact(body, super::prepared::RUN_FIELDS).ok()?;
+                if body["workspaceId"] != key["workspaceId"]
+                    || body["runId"] != key["runId"]
+                    || body["schemaVersion"] != 1
+                    || canonical(body).ok()?.len() > 1024 * 1024
+                {
+                    return None;
+                }
+                let mut after = body.clone();
+                after["runVersion"] = advance(&body["runVersion"])?;
+                let (next, next_seq) = if i == 2 {
+                    (&latest["body"], latest_seq)
+                } else {
+                    (
+                        &self.history.run_before[i + 1],
+                        steps[i + 1].checked_sub(1)?,
+                    )
+                };
+                let delta = next["runVersion"]
+                    .as_u64()?
+                    .checked_sub(after["runVersion"].as_u64()?)?;
+                // Only intervening commits can advance the shared run. With
+                // no advance the complete body must still agree.
+                if delta > next_seq.checked_sub(seq)?
+                    || (delta == 0 && (next != &after || (i == 2 && latest_seq != seq)))
+                {
+                    return None;
+                }
+                changes.insert(
+                    seq,
+                    replace(
+                        table,
+                        key,
+                        json!({"schemaVersion":1,"body":body}),
+                        json!({"schemaVersion":1,"body":after}),
+                    )?,
+                );
+            }
+        }
+        Some(Origin::Versions(changes))
     }
 
     // Reconstruct the pre-native launch states from the frozen admission.
@@ -395,6 +478,16 @@ fn check_manifest(
     .then_some(())
 }
 
+impl Commitment {
+    fn required_at(&self, seq: u64) -> bool {
+        self.seq == seq
+            || match &self.origin {
+                Origin::Launch(steps) | Origin::Versions(steps) => steps.contains_key(&seq),
+                _ => false,
+            }
+    }
+}
+
 fn check_changes(
     expected: &BTreeMap<RowKey, Commitment>,
     seq: u64,
@@ -405,13 +498,7 @@ fn check_changes(
         return None;
     }
     let mut previous = None;
-    let mut remaining = expected
-        .values()
-        .filter(|c| match &c.origin {
-            Origin::Launch(steps) => steps.contains_key(&seq),
-            _ => c.seq == seq,
-        })
-        .count();
+    let mut remaining = expected.values().filter(|row| row.required_at(seq)).count();
     for change in changes {
         let (table, bytes) = super::proof::change_key(change)?;
         let ordered = (table.to_owned(), bytes);
@@ -430,28 +517,36 @@ fn check_changes(
             {
                 return None;
             }
-            // Check the launch chain even across unrelated gaps. A fourth
-            // change to this key cannot belong to the original attempt.
-            if let Origin::Launch(steps) = &row.origin {
-                if steps.get(&seq) != Some(change) {
-                    return None;
-                }
-                remaining -= 1;
-            } else {
-                if matches!(row.origin, Origin::ImmutableInsert)
-                    && (row.seq != seq || !before.is_null())
-                {
-                    return None;
-                }
-                if row.seq == seq {
-                    if after != &row.digest
-                        || (before.is_null()
-                            && matches!(row.origin, Origin::Mutable { can_insert: false }))
-                    {
+            match &row.origin {
+                Origin::Launch(steps) => {
+                    if steps.get(&seq) != Some(change) {
                         return None;
                     }
-                    remaining -= 1;
                 }
+                Origin::Versions(steps) => {
+                    if let Some(required) = steps.get(&seq) {
+                        if required != change {
+                            return None;
+                        }
+                    } else if seq > *steps.first_key_value()?.0
+                        && (table == "research_task_controls" || before.is_null())
+                    {
+                        // The task is exclusive to this launch. The shared run
+                        // may advance elsewhere, but cannot be reinserted.
+                        return None;
+                    }
+                }
+                Origin::ImmutableInsert if row.seq != seq || !before.is_null() => return None,
+                Origin::Mutable { can_insert: false } if row.seq == seq && before.is_null() => {
+                    return None
+                }
+                _ => {}
+            }
+            if row.seq == seq && after != &row.digest {
+                return None;
+            }
+            if row.required_at(seq) {
+                remaining -= 1;
             }
             prior.insert(ordered.clone(), after.clone());
         }

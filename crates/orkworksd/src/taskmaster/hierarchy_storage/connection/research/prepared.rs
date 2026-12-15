@@ -20,6 +20,8 @@ pub(super) struct SummaryUsage {
     pub(super) lineage_bytes: u64,
 }
 
+pub(super) const RUN_FIELDS: &str = "schemaVersion profile workspaceId runId parentSessionId runDefinitionDigest bootstrapConfigurationDigest repositoryBindingDigest sourceWorktreeBindingDigest runVersion state currentInput planReferences currentPlan pendingPlan parentRuntime blockers stageContinueRequired pendingClarification pauseReason resumeTarget";
+
 const COUNT: &str = "summary-row-count";
 const ROWS: &str = "summary-row-bytes";
 const LINEAGE: &str = "summary-lineage-bytes";
@@ -63,7 +65,7 @@ impl ResearchPreparation {
             commit(link).ok()?;
             let seq = link["commitSequence"].as_str()?.parse::<u64>().ok()?;
             let (fields,kib)=match name {
-                "run"=>("schemaVersion profile workspaceId runId parentSessionId runDefinitionDigest bootstrapConfigurationDigest repositoryBindingDigest sourceWorktreeBindingDigest runVersion state currentInput planReferences currentPlan pendingPlan parentRuntime blockers stageContinueRequired pendingClarification pauseReason resumeTarget",1024),
+                "run"=>(RUN_FIELDS,1024),
                 "plan"=>("schemaVersion plan planVersion status latestApproval task replaces",16),
                 "task"=>("schemaVersion task taskVersion status reservation coordinationResult",16),
                 "launch"=>("schemaVersion task reservation admission phase allocation attachmentId spawnRuntime observedDirectories interruptedAt reasonCode",32),
@@ -251,6 +253,6 @@ fn wrapper(body: &Value) -> Value {
     json!({"schemaVersion":1,"body":body})
 }
 
-fn advance(version: &Value) -> Option<Value> {
+pub(super) fn advance(version: &Value) -> Option<Value> {
     Some(json!(number(version, 1, 2_147_483_646).ok()? + 1))
 }
