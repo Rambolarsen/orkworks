@@ -205,7 +205,7 @@ impl<'a> OwnedParentStartupTransport<'a> {
 
     /// Pre-initialized model-free peer path retained for the existing tests.
     pub(super) async fn exchange(
-        self,
+        mut self,
         transaction: CodexParentStartup,
     ) -> Result<UnverifiedParentStartupObservation, NativeError> {
         self.exchange_checked(transaction, false, &mut StartupStep::Started)
@@ -219,14 +219,30 @@ impl<'a> OwnedParentStartupTransport<'a> {
         transaction: CodexParentStartup,
         step: &mut StartupStep,
     ) -> Result<UnverifiedParentStartupObservation, NativeError> {
+        self.start_retaining_pipes(transaction, step)
+            .await
+            .map(|(matched, _)| matched)
+    }
+
+    pub(super) async fn start_retaining_pipes(
+        mut self,
+        transaction: CodexParentStartup,
+        step: &mut StartupStep,
+    ) -> Result<(UnverifiedParentStartupObservation, Self), NativeError> {
         if self.step != InitializeStep::InitializedSent || transaction.request_id() == 1 {
             return Err(NativeError::Shape);
         }
-        self.exchange_checked(transaction, true, step).await
+        let matched = self.exchange_checked(transaction, true, step).await?;
+        Ok((matched, self))
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub(super) fn into_turn_pipes(self) -> (ChildStdin, BufReader<ChildStdout>) {
+        (self.input, self.output)
     }
 
     async fn exchange_checked(
-        mut self,
+        &mut self,
         transaction: CodexParentStartup,
         require_provider: bool,
         step: &mut StartupStep,
