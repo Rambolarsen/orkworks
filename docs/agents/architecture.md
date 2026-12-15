@@ -1725,20 +1725,24 @@ escape limits are in the [harness contract](harness-integration-contracts.md#sho
 
 The renderer requests `POST /harnesses/usage/refresh` through the authenticated
 sidecar client. The sidecar checks enabled coding tools whose launch command
-matches their supported CLI (`codex` or `agy`) and captures the workspace
-adoption identity, enabled-tools revision, and harness document revision. It
-rechecks those bindings before publishing the result.
+matches their supported CLI (`codex`, `agy`, or `copilot`) and captures the
+workspace adoption identity, enabled-tools revision, and harness document
+revision. It rechecks those bindings before publishing the result.
 
 For Codex on Unix, the sidecar uses the tool's existing managed sign-in through
 a short-lived App Server on private stdio without pinning an exact CLI version.
 It validates the active ChatGPT login and billing workspace before and after
 reading rate limits. For Antigravity CLI, the sidecar runs `agy usage --json`
 in a private temporary directory under bounded `probe_process` ownership and
-validates the structured JSON response. Enabled probes run concurrently. The
-response exposes only validated quota windows and the time of observation. The
-Settings component drops results after a failed refresh and discards them when
-the workspace or configuration changes. The route does not update session-level
-capacity or Taskmaster selection.
+validates the structured JSON response. For GitHub Copilot CLI on Unix, the
+sidecar runs a short-lived `copilot --headless --stdio` JSON-RPC exchange with
+logging disabled and ambient token env vars cleared, binding a unique native
+GitHub account via `account.list` when supported before and after
+`account.getQuota`. Enabled probes run concurrently. The response exposes only
+validated quota windows and the time of observation. The Settings component
+drops results after a failed refresh and discards them when the workspace or
+configuration changes. The route does not update session-level capacity or
+Taskmaster selection.
 
 ## Fixed desktop shell
 

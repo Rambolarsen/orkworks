@@ -137,8 +137,8 @@ Published installers may predate these source changes.
 
 ### Coding tool account quota
 
-Settings quota reads support enabled built-in `codex` (command `codex`) and
-`antigravity` (command `agy`) configurations.
+Settings quota reads support enabled built-in `codex` (command `codex`),
+`antigravity` (command `agy`), and `copilot` (command `copilot`) configurations.
 
 For Codex on Unix, the adapter uses the [Codex App Server account protocol](https://learn.chatgpt.com/docs/app-server#6-rate-limits-chatgpt)
 against the installed `codex` executable (resolved to an absolute path before
@@ -163,6 +163,20 @@ group names, `remaining_fraction` in `[0.0, 1.0]`, window duration strings, and
 optional RFC 3339 reset timestamps. Failed commands, malformed payloads, or
 missing buckets produce an unavailable reading. No account identifiers or raw
 CLI responses are retained.
+
+For GitHub Copilot CLI on Unix, the adapter spawns `copilot --headless --stdio
+--log-level none --log-dir <tmpdir> --no-auto-update` in a private temporary
+working directory with `XDG_CACHE_HOME` redirected into that directory and
+ambient token environment variables cleared (retaining only `HOME`, `PATH`, and
+`TMPDIR`), using bounded `Content-Length` JSON-RPC framing (512 KiB / 32 frames
+/ 18-second timeout), pre/post executable identity checks, and process-group
+cleanup. When `account.list` is supported, it requires a single native
+`github.com` account before and after `account.getQuota({ accountId })`; when
+`account.list` returns `-32601` (method not found), it calls
+`account.getQuota({})` directly against the native stored sign-in. Unlimited
+entitlements are surfaced with `unlimited: true`; counted snapshots validate
+`remainingPercentage` in `[0.0, 100.0]` and optional RFC 3339 `resetDate`. No
+account identifiers, tokens, or raw RPC responses are retained.
 
 ### OpenCode server isolation
 

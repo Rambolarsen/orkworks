@@ -27,6 +27,7 @@ export interface CodingToolQuotaWindow {
   remainingPercent: number;
   minutes: number | null;
   resetsAt: number | null;
+  unlimited?: boolean;
 }
 
 export interface CodingToolUsageReading {
@@ -37,6 +38,7 @@ export interface CodingToolUsageReading {
 export interface CodingToolUsageResponse {
   codex: CodingToolUsageReading | null;
   antigravity?: CodingToolUsageReading | null;
+  copilot?: CodingToolUsageReading | null;
 }
 
 export async function refreshCodingToolUsage(baseUrl: string, signal?: AbortSignal): Promise<CodingToolUsageResponse> {

@@ -17,6 +17,8 @@ pub(crate) struct QuotaWindow {
     pub(crate) remaining_percent: f64,
     pub(crate) minutes: Option<u64>,
     pub(crate) resets_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) unlimited: Option<bool>,
 }
 
 fn parse_window_minutes(window: &str) -> Option<u64> {
@@ -46,7 +48,7 @@ fn parse_window_minutes(window: &str) -> Option<u64> {
     None
 }
 
-fn parse_rfc3339_timestamp(raw: &str) -> Option<i64> {
+pub(crate) fn parse_rfc3339_timestamp(raw: &str) -> Option<i64> {
     chrono::DateTime::parse_from_rfc3339(raw.trim())
         .ok()
         .map(|dt| dt.timestamp())
@@ -96,6 +98,7 @@ pub(crate) fn parse_antigravity_usage_json(bytes: &[u8]) -> Option<Vec<QuotaWind
                 remaining_percent: remaining_fraction * 100.0,
                 minutes,
                 resets_at,
+                unlimited: None,
             });
         }
     }
@@ -189,6 +192,7 @@ mod tests {
                             .unwrap()
                             .timestamp()
                     ),
+                    unlimited: None,
                 },
                 QuotaWindow {
                     bucket: "Gemini Models".into(),
@@ -199,18 +203,21 @@ mod tests {
                             .unwrap()
                             .timestamp()
                     ),
+                    unlimited: None,
                 },
                 QuotaWindow {
                     bucket: "Claude and GPT models".into(),
                     remaining_percent: 100.0,
                     minutes: Some(10080),
                     resets_at: None,
+                    unlimited: None,
                 },
                 QuotaWindow {
                     bucket: "Claude and GPT models".into(),
                     remaining_percent: 0.0,
                     minutes: Some(300),
                     resets_at: None,
+                    unlimited: None,
                 },
             ]
         );
@@ -304,24 +311,28 @@ mod tests {
                     remaining_percent: 50.0,
                     minutes: Some(1440),
                     resets_at: None,
+                    unlimited: None,
                 },
                 QuotaWindow {
                     bucket: "Extra".into(),
                     remaining_percent: 25.0,
                     minutes: Some(30),
                     resets_at: None,
+                    unlimited: None,
                 },
                 QuotaWindow {
                     bucket: "Extra".into(),
                     remaining_percent: 75.0,
                     minutes: Some(2880),
                     resets_at: None,
+                    unlimited: None,
                 },
                 QuotaWindow {
                     bucket: "Extra".into(),
                     remaining_percent: 100.0,
                     minutes: None,
                     resets_at: None,
+                    unlimited: None,
                 },
             ]
         );

@@ -15,10 +15,15 @@ function windowLabel(minutes: number | null): string {
 
 function QuotaWindow({ window }: { window: CodingToolQuotaWindow }) {
   const reset = window.resetsAt === null ? null : new Date(window.resetsAt * 1000);
+  if (window.unlimited) {
+    return <li>{window.bucket} · Unlimited</li>;
+  }
+  const showWindowLabel = window.minutes !== null || window.bucket === "codex";
   return (
     <li>
       {window.bucket === "codex" ? "" : `${window.bucket} · `}
-      {windowLabel(window.minutes)} · {percentage.format(window.remainingPercent / 100)} remaining
+      {showWindowLabel ? `${windowLabel(window.minutes)} · ` : ""}
+      {percentage.format(window.remainingPercent / 100)} remaining
       {reset ? <> · Resets <time dateTime={reset.toISOString()}>{dateTime.format(reset)}</time></> : null}
     </li>
   );
@@ -69,7 +74,9 @@ export default function CodingToolUsage({ tools }: { tools: readonly HarnessConf
                 ? usage?.codex ?? null
                 : tool.id === "antigravity"
                   ? usage?.antigravity ?? null
-                  : null;
+                  : tool.id === "copilot"
+                    ? usage?.copilot ?? null
+                    : null;
             return (
               <li key={tool.id}>
                 <strong>{tool.name}</strong>

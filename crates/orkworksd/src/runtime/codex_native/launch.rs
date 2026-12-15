@@ -31,7 +31,7 @@ impl Capability {
     }
 }
 #[derive(PartialEq, Eq)]
-pub(super) struct ExecutableIdentity {
+pub(crate) struct ExecutableIdentity {
     size: u64,
     modified: std::time::SystemTime,
     #[cfg(unix)]
@@ -44,7 +44,7 @@ pub(super) struct ExecutableIdentity {
     ctime_nsec: i64,
 }
 impl ExecutableIdentity {
-    pub(super) fn read(path: &Path) -> Option<Self> {
+    pub(crate) fn read(path: &Path) -> Option<Self> {
         let metadata = std::fs::metadata(path).ok()?;
         if !metadata.is_file() {
             return None;
@@ -117,7 +117,7 @@ pub(super) fn canonical_binary(path: &Path) -> bool {
 
 // The leader is never reaped before its process group is torn down. Its unreaped
 // PID reserves the group identity even when the leader exits before descendants.
-pub(super) struct OwnedProcess {
+pub(crate) struct OwnedProcess {
     child: Option<Child>,
 }
 #[cfg(unix)]
@@ -136,11 +136,24 @@ fn process_group_exists(group_id: libc::pid_t) -> bool {
 }
 impl OwnedProcess {
     #[cfg(unix)]
-    fn spawn(mut command: Command) -> Result<Self, NativeError> {
+    pub(crate) fn spawn(mut command: Command) -> Result<Self, NativeError> {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
         let child = command.spawn().map_err(|_| NativeError::Unavailable)?;
         Ok(Self { child: Some(child) })
+    }
+    #[cfg(unix)]
+    pub(crate) fn take_stdio(
+        &mut self,
+    ) -> Option<(std::process::ChildStdin, std::process::ChildStdout)> {
+        let child = self.child.as_mut()?;
+        Some((child.stdin.take()?, child.stdout.take()?))
+    }
+    #[cfg(all(test, unix))]
+    pub(crate) fn child_pid(&self) -> Option<libc::pid_t> {
+        libc::pid_t::try_from(self.child.as_ref()?.id())
+            .ok()
+            .filter(|pid| *pid > 0)
     }
     #[cfg(not(unix))]
     fn spawn(_: Command) -> Result<Self, NativeError> {
@@ -254,7 +267,7 @@ impl OwnedProcess {
             }
         }
     }
-    pub(super) async fn shutdown(&mut self) {
+    pub(crate) async fn shutdown(&mut self) {
         #[cfg(unix)]
         {
             self.signal(libc::SIGTERM);
