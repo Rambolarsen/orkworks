@@ -21,6 +21,7 @@ struct Commitment {
 
 enum Origin {
     ImmutableInsert,
+    Launch(BTreeMap<u64, Value>),
     Mutable { can_insert: bool },
 }
 
@@ -30,6 +31,8 @@ pub(super) struct SharedHistory {
     pub(super) retained: BTreeMap<Vec<u8>, RetainedBalance>,
     // Latest links at H, resolved independently of the authorization snapshots.
     pub(super) control_origins: BTreeMap<RowKey, Value>,
+    // Resolved by the owner for this attempt, never inferred from adjacency.
+    pub(super) allocation_intent: Value,
     pub(super) proofs: BTreeMap<u64, Vec<u8>>,
 }
 
@@ -63,7 +66,7 @@ impl ResearchPreparation {
         if h.rows.len() != count
             || h.retained.len() != count
             || h.control_origins.len() != 4
-            || h.proofs.len() > count + 4 + 2 + 1
+            || h.proofs.len() > count + 4 + 3 + 1
         {
             return None;
         }
@@ -137,15 +140,10 @@ impl ResearchPreparation {
         links: &mut BTreeMap<u64, &'a Value>,
         expected: &mut BTreeMap<RowKey, Commitment>,
     ) -> Option<()> {
-        // Reservation precedes a separate durable allocation intent and
-        // outcome. Sequence spacing cannot itself qualify the intent.
         let reserved = add_link(links, predecessor, &self.reservation_commit)?;
+        let intent = add_link(links, predecessor, &self.history.allocation_intent)?;
         let allocated = add_link(links, predecessor, &self.allocation_commit)?;
-        let launch = &self.authorization["body"]["intent"]["controls"]["launch"];
-        if reserved <= 1
-            || reserved.checked_add(2)? > allocated
-            || allocated > sequence(&launch["value"]["lastCommit"])?
-        {
+        if reserved <= 1 || reserved >= intent || intent >= allocated {
             return None;
         }
         for (table, key, body, link, seq) in [
@@ -208,16 +206,65 @@ impl ResearchPreparation {
             let seq = add_link(links, predecessor, link)?;
             let body = json!({"schemaVersion":value["schemaVersion"],"body":value["body"]});
             let digest = domain(ROW_DOMAIN, &json!({"table":table,"key":key,"body":body})).ok()?;
+            let origin = if name == "launch" {
+                if link != &self.allocation_commit {
+                    return None;
+                }
+                self.launch_origin(table, key, body)?
+            } else {
+                Origin::Mutable { can_insert: true }
+            };
             expected.insert(
                 id,
                 Commitment {
                     seq,
                     digest,
-                    origin: Origin::Mutable { can_insert: true },
+                    origin,
                 },
             );
         }
         Some(())
+    }
+
+    // Reconstruct the pre-native launch states from the frozen admission.
+    // The proof owner still establishes command authority and native custody.
+    fn launch_origin(&self, table: &str, key: &Value, allocated: Value) -> Option<Origin> {
+        use super::{prepared::replace, proof::insertion};
+        let body = &allocated["body"];
+        exact(
+            &body["admission"],
+            "approval parentRuntime expectedTaskVersion assignmentTaskVersion",
+        )
+        .ok()?;
+        let worktree = &self.allocation["allocatedWorktree"];
+        let descriptor = |name: &str| worktree.get(name).filter(|field| field.is_object());
+        let observations = json!([
+            {"kind":"private-git","path":descriptor("canonicalPrivateGitDirectory")?,"object":descriptor("privateGitDirectoryObject")?},
+            {"kind":"root","path":descriptor("canonicalRoot")?,"object":descriptor("rootObject")?}
+        ]);
+        if body["observedDirectories"] != observations {
+            return None;
+        }
+        let mut reserved = allocated.clone();
+        reserved["body"]["phase"] = json!("reserved");
+        reserved["body"]["allocation"] = Value::Null;
+        reserved["body"]["observedDirectories"] = json!([]);
+        let mut intent = reserved.clone();
+        intent["body"]["phase"] = json!("allocating");
+        Some(Origin::Launch(BTreeMap::from([
+            (
+                sequence(&self.reservation_commit)?,
+                insertion(table, key, reserved.clone())?,
+            ),
+            (
+                sequence(&self.history.allocation_intent)?,
+                replace(table, key, reserved, intent.clone())?,
+            ),
+            (
+                sequence(&self.allocation_commit)?,
+                replace(table, key, intent, allocated)?,
+            ),
+        ])))
     }
 }
 
@@ -358,7 +405,13 @@ fn check_changes(
         return None;
     }
     let mut previous = None;
-    let mut remaining = expected.values().filter(|c| c.seq == seq).count();
+    let mut remaining = expected
+        .values()
+        .filter(|c| match &c.origin {
+            Origin::Launch(steps) => steps.contains_key(&seq),
+            _ => c.seq == seq,
+        })
+        .count();
     for change in changes {
         let (table, bytes) = super::proof::change_key(change)?;
         let ordered = (table.to_owned(), bytes);
@@ -377,23 +430,30 @@ fn check_changes(
             {
                 return None;
             }
-            // An immutable source may occur in exactly one direct manifest,
-            // even when a gap prevents checking adjacent before digests.
-            if matches!(row.origin, Origin::ImmutableInsert)
-                && (row.seq != seq || !before.is_null())
-            {
-                return None;
-            }
-            prior.insert(ordered.clone(), after.clone());
-            if row.seq == seq {
-                if after != &row.digest
-                    || (before.is_null()
-                        && matches!(row.origin, Origin::Mutable { can_insert: false }))
-                {
+            // Check the launch chain even across unrelated gaps. A fourth
+            // change to this key cannot belong to the original attempt.
+            if let Origin::Launch(steps) = &row.origin {
+                if steps.get(&seq) != Some(change) {
                     return None;
                 }
                 remaining -= 1;
+            } else {
+                if matches!(row.origin, Origin::ImmutableInsert)
+                    && (row.seq != seq || !before.is_null())
+                {
+                    return None;
+                }
+                if row.seq == seq {
+                    if after != &row.digest
+                        || (before.is_null()
+                            && matches!(row.origin, Origin::Mutable { can_insert: false }))
+                    {
+                        return None;
+                    }
+                    remaining -= 1;
+                }
             }
+            prior.insert(ordered.clone(), after.clone());
         }
         previous = Some(ordered);
     }
