@@ -203,11 +203,12 @@ when it last checked. Tools without a verified reading show **Usage unavailable*
 From **New session**, select **Check tool usage** while choosing a coding tool.
 Close Settings to return to your draft with your choices and prompt intact.
 
-The first integration supports the built-in Codex configuration with native
-Codex CLI 0.177.4 on Apple Silicon. Codex must confirm that the usage belongs
-to the signed-in ChatGPT billing workspace. The signed-in account stays
-managed by Codex. A reset time describes the reported window. Select
-**Refresh** again to check the allowance after reset.
+In current source builds, usage reads support enabled Codex (`codex` on
+macOS/Linux) and Antigravity CLI (`agy`). Codex confirms that the usage
+belongs to the signed-in ChatGPT billing workspace, and Antigravity reads its
+account quota through `agy usage --json`. Signed-in accounts stay managed by
+each tool. A reset time describes the reported window. Select **Refresh**
+again to check the allowance after reset.
 
 ## Coding tools and model providers
 

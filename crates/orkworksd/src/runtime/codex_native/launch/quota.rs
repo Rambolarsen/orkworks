@@ -1,19 +1,10 @@
 //! Read-only Codex account exchange. The quota observation contains no account data.
-use serde::Serialize;
+pub(super) use crate::runtime::quota::QuotaWindow;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 
 const MAX_RESPONSE_BYTES: u64 = 512 * 1024;
 const MAX_FRAMES: usize = 96;
-
-#[derive(Serialize, PartialEq, Debug)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct QuotaWindow {
-    pub(super) bucket: String,
-    pub(super) remaining_percent: f64,
-    pub(super) minutes: Option<u64>,
-    pub(super) resets_at: Option<i64>,
-}
 
 #[derive(PartialEq, Eq)]
 pub(super) struct AccountScope<'a> {
@@ -182,25 +173,15 @@ pub(super) async fn fetch_windows(
     (!windows.is_empty()).then_some(windows)
 }
 
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(unix)]
 pub(crate) async fn read_installed_allowance() -> Option<Vec<QuotaWindow>> {
-    use super::{canonical_binary, resolve, ExecutableIdentity, OwnedProcess};
+    use super::{ExecutableIdentity, OwnedProcess};
     use std::process::{Command, Stdio};
     use std::time::Duration;
 
-    let executable = resolve("codex")?;
-    if !canonical_binary(&executable) {
-        return None;
-    }
+    let detected = crate::harness::detect::probe_installed_tool("codex")?.executable;
+    let executable = std::path::absolute(&detected).ok()?;
     let identity = ExecutableIdentity::read(&executable)?;
-    let version = crate::harness::detect::probe_tool_version(&executable).await?;
-    if !version
-        .lines()
-        .any(|line| line.trim() == "codex-cli 0.177.4")
-        || ExecutableIdentity::read(&executable)? != identity
-    {
-        return None;
-    }
 
     let directory = tempfile::tempdir().ok()?;
     let mut command = Command::new(&executable);
@@ -218,13 +199,18 @@ pub(crate) async fn read_installed_allowance() -> Option<Vec<QuotaWindow>> {
     }
     let owner = OwnedProcess::spawn(command).ok()?;
     let windows = read_owned_allowance(owner, Duration::from_secs(18)).await?;
-    if ExecutableIdentity::read(&executable)? != identity || resolve("codex")? != executable {
+    if ExecutableIdentity::read(&executable)? != identity {
         return None;
     }
     Some(windows)
 }
 
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(not(unix))]
+pub(crate) async fn read_installed_allowance() -> Option<Vec<QuotaWindow>> {
+    None
+}
+
+#[cfg(unix)]
 pub(super) async fn read_owned_allowance(
     mut owner: super::OwnedProcess,
     timeout: std::time::Duration,

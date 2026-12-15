@@ -19,7 +19,7 @@ function QuotaWindow({ window }: { window: CodingToolQuotaWindow }) {
     <li>
       {window.bucket === "codex" ? "" : `${window.bucket} · `}
       {windowLabel(window.minutes)} · {percentage.format(window.remainingPercent / 100)} remaining
-      {reset ? <> · Resets <time dateTime={reset.toISOString()}>{dateTime.format(reset)}</time></> : " · Reset time unavailable"}
+      {reset ? <> · Resets <time dateTime={reset.toISOString()}>{dateTime.format(reset)}</time></> : null}
     </li>
   );
 }
@@ -64,7 +64,12 @@ export default function CodingToolUsage({ tools }: { tools: readonly HarnessConf
         {failed && <p className="settings-config-status">Couldn’t refresh usage. Try again.</p>}
         <ul className="settings-tool-usage-tools">
           {tools.map((tool) => {
-            const reading = tool.id === "codex" ? usage?.codex : null;
+            const reading =
+              tool.id === "codex"
+                ? usage?.codex ?? null
+                : tool.id === "antigravity"
+                  ? usage?.antigravity ?? null
+                  : null;
             return (
               <li key={tool.id}>
                 <strong>{tool.name}</strong>

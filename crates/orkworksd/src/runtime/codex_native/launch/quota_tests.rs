@@ -188,7 +188,7 @@ async fn quota_exchange_rejects_server_callbacks_and_overlong_frames() {
     }
 }
 
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(unix)]
 #[tokio::test]
 async fn quota_timeout_disposes_the_owned_child() {
     use super::{process_group_exists, quota::read_owned_allowance, OwnedProcess};

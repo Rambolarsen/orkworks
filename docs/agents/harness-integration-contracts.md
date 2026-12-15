@@ -135,18 +135,16 @@ confinement or immediate physical-exit proof. See the
 [approved contract](../superpowers/specs/2026-11-07-probe-process-ownership-design.md).
 Published installers may predate these source changes.
 
-### Codex account quota
+### Coding tool account quota
 
-The initial Settings quota adapter supports the built-in Codex launch
-configuration and a native 0.177.4 executable on macOS arm64. The installed
-CLI qualification returned a quota window with a reset timestamp. The
-active login's selected account matched the provider routing identity
-before and after that read. A follow-up read also confirmed that the response
-identified the same billing account. The qualification retained only the
-match result and window counts. This evidence covers the tested version
-and sign-in path.
+Settings quota reads support enabled built-in `codex` (command `codex`) and
+`antigravity` (command `agy`) configurations.
 
-The adapter uses the [Codex App Server account protocol](https://learn.chatgpt.com/docs/app-server#6-rate-limits-chatgpt).
+For Codex on Unix, the adapter uses the [Codex App Server account protocol](https://learn.chatgpt.com/docs/app-server#6-rate-limits-chatgpt)
+against the installed `codex` executable (resolved to an absolute path before
+changing to the private temporary directory) without pinning an exact CLI
+version or rejecting script/npm wrappers, relying on the pre/post executable
+identity check and strict read-only protocol validation.
 It compares the scope reported by `account/read` and `accountSession/list`
 on both sides of `account/rateLimits/read`, with token refresh and workspace
 metadata refresh flags off. The rate-limit reply must also identify the same
@@ -154,9 +152,17 @@ billing account. A missing or different account ID produces an unavailable
 reading, including replies from custom usage endpoints that omit that field.
 Requests to sign in, switch accounts, start a thread, or consume a reset are
 outside the exchange. Unsupported account types, unverified billing routes,
-account changes, and unavailable quota all produce an unavailable reading. The operation uses a private temporary
-working directory, bounded stdio, and the existing owned Codex process
-cleanup.
+account changes, and unavailable quota all produce an unavailable reading. The
+operation uses a private temporary working directory, bounded stdio, and the
+existing owned Codex process cleanup.
+
+For Antigravity CLI, the adapter runs `agy usage --json` in a private temporary
+working directory via `probe_process` with bounded output (512 KiB) and an
+18-second timeout. It validates `status == "SUCCESS"`, `command.name == "usage"`,
+group names, `remaining_fraction` in `[0.0, 1.0]`, window duration strings, and
+optional RFC 3339 reset timestamps. Failed commands, malformed payloads, or
+missing buckets produce an unavailable reading. No account identifiers or raw
+CLI responses are retained.
 
 ### OpenCode server isolation
 

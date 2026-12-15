@@ -11,7 +11,6 @@ mod parent_startup_native_qualification;
 mod parent_startup_transport;
 #[cfg(all(test, unix))]
 mod parent_startup_transport_tests;
-#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
 pub(super) mod quota;
 #[cfg(test)]
 mod quota_tests;

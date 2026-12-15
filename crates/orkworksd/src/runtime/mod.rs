@@ -11,6 +11,7 @@ pub(crate) mod codex_native;
 pub(crate) mod observed_status;
 pub(crate) mod peon_runtime;
 pub(crate) mod prompt_authority;
+pub(crate) mod quota;
 pub(crate) mod retention;
 pub(crate) mod session_runtime;
 pub(crate) mod terminal_color;
