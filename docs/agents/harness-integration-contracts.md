@@ -141,7 +141,10 @@ Settings quota reads support enabled built-in `codex` (command `codex`) and
 `antigravity` (command `agy`) configurations.
 
 For Codex on Unix, the adapter uses the [Codex App Server account protocol](https://learn.chatgpt.com/docs/app-server#6-rate-limits-chatgpt)
-against the installed `codex` executable without pinning an exact CLI version.
+against the installed `codex` executable (resolved to an absolute path before
+changing to the private temporary directory) without pinning an exact CLI
+version or rejecting script/npm wrappers, relying on the pre/post executable
+identity check and strict read-only protocol validation.
 It compares the scope reported by `account/read` and `accountSession/list`
 on both sides of `account/rateLimits/read`, with token refresh and workspace
 metadata refresh flags off. The rate-limit reply must also identify the same

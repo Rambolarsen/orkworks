@@ -103,7 +103,8 @@ pub(crate) fn parse_antigravity_usage_json(bytes: &[u8]) -> Option<Vec<QuotaWind
 }
 
 pub(crate) async fn read_antigravity_allowance() -> Option<Vec<QuotaWindow>> {
-    let executable = crate::harness::detect::probe_installed_tool("agy")?.executable;
+    let detected = crate::harness::detect::probe_installed_tool("agy")?.executable;
+    let executable = std::path::absolute(&detected).ok()?;
     let directory = tempfile::tempdir().ok()?;
     let mut command = Command::new(&executable);
     command

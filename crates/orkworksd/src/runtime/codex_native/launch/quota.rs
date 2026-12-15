@@ -179,7 +179,8 @@ pub(crate) async fn read_installed_allowance() -> Option<Vec<QuotaWindow>> {
     use std::process::{Command, Stdio};
     use std::time::Duration;
 
-    let executable = crate::harness::detect::probe_installed_tool("codex")?.executable;
+    let detected = crate::harness::detect::probe_installed_tool("codex")?.executable;
+    let executable = std::path::absolute(&detected).ok()?;
     let identity = ExecutableIdentity::read(&executable)?;
 
     let directory = tempfile::tempdir().ok()?;
