@@ -76,7 +76,7 @@ environment to the main branch. Generate a dedicated Ed25519 pair and
 store the base64 DER PKCS#8 private key only in that environment as
 `CODEX_CATALOG_SIGNING_KEY`. Review the corresponding base64 DER SPKI
 public key in `crates/orkworksd/resources/codex-catalog.pub` on main.
-The placeholder disables downloads and cannot sign.
+A missing or invalid pin disables downloads and prevents signing.
 
 Set the repository variable `CODEX_CATALOG_ENABLED` to `true` only after
 that review. Run Signed Codex catalog on main with `bootstrap` for the

@@ -1,4 +1,6 @@
 //! Disposable Homebrew layout. Only the pinned fixture subset may run.
+mod loopback;
+
 use super::{invalid, version, Release};
 use crate::probe_process::{run, ProbePolicy};
 use sha2::{Digest, Sha256};
@@ -237,6 +239,8 @@ impl Candidate {
 
         let tool = self.copy.path().join("bin/codex");
         let workspace = private_dir()?;
+        let run_turns = std::env::var_os("ORKWORKS_CODEX_LOOPBACK").as_deref()
+            == Some(std::ffi::OsStr::new("1"));
         let catalog = resolve_document(
             &BuiltinDocument::parse(EMBEDDED_BUILTINS).unwrap(),
             &HarnessUserDocument::default(),
@@ -262,6 +266,9 @@ impl Candidate {
             assert_eq!(stdin, "fixture-only");
             let mut command = Command::new(&tool);
             command.args(args);
+            if run_turns {
+                self.loopback_turn(&command, workspace.path(), None).await?;
+            }
             self.check_exec_parser(command, workspace.path()).await?;
         }
 
@@ -274,7 +281,11 @@ impl Candidate {
             .windows(2)
             .find(|pair| pair[0] == "--output-schema")
             .unwrap();
-        let _: serde_json::Value = serde_json::from_slice(&fs::read(schema[1])?)?;
+        let schema: serde_json::Value = serde_json::from_slice(&fs::read(schema[1])?)?;
+        if run_turns {
+            self.loopback_turn(&command, workspace.path(), Some(schema))
+                .await?;
+        }
         // Check the effective feature settings separately. Help only parses CLI flags.
         let mut features = Command::new(&tool);
         features.args(["features", "list"]);
@@ -430,10 +441,12 @@ pub(super) async fn qualify() -> io::Result<()> {
         .guarded(async { panic!("stale launch reached the probe") })
         .await
         .is_err());
+    let previous = old.release;
+    drop(old);
     let new = Candidate::prepare(prefix, B).await?;
     new.qualify_read_only().await?;
-    assert!(old.release.accepts(&new.release));
-    assert!(!new.release.accepts(&old.release));
+    assert!(previous.accepts(&new.release));
+    assert!(!new.release.accepts(&previous));
     new.qualify_routes().await?;
     // Switch a source subdirectory without modifying the snapshot. Restore
     // the original directory and require it to pass before testing copy drift.
