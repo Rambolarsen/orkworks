@@ -111,9 +111,34 @@ fn bind_control_proofs(row: &mut ResearchPreparation, mut prev: Value) {
                 json!({"schemaVersion":1,"body":row.reservation}),
             )
             .unwrap();
-            row.reservation_commit = record(row, 4, "test-reservation", prev, &[reservation]);
-            // The intervening intent is outside the direct proof set.
-            prev = json!({"storageEpoch":row.commit["storageEpoch"],"commitSequence":"5","changeDigest":"5".repeat(64)});
+            let launch = &row.authorization["body"]["intent"]["controls"]["launch"];
+            let key = &launch["key"];
+            let mut body = launch["value"]["body"].clone();
+            body["allocation"] = Value::Null;
+            body["observedDirectories"] = json!([]);
+            let mut step = |phase: &str| {
+                body["phase"] = json!(phase);
+                super::proof::insertion(
+                    "research_launch_controls",
+                    key,
+                    json!({"schemaVersion":1,"body":body}),
+                )
+                .unwrap()
+            };
+            let reserved = step("reserved");
+            let mut intent = step("allocating");
+            intent["beforeDigest"] = reserved["afterDigest"].clone();
+            changes[0]["beforeDigest"] = intent["afterDigest"].clone();
+            row.reservation_commit =
+                record(row, 4, "test-reservation", prev, &[reserved, reservation]);
+            prev = record(
+                row,
+                5,
+                "test-allocation-intent",
+                row.reservation_commit.clone(),
+                &[intent],
+            );
+            row.history.allocation_intent = prev.clone();
             changes.insert(
                 0,
                 super::proof::insertion(
@@ -521,23 +546,20 @@ fn research_bridge_checks_immutable_source_insert_membership_after_rehash() {
             let mut row = fixture();
             let mut m: Value = serde_json::from_slice(&row.history.proofs[&seq]).unwrap();
             let changes = m["changes"].as_array_mut().unwrap();
+            let index = usize::from(seq == 4);
             match case {
                 0 => {
-                    changes.remove(0);
+                    changes.remove(index);
                 }
-                1 => changes[0]["beforeDigest"] = json!("a".repeat(64)),
-                2 => changes[0]["afterDigest"] = json!("a".repeat(64)),
-                3 => changes[0]["key"] = json!({"task":"other"}),
-                _ => changes.insert(0, changes[0].clone()),
+                1 => changes[index]["beforeDigest"] = json!("a".repeat(64)),
+                2 => changes[index]["afterDigest"] = json!("a".repeat(64)),
+                3 => changes[index]["key"] = json!({"task":"other"}),
+                _ => changes.insert(index, changes[index].clone()),
             }
             if seq == 4 {
-                row.reservation_commit = record(
-                    &mut row,
-                    4,
-                    "test-reservation",
-                    m["predecessor"].clone(),
-                    m["changes"].as_array().unwrap(),
-                );
+                let intent = manifest(&row, 5);
+                let allocation = manifest(&row, 6);
+                rebind_attempt(&mut row, m, intent, allocation, false);
             } else {
                 rebind_allocation(&mut row, &m);
             }
@@ -549,18 +571,14 @@ fn research_bridge_checks_immutable_source_insert_membership_after_rehash() {
 #[test]
 fn research_bridge_rejects_earlier_allocation_even_across_a_proof_gap() {
     let mut row = fixture();
-    let reservation: Value = serde_json::from_slice(&row.history.proofs[&4]).unwrap();
-    let allocation: Value = serde_json::from_slice(&row.history.proofs[&6]).unwrap();
-    row.reservation_commit = record(
-        &mut row,
-        4,
-        "test-reservation",
-        reservation["predecessor"].clone(),
-        &[
-            allocation["changes"][0].clone(),
-            reservation["changes"][0].clone(),
-        ],
-    );
+    let mut reservation = manifest(&row, 4);
+    let intent = manifest(&row, 5);
+    let allocation = manifest(&row, 6);
+    reservation["changes"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, allocation["changes"][0].clone());
+    rebind_attempt(&mut row, reservation, intent, allocation, true);
     assert!(!accepted(&row));
 }
 
@@ -585,13 +603,13 @@ fn research_bridge_requires_room_for_separate_allocation_intent() {
 
 #[test]
 fn research_bridge_checks_source_links_against_the_original_view() {
-    for name in ["reservation", "allocation"] {
+    for name in ["reservation", "intent", "allocation"] {
         for case in 0..5 {
             let mut row = fixture();
-            let link = if name == "reservation" {
-                &mut row.reservation_commit
-            } else {
-                &mut row.allocation_commit
+            let link = match name {
+                "reservation" => &mut row.reservation_commit,
+                "intent" => &mut row.history.allocation_intent,
+                _ => &mut row.allocation_commit,
             };
             match case {
                 0 => *link = Value::Null,
@@ -602,5 +620,101 @@ fn research_bridge_checks_source_links_against_the_original_view() {
             }
             assert!(!accepted(&row), "{name} {case}");
         }
+    }
+}
+
+#[test]
+fn research_bridge_requires_durable_allocation_intent_proof() {
+    let mut row = fixture();
+    row.history.proofs.remove(&5);
+    assert!(!accepted(&row));
+}
+
+fn manifest(row: &ResearchPreparation, seq: u64) -> Value {
+    serde_json::from_slice(&row.history.proofs[&seq]).unwrap()
+}
+
+// Rehash every direct proof and the attachment after changing a transition.
+// Sparse examples leave unrelated predecessors outside the direct proof set.
+fn rebind_attempt(
+    row: &mut ResearchPreparation,
+    reservation: Value,
+    intent: Value,
+    allocation: Value,
+    sparse: bool,
+) {
+    let mut prev = reservation["predecessor"].clone();
+    for seq in 4..=6 {
+        row.history.proofs.remove(&seq);
+    }
+    let step = if sparse { 2 } else { 1 };
+    for (i, (kind, m)) in [
+        ("test-reservation", reservation),
+        ("test-allocation-intent", intent),
+        ("test-allocation", allocation),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let seq = 4 + i as u64 * step;
+        if sparse && i > 0 {
+            prev = json!({"storageEpoch":row.commit["storageEpoch"],"commitSequence":(seq-1).to_string(),"changeDigest":"9".repeat(64)});
+        }
+        prev = record(row, seq, kind, prev, m["changes"].as_array().unwrap());
+        match i {
+            0 => row.reservation_commit = prev.clone(),
+            1 => row.history.allocation_intent = prev.clone(),
+            _ => row.allocation_commit = prev.clone(),
+        }
+    }
+    relink_controls(row, &["launch", "run", "task"], &prev);
+    row.commit["commitSequence"] = json!((5 + 2 * step).to_string());
+    bind_predecessor(row, prev);
+}
+
+#[test]
+fn research_bridge_verifies_allocation_transitions_even_across_unrelated_commits() {
+    for sparse in [false, true] {
+        for case in 0..9 {
+            let mut row = fixture();
+            let mut reservation = manifest(&row, 4);
+            let mut intent = manifest(&row, 5);
+            let mut allocation = manifest(&row, 6);
+            let earlier = &mut reservation["changes"][0];
+            let middle = &mut intent["changes"][0];
+            let later = &mut allocation["changes"][1];
+            match case {
+                0 => {}
+                1 => earlier["beforeDigest"] = json!("a".repeat(64)),
+                2 => {
+                    earlier["afterDigest"] = json!("b".repeat(64));
+                    middle["beforeDigest"] = earlier["afterDigest"].clone();
+                }
+                3 => {
+                    middle["afterDigest"] = json!("c".repeat(64));
+                    later["beforeDigest"] = middle["afterDigest"].clone();
+                }
+                4 => middle["key"]["taskId"] = json!("other"),
+                5 => middle["beforeDigest"] = Value::Null,
+                6 => later["beforeDigest"] = json!("d".repeat(64)),
+                7 => intent["changes"] = json!([]),
+                _ => {
+                    reservation["changes"].as_array_mut().unwrap().remove(0);
+                }
+            }
+            rebind_attempt(&mut row, reservation, intent, allocation, sparse);
+            assert_eq!(accepted(&row), case == 0, "sparse {sparse} case {case}");
+        }
+    }
+}
+
+#[test]
+fn research_bridge_allocation_outcome_observations_must_match_source() {
+    for i in 0..2 {
+        let mut row = fixture();
+        let body = &mut row.authorization["body"]["intent"]["controls"]["launch"]["value"]["body"];
+        body["observedDirectories"][i]["object"]["fileId"] = json!("9999");
+        bind_controls(&mut row);
+        assert!(!accepted(&row));
     }
 }
