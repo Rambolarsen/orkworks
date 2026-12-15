@@ -1,6 +1,6 @@
 //! Only the fixed scripts in the disposable package can reach this launcher.
 use super::super::process::FixtureBatch;
-use super::{NativeLaunch, ResolvedCliExecutable, POLL};
+use super::{NativeLaunch, ResolvedCliExecutable};
 use crate::providers::native_inference::{NativeProfile, RegisteredCodexBinding};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
@@ -11,7 +11,6 @@ use std::os::windows::{
     io::RawHandle,
 };
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 use windows_sys::Win32::{
     Storage::FileSystem::{
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
@@ -141,35 +140,6 @@ impl WrapperFixture {
     ) -> io::Result<()> {
         self.worker.verify_pinned_source()
     }
-}
-
-pub(in crate::taskmaster::brain_analysis::windows_candidate) fn pause_before_resume(
-    workspace: &Path,
-    deadline: Instant,
-) -> io::Result<()> {
-    if !workspace
-        .join(".brain-launch-qualification-shadow-gate")
-        .is_file()
-    {
-        return Ok(());
-    }
-    super::registered::write_evidence(
-        &workspace.join(".brain-launch-qualification-suspended.json"),
-        serde_json::json!({ "awaitingSelectionCheck": true }),
-    )?;
-    let deadline = deadline.min(Instant::now() + Duration::from_secs(8));
-    while !workspace
-        .join(".brain-launch-qualification-release-shadow")
-        .is_file()
-    {
-        if Instant::now() >= deadline {
-            return Err(io::Error::other(
-                "batch fixture selection probe was not released",
-            ));
-        }
-        std::thread::sleep(POLL);
-    }
-    Ok(())
 }
 
 /// The native owner holds the original interpreter process handle.

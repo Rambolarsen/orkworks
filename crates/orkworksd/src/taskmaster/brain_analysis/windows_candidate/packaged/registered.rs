@@ -175,33 +175,31 @@ pub(crate) fn registered_fixture_binding() -> io::Result<RegisteredCodexBinding>
             "registered Brain qualification was not selected",
         ));
     }
-    RegisteredCodexBinding::fixture_with_selection(
-        &std::env::current_exe()?,
-        registered_fixture_enabled,
-    )
+    let workspace = std::env::current_dir()?;
+    RegisteredCodexBinding::fixture_with_selection(&std::env::current_exe()?, move || {
+        registered_fixture_enabled()
+            && !workspace
+                .join(".brain-launch-qualification-selection-stale")
+                .is_file()
+    })
 }
 
-pub(in crate::taskmaster::brain_analysis) fn registered_fixture_launch(
+pub(in crate::taskmaster::brain_analysis::windows_candidate) fn registered_fixture_trace(
     workspace: &Path,
     model: &str,
     effort: Option<&str>,
-    timeout: Duration,
-) -> io::Result<Pending> {
+) -> io::Result<RegisteredTrace> {
     if model != MODEL || effort.is_some() {
         return Err(io::Error::other(
             "registered Brain qualification requires gpt-5.4 with default effort",
         ));
     }
-    let mode = Mode::read(workspace)?;
-    Pending::reserve_prepared(
-        RegisteredTrace {
-            workspace: workspace.to_path_buf(),
-            mode,
-            direct_pin: None,
-            wrapper: None,
-        },
-        timeout,
-    )
+    Ok(RegisteredTrace {
+        workspace: workspace.to_path_buf(),
+        mode: Mode::read(workspace)?,
+        direct_pin: None,
+        wrapper: None,
+    })
 }
 
 pub(in crate::taskmaster::brain_analysis::windows_candidate) struct RegisteredTrace {
@@ -214,6 +212,37 @@ pub(in crate::taskmaster::brain_analysis::windows_candidate) struct RegisteredTr
 }
 
 impl RegisteredTrace {
+    pub(in crate::taskmaster::brain_analysis::windows_candidate) fn pause_before_resume(
+        &self,
+        deadline: Instant,
+    ) -> io::Result<()> {
+        if !self
+            .workspace
+            .join(".brain-launch-qualification-selection-gate")
+            .is_file()
+        {
+            return Ok(());
+        }
+        write_evidence(
+            &self
+                .workspace
+                .join(".brain-launch-qualification-suspended.json"),
+            serde_json::json!({ "awaitingSelectionCheck": true }),
+        )?;
+        let deadline = deadline.min(Instant::now() + Duration::from_secs(8));
+        while !self
+            .workspace
+            .join(".brain-launch-qualification-release-selection-check")
+            .is_file()
+        {
+            if Instant::now() >= deadline {
+                return Err(io::Error::other("fixture selection probe was not released"));
+            }
+            std::thread::sleep(POLL);
+        }
+        Ok(())
+    }
+
     pub(in crate::taskmaster::brain_analysis::windows_candidate) fn hold_after_leader_exit(
         &self,
         members: u32,
@@ -250,6 +279,7 @@ impl RegisteredTrace {
         self,
         exit_code: u32,
         descendant_observed: bool,
+        resume_attempted: bool,
         outcome: &CliOutcome,
     ) {
         let outcome_name = match outcome {
@@ -268,6 +298,7 @@ impl RegisteredTrace {
                 "pipesSettled": true,
                 "helperSettled": true,
                 "descendantObserved": descendant_observed,
+                "nativeResumeAttempted": resume_attempted,
                 "outcome": outcome_name
             }),
         );
@@ -398,11 +429,15 @@ pub(super) fn execute_harmless_cli(claude: bool, args: &[OsString]) -> io::Resul
     if mode == Mode::Descendant {
         start_descendant(&workspace)?;
         let image = std::env::current_exe()?;
-        if image.file_name().is_some_and(|name| {
-            ["codex.exe", "claude.exe", wrapper::WORKER_FILE]
-                .iter()
-                .any(|expected| name.eq_ignore_ascii_case(expected))
-        }) {
+        if workspace
+            .join(".brain-launch-qualification-hold-leader")
+            .is_file()
+            || image.file_name().is_some_and(|name| {
+                ["codex.exe", "claude.exe", wrapper::WORKER_FILE]
+                    .iter()
+                    .any(|expected| name.eq_ignore_ascii_case(expected))
+            })
+        {
             let deadline = Instant::now() + Duration::from_secs(12);
             while !workspace.join(RELEASE).is_file() {
                 if Instant::now() >= deadline {

@@ -332,6 +332,12 @@ fn current_registered_package(family: &str) -> io::Result<(OsString, PathBuf)> {
             null_mut(),
         )
     };
+    if code == ERROR_SUCCESS && count == 0 && units == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "no registered package",
+        ));
+    }
     if code != ERROR_INSUFFICIENT_BUFFER
         || count != 1
         || units == 0
@@ -436,6 +442,42 @@ fn open_reviewed_store_pin() -> io::Result<(OsString, PathBuf, Pin)> {
     let pin = Pin::open_with(&root, pin_package_members)?;
     verify_reviewed_store_current(&name, &root, &pin)?;
     Ok((name, root, pin))
+}
+
+#[test]
+#[ignore = "explicit installed identity observation on a Windows qualification runner"]
+fn observe_reviewed_store_identity_without_launch() {
+    use super::{InstalledCodexSelection, RegisteredCodexBinding};
+
+    let name = match current_registered_package(FAMILY) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            println!("registered-store-identity: unavailable (package absent)");
+            return;
+        }
+        result => result.expect("measure registered Store package identity").0,
+    };
+    if name != REVIEWED_PACKAGE_ID {
+        println!("registered-store-identity: unavailable (package version not reviewed)");
+        return;
+    }
+
+    let (name, root, pin) = open_reviewed_store_pin().unwrap();
+    let selected = RegisteredCodexBinding::resolve_current();
+    verify_reviewed_store_current(&name, &root, &pin).unwrap();
+    println!("registered-store-identity: verified (read-only)");
+    match selected {
+        Ok(InstalledCodexSelection::Registered(binding))
+            if binding.program() == pin.path && binding.is_current() =>
+        {
+            println!("registered-store-brain-selection: verified (read-only)");
+        }
+        Ok(_) => {
+            println!("registered-store-brain-selection: unavailable (reviewed Store member not selected)");
+        }
+        Err(_) => {
+            println!("registered-store-brain-selection: unavailable (ordinary binding rejected)");
+        }
+    }
 }
 
 #[test]

@@ -214,3 +214,5 @@ See [ADR 0001](./0001-record-architecture-decisions.md) for the rationale.
 - [Authenticate the complete Codex package with an independent signed list](0142-signed-codex-catalog.md) — Release evidence for #3467.
 
 - [Qualify fixed Windows Brain batch wrappers](0143-windows-batch-brain-qualification.md) — Release-excluded interpreter, script and descendant custody evidence for #2173.
+
+- [Wire the default-off registered Codex Brain owner](0144-default-off-registered-codex-brain-owner.md) — Windows x64 native dispatch groundwork for #2173.

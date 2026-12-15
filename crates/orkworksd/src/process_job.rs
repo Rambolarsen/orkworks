@@ -127,10 +127,7 @@ impl ProcessJob {
         Ok(())
     }
 
-    #[cfg(all(
-        target_arch = "x86_64",
-        any(test, feature = "windows-brain-qualification")
-    ))]
+    #[cfg(target_arch = "x86_64")]
     pub(crate) fn assign_suspended_for_candidate(&self, process: &OwnedHandle) -> io::Result<()> {
         #[cfg(test)]
         if ASSIGNMENT_FAILURE.with(|failure| failure.get()) {
@@ -144,18 +141,12 @@ impl ProcessJob {
         Ok(())
     }
 
-    #[cfg(all(
-        target_arch = "x86_64",
-        any(test, feature = "windows-brain-qualification")
-    ))]
+    #[cfg(target_arch = "x86_64")]
     pub(crate) fn candidate_handle(&self) -> RawHandle {
         self.0.as_raw_handle()
     }
 
-    #[cfg(all(
-        target_arch = "x86_64",
-        any(test, feature = "windows-brain-qualification")
-    ))]
+    #[cfg(target_arch = "x86_64")]
     pub(crate) fn verify_candidate_membership(&self, process: &OwnedHandle) -> io::Result<()> {
         use windows_sys::Win32::System::JobObjects::IsProcessInJob;
 
@@ -181,19 +172,13 @@ impl ProcessJob {
         Ok(())
     }
 
-    #[cfg(all(
-        target_arch = "x86_64",
-        any(test, feature = "windows-brain-qualification")
-    ))]
+    #[cfg(target_arch = "x86_64")]
     pub(crate) fn active_processes(&self) -> io::Result<u32> {
         active_processes_for_job(std::os::windows::io::AsHandle::as_handle(&self.0))
     }
 }
 
-#[cfg(all(
-    target_arch = "x86_64",
-    any(test, feature = "windows-brain-qualification")
-))]
+#[cfg(target_arch = "x86_64")]
 pub(crate) fn active_processes_for_job(
     job: std::os::windows::io::BorrowedHandle<'_>,
 ) -> io::Result<u32> {
