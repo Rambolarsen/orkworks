@@ -181,9 +181,11 @@ account identifiers, tokens, or raw RPC responses are retained.
 
 For Claude Code, which exposes no non-interactive quota CLI, the Claude
 integration installer adds an owned `statusLine` command to
-`.claude/settings.local.json` only when `statusLine` is absent or already
-OrkWorks-owned; any user-configured `statusLine` is left untouched on install,
-probe, and uninstall. During active Claude turns, the reporter forwards only
+`.claude/settings.local.json` only when `statusLine` is absent (or already
+OrkWorks-owned) across `.claude/settings.local.json`, project
+`.claude/settings.json`, and user `~/.claude/settings.json`; any
+user-configured `statusLine` in any of those scopes is preserved without being
+shadowed. During active Claude turns, the reporter forwards only
 validated `rate_limits` (`five_hour` and `seven_day` `used_percentage` in
 `[0.0, 100.0]` and optional `resets_at`) to `POST /sessions/:id/rate-limits`
 (4 KiB cap, authenticated by `ORKWORKS_REPORT_TOKEN`). The sidecar retains the
