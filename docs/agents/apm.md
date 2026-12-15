@@ -440,6 +440,7 @@ Skill creation guidance (`writing-skills`) is supplied by the APM-pinned `obra/s
 | Skill | Description |
 | ----- | ----------- |
 | `starting-work` | Branch/worktree setup and per-checkout workflow for new code changes |
+| `handing-off-sessions` | User-requested compact continuation notes with evidence and ownership checks (no automatic launch or context management) |
 | `cutting-release` | Version bump, tag push, CI monitoring, and release verification workflow |
 | `adding-harness` | Checklist for adding or changing a harness adapter |
 | `working-on-recommendation` | Resolves a Taskmaster recommendation, scopes the work, and reports verified completion |

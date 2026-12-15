@@ -18,6 +18,9 @@ If a repo-owned skill is missing from the harness catalog, open its
 `skills/<name>/SKILL.md` directly. To populate this checkout's discovery
 directories offline, run `node scripts/sync-repo-skills.mjs` from the repo root.
 See [repo-level skills](docs/agents/apm.md#repo-level-skills) for setup and checks.
+For an explicit request to prepare a fresh-session handover, use
+[handing-off-sessions](skills/handing-off-sessions/SKILL.md); it does not grant
+launch, task-transfer, or context-management authority.
 
 Size preparation to the actual decisions and risks:
 
