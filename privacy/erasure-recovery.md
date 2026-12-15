@@ -81,7 +81,7 @@ tests are updated too.
 
 ## Before enabling recovery
 
-The [proposed recovery design](../docs/superpowers/specs/2026-12-15-session-erasure-recovery-design.md) describes how to reject stale backups and check loose files. Only the synthetic model is approved. Runtime implementation still needs review.
+The [proposed recovery design](../docs/superpowers/specs/2026-12-15-session-erasure-recovery-design.md) describes how to reject stale backups and check loose files. See [proposed ADR 0145](../docs/adr/0145-session-erasure-custody.md) for the storage, key and retirement decisions still under review. Only the synthetic model is approved. Runtime implementation still needs review.
 
 For [#2173](https://github.com/Rambolarsen/orkworks/issues/2173), require
 evidence that a candidate cannot reintroduce erased data even if the copy
