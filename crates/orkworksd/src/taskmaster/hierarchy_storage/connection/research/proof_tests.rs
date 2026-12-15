@@ -91,7 +91,7 @@ fn research_bridge_requires_exact_manifest_bytes_and_original_digest() {
     // Independent Python hashlib vector over the canonical eighteen changes.
     assert_eq!(
         row.commit["changeDigest"],
-        "169f407ff5c3eeebe893940d5b3b912876b78a0e1253d8ce6580840a27d520fe"
+        "d2b949f0c1a1553eed5f8dfe5901d22bf49afe5889e53c04f8ed6b955a94c2a6"
     );
     assert!(accepted(&row));
     set_digest(&mut row, &"0".repeat(64));
@@ -260,7 +260,7 @@ fn research_bridge_derives_initialized_summary_and_replacements() {
     // Independent Python hashlib vector including 1,485 row and 955 material bytes.
     assert_eq!(
         row.commit["changeDigest"],
-        "6d5c04d454fe758c024d9fe84309a8835340bc17f3d8cb0ccd98494b1ccb0daa"
+        "920550a0b1f2cbc206812326bc4c293869a481218e16262625652932363f8556"
     );
     assert!(accepted(&row));
     let m: Value = serde_json::from_slice(&row.manifest).unwrap();

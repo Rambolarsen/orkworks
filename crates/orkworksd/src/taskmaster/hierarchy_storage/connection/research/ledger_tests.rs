@@ -94,6 +94,28 @@ fn relink_controls(row: &mut ResearchPreparation, names: &[&str], link: &Value) 
     }
 }
 
+fn version_change(control: &Value, version: u64) -> Value {
+    let mut body = control["value"]["body"].clone();
+    let task = control["table"] == "research_task_controls";
+    let field = if task { "taskVersion" } else { "runVersion" };
+    let mut step = |n| {
+        body[field] = json!(n);
+        if task && n == 1 {
+            body["status"] = json!("pending");
+            body["reservation"] = Value::Null;
+        }
+        super::proof::insertion(
+            control["table"].as_str().unwrap(),
+            &control["key"],
+            json!({"schemaVersion":1,"body":body}),
+        )
+        .unwrap()
+    };
+    let mut change = step(version);
+    change["beforeDigest"] = step(version - 1)["afterDigest"].clone();
+    change
+}
+
 fn bind_control_proofs(row: &mut ResearchPreparation, mut prev: Value) {
     for (seq, kind, names) in [
         (3, "test-plan", &["plan"][..]),
@@ -129,14 +151,30 @@ fn bind_control_proofs(row: &mut ResearchPreparation, mut prev: Value) {
             let mut intent = step("allocating");
             intent["beforeDigest"] = reserved["afterDigest"].clone();
             changes[0]["beforeDigest"] = intent["afterDigest"].clone();
-            row.reservation_commit =
-                record(row, 4, "test-reservation", prev, &[reserved, reservation]);
+            let controls = &row.authorization["body"]["intent"]["controls"];
+            let run = &controls["run"];
+            let task = &controls["task"];
+            row.history.run_before = [4, 5, 6].map(|version| {
+                let mut body = run["value"]["body"].clone();
+                body["runVersion"] = json!(version);
+                body
+            });
+            let reserve_changes = [
+                reserved,
+                reservation,
+                version_change(run, 5),
+                version_change(task, 2),
+            ];
+            let intent_changes = [intent, version_change(run, 6), version_change(task, 3)];
+            changes[1] = version_change(run, 7);
+            changes[2] = version_change(task, 4);
+            row.reservation_commit = record(row, 4, "test-reservation", prev, &reserve_changes);
             prev = record(
                 row,
                 5,
                 "test-allocation-intent",
                 row.reservation_commit.clone(),
-                &[intent],
+                &intent_changes,
             );
             row.history.allocation_intent = prev.clone();
             changes.insert(
@@ -715,6 +753,63 @@ fn research_bridge_allocation_outcome_observations_must_match_source() {
         let body = &mut row.authorization["body"]["intent"]["controls"]["launch"]["value"]["body"];
         body["observedDirectories"][i]["object"]["fileId"] = json!("9999");
         bind_controls(&mut row);
+        assert!(!accepted(&row));
+    }
+}
+
+#[test]
+fn research_bridge_requires_each_allocation_version_update() {
+    for table in ["research_run_controls", "research_task_controls"] {
+        for seq in 4..=6 {
+            let mut row = fixture();
+            let mut steps = [manifest(&row, 4), manifest(&row, 5), manifest(&row, 6)];
+            steps[seq - 4]["changes"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|c| c["table"] != table);
+            let [reserve, intent, outcome] = steps;
+            rebind_attempt(&mut row, reserve, intent, outcome, true);
+            assert!(!accepted(&row), "{table} at {seq}");
+        }
+    }
+}
+
+#[test]
+fn research_bridge_bounds_intervening_run_updates_by_commit_gaps() {
+    for (sparse, extra, valid) in [(false, 1, false), (true, 1, true), (true, 2, false)] {
+        let mut row = fixture();
+        let reservation = manifest(&row, 4);
+        let mut intent = manifest(&row, 5);
+        let mut outcome = manifest(&row, 6);
+        let run = &mut row.authorization["body"]["intent"]["controls"]["run"];
+        run["value"]["body"]["runVersion"] = json!(7 + extra);
+        row.history.run_before[1]["runVersion"] = json!(5 + extra);
+        row.history.run_before[2]["runVersion"] = json!(6 + extra);
+        intent["changes"][1] = version_change(run, 6 + extra);
+        outcome["changes"][2] = version_change(run, 7 + extra);
+        super::retained_tests::capture(&mut row);
+        rebind_attempt(&mut row, reservation, intent, outcome, sparse);
+        assert_eq!(accepted(&row), valid, "sparse {sparse} extra {extra}");
+    }
+}
+
+#[test]
+fn research_bridge_rejects_rehashed_version_substitutions() {
+    for (name, index) in [("run", 1), ("task", 2)] {
+        for field in ["beforeDigest", "afterDigest"] {
+            let mut row = fixture();
+            let reservation = manifest(&row, 4);
+            let mut intent = manifest(&row, 5);
+            let outcome = manifest(&row, 6);
+            let other = version_change(&row.authorization["body"]["intent"]["controls"][name], 9);
+            intent["changes"][index][field] = other[field].clone();
+            rebind_attempt(&mut row, reservation, intent, outcome, true);
+            assert!(!accepted(&row), "{name} {field}");
+        }
+    }
+    for bad in [Value::Null, json!(0), json!(2147483647)] {
+        let mut row = fixture();
+        row.history.run_before[0]["runVersion"] = bad;
         assert!(!accepted(&row));
     }
 }
