@@ -33,12 +33,15 @@ test("coding tool usage refresh uses the sidecar POST and rejects a failed refre
     { bucket: "Premium interactions", remainingPercent: 39.7, minutes: null, resetsAt: 1800000000 },
     { bucket: "Chat", remainingPercent: 100, minutes: null, resetsAt: null, unlimited: true },
   ] };
+  const claudeCode = { observedAt: "2026-12-14T12:00:00Z", windows: [
+    { bucket: "claude-code", remainingPercent: 87.5, minutes: 300, resetsAt: 1800000000 },
+  ] };
   t.mock.method(globalThis, "fetch", async (url: string, options?: RequestInit) => {
     assert.equal(url, "http://fixture/harnesses/usage/refresh");
     assert.equal(options?.method, "POST");
-    return available ? Response.json({ codex, antigravity, copilot }) : new Response(null, { status: 503 });
+    return available ? Response.json({ codex, antigravity, copilot, "claude-code": claudeCode }) : new Response(null, { status: 503 });
   });
-  assert.deepEqual(await refreshCodingToolUsage("http://fixture"), { codex, antigravity, copilot });
+  assert.deepEqual(await refreshCodingToolUsage("http://fixture"), { codex, antigravity, copilot, "claude-code": claudeCode });
   available = false;
   await assert.rejects(refreshCodingToolUsage("http://fixture"));
 });

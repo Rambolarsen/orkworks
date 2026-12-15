@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [string]$Marker = "",
     [string]$Status = "",
@@ -9,7 +9,11 @@ param(
     # payload's `tool_input.file_path` to `/sessions/:id/plan-path` and
     # skips the generic attention + harness-session POSTs entirely;
     # the sidecar canonicalizes/rejects the path.
-    [switch]$ReportPlanPath
+    [switch]$ReportPlanPath,
+    # Rate-limits mode: set by Claude's installed statusLine command.
+    # Forwards only `rate_limits.five_hour` / `seven_day` to
+    # `/sessions/:id/rate-limits` and exits silently.
+    [switch]$ReportRateLimits
 )
 
 # Fixed hook receipt, including capture-only events. Reuse for all transports.
@@ -51,6 +55,34 @@ if ($ReportPlanPath) {
                             -Headers @{ Authorization = "Bearer $($env:ORKWORKS_REPORT_TOKEN)" } `
                             -ContentType "application/json" -Body $body -TimeoutSec 5 | Out-Null
                     }
+                }
+            }
+        } catch {}
+    }
+    exit
+}
+
+if ($ReportRateLimits) {
+    if ($sessionId -and $port) {
+        try {
+            $data = $payload | ConvertFrom-Json
+            if ($data -is [System.Management.Automation.PSCustomObject] -and $data.rate_limits -is [System.Management.Automation.PSCustomObject]) {
+                $out = @{}
+                foreach ($pair in @(@("five_hour", "fiveHour"), @("seven_day", "sevenDay"))) {
+                    $entry = $data.rate_limits.($pair[0])
+                    if ($entry -is [System.Management.Automation.PSCustomObject] -and $null -ne $entry.used_percentage -and ($entry.used_percentage -is [int] -or $entry.used_percentage -is [long] -or $entry.used_percentage -is [double] -or $entry.used_percentage -is [decimal])) {
+                        $item = @{ usedPercentage = [double]$entry.used_percentage }
+                        if ($null -ne $entry.resets_at -and ($entry.resets_at -is [int] -or $entry.resets_at -is [long] -or $entry.resets_at -is [double] -or $entry.resets_at -is [string])) {
+                            $item.resetsAt = $entry.resets_at
+                        }
+                        $out[$pair[1]] = $item
+                    }
+                }
+                if ($out.Count -gt 0) {
+                    $body = $out | ConvertTo-Json -Compress
+                    Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$port/sessions/$sessionId/rate-limits" `
+                        -Headers @{ Authorization = "Bearer $($env:ORKWORKS_REPORT_TOKEN)" } `
+                        -ContentType "application/json" -Body $body -TimeoutSec 5 | Out-Null
                 }
             }
         } catch {}

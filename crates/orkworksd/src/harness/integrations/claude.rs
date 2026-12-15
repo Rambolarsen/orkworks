@@ -133,6 +133,28 @@ fn plan_path_invocation_for_platform(
     invocation
 }
 
+fn status_line_command_for_platform(platform: ReporterPlatform, reporter: &Path) -> String {
+    let invocation =
+        event_reporter_invocation_for_platform(platform, reporter, MARKER, "StatusLine");
+    let flag = match platform {
+        ReporterPlatform::Posix => "--report-rate-limits",
+        ReporterPlatform::WindowsPowerShell => "-ReportRateLimits",
+    };
+    format!("{} {flag}", invocation.shell_command)
+}
+
+fn is_owned_status_line(value: &Value) -> bool {
+    value
+        .get("command")
+        .and_then(Value::as_str)
+        .is_some_and(|cmd| cmd.contains("orkworks:harness-integration:"))
+}
+
+fn status_line_matches(value: &Value, expected_command: &str) -> bool {
+    value.get("type").and_then(Value::as_str) == Some("command")
+        && value.get("command").and_then(Value::as_str) == Some(expected_command)
+}
+
 const TOOL_LABEL: &str = "Claude";
 
 const ALL_EVENTS: [EventProfile; 5] = [
@@ -217,7 +239,7 @@ fn probe(
     reporter: &Path,
 ) -> Result<FragmentState, IntegrationError> {
     let platform = ReporterPlatform::current();
-    hooks_map::probe_event_bundle(
+    let hooks_state = hooks_map::probe_event_bundle(
         document,
         TOOL_LABEL,
         &EVENTS,
@@ -233,7 +255,20 @@ fn probe(
         },
         &LEGACY_EVENTS,
         |_profile, group| marker_state(group, None, None, AsyncSpec::Any),
-    )
+    )?;
+    if hooks_state == FragmentState::Installed {
+        if let Some(status_line) = document.get("statusLine") {
+            if is_owned_status_line(status_line)
+                && !status_line_matches(
+                    status_line,
+                    &status_line_command_for_platform(platform, reporter),
+                )
+            {
+                return Ok(FragmentState::Drifted);
+            }
+        }
+    }
+    Ok(hooks_state)
 }
 
 pub(super) fn prompt_attention_probe(
@@ -269,10 +304,24 @@ fn merge(document: &mut Map<String, Value>, reporter: &Path) -> Result<(), Integ
                 json!({"matcher": profile.matcher(), "hooks": [hook]}),
             )
         }),
-    )
+    )?;
+    let should_write_status_line = document.get("statusLine").is_none_or(is_owned_status_line);
+    if should_write_status_line {
+        document.insert(
+            "statusLine".into(),
+            json!({
+                "type": "command",
+                "command": status_line_command_for_platform(platform, reporter),
+            }),
+        );
+    }
+    Ok(())
 }
 
 fn remove(document: &mut Map<String, Value>) -> Result<FragmentState, IntegrationError> {
+    if document.get("statusLine").is_some_and(is_owned_status_line) {
+        document.remove("statusLine");
+    }
     hooks_map::remove_event_bundle(
         document,
         TOOL_LABEL,
@@ -600,6 +649,40 @@ mod tests {
             probe(&narrowed, reporter).unwrap(),
             FragmentState::Drifted,
             "a narrowed matcher must read Drifted so install converges it"
+        );
+    }
+
+    #[test]
+    fn merge_installs_and_removes_owned_status_line_while_preserving_custom_status_line() {
+        let reporter = Path::new("/tmp/report-harness-event.sh");
+        let mut owned = Map::new();
+        merge(&mut owned, reporter).unwrap();
+        let installed_cmd = owned["statusLine"]["command"].as_str().unwrap();
+        assert!(installed_cmd.contains(MARKER));
+        assert!(installed_cmd.contains("StatusLine"));
+        assert_eq!(probe(&owned, reporter).unwrap(), FragmentState::Installed);
+
+        owned["statusLine"]["command"] = json!(format!("echo {MARKER} drifted"));
+        assert_eq!(probe(&owned, reporter).unwrap(), FragmentState::Drifted);
+
+        remove(&mut owned).unwrap();
+        assert!(!owned.contains_key("statusLine"));
+
+        let mut custom = Map::new();
+        custom.insert(
+            "statusLine".into(),
+            json!({ "type": "command", "command": "/usr/local/bin/my-statusline" }),
+        );
+        merge(&mut custom, reporter).unwrap();
+        assert_eq!(
+            custom["statusLine"]["command"].as_str(),
+            Some("/usr/local/bin/my-statusline")
+        );
+        assert_eq!(probe(&custom, reporter).unwrap(), FragmentState::Installed);
+        remove(&mut custom).unwrap();
+        assert_eq!(
+            custom["statusLine"]["command"].as_str(),
+            Some("/usr/local/bin/my-statusline")
         );
     }
 }

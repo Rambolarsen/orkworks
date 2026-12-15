@@ -39,6 +39,7 @@ export interface CodingToolUsageResponse {
   codex: CodingToolUsageReading | null;
   antigravity?: CodingToolUsageReading | null;
   copilot?: CodingToolUsageReading | null;
+  "claude-code"?: CodingToolUsageReading | null;
 }
 
 export async function refreshCodingToolUsage(baseUrl: string, signal?: AbortSignal): Promise<CodingToolUsageResponse> {
