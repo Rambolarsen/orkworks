@@ -23,6 +23,12 @@ use std::time::Duration;
 
 const GIT_WORKTREE_ADD_TIMEOUT: Duration = Duration::from_secs(30);
 const GIT_WORKTREE_CLEANUP_TIMEOUT: Duration = Duration::from_secs(20);
+/// Bound on the real `git worktree remove` in unit tests. Production keeps
+/// `GIT_WORKTREE_CLEANUP_TIMEOUT`; the large-`node_modules` fixture deletes
+/// 13,500 files, which can outlast 20 s in a loaded whole-suite run and surface
+/// as a spurious `RemovalFailed` (#3504).
+#[cfg(test)]
+const TEST_GIT_WORKTREE_REMOVE_TIMEOUT: Duration = Duration::from_secs(120);
 const GIT_STATUS_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_GIT_OUTPUT_BYTES: usize = 1024 * 1024;
 const MAX_SLUG_LEN: usize = 32;
@@ -2184,7 +2190,7 @@ async fn run_git_worktree_remove(
                 run_git_raw(
                     workspace_path,
                     &["worktree", "remove", "--", root_str],
-                    GIT_WORKTREE_CLEANUP_TIMEOUT,
+                    TEST_GIT_WORKTREE_REMOVE_TIMEOUT,
                 )
                 .await
             }
