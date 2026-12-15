@@ -45,6 +45,8 @@ counts privately when repeating the drill. Keep session content out of tickets.
 
 ## Before enabling recovery
 
+The [proposed recovery design](../docs/superpowers/specs/2026-12-15-session-erasure-recovery-design.md) describes how to reject stale backups and check loose files. It awaits owner review.
+
 For [#2173](https://github.com/Rambolarsen/orkworks/issues/2173), require
 evidence that a candidate cannot reintroduce erased data even if the copy
 predates deletion. Verify against independent erasure decisions scoped to
