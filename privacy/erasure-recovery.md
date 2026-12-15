@@ -79,9 +79,53 @@ owner drill separately when changing Forget, storage or recovery. The model
 cannot detect a change in production code unless the modeled behavior and its
 tests are updated too.
 
+## Rehearse persistence in a disposable directory
+
+Run `python3 -B scripts/erasure_persistence_test.py` with Python 3.9 or
+later and the Python `cryptography` package. The PR privacy check uses
+Ubuntu system Python. The harness creates its own temporary directories
+and synthetic keys. It takes no workspace path or account credentials.
+
+The [ADR 0145 experiment](../docs/superpowers/plans/2026-12-15-session-erasure-custody.md)
+uses two alternating AES-GCM encrypted slots and a separately authenticated,
+encrypted job inventory. One simulated OS owner holds the selected digest,
+sequence and key in memory across reopens. The two synthetic workspaces have
+the same session IDs. Each represents multiple payloads in a single file.
+The test compares survivors with the Python model and requires byte equality
+for backup admission. This is stricter than general historical recovery.
+
+| Exercise | Interruption points | Expected outcome after two reopens |
+| --- | ---: | --- |
+| Enrollment | 26 | Either both workspaces are available under the committed checkpoint or opening stays blocked. |
+| Forget | 46 | Keep the original before commitment. After commitment recover exactly once using the transactional receipt. |
+| Key retirement | 62 | Keep the prior state or finish the selected rotation. Preserve the unrelated backup. |
+
+The 16 tests also exercise stale receipts, changed selection, missing inventory,
+forks, key loss, expired deadlines and low space. An interrupted loose-file
+removal with no atomic receipt must stay blocked. An old rotation receipt
+cannot authorize it. Changing a generation in an otherwise valid file does
+not establish a new session. The in-memory suite covers legitimate ID reuse.
+
+**Proposed limits for the next synthetic rehearsal only.** Use a 100-tick
+epoch and refuse new maintenance below a total budget of eight 64 KiB files
+(two slots, two owners, inventory, preserved copy, replacement and staging).
+The clock is synthetic. Neither a calendar duration nor a production quota
+can be inferred from this fixture. The macOS development run observed 2,641
+peak logical file bytes and about 282 ms for one retirement plus reopen under
+disk pressure. This excludes filesystem allocation overhead and key storage.
+Measure representative payloads, minimum available space and worst-case
+recovery time on both target platforms before choosing a production limit.
+
+An interruption raises an exception at a named boundary and constructs a new
+reader against the same files. The OS checkpoint, time and operation counters
+survive in the test process. The staged replacement is checked then discarded.
+This does not test process termination, native key stores, loss of the OS
+checkpoint together with its files, real concurrent writers or power failure.
+The product still has the JSON recovery gaps above.
+
 ## Before enabling recovery
 
-The [proposed recovery design](../docs/superpowers/specs/2026-12-15-session-erasure-recovery-design.md) describes how to reject stale backups and check loose files. See [proposed ADR 0145](../docs/adr/0145-session-erasure-custody.md) for the storage, key and retirement decisions still under review. Only the synthetic model is approved. Runtime implementation still needs review.
+The [proposed recovery design](../docs/superpowers/specs/2026-12-15-session-erasure-recovery-design.md) describes how to reject stale backups and check loose files. See [proposed ADR 0145](../docs/adr/0145-session-erasure-custody.md) for the storage, key and retirement decisions still under review. Only the synthetic model and disposable experiment are approved. Runtime implementation still needs review.
 
 For [#2173](https://github.com/Rambolarsen/orkworks/issues/2173), require
 evidence that a candidate cannot reintroduce erased data even if the copy

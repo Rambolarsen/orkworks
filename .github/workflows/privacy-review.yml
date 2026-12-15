@@ -19,4 +19,5 @@ jobs:
           persist-credentials: false
       - run: python3 -B scripts/privacy_review_test.py
       - run: python3 -B scripts/erasure_model_test.py
+      - run: /usr/bin/python3 -B scripts/erasure_persistence_test.py
       - run: python3 -B scripts/privacy_review.py --pr
