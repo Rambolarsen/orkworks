@@ -15,7 +15,7 @@ use crate::{git, peon, SessionHandle, WorkspaceState};
 use crate::{harness, metadata, AppState};
 use crate::{workspace_runtime::WorkspaceIdentity, workspace_updates::MutationImpact};
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     Json,
@@ -1163,14 +1163,40 @@ fn enrich_sessions_with_git_context<F>(
     project_git_context(infos, effective_cwds, detect_git);
 }
 
-pub(crate) async fn list_sessions(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+/// Optional filter for `GET /sessions`. The default (no parameter) returns every
+/// session, including archived history, exactly as before.
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ArchivedFilter {
+    /// Omit sessions whose organization state is `archived`.
+    Exclude,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct ListSessionsQuery {
+    #[serde(default)]
+    archived: Option<ArchivedFilter>,
+}
+
+pub(crate) async fn list_sessions(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<ListSessionsQuery>,
+) -> impl IntoResponse {
     let result = tokio::task::spawn_blocking(move || {
         SessionProjection::new(state).list_with_transient_retries()
     })
     .await;
 
     match result {
-        Ok(Ok(infos)) => Json(infos).into_response(),
+        Ok(Ok(mut infos)) => {
+            if query.archived == Some(ArchivedFilter::Exclude) {
+                infos.retain(|info| {
+                    info.organization.session_state
+                        != Some(crate::session_archive::SessionState::Archived)
+                });
+            }
+            Json(infos).into_response()
+        }
         Ok(Err(error)) => {
             tracing::error!(error = %error, "session projection failed");
             axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response()
@@ -1225,12 +1251,128 @@ mod tests {
     use std::sync::Mutex;
 
     async fn listed_sessions(state: Arc<AppState>) -> Vec<serde_json::Value> {
-        let response = list_sessions(State(state)).await.into_response();
+        let response = list_sessions(State(state), Query(ListSessionsQuery::default()))
+            .await
+            .into_response();
         assert_eq!(response.status(), axum::http::StatusCode::OK);
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .unwrap();
         serde_json::from_slice(&bytes).unwrap()
+    }
+
+    async fn sessions_at(state: Arc<AppState>, uri: &str) -> (axum::http::StatusCode, Vec<u8>) {
+        let response = crate::build_router(state)
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, bytes.to_vec())
+    }
+
+    fn state_with_one_archived_session(dir: &std::path::Path) -> Arc<AppState> {
+        let state = test_app_state_with_workspace(dir);
+        {
+            let ws_guard = state.workspace.lock().unwrap();
+            let ws = ws_guard.as_ref().unwrap();
+            for (id, created_at) in [
+                ("kept-session", "2026-06-28T09:00:00Z"),
+                ("archived-session", "2026-06-28T08:00:00Z"),
+            ] {
+                let mut meta = test_session_metadata(
+                    id,
+                    id,
+                    dir.display().to_string(),
+                    "ended",
+                    created_at,
+                    created_at,
+                );
+                meta.lifecycle_phase = "ended".into();
+                meta.lifecycle = "dead".into();
+                ws.metadata.write_session(&meta);
+            }
+            ws.metadata
+                .organization
+                .write(
+                    "archived-session",
+                    "2026-06-28T08:00:00Z",
+                    crate::session_archive::SessionState::Archived,
+                )
+                .unwrap();
+        }
+        state
+    }
+
+    #[tokio::test]
+    async fn list_sessions_archived_exclude_omits_only_archived_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = state_with_one_archived_session(dir.path());
+
+        let (status, body) = sessions_at(state.clone(), "/sessions").await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+        let all: Vec<serde_json::Value> = serde_json::from_slice(&body).unwrap();
+        let ids = |rows: &[serde_json::Value]| -> Vec<String> {
+            rows.iter()
+                .map(|row| row["id"].as_str().unwrap().to_string())
+                .collect()
+        };
+        let all_ids = ids(&all);
+        assert!(all_ids.contains(&"archived-session".to_string()));
+        assert!(all_ids.contains(&"kept-session".to_string()));
+
+        let (status, body) = sessions_at(state, "/sessions?archived=exclude").await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+        let filtered: Vec<serde_json::Value> = serde_json::from_slice(&body).unwrap();
+        assert_eq!(ids(&filtered), vec!["kept-session".to_string()]);
+        // Surviving rows are the unmodified default projection, same order.
+        let expected: Vec<&serde_json::Value> = all
+            .iter()
+            .filter(|row| row["id"] != "archived-session")
+            .collect();
+        assert_eq!(filtered.iter().collect::<Vec<_>>(), expected);
+    }
+
+    #[tokio::test]
+    async fn list_sessions_archived_exclude_matches_default_without_archived_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_app_state_with_workspace(dir.path());
+        let mut meta = test_session_metadata(
+            "only-session",
+            "only-session",
+            dir.path().display().to_string(),
+            "ended",
+            "2026-06-28T09:00:00Z",
+            "2026-06-28T09:00:00Z",
+        );
+        meta.lifecycle_phase = "ended".into();
+        meta.lifecycle = "dead".into();
+        state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .write_session(&meta);
+
+        let (_, default_body) = sessions_at(state.clone(), "/sessions").await;
+        let (status, filtered_body) = sessions_at(state, "/sessions?archived=exclude").await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&filtered_body).unwrap(),
+            serde_json::from_slice::<serde_json::Value>(&default_body).unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn list_sessions_rejects_unknown_archived_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = state_with_one_archived_session(dir.path());
+        let (status, _) = sessions_at(state, "/sessions?archived=include").await;
+        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
     }
 
     /// `create_session` now returns before the detached spawn completes (see
@@ -1534,7 +1676,9 @@ mod tests {
             b"not valid json",
         )
         .unwrap();
-        let response = list_sessions(State(state.clone())).await.into_response();
+        let response = list_sessions(State(state.clone()), Query(ListSessionsQuery::default()))
+            .await
+            .into_response();
         assert_eq!(
             response.status(),
             axum::http::StatusCode::INTERNAL_SERVER_ERROR
@@ -1549,7 +1693,9 @@ mod tests {
         )
         .unwrap();
 
-        let response = list_sessions(State(state)).await.into_response();
+        let response = list_sessions(State(state), Query(ListSessionsQuery::default()))
+            .await
+            .into_response();
         assert_eq!(
             response.status(),
             axum::http::StatusCode::INTERNAL_SERVER_ERROR
@@ -1689,7 +1835,9 @@ mod tests {
         })
         .join();
 
-        let response = list_sessions(State(state)).await.into_response();
+        let response = list_sessions(State(state), Query(ListSessionsQuery::default()))
+            .await
+            .into_response();
         assert_eq!(
             response.status(),
             axum::http::StatusCode::INTERNAL_SERVER_ERROR
@@ -1738,7 +1886,9 @@ mod tests {
             }));
         }));
 
-        let response = list_sessions(State(state)).await.into_response();
+        let response = list_sessions(State(state), Query(ListSessionsQuery::default()))
+            .await
+            .into_response();
         assert_eq!(
             response.status(),
             axum::http::StatusCode::OK,
@@ -1786,7 +1936,9 @@ mod tests {
             *mutate_state.workspace.lock().unwrap() = replacement.workspace.lock().unwrap().take();
         }));
 
-        let response = list_sessions(State(state)).await.into_response();
+        let response = list_sessions(State(state), Query(ListSessionsQuery::default()))
+            .await
+            .into_response();
         assert_eq!(
             response.status(),
             axum::http::StatusCode::INTERNAL_SERVER_ERROR,
@@ -1838,7 +1990,9 @@ mod tests {
         }
         install_churn(store, state.clone(), scans.clone(), id);
 
-        let response = list_sessions(State(state)).await.into_response();
+        let response = list_sessions(State(state), Query(ListSessionsQuery::default()))
+            .await
+            .into_response();
         assert_eq!(
             response.status(),
             axum::http::StatusCode::INTERNAL_SERVER_ERROR,
@@ -7248,7 +7402,9 @@ mod tests {
         // scanning, discarding the debug-injected value on the very next
         // poll since a generic-shell session has no real usage-limit text
         // in its terminal output to detect.
-        let response = list_sessions(State(state.clone())).await.into_response();
+        let response = list_sessions(State(state.clone()), Query(ListSessionsQuery::default()))
+            .await
+            .into_response();
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .unwrap();
@@ -7338,7 +7494,9 @@ mod tests {
         );
         drop(sessions);
 
-        let response = list_sessions(State(state.clone())).await.into_response();
+        let response = list_sessions(State(state.clone()), Query(ListSessionsQuery::default()))
+            .await
+            .into_response();
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .unwrap();
@@ -8245,7 +8403,9 @@ mod tests {
             });
         }
 
-        let response = list_sessions(State(state.clone())).await.into_response();
+        let response = list_sessions(State(state.clone()), Query(ListSessionsQuery::default()))
+            .await
+            .into_response();
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .unwrap();
@@ -8301,7 +8461,9 @@ mod tests {
             },
         );
 
-        let response = list_sessions(State(state)).await.into_response();
+        let response = list_sessions(State(state), Query(ListSessionsQuery::default()))
+            .await
+            .into_response();
         assert_eq!(response.status(), axum::http::StatusCode::OK);
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
@@ -8415,7 +8577,9 @@ mod tests {
                 "before",
             ));
 
-        let response = list_sessions(State(state)).await.into_response();
+        let response = list_sessions(State(state), Query(ListSessionsQuery::default()))
+            .await
+            .into_response();
         assert_eq!(response.status(), axum::http::StatusCode::OK);
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
@@ -8681,7 +8845,9 @@ mod tests {
             },
         );
 
-        let response = list_sessions(State(state.clone())).await.into_response();
+        let response = list_sessions(State(state.clone()), Query(ListSessionsQuery::default()))
+            .await
+            .into_response();
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .unwrap();
@@ -8785,7 +8951,9 @@ mod tests {
             },
         );
 
-        let response = list_sessions(State(state.clone())).await.into_response();
+        let response = list_sessions(State(state.clone()), Query(ListSessionsQuery::default()))
+            .await
+            .into_response();
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .unwrap();
@@ -8898,7 +9066,9 @@ mod tests {
             },
         );
 
-        let _ = list_sessions(State(state.clone())).await.into_response();
+        let _ = list_sessions(State(state.clone()), Query(ListSessionsQuery::default()))
+            .await
+            .into_response();
 
         let response = state.providers.get_providers_response();
         let opencode = response
@@ -8985,7 +9155,9 @@ mod tests {
             },
         );
 
-        let response = list_sessions(State(state.clone())).await.into_response();
+        let response = list_sessions(State(state.clone()), Query(ListSessionsQuery::default()))
+            .await
+            .into_response();
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .unwrap();
@@ -9003,7 +9175,9 @@ mod tests {
             Some(true)
         );
 
-        let response = list_sessions(State(state.clone())).await.into_response();
+        let response = list_sessions(State(state.clone()), Query(ListSessionsQuery::default()))
+            .await
+            .into_response();
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .unwrap();
@@ -9112,7 +9286,9 @@ mod tests {
             },
         );
 
-        let response = list_sessions(State(state.clone())).await.into_response();
+        let response = list_sessions(State(state.clone()), Query(ListSessionsQuery::default()))
+            .await
+            .into_response();
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .unwrap();
@@ -9216,7 +9392,9 @@ mod tests {
             },
         );
 
-        let response = list_sessions(State(state.clone())).await.into_response();
+        let response = list_sessions(State(state.clone()), Query(ListSessionsQuery::default()))
+            .await
+            .into_response();
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .unwrap();
@@ -9235,7 +9413,9 @@ mod tests {
             Some(false)
         );
 
-        let response = list_sessions(State(state.clone())).await.into_response();
+        let response = list_sessions(State(state.clone()), Query(ListSessionsQuery::default()))
+            .await
+            .into_response();
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .unwrap();
@@ -9322,7 +9502,9 @@ mod tests {
             },
         );
 
-        let response = list_sessions(State(state)).await.into_response();
+        let response = list_sessions(State(state), Query(ListSessionsQuery::default()))
+            .await
+            .into_response();
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .unwrap();
@@ -9413,7 +9595,9 @@ mod tests {
         // First poll: the armed recheck's fresh window still contains the
         // lingering banner line, same as
         // `list_sessions_keeps_live_capped_when_fresh_post_input_output_still_contains_limit`.
-        let response = list_sessions(State(state.clone())).await.into_response();
+        let response = list_sessions(State(state.clone()), Query(ListSessionsQuery::default()))
+            .await
+            .into_response();
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .unwrap();
@@ -9447,7 +9631,9 @@ mod tests {
         // that fired on the first poll must not have permanently consumed
         // itself — it should keep rechecking fresh output and clear once the
         // banner is no longer present.
-        let response = list_sessions(State(state.clone())).await.into_response();
+        let response = list_sessions(State(state.clone()), Query(ListSessionsQuery::default()))
+            .await
+            .into_response();
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .unwrap();
@@ -9532,7 +9718,9 @@ mod tests {
             },
         );
 
-        let response = list_sessions(State(state.clone())).await.into_response();
+        let response = list_sessions(State(state.clone()), Query(ListSessionsQuery::default()))
+            .await
+            .into_response();
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .unwrap();
@@ -9682,7 +9870,9 @@ mod tests {
             });
         }
 
-        let response = list_sessions(State(state)).await.into_response();
+        let response = list_sessions(State(state), Query(ListSessionsQuery::default()))
+            .await
+            .into_response();
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .unwrap();
@@ -9786,7 +9976,9 @@ mod tests {
                 .unwrap();
         }
 
-        let response = list_sessions(State(state.clone())).await.into_response();
+        let response = list_sessions(State(state.clone()), Query(ListSessionsQuery::default()))
+            .await
+            .into_response();
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .unwrap();

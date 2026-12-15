@@ -4189,9 +4189,12 @@ mod tests {
 
         let second_state = state.clone();
         let mut second = tokio::spawn(async move {
-            crate::http::session_handlers::list_sessions(axum::extract::State(second_state))
-                .await
-                .into_response()
+            crate::http::session_handlers::list_sessions(
+                axum::extract::State(second_state),
+                axum::extract::Query(Default::default()),
+            )
+            .await
+            .into_response()
         });
         let early_response = tokio::time::timeout(Duration::from_millis(100), &mut second).await;
         let input_fence_available = state.projection_lock.try_lock().is_ok();
