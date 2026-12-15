@@ -3,7 +3,7 @@
 //! reservation and accepted-record effect. Every error is uncertain for
 //! continuity, not a rollback guarantee or permission to retry stale state.
 use super::*;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 fn check(deadline: Instant) -> io::Result<()> {
     if Instant::now() >= deadline {
@@ -44,7 +44,7 @@ impl OrdinaryIo {
         initial: Option<ZeroProof>,
         deadline: Instant,
     ) -> io::Result<u64> {
-        let deadline = deadline.min(Instant::now() + Duration::from_secs(2));
+        let deadline = deadline.min(Instant::now() + crate::workflow_observations::OPERATION_BOUND);
         let next = expected
             .checked_add(1)
             .filter(|next| (expected != 0 || initial.is_some()) && *next < u64::MAX)

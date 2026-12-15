@@ -8,7 +8,7 @@
 use super::registry::BoundDomain;
 use super::*;
 use crate::workspace_runtime::WorkspaceLease;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 pub(in crate::workflow_observations) struct StartingDomain {
     domain: BoundDomain,
@@ -30,7 +30,7 @@ fn unavailable() -> io::Error {
 }
 
 fn bounded_deadline(deadline: Instant) -> Instant {
-    deadline.min(Instant::now() + Duration::from_secs(2))
+    deadline.min(Instant::now() + crate::workflow_observations::OPERATION_BOUND)
 }
 
 fn qualified_state(
@@ -59,7 +59,7 @@ impl StartingDomain {
         root: &Path,
         lease: Arc<WorkspaceLease>,
     ) -> io::Result<Self> {
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + crate::workflow_observations::OPERATION_BOUND;
         let io = ordinary_io::OrdinaryIo::open(root, lease)?;
         io.reject_sql_markers(deadline)?;
         let domain = BoundDomain::reserve(io)?;

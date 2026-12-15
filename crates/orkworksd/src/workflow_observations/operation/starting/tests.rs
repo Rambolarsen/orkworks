@@ -1,6 +1,6 @@
 use super::*;
 use crate::workspace_runtime::WorkspaceLease;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 struct Fixture {
     _outer: tempfile::TempDir,
@@ -39,7 +39,7 @@ impl Fixture {
 }
 
 fn deadline() -> Instant {
-    Instant::now() + Duration::from_secs(2)
+    Instant::now() + crate::workflow_observations::OPERATION_BOUND
 }
 
 fn candidate() -> ObservationCandidate {
@@ -385,7 +385,7 @@ fn record(domain: &StartingDomain, session: &str, key: &str) -> Result<RecordOut
         // deadline expiry under load (#3410); a much shorter one points to a
         // different persistence/validation failure.
         eprintln!(
-            "record({session:?}, {key:?}) returned PersistFailed after {} ms (product cap: 2000 ms)",
+            "record({session:?}, {key:?}) returned PersistFailed after {} ms (production cap: 2000 ms; tests use a larger bound)",
             started.elapsed().as_millis()
         );
     }

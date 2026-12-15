@@ -7,10 +7,7 @@
 use super::*;
 use serde::de::{MapAccess, Visitor};
 use serde_json::{Map, Value};
-use std::{
-    fmt, io,
-    time::{Duration, Instant},
-};
+use std::{fmt, io, time::Instant};
 use uuid::Uuid;
 
 #[derive(Clone, Copy)]
@@ -360,7 +357,7 @@ fn reconstruct_with_limits<'a>(
     deadline: Instant,
     limits: Limits,
 ) -> io::Result<Reconstructed> {
-    let deadline = deadline.min(Instant::now() + Duration::from_secs(2));
+    let deadline = deadline.min(Instant::now() + crate::workflow_observations::OPERATION_BOUND);
     check(deadline)?;
     let mut bytes = 0;
     add(&mut bytes, counter.map_or(0, |raw| raw.len()), limits.bytes)?;

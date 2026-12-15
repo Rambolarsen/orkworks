@@ -54,7 +54,7 @@ impl Fixture {
 }
 
 fn deadline() -> Instant {
-    Instant::now() + Duration::from_secs(2)
+    Instant::now() + crate::workflow_observations::OPERATION_BOUND
 }
 
 fn candidate() -> ObservationCandidate {
