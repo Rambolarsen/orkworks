@@ -21,9 +21,16 @@ struct Commitment {
 
 enum Origin {
     ImmutableInsert,
+    Plan {
+        approval: u64,
+        reservation: u64,
+        activated: String,
+    },
     Launch(BTreeMap<u64, Value>),
     Versions(BTreeMap<u64, Value>),
-    Mutable { can_insert: bool },
+    Mutable {
+        can_insert: bool,
+    },
 }
 
 #[derive(Default)]
@@ -51,6 +58,7 @@ impl ResearchPreparation {
         let predecessor = &self.authorization["body"]["intent"]["expectedCommit"];
         let mut links = BTreeMap::from([(sequence(predecessor)?, predecessor)]);
         let mut expected = BTreeMap::new();
+        self.check_approval()?;
         self.shared_balances(predecessor, &mut links, &mut expected)?;
         self.control_snapshots(predecessor, &mut links, &mut expected)?;
         self.source_origins(predecessor, &mut links, &mut expected)?;
@@ -70,7 +78,7 @@ impl ResearchPreparation {
         if h.rows.len() != count
             || h.retained.len() != count
             || h.control_origins.len() != 4
-            || h.proofs.len() > count + 4 + 3 + 1
+            || h.proofs.len() > count + 4 + 5 + 1
         {
             return None;
         }
@@ -147,8 +155,27 @@ impl ResearchPreparation {
         let reserved = add_link(links, predecessor, &self.reservation_commit)?;
         let intent = add_link(links, predecessor, &self.history.allocation_intent)?;
         let allocated = add_link(links, predecessor, &self.allocation_commit)?;
-        if reserved <= 1 || reserved >= intent || intent >= allocated {
+        let proposed = add_link(links, predecessor, &self.approved.plan_commit)?;
+        let approved = add_link(links, predecessor, &self.approved.approval["lastCommit"])?;
+        if proposed <= 1
+            || proposed >= approved
+            || approved >= reserved
+            || reserved >= intent
+            || intent >= allocated
+        {
             return None;
+        }
+        for ((table, key, body), seq) in self.approved.rows()?.into_iter().zip([proposed, approved])
+        {
+            let digest = domain(ROW_DOMAIN, &json!({"table":table,"key":key,"body":body})).ok()?;
+            expected.insert(
+                (table.to_owned(), canonical(&key).ok()?),
+                Commitment {
+                    seq,
+                    digest,
+                    origin: Origin::ImmutableInsert,
+                },
+            );
         }
         for (table, key, body, link, seq) in [
             (
@@ -218,7 +245,29 @@ impl ResearchPreparation {
             } else if name == "run" || name == "task" {
                 self.version_origin(name, table, key, body, seq)?
             } else {
-                Origin::Mutable { can_insert: true }
+                let approval = sequence(&self.approved.approval["lastCommit"])?;
+                let reservation = sequence(&self.reservation_commit)?;
+                let active = &self.approved.activated;
+                let latest = &value["body"];
+                // A later reapproval cannot replace the reservation's original reference.
+                let delta = latest["planVersion"]
+                    .as_u64()?
+                    .checked_sub(active["planVersion"].as_u64()?)?;
+                if seq != approval
+                    && (seq <= reservation || delta == 0 || delta > seq.checked_sub(approval)?)
+                {
+                    return None;
+                }
+                let activated = domain(
+                    ROW_DOMAIN,
+                    &json!({"table":table,"key":key,"body":{"schemaVersion":1,"body":active}}),
+                )
+                .ok()?;
+                Origin::Plan {
+                    approval,
+                    reservation,
+                    activated,
+                }
             };
             expected.insert(
                 id,
@@ -482,6 +531,7 @@ impl Commitment {
     fn required_at(&self, seq: u64) -> bool {
         self.seq == seq
             || match &self.origin {
+                Origin::Plan { approval, .. } => *approval == seq,
                 Origin::Launch(steps) | Origin::Versions(steps) => steps.contains_key(&seq),
                 _ => false,
             }
@@ -518,6 +568,18 @@ fn check_changes(
                 return None;
             }
             match &row.origin {
+                Origin::Plan {
+                    approval,
+                    reservation,
+                    activated,
+                } => {
+                    if (seq == *approval && after != activated)
+                        || (seq > *approval && seq <= *reservation)
+                        || (seq >= *approval && before.is_null())
+                    {
+                        return None;
+                    }
+                }
                 Origin::Launch(steps) => {
                     if steps.get(&seq) != Some(change) {
                         return None;

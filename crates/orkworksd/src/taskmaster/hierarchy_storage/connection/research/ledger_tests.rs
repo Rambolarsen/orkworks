@@ -61,7 +61,10 @@ pub(super) fn bind_balances(row: &mut ResearchPreparation) {
         changes.sort_by_cached_key(|v| canonical(&v["key"]).unwrap());
     }
     let first = record(row, 1, "initialize-store", Value::Null, &init);
+    let [(table, key, plan), _] = row.approved.rows().unwrap();
+    admission.push(super::proof::insertion(table, &key, plan).unwrap());
     let second = record(row, 2, "subject-preparation", first.clone(), &admission);
+    row.approved.plan_commit = second.clone();
     for (key, used, initial) in balances {
         let link = if initial { &first } else { &second };
         row.history.retained.insert(
@@ -126,6 +129,10 @@ fn bind_control_proofs(row: &mut ResearchPreparation, mut prev: Value) {
             let digest=domain("orkworks.hierarchy-storage-row.v7",&json!({"table":c["table"],"key":c["key"],"body":{"schemaVersion":1,"body":c["value"]["body"]}})).unwrap();
             json!({"table":c["table"],"key":c["key"],"beforeDigest":"1".repeat(64),"afterDigest":digest})
         }).collect();
+        if seq == 3 {
+            let [_, (table, key, approval)] = row.approved.rows().unwrap();
+            changes.insert(0, super::proof::insertion(table, &key, approval).unwrap());
+        }
         if seq == 6 {
             let reservation = super::proof::insertion(
                 "research_reservations",
@@ -190,6 +197,10 @@ fn bind_control_proofs(row: &mut ResearchPreparation, mut prev: Value) {
         prev = record(row, seq, kind, prev, &changes);
         if seq == 6 {
             row.allocation_commit = prev.clone();
+        }
+        if seq == 3 {
+            row.approved.approval["lastCommit"] = prev.clone();
+            row.approved.approval["receipt"]["commit"] = prev.clone();
         }
         relink_controls(row, names, &prev);
     }
@@ -487,7 +498,7 @@ fn research_bridge_checks_rehashed_control_membership() {
             2 => changes[2]["afterDigest"] = json!("a".repeat(64)),
             3 => changes[3]["afterDigest"] = Value::Null,
             _ => {
-                let mut replacement = plan["changes"][0].clone();
+                let mut replacement = plan["changes"][1].clone();
                 replacement["beforeDigest"] = replacement["afterDigest"].clone();
                 replacement["afterDigest"] = json!("a".repeat(64));
                 changes.insert(2, replacement);
@@ -811,5 +822,90 @@ fn research_bridge_rejects_rehashed_version_substitutions() {
         let mut row = fixture();
         row.history.run_before[0]["runVersion"] = bad;
         assert!(!accepted(&row));
+    }
+}
+
+#[test]
+fn research_bridge_requires_original_approval_at_plan_activation() {
+    let mut row = fixture();
+    row.authorization["body"]["intent"]["controls"]["plan"]["value"]["body"]["latestApproval"]
+        ["approvalId"] = json!("forged-approval");
+    bind_controls(&mut row);
+    assert!(!accepted(&row));
+}
+
+#[test]
+fn research_bridge_checks_exact_original_plan_and_receipt() {
+    for (path, other) in [
+        ("/body/reviewContextId", json!("a".repeat(64))),
+        ("/body/requestDigest", json!("b".repeat(64))),
+        ("/body/sidecarGeneration", json!("d".repeat(64))),
+        ("/receipt/requestDigest", json!("e".repeat(64))),
+        ("/receipt/approvalDigest", json!("a".repeat(64))),
+        ("/receipt/approvalId", json!("other--approval")),
+        ("/receipt/plan/planRevision", json!(2)),
+        ("/receipt/commit/commitSequence", json!("4")),
+        ("/lastCommit/changeDigest", json!("e".repeat(64))),
+    ] {
+        let mut row = fixture();
+        *row.approved.approval.pointer_mut(path).unwrap() = other;
+        assert!(row.check_approval().is_none(), "{path}");
+        assert!(!accepted(&row));
+    }
+    let mut row = fixture();
+    row.approved.plan["scopeText"] = json!("replacement");
+    bind_controls(&mut row);
+    assert!(!accepted(&row));
+    let mut row = fixture();
+    row.approved.plan_commit = row.reservation_commit.clone();
+    assert!(!accepted(&row));
+}
+
+#[test]
+fn research_bridge_requires_original_approval_insert_even_after_reapproval() {
+    for case in 0..5 {
+        let mut row = fixture();
+        let mut original = manifest(&row, 3);
+        let previous = original["predecessor"].clone();
+        let changes = original["changes"].as_array_mut().unwrap();
+        match case {
+            0 => {}
+            1 => {
+                changes.remove(0);
+            }
+            2 => changes[0]["beforeDigest"] = json!("e".repeat(64)),
+            3 => changes[0]["afterDigest"] = json!("a".repeat(64)),
+            _ => {
+                changes.pop();
+            }
+        }
+        let approved = record(&mut row, 3, "test-plan", previous, changes);
+        row.approved.approval["lastCommit"] = approved.clone();
+        row.approved.approval["receipt"]["commit"] = approved.clone();
+        let mut reservation = manifest(&row, 4);
+        reservation["predecessor"] = approved;
+        let intent = manifest(&row, 5);
+        let outcome = manifest(&row, 6);
+        rebind_attempt(&mut row, reservation, intent, outcome, false);
+        let plan = &mut row.authorization["body"]["intent"]["controls"]["plan"];
+        let mut next = plan["value"]["body"].clone();
+        next["planVersion"] = json!(3);
+        next["latestApproval"]["approvalId"] = json!("second-approval");
+        next["latestApproval"]["approvalDigest"] = json!("e".repeat(64));
+        let change = super::prepared::replace(
+            "research_plan_controls",
+            &plan["key"],
+            json!({"schemaVersion":1,"body":row.approved.activated}),
+            json!({"schemaVersion":1,"body":next}),
+        )
+        .unwrap();
+        plan["value"]["body"] = next;
+        let prev = row.allocation_commit.clone();
+        let latest = record(&mut row, 7, "test-reapproval", prev, &[change]);
+        relink_controls(&mut row, &["plan"], &latest);
+        row.commit["commitSequence"] = json!("8");
+        super::retained_tests::capture(&mut row);
+        bind_predecessor(&mut row, latest);
+        assert_eq!(accepted(&row), case == 0, "case {case}");
     }
 }

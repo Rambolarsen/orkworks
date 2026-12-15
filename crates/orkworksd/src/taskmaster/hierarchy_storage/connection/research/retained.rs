@@ -176,14 +176,20 @@ impl ResearchPreparation {
                 &self.allocation,
             ),
         ] {
-            required.insert((table, canonical(key).ok()?), body);
+            required.insert(
+                (table, canonical(key).ok()?),
+                json!({"schemaVersion":1,"body":body}),
+            );
+        }
+        for (table, key, value) in self.approved.rows()? {
+            required.insert((table, canonical(&key).ok()?), value);
         }
         let intent = &self.authorization["body"]["intent"];
         for name in ["run", "plan", "task", "launch"] {
             let c = &intent["controls"][name];
             required.insert(
                 (c["table"].as_str()?, canonical(&c["key"]).ok()?),
-                &c["value"]["body"],
+                json!({"schemaVersion":1,"body":c["value"]["body"]}),
             );
         }
         let mut roots = std::collections::BTreeSet::from([
@@ -242,7 +248,7 @@ impl ResearchPreparation {
                 pool.run = pool.run.checked_add(bytes)?;
             }
             if let Some(body) = required.remove(&(row.table, key)) {
-                if !local || row.committed != json!({"schemaVersion":1,"body":body}) {
+                if !local || row.committed != body {
                     return None;
                 }
             }
