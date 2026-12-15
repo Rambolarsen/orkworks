@@ -267,7 +267,13 @@ impl Candidate {
             let mut command = Command::new(&tool);
             command.args(args);
             if run_turns {
-                self.loopback_turn(&command, workspace.path(), None).await?;
+                self.loopback_turn(
+                    &command,
+                    workspace.path(),
+                    model.unwrap_or("gpt-5.3-codex"),
+                    None,
+                )
+                .await?;
             }
             self.check_exec_parser(command, workspace.path()).await?;
         }
@@ -283,7 +289,7 @@ impl Candidate {
             .unwrap();
         let schema: serde_json::Value = serde_json::from_slice(&fs::read(schema[1])?)?;
         if run_turns {
-            self.loopback_turn(&command, workspace.path(), Some(schema))
+            self.loopback_turn(&command, workspace.path(), "gpt-5.4", Some(schema))
                 .await?;
         }
         // Check the effective feature settings separately. Help only parses CLI flags.

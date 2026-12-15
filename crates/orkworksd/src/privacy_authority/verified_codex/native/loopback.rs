@@ -43,6 +43,7 @@ impl Candidate {
         &self,
         route: &Command,
         workspace: &Path,
+        expected_model: &str,
         schema: Option<Value>,
     ) -> io::Result<()> {
         assert_eq!(route.get_program(), self.copy.path().join("bin/codex"));
@@ -76,7 +77,7 @@ impl Candidate {
             home.path().join("config.toml"),
             format!(
                 r#"model_provider="fixture"
-model="gpt-5.4"
+model="gpt-5.3-codex"
 [model_providers.fixture]
 name="Fixture"
 base_url="http://127.0.0.1:{port}/v1"
@@ -128,7 +129,7 @@ stream_max_retries=0
             .await?;
         let request = rx.try_recv().expect("expected one local model request");
         assert!(rx.try_recv().is_err());
-        assert!(request["model"] == "gpt-5.4");
+        assert!(request["model"] == expected_model);
         assert!(request["input"].to_string().contains("fixture-only"));
         let stdout = String::from_utf8(stdout).map_err(|_| invalid())?;
         if let Some(schema) = schema {
