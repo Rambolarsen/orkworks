@@ -25,7 +25,8 @@ fn format_bucket_label(key: &str) -> String {
         "completions" => "Completions".into(),
         other => {
             let spaced = other.replace(['_', '-'], " ");
-            let mut chars = spaced.chars();
+            let trimmed = spaced.trim();
+            let mut chars = trimmed.chars();
             match chars.next() {
                 Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
                 None => String::new(),
@@ -131,6 +132,7 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Client<R, W> {
         }
         self.remaining_frames -= 1;
         let mut content_length: Option<u64> = None;
+        let mut saw_blank_line = false;
         for _ in 0..MAX_HEADER_LINES {
             let mut line = Vec::new();
             let size = (&mut self.reader)
@@ -143,13 +145,20 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Client<R, W> {
             }
             self.remaining_bytes -= size as u64;
             if line == b"\r\n" || line == b"\n" {
+                saw_blank_line = true;
                 break;
             }
             let text = std::str::from_utf8(&line).ok()?;
             let (name, value) = text.split_once(':')?;
             if name.trim().eq_ignore_ascii_case("content-length") {
+                if content_length.is_some() {
+                    return None;
+                }
                 content_length = Some(value.trim().parse::<u64>().ok()?);
             }
+        }
+        if !saw_blank_line {
+            return None;
         }
         let len = content_length?;
         if len == 0 || len > self.remaining_bytes {
@@ -228,95 +237,18 @@ pub(crate) async fn fetch_windows(
 #[cfg(unix)]
 mod unix_spawn {
     use super::*;
-    use std::os::unix::fs::MetadataExt;
-    use std::os::unix::process::CommandExt;
-    use std::path::Path;
-    use std::process::{Child, Command, Stdio};
+    use crate::runtime::codex_native::{ExecutableIdentity, OwnedProcess};
+    use std::process::{Command, Stdio};
     use std::time::Duration;
     use tokio::process::{ChildStdin, ChildStdout};
 
-    #[derive(PartialEq, Eq)]
-    struct FileIdentity {
-        dev: u64,
-        ino: u64,
-        size: u64,
-        modified: std::time::SystemTime,
-    }
-
-    impl FileIdentity {
-        fn read(path: &Path) -> Option<Self> {
-            let metadata = std::fs::metadata(path).ok()?;
-            if !metadata.is_file() {
-                return None;
-            }
-            Some(Self {
-                dev: metadata.dev(),
-                ino: metadata.ino(),
-                size: metadata.len(),
-                modified: metadata.modified().ok()?,
-            })
-        }
-    }
-
-    pub(super) struct OwnedChild {
-        pub(super) child: Option<Child>,
-    }
-
-    impl OwnedChild {
-        pub(super) fn spawn(mut command: Command) -> Option<Self> {
-            command.process_group(0);
-            let child = command.spawn().ok()?;
-            Some(Self { child: Some(child) })
-        }
-
-        pub(super) async fn shutdown(mut self) {
-            let Some(mut child) = self.child.take() else {
-                return;
-            };
-            let pid = child.id() as libc::pid_t;
-            // SAFETY: pid is the process-group leader created with process_group(0)
-            // and has not been reaped yet.
-            unsafe {
-                libc::kill(-pid, libc::SIGTERM);
-            }
-            let exited = tokio::time::timeout(Duration::from_millis(250), async {
-                loop {
-                    if let Ok(Some(_)) = child.try_wait() {
-                        return true;
-                    }
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-            })
-            .await
-            .unwrap_or(false);
-            if !exited {
-                unsafe {
-                    libc::kill(-pid, libc::SIGKILL);
-                }
-                let _ = child.wait();
-            }
-        }
-    }
-
-    impl Drop for OwnedChild {
-        fn drop(&mut self) {
-            if let Some(mut child) = self.child.take() {
-                let pid = child.id() as libc::pid_t;
-                unsafe {
-                    libc::kill(-pid, libc::SIGKILL);
-                }
-                let _ = child.wait();
-            }
-        }
-    }
-
     pub(super) async fn read_owned(
-        mut owner: OwnedChild,
+        mut owner: OwnedProcess,
         timeout: Duration,
     ) -> Option<Vec<QuotaWindow>> {
-        let child = owner.child.as_mut()?;
-        let input = ChildStdin::from_std(child.stdin.take()?).ok()?;
-        let output = ChildStdout::from_std(child.stdout.take()?).ok()?;
+        let (stdin, stdout) = owner.take_stdio()?;
+        let input = ChildStdin::from_std(stdin).ok()?;
+        let output = ChildStdout::from_std(stdout).ok()?;
         let result = tokio::time::timeout(timeout, fetch_windows(output, input)).await;
         owner.shutdown().await;
         result.ok().flatten()
@@ -325,7 +257,7 @@ mod unix_spawn {
     pub(super) async fn read_installed() -> Option<Vec<QuotaWindow>> {
         let detected = crate::harness::detect::probe_installed_tool("copilot")?.executable;
         let executable = std::path::absolute(&detected).ok()?;
-        let identity = FileIdentity::read(&executable)?;
+        let identity = ExecutableIdentity::read(&executable)?;
         let directory = tempfile::tempdir().ok()?;
         let mut command = Command::new(&executable);
         command
@@ -343,9 +275,9 @@ mod unix_spawn {
                 command.env(key, value);
             }
         }
-        let owner = OwnedChild::spawn(command)?;
+        let owner = OwnedProcess::spawn(command).ok()?;
         let windows = read_owned(owner, Duration::from_secs(18)).await?;
-        if FileIdentity::read(&executable)? != identity {
+        if ExecutableIdentity::read(&executable)? != identity {
             return None;
         }
         Some(windows)
@@ -457,6 +389,7 @@ mod tests {
             parse_copilot_quota_snapshots(&json!({
                 "quotaSnapshots": {
                     "bad key!": { "isUnlimitedEntitlement": false, "remainingPercentage": 50 },
+                    "___": { "isUnlimitedEntitlement": false, "remainingPercentage": 50 },
                     "out_of_range": { "isUnlimitedEntitlement": false, "remainingPercentage": 101 }
                 }
             })),
@@ -588,10 +521,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rejects_server_callbacks_and_oversized_content_length() {
+    async fn rejects_server_callbacks_duplicate_lengths_and_oversized_frames() {
+        let missing_blank_headers = format!(
+            "Content-Length: 2\r\n{}",
+            "X-Header: a\r\n".repeat(MAX_HEADER_LINES)
+        );
         for raw in [
             b"Content-Length: 45\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"p\":1}"
                 .to_vec(),
+            b"Content-Length: 2\r\nContent-Length: 2\r\n\r\n{}".to_vec(),
+            missing_blank_headers.into_bytes(),
             b"Content-Length: 9999999\r\n\r\n{}".to_vec(),
         ] {
             let (client, server) = tokio::io::duplex(4096);
@@ -611,6 +550,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn timeout_disposes_owned_copilot_child() {
+        use crate::runtime::codex_native::OwnedProcess;
         use std::process::{Command, Stdio};
         use std::time::Duration;
 
@@ -619,8 +559,8 @@ mod tests {
             .arg("30")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
-        let owner = unix_spawn::OwnedChild::spawn(command).unwrap();
-        let pid = owner.child.as_ref().unwrap().id() as libc::pid_t;
+        let owner = OwnedProcess::spawn(command).unwrap();
+        let pid = owner.child_pid().unwrap();
         assert_eq!(
             unix_spawn::read_owned(owner, Duration::from_millis(30)).await,
             None
