@@ -87,3 +87,24 @@ search discovery and write denial in the standalone utility. It does not
 establish server acceptance of the schema, model-session equivalence,
 network isolation, other helper invocation or packaged OrkWorks behavior.
 Keep the production gates in the provider controls spec.
+
+## Optional local model simulation
+
+With explicit permission to start the isolated test turns, set
+`ORKWORKS_CODEX_LOOPBACK=1` alongside `ORKWORKS_CODEX_RELEASE_FIXTURES`
+for the same test command. Leave the loopback setting unset for the
+parser and sandbox checks alone.
+
+Each pinned release executes two built-in Peon argument variants and
+the shared Brain command in a disposable Git repository. Each invocation
+has a fresh temporary home and only synthetic input and credentials.
+An outer macOS sandbox restricts network access to the fake Responses
+server on one ephemeral loopback port. There is no unsandboxed retry.
+The server sends fixed data and never requests a tool call.
+
+Require one request per turn, the expected model and input, the exact
+Brain output schema on the wire and the expected text from the real CLI.
+Decode Brain JSON events through the production output extractor. This
+qualifies the command and response formats. Real account configuration,
+the packaged application, grant admission and in-flight publication
+still require separate evidence.

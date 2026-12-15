@@ -2933,6 +2933,11 @@ fn extract_agent_message_text(item: &Value) -> Option<String> {
     None
 }
 
+#[cfg(all(test, target_os = "macos", target_arch = "aarch64"))]
+pub(crate) fn fixture_codex_output(stdout: &str) -> Result<String, String> {
+    extract_codex_output(stdout)
+}
+
 fn extract_codex_output(stdout: &str) -> Result<String, String> {
     let mut last_message: Option<String> = None;
     let mut turn_failed = false;
