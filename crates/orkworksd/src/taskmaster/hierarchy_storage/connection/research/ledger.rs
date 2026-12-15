@@ -254,7 +254,7 @@ impl ResearchPreparation {
                     .as_u64()?
                     .checked_sub(active["planVersion"].as_u64()?)?;
                 if seq != approval
-                    && (seq <= reservation || delta == 0 || delta > seq.checked_sub(approval)?)
+                    && (seq <= reservation || delta == 0 || delta > seq.checked_sub(reservation)?)
                 {
                     return None;
                 }

@@ -863,13 +863,13 @@ fn research_bridge_checks_exact_original_plan_and_receipt() {
 
 #[test]
 fn research_bridge_requires_original_approval_insert_even_after_reapproval() {
-    for case in 0..5 {
+    for case in 0..6 {
         let mut row = fixture();
         let mut original = manifest(&row, 3);
         let previous = original["predecessor"].clone();
         let changes = original["changes"].as_array_mut().unwrap();
         match case {
-            0 => {}
+            0 | 5 => {}
             1 => {
                 changes.remove(0);
             }
@@ -889,7 +889,8 @@ fn research_bridge_requires_original_approval_insert_even_after_reapproval() {
         rebind_attempt(&mut row, reservation, intent, outcome, false);
         let plan = &mut row.authorization["body"]["intent"]["controls"]["plan"];
         let mut next = plan["value"]["body"].clone();
-        next["planVersion"] = json!(3);
+        // Four advances cannot fit between reservation 4 and head 7.
+        next["planVersion"] = if case == 5 { json!(6) } else { json!(3) };
         next["latestApproval"]["approvalId"] = json!("second-approval");
         next["latestApproval"]["approvalDigest"] = json!("e".repeat(64));
         let change = super::prepared::replace(
