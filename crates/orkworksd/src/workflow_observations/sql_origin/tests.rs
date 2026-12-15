@@ -142,26 +142,28 @@ fn qualified_tombstone_keeps_exact_origin_and_legacy_never_gains_one() {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn strict_inventory_preserves_copied_bytes_and_original_data_across_reopen() {
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
     let root = tempfile::tempdir().unwrap();
     let bytes = [serde_json::to_vec(&line()).unwrap(), vec![b'\n']].concat();
     std::fs::write(root.path().join("s.ndjson"), &bytes).unwrap();
     std::fs::write(root.path().join("sequence"), b"7").unwrap();
     let directory = std::fs::File::open(root.path()).unwrap();
-    let snapshot = ScanRequest::capture(Instant::now() + Duration::from_secs(2))
-        .unwrap()
-        .read_at(&directory, EPOCH, &"a".repeat(64))
-        .unwrap();
+    let snapshot =
+        ScanRequest::capture(Instant::now() + crate::workflow_observations::OPERATION_BOUND)
+            .unwrap()
+            .read_at(&directory, EPOCH, &"a".repeat(64))
+            .unwrap();
     assert_eq!(snapshot.sequence(), Some(7));
     assert_eq!(snapshot.records().len(), 1);
     assert_eq!(snapshot.records()[0].observation().unwrap().id, EPOCH);
     drop(snapshot);
     drop(directory);
     let reopened = std::fs::File::open(root.path()).unwrap();
-    let snapshot = ScanRequest::capture(Instant::now() + Duration::from_secs(2))
-        .unwrap()
-        .read_at(&reopened, EPOCH, &"a".repeat(64))
-        .unwrap();
+    let snapshot =
+        ScanRequest::capture(Instant::now() + crate::workflow_observations::OPERATION_BOUND)
+            .unwrap()
+            .read_at(&reopened, EPOCH, &"a".repeat(64))
+            .unwrap();
     assert_eq!(
         snapshot.records()[0].origin().unwrap().created_at(),
         "original"

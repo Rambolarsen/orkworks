@@ -3,6 +3,21 @@ use super::*;
 use std::io::{BufRead, Read};
 #[cfg(test)]
 thread_local! {pub(super) static AFTER_ENTRY:std::cell::RefCell<Option<Box<dyn FnOnce()>>>=std::cell::RefCell::new(None);}
+// Tests scan large fixture directories under whole-suite load, so they get the
+// shared generous bound by default; a test that needs the real expiry sets its
+// own (#3521).
+#[cfg(test)]
+thread_local! {pub(super) static BOUND:std::cell::Cell<std::time::Duration>=const{std::cell::Cell::new(crate::workflow_observations::OPERATION_BOUND)};}
+fn bound() -> std::time::Duration {
+    #[cfg(test)]
+    {
+        BOUND.with(std::cell::Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        crate::workflow_observations::OPERATION_BOUND
+    }
+}
 
 fn refused() -> io::Error {
     io::Error::new(
@@ -127,7 +142,7 @@ fn check(deadline: std::time::Instant) -> io::Result<()> {
     }
 }
 pub(in crate::workflow_observations) fn legacy_preflight(root: &Path) -> io::Result<()> {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let deadline = std::time::Instant::now() + bound();
     check(deadline)?;
     for name in ["format.json", "session-store"] {
         let result = fs::symlink_metadata(root.join(name));

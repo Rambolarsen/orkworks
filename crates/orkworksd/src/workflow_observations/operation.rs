@@ -480,6 +480,11 @@ mod preflight;
 pub(super) use preflight::{legacy_preflight, RecordPreflight};
 
 #[cfg(test)]
+pub(super) fn preflight_bound(bound: std::time::Duration) {
+    preflight::BOUND.with(|slot| slot.set(bound));
+}
+
+#[cfg(test)]
 pub(super) fn preflight_after_entry(callback: Box<dyn FnOnce()>) {
     preflight::AFTER_ENTRY.with(|slot| *slot.borrow_mut() = Some(callback));
 }

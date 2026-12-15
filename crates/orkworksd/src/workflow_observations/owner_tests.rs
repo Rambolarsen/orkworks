@@ -78,6 +78,7 @@ fn ignored_entries_cannot_complete_legacy_preflight_after_deadline_expiry() {
     let dir = root.path().join("workflow-observations");
     fs::create_dir(&dir).unwrap();
     fs::write(dir.join("ignored.tmp"), b"retained").unwrap();
+    operation::preflight_bound(std::time::Duration::from_secs(2));
     operation::preflight_after_entry(Box::new(|| {
         std::thread::sleep(std::time::Duration::from_millis(2100))
     }));

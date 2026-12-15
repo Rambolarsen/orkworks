@@ -1,9 +1,6 @@
 use super::*;
 use crate::session_store::{ObservationSource as SqlSource, SessionStore};
-use std::{
-    fs::File,
-    time::{Duration, Instant},
-};
+use std::{fs::File, time::Instant};
 
 pub(super) async fn fixture() -> (tempfile::TempDir, SessionStore, SqlSource, File) {
     let root = tempfile::tempdir().unwrap();
@@ -50,7 +47,8 @@ fn write(
 ) -> std::result::Result<RecordOutcome, WriteError> {
     persist_files(
         directory,
-        ScanRequest::capture(Instant::now() + Duration::from_secs(2)).unwrap(),
+        ScanRequest::capture(Instant::now() + crate::workflow_observations::OPERATION_BOUND)
+            .unwrap(),
         source,
         ObservationOrigin::Peon,
         key,
@@ -247,7 +245,8 @@ async fn physical_retry_collision_and_counter_overflow_refuse_before_effects() {
     changed.evidence = "different".into();
     assert!(persist_files(
         &directory,
-        ScanRequest::capture(Instant::now() + Duration::from_secs(2)).unwrap(),
+        ScanRequest::capture(Instant::now() + crate::workflow_observations::OPERATION_BOUND)
+            .unwrap(),
         &source,
         ObservationOrigin::Peon,
         "key",
@@ -444,14 +443,15 @@ async fn blank_bytes_at_segment_limit_force_a_bounded_rewrite() {
         Ok(RecordOutcome::Accepted(_))
     ));
     assert!(fs::metadata(dir.join("s.ndjson")).unwrap().len() <= MAX_SEGMENT_BYTES);
-    let snapshot = ScanRequest::capture(Instant::now() + Duration::from_secs(2))
-        .unwrap()
-        .read_at(
-            &directory,
-            source.database_epoch(),
-            source.workspace_sha256(),
-        )
-        .unwrap();
+    let snapshot =
+        ScanRequest::capture(Instant::now() + crate::workflow_observations::OPERATION_BOUND)
+            .unwrap()
+            .read_at(
+                &directory,
+                source.database_epoch(),
+                source.workspace_sha256(),
+            )
+            .unwrap();
     assert_eq!(snapshot.records().len(), 1);
     drop(snapshot);
     store.close().await.unwrap();
@@ -577,7 +577,8 @@ async fn raw_intent_budget_precedes_normalization_and_candidate_validation() {
     value.problem_area = Some("\u{0000}".repeat(MAX_INTENT + 1));
     let result = persist_files(
         &directory,
-        ScanRequest::capture(Instant::now() + Duration::from_secs(2)).unwrap(),
+        ScanRequest::capture(Instant::now() + crate::workflow_observations::OPERATION_BOUND)
+            .unwrap(),
         &source,
         ObservationOrigin::Peon,
         "key",
@@ -604,7 +605,7 @@ fn numeric_write(
 ) -> std::result::Result<RecordOutcome, WriteError> {
     persist_files(
         directory,
-        ScanRequest::capture(Instant::now() + Duration::from_secs(2))
+        ScanRequest::capture(Instant::now() + crate::workflow_observations::OPERATION_BOUND)
             .unwrap()
             .for_numeric_test(),
         source,
