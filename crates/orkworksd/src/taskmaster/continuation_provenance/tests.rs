@@ -1064,3 +1064,223 @@ fn v2_report_stream_rejects_oversize_report_and_tampered_legacy_v1_digest() {
         Err(ProvenanceError::InvalidInput(_))
     ));
 }
+
+#[test]
+fn learning_projection_applies_quality_rating_rules_invariantly_across_continuations() {
+    let identity = sample_assignment_identity();
+    let satisfied_criteria = vec![EvaluatedCriterion {
+        criterion_id: "C1".into(),
+        required: true,
+        verdict: CriterionVerdict::Satisfied,
+    }];
+
+    // Below-3 quality establishes NeedsRework even when all required criteria pass,
+    // identically across continuationCount = 0..=MAX_CONTINUATIONS.
+    for rating in [0u8, 1, 2] {
+        let base = super::evaluation::project_learning_observation(
+            identity.clone(),
+            1,
+            &satisfied_criteria,
+            Some(rating),
+            LearningDescriptiveMetadata {
+                continuation_count: 0,
+                elapsed_milliseconds: None,
+                cost_micro_usd: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(base.scoring.overall_result, OverallResult::NeedsRework);
+        assert_eq!(base.scoring.completeness_percent, Some(100));
+        assert!(base.scoring.eligible_for_learning);
+
+        let rotated = super::evaluation::project_learning_observation(
+            identity.clone(),
+            1,
+            &satisfied_criteria,
+            Some(rating),
+            LearningDescriptiveMetadata {
+                continuation_count: MAX_CONTINUATIONS,
+                elapsed_milliseconds: None,
+                cost_micro_usd: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(rotated.scoring, base.scoring);
+    }
+
+    // Unassessed quality (None) blocks MeetsRequirements and learning eligibility,
+    // identically across continuationCount = 0..=MAX_CONTINUATIONS.
+    let unassessed_0 = super::evaluation::project_learning_observation(
+        identity.clone(),
+        1,
+        &satisfied_criteria,
+        None,
+        LearningDescriptiveMetadata {
+            continuation_count: 0,
+            elapsed_milliseconds: None,
+            cost_micro_usd: None,
+        },
+    )
+    .unwrap();
+    let unassessed_3 = super::evaluation::project_learning_observation(
+        identity,
+        1,
+        &satisfied_criteria,
+        None,
+        LearningDescriptiveMetadata {
+            continuation_count: 3,
+            elapsed_milliseconds: None,
+            cost_micro_usd: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        unassessed_0.scoring.overall_result,
+        OverallResult::Unassessed
+    );
+    assert!(!unassessed_0.scoring.eligible_for_learning);
+    assert_eq!(unassessed_0.scoring, unassessed_3.scoring);
+}
+
+#[test]
+fn exact_resume_supersedes_pending_artifact_only_candidate_and_enforces_time_cost_byte_cap() {
+    let identity = sample_assignment_identity();
+    let declarations = vec![OutputDeclarationSpec {
+        id: "out-report".into(),
+        kind: "verification_report".into(),
+        is_workspace_path: false,
+    }];
+    let sidecar_gen = hex64('1');
+    let mut fence =
+        ContinuationFence::new("child-slot-0", hex64('2'), sidecar_gen.clone()).unwrap();
+    let mut eval = EvaluationProvenanceState::new(identity, declarations).unwrap();
+
+    // Pending artifact-only candidate MUST be superseded on exact resume (preserving #744).
+    let slot0 = fence.active_provenance.clone();
+    let pending_art = eval
+        .submit_candidate(
+            &fence,
+            &slot0,
+            &sidecar_gen,
+            "cand-art-resume-0",
+            &ResultPredecessor::NoHead,
+            vec![artifact_output("out-report", "art-1", 1, 'a')],
+        )
+        .unwrap();
+    let resumed_gen = hex64('7');
+    let slot0_resumed = fence.resume_active_slot(resumed_gen.clone()).unwrap();
+    let superseded = eval.on_exact_resume(&resumed_gen);
+    assert_eq!(superseded, vec![pending_art.candidate_digest.clone()]);
+    assert_eq!(
+        eval.candidates[0].status,
+        CandidateStatus::SupersededOnResume {
+            superseded_by_launch_generation: resumed_gen,
+        }
+    );
+    assert!(matches!(
+        eval.finalize_candidate(&pending_art.candidate_digest, &[], vec![]),
+        Err(ProvenanceError::Conflict(_))
+    ));
+    assert_eq!(eval.current_result_head(), ResultPredecessor::NoHead);
+
+    // Resumed generation submits a fresh candidate; oversized (>512 B) cost evidence fails closed.
+    let fresh = eval
+        .submit_candidate(
+            &fence,
+            &slot0_resumed,
+            &sidecar_gen,
+            "cand-art-resume-1",
+            &ResultPredecessor::NoHead,
+            vec![artifact_output("out-report", "art-2", 1, 'b')],
+        )
+        .unwrap();
+    let oversized_cost = TimeCostEvidence::Cost {
+        cost_micro_usd: 1_000,
+        provider_id: "p".repeat(128),
+        model_id: "m".repeat(128),
+        pricing_snapshot_id: "s".repeat(128),
+        usage_record_id: "u".repeat(128),
+        usage_digest: hex64('d'),
+    };
+    let err = eval
+        .finalize_candidate(&fresh.candidate_digest, &[], vec![oversized_cost])
+        .expect_err("cost record exceeding 512 bytes must fail closed");
+    assert!(matches!(err, ProvenanceError::Oversize { limit: 512, .. }));
+    assert_eq!(eval.current_result_head(), ResultPredecessor::NoHead);
+    assert_eq!(eval.candidates[1].status, CandidateStatus::Pending);
+}
+
+#[test]
+fn v2_report_url_evidence_reuses_strict_v1_uri_and_utc_timestamp_grammar() {
+    let sidecar_gen = hex64('1');
+    let fence = ContinuationFence::new("child-slot-0", hex64('2'), sidecar_gen.clone()).unwrap();
+    let mut stream = ReportStreamV2State::new(sample_stream_key(), vec!["q1".into()]).unwrap();
+    let slot0 = fence.active_provenance.clone();
+
+    let bad_urls = [
+        "https:///x",
+        "https://host/%GG",
+        "https://user:secret@host/",
+        "file:///etc/passwd",
+    ];
+    for (idx, bad_url) in bad_urls.iter().enumerate() {
+        let mut draft = sample_report_draft("rep-url", 1, "url check");
+        draft.evidence_references = vec![ReportEvidenceReference::Url {
+            id: "ref-1".into(),
+            url: (*bad_url).into(),
+            retrieved_at: "2026-12-16T12:00:00Z".into(),
+            excerpt_digest: hex64('b'),
+        }];
+        let err = stream.submit_child_report(
+            &fence,
+            &slot0,
+            &sidecar_gen,
+            &format!("idem-bad-url-{idx}"),
+            None,
+            &draft,
+        );
+        assert!(
+            matches!(err, Err(ProvenanceError::InvalidInput(_))),
+            "expected invalid URL to fail: {bad_url}"
+        );
+    }
+
+    // Non-UTC offset is also rejected.
+    let mut bad_time_draft = sample_report_draft("rep-url", 1, "bad time");
+    bad_time_draft.evidence_references = vec![ReportEvidenceReference::Url {
+        id: "ref-1".into(),
+        url: "https://example.test/spec".into(),
+        retrieved_at: "2026-12-16T12:00:00+02:00".into(),
+        excerpt_digest: hex64('b'),
+    }];
+    assert!(matches!(
+        stream.submit_child_report(
+            &fence,
+            &slot0,
+            &sidecar_gen,
+            "idem-bad-time",
+            None,
+            &bad_time_draft,
+        ),
+        Err(ProvenanceError::InvalidInput(_))
+    ));
+
+    // Valid URL and UTC timestamp succeed.
+    let mut good_draft = sample_report_draft("rep-url", 1, "good url");
+    good_draft.evidence_references = vec![ReportEvidenceReference::Url {
+        id: "ref-1".into(),
+        url: "https://example.test/spec?v=2#section".into(),
+        retrieved_at: "2026-12-16T12:00:00Z".into(),
+        excerpt_digest: hex64('b'),
+    }];
+    assert!(stream
+        .submit_child_report(
+            &fence,
+            &slot0,
+            &sidecar_gen,
+            "idem-good-url",
+            None,
+            &good_draft,
+        )
+        .is_ok());
+}

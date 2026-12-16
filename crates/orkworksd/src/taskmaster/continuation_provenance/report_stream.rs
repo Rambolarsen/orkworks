@@ -142,16 +142,18 @@ impl ReportEvidenceReference {
                 excerpt_digest,
             } => {
                 validate_id(id, "evidenceReference.id")?;
-                validate_text(url, 1, MAX_TEXT_BYTES, "evidenceReference.url")?;
-                let lower_prefix = url
-                    .split_once("://")
-                    .map(|(scheme, _)| scheme.to_ascii_lowercase());
-                if !matches!(lower_prefix.as_deref(), Some("http" | "https")) {
-                    return Err(ProvenanceError::InvalidInput(
-                        "evidenceReference.url must use http or https scheme".into(),
-                    ));
-                }
-                validate_text(retrieved_at, 20, 35, "evidenceReference.retrievedAt")?;
+                crate::taskmaster::child_sources::reports::validate_uri_str(url).map_err(
+                    |err| {
+                        ProvenanceError::InvalidInput(format!("evidenceReference.url: {}", err.0))
+                    },
+                )?;
+                crate::taskmaster::child_sources::reports::validate_utc_time_str(retrieved_at)
+                    .map_err(|err| {
+                        ProvenanceError::InvalidInput(format!(
+                            "evidenceReference.retrievedAt: {}",
+                            err.0
+                        ))
+                    })?;
                 validate_digest(excerpt_digest, "evidenceReference.excerptDigest")?;
             }
         }

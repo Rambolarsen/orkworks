@@ -2,7 +2,7 @@
 #![allow(dead_code)]
 mod configuration;
 mod records;
-mod reports;
+pub(super) mod reports;
 pub(super) mod wire;
 use super::root_bootstrap::RootBootstrapError as ByteError;
 use serde_json::Value;

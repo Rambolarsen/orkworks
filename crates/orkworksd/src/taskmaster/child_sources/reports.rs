@@ -160,6 +160,12 @@ fn time(x: &Value) -> ByteResult<()> {
     }
     Ok(())
 }
+pub(in crate::taskmaster) fn validate_uri_str(x: &str) -> ByteResult<()> {
+    uri(&Value::String(x.to_string()))
+}
+pub(in crate::taskmaster) fn validate_utc_time_str(x: &str) -> ByteResult<()> {
+    time(&Value::String(x.to_string()))
+}
 fn reference(r: &Value, profile: &Value) -> ByteResult<()> {
     id(&r["id"])?;
     digest(&r["excerptDigest"])?;

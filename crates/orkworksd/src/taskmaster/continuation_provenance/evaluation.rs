@@ -6,6 +6,7 @@ use super::{
     ContinuationProducerProvenance, ProvenanceError, MAX_CANDIDATE_SUBMISSIONS, MAX_CONTINUATIONS,
     MAX_DECLARED_OUTPUTS, MAX_RESULT_REVISIONS,
 };
+use crate::taskmaster::coordinator::canonical_json_bytes;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,6 +19,8 @@ pub(crate) const ASSIGNMENT_RESULT_V1_DOMAIN: &str = "orkworks.assignment-result
 const MAX_PLAN_REVISION: u64 = 64;
 const MAX_TASK_VERSION: u64 = 2_147_483_647;
 const MAX_TIME_COST_RECORDS: usize = 32;
+const MAX_TIME_COST_RECORD_BYTES: usize = 512;
+const MAX_ASSIGNMENT_RESULT_BYTES: usize = 524_288;
 const MAX_ELAPSED_MS: u64 = 604_800_000;
 const MAX_COST_MICRO_USD: u64 = 1_000_000_000_000;
 
@@ -309,6 +312,15 @@ fn validate_time_cost_evidence(
                 "timeCostEvidence must be strictly sorted and unique".into(),
             ));
         }
+        let record_bytes = canonical_json_bytes(item)
+            .map_err(|err| ProvenanceError::InvalidInput(format!("canonical JSON error: {err:?}")))?
+            .len();
+        if record_bytes > MAX_TIME_COST_RECORD_BYTES {
+            return Err(ProvenanceError::Oversize {
+                actual: record_bytes,
+                limit: MAX_TIME_COST_RECORD_BYTES,
+            });
+        }
         prev_key = Some(sort_key);
     }
     Ok(())
@@ -437,6 +449,15 @@ impl AssignmentResultV2 {
         validate_digest(&self.candidate_digest, "candidateDigest")?;
         validate_outputs_slice(&self.outputs)?;
         validate_time_cost_evidence(&self.time_cost_evidence, &self.authority_generation)?;
+        let total_bytes = canonical_json_bytes(self)
+            .map_err(|err| ProvenanceError::InvalidInput(format!("canonical JSON error: {err:?}")))?
+            .len();
+        if total_bytes > MAX_ASSIGNMENT_RESULT_BYTES {
+            return Err(ProvenanceError::Oversize {
+                actual: total_bytes,
+                limit: MAX_ASSIGNMENT_RESULT_BYTES,
+            });
+        }
         Ok(())
     }
 
@@ -717,18 +738,13 @@ impl EvaluationProvenanceState {
         superseded
     }
 
-    /// Supersedes pending path-backed candidates from an old launch generation on exact resume.
+    /// Supersedes any pending old-generation candidate (path-backed or artifact-only) on exact resume,
+    /// preserving `#744`'s exact-resume semantics unchanged.
     pub(crate) fn on_exact_resume(&mut self, new_launch_generation: &str) -> Vec<String> {
         let mut superseded = Vec::new();
-        let path_flags: Vec<bool> = self
-            .candidates
-            .iter()
-            .map(|entry| self.candidate_declares_path_output(&entry.candidate))
-            .collect();
-        for (entry, is_path_backed) in self.candidates.iter_mut().zip(path_flags) {
+        for entry in &mut self.candidates {
             if entry.status == CandidateStatus::Pending
                 && entry.candidate.producer_provenance.launch_generation != new_launch_generation
-                && is_path_backed
             {
                 entry.status = CandidateStatus::SupersededOnResume {
                     superseded_by_launch_generation: new_launch_generation.to_string(),
@@ -1118,9 +1134,13 @@ pub(crate) fn project_learning_observation(
     }
 
     // Exact #744 scoring rules: strictly independent of descriptive_metadata.continuation_count.
-    let overall_result = if required_unsatisfied > 0 {
+    // Below-3 quality establishes NeedsRework; unassessed quality (None) blocks MeetsRequirements
+    // when no failure is established.
+    let quality_failed = quality_rating.is_some_and(|rating| rating < 3);
+    let quality_unassessed = quality_rating.is_none();
+    let overall_result = if required_unsatisfied > 0 || quality_failed {
         OverallResult::NeedsRework
-    } else if required_unassessed > 0 {
+    } else if required_unassessed > 0 || quality_unassessed {
         OverallResult::Unassessed
     } else {
         OverallResult::MeetsRequirements
