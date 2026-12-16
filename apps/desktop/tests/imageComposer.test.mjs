@@ -517,6 +517,23 @@ if (process.versions.electron) {
       await wait('document.querySelector(".new-session-image-recovery p")?.textContent === "Checking image support…"');
       assert.equal(await evaluate('document.activeElement === document.querySelector(".new-session-image-recovery button")'), true, 'retrying keeps focus on the retry button');
       assert.equal(await evaluate('getComputedStyle(document.querySelector(".new-session-image-recovery button")).opacity'), '0.6', 'aria-disabled retry button dims visually while retrying');
+      const retryBgBeforeHover = await evaluate('getComputedStyle(document.querySelector(".new-session-image-recovery button")).backgroundColor');
+      win.webContents.debugger.attach('1.3');
+      try {
+        await win.webContents.debugger.sendCommand('DOM.enable');
+        await win.webContents.debugger.sendCommand('CSS.enable');
+        const {root} = await win.webContents.debugger.sendCommand('DOM.getDocument');
+        const {nodeId} = await win.webContents.debugger.sendCommand('DOM.querySelector', {nodeId: root.nodeId, selector: '.new-session-image-recovery button'});
+        assert.ok(nodeId, 'retry button node exists');
+        await win.webContents.debugger.sendCommand('CSS.forcePseudoState', {nodeId, forcedPseudoClasses: ['hover']});
+        assert.equal(
+          await evaluate('getComputedStyle(document.querySelector(".new-session-image-recovery button")).backgroundColor'),
+          retryBgBeforeHover,
+          'hovering an aria-disabled retry button must not shift its background color',
+        );
+      } finally {
+        win.webContents.debugger.detach();
+      }
       await evaluate('fixture.resolveCapability({version:1,supportedHarnesses:["codex"]})');
       await wait('!document.querySelector(".new-session-confirm").disabled');
       assert.equal(await evaluate('document.activeElement === document.querySelector("#nsd-prompt")'), true, 'resolving retry restores focus to the prompt');

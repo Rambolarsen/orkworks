@@ -1487,7 +1487,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   background: var(--surface-2);
 }
 
-.ui-button--secondary:hover:not(:disabled) {
+.ui-button--secondary:hover:not(:disabled):not([aria-disabled="true"]) {
   background: var(--surface-3);
 }
 
@@ -1497,7 +1497,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   background: transparent;
 }
 
-.ui-button--ghost:hover:not(:disabled) {
+.ui-button--ghost:hover:not(:disabled):not([aria-disabled="true"]) {
   background: var(--surface-3);
 }
 
@@ -1507,7 +1507,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   background: var(--accent-bg);
 }
 
-.ui-button--primary:hover:not(:disabled) {
+.ui-button--primary:hover:not(:disabled):not([aria-disabled="true"]) {
   background: var(--accent-bg-hover);
 }
 
@@ -1517,7 +1517,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   color: var(--text-primary);
 }
 
-.settings-modal :is(.ui-button--secondary, .ui-button--ghost):hover:not(:disabled) {
+.settings-modal :is(.ui-button--secondary, .ui-button--ghost):hover:not(:disabled):not([aria-disabled="true"]) {
   background: color-mix(in srgb, var(--accent-focus) 9%, var(--surface-1));
 }
 
