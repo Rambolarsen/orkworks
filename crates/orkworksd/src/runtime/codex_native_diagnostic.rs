@@ -568,24 +568,28 @@ async fn start_fixture(
     };
     start_session_runtime_inner(
         state.clone(),
-        id.into(),
-        crate::harness::CommandSpec {
-            program: "/bin/false".into(),
-            args: vec![],
-            cwd: workspace.display().to_string(),
+        SessionRuntimeLaunch {
+            id: id.into(),
+            command: crate::harness::CommandSpec {
+                program: "/bin/false".into(),
+                args: vec![],
+                cwd: workspace.display().to_string(),
+            },
+            initial_prompt: None,
+            control_rx: control,
+            output_tx: output,
+            kill_rx: kill,
+            initial_size: PtySize {
+                rows: 24,
+                cols: 80,
+                pixel_width: 0,
+                pixel_height: 0,
+            },
         },
-        None,
-        control,
-        output,
-        kill,
-        PtySize {
-            rows: 24,
-            cols: 80,
-            pixel_width: 0,
-            pixel_height: 0,
+        RuntimeStartExtras {
+            exit_observed_tx: None,
+            native_fixture: Some((plan, environment)),
         },
-        None,
-        Some((plan, environment)),
     )
     .await
     .is_ok()

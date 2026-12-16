@@ -2988,29 +2988,28 @@ fn complete_initial_editor_prompt(
     false
 }
 
+pub(crate) struct SessionRuntimeLaunch {
+    pub(crate) id: String,
+    pub(crate) command: harness::CommandSpec,
+    pub(crate) initial_prompt: Option<String>,
+    pub(crate) control_rx: mpsc::Receiver<RuntimeCommand>,
+    pub(crate) output_tx: broadcast::Sender<RuntimeEvent>,
+    pub(crate) kill_rx: tokio::sync::watch::Receiver<bool>,
+    pub(crate) initial_size: PtySize,
+}
+
+#[derive(Default)]
+struct RuntimeStartExtras {
+    exit_observed_tx: Option<tokio::sync::mpsc::UnboundedSender<()>>,
+    #[cfg(test)]
+    native_fixture: Option<(super::codex_native::NativeLaunchPlan, Vec<(String, String)>)>,
+}
+
 pub(crate) fn start_session_runtime(
     state: Arc<AppState>,
-    id: String,
-    command: harness::CommandSpec,
-    initial_prompt: Option<String>,
-    control_rx: mpsc::Receiver<RuntimeCommand>,
-    output_tx: broadcast::Sender<RuntimeEvent>,
-    kill_rx: tokio::sync::watch::Receiver<bool>,
-    initial_size: PtySize,
+    launch: SessionRuntimeLaunch,
 ) -> impl std::future::Future<Output = Result<(), StartupError>> {
-    start_session_runtime_inner(
-        state,
-        id,
-        command,
-        initial_prompt,
-        control_rx,
-        output_tx,
-        kill_rx,
-        initial_size,
-        None,
-        #[cfg(test)]
-        None,
-    )
+    start_session_runtime_inner(state, launch, RuntimeStartExtras::default())
 }
 
 struct RuntimeStartup {
@@ -3036,221 +3035,364 @@ struct RuntimeStartup {
 
 fn start_session_runtime_inner(
     state: Arc<AppState>,
-    id: String,
-    command: harness::CommandSpec,
-    initial_prompt: Option<String>,
-    control_rx: mpsc::Receiver<RuntimeCommand>,
-    output_tx: broadcast::Sender<RuntimeEvent>,
-    kill_rx: tokio::sync::watch::Receiver<bool>,
-    initial_size: PtySize,
-    exit_observed_tx: Option<tokio::sync::mpsc::UnboundedSender<()>>,
-    #[cfg(test)] _native_fixture: Option<(
-        super::codex_native::NativeLaunchPlan,
-        Vec<(String, String)>,
-    )>,
+    launch: SessionRuntimeLaunch,
+    extras: RuntimeStartExtras,
 ) -> impl std::future::Future<Output = Result<(), StartupError>> {
     // Captured synchronously; dropping the returned unpolled future revokes this exact owner.
-    let captured = state.sessions.lock().unwrap().get(&id).map(|handle| {
-        let harness = handle
-            .info
-            .harness_id
-            .as_deref()
-            .or(handle.info.harness.as_deref());
-        RuntimeStartup {
-            waiter: waiter::Waiter::capture(&handle.runtime),
-            #[cfg(test)]
-            driver_release: handle.runtime.driver_release.clone(),
-            #[cfg(test)]
-            startup_fault: handle.runtime.startup_fault,
-            #[cfg(all(test, unix))]
-            instruction_fixture: handle.runtime.instruction_fixture.clone(),
-            worktree_instruction_request: handle.runtime.worktree_instruction_request.clone(),
-            managed_worktree_root: handle.runtime.managed_worktree_root.clone(),
-            terminal_color: handle.runtime.terminal_color,
-            terminal_status_request: handle.runtime.terminal_status_request.clone(),
-            #[cfg(test)]
-            terminal_status_fixture: handle.runtime.terminal_status_fixture,
-            run_generation: handle.runtime.run_generation(),
-            is_codex_session: handle.info.harness.as_deref() == Some("codex")
-                || handle.info.harness_id.as_deref() == Some("codex"),
-            has_initial_editor: matches!(harness, Some("codex" | "opencode" | "claude-code")),
-            initial_editor_harness: harness.map(str::to_string),
-            revocation: crate::taskmaster::publication_lifecycle::TaskRevocationGuard(
-                handle.runtime.evaluation_revocation.clone(),
-            ),
-        }
-    });
-    run_session_runtime(
-        state,
-        id,
-        command,
-        initial_prompt,
-        control_rx,
-        output_tx,
-        kill_rx,
-        initial_size,
-        exit_observed_tx,
-        captured,
-        #[cfg(test)]
-        _native_fixture,
-    )
+    let captured = state
+        .sessions
+        .lock()
+        .unwrap()
+        .get(&launch.id)
+        .map(|handle| {
+            let harness = handle
+                .info
+                .harness_id
+                .as_deref()
+                .or(handle.info.harness.as_deref());
+            RuntimeStartup {
+                waiter: waiter::Waiter::capture(&handle.runtime),
+                #[cfg(test)]
+                driver_release: handle.runtime.driver_release.clone(),
+                #[cfg(test)]
+                startup_fault: handle.runtime.startup_fault,
+                #[cfg(all(test, unix))]
+                instruction_fixture: handle.runtime.instruction_fixture.clone(),
+                worktree_instruction_request: handle.runtime.worktree_instruction_request.clone(),
+                managed_worktree_root: handle.runtime.managed_worktree_root.clone(),
+                terminal_color: handle.runtime.terminal_color,
+                terminal_status_request: handle.runtime.terminal_status_request.clone(),
+                #[cfg(test)]
+                terminal_status_fixture: handle.runtime.terminal_status_fixture,
+                run_generation: handle.runtime.run_generation(),
+                is_codex_session: handle.info.harness.as_deref() == Some("codex")
+                    || handle.info.harness_id.as_deref() == Some("codex"),
+                has_initial_editor: matches!(harness, Some("codex" | "opencode" | "claude-code")),
+                initial_editor_harness: harness.map(str::to_string),
+                revocation: crate::taskmaster::publication_lifecycle::TaskRevocationGuard(
+                    handle.runtime.evaluation_revocation.clone(),
+                ),
+            }
+        });
+    run_session_runtime(state, launch, extras, captured)
 }
 
-async fn run_session_runtime(
+struct StartupGuard {
     state: Arc<AppState>,
     id: String,
-    mut command: harness::CommandSpec,
-    initial_prompt: Option<String>,
-    mut control_rx: mpsc::Receiver<RuntimeCommand>,
-    output_tx: broadcast::Sender<RuntimeEvent>,
-    mut kill_rx: tokio::sync::watch::Receiver<bool>,
-    initial_size: PtySize,
-    mut exit_observed_tx: Option<tokio::sync::mpsc::UnboundedSender<()>>,
-    captured: Option<RuntimeStartup>,
-    #[cfg(test)] _native_fixture: Option<(
-        super::codex_native::NativeLaunchPlan,
-        Vec<(String, String)>,
-    )>,
-) -> Result<(), StartupError> {
-    let RuntimeStartup {
-        waiter,
-        #[cfg(test)]
-        driver_release,
-        #[cfg(test)]
-        startup_fault,
-        #[cfg(all(test, unix))]
-        instruction_fixture,
-        worktree_instruction_request,
-        managed_worktree_root,
-        terminal_color,
-        terminal_status_request,
-        #[cfg(test)]
-        terminal_status_fixture,
-        run_generation,
-        is_codex_session,
-        has_initial_editor,
-        initial_editor_harness,
-        revocation,
-    } = captured.ok_or_else(|| "session runtime handle is not installed".to_string())?;
-    if *kill_rx.borrow() || startup_generation_is_ending(&state, &id, run_generation) {
-        return Err(StartupError::cancelled(
-            "session runtime was deleted during startup",
-        ));
+    run_generation: RuntimeGeneration,
+    kill_rx: tokio::sync::watch::Receiver<bool>,
+    revocation: crate::taskmaster::publication_lifecycle::TaskRevocationGuard,
+}
+
+impl StartupGuard {
+    fn is_cancelled(&self) -> bool {
+        *self.kill_rx.borrow()
+            || startup_generation_is_ending(&self.state, &self.id, self.run_generation)
     }
-    let terminal_status_profile = if is_codex_session {
+
+    fn check_cancelled(&self, message: &str) -> Result<(), StartupError> {
+        if self.is_cancelled() {
+            return Err(StartupError::cancelled(message));
+        }
+        Ok(())
+    }
+
+    async fn cancel_codex_help_probe(&self, message: &str) -> StartupError {
+        // No PTY driver exists yet. Cancellation still owns its killed
+        // transition/finalization, independently of diagnostic publication.
+        set_session_status_for_generation(&self.state, &self.id, self.run_generation, "killed")
+            .await;
+        schedule_session_ending_finalization(
+            self.state.clone(),
+            self.id.clone(),
+            self.run_generation,
+            "killed".into(),
+        );
+        StartupError::cancelled(message)
+    }
+
+    async fn abort_pre_spawn(
+        &self,
+        native: &mut Option<super::codex_native::OwnedNativeRuntime>,
+        report_token: &str,
+    ) {
+        self.revocation.close();
+        stop_native_startup(native).await;
+        clear_workflow_report_token_if_matches(&self.id, report_token);
+    }
+
+    async fn abort_post_spawn(
+        &self,
+        native: &mut Option<super::codex_native::OwnedNativeRuntime>,
+        child: &mut (dyn portable_pty::Child + Send + Sync),
+    ) {
+        self.revocation.close();
+        stop_native_startup(native).await;
+        let _ = abort_post_spawn_startup(&self.state, &self.id, self.run_generation, child);
+    }
+}
+
+struct NativePlanSelection {
+    plan: Option<super::codex_native::NativeLaunchPlan>,
+    #[cfg(test)]
+    fixture_env: Vec<(String, String)>,
+}
+
+async fn prepare_terminal_status_profile(
+    is_codex_session: bool,
+    request: Option<super::terminal_status_launch::LaunchRequest>,
+    command: &mut harness::CommandSpec,
+    #[cfg(test)] terminal_status_fixture: bool,
+) -> Option<super::terminal_status::Profile> {
+    let profile = if is_codex_session {
         Some(super::terminal_status::Profile::Codex)
     } else {
-        super::terminal_status_launch::prepare(terminal_status_request, &mut command).await
+        super::terminal_status_launch::prepare(request, command).await
     };
     #[cfg(test)]
-    let terminal_status_profile = if terminal_status_fixture {
-        super::terminal_status_launch::prepare_fixture(&mut command).await
-    } else {
-        terminal_status_profile
-    };
-    let instruction_scope = super::worktree_instructions::prepare(worktree_instruction_request)
+    if terminal_status_fixture {
+        return super::terminal_status_launch::prepare_fixture(command).await;
+    }
+    profile
+}
+
+async fn prepare_instruction_scope(
+    request: Option<super::worktree_instructions::LaunchRequest>,
+    #[cfg(all(test, unix))] instruction_fixture: Option<
+        &Arc<super::worktree_instructions::testing::RuntimeFixture>,
+    >,
+) -> Result<Option<super::worktree_instructions::PreparedScope>, StartupError> {
+    let scope = super::worktree_instructions::prepare(request)
         .await
         .map_err(|error| StartupError::classified(Code::InstructionSetupFailed, error))?;
     #[cfg(all(test, unix))]
-    let instruction_scope = if let Some(fixture) = instruction_fixture.as_ref() {
-        fixture.prepare().await
-    } else {
-        instruction_scope
-    };
-    let native_plan = if is_codex_session {
-        super::codex_native::eligible(&command, &state.integration_probe_cache)
+    if let Some(fixture) = instruction_fixture {
+        return Ok(fixture.prepare().await);
+    }
+    Ok(scope)
+}
+
+async fn resolve_native_launch_plan(
+    is_codex_session: bool,
+    command: &harness::CommandSpec,
+    probe_cache: &crate::harness::probe_cache::VersionProbeCache,
+    #[cfg(test)] native_fixture: Option<(
+        super::codex_native::NativeLaunchPlan,
+        Vec<(String, String)>,
+    )>,
+) -> Result<NativePlanSelection, StartupError> {
+    let plan = if is_codex_session {
+        super::codex_native::eligible(command, probe_cache)
             .await
             .map_err(|error| StartupError::classified(Code::NativeStartupFailed, error))?
     } else {
         None
     };
     #[cfg(test)]
-    let (native_plan, fixture_env) = match _native_fixture {
-        Some((plan, environment)) => (Some(plan), environment),
-        None => (native_plan, Vec::new()),
+    let selection = match native_fixture {
+        Some((fixture_plan, fixture_env)) => NativePlanSelection {
+            plan: Some(fixture_plan),
+            fixture_env,
+        },
+        None => NativePlanSelection {
+            plan,
+            fixture_env: Vec::new(),
+        },
     };
-    if *kill_rx.borrow() || startup_generation_is_ending(&state, &id, run_generation) {
+    #[cfg(not(test))]
+    let selection = NativePlanSelection { plan };
+    Ok(selection)
+}
+
+async fn isolate_codex_launch_if_needed(
+    guard: &StartupGuard,
+    is_codex_session: bool,
+    has_native_plan: bool,
+    command: &mut harness::CommandSpec,
+) -> Result<(), StartupError> {
+    if !is_codex_session || has_native_plan {
+        return Ok(());
+    }
+    if let Err(error) = super::codex_launch::isolate_session(command).await {
+        if guard.is_cancelled() {
+            return Err(guard
+                .cancel_codex_help_probe("session runtime was deleted during help probe")
+                .await);
+        }
+        return Err(error);
+    }
+    if guard.is_cancelled() {
+        // Deletion during a successful help probe must not spawn Codex.
+        return Err(guard
+            .cancel_codex_help_probe("session runtime was deleted during startup")
+            .await);
+    }
+    Ok(())
+}
+
+fn install_terminal_status_profile(
+    guard: &StartupGuard,
+    terminal_status_profile: Option<super::terminal_status::Profile>,
+) -> Result<(), StartupError> {
+    let mut sessions = guard.state.sessions.lock().unwrap();
+    let handle = sessions
+        .get_mut(&guard.id)
+        .ok_or_else(|| StartupError::cancelled("session runtime was deleted during startup"))?;
+    if handle.runtime.run_generation() != guard.run_generation {
         return Err(StartupError::cancelled(
-            "session runtime was deleted during startup",
+            "session runtime was replaced during startup",
         ));
     }
-    if is_codex_session && native_plan.is_none() {
-        if let Err(error) = super::codex_launch::isolate_session(&mut command).await {
-            if *kill_rx.borrow() || startup_generation_is_ending(&state, &id, run_generation) {
-                // No PTY driver exists yet. Cancellation still owns its killed
-                // transition/finalization, independently of diagnostic publication.
-                set_session_status_for_generation(&state, &id, run_generation, "killed").await;
-                schedule_session_ending_finalization(
-                    state.clone(),
-                    id.clone(),
-                    run_generation,
-                    "killed".into(),
-                );
-                return Err(StartupError::cancelled(
-                    "session runtime was deleted during help probe",
-                ));
-            }
-            return Err(error);
-        }
-        let was_killed = *kill_rx.borrow();
-        if was_killed || startup_generation_is_ending(&state, &id, run_generation) {
-            // Deletion during a successful help probe must not spawn Codex.
-            set_session_status_for_generation(&state, &id, run_generation, "killed").await;
-            schedule_session_ending_finalization(
-                state.clone(),
-                id.clone(),
-                run_generation,
-                "killed".into(),
-            );
-            return Err(StartupError::cancelled(
-                "session runtime was deleted during startup",
-            ));
-        }
-    }
-    let (initial_size, pending_commands) =
-        capture_startup_runtime_state(&state, &id, &mut control_rx, initial_size).await;
-    if *kill_rx.borrow() || startup_generation_is_ending(&state, &id, run_generation) {
-        return Err(StartupError::cancelled(
-            "session runtime was deleted during startup",
+    handle.runtime.terminal_status_profile = terminal_status_profile;
+    Ok(())
+}
+
+fn open_startup_pty(
+    initial_size: PtySize,
+    #[cfg(test)] startup_fault: Option<StartupFault>,
+) -> Result<portable_pty::PtyPair, StartupError> {
+    #[cfg(test)]
+    if startup_fault == Some(StartupFault::PtyOpen) {
+        return Err(StartupError::classified(
+            Code::PtyOpenFailed,
+            std::io::Error::other("secret-token injected PTY failure"),
         ));
-    }
-    {
-        let mut sessions = state.sessions.lock().unwrap();
-        let handle = sessions
-            .get_mut(&id)
-            .ok_or_else(|| StartupError::cancelled("session runtime was deleted during startup"))?;
-        if handle.runtime.run_generation() != run_generation {
-            return Err(StartupError::cancelled(
-                "session runtime was replaced during startup",
-            ));
-        }
-        handle.runtime.terminal_status_profile = terminal_status_profile;
     }
     let pty_sys = make_pty_system();
-    let pair = pty_sys.openpty(initial_size);
-    #[cfg(test)]
-    let pair = if startup_fault == Some(StartupFault::PtyOpen) {
-        Err(std::io::Error::other("secret-token injected PTY failure").into())
-    } else {
-        pair
-    };
-    let pair = pair.map_err(|error| StartupError::classified(Code::PtyOpenFailed, error))?;
-    let terminal_color_mode = terminal_color.map(|color| color.mode);
-    #[cfg(all(test, unix))]
-    let mut managed_replies = terminal_color
+    pty_sys
+        .openpty(initial_size)
+        .map_err(|error| StartupError::classified(Code::PtyOpenFailed, error))
+}
+
+#[cfg(all(test, unix))]
+struct ManagedColorReplies {
+    replies: Option<(
+        super::terminal_color::TerminalColorBinding,
+        super::terminal_color_write::NonblockingPty,
+    )>,
+    child_exited: Option<Arc<AtomicBool>>,
+}
+
+#[cfg(all(test, unix))]
+fn prepare_managed_color_replies(
+    terminal_color: Option<super::terminal_color::TerminalColorBinding>,
+    master: &dyn portable_pty::MasterPty,
+) -> ManagedColorReplies {
+    let replies = terminal_color
         .filter(|color| color.reply_palette.is_some())
         .and_then(|color| {
-            let fd = pair.master.as_raw_fd()?;
+            let fd = master.as_raw_fd()?;
             // SAFETY: pair.master owns an open descriptor while we clone it.
             let fd = unsafe { std::os::fd::BorrowedFd::borrow_raw(fd) };
             let writer = super::terminal_color_write::NonblockingPty::prepare(fd).ok()?;
             Some((color, writer))
         });
-    #[cfg(all(test, unix))]
-    let managed_read = managed_replies.is_some();
-    #[cfg(all(test, unix))]
-    let managed_child_exited = managed_read.then(|| Arc::new(AtomicBool::new(false)));
+    let child_exited = replies.is_some().then(|| Arc::new(AtomicBool::new(false)));
+    ManagedColorReplies {
+        replies,
+        child_exited,
+    }
+}
 
+struct BuiltPtyCommand {
+    cmd: CommandBuilder,
+    execution_env: Vec<(String, String)>,
+    report_token: String,
+    codex_hook_report_relay: Option<super::codex_hook_report_relay::CodexHookReportRelay>,
+    prompt_generation: Option<(String, String)>,
+    #[cfg(windows)]
+    process_cwd: String,
+}
+
+fn forward_inherited_terminal_env(
+    cmd: &mut CommandBuilder,
+    execution_env: &mut Vec<(String, String)>,
+    replace_colorfgbg: bool,
+) {
+    for (key, value) in std::env::vars() {
+        let is_colorfgbg =
+            key == "COLORFGBG" || (cfg!(windows) && key.eq_ignore_ascii_case("COLORFGBG"));
+        if should_forward_terminal_env(&key) && !(replace_colorfgbg && is_colorfgbg) {
+            cmd.env(&key, &value);
+            if !key.to_ascii_uppercase().starts_with("ORKWORKS_") {
+                execution_env.push((key, value));
+            }
+        } else {
+            cmd.env_remove(&key);
+        }
+    }
+}
+
+fn populate_forwarded_terminal_env(
+    cmd: &mut CommandBuilder,
+    execution_env: &mut Vec<(String, String)>,
+    terminal_color_mode: Option<super::terminal_color::TerminalColorMode>,
+    terminal_status_profile: Option<super::terminal_status::Profile>,
+) {
+    forward_inherited_terminal_env(cmd, execution_env, terminal_color_mode.is_some());
+    for (key, value) in terminal_env_overrides() {
+        cmd.env(&key, &value);
+        execution_env.push((key, value));
+    }
+    if let Some(mode) = terminal_color_mode {
+        let hint = mode.colorfgbg();
+        cmd.env("COLORFGBG", hint);
+        execution_env.push(("COLORFGBG".into(), hint.into()));
+    }
+    if terminal_status_profile == Some(super::terminal_status::Profile::Antigravity) {
+        for (key, value) in [
+            ("AGY_CLI_OSC7501", "on"),
+            ("AGY_CLI_OSC7501_MESSAGES", "brief"),
+        ] {
+            cmd.env(key, value);
+            execution_env.push((key.into(), value.into()));
+        }
+    }
+}
+
+fn create_codex_hook_report_relay(
+    is_codex_session: bool,
+    cmd: &mut CommandBuilder,
+    execution_env: &mut Vec<(String, String)>,
+) -> Option<super::codex_hook_report_relay::CodexHookReportRelay> {
+    if !is_codex_session {
+        return None;
+    }
+    match super::codex_hook_report_relay::CodexHookReportRelay::new() {
+        Ok(relay) => {
+            cmd.env("ORKWORKS_CODEX_SESSION_REPORT_DIR", relay.mailbox_path());
+            execution_env.push((
+                "ORKWORKS_CODEX_SESSION_REPORT_DIR".into(),
+                relay.mailbox_path().to_string_lossy().into_owned(),
+            ));
+            Some(relay)
+        }
+        Err(error) => {
+            tracing::warn!(
+                error = %error,
+                "could not create temporary Codex hook report mailbox; retaining HTTP reporting fallback"
+            );
+            None
+        }
+    }
+}
+
+struct PtyCommandEnvOptions {
+    is_codex_session: bool,
+    terminal_color_mode: Option<super::terminal_color::TerminalColorMode>,
+    terminal_status_profile: Option<super::terminal_status::Profile>,
+    managed_worktree_root: Option<String>,
+    #[cfg(test)]
+    fixture_env: Vec<(String, String)>,
+}
+
+async fn build_pty_command_and_env(
+    state: &Arc<AppState>,
+    id: &str,
+    command: &harness::CommandSpec,
+    options: PtyCommandEnvOptions,
+) -> Result<BuiltPtyCommand, StartupError> {
     #[cfg(windows)]
     let program = {
         let raw = command.program.clone();
@@ -3271,38 +3413,16 @@ async fn run_session_runtime(
     cmd.cwd(&process_cwd);
     #[cfg(not(windows))]
     cmd.cwd(&command.cwd);
-    for (key, value) in std::env::vars() {
-        let replacing_hint = terminal_color_mode.is_some()
-            && (key == "COLORFGBG" || cfg!(windows) && key.eq_ignore_ascii_case("COLORFGBG"));
-        if should_forward_terminal_env(&key) && !replacing_hint {
-            cmd.env(&key, &value);
-            if !key.to_ascii_uppercase().starts_with("ORKWORKS_") {
-                execution_env.push((key, value));
-            }
-        } else {
-            cmd.env_remove(&key);
-        }
-    }
-    for (key, value) in terminal_env_overrides() {
-        cmd.env(&key, &value);
-        execution_env.push((key, value));
-    }
-    if let Some(mode) = terminal_color_mode {
-        let hint = mode.colorfgbg();
-        cmd.env("COLORFGBG", hint);
-        execution_env.push(("COLORFGBG".into(), hint.into()));
-    }
-    if terminal_status_profile == Some(super::terminal_status::Profile::Antigravity) {
-        for (key, value) in [
-            ("AGY_CLI_OSC7501", "on"),
-            ("AGY_CLI_OSC7501_MESSAGES", "brief"),
-        ] {
-            cmd.env(key, value);
-            execution_env.push((key.into(), value.into()));
-        }
-    }
+
+    populate_forwarded_terminal_env(
+        &mut cmd,
+        &mut execution_env,
+        options.terminal_color_mode,
+        options.terminal_status_profile,
+    );
     #[cfg(test)]
-    execution_env.extend(fixture_env);
+    execution_env.extend(options.fixture_env);
+
     let port = match state.bound_port.load(std::sync::atomic::Ordering::Relaxed) {
         0 => None,
         value => Some(value),
@@ -3312,40 +3432,21 @@ async fn run_session_runtime(
     // before the child is spawned rather than ever hand out an empty or
     // predictable token.
     let report_token = new_workflow_report_token().map_err(|error| {
-    tracing::error!(
-        session_id = %id,
-        %error,
-        "failed to generate a workflow-observation reporting capability; aborting session startup"
-    );
-    "failed to generate a secure workflow-observation reporting capability".to_string()
-})?;
-    let codex_hook_report_relay = if is_codex_session {
-        match super::codex_hook_report_relay::CodexHookReportRelay::new() {
-            Ok(relay) => {
-                cmd.env("ORKWORKS_CODEX_SESSION_REPORT_DIR", relay.mailbox_path());
-                execution_env.push((
-                    "ORKWORKS_CODEX_SESSION_REPORT_DIR".into(),
-                    relay.mailbox_path().to_string_lossy().into_owned(),
-                ));
-                Some(relay)
-            }
-            Err(error) => {
-                tracing::warn!(
-                    error = %error,
-                    "could not create temporary Codex hook report mailbox; retaining HTTP reporting fallback"
-                );
-                None
-            }
-        }
-    } else {
-        None
-    };
-    let prompt_generation = super::prompt_authority::registry().generation_for_launch(&id);
+        tracing::error!(
+            session_id = %id,
+            %error,
+            "failed to generate a workflow-observation reporting capability; aborting session startup"
+        );
+        "failed to generate a secure workflow-observation reporting capability".to_string()
+    })?;
+    let codex_hook_report_relay =
+        create_codex_hook_report_relay(options.is_codex_session, &mut cmd, &mut execution_env);
+    let prompt_generation = super::prompt_authority::registry().generation_for_launch(id);
     let prompt_generation_value = prompt_generation
         .as_ref()
         .map(|(_, generation)| generation.as_str());
     for (key, value) in session_env_overrides_with_prompt_generation(
-        &id,
+        id,
         port,
         &report_token,
         prompt_generation_value,
@@ -3353,101 +3454,181 @@ async fn run_session_runtime(
         cmd.env(&key, &value);
         execution_env.push((key, value));
     }
-    if let Some(root) = managed_worktree_root.as_deref() {
+    if let Some(root) = options.managed_worktree_root.as_deref() {
         cmd.env("ORKWORKS_MANAGED_WORKTREE", "1");
         cmd.env("ORKWORKS_MANAGED_WORKTREE_ROOT", root);
         execution_env.push(("ORKWORKS_MANAGED_WORKTREE".into(), "1".into()));
         execution_env.push(("ORKWORKS_MANAGED_WORKTREE_ROOT".into(), root.to_owned()));
     }
 
-    set_workflow_report_token(&id, report_token.clone());
-    let mut native = if let Some(plan) = native_plan {
-        if *kill_rx.borrow() || startup_generation_is_ending(&state, &id, run_generation) {
-            revocation.close();
-            clear_workflow_report_token_if_matches(&id, &report_token);
-            return Err(StartupError::cancelled(
-                "session runtime was replaced before native startup",
-            ));
-        }
-        execution_env.push(("ORKWORKS_CODEX_NATIVE_APPROVAL".into(), "1".into()));
-        let mut owned = match plan.start(&execution_env).await {
-            Ok(owned) => owned,
-            Err(error) => {
-                revocation.close();
-                clear_workflow_report_token_if_matches(&id, &report_token);
-                return Err(StartupError::classified(Code::NativeStartupFailed, error));
-            }
-        };
-        if *kill_rx.borrow() || startup_generation_is_ending(&state, &id, run_generation) {
-            revocation.close();
-            owned.shutdown().await;
-            revocation.close();
-            clear_workflow_report_token_if_matches(&id, &report_token);
-            return Err(StartupError::cancelled(
-                "session runtime was deleted during native startup",
-            ));
-        }
-        cmd = CommandBuilder::new(owned.resolved_executable());
-        cmd.args(owned.tui_args());
+    Ok(BuiltPtyCommand {
+        cmd,
+        execution_env,
+        report_token,
+        codex_hook_report_relay,
+        prompt_generation,
         #[cfg(windows)]
-        cmd.cwd(&process_cwd);
-        #[cfg(not(windows))]
-        cmd.cwd(&command.cwd);
-        cmd.env_clear();
-        for (key, value) in &execution_env {
-            cmd.env(key, value);
-        }
-        let (key, value) = owned.tui_environment();
-        cmd.env(key, value);
-        Some(owned)
-    } else {
-        None
+        process_cwd,
+    })
+}
+
+async fn start_native_codex_for_pty(
+    guard: &StartupGuard,
+    native_plan: Option<super::codex_native::NativeLaunchPlan>,
+    command: &harness::CommandSpec,
+    built: &mut BuiltPtyCommand,
+) -> Result<Option<super::codex_native::OwnedNativeRuntime>, StartupError> {
+    let Some(plan) = native_plan else {
+        return Ok(None);
     };
-    if native.is_some()
-        && (*kill_rx.borrow() || startup_generation_is_ending(&state, &id, run_generation))
+    if guard.is_cancelled() {
+        guard.revocation.close();
+        clear_workflow_report_token_if_matches(&guard.id, &built.report_token);
+        return Err(StartupError::cancelled(
+            "session runtime was replaced before native startup",
+        ));
+    }
+    built
+        .execution_env
+        .push(("ORKWORKS_CODEX_NATIVE_APPROVAL".into(), "1".into()));
+    let mut owned = match plan.start(&built.execution_env).await {
+        Ok(owned) => owned,
+        Err(error) => {
+            guard.revocation.close();
+            clear_workflow_report_token_if_matches(&guard.id, &built.report_token);
+            return Err(StartupError::classified(Code::NativeStartupFailed, error));
+        }
+    };
+    if guard.is_cancelled() {
+        guard.revocation.close();
+        owned.shutdown().await;
+        guard.revocation.close();
+        clear_workflow_report_token_if_matches(&guard.id, &built.report_token);
+        return Err(StartupError::cancelled(
+            "session runtime was deleted during native startup",
+        ));
+    }
+    built.cmd = CommandBuilder::new(owned.resolved_executable());
+    built.cmd.args(owned.tui_args());
+    #[cfg(windows)]
     {
-        revocation.close();
-        stop_native_startup(&mut native).await;
-        clear_workflow_report_token_if_matches(&id, &report_token);
+        let _ = command;
+        built.cmd.cwd(&built.process_cwd);
+    }
+    #[cfg(not(windows))]
+    built.cmd.cwd(&command.cwd);
+    built.cmd.env_clear();
+    for (key, value) in &built.execution_env {
+        built.cmd.env(key, value);
+    }
+    let (key, value) = owned.tui_environment();
+    built.cmd.env(key, value);
+    let mut native = Some(owned);
+    if guard.is_cancelled() {
+        guard
+            .abort_pre_spawn(&mut native, &built.report_token)
+            .await;
         return Err(StartupError::cancelled(
             "session runtime was replaced before native PTY spawn",
         ));
     }
     // Revalidate at the actual native PTY spawn, after every awaited step.
-    if let Some(owned) = native.as_ref() {
-        if let Err(error) = owned.revalidate_tui_executable() {
-            revocation.close();
-            stop_native_startup(&mut native).await;
-            clear_workflow_report_token_if_matches(&id, &report_token);
-            return Err(StartupError::classified(Code::NativeStartupFailed, error));
+    if let Err(error) = native.as_ref().unwrap().revalidate_tui_executable() {
+        guard
+            .abort_pre_spawn(&mut native, &built.report_token)
+            .await;
+        return Err(StartupError::classified(Code::NativeStartupFailed, error));
+    }
+    Ok(native)
+}
+
+fn open_pty_reader(
+    master: &dyn portable_pty::MasterPty,
+    #[cfg(test)] startup_fault: Option<StartupFault>,
+) -> Result<Box<dyn Read + Send>, StartupError> {
+    #[cfg(test)]
+    if startup_fault == Some(StartupFault::TerminalReader) {
+        return Err(StartupError::classified(
+            Code::TerminalIoFailed,
+            std::io::Error::other("secret-token injected reader failure"),
+        ));
+    }
+    master
+        .try_clone_reader()
+        .map_err(|error| StartupError::classified(Code::TerminalIoFailed, error))
+}
+
+fn open_pty_writer(
+    master: &dyn portable_pty::MasterPty,
+    #[cfg(test)] startup_fault: Option<StartupFault>,
+) -> Result<Box<dyn Write + Send>, StartupError> {
+    #[cfg(test)]
+    if startup_fault == Some(StartupFault::TerminalWriter) {
+        return Err(StartupError::classified(
+            Code::TerminalIoFailed,
+            std::io::Error::other("secret-token injected writer failure"),
+        ));
+    }
+    master
+        .take_writer()
+        .map_err(|error| StartupError::classified(Code::TerminalIoFailed, error))
+}
+
+#[cfg(test)]
+fn wrap_test_pty_writer(
+    state: &Arc<AppState>,
+    id: &str,
+    run_generation: RuntimeGeneration,
+    writer: Box<dyn Write + Send>,
+    #[cfg(unix)] managed_replies: Option<&(
+        super::terminal_color::TerminalColorBinding,
+        super::terminal_color_write::NonblockingPty,
+    )>,
+) -> Box<dyn Write + Send> {
+    let fault = {
+        let mut sessions = state.sessions.lock().unwrap();
+        sessions
+            .get_mut(id)
+            .filter(|h| h.runtime.run_generation() == run_generation)
+            .and_then(|h| h.runtime.evaluation_writer_fault.take())
+    };
+    let writer = match fault {
+        Some(fault) => {
+            // portable-pty's writer Drop sends newline/EOF. The test owner
+            // retains it so fault injection cannot terminate the child first.
+            *fault.retained.lock().unwrap() = Some(writer);
+            Box::new(fault.kind) as Box<dyn Write + Send>
         }
+        None => writer,
+    };
+    #[cfg(unix)]
+    if let Some((_, pty)) = managed_replies {
+        return pty.wrap_human_writer(writer);
     }
-    // No await between final qualification/selection and PTY spawn. Scope and
-    // argv are applied together, so asset drift retains the original command.
-    if let Some(scope) = instruction_scope.as_ref() {
-        if *kill_rx.borrow() || startup_generation_is_ending(&state, &id, run_generation) {
-            revocation.close();
-            clear_workflow_report_token_if_matches(&id, &report_token);
-            return Err(StartupError::cancelled(
-                "session runtime was replaced before instruction-scoped spawn",
-            ));
-        }
-        scope.apply(&mut cmd, &command);
-    }
-    #[cfg(all(test, unix))]
-    if let Some(fixture) = instruction_fixture.as_ref() {
-        fixture.capture(&cmd);
-        clear_workflow_report_token_if_matches(&id, &report_token);
-        return Err("instruction fixture stopped at PTY spawn boundary".into());
-    }
-    let mut child = match pair.slave.spawn_command(cmd) {
+    writer
+}
+
+struct SpawnedPtyChild {
+    master: Box<dyn portable_pty::MasterPty + Send>,
+    child: Box<dyn portable_pty::Child + Send + Sync>,
+    reader: Box<dyn Read + Send>,
+    writer: Box<dyn Write + Send>,
+    startup_grace_ends_at: tokio::time::Instant,
+}
+
+async fn spawn_pty_child_and_io(
+    guard: &StartupGuard,
+    pair: portable_pty::PtyPair,
+    built: BuiltPtyCommand,
+    native: &mut Option<super::codex_native::OwnedNativeRuntime>,
+    #[cfg(test)] startup_fault: Option<StartupFault>,
+) -> Result<SpawnedPtyChild, StartupError> {
+    let mut child = match pair.slave.spawn_command(built.cmd) {
         Ok(child) => child,
         Err(error) => {
-            revocation.close();
-            stop_native_startup(&mut native).await;
-            clear_workflow_report_token_if_matches(&id, &report_token);
-            if let Some((_, generation)) = &prompt_generation {
-                super::prompt_authority::registry().remove_if_generation(&id, generation);
+            guard.abort_pre_spawn(native, &built.report_token).await;
+            if let Some((_, generation)) = &built.prompt_generation {
+                super::prompt_authority::registry().remove_if_generation(&guard.id, generation);
             }
             return Err(StartupError::classified(Code::ProcessSpawnFailed, error));
         }
@@ -3456,20 +3637,21 @@ async fn run_session_runtime(
     // the desired "replaced on resume" behavior. It is installed before the
     // spawn so an immediate SessionStart report can authorize native-label
     // enrichment; failed spawns clear only this startup's capability.
-    let owns_spawned_generation = state
+    let owns_spawned_generation = guard
+        .state
         .sessions
         .lock()
         .unwrap()
-        .get_mut(&id)
-        .filter(|handle| handle.runtime.run_generation() == run_generation)
+        .get_mut(&guard.id)
+        .filter(|handle| handle.runtime.run_generation() == guard.run_generation)
         .map(|handle| handle.runtime.mark_startup_spawned())
         .is_some();
     if !owns_spawned_generation {
-        revocation.close();
-        stop_native_startup(&mut native).await;
+        guard.revocation.close();
+        stop_native_startup(native).await;
         let _ = child.kill();
         let _ = child.wait();
-        clear_workflow_report_token_if_matches(&id, &report_token);
+        clear_workflow_report_token_if_matches(&guard.id, &built.report_token);
         return Err(StartupError::cancelled(
             "session runtime was replaced during startup",
         ));
@@ -3478,35 +3660,33 @@ async fn run_session_runtime(
     // the process's live cwd (issue #241) rather than trusting the frozen
     // launch-time cwd forever.
     if let Some(pid) = child.process_id() {
-        state.session_pids.lock().unwrap().insert(id.clone(), pid);
+        guard
+            .state
+            .session_pids
+            .lock()
+            .unwrap()
+            .insert(guard.id.clone(), pid);
     }
     let startup_grace_ends_at = tokio::time::Instant::now() + STARTUP_ATTENTION_GRACE;
     // The PTY has spawned; keep deletion checks ahead of terminal I/O setup.
-    if startup_generation_is_ending(&state, &id, run_generation) {
-        revocation.close();
-        stop_native_startup(&mut native).await;
-        abort_post_spawn_startup(&state, &id, run_generation, child.as_mut());
+    if startup_generation_is_ending(&guard.state, &guard.id, guard.run_generation) {
+        guard.abort_post_spawn(native, child.as_mut()).await;
         return Err(StartupError::cancelled(
             "session runtime was deleted during startup",
         ));
     }
     #[cfg(test)]
-    wait_at_startup_ending_check(&id).await;
+    wait_at_startup_ending_check(&guard.id).await;
 
-    let reader = pair.master.try_clone_reader();
-    #[cfg(test)]
-    let reader = if startup_fault == Some(StartupFault::TerminalReader) {
-        Err(std::io::Error::other("secret-token injected reader failure").into())
-    } else {
-        reader
-    };
-    let mut reader = match reader {
+    let reader = match open_pty_reader(
+        pair.master.as_ref(),
+        #[cfg(test)]
+        startup_fault,
+    ) {
         Ok(reader) => reader,
         Err(error) => {
-            revocation.close();
-            stop_native_startup(&mut native).await;
-            let _ = abort_post_spawn_startup(&state, &id, run_generation, child.as_mut());
-            return Err(StartupError::classified(Code::TerminalIoFailed, error));
+            guard.abort_post_spawn(native, child.as_mut()).await;
+            return Err(error);
         }
     };
     // Placed after the startup gates above (tests park there while possibly
@@ -3515,144 +3695,176 @@ async fn run_session_runtime(
     // banner grace onto the post-spawn horizon loses nothing and keeps
     // banner tolerance covering the full promotion-block window.
     {
-        let mut sessions = state.sessions.lock().unwrap();
-        if let Some(handle) = sessions.get_mut(&id) {
+        let mut sessions = guard.state.sessions.lock().unwrap();
+        if let Some(handle) = sessions.get_mut(&guard.id) {
             align_banner_grace_with_startup(&mut handle.pending_work_signal, startup_grace_ends_at);
         }
     }
-    let writer = pair.master.take_writer();
-    #[cfg(test)]
-    let writer = if startup_fault == Some(StartupFault::TerminalWriter) {
-        Err(std::io::Error::other("secret-token injected writer failure").into())
-    } else {
-        writer
-    };
-    let writer = match writer {
+    let writer = match open_pty_writer(
+        pair.master.as_ref(),
+        #[cfg(test)]
+        startup_fault,
+    ) {
         Ok(writer) => writer,
         Err(error) => {
-            revocation.close();
-            stop_native_startup(&mut native).await;
-            let _ = abort_post_spawn_startup(&state, &id, run_generation, child.as_mut());
-            return Err(StartupError::classified(Code::TerminalIoFailed, error));
+            guard.abort_post_spawn(native, child.as_mut()).await;
+            return Err(error);
         }
     };
     // Publish running only after fallible terminal setup, before any output
     // reader/driver task can classify the first bytes. Pending creation may now
     // treat running as the successful startup boundary.
-    if !set_session_status_for_generation(&state, &id, run_generation, "running").await {
-        revocation.close();
-        stop_native_startup(&mut native).await;
-        let _ = abort_post_spawn_startup(&state, &id, run_generation, child.as_mut());
+    if !set_session_status_for_generation(&guard.state, &guard.id, guard.run_generation, "running")
+        .await
+    {
+        guard.abort_post_spawn(native, child.as_mut()).await;
         return Err(StartupError::cancelled(
             "session runtime was replaced during startup",
         ));
     }
-    #[cfg(test)]
-    let writer = {
-        let fault = {
-            let mut sessions = state.sessions.lock().unwrap();
-            sessions
-                .get_mut(&id)
-                .filter(|h| h.runtime.run_generation() == run_generation)
-                .and_then(|h| h.runtime.evaluation_writer_fault.take())
-        };
-        match fault {
-            Some(fault) => {
-                // portable-pty's writer Drop sends newline/EOF. The test owner
-                // retains it so fault injection cannot terminate the child first.
-                *fault.retained.lock().unwrap() = Some(writer);
-                Box::new(fault.kind) as Box<dyn Write + Send>
-            }
-            None => writer,
+    Ok(SpawnedPtyChild {
+        master: pair.master,
+        child,
+        reader,
+        writer,
+        startup_grace_ends_at,
+    })
+}
+
+#[cfg(unix)]
+enum PtyPollStatus {
+    Ready,
+    Continue,
+    Break,
+}
+
+#[cfg(unix)]
+fn poll_pty_fd(fd: Option<std::os::unix::io::RawFd>, reader_id: &str) -> PtyPollStatus {
+    let Some(fd) = fd else {
+        tracing::warn!(session_id = %reader_id, "PTY reader has no pollable descriptor");
+        return PtyPollStatus::Break;
+    };
+    let mut descriptor = libc::pollfd {
+        fd,
+        events: libc::POLLIN | libc::POLLHUP,
+        revents: 0,
+    };
+    let ready = unsafe { libc::poll(&mut descriptor, 1, 100) };
+    if ready < 0 {
+        let error = std::io::Error::last_os_error();
+        if error.kind() == std::io::ErrorKind::Interrupted {
+            return PtyPollStatus::Continue;
         }
-    };
-    #[cfg(all(test, unix))]
-    let writer = match managed_replies.as_ref() {
-        Some((_, pty)) => pty.wrap_human_writer(writer),
-        None => writer,
-    };
+        tracing::warn!(session_id = %reader_id, error = %error, "PTY poll error");
+        return PtyPollStatus::Break;
+    }
+    if ready == 0 {
+        return PtyPollStatus::Continue;
+    }
+    if descriptor.revents & libc::POLLNVAL != 0 {
+        return PtyPollStatus::Break;
+    }
+    PtyPollStatus::Ready
+}
 
-    let master = Arc::new(Mutex::new(pair.master));
-    let killer = Arc::new(Mutex::new(child.clone_killer()));
+struct PtyReaderHandle {
+    task: tokio::task::JoinHandle<()>,
+    cancel: Arc<AtomicBool>,
+    #[cfg(windows)]
+    thread_state: Arc<Mutex<WindowsReaderThreadState>>,
+}
 
-    let (driver_tx, mut driver_rx) = make_driver_event_channel();
-
-    let reader_id = id.clone();
-    let reader_tx = driver_tx.clone();
-    let reader_cancel = Arc::new(AtomicBool::new(false));
-    let reader_cancel_task = reader_cancel.clone();
-    let reader_thread_state = Arc::new(Mutex::new(WindowsReaderThreadState::default()));
-    let reader_thread_state_task = reader_thread_state.clone();
+struct PtyReaderLoop {
+    reader_id: String,
+    reader: Box<dyn Read + Send>,
+    reader_tx: mpsc::Sender<DriverEvent>,
+    cancel: Arc<AtomicBool>,
+    thread_state: Arc<Mutex<WindowsReaderThreadState>>,
     #[cfg(unix)]
-    let reader_pty_fd = master.lock().unwrap().as_raw_fd();
-    let reader_task = tokio::task::spawn_blocking(move || {
-        reader_thread_started(&reader_thread_state_task);
+    reader_pty_fd: Option<std::os::unix::io::RawFd>,
+    #[cfg(all(test, unix))]
+    managed_read: bool,
+}
+
+impl PtyReaderLoop {
+    fn read_next_chunk(&mut self, buf: &mut [u8]) -> bool {
+        match self.reader.read(buf) {
+            Ok(0) => false,
+            Ok(n) => self
+                .reader_tx
+                .blocking_send(DriverEvent::output(buf[..n].to_vec()))
+                .is_ok(),
+            #[cfg(all(test, unix))]
+            Err(error) if self.managed_read && error.kind() == std::io::ErrorKind::WouldBlock => {
+                true
+            }
+            Err(error) => {
+                if !self.cancel.load(Ordering::Acquire) {
+                    tracing::warn!(session_id = %self.reader_id, error = %error, "PTY read error");
+                }
+                false
+            }
+        }
+    }
+
+    fn run(mut self) {
+        reader_thread_started(&self.thread_state);
         let mut buf = [0u8; 4096];
-        loop {
-            if reader_cancel_task.load(Ordering::Acquire) {
-                break;
-            }
+        while !self.cancel.load(Ordering::Acquire) {
             #[cfg(unix)]
-            {
-                let Some(fd) = reader_pty_fd else {
-                    tracing::warn!(session_id = %reader_id, "PTY reader has no pollable descriptor");
-                    break;
-                };
-                let mut descriptor = libc::pollfd {
-                    fd,
-                    events: libc::POLLIN | libc::POLLHUP,
-                    revents: 0,
-                };
-                let ready = unsafe { libc::poll(&mut descriptor, 1, 100) };
-                if ready < 0 {
-                    let error = std::io::Error::last_os_error();
-                    if error.kind() == std::io::ErrorKind::Interrupted {
-                        continue;
-                    }
-                    tracing::warn!(session_id = %reader_id, error = %error, "PTY poll error");
-                    break;
-                }
-                if ready == 0 {
-                    continue;
-                }
-                if descriptor.revents & libc::POLLNVAL != 0 {
-                    break;
-                }
+            match poll_pty_fd(self.reader_pty_fd, &self.reader_id) {
+                PtyPollStatus::Ready => {}
+                PtyPollStatus::Continue => continue,
+                PtyPollStatus::Break => break,
             }
-            match reader.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => {
-                    if reader_tx
-                        .blocking_send(DriverEvent::output(buf[..n].to_vec()))
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-                #[cfg(all(test, unix))]
-                Err(error) if managed_read && error.kind() == std::io::ErrorKind::WouldBlock => {
-                    continue
-                }
-                Err(e) => {
-                    if !reader_cancel_task.load(Ordering::Acquire) {
-                        tracing::warn!(session_id = %reader_id, error = %e, "PTY read error");
-                    }
-                    break;
-                }
+            if !self.read_next_chunk(&mut buf) {
+                break;
             }
         }
         #[cfg(all(test, unix))]
-        if managed_read {
-            reader_cancel_task.store(true, Ordering::Release);
+        if self.managed_read {
+            self.cancel.store(true, Ordering::Release);
         }
-        let _ = reader_tx.blocking_send(DriverEvent::ReaderClosed);
-        reader_thread_finished(&reader_thread_state_task);
-    });
+        let _ = self.reader_tx.blocking_send(DriverEvent::ReaderClosed);
+        reader_thread_finished(&self.thread_state);
+    }
+}
 
-    let mut report_guard = waiter::DriverGuard(waiter.as_ref().map(waiter::Waiter::revoker));
-    let (child_exit_tx, mut child_exit_rx) = make_child_exit_channel();
-    #[cfg(all(test, unix))]
-    let child_exit_signal = managed_child_exited.clone();
+fn spawn_pty_reader_task(
+    reader_id: String,
+    reader: Box<dyn Read + Send>,
+    reader_tx: mpsc::Sender<DriverEvent>,
+    #[cfg(unix)] reader_pty_fd: Option<std::os::unix::io::RawFd>,
+    #[cfg(all(test, unix))] managed_read: bool,
+) -> PtyReaderHandle {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let thread_state = Arc::new(Mutex::new(WindowsReaderThreadState::default()));
+    let reader_loop = PtyReaderLoop {
+        reader_id,
+        reader,
+        reader_tx,
+        cancel: cancel.clone(),
+        thread_state: thread_state.clone(),
+        #[cfg(unix)]
+        reader_pty_fd,
+        #[cfg(all(test, unix))]
+        managed_read,
+    };
+    let task = tokio::task::spawn_blocking(move || reader_loop.run());
+    PtyReaderHandle {
+        task,
+        cancel,
+        #[cfg(windows)]
+        thread_state,
+    }
+}
+
+fn spawn_child_exit_waiter(
+    waiter: Option<waiter::Waiter>,
+    mut child: Box<dyn portable_pty::Child + Send + Sync>,
+    #[cfg(all(test, unix))] child_exit_signal: Option<Arc<AtomicBool>>,
+) -> tokio::sync::mpsc::UnboundedReceiver<ChildExitResult> {
+    let (child_exit_tx, child_exit_rx) = make_child_exit_channel();
     tokio::task::spawn_blocking(move || {
         waiter::wait_and_deliver(
             waiter,
@@ -3667,14 +3879,21 @@ async fn run_session_runtime(
             },
         );
     });
+    child_exit_rx
+}
 
+fn spawn_output_persist_writer(
+    state: Arc<AppState>,
+    id: String,
+) -> (
+    mpsc::Sender<Vec<crate::metadata::TerminalOutputRecord>>,
+    tokio::task::JoinHandle<()>,
+) {
     let (persist_tx, mut persist_rx) = make_persist_channel();
-    let persist_state = state.clone();
-    let persist_id = id.clone();
     let persist_writer = tokio::spawn(async move {
         while let Some(lines) = persist_rx.recv().await {
-            let st = persist_state.clone();
-            let i = persist_id.clone();
+            let st = state.clone();
+            let i = id.clone();
             let _ = tokio::task::spawn_blocking(move || {
                 crate::session_application::SessionApplication::new(st)
                     .append_terminal_output_batch(&i, &lines);
@@ -3682,13 +3901,21 @@ async fn run_session_runtime(
             .await;
         }
     });
+    (persist_tx, persist_writer)
+}
 
-    let native_observer = native.map(|owned| {
+fn start_native_observer_control(
+    state: &Arc<AppState>,
+    id: &str,
+    run_generation: RuntimeGeneration,
+    native: Option<super::codex_native::OwnedNativeRuntime>,
+) -> Option<NativeObserverControl> {
+    native.map(|owned| {
         if let Some(handle) = state
             .sessions
             .lock()
             .unwrap()
-            .get_mut(&id)
+            .get_mut(id)
             .filter(|h| h.runtime.run_generation() == run_generation)
         {
             handle.runtime.native_approval = Some(
@@ -3699,716 +3926,1213 @@ async fn run_session_runtime(
                 tracker.diagnostic = handle.runtime.native_diagnostic.clone();
             }
         }
-        NativeObserverControl::start(state.clone(), id.clone(), run_generation, owned)
-    });
-    #[cfg(test)]
-    let diagnostic_cleanup_tx = {
-        let mut sessions = state.sessions.lock().unwrap();
-        let handle = sessions.get_mut(&id).expect("installed runtime");
-        if handle.runtime.native_diagnostic.is_some() {
-            let (tx, rx) = tokio::sync::watch::channel(false);
-            handle.runtime.diagnostic_cleanup = Some(rx);
-            Some(tx)
-        } else {
-            None
+        NativeObserverControl::start(state.clone(), id.to_string(), run_generation, owned)
+    })
+}
+
+#[cfg(test)]
+fn install_diagnostic_cleanup_channel(
+    state: &Arc<AppState>,
+    id: &str,
+) -> Option<tokio::sync::watch::Sender<bool>> {
+    let mut sessions = state.sessions.lock().unwrap();
+    let handle = sessions.get_mut(id).expect("installed runtime");
+    if handle.runtime.native_diagnostic.is_some() {
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        handle.runtime.diagnostic_cleanup = Some(rx);
+        Some(tx)
+    } else {
+        None
+    }
+}
+
+fn init_initial_editor(
+    state: &Arc<AppState>,
+    id: &str,
+    run_generation: RuntimeGeneration,
+    startup_grace_ends_at: tokio::time::Instant,
+    initial_prompt: Option<String>,
+    editor_config: (bool, Option<String>),
+    pending_commands: &mut VecDeque<RuntimeCommand>,
+) -> Option<InitialEditorPrompt> {
+    let prompt = initial_prompt?;
+    let (has_initial_editor, initial_editor_harness) = editor_config;
+    if !has_initial_editor {
+        pending_commands.push_front(initial_prompt_command(&prompt));
+        return None;
+    }
+    // Startup output is not evidence of submitted work. Arm a
+    // fresh signal only after the final Enter is accepted.
+    if let Some(handle) = state
+        .sessions
+        .lock()
+        .unwrap()
+        .get_mut(id)
+        .filter(|handle| handle.runtime.run_generation() == run_generation)
+    {
+        handle.pending_work_signal = None;
+    }
+    let mut editor = InitialEditorPrompt::new(
+        prompt,
+        tokio::time::Instant::now(),
+        startup_grace_ends_at,
+        initial_editor_paste_settle(initial_editor_harness.as_deref()),
+    );
+    if initial_editor_harness.as_deref() == Some("claude-code") {
+        editor = editor.with_trust_prompt_hold();
+    }
+    Some(editor)
+}
+
+struct OutputSessionUpdate {
+    promoted_working: bool,
+    output_recency_to_persist: Option<String>,
+    output_flush_delay: Option<std::time::Duration>,
+    output_recency_target: Option<crate::session_application::OutputRecencyTarget>,
+}
+
+fn classify_driver_exit_outcome(
+    exit: ChildExitResult,
+    initial_prompt_failed: bool,
+    native_server_failed: bool,
+    kill_requested: bool,
+) -> (Option<(&'static str, String)>, &'static str) {
+    let failure = match exit {
+        Err(error) => Some(("pty_wait_failed", error)),
+        Ok(_) if initial_prompt_failed => Some((
+            "initial_prompt_delivery_failed",
+            "Could not deliver the initial prompt to the terminal".into(),
+        )),
+        Ok(_) if native_server_failed => Some((
+            "codex_native_server_exited",
+            "Codex app-server exited unexpectedly".into(),
+        )),
+        Ok(status) if !kill_requested && !status.success() => {
+            Some(("pty_child_exit_failed", status.to_string()))
         }
+        Ok(_) => None,
     };
-    let driver_state = state.clone();
-    let driver_id = id.clone();
-    let driver_output_tx = output_tx.clone();
-    let driver_killer = killer.clone();
-    let driver_task = tokio::spawn(async move {
-        let terminate_child = || {
-            if let Some(owner) = &report_guard.0 {
-                owner.close();
-            }
-            let _ = driver_killer.lock().unwrap().kill();
+    let status = if failure.is_some() {
+        "error"
+    } else if kill_requested {
+        "killed"
+    } else {
+        "ended"
+    };
+    (failure, status)
+}
+
+struct SessionDriver {
+    state: Arc<AppState>,
+    id: String,
+    run_generation: RuntimeGeneration,
+    startup_grace_ends_at: tokio::time::Instant,
+    output_tx: broadcast::Sender<RuntimeEvent>,
+    master: Arc<Mutex<Box<dyn portable_pty::MasterPty + Send>>>,
+    killer: Arc<Mutex<Box<dyn portable_pty::ChildKiller + Send + Sync>>>,
+    report_guard: waiter::DriverGuard,
+    revocation: crate::taskmaster::publication_lifecycle::TaskRevocationGuard,
+    #[cfg(test)]
+    driver_release: Option<Arc<tokio::sync::Notify>>,
+    #[cfg(test)]
+    diagnostic_cleanup_tx: Option<tokio::sync::watch::Sender<bool>>,
+    native_observer: Option<NativeObserverControl>,
+    native_failure_handled: bool,
+    native_server_failed: bool,
+    initial_prompt_failed: bool,
+    codex_hook_report_relay: Option<super::codex_hook_report_relay::CodexHookReportRelay>,
+    report_token: String,
+    codex_report_interval: super::codex_hook_report_relay::MailboxPoller,
+    writer: Option<Box<dyn Write + Send>>,
+    pending_write: Option<PendingPtyWrite>,
+    #[cfg(all(test, unix))]
+    managed_replies: Option<(
+        super::terminal_color::TerminalColorBinding,
+        super::terminal_color_write::NonblockingPty,
+    )>,
+    #[cfg(all(test, unix))]
+    managed_child_exited: Option<Arc<AtomicBool>>,
+    #[cfg(all(test, unix))]
+    color_reply_queue: super::terminal_color_write::ColorReplyQueue,
+    pending_commands: VecDeque<RuntimeCommand>,
+    persist_buffer: Vec<u8>,
+    pending_utf8: Vec<u8>,
+    terminal_status_reader: Option<super::terminal_status::Reader>,
+    pending_persist_batches: VecDeque<Vec<crate::metadata::TerminalOutputRecord>>,
+    kill_requested: bool,
+    reader_closed: bool,
+    reader_drain_finished: bool,
+    reader_drain_deadline: Option<tokio::time::Instant>,
+    child_exit: Option<ChildExitResult>,
+    initial_editor: Option<InitialEditorPrompt>,
+    control_rx: mpsc::Receiver<RuntimeCommand>,
+    kill_rx: tokio::sync::watch::Receiver<bool>,
+    exit_observed_tx: Option<tokio::sync::mpsc::UnboundedSender<()>>,
+    driver_rx: mpsc::Receiver<DriverEvent>,
+    child_exit_rx: tokio::sync::mpsc::UnboundedReceiver<ChildExitResult>,
+    persist_tx: mpsc::Sender<Vec<crate::metadata::TerminalOutputRecord>>,
+    persist_writer: tokio::task::JoinHandle<()>,
+    reader_handle: PtyReaderHandle,
+}
+
+impl SessionDriver {
+    fn terminate_child(&self) {
+        if let Some(owner) = &self.report_guard.0 {
+            owner.close();
+        }
+        let _ = self.killer.lock().unwrap().kill();
+    }
+
+    fn request_kill(&mut self) {
+        self.kill_requested = true;
+        if let Some(write) = &self.pending_write {
+            write.cancel();
+        }
+        self.revocation.close();
+        self.terminate_child();
+    }
+
+    fn drain_rejected_commands(&mut self) {
+        while let Some(command) = self.pending_commands.pop_front() {
+            reject_runtime_command(command);
+        }
+        self.control_rx.close();
+        while let Ok(command) = self.control_rx.try_recv() {
+            reject_runtime_command(command);
+        }
+        if let Some(write) = &self.pending_write {
+            write.cancel();
+        }
+    }
+
+    fn next_pending_command(&mut self) -> Option<RuntimeCommand> {
+        let Some(initial) = self
+            .initial_editor
+            .as_mut()
+            .filter(|initial| initial.pending())
+        else {
+            return self.pending_commands.pop_front();
         };
+        // Resize/kill are control operations, not prompt text.
+        // They must remain responsive even if earlier input is
+        // waiting for the editor to become ready.
+        if let Some(index) = self
+            .pending_commands
+            .iter()
+            .position(|command| !matches!(command, RuntimeCommand::Input { .. }))
+        {
+            self.pending_commands.remove(index)
+        } else {
+            initial.next_command(tokio::time::Instant::now(), !self.driver_rx.is_empty())
+        }
+    }
+
+    fn dispatch_runtime_command(&mut self, command: RuntimeCommand) -> bool {
+        match command {
+            RuntimeCommand::Input { data, accepted } => {
+                self.pending_write = Some(PendingPtyWrite::start(
+                    self.writer
+                        .take()
+                        .expect("idle PTY writer must be available"),
+                    data,
+                    accepted,
+                    self.kill_rx.clone(),
+                ));
+                false
+            }
+            RuntimeCommand::Resize {
+                rows,
+                cols,
+                accepted,
+            } => {
+                let resize_result = self
+                    .master
+                    .lock()
+                    .unwrap()
+                    .resize(PtySize {
+                        rows,
+                        cols,
+                        pixel_width: 0,
+                        pixel_height: 0,
+                    })
+                    .map_err(|_| ());
+                let result = resize_result.map(|()| {
+                    apply_runtime_size_to_state(&self.state, &self.id, rows, cols);
+                    schedule_terminal_size_persist(&self.state, &self.id, rows, cols)
+                });
+                if let Some(accepted) = accepted {
+                    let _ = accepted.send(result);
+                }
+                true
+            }
+            #[cfg(test)]
+            RuntimeCommand::Kill => {
+                self.kill_requested = true;
+                self.revocation.close();
+                self.terminate_child();
+                true
+            }
+        }
+    }
+
+    fn poll_pending_kill_and_commands(&mut self) -> bool {
+        // Observe stop before dispatching another ordered command, even
+        // when write completion and the watch notification become ready
+        // together. No queued input may start after stopping is requested.
+        if self.child_exit.is_none() && !self.kill_requested && *self.kill_rx.borrow() {
+            self.request_kill();
+        }
+        if self.child_exit.is_none() && self.kill_requested {
+            self.drain_rejected_commands();
+            return false;
+        }
+        if self.pending_write.is_some() || self.child_exit.is_some() {
+            return false;
+        }
+        match self.next_pending_command() {
+            Some(command) => self.dispatch_runtime_command(command),
+            None => false,
+        }
+    }
+
+    #[cfg(all(test, unix))]
+    fn is_idle_for_managed_color_reply(&self) -> bool {
+        !self.kill_requested
+            && self.child_exit.is_none()
+            && !self.reader_closed
+            && !self.reader_drain_finished
+            && self.pending_write.is_none()
+            && self.pending_commands.is_empty()
+            && self.control_rx.is_empty()
+            && self.driver_rx.is_empty()
+            && self.initial_editor.is_none()
+    }
+
+    #[cfg(all(test, unix))]
+    fn try_dispatch_managed_color_reply(&mut self) -> bool {
+        if !self.is_idle_for_managed_color_reply() {
+            return false;
+        }
+        let Some((binding, writer)) = self.managed_replies.as_mut() else {
+            return false;
+        };
+        let Some((deadline, query)) = self.color_reply_queue.take(std::time::Instant::now()) else {
+            return false;
+        };
+        if let Some(reply) =
+            super::terminal_color_write::FixedColorReply::for_query(*binding, query)
+        {
+            writer.try_reply(&reply, || {
+                self.control_rx.is_empty()
+                    && self.driver_rx.is_empty()
+                    && can_dispatch_color_reply(
+                        &self.state,
+                        &self.id,
+                        self.run_generation,
+                        &self.kill_rx,
+                        &self.reader_handle.cancel,
+                        self.managed_child_exited.as_deref(),
+                    )
+                    && std::time::Instant::now() < deadline
+            });
+        }
+        true
+    }
+
+    fn initial_editor_deadline(&self) -> Option<tokio::time::Instant> {
+        self.initial_editor
+            .as_ref()
+            .filter(|initial| {
+                self.driver_rx.is_empty() || tokio::time::Instant::now() >= initial.timeout
+            })
+            .and_then(InitialEditorPrompt::deadline)
+    }
+
+    fn can_receive_control_command(&self) -> bool {
+        if self.pending_write.is_some() || self.kill_requested || self.child_exit.is_some() {
+            return false;
+        }
+        if self.pending_commands.is_empty() {
+            return true;
+        }
+        self.initial_editor
+            .as_ref()
+            .is_some_and(InitialEditorPrompt::pending)
+            && self.pending_commands.len() < CONTROL_CHANNEL_CAPACITY
+    }
+
+    fn is_live_without_kill(&self) -> bool {
+        !self.kill_requested && !*self.kill_rx.borrow() && self.child_exit.is_none()
+    }
+
+    fn handle_native_observer_failure(&mut self) {
+        self.native_failure_handled = true;
+        self.native_server_failed = matches!(
+            *self
+                .native_observer
+                .as_mut()
+                .expect("native owner")
+                .failed
+                .borrow_and_update(),
+            Some(NativeObserverFailure::ServerExited)
+        );
+        self.kill_requested = true;
+        self.revocation.close();
+        self.terminate_child();
+    }
+
+    async fn handle_pending_write_result(
+        &mut self,
+        result: Result<(Box<dyn Write + Send>, PtyWriteOutcome), tokio::task::JoinError>,
+    ) {
+        self.pending_write = None;
+        let Ok((returned_writer, _outcome)) = result else {
+            let error = result.err().unwrap();
+            if self.child_exit.is_none() {
+                tracing::warn!(session_id = %self.id, %error, "PTY writer task failed");
+                self.kill_requested = true;
+                self.revocation.close();
+                self.terminate_child();
+            }
+            return;
+        };
+        // Application-retained reporting is a separate integration.
+        self.writer = Some(returned_writer);
+        if let Some(initial) = &mut self.initial_editor {
+            if !initial.write_completed(tokio::time::Instant::now()) && self.is_live_without_kill()
+            {
+                self.initial_prompt_failed = true;
+                self.kill_requested = true;
+                self.revocation.close();
+                self.terminate_child();
+            }
+        }
+        if self
+            .initial_editor
+            .as_ref()
+            .is_none_or(|initial| initial.pending())
+        {
+            return;
+        }
+        let initial = self
+            .initial_editor
+            .take()
+            .expect("completed initial prompt");
+        if self.is_live_without_kill() {
+            let state = self.state.clone();
+            let id = self.id.clone();
+            let run_generation = self.run_generation;
+            let startup_grace_ends_at = self.startup_grace_ends_at;
+            let now = tokio::time::Instant::now();
+            let _ = tokio::task::spawn_blocking(move || {
+                complete_initial_editor_prompt(
+                    &state,
+                    &id,
+                    run_generation,
+                    initial,
+                    now,
+                    startup_grace_ends_at,
+                );
+            })
+            .await;
+        }
+    }
+
+    async fn handle_codex_mailbox_tick(&mut self) {
+        let owns_live_runtime = self
+            .state
+            .sessions
+            .lock()
+            .unwrap()
+            .get(&self.id)
+            .is_some_and(|handle| {
+                handle.runtime.run_generation() == self.run_generation
+                    && handle.info.lifecycle == "alive"
+                    && handle.info.lifecycle_phase == "active"
+            });
+        if !owns_live_runtime {
+            return;
+        }
+        let Some(relay) = self.codex_hook_report_relay.as_ref() else {
+            return;
+        };
+        let outcome = relay
+            .consume_ready(
+                self.state.clone(),
+                &self.id,
+                &self.report_token,
+                self.run_generation,
+            )
+            .await;
+        self.codex_report_interval.pass_completed(relay);
+        if outcome.reports_consumed > 0 {
+            tracing::debug!(
+                reports_consumed = outcome.reports_consumed,
+                reports_accepted = outcome.reports_accepted,
+                "processed Codex hook report mailbox"
+            );
+        }
+    }
+
+    fn handle_kill_watch_change(
+        &mut self,
+        kill_change: Result<(), tokio::sync::watch::error::RecvError>,
+    ) -> bool {
+        match kill_change {
+            Ok(()) if *self.kill_rx.borrow() => {
+                self.request_kill();
+                true
+            }
+            Ok(()) => true,
+            Err(_) => {
+                self.revocation.close();
+                false
+            }
+        }
+    }
+
+    fn handle_child_exit(&mut self, exit: Option<ChildExitResult>) {
+        self.revocation.close();
+        self.child_exit = Some(
+            exit.unwrap_or_else(|| Err("child wait task ended without an exit result".into())),
+        );
+        if let Some(handle) = self.state.sessions.lock().unwrap().get_mut(&self.id) {
+            handle.runtime.resize_closed = true;
+        }
+        self.drain_rejected_commands();
+        if !self.reader_closed {
+            self.reader_drain_deadline =
+                Some(tokio::time::Instant::now() + READER_EXIT_DRAIN_GRACE);
+        }
+        if let Some(tx) = self.exit_observed_tx.take() {
+            let _ = tx.send(());
+        }
+    }
+
+    fn handle_persist_reserve(
+        &mut self,
+        reserve: Result<
+            mpsc::OwnedPermit<Vec<crate::metadata::TerminalOutputRecord>>,
+            mpsc::error::SendError<()>,
+        >,
+    ) {
+        match reserve {
+            Ok(permit) => {
+                permit.send(
+                    self.pending_persist_batches
+                        .pop_front()
+                        .expect("pending persist batches should exist when reserve branch runs"),
+                );
+            }
+            Err(_) => {
+                self.pending_persist_batches.clear();
+            }
+        }
+    }
+
+    fn handle_reader_drain_timeout(&mut self) {
+        // Descendants can inherit the PTY slave and keep the reader
+        // open after the direct child exits. Close the receiver to
+        // stop admitting new output, then drain what was already
+        // queued before finalizing so the lifecycle remains bounded.
+        self.driver_rx.close();
+        self.reader_handle.cancel.store(true, Ordering::Release);
+        self.reader_drain_finished = true;
+        self.reader_drain_deadline = None;
+    }
+
+    fn apply_output_to_session_state(
+        &self,
+        data: &[u8],
+        text: &str,
+        stripped: &str,
+        raw_persist_lines: &[crate::metadata::TerminalOutputRecord],
+        output_at: Option<String>,
+    ) -> OutputSessionUpdate {
+        let mut update = OutputSessionUpdate {
+            promoted_working: false,
+            output_recency_to_persist: None,
+            output_flush_delay: None,
+            output_recency_target: None,
+        };
+        let mut sessions = self.state.sessions.lock().unwrap();
+        let Some(handle) = sessions
+            .get_mut(&self.id)
+            .filter(|handle| handle.runtime.run_generation() == self.run_generation)
+        else {
+            return update;
+        };
+        if let Some(output_at) = output_at {
+            let output_persist_at = tokio::time::Instant::now();
+            handle.info.last_output_at = Some(output_at.clone());
+            self.state.updates.output_changed();
+            if handle.runtime.output_recency_reader.is_some() {
+                update.output_recency_to_persist = handle
+                    .runtime
+                    .record_output_recency(output_at, output_persist_at);
+                update.output_flush_delay = handle
+                    .runtime
+                    .schedule_output_recency_flush(output_persist_at);
+                if update.output_recency_to_persist.is_some() || update.output_flush_delay.is_some()
+                {
+                    update.output_recency_target = handle.runtime.output_recency_target(&self.id);
+                }
+            }
+        }
+        // ADR 0065: reassemble hard-wrapped rows before they enter the shared
+        // buffer, so every consumer of `output_buffer` sees logical lines.
+        // Physical rows still reach the append-only terminal history below.
+        let reassembled = reassemble_peon_records(
+            &mut handle.runtime.pending_wrap_prefix,
+            raw_persist_lines,
+            handle.runtime.last_cols,
+        );
+        for line in reassembled {
+            handle.runtime.peon_output_revision = handle.output_buffer.push(line);
+        }
+        // Deliberately physical: `output_lines_seen` counts persisted rows,
+        // not the fewer logical lines pushed into `output_buffer` above
+        // (ADR 0065 Consequences).
+        handle
+            .capacity
+            .record_output(raw_persist_lines.len() as u64, text.len() as u64);
+        handle.scan_buf.push_str(text);
+        const MAX_SCAN: usize = 8192;
+        peon::truncate_usage_scan_buffer(&mut handle.scan_buf, MAX_SCAN);
+        let has_qualifying_work_signal = consume_pending_work_signal(
+            &mut handle.pending_work_signal,
+            stripped,
+            tokio::time::Instant::now(),
+        );
+        if should_infer_working(
+            &handle.info.lifecycle,
+            has_qualifying_work_signal,
+            handle.active_work_hook || handle.runtime.terminal_status_active,
+            self.startup_grace_ends_at,
+        ) {
+            update.promoted_working = true;
+        }
+        let cursor = handle.runtime.replay.push(data.to_vec());
+        let _ = handle.runtime.output_tx.send(RuntimeEvent::Output {
+            cursor,
+            chunk: data.to_vec(),
+        });
+        update
+    }
+
+    fn schedule_output_recency_persist(&self, update: OutputSessionUpdate) {
+        let Some(target) = update.output_recency_target else {
+            return;
+        };
+        let state = self.state.clone();
+        if let Some(timestamp) = update.output_recency_to_persist {
+            tokio::task::spawn_blocking(move || {
+                crate::session_application::SessionApplication::new(state)
+                    .persist_output_recency(target, timestamp);
+            });
+        } else if let Some(delay) = update.output_flush_delay {
+            tokio::spawn(async move {
+                tokio::time::sleep(delay).await;
+                tokio::task::spawn_blocking(move || {
+                    persist_pending_output_recency(&state, target);
+                });
+            });
+        }
+    }
+
+    async fn apply_terminal_statuses(&mut self, data: &[u8]) {
+        let Some(reader) = &mut self.terminal_status_reader else {
+            return;
+        };
+        let statuses: Vec<_> = reader.feed(data).into_iter().collect();
+        if statuses.is_empty() {
+            return;
+        }
+        let state = self.state.clone();
+        let id = self.id.clone();
+        let run_generation = self.run_generation;
+        let _ = tokio::task::spawn_blocking(move || {
+            let app = crate::session_application::SessionApplication::new(state);
+            for status in statuses {
+                app.apply_terminal_status(&id, run_generation, status);
+            }
+        })
+        .await;
+    }
+
+    async fn persist_output_side_effects(
+        &mut self,
+        raw_persist_lines: Vec<crate::metadata::TerminalOutputRecord>,
+        promoted_working: bool,
+    ) {
+        if self.state.peon.config.enabled {
+            self.state
+                .peon
+                .last_output
+                .write()
+                .unwrap()
+                .insert(self.id.clone(), tokio::time::Instant::now());
+            self.state
+                .peon
+                .last_inference
+                .write()
+                .unwrap()
+                .remove(&self.id);
+        }
+        // Harness reports remain authoritative. This is only a fallback for
+        // agents that print a conventional plan path without sending an
+        // explicit planPath report.
+        if let Some(plan_path) = raw_persist_lines
+            .iter()
+            .find_map(|line| plan_handoff::printed_plan_path(line.text()))
+        {
+            let state = self.state.clone();
+            let id = self.id.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                crate::session_application::SessionApplication::new(state)
+                    .persist_printed_plan_fallback(&id, &plan_path);
+            })
+            .await;
+        }
+        if promoted_working {
+            let state = self.state.clone();
+            let id = self.id.clone();
+            let run_generation = self.run_generation;
+            let _ = tokio::task::spawn_blocking(move || {
+                crate::session_application::SessionApplication::new(state)
+                    .persist_process_transition(
+                        &id,
+                        Some(run_generation),
+                        ProcessTransition::CommittedWorking,
+                    );
+            })
+            .await;
+        }
+        if !raw_persist_lines.is_empty() {
+            match self.persist_tx.try_send(raw_persist_lines) {
+                Ok(()) => {}
+                Err(tokio::sync::mpsc::error::TrySendError::Full(lines)) => {
+                    self.pending_persist_batches.push_back(lines);
+                }
+                Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {}
+            }
+        }
+    }
+
+    async fn handle_driver_output(&mut self, output: DriverOutput) {
+        let data = output.data;
+        #[cfg(all(test, unix))]
+        if self.managed_replies.is_some() {
+            self.color_reply_queue
+                .observe(&data, output.read_at, std::time::Instant::now());
+        }
+        self.apply_terminal_statuses(&data).await;
+        if let Some(initial) = &mut self.initial_editor {
+            initial.observe_output(&data, tokio::time::Instant::now());
+        }
+        let text = decode_output_chunk(&mut self.pending_utf8, &data);
+        let stripped = peon::strip_ansi(&text);
+        let raw_persist_lines = drain_persist_records(&mut self.persist_buffer, &data);
+        let output_at = output_recency_timestamp(&data, crate::workspace_runtime::iso_now());
+        let update = self.apply_output_to_session_state(
+            &data,
+            &text,
+            &stripped,
+            &raw_persist_lines,
+            output_at,
+        );
+        let promoted_working = update.promoted_working;
+        self.schedule_output_recency_persist(update);
+        self.persist_output_side_effects(raw_persist_lines, promoted_working)
+            .await;
+    }
+
+    async fn handle_driver_event(&mut self, event: DriverEvent) {
+        match event {
+            DriverEvent::Output(output) => self.handle_driver_output(output).await,
+            DriverEvent::ReaderClosed => {
+                self.reader_closed = true;
+                self.reader_drain_finished = true;
+                self.reader_drain_deadline = None;
+                #[cfg(all(test, unix))]
+                if self.managed_replies.take().is_some() {
+                    self.color_reply_queue = Default::default();
+                }
+            }
+        }
+    }
+
+    async fn await_reader_shutdown(reader_handle: PtyReaderHandle, id: &str, reader_closed: bool) {
+        #[cfg(unix)]
+        {
+            let _ = reader_closed;
+            if let Err(error) = reader_handle.task.await {
+                tracing::warn!(session_id = %id, %error, "PTY reader task failed to join");
+            }
+        }
+        #[cfg(windows)]
+        {
+            let _ = reader_closed;
+            let cancel_deadline = tokio::time::Instant::now() + WINDOWS_READER_CANCEL_GRACE;
+            let mut last_cancel_error = None;
+            while !reader_handle.thread_state.lock().unwrap().finished
+                && tokio::time::Instant::now() < cancel_deadline
+            {
+                if let Some(error) = cancel_synchronous_reader(&reader_handle.thread_state) {
+                    last_cancel_error = Some(error);
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            if reader_handle.thread_state.lock().unwrap().finished {
+                if let Err(error) = reader_handle.task.await {
+                    tracing::warn!(session_id = %id, %error, "PTY reader task failed to join");
+                }
+            } else {
+                tracing::error!(
+                    session_id = %id,
+                    cancel_error = ?last_cancel_error,
+                    "Windows PTY reader did not stop within its cancellation grace"
+                );
+                drop(reader_handle.task);
+            }
+        }
+        #[cfg(all(not(unix), not(windows)))]
+        if reader_closed {
+            if let Err(error) = reader_handle.task.await {
+                tracing::warn!(session_id = %id, %error, "PTY reader task failed to join");
+            }
+        }
+    }
+
+    fn flush_trailing_persist_buffer(
+        state: &Arc<AppState>,
+        id: &str,
+        persist_buffer: &[u8],
+        final_persist_batches: &mut VecDeque<Vec<crate::metadata::TerminalOutputRecord>>,
+    ) {
+        if persist_buffer.is_empty() {
+            return;
+        }
+        let trailing = crate::metadata::TerminalOutputRecord::raw(
+            String::from_utf8_lossy(persist_buffer).into_owned(),
+            "",
+        );
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            if let Some(handle) = sessions.get_mut(id) {
+                let reassembled = reassemble_peon_records(
+                    &mut handle.runtime.pending_wrap_prefix,
+                    std::slice::from_ref(&trailing),
+                    handle.runtime.last_cols,
+                );
+                for line in reassembled {
+                    handle.runtime.peon_output_revision = handle.output_buffer.push(line);
+                }
+                // The bytes were already counted when their PTY read chunks
+                // updated `scan_buf`; finalization adds only the newly
+                // persisted physical row.
+                handle.capacity.record_output(1, 0);
+            }
+        }
+        final_persist_batches.push_back(vec![trailing]);
+    }
+
+    async fn finalize_exit(mut self) {
+        self.driver_rx.close();
+        self.reader_handle.cancel.store(true, Ordering::Release);
+        Self::await_reader_shutdown(self.reader_handle, &self.id, self.reader_closed).await;
+        if let Some(observer) = self.native_observer.as_mut() {
+            self.native_server_failed |=
+                observer.shutdown().await == Some(NativeObserverFailure::ServerExited);
+        }
+        let exit = self
+            .child_exit
+            .take()
+            .expect("child exit should be present");
+        let _ = drain_codex_reports_before_exit(
+            self.state.clone(),
+            self.codex_hook_report_relay.as_ref(),
+            &self.id,
+            &self.report_token,
+            self.run_generation,
+        )
+        .await;
+
+        let mut final_persist_batches = std::mem::take(&mut self.pending_persist_batches);
+        Self::flush_trailing_persist_buffer(
+            &self.state,
+            &self.id,
+            &self.persist_buffer,
+            &mut final_persist_batches,
+        );
+
+        let (failure, status) = classify_driver_exit_outcome(
+            exit,
+            self.initial_prompt_failed,
+            self.native_server_failed,
+            self.kill_requested,
+        );
+        if !handle_runtime_exit(&self.state, &self.id, self.run_generation, status).await {
+            drop(self.persist_tx);
+            return;
+        }
+        self.report_guard.0.take();
+        let event = match failure {
+            Some((code, message)) => RuntimeEvent::Error {
+                code: code.into(),
+                message,
+            },
+            None => RuntimeEvent::Ended {
+                status: status.into(),
+            },
+        };
+        let _ = self.output_tx.send(event);
+
+        let trim_state = self.state;
+        let trim_id = self.id;
+        let persist_tx = self.persist_tx;
+        let persist_writer = self.persist_writer;
         #[cfg(test)]
-        if let Some(release) = driver_release {
+        let diagnostic_cleanup_tx = self.diagnostic_cleanup_tx;
+        tokio::spawn(async move {
+            while let Some(lines) = final_persist_batches.pop_front() {
+                let _ = persist_tx.send(lines).await;
+            }
+            drop(persist_tx);
+            let _ = persist_writer.await;
+            let _ = tokio::task::spawn_blocking(move || {
+                crate::session_application::SessionApplication::new(trim_state)
+                    .trim_terminal_output(&trim_id);
+            })
+            .await;
+            #[cfg(test)]
+            if let Some(tx) = diagnostic_cleanup_tx {
+                tx.send_replace(true);
+            }
+        });
+    }
+
+    async fn run(mut self) {
+        #[cfg(test)]
+        if let Some(release) = self.driver_release.take() {
             tokio::time::timeout(std::time::Duration::from_secs(15), release.notified())
                 .await
                 .expect("test must release the PTY driver");
         }
-        let mut native_observer = native_observer;
-        let mut native_failure_handled = false;
-        let mut native_server_failed = false;
-        let mut initial_prompt_failed = false;
-        let codex_hook_report_relay = codex_hook_report_relay;
-        let report_token_for_driver = report_token.clone();
-        let mut codex_report_interval =
-            super::codex_hook_report_relay::MailboxPoller::new(codex_hook_report_relay.as_ref());
-        let mut writer = Some(writer);
-        let mut pending_write: Option<PendingPtyWrite> = None;
-        #[cfg(all(test, unix))]
-        let mut color_reply_queue = super::terminal_color_write::ColorReplyQueue::default();
-        let mut pending_commands = VecDeque::from(pending_commands);
-        let mut persist_buffer: Vec<u8> = Vec::new();
-        let mut pending_utf8: Vec<u8> = Vec::new();
-        let mut terminal_status_reader =
-            terminal_status_profile.map(super::terminal_status::Reader::new);
-        let mut pending_persist_batches: VecDeque<Vec<crate::metadata::TerminalOutputRecord>> =
-            VecDeque::new();
-        let mut kill_requested = false;
-        let mut reader_closed = false;
-        let mut reader_drain_finished = false;
-        let mut reader_drain_deadline = None;
-        let mut child_exit: Option<ChildExitResult> = None;
-
-        let mut initial_editor = None;
-        if let Some(prompt) = initial_prompt {
-            if has_initial_editor {
-                // Startup output is not evidence of submitted work. Arm a
-                // fresh signal only after the final Enter is accepted.
-                if let Some(handle) = driver_state
-                    .sessions
-                    .lock()
-                    .unwrap()
-                    .get_mut(&driver_id)
-                    .filter(|handle| handle.runtime.run_generation() == run_generation)
-                {
-                    handle.pending_work_signal = None;
-                }
-                let mut editor = InitialEditorPrompt::new(
-                    prompt,
-                    tokio::time::Instant::now(),
-                    startup_grace_ends_at,
-                    initial_editor_paste_settle(initial_editor_harness.as_deref()),
-                );
-                if initial_editor_harness.as_deref() == Some("claude-code") {
-                    editor = editor.with_trust_prompt_hold();
-                }
-                initial_editor = Some(editor);
-            } else {
-                pending_commands.push_front(initial_prompt_command(&prompt));
-            }
-        }
 
         loop {
-            // Observe stop before dispatching another ordered command, even
-            // when write completion and the watch notification become ready
-            // together. No queued input may start after stopping is requested.
-            if child_exit.is_none() && !kill_requested && *kill_rx.borrow() {
-                kill_requested = true;
-                if let Some(write) = &pending_write {
-                    write.cancel();
-                }
-                revocation.close();
-                terminate_child();
-            }
-            if child_exit.is_none() && kill_requested {
-                while let Some(command) = pending_commands.pop_front() {
-                    reject_runtime_command(command);
-                }
-                control_rx.close();
-                while let Ok(command) = control_rx.try_recv() {
-                    reject_runtime_command(command);
-                }
-                if let Some(write) = &pending_write {
-                    write.cancel();
-                }
-            } else if pending_write.is_none() && child_exit.is_none() {
-                let command = if let Some(initial) =
-                    initial_editor.as_mut().filter(|initial| initial.pending())
-                {
-                    // Resize/kill are control operations, not prompt text.
-                    // They must remain responsive even if earlier input is
-                    // waiting for the editor to become ready.
-                    if let Some(index) = pending_commands
-                        .iter()
-                        .position(|command| !matches!(command, RuntimeCommand::Input { .. }))
-                    {
-                        pending_commands.remove(index)
-                    } else {
-                        initial.next_command(tokio::time::Instant::now(), !driver_rx.is_empty())
-                    }
-                } else {
-                    pending_commands.pop_front()
-                };
-                if let Some(command) = command {
-                    match command {
-                        RuntimeCommand::Input { data, accepted } => {
-                            pending_write = Some(PendingPtyWrite::start(
-                                writer.take().expect("idle PTY writer must be available"),
-                                data,
-                                accepted,
-                                kill_rx.clone(),
-                            ));
-                        }
-                        RuntimeCommand::Resize {
-                            rows,
-                            cols,
-                            accepted,
-                        } => {
-                            let resize_result = master
-                                .lock()
-                                .unwrap()
-                                .resize(PtySize {
-                                    rows,
-                                    cols,
-                                    pixel_width: 0,
-                                    pixel_height: 0,
-                                })
-                                .map_err(|_| ());
-                            let result = resize_result.map(|()| {
-                                apply_runtime_size_to_state(&driver_state, &driver_id, rows, cols);
-                                schedule_terminal_size_persist(
-                                    &driver_state,
-                                    &driver_id,
-                                    rows,
-                                    cols,
-                                )
-                            });
-                            if let Some(accepted) = accepted {
-                                let _ = accepted.send(result);
-                            }
-                            continue;
-                        }
-                        #[cfg(test)]
-                        RuntimeCommand::Kill => {
-                            kill_requested = true;
-                            revocation.close();
-                            terminate_child();
-                            continue;
-                        }
-                    }
-                }
+            if self.poll_pending_kill_and_commands() {
+                continue;
             }
             #[cfg(all(test, unix))]
-            if !kill_requested
-                && child_exit.is_none()
-                && !reader_closed
-                && !reader_drain_finished
-                && pending_write.is_none()
-                && pending_commands.is_empty()
-                && control_rx.is_empty()
-                && driver_rx.is_empty()
-                && initial_editor.is_none()
-            {
-                if let Some((binding, writer)) = managed_replies.as_mut() {
-                    if let Some((deadline, query)) =
-                        color_reply_queue.take(std::time::Instant::now())
-                    {
-                        if let Some(reply) =
-                            super::terminal_color_write::FixedColorReply::for_query(*binding, query)
-                        {
-                            writer.try_reply(&reply, || {
-                                control_rx.is_empty()
-                                    && driver_rx.is_empty()
-                                    && can_dispatch_color_reply(
-                                        &driver_state,
-                                        &driver_id,
-                                        run_generation,
-                                        &kill_rx,
-                                        &reader_cancel,
-                                        managed_child_exited.as_deref(),
-                                    )
-                                    && std::time::Instant::now() < deadline
-                            });
-                        }
-                        continue;
-                    }
-                }
+            if self.try_dispatch_managed_color_reply() {
+                continue;
             }
-            let initial_deadline = initial_editor
-                .as_ref()
-                .filter(|initial| {
-                    driver_rx.is_empty() || tokio::time::Instant::now() >= initial.timeout
-                })
-                .and_then(InitialEditorPrompt::deadline);
+            let initial_deadline = self.initial_editor_deadline();
+            let wait_initial = initial_deadline.is_some()
+                && self.pending_write.is_none()
+                && !self.kill_requested
+                && self.child_exit.is_none();
+            let can_receive_control = self.can_receive_control_command();
+            let can_receive_driver = should_receive_driver_events(
+                self.pending_persist_batches.len(),
+                self.child_exit.is_some(),
+                self.reader_drain_finished,
+            );
             tokio::select! {
-                _ = tokio::time::sleep_until(initial_deadline.unwrap_or_else(tokio::time::Instant::now)), if initial_deadline.is_some() && pending_write.is_none() && !kill_requested && child_exit.is_none() => {}
-                _ = async { native_observer.as_mut().expect("native owner").failed.changed().await }, if native_observer.is_some() && !native_failure_handled => {
-                    native_failure_handled = true;
-                    native_server_failed = matches!(
-                        *native_observer.as_mut().expect("native owner").failed.borrow_and_update(),
-                        Some(NativeObserverFailure::ServerExited)
-                    );
-                    kill_requested = true;
-                    revocation.close();
-                    terminate_child();
+                _ = tokio::time::sleep_until(initial_deadline.unwrap_or_else(tokio::time::Instant::now)), if wait_initial => {}
+                _ = async { self.native_observer.as_mut().expect("native owner").failed.changed().await }, if self.native_observer.is_some() && !self.native_failure_handled => {
+                    self.handle_native_observer_failure();
                 }
-                result = async { pending_write.as_mut().expect("pending write").finish_join().await }, if pending_write.is_some() => {
-                    pending_write = None;
-                    match result {
-                        Ok((returned_writer, _outcome)) => {
-                            // Application-retained reporting is a separate integration.
-                            writer = Some(returned_writer);
-                            if let Some(initial) = &mut initial_editor {
-                                if !initial.write_completed(tokio::time::Instant::now())
-                                    && !kill_requested && !*kill_rx.borrow() && child_exit.is_none()
-                                {
-                                    initial_prompt_failed = true;
-                                    kill_requested = true;
-                                    revocation.close();
-                                    terminate_child();
-                                }
-                            }
-                            if initial_editor.as_ref().is_some_and(|initial| !initial.pending()) {
-                                let initial = initial_editor.take().expect("completed initial prompt");
-                                if !kill_requested && !*kill_rx.borrow() && child_exit.is_none() {
-                                    let state = driver_state.clone();
-                                    let id = driver_id.clone();
-                                    let now = tokio::time::Instant::now();
-                                    let _ = tokio::task::spawn_blocking(move || {
-                                        complete_initial_editor_prompt(
-                                            &state,
-                                            &id,
-                                            run_generation,
-                                            initial,
-                                            now,
-                                            startup_grace_ends_at,
-                                        );
-                                    })
-                                    .await;
-                                }
-                            }
-                        }
-                        Err(error) => {
-                            if child_exit.is_none() {
-                                tracing::warn!(session_id = %driver_id, %error, "PTY writer task failed");
-                                kill_requested = true;
-                                revocation.close();
-                                terminate_child();
-                            }
-                        }
+                result = async { self.pending_write.as_mut().expect("pending write").finish_join().await }, if self.pending_write.is_some() => {
+                    self.handle_pending_write_result(result).await;
+                }
+                _ = self.codex_report_interval.tick(), if self.codex_hook_report_relay.is_some() => {
+                    self.handle_codex_mailbox_tick().await;
+                }
+                kill_change = self.kill_rx.changed(), if self.child_exit.is_none() => {
+                    if !self.handle_kill_watch_change(kill_change) {
+                        break;
                     }
                 }
-                _ = codex_report_interval.tick(), if codex_hook_report_relay.is_some() => {
-                    let owns_live_runtime = driver_state
-                        .sessions
-                        .lock()
-                        .unwrap()
-                        .get(&driver_id)
-                        .is_some_and(|handle| {
-                            handle.runtime.run_generation() == run_generation
-                                && handle.info.lifecycle == "alive"
-                                && handle.info.lifecycle_phase == "active"
-                        });
-                    if owns_live_runtime {
-                        if let Some(relay) = codex_hook_report_relay.as_ref() {
-                        let outcome = relay
-                            .consume_ready(
-                                driver_state.clone(),
-                                &driver_id,
-                                &report_token_for_driver,
-                                run_generation,
-                            )
-                            .await;
-                        codex_report_interval.pass_completed(relay);
-                        if outcome.reports_consumed > 0 {
-                            tracing::debug!(
-                                reports_consumed = outcome.reports_consumed,
-                                reports_accepted = outcome.reports_accepted,
-                                "processed Codex hook report mailbox"
-                            );
-                        }
-                        }
-                    }
+                exit = self.child_exit_rx.recv(), if self.child_exit.is_none() => {
+                    self.handle_child_exit(exit);
                 }
-                kill_change = kill_rx.changed(), if child_exit.is_none() => {
-                    match kill_change {
-                        Ok(()) if *kill_rx.borrow() => {
-                            kill_requested = true;
-                            if let Some(write) = &pending_write { write.cancel(); }
-                            revocation.close();
-                            terminate_child();
-                        }
-                        Ok(()) => {}
-                        Err(_) => { revocation.close(); break; },
-                    }
+                reserve = self.persist_tx.clone().reserve_owned(), if !self.pending_persist_batches.is_empty() => {
+                    self.handle_persist_reserve(reserve);
                 }
-                exit = child_exit_rx.recv(), if child_exit.is_none() => {
-                    revocation.close();
-                    child_exit = Some(exit.unwrap_or_else(|| Err("child wait task ended without an exit result".into())));
-                    if let Some(handle) = driver_state
-                        .sessions
-                        .lock()
-                        .unwrap()
-                        .get_mut(&driver_id)
-                    {
-                        handle.runtime.resize_closed = true;
-                    }
-                    while let Some(command) = pending_commands.pop_front() {
-                        reject_runtime_command(command);
-                    }
-                    control_rx.close();
-                    while let Ok(command) = control_rx.try_recv() {
-                        reject_runtime_command(command);
-                    }
-                    if let Some(write) = &pending_write {
-                        write.cancel();
-                    }
-                    if !reader_closed {
-                        reader_drain_deadline = Some(
-                            tokio::time::Instant::now() + READER_EXIT_DRAIN_GRACE,
-                        );
-                    }
-                    if let Some(tx) = exit_observed_tx.take() {
-                        let _ = tx.send(());
-                    }
-                }
-                reserve = persist_tx.clone().reserve_owned(), if !pending_persist_batches.is_empty() => {
-                    match reserve {
-                        Ok(permit) => {
-                            permit.send(
-                                pending_persist_batches
-                                    .pop_front()
-                                    .expect("pending persist batches should exist when reserve branch runs"),
-                            );
-                        }
-                        Err(_) => {
-                            pending_persist_batches.clear();
-                        }
-                    }
-                }
-                _ = tokio::time::sleep_until(reader_drain_deadline.unwrap_or_else(|| {
+                _ = tokio::time::sleep_until(self.reader_drain_deadline.unwrap_or_else(|| {
                     tokio::time::Instant::now() + READER_EXIT_DRAIN_GRACE
-                })), if reader_drain_deadline.is_some() => {
-                    // Descendants can inherit the PTY slave and keep the reader
-                    // open after the direct child exits. Close the receiver to
-                    // stop admitting new output, then drain what was already
-                    // queued before finalizing so the lifecycle remains bounded.
-                    driver_rx.close();
-                    reader_cancel.store(true, Ordering::Release);
-                    reader_drain_finished = true;
-                    reader_drain_deadline = None;
+                })), if self.reader_drain_deadline.is_some() => {
+                    self.handle_reader_drain_timeout();
                 }
-                Some(command) = control_rx.recv(), if pending_write.is_none() && (pending_commands.is_empty() || (initial_editor.as_ref().is_some_and(InitialEditorPrompt::pending) && pending_commands.len() < CONTROL_CHANNEL_CAPACITY)) && !kill_requested && child_exit.is_none() => {
-                    pending_commands.push_back(command);
+                Some(command) = self.control_rx.recv(), if can_receive_control => {
+                    self.pending_commands.push_back(command);
                 }
-                Some(event) = driver_rx.recv(), if should_receive_driver_events(
-                    pending_persist_batches.len(),
-                    child_exit.is_some(),
-                    reader_drain_finished,
-                ) => {
-                    match event {
-                        DriverEvent::Output(output) => {
-                            let data = output.data;
-                            #[cfg(all(test, unix))]
-                            if managed_replies.is_some() {
-                                color_reply_queue.observe(&data, output.read_at, std::time::Instant::now());
-                            }
-                            if let Some(reader) = &mut terminal_status_reader {
-                                let statuses: Vec<_> = reader.feed(&data).into_iter().collect();
-                                if !statuses.is_empty() {
-                                    let state = driver_state.clone();
-                                    let id = driver_id.clone();
-                                    let _ = tokio::task::spawn_blocking(move || {
-                                        let app = crate::session_application::SessionApplication::new(
-                                            state,
-                                        );
-                                        for status in statuses {
-                                            app.apply_terminal_status(&id, run_generation, status);
-                                        }
-                                    })
-                                    .await;
-                                }
-                            }
-                            if let Some(initial) = &mut initial_editor {
-                                initial.observe_output(&data, tokio::time::Instant::now());
-                            }
-                            let text = decode_output_chunk(&mut pending_utf8, &data);
-                            let stripped = peon::strip_ansi(&text);
-                            let raw_persist_lines = drain_persist_records(&mut persist_buffer, &data);
-                            let output_at = output_recency_timestamp(
-                                &data,
-                                crate::workspace_runtime::iso_now(),
-                            );
-
-                            let mut promoted_working = false;
-                            let mut output_recency_to_persist = None;
-                            let mut output_flush_delay = None;
-                            let mut output_recency_target = None;
-                            {
-                                let mut sessions = driver_state.sessions.lock().unwrap();
-                                if let Some(handle) = sessions.get_mut(&driver_id)
-                                    .filter(|handle| handle.runtime.run_generation() == run_generation)
-                                {
-                                    if let Some(output_at) = output_at {
-                                        let output_persist_at = tokio::time::Instant::now();
-                                        handle.info.last_output_at = Some(output_at.clone());
-                                        driver_state.updates.output_changed();
-                                        if handle.runtime.output_recency_reader.is_some() {
-                                            output_recency_to_persist = handle
-                                                .runtime
-                                                .record_output_recency(output_at, output_persist_at);
-                                            output_flush_delay = handle
-                                                .runtime
-                                                .schedule_output_recency_flush(output_persist_at);
-                                            if output_recency_to_persist.is_some() || output_flush_delay.is_some() {
-                                                output_recency_target = handle.runtime.output_recency_target(&driver_id);
-                                            }
-                                        }
-                                    }
-                                    // ADR 0065: reassemble hard-wrapped rows
-                                    // before they enter the shared buffer,
-                                    // so every consumer of
-                                    // `output_buffer` sees logical lines.
-                                    // Physical rows still reach the
-                                    // append-only terminal history below.
-                                    let reassembled = reassemble_peon_records(
-                                        &mut handle.runtime.pending_wrap_prefix,
-                                        &raw_persist_lines,
-                                        handle.runtime.last_cols,
-                                    );
-                                    for line in reassembled {
-                                        handle.runtime.peon_output_revision =
-                                            handle.output_buffer.push(line);
-                                    }
-                                    // Deliberately physical: `output_lines_seen` counts
-                                    // persisted rows, not the fewer logical lines pushed
-                                    // into `output_buffer` above (ADR 0065 Consequences).
-                                    handle
-                                        .capacity
-                                        .record_output(raw_persist_lines.len() as u64, text.len() as u64);
-                                    handle.scan_buf.push_str(&text);
-                                    const MAX_SCAN: usize = 8192;
-                                    peon::truncate_usage_scan_buffer(&mut handle.scan_buf, MAX_SCAN);
-                                    let has_qualifying_work_signal = consume_pending_work_signal(
-                                        &mut handle.pending_work_signal,
-                                        &stripped,
-                                        tokio::time::Instant::now(),
-                                    );
-                                    if should_infer_working(
-                                        &handle.info.lifecycle,
-                                        has_qualifying_work_signal,
-                                        handle.active_work_hook || handle.runtime.terminal_status_active,
-                                        startup_grace_ends_at,
-                                    ) {
-                                        promoted_working = true;
-                                    }
-                                    let cursor = handle.runtime.replay.push(data.clone());
-                                    let _ = handle.runtime.output_tx.send(RuntimeEvent::Output { cursor, chunk: data.clone() });
-                                }
-                            }
-
-                            if let Some(target) = output_recency_target {
-                                let state = driver_state.clone();
-                                if let Some(timestamp) = output_recency_to_persist {
-                                    tokio::task::spawn_blocking(move || {
-                                        crate::session_application::SessionApplication::new(state)
-                                            .persist_output_recency(target, timestamp);
-                                    });
-                                } else if let Some(delay) = output_flush_delay {
-                                    tokio::spawn(async move {
-                                        tokio::time::sleep(delay).await;
-                                        tokio::task::spawn_blocking(move || {
-                                            persist_pending_output_recency(&state, target);
-                                        });
-                                    });
-                                }
-                            }
-
-                            if driver_state.peon.config.enabled {
-                                driver_state.peon.last_output.write().unwrap()
-                                    .insert(driver_id.clone(), tokio::time::Instant::now());
-                                driver_state.peon.last_inference.write().unwrap().remove(&driver_id);
-                            }
-
-                            // Harness reports remain authoritative. This is only a
-                            // fallback for agents that print a conventional plan path
-                            // without sending an explicit planPath report.
-                            if let Some(plan_path) = raw_persist_lines
-                                .iter()
-                                .find_map(|line| plan_handoff::printed_plan_path(line.text()))
-                            {
-                                let state = driver_state.clone();
-                                let id = driver_id.clone();
-                                let _ = tokio::task::spawn_blocking(move || {
-                                    crate::session_application::SessionApplication::new(state)
-                                        .persist_printed_plan_fallback(&id, &plan_path);
-                                })
-                                .await;
-                            }
-
-                            if promoted_working {
-                                let state = driver_state.clone();
-                                let id = driver_id.clone();
-                                let _ = tokio::task::spawn_blocking(move || {
-                                    crate::session_application::SessionApplication::new(state)
-                                        .persist_process_transition(
-                                            &id,
-                                            Some(run_generation),
-                                            ProcessTransition::CommittedWorking,
-                                        );
-                                })
-                                .await;
-                            }
-
-                            if !raw_persist_lines.is_empty() {
-                                match persist_tx.try_send(raw_persist_lines) {
-                                    Ok(()) => {}
-                                    Err(tokio::sync::mpsc::error::TrySendError::Full(lines)) => {
-                                        pending_persist_batches.push_back(lines);
-                                    }
-                                    Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {}
-                                }
-                            }
-                        }
-                        DriverEvent::ReaderClosed => {
-                            reader_closed = true;
-                            reader_drain_finished = true;
-                            reader_drain_deadline = None;
-                            #[cfg(all(test, unix))]
-                            if managed_replies.take().is_some() {
-                                color_reply_queue = Default::default();
-                            }
-                        }
-                    }
-
+                Some(event) = self.driver_rx.recv(), if can_receive_driver => {
+                    self.handle_driver_event(event).await;
                 }
-                else => { revocation.close(); break; },
-            }
-
-            if should_finalize_driver_exit(
-                child_exit.as_ref(),
-                reader_drain_finished,
-                !driver_rx.is_empty(),
-            ) {
-                driver_rx.close();
-                reader_cancel.store(true, Ordering::Release);
-                #[cfg(unix)]
-                if let Err(error) = reader_task.await {
-                    tracing::warn!(session_id = %driver_id, %error, "PTY reader task failed to join");
-                }
-                #[cfg(windows)]
-                {
-                    let cancel_deadline = tokio::time::Instant::now() + WINDOWS_READER_CANCEL_GRACE;
-                    let mut last_cancel_error = None;
-                    while !reader_thread_state.lock().unwrap().finished
-                        && tokio::time::Instant::now() < cancel_deadline
-                    {
-                        if let Some(error) = cancel_synchronous_reader(&reader_thread_state) {
-                            last_cancel_error = Some(error);
-                        }
-                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-                    }
-                    if reader_thread_state.lock().unwrap().finished {
-                        if let Err(error) = reader_task.await {
-                            tracing::warn!(session_id = %driver_id, %error, "PTY reader task failed to join");
-                        }
-                    } else {
-                        tracing::error!(
-                            session_id = %driver_id,
-                            cancel_error = ?last_cancel_error,
-                            "Windows PTY reader did not stop within its cancellation grace"
-                        );
-                        drop(reader_task);
-                    }
-                }
-                #[cfg(all(not(unix), not(windows)))]
-                if reader_closed {
-                    if let Err(error) = reader_task.await {
-                        tracing::warn!(session_id = %driver_id, %error, "PTY reader task failed to join");
-                    }
-                }
-                if let Some(observer) = native_observer.as_mut() {
-                    native_server_failed |=
-                        observer.shutdown().await == Some(NativeObserverFailure::ServerExited);
-                }
-                let exit = child_exit.take().expect("child exit should be present");
-                let _ = drain_codex_reports_before_exit(
-                    driver_state.clone(),
-                    codex_hook_report_relay.as_ref(),
-                    &driver_id,
-                    &report_token_for_driver,
-                    run_generation,
-                )
-                .await;
-
-                let mut final_persist_batches = pending_persist_batches;
-                if !persist_buffer.is_empty() {
-                    let trailing = crate::metadata::TerminalOutputRecord::raw(
-                        String::from_utf8_lossy(&persist_buffer).into_owned(),
-                        "",
-                    );
-                    let mut sessions = driver_state.sessions.lock().unwrap();
-                    if let Some(handle) = sessions.get_mut(&driver_id) {
-                        let reassembled = reassemble_peon_records(
-                            &mut handle.runtime.pending_wrap_prefix,
-                            std::slice::from_ref(&trailing),
-                            handle.runtime.last_cols,
-                        );
-                        for line in reassembled {
-                            handle.runtime.peon_output_revision = handle.output_buffer.push(line);
-                        }
-                        // The bytes were already counted when their PTY read
-                        // chunks updated `scan_buf`; finalization adds only
-                        // the newly persisted physical row.
-                        handle.capacity.record_output(1, 0);
-                    }
-                    drop(sessions);
-                    final_persist_batches.push_back(vec![trailing]);
-                }
-
-                let failure = match exit {
-                    Err(error) => Some(("pty_wait_failed", error)),
-                    Ok(_) if initial_prompt_failed => Some((
-                        "initial_prompt_delivery_failed",
-                        "Could not deliver the initial prompt to the terminal".into(),
-                    )),
-                    Ok(_) if native_server_failed => Some((
-                        "codex_native_server_exited",
-                        "Codex app-server exited unexpectedly".into(),
-                    )),
-                    Ok(status) if !kill_requested && !status.success() => {
-                        Some(("pty_child_exit_failed", status.to_string()))
-                    }
-                    Ok(_) => None,
-                };
-                let status = if failure.is_some() {
-                    "error"
-                } else if kill_requested {
-                    "killed"
-                } else {
-                    "ended"
-                };
-                if !handle_runtime_exit(&driver_state, &driver_id, run_generation, status).await {
-                    drop(persist_tx);
+                else => {
+                    self.revocation.close();
                     break;
                 }
-                report_guard.0.take();
-                let event = match failure {
-                    Some((code, message)) => RuntimeEvent::Error {
-                        code: code.into(),
-                        message,
-                    },
-                    None => RuntimeEvent::Ended {
-                        status: status.into(),
-                    },
-                };
-                let _ = driver_output_tx.send(event);
-
-                let trim_state = driver_state.clone();
-                let trim_id = driver_id.clone();
-                tokio::spawn(async move {
-                    while let Some(lines) = final_persist_batches.pop_front() {
-                        let _ = persist_tx.send(lines).await;
-                    }
-                    drop(persist_tx);
-                    let _ = persist_writer.await;
-                    let _ = tokio::task::spawn_blocking(move || {
-                        crate::session_application::SessionApplication::new(trim_state)
-                            .trim_terminal_output(&trim_id);
-                    })
-                    .await;
-                    #[cfg(test)]
-                    if let Some(tx) = diagnostic_cleanup_tx {
-                        tx.send_replace(true);
-                    }
-                });
+            }
+            if should_finalize_driver_exit(
+                self.child_exit.as_ref(),
+                self.reader_drain_finished,
+                !self.driver_rx.is_empty(),
+            ) {
+                self.finalize_exit().await;
                 break;
             }
         }
-    });
+    }
+}
+
+fn apply_instruction_scope_before_spawn(
+    guard: &StartupGuard,
+    instruction_scope: Option<&super::worktree_instructions::PreparedScope>,
+    built: &mut BuiltPtyCommand,
+    command: &harness::CommandSpec,
+    #[cfg(all(test, unix))] instruction_fixture: Option<
+        &Arc<super::worktree_instructions::testing::RuntimeFixture>,
+    >,
+) -> Result<(), StartupError> {
+    // No await between final qualification/selection and PTY spawn. Scope and
+    // argv are applied together, so asset drift retains the original command.
+    if let Some(scope) = instruction_scope {
+        if guard.is_cancelled() {
+            guard.revocation.close();
+            clear_workflow_report_token_if_matches(&guard.id, &built.report_token);
+            return Err(StartupError::cancelled(
+                "session runtime was replaced before instruction-scoped spawn",
+            ));
+        }
+        scope.apply(&mut built.cmd, command);
+    }
+    #[cfg(all(test, unix))]
+    if let Some(fixture) = instruction_fixture {
+        fixture.capture(&built.cmd);
+        clear_workflow_report_token_if_matches(&guard.id, &built.report_token);
+        return Err("instruction fixture stopped at PTY spawn boundary".into());
+    }
+    Ok(())
+}
+
+async fn run_session_runtime(
+    state: Arc<AppState>,
+    mut launch: SessionRuntimeLaunch,
+    extras: RuntimeStartExtras,
+    captured: Option<RuntimeStartup>,
+) -> Result<(), StartupError> {
+    let startup = captured.ok_or_else(|| "session runtime handle is not installed".to_string())?;
+    let guard = StartupGuard {
+        state: state.clone(),
+        id: launch.id.clone(),
+        run_generation: startup.run_generation,
+        kill_rx: launch.kill_rx,
+        revocation: startup.revocation,
+    };
+    guard.check_cancelled("session runtime was deleted during startup")?;
+
+    let terminal_status_profile = prepare_terminal_status_profile(
+        startup.is_codex_session,
+        startup.terminal_status_request,
+        &mut launch.command,
+        #[cfg(test)]
+        startup.terminal_status_fixture,
+    )
+    .await;
+    let instruction_scope = prepare_instruction_scope(
+        startup.worktree_instruction_request,
+        #[cfg(all(test, unix))]
+        startup.instruction_fixture.as_ref(),
+    )
+    .await?;
+    let native_selection = resolve_native_launch_plan(
+        startup.is_codex_session,
+        &launch.command,
+        &state.integration_probe_cache,
+        #[cfg(test)]
+        extras.native_fixture,
+    )
+    .await?;
+    guard.check_cancelled("session runtime was deleted during startup")?;
+
+    isolate_codex_launch_if_needed(
+        &guard,
+        startup.is_codex_session,
+        native_selection.plan.is_some(),
+        &mut launch.command,
+    )
+    .await?;
+    let (initial_size, pending_commands) = capture_startup_runtime_state(
+        &state,
+        &launch.id,
+        &mut launch.control_rx,
+        launch.initial_size,
+    )
+    .await;
+    guard.check_cancelled("session runtime was deleted during startup")?;
+    install_terminal_status_profile(&guard, terminal_status_profile)?;
+
+    let pair = open_startup_pty(
+        initial_size,
+        #[cfg(test)]
+        startup.startup_fault,
+    )?;
+    #[cfg(all(test, unix))]
+    let managed_color = prepare_managed_color_replies(startup.terminal_color, pair.master.as_ref());
+
+    let mut built = build_pty_command_and_env(
+        &state,
+        &launch.id,
+        &launch.command,
+        PtyCommandEnvOptions {
+            is_codex_session: startup.is_codex_session,
+            terminal_color_mode: startup.terminal_color.map(|color| color.mode),
+            terminal_status_profile,
+            managed_worktree_root: startup.managed_worktree_root,
+            #[cfg(test)]
+            fixture_env: native_selection.fixture_env,
+        },
+    )
+    .await?;
+    set_workflow_report_token(&launch.id, built.report_token.clone());
+
+    let mut native =
+        start_native_codex_for_pty(&guard, native_selection.plan, &launch.command, &mut built)
+            .await?;
+    apply_instruction_scope_before_spawn(
+        &guard,
+        instruction_scope.as_ref(),
+        &mut built,
+        &launch.command,
+        #[cfg(all(test, unix))]
+        startup.instruction_fixture.as_ref(),
+    )?;
+    let report_token = built.report_token.clone();
+    let codex_hook_report_relay = built.codex_hook_report_relay.take();
+    let spawned = spawn_pty_child_and_io(
+        &guard,
+        pair,
+        built,
+        &mut native,
+        #[cfg(test)]
+        startup.startup_fault,
+    )
+    .await?;
+
+    #[cfg(test)]
+    let writer = wrap_test_pty_writer(
+        &state,
+        &launch.id,
+        startup.run_generation,
+        spawned.writer,
+        #[cfg(unix)]
+        managed_color.replies.as_ref(),
+    );
+    #[cfg(not(test))]
+    let writer = spawned.writer;
+
+    let master = Arc::new(Mutex::new(spawned.master));
+    let killer = Arc::new(Mutex::new(spawned.child.clone_killer()));
+    let (driver_tx, driver_rx) = make_driver_event_channel();
+    #[cfg(unix)]
+    let reader_pty_fd = master.lock().unwrap().as_raw_fd();
+    let reader_handle = spawn_pty_reader_task(
+        launch.id.clone(),
+        spawned.reader,
+        driver_tx,
+        #[cfg(unix)]
+        reader_pty_fd,
+        #[cfg(all(test, unix))]
+        managed_color.replies.is_some(),
+    );
+    let report_guard = waiter::DriverGuard(startup.waiter.as_ref().map(waiter::Waiter::revoker));
+    let child_exit_rx = spawn_child_exit_waiter(
+        startup.waiter,
+        spawned.child,
+        #[cfg(all(test, unix))]
+        managed_color.child_exited.clone(),
+    );
+    let (persist_tx, persist_writer) =
+        spawn_output_persist_writer(state.clone(), launch.id.clone());
+    let native_observer =
+        start_native_observer_control(&state, &launch.id, startup.run_generation, native);
+    #[cfg(test)]
+    let diagnostic_cleanup_tx = install_diagnostic_cleanup_channel(&state, &launch.id);
+
+    let mut pending_commands = VecDeque::from(pending_commands);
+    let initial_editor = init_initial_editor(
+        &state,
+        &launch.id,
+        startup.run_generation,
+        spawned.startup_grace_ends_at,
+        launch.initial_prompt,
+        (startup.has_initial_editor, startup.initial_editor_harness),
+        &mut pending_commands,
+    );
+    let codex_report_interval =
+        super::codex_hook_report_relay::MailboxPoller::new(codex_hook_report_relay.as_ref());
+
+    let driver = SessionDriver {
+        state: state.clone(),
+        id: launch.id.clone(),
+        run_generation: startup.run_generation,
+        startup_grace_ends_at: spawned.startup_grace_ends_at,
+        output_tx: launch.output_tx,
+        master,
+        killer,
+        report_guard,
+        revocation: guard.revocation,
+        #[cfg(test)]
+        driver_release: startup.driver_release,
+        #[cfg(test)]
+        diagnostic_cleanup_tx,
+        native_observer,
+        native_failure_handled: false,
+        native_server_failed: false,
+        initial_prompt_failed: false,
+        codex_hook_report_relay,
+        report_token,
+        codex_report_interval,
+        writer: Some(writer),
+        pending_write: None,
+        #[cfg(all(test, unix))]
+        managed_replies: managed_color.replies,
+        #[cfg(all(test, unix))]
+        managed_child_exited: managed_color.child_exited,
+        #[cfg(all(test, unix))]
+        color_reply_queue: super::terminal_color_write::ColorReplyQueue::default(),
+        pending_commands,
+        persist_buffer: Vec::new(),
+        pending_utf8: Vec::new(),
+        terminal_status_reader: terminal_status_profile.map(super::terminal_status::Reader::new),
+        pending_persist_batches: VecDeque::new(),
+        kill_requested: false,
+        reader_closed: false,
+        reader_drain_finished: false,
+        reader_drain_deadline: None,
+        child_exit: None,
+        initial_editor,
+        control_rx: launch.control_rx,
+        kill_rx: guard.kill_rx,
+        exit_observed_tx: extras.exit_observed_tx,
+        driver_rx,
+        child_exit_rx,
+        persist_tx,
+        persist_writer,
+        reader_handle,
+    };
+    let driver_task = tokio::spawn(driver.run());
 
     #[cfg(test)]
     {
         let mut sessions = state.sessions.lock().unwrap();
         if let Some(handle) = sessions
-            .get_mut(&id)
-            .filter(|h| h.runtime.run_generation() == run_generation)
+            .get_mut(&launch.id)
+            .filter(|h| h.runtime.run_generation() == startup.run_generation)
         {
             handle.runtime.evaluation_driver_abort = Some(driver_task.abort_handle());
         }
@@ -4712,21 +5436,23 @@ mod tests {
         "#;
         start_session_runtime(
             state.clone(),
-            id.into(),
-            harness::CommandSpec {
-                program: "/bin/sh".into(),
-                args: vec!["-c".into(), script.into()],
-                cwd: dir.path().to_string_lossy().into_owned(),
-            },
-            None,
-            control_rx,
-            output,
-            kill_rx,
-            PtySize {
-                rows: 24,
-                cols: 80,
-                pixel_width: 0,
-                pixel_height: 0,
+            SessionRuntimeLaunch {
+                id: id.into(),
+                command: harness::CommandSpec {
+                    program: "/bin/sh".into(),
+                    args: vec!["-c".into(), script.into()],
+                    cwd: dir.path().to_string_lossy().into_owned(),
+                },
+                initial_prompt: None,
+                control_rx,
+                output_tx: output,
+                kill_rx,
+                initial_size: PtySize {
+                    rows: 24,
+                    cols: 80,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                },
             },
         )
         .await
@@ -5123,21 +5849,23 @@ mod tests {
         );
         start_session_runtime(
             state.clone(),
-            id.into(),
-            harness::CommandSpec {
-                program: "/bin/sh".into(),
-                args: vec!["-c".into(), script],
-                cwd: dir.path().to_string_lossy().into_owned(),
-            },
-            Some("first\nsecond".into()),
-            control_rx,
-            output,
-            kill_rx,
-            PtySize {
-                rows: 24,
-                cols: 80,
-                pixel_width: 0,
-                pixel_height: 0,
+            SessionRuntimeLaunch {
+                id: id.into(),
+                command: harness::CommandSpec {
+                    program: "/bin/sh".into(),
+                    args: vec!["-c".into(), script],
+                    cwd: dir.path().to_string_lossy().into_owned(),
+                },
+                initial_prompt: Some("first\nsecond".into()),
+                control_rx,
+                output_tx: output,
+                kill_rx,
+                initial_size: PtySize {
+                    rows: 24,
+                    cols: 80,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                },
             },
         )
         .await
@@ -5862,24 +6590,28 @@ mod tests {
         }
         start_session_runtime_inner(
             state.clone(),
-            id.clone(),
-            crate::harness::CommandSpec {
-                program: "/bin/echo".into(),
-                args: vec!["direct-fallback".into()],
-                cwd: dir.path().to_string_lossy().into_owned(),
+            SessionRuntimeLaunch {
+                id: id.clone(),
+                command: crate::harness::CommandSpec {
+                    program: "/bin/echo".into(),
+                    args: vec!["direct-fallback".into()],
+                    cwd: dir.path().to_string_lossy().into_owned(),
+                },
+                initial_prompt: None,
+                control_rx,
+                output_tx: output,
+                kill_rx,
+                initial_size: PtySize {
+                    rows: 24,
+                    cols: 80,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                },
             },
-            None,
-            control_rx,
-            output,
-            kill_rx,
-            PtySize {
-                rows: 24,
-                cols: 80,
-                pixel_width: 0,
-                pixel_height: 0,
+            RuntimeStartExtras {
+                exit_observed_tx: None,
+                native_fixture: Some((plan, environment)),
             },
-            None,
-            Some((plan, environment)),
         )
         .await
         .unwrap();
@@ -5975,24 +6707,28 @@ mod tests {
         environment.push(("FIXTURE_MODE".into(), "hang".into()));
         let run = tokio::spawn(start_session_runtime_inner(
             state.clone(),
-            id.clone(),
-            crate::harness::CommandSpec {
-                program: "/bin/echo".into(),
-                args: vec!["direct-fallback".into()],
-                cwd: dir.path().to_string_lossy().into_owned(),
+            SessionRuntimeLaunch {
+                id: id.clone(),
+                command: crate::harness::CommandSpec {
+                    program: "/bin/echo".into(),
+                    args: vec!["direct-fallback".into()],
+                    cwd: dir.path().to_string_lossy().into_owned(),
+                },
+                initial_prompt: None,
+                control_rx,
+                output_tx: output,
+                kill_rx,
+                initial_size: PtySize {
+                    rows: 24,
+                    cols: 80,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                },
             },
-            None,
-            control_rx,
-            output,
-            kill_rx,
-            PtySize {
-                rows: 24,
-                cols: 80,
-                pixel_width: 0,
-                pixel_height: 0,
+            RuntimeStartExtras {
+                exit_observed_tx: None,
+                native_fixture: Some((plan, environment)),
             },
-            None,
-            Some((plan, environment)),
         ));
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
         while !dir.path().join("pid").exists() && tokio::time::Instant::now() < deadline {
@@ -6158,21 +6894,23 @@ fi
         }
         let runtime_task = tokio::spawn(start_session_runtime(
             state.clone(),
-            id.clone(),
-            harness::CommandSpec {
-                program: executable.display().to_string(),
-                args: vec![],
-                cwd: dir.path().display().to_string(),
-            },
-            None,
-            control_rx,
-            output_tx,
-            kill_rx,
-            PtySize {
-                rows: DEFAULT_TERMINAL_ROWS,
-                cols: DEFAULT_TERMINAL_COLS,
-                pixel_width: 0,
-                pixel_height: 0,
+            SessionRuntimeLaunch {
+                id: id.clone(),
+                command: harness::CommandSpec {
+                    program: executable.display().to_string(),
+                    args: vec![],
+                    cwd: dir.path().display().to_string(),
+                },
+                initial_prompt: None,
+                control_rx,
+                output_tx,
+                kill_rx,
+                initial_size: PtySize {
+                    rows: DEFAULT_TERMINAL_ROWS,
+                    cols: DEFAULT_TERMINAL_COLS,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                },
             },
         ));
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -6290,21 +7028,23 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
             let (_kill_tx, kill_rx) = tokio::sync::watch::channel(false);
             start_session_runtime(
                 state,
-                id.into(),
-                harness::CommandSpec {
-                    program: executable.display().to_string(),
-                    args: args.iter().map(|arg| (*arg).into()).collect(),
-                    cwd: dir.path().display().to_string(),
-                },
-                None,
-                control_rx,
-                output_tx,
-                kill_rx,
-                PtySize {
-                    rows: DEFAULT_TERMINAL_ROWS,
-                    cols: DEFAULT_TERMINAL_COLS,
-                    pixel_width: 0,
-                    pixel_height: 0,
+                SessionRuntimeLaunch {
+                    id: id.into(),
+                    command: harness::CommandSpec {
+                        program: executable.display().to_string(),
+                        args: args.iter().map(|arg| (*arg).into()).collect(),
+                        cwd: dir.path().display().to_string(),
+                    },
+                    initial_prompt: None,
+                    control_rx,
+                    output_tx,
+                    kill_rx,
+                    initial_size: PtySize {
+                        rows: DEFAULT_TERMINAL_ROWS,
+                        cols: DEFAULT_TERMINAL_COLS,
+                        pixel_width: 0,
+                        pixel_height: 0,
+                    },
                 },
             )
             .await
@@ -7581,17 +8321,19 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let (kill_tx, kill_rx) = tokio::sync::watch::channel(false);
         start_session_runtime(
             state.clone(),
-            session_id.to_string(),
-            command,
-            None,
-            control_rx,
-            output_tx,
-            kill_rx,
-            PtySize {
-                rows: DEFAULT_TERMINAL_ROWS,
-                cols: DEFAULT_TERMINAL_COLS,
-                pixel_width: 0,
-                pixel_height: 0,
+            SessionRuntimeLaunch {
+                id: session_id.to_string(),
+                command,
+                initial_prompt: None,
+                control_rx,
+                output_tx,
+                kill_rx,
+                initial_size: PtySize {
+                    rows: DEFAULT_TERMINAL_ROWS,
+                    cols: DEFAULT_TERMINAL_COLS,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                },
             },
         )
         .await
@@ -7919,23 +8661,27 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let (kill_tx, kill_rx) = tokio::sync::watch::channel(false);
         start_session_runtime_inner(
             state.clone(),
-            session_id.to_string(),
-            command,
-            None,
-            control_rx,
-            output_tx,
-            kill_rx,
-            PtySize {
-                rows: DEFAULT_TERMINAL_ROWS,
-                cols: DEFAULT_TERMINAL_COLS,
-                pixel_width: 0,
-                pixel_height: 0,
+            SessionRuntimeLaunch {
+                id: session_id.to_string(),
+                command,
+                initial_prompt: None,
+                control_rx,
+                output_tx,
+                kill_rx,
+                initial_size: PtySize {
+                    rows: DEFAULT_TERMINAL_ROWS,
+                    cols: DEFAULT_TERMINAL_COLS,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                },
             },
-            #[cfg(windows)]
-            Some(exit_observed_tx),
-            #[cfg(not(windows))]
-            None,
-            None,
+            RuntimeStartExtras {
+                #[cfg(windows)]
+                exit_observed_tx: Some(exit_observed_tx),
+                #[cfg(not(windows))]
+                exit_observed_tx: None,
+                native_fixture: None,
+            },
         )
         .await
         .unwrap();
@@ -8019,23 +8765,27 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let (kill_tx, kill_rx) = tokio::sync::watch::channel(false);
         start_session_runtime_inner(
             state.clone(),
-            session_id.to_string(),
-            command,
-            None,
-            control_rx,
-            output_tx,
-            kill_rx,
-            PtySize {
-                rows: 24,
-                cols,
-                pixel_width: 0,
-                pixel_height: 0,
+            SessionRuntimeLaunch {
+                id: session_id.to_string(),
+                command,
+                initial_prompt: None,
+                control_rx,
+                output_tx,
+                kill_rx,
+                initial_size: PtySize {
+                    rows: 24,
+                    cols,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                },
             },
-            #[cfg(windows)]
-            Some(exit_observed_tx),
-            #[cfg(not(windows))]
-            None,
-            None,
+            RuntimeStartExtras {
+                #[cfg(windows)]
+                exit_observed_tx: Some(exit_observed_tx),
+                #[cfg(not(windows))]
+                exit_observed_tx: None,
+                native_fixture: None,
+            },
         )
         .await
         .unwrap();
@@ -8166,17 +8916,19 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let started_at = tokio::time::Instant::now();
         start_session_runtime(
             state.clone(),
-            session_id.to_string(),
-            command,
-            None,
-            control_rx,
-            output_tx,
-            kill_rx,
-            PtySize {
-                rows: DEFAULT_TERMINAL_ROWS,
-                cols: 80,
-                pixel_width: 0,
-                pixel_height: 0,
+            SessionRuntimeLaunch {
+                id: session_id.to_string(),
+                command,
+                initial_prompt: None,
+                control_rx,
+                output_tx,
+                kill_rx,
+                initial_size: PtySize {
+                    rows: DEFAULT_TERMINAL_ROWS,
+                    cols: 80,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                },
             },
         )
         .await
@@ -8280,20 +9032,24 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let (exit_observed_tx, mut exit_observed_rx) = tokio::sync::mpsc::unbounded_channel();
         start_session_runtime_inner(
             state.clone(),
-            session_id.to_string(),
-            command,
-            None,
-            control_rx,
-            output_tx,
-            kill_rx,
-            PtySize {
-                rows: DEFAULT_TERMINAL_ROWS,
-                cols: 80,
-                pixel_width: 0,
-                pixel_height: 0,
+            SessionRuntimeLaunch {
+                id: session_id.to_string(),
+                command,
+                initial_prompt: None,
+                control_rx,
+                output_tx,
+                kill_rx,
+                initial_size: PtySize {
+                    rows: DEFAULT_TERMINAL_ROWS,
+                    cols: 80,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                },
             },
-            Some(exit_observed_tx),
-            None,
+            RuntimeStartExtras {
+                exit_observed_tx: Some(exit_observed_tx),
+                native_fixture: None,
+            },
         )
         .await
         .unwrap();
@@ -8417,20 +9173,24 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let (exit_observed_tx, mut exit_observed_rx) = tokio::sync::mpsc::unbounded_channel();
         start_session_runtime_inner(
             state.clone(),
-            session_id.to_string(),
-            command,
-            None,
-            control_rx,
-            output_tx,
-            kill_rx,
-            PtySize {
-                rows: DEFAULT_TERMINAL_ROWS,
-                cols: 80,
-                pixel_width: 0,
-                pixel_height: 0,
+            SessionRuntimeLaunch {
+                id: session_id.to_string(),
+                command,
+                initial_prompt: None,
+                control_rx,
+                output_tx,
+                kill_rx,
+                initial_size: PtySize {
+                    rows: DEFAULT_TERMINAL_ROWS,
+                    cols: 80,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                },
             },
-            Some(exit_observed_tx),
-            None,
+            RuntimeStartExtras {
+                exit_observed_tx: Some(exit_observed_tx),
+                native_fixture: None,
+            },
         )
         .await
         .unwrap();
@@ -8533,23 +9293,27 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let (kill_tx, kill_rx) = tokio::sync::watch::channel(false);
         start_session_runtime_inner(
             state.clone(),
-            session_id.to_string(),
-            command,
-            None,
-            control_rx,
-            output_tx,
-            kill_rx,
-            PtySize {
-                rows: DEFAULT_TERMINAL_ROWS,
-                cols: DEFAULT_TERMINAL_COLS,
-                pixel_width: 0,
-                pixel_height: 0,
+            SessionRuntimeLaunch {
+                id: session_id.to_string(),
+                command,
+                initial_prompt: None,
+                control_rx,
+                output_tx,
+                kill_rx,
+                initial_size: PtySize {
+                    rows: DEFAULT_TERMINAL_ROWS,
+                    cols: DEFAULT_TERMINAL_COLS,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                },
             },
-            #[cfg(windows)]
-            Some(exit_observed_tx),
-            #[cfg(not(windows))]
-            None,
-            None,
+            RuntimeStartExtras {
+                #[cfg(windows)]
+                exit_observed_tx: Some(exit_observed_tx),
+                #[cfg(not(windows))]
+                exit_observed_tx: None,
+                native_fixture: None,
+            },
         )
         .await
         .unwrap();
@@ -8840,17 +9604,19 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let (kill_tx, kill_rx) = tokio::sync::watch::channel(false);
         start_session_runtime(
             state.clone(),
-            session_id.to_string(),
-            command,
-            None,
-            control_rx,
-            output_tx,
-            kill_rx,
-            PtySize {
-                rows: DEFAULT_TERMINAL_ROWS,
-                cols: DEFAULT_TERMINAL_COLS,
-                pixel_width: 0,
-                pixel_height: 0,
+            SessionRuntimeLaunch {
+                id: session_id.to_string(),
+                command,
+                initial_prompt: None,
+                control_rx,
+                output_tx,
+                kill_rx,
+                initial_size: PtySize {
+                    rows: DEFAULT_TERMINAL_ROWS,
+                    cols: DEFAULT_TERMINAL_COLS,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                },
             },
         )
         .await
@@ -8960,17 +9726,19 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let (_kill_tx, kill_rx) = tokio::sync::watch::channel(false);
         start_session_runtime(
             state.clone(),
-            session_id.to_string(),
-            command,
-            None,
-            control_rx,
-            output_tx,
-            kill_rx,
-            PtySize {
-                rows: DEFAULT_TERMINAL_ROWS,
-                cols: DEFAULT_TERMINAL_COLS,
-                pixel_width: 0,
-                pixel_height: 0,
+            SessionRuntimeLaunch {
+                id: session_id.to_string(),
+                command,
+                initial_prompt: None,
+                control_rx,
+                output_tx,
+                kill_rx,
+                initial_size: PtySize {
+                    rows: DEFAULT_TERMINAL_ROWS,
+                    cols: DEFAULT_TERMINAL_COLS,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                },
             },
         )
         .await
@@ -9095,17 +9863,19 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let (_kill_tx, kill_rx) = tokio::sync::watch::channel(false);
         start_session_runtime(
             state.clone(),
-            session_id.to_string(),
-            command,
-            None,
-            control_rx,
-            output_tx,
-            kill_rx,
-            PtySize {
-                rows: DEFAULT_TERMINAL_ROWS,
-                cols: DEFAULT_TERMINAL_COLS,
-                pixel_width: 0,
-                pixel_height: 0,
+            SessionRuntimeLaunch {
+                id: session_id.to_string(),
+                command,
+                initial_prompt: None,
+                control_rx,
+                output_tx,
+                kill_rx,
+                initial_size: PtySize {
+                    rows: DEFAULT_TERMINAL_ROWS,
+                    cols: DEFAULT_TERMINAL_COLS,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                },
             },
         )
         .await
@@ -10057,17 +10827,19 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let (_kill_tx, kill_rx) = tokio::sync::watch::channel(false);
         let runtime_task = tokio::spawn(start_session_runtime(
             state,
-            session_id.to_string(),
-            command,
-            None,
-            control_rx,
-            output_tx,
-            kill_rx,
-            PtySize {
-                rows: DEFAULT_TERMINAL_ROWS,
-                cols: DEFAULT_TERMINAL_COLS,
-                pixel_width: 0,
-                pixel_height: 0,
+            SessionRuntimeLaunch {
+                id: session_id.to_string(),
+                command,
+                initial_prompt: None,
+                control_rx,
+                output_tx,
+                kill_rx,
+                initial_size: PtySize {
+                    rows: DEFAULT_TERMINAL_ROWS,
+                    cols: DEFAULT_TERMINAL_COLS,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                },
             },
         ));
 
@@ -10130,17 +10902,19 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let (_kill_tx, kill_rx) = tokio::sync::watch::channel(false);
         let runtime_task = tokio::spawn(start_session_runtime(
             state.clone(),
-            session_id.to_string(),
-            command,
-            None,
-            control_rx,
-            output_tx,
-            kill_rx,
-            PtySize {
-                rows: DEFAULT_TERMINAL_ROWS,
-                cols: DEFAULT_TERMINAL_COLS,
-                pixel_width: 0,
-                pixel_height: 0,
+            SessionRuntimeLaunch {
+                id: session_id.to_string(),
+                command,
+                initial_prompt: None,
+                control_rx,
+                output_tx,
+                kill_rx,
+                initial_size: PtySize {
+                    rows: DEFAULT_TERMINAL_ROWS,
+                    cols: DEFAULT_TERMINAL_COLS,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                },
             },
         ));
 
@@ -10237,17 +11011,19 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let (_kill_tx, kill_rx) = tokio::sync::watch::channel(false);
         start_session_runtime(
             state.clone(),
-            session_id.to_string(),
-            command,
-            None,
-            control_rx,
-            output_tx,
-            kill_rx,
-            PtySize {
-                rows: DEFAULT_TERMINAL_ROWS,
-                cols: DEFAULT_TERMINAL_COLS,
-                pixel_width: 0,
-                pixel_height: 0,
+            SessionRuntimeLaunch {
+                id: session_id.to_string(),
+                command,
+                initial_prompt: None,
+                control_rx,
+                output_tx,
+                kill_rx,
+                initial_size: PtySize {
+                    rows: DEFAULT_TERMINAL_ROWS,
+                    cols: DEFAULT_TERMINAL_COLS,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                },
             },
         )
         .await
@@ -10326,21 +11102,23 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
             let (_kill_tx, kill_rx) = tokio::sync::watch::channel(false);
             let error = start_session_runtime(
                 state.clone(),
-                id.clone(),
-                harness::CommandSpec {
-                    program: "/bin/sh".into(),
-                    args: vec!["-c".into(), "exec sleep 10".into()],
-                    cwd: dir.path().display().to_string(),
-                },
-                None,
-                control_rx,
-                output_tx,
-                kill_rx,
-                PtySize {
-                    rows: DEFAULT_TERMINAL_ROWS,
-                    cols: DEFAULT_TERMINAL_COLS,
-                    pixel_width: 0,
-                    pixel_height: 0,
+                SessionRuntimeLaunch {
+                    id: id.clone(),
+                    command: harness::CommandSpec {
+                        program: "/bin/sh".into(),
+                        args: vec!["-c".into(), "exec sleep 10".into()],
+                        cwd: dir.path().display().to_string(),
+                    },
+                    initial_prompt: None,
+                    control_rx,
+                    output_tx,
+                    kill_rx,
+                    initial_size: PtySize {
+                        rows: DEFAULT_TERMINAL_ROWS,
+                        cols: DEFAULT_TERMINAL_COLS,
+                        pixel_width: 0,
+                        pixel_height: 0,
+                    },
                 },
             )
             .await
@@ -10392,17 +11170,19 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
             let _force = crate::runtime::terminal_runtime::ForceTokenGenerationFailure::enable();
             start_session_runtime(
                 state.clone(),
-                session_id.to_string(),
-                command,
-                None,
-                control_rx,
-                output_tx,
-                kill_rx,
-                PtySize {
-                    rows: DEFAULT_TERMINAL_ROWS,
-                    cols: DEFAULT_TERMINAL_COLS,
-                    pixel_width: 0,
-                    pixel_height: 0,
+                SessionRuntimeLaunch {
+                    id: session_id.to_string(),
+                    command,
+                    initial_prompt: None,
+                    control_rx,
+                    output_tx,
+                    kill_rx,
+                    initial_size: PtySize {
+                        rows: DEFAULT_TERMINAL_ROWS,
+                        cols: DEFAULT_TERMINAL_COLS,
+                        pixel_width: 0,
+                        pixel_height: 0,
+                    },
                 },
             )
             .await
@@ -10473,17 +11253,19 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let (_kill_tx, kill_rx) = tokio::sync::watch::channel(false);
         let runtime_task = tokio::spawn(start_session_runtime(
             state.clone(),
-            session_id.to_string(),
-            command,
-            None,
-            control_rx,
-            output_tx,
-            kill_rx,
-            PtySize {
-                rows: DEFAULT_TERMINAL_ROWS,
-                cols: DEFAULT_TERMINAL_COLS,
-                pixel_width: 0,
-                pixel_height: 0,
+            SessionRuntimeLaunch {
+                id: session_id.to_string(),
+                command,
+                initial_prompt: None,
+                control_rx,
+                output_tx,
+                kill_rx,
+                initial_size: PtySize {
+                    rows: DEFAULT_TERMINAL_ROWS,
+                    cols: DEFAULT_TERMINAL_COLS,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                },
             },
         ));
 
@@ -10566,17 +11348,19 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let (_kill_tx, kill_rx) = tokio::sync::watch::channel(false);
         let runtime_task = tokio::spawn(start_session_runtime(
             state,
-            session_id.to_string(),
-            command,
-            None,
-            control_rx,
-            output_tx,
-            kill_rx,
-            PtySize {
-                rows: DEFAULT_TERMINAL_ROWS,
-                cols: DEFAULT_TERMINAL_COLS,
-                pixel_width: 0,
-                pixel_height: 0,
+            SessionRuntimeLaunch {
+                id: session_id.to_string(),
+                command,
+                initial_prompt: None,
+                control_rx,
+                output_tx,
+                kill_rx,
+                initial_size: PtySize {
+                    rows: DEFAULT_TERMINAL_ROWS,
+                    cols: DEFAULT_TERMINAL_COLS,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                },
             },
         ));
 
@@ -10689,17 +11473,19 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
 
         start_session_runtime(
             state.clone(),
-            id.into(),
-            terminal_fixture_command(dir.path(), "echo waiter-output && exit 7"),
-            None,
-            control_rx,
-            output_tx,
-            kill_rx,
-            PtySize {
-                rows: DEFAULT_TERMINAL_ROWS,
-                cols: DEFAULT_TERMINAL_COLS,
-                pixel_width: 0,
-                pixel_height: 0,
+            SessionRuntimeLaunch {
+                id: id.into(),
+                command: terminal_fixture_command(dir.path(), "echo waiter-output && exit 7"),
+                initial_prompt: None,
+                control_rx,
+                output_tx,
+                kill_rx,
+                initial_size: PtySize {
+                    rows: DEFAULT_TERMINAL_ROWS,
+                    cols: DEFAULT_TERMINAL_COLS,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                },
             },
         )
         .await
@@ -10802,17 +11588,19 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
         let (kill_tx, kill_rx) = tokio::sync::watch::channel(false);
         let runtime_task = tokio::spawn(start_session_runtime(
             state,
-            session_id.to_string(),
-            command,
-            None,
-            control_rx,
-            output_tx,
-            kill_rx,
-            PtySize {
-                rows: DEFAULT_TERMINAL_ROWS,
-                cols: DEFAULT_TERMINAL_COLS,
-                pixel_width: 0,
-                pixel_height: 0,
+            SessionRuntimeLaunch {
+                id: session_id.to_string(),
+                command,
+                initial_prompt: None,
+                control_rx,
+                output_tx,
+                kill_rx,
+                initial_size: PtySize {
+                    rows: DEFAULT_TERMINAL_ROWS,
+                    cols: DEFAULT_TERMINAL_COLS,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                },
             },
         ));
 
@@ -11208,6 +11996,34 @@ mod evaluation_close_driver_tests {
         };
         (root, state, authority, control, output, kill)
     }
+
+    fn launch_for_script(
+        root: &std::path::Path,
+        script: &str,
+        control_rx: mpsc::Receiver<RuntimeCommand>,
+        output_tx: broadcast::Sender<RuntimeEvent>,
+        kill_rx: tokio::sync::watch::Receiver<bool>,
+    ) -> SessionRuntimeLaunch {
+        SessionRuntimeLaunch {
+            id: "evaluation-close".into(),
+            command: harness::CommandSpec {
+                program: "/bin/sh".into(),
+                args: vec!["-c".into(), script.into()],
+                cwd: root.display().to_string(),
+            },
+            initial_prompt: None,
+            control_rx,
+            output_tx,
+            kill_rx,
+            initial_size: PtySize {
+                rows: 24,
+                cols: 80,
+                pixel_width: 0,
+                pixel_height: 0,
+            },
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn evaluation_close_natural_exit_cutoff_precedes_exit_notification_and_finalization() {
         let (root, state, authority, control, output, kill) = runtime_fixture();
@@ -11217,24 +12033,11 @@ mod evaluation_close_driver_tests {
         let (observed, mut observation) = mpsc::unbounded_channel();
         start_session_runtime_inner(
             state.clone(),
-            "evaluation-close".into(),
-            harness::CommandSpec {
-                program: "/bin/sh".into(),
-                args: vec!["-c".into(), "exit 0".into()],
-                cwd: root.path().display().to_string(),
+            launch_for_script(root.path(), "exit 0", control, output, kill),
+            RuntimeStartExtras {
+                exit_observed_tx: Some(observed),
+                native_fixture: None,
             },
-            None,
-            control,
-            output,
-            kill,
-            PtySize {
-                rows: 24,
-                cols: 80,
-                pixel_width: 0,
-                pixel_height: 0,
-            },
-            Some(observed),
-            None,
         )
         .await
         .unwrap();
@@ -11275,22 +12078,7 @@ mod evaluation_close_driver_tests {
         };
         start_session_runtime(
             state.clone(),
-            "evaluation-close".into(),
-            harness::CommandSpec {
-                program: "/bin/sh".into(),
-                args: vec!["-c".into(), "read line".into()],
-                cwd: root.path().display().to_string(),
-            },
-            None,
-            control,
-            output,
-            kill,
-            PtySize {
-                rows: 24,
-                cols: 80,
-                pixel_width: 0,
-                pixel_height: 0,
-            },
+            launch_for_script(root.path(), "read line", control, output, kill),
         )
         .await
         .unwrap();
@@ -11348,21 +12136,23 @@ mod evaluation_close_post_spawn_tests {
         let (checked, resume) = pause_startup_after_ending_check(id.clone());
         let started = tokio::spawn(start_session_runtime(
             state.clone(),
-            id.clone(),
-            harness::CommandSpec {
-                program: "/bin/sh".into(),
-                args: vec!["-c".into(), "read line".into()],
-                cwd: root.path().display().to_string(),
-            },
-            None,
-            control,
-            output,
-            kill,
-            PtySize {
-                rows: 24,
-                cols: 80,
-                pixel_width: 0,
-                pixel_height: 0,
+            SessionRuntimeLaunch {
+                id: id.clone(),
+                command: harness::CommandSpec {
+                    program: "/bin/sh".into(),
+                    args: vec!["-c".into(), "read line".into()],
+                    cwd: root.path().display().to_string(),
+                },
+                initial_prompt: None,
+                control_rx: control,
+                output_tx: output,
+                kill_rx: kill,
+                initial_size: PtySize {
+                    rows: 24,
+                    cols: 80,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                },
             },
         ));
         tokio::time::timeout(std::time::Duration::from_secs(3), checked)
@@ -11446,21 +12236,23 @@ mod evaluation_close_write_failure_tests {
         let held = authority.hold_latch();
         start_session_runtime(
             state.clone(),
-            "evaluation-close".into(),
-            harness::CommandSpec {
-                program: "/bin/sh".into(),
-                args: vec!["-c".into(), r"printf '\033[?2004h'; read line".into()],
-                cwd: root.path().display().to_string(),
-            },
-            Some("synthetic prompt".into()),
-            control,
-            output,
-            kill,
-            PtySize {
-                rows: 24,
-                cols: 80,
-                pixel_width: 0,
-                pixel_height: 0,
+            SessionRuntimeLaunch {
+                id: "evaluation-close".into(),
+                command: harness::CommandSpec {
+                    program: "/bin/sh".into(),
+                    args: vec!["-c".into(), r"printf '\033[?2004h'; read line".into()],
+                    cwd: root.path().display().to_string(),
+                },
+                initial_prompt: Some("synthetic prompt".into()),
+                control_rx: control,
+                output_tx: output,
+                kill_rx: kill,
+                initial_size: PtySize {
+                    rows: 24,
+                    cols: 80,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                },
             },
         )
         .await
@@ -11542,24 +12334,28 @@ mod evaluation_close_native_failure_tests {
         );
         start_session_runtime_inner(
             state.clone(),
-            id.clone(),
-            harness::CommandSpec {
-                program: "/bin/echo".into(),
-                args: vec!["no-fallback".into()],
-                cwd: root.path().display().to_string(),
+            SessionRuntimeLaunch {
+                id: id.clone(),
+                command: harness::CommandSpec {
+                    program: "/bin/echo".into(),
+                    args: vec!["no-fallback".into()],
+                    cwd: root.path().display().to_string(),
+                },
+                initial_prompt: None,
+                control_rx: control,
+                output_tx: output,
+                kill_rx: kill,
+                initial_size: PtySize {
+                    rows: 24,
+                    cols: 80,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                },
             },
-            None,
-            control,
-            output,
-            kill,
-            PtySize {
-                rows: 24,
-                cols: 80,
-                pixel_width: 0,
-                pixel_height: 0,
+            RuntimeStartExtras {
+                exit_observed_tx: None,
+                native_fixture: Some((plan, environment)),
             },
-            None,
-            Some((plan, environment)),
         )
         .await
         .unwrap();
@@ -11641,17 +12437,19 @@ mod worktree_instruction_startup_tests {
         }
         let start = tokio::spawn(start_session_runtime(
             state.clone(),
-            id.clone(),
-            command.clone(),
-            None,
-            control,
-            output,
-            kill_rx,
-            PtySize {
-                rows: 24,
-                cols: 80,
-                pixel_width: 0,
-                pixel_height: 0,
+            SessionRuntimeLaunch {
+                id: id.clone(),
+                command: command.clone(),
+                initial_prompt: None,
+                control_rx: control,
+                output_tx: output,
+                kill_rx,
+                initial_size: PtySize {
+                    rows: 24,
+                    cols: 80,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                },
             },
         ));
         tokio::time::timeout(Duration::from_secs(2), fixture.entered.notified())
