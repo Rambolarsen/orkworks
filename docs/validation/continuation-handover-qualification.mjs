@@ -318,6 +318,14 @@ export function verifyFramedHandoverDelivery({
     return { ok: false, code: 'malformed_handover_json' };
   }
 
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, code: 'malformed_handover_json' };
+  }
+
+  if (jsonLine !== canonicalHandoverJson(parsed, { includeDigest: true })) {
+    return { ok: false, code: 'noncanonical_delivered_json' };
+  }
+
   const declaredId = idLine.slice('handoverId: '.length);
   const declaredDigest = digestLine.slice('contentDigest: '.length);
   if (declaredId !== pinnedHandoverId || parsed.handoverId !== pinnedHandoverId) {
@@ -367,6 +375,14 @@ function stripTerminalEscapes(text) {
     .toLowerCase();
 }
 
+export function defaultPasteSettleMs(harnessId) {
+  // Mirrors initial_editor_paste_settle in crates/orkworksd/src/runtime/session_runtime.rs.
+  if (harnessId === 'opencode' || harnessId === 'claude-code') {
+    return 1500;
+  }
+  return 200;
+}
+
 export function simulateInitialEditorDelivery({
   harnessId,
   framedPayload,
@@ -374,7 +390,7 @@ export function simulateInitialEditorDelivery({
   pinnedContentDigest,
   events,
   timeoutMs = 10_000,
-  settleMs = 200,
+  settleMs = defaultPasteSettleMs(harnessId),
   submitSettleMs = INITIAL_EDITOR_SUBMIT_SETTLE_MS,
 }) {
   const verified = verifyFramedHandoverDelivery({
