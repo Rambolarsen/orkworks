@@ -241,6 +241,78 @@ test('canonical digest and delivery verification preserve JSON-parsed __proto__ 
   );
 });
 
+test('handover validation rejects missing or invalid mandatory sourceBinding fields', () => {
+  const minimalBinding = makeValidHandover({
+    sourceBinding: {
+      workspaceId: 'ws-orkworks',
+      predecessorSessionId: '00000000-0000-4000-8000-000000000101',
+    },
+  });
+  assert.deepEqual(
+    validateHandoverSubmission({ handover: minimalBinding, deliveryChannel: 'argv_framed' }),
+    { ok: false, code: 'invalid_source_binding' },
+  );
+
+  const badGeneration = makeValidHandover({
+    sourceBinding: {
+      ...makeValidHandover().sourceBinding,
+      predecessorLaunchGeneration: 0,
+    },
+  });
+  assert.deepEqual(
+    validateHandoverSubmission({ handover: badGeneration, deliveryChannel: 'argv_framed' }),
+    { ok: false, code: 'invalid_source_binding' },
+  );
+
+  const badRepoDigest = makeValidHandover({
+    sourceBinding: {
+      ...makeValidHandover().sourceBinding,
+      repositoryBindingDigest: 'not-a-sha256',
+    },
+  });
+  assert.deepEqual(
+    validateHandoverSubmission({ handover: badRepoDigest, deliveryChannel: 'argv_framed' }),
+    { ok: false, code: 'invalid_source_binding' },
+  );
+
+  const missingOrchestratedFields = makeValidHandover({
+    sourceKind: 'orchestrated_child',
+    sourceBinding: {
+      workspaceId: 'ws-orkworks',
+      predecessorSessionId: '00000000-0000-4000-8000-000000000101',
+      predecessorContinuationIndex: 0,
+      predecessorLaunchGeneration: 1,
+      repositoryBindingDigest: 'b'.repeat(64),
+      sourceWorktreeBindingDigest: 'c'.repeat(64),
+      branch: 'main',
+      headCommit: 'unknown',
+    },
+  });
+  assert.deepEqual(
+    validateHandoverSubmission({ handover: missingOrchestratedFields, deliveryChannel: 'argv_framed' }),
+    { ok: false, code: 'invalid_source_binding' },
+  );
+
+  const validOrdinary = makeValidHandover({
+    sourceKind: 'ordinary_session',
+    author: { kind: 'user' },
+    sourceBinding: {
+      workspaceId: 'ws-orkworks',
+      predecessorSessionId: '00000000-0000-4000-8000-000000000101',
+      predecessorContinuationIndex: 0,
+      predecessorLaunchGeneration: 1,
+      repositoryBindingDigest: 'b'.repeat(64),
+      sourceWorktreeBindingDigest: 'c'.repeat(64),
+      branch: 'unknown',
+      headCommit: 'unknown',
+    },
+  });
+  assert.equal(
+    validateHandoverSubmission({ handover: validOrdinary, deliveryChannel: 'argv_framed' }).ok,
+    true,
+  );
+});
+
 test('handover validation rejects bracketed-paste breakout escapes and secret/transcript injection', () => {
   const breakout = makeValidHandover({
     slots: {
@@ -384,6 +456,48 @@ test('PTY initial-editor delivery fixture enforces bracketed paste, trust-prompt
   assert.deepEqual(trustHold, {
     ok: false,
     code: 'blocked_on_interactive_trust_prompt',
+    fallbackToRawPty: false,
+  });
+
+  // User accepts the trust chooser past the original 10 s timeout: chooser emits \x1b[?2004l,
+  // releasing the hold with a fresh startup timeout before the real editor enables paste mode.
+  const trustResolved = simulateInitialEditorDelivery({
+    harnessId: 'claude-code',
+    framedPayload: framed,
+    pinnedHandoverId: handover.handoverId,
+    pinnedContentDigest: handover.contentDigest,
+    events: [
+      { atMs: 100, type: 'pty_output', data: '\x1b[?2004hDo you trust this folder? I trust this folder' },
+      { atMs: 15_000, type: 'pty_output', data: '\x1b[?2004l' },
+      { atMs: 15_200, type: 'pty_output', data: '\x1b[?2004h' },
+      { atMs: 16_800, type: 'paste_write_result', ok: true },
+      { atMs: 17_050, type: 'enter_write_result', ok: true },
+    ],
+    timeoutMs: 10_000,
+    settleMs: 1500,
+  });
+  assert.equal(trustResolved.ok, true);
+  assert.equal(trustResolved.trustChooserResolved, true);
+  assert.equal(trustResolved.fallbackToRawPty, false);
+
+  // Intervening startup output resets the quiet-time paste readiness window.
+  const interveningStartupOutput = simulateInitialEditorDelivery({
+    harnessId: 'codex',
+    framedPayload: framed,
+    pinnedHandoverId: handover.handoverId,
+    pinnedContentDigest: handover.contentDigest,
+    events: [
+      { atMs: 100, type: 'pty_output', data: '\x1b[?2004h' },
+      { atMs: 300, type: 'pty_output', data: 'rendering banner...' },
+      { atMs: 350, type: 'paste_write_result', ok: true },
+      { atMs: 600, type: 'enter_write_result', ok: true },
+    ],
+    timeoutMs: 10_000,
+    settleMs: 200,
+  });
+  assert.deepEqual(interveningStartupOutput, {
+    ok: false,
+    code: 'paste_before_editor_ready',
     fallbackToRawPty: false,
   });
 
