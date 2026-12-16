@@ -133,13 +133,14 @@ function createHarness(t, tools, responseFactory) {
   return { snapshot, nextFetchDone };
 }
 
-test("CodingToolUsage renders Codex, Antigravity (omitting null reset), Copilot (Unlimited and null minutes), and unavailable tools", async (t) => {
+test("CodingToolUsage renders structured tool sections with icons, grouped unavailable rows, progress bars, and tones", async (t) => {
   const tools = [
+    harness("aider", "Aider"),
     harness("codex", "Codex"),
+    harness("opencode", "OpenCode"),
     harness("antigravity", "Antigravity CLI"),
     harness("copilot", "GitHub Copilot CLI"),
     harness("claude-code", "Claude Code"),
-    harness("aider", "Aider"),
   ];
   let shouldFail = false;
   const { snapshot, nextFetchDone } = createHarness(t, tools, () => {
@@ -147,7 +148,7 @@ test("CodingToolUsage renders Codex, Antigravity (omitting null reset), Copilot 
     return Response.json({
       codex: {
         observedAt: "2026-12-15T12:00:00Z",
-        windows: [{ bucket: "codex", remainingPercent: 75, minutes: 300, resetsAt: 1800000000 }],
+        windows: [{ bucket: "codex", remainingPercent: 7, minutes: 10080, resetsAt: 1800000000 }],
       },
       antigravity: {
         observedAt: "2026-12-15T12:00:00Z",
@@ -159,7 +160,7 @@ test("CodingToolUsage renders Codex, Antigravity (omitting null reset), Copilot 
       copilot: {
         observedAt: "2026-12-15T12:00:00Z",
         windows: [
-          { bucket: "Premium interactions", remainingPercent: 39.7, minutes: null, resetsAt: 1800000000 },
+          { bucket: "Premium interactions", remainingPercent: 22.4, minutes: null, resetsAt: 1800000000 },
           { bucket: "Chat", remainingPercent: 100, minutes: null, resetsAt: null, unlimited: true },
         ],
       },
@@ -185,20 +186,70 @@ test("CodingToolUsage renders Codex, Antigravity (omitting null reset), Copilot 
     loaded,
     (node) => node.type === "ul" && node.props?.className === "settings-tool-usage-tools",
   )[0].props.children;
-  const byTool = Object.fromEntries(toolItems.map((item) => [item.key, text(item)]));
 
-  assert.match(byTool.codex, /5-hour window · 75% remaining · Resets /);
-  assert.match(byTool.antigravity, /Gemini Models · 7-day window · 99\.1% remaining · Resets /);
-  assert.match(byTool.antigravity, /Claude and GPT models · 5-hour window · 100% remaining/);
-  assert.doesNotMatch(byTool.antigravity, /Reset time unavailable/);
-  assert.match(byTool.copilot, /Premium interactions · 39\.7% remaining · Resets /);
-  assert.doesNotMatch(byTool.copilot, /Quota window/);
-  assert.match(byTool.copilot, /Chat · Unlimited/);
-  assert.match(byTool["claude-code"], /5-hour window · 87\.5% remaining · Resets /);
-  assert.match(byTool["claude-code"], /7-day window · 76% remaining/);
-  assert.doesNotMatch(byTool["claude-code"], /claude-code ·/);
-  assert.match(byTool.aider, /Usage unavailable/);
+  // Tools with usage readings come first (in relative order); unavailable tools group cleanly at the bottom.
+  assert.deepEqual(
+    toolItems.map((item) => item.key),
+    ["codex", "antigravity", "copilot", "claude-code", "aider", "opencode"],
+  );
 
+  // Every tool renders a HarnessIcon and avoids the amber warning class on neutral metadata.
+  assert.equal(findAll(loaded, (node) => node.type === "svg" && node.props?.className === "harness-icon").length, 6);
+  assert.equal(findAll(loaded, (node) => node.props?.className?.includes("settings-config-status")).length, 0);
+
+  const byKey = Object.fromEntries(toolItems.map((item) => [item.key, item]));
+
+  // Codex: standalone window label, critical tone (<= 10%), progressbar, and reset <time> before Last checked <time>.
+  const codexTimes = findAll(byKey.codex, (node) => node.type === "time");
+  assert.equal(codexTimes.length, 2);
+  assert.equal(codexTimes[0].props.dateTime, new Date(1800000000 * 1000).toISOString());
+  assert.equal(codexTimes[1].props.dateTime, "2026-12-15T12:00:00Z");
+  const codexBar = findAll(byKey.codex, (node) => node.props?.role === "progressbar")[0];
+  assert.ok(codexBar, "Codex window should render a progressbar");
+  assert.equal(codexBar.props["aria-valuenow"], 7);
+  assert.match(findAll(byKey.codex, (n) => n.props?.className?.includes("settings-tool-usage-bar-fill"))[0].props.className, /--critical/);
+  assert.match(text(byKey.codex), /7-day window/);
+  assert.match(text(byKey.codex), /7% remaining/);
+  assert.match(text(byKey.codex), /Resets /);
+  assert.match(text(byKey.codex), /Last checked /);
+  assert.doesNotMatch(text(byKey.codex), /codex/);
+
+  // Antigravity: bucket name + compact period badge (7d / 5h), healthy tone, omits reset when null.
+  const antigravityPeriods = findAll(byKey.antigravity, (n) => n.props?.className === "settings-tool-usage-window-period").map(text);
+  assert.deepEqual(antigravityPeriods, ["7d", "5h"]);
+  assert.match(text(byKey.antigravity), /Gemini Models/);
+  assert.match(text(byKey.antigravity), /99\.1% remaining/);
+  assert.match(text(byKey.antigravity), /Claude and GPT models/);
+  assert.match(text(byKey.antigravity), /100% remaining/);
+  assert.doesNotMatch(text(byKey.antigravity), /Reset time unavailable/);
+  const antigravityBars = findAll(byKey.antigravity, (n) => n.props?.className?.includes("settings-tool-usage-bar-fill"));
+  assert.equal(antigravityBars.length, 2);
+  assert.match(antigravityBars[0].props.className, /--ok/);
+
+  // Copilot: low tone (<= 25%) for Premium interactions, omits Quota window badge, no bar for Unlimited Chat.
+  const copilotBars = findAll(byKey.copilot, (node) => node.props?.role === "progressbar");
+  assert.equal(copilotBars.length, 1, "Unlimited quota window should not render a progressbar");
+  assert.equal(copilotBars[0].props["aria-valuenow"], 22.4);
+  assert.match(findAll(byKey.copilot, (n) => n.props?.className?.includes("settings-tool-usage-bar-fill"))[0].props.className, /--low/);
+  assert.match(text(byKey.copilot), /Premium interactions/);
+  assert.match(text(byKey.copilot), /22\.4% remaining/);
+  assert.doesNotMatch(text(byKey.copilot), /Quota window/);
+  assert.match(text(byKey.copilot), /Chat/);
+  assert.match(text(byKey.copilot), /Unlimited/);
+
+  // Claude Code: hides internal bucket id, shows standalone window labels.
+  assert.match(text(byKey["claude-code"]), /5-hour window/);
+  assert.match(text(byKey["claude-code"]), /87\.5% remaining/);
+  assert.match(text(byKey["claude-code"]), /7-day window/);
+  assert.match(text(byKey["claude-code"]), /76% remaining/);
+  assert.doesNotMatch(text(byKey["claude-code"]), /claude-code/);
+
+  // Unavailable tools render compact single-row unavailable metadata without progressbars.
+  assert.match(text(byKey.aider), /Usage unavailable/);
+  assert.equal(findAll(byKey.aider, (node) => node.props?.role === "progressbar").length, 0);
+  assert.match(byKey.aider.props.className, /settings-tool-usage-tool--unavailable/);
+
+  // Failure clears stale readings and shows error banner.
   shouldFail = true;
   const waitSecond = nextFetchDone();
   findAll(loaded, (node) => node.type === "button")[0].props.onClick();
@@ -206,4 +257,114 @@ test("CodingToolUsage renders Codex, Antigravity (omitting null reset), Copilot 
   const failed = snapshot();
   assert.match(text(failed), /Couldn’t refresh usage\. Try again\./);
   assert.doesNotMatch(text(failed), /Premium interactions/);
+  assert.equal(
+    findAll(failed, (n) => n.props?.className?.includes("settings-tool-usage-status--error")).length,
+    1,
+  );
+});
+
+test("CodingToolUsage formats compact dates with tooltips and handles invalid dates, out-of-range percents, and empty windows", async (t) => {
+  const now = new Date();
+  const todayReset = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 20, 0);
+  const todayObserved = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 18, 22, 0);
+  const sameYearMonth = now.getMonth() === 0 ? 5 : 0;
+  const sameYearReset = new Date(now.getFullYear(), sameYearMonth, 15, 9, 15, 0);
+  const nextYearReset = new Date(now.getFullYear() + 1, 0, 1, 1, 0, 0);
+
+  const fullFmt = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+  const sameYearFmt = new Intl.DateTimeFormat(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+  const timeFmt = new Intl.DateTimeFormat(undefined, { timeStyle: "short" });
+
+  const tools = [
+    harness("antigravity", "Antigravity CLI"),
+    harness("codex", "Codex"),
+    harness("copilot", "GitHub Copilot CLI"),
+  ];
+  const { snapshot, nextFetchDone } = createHarness(t, tools, () =>
+    Response.json({
+      antigravity: {
+        observedAt: todayObserved.toISOString(),
+        windows: [
+          {
+            bucket: "Today Bucket",
+            remainingPercent: 125,
+            minutes: 45,
+            resetsAt: Math.floor(todayReset.getTime() / 1000),
+          },
+          {
+            bucket: "Same Year Bucket",
+            remainingPercent: -5,
+            minutes: 300,
+            resetsAt: Math.floor(sameYearReset.getTime() / 1000),
+          },
+          {
+            bucket: "Next Year Bucket",
+            remainingPercent: "not-a-number",
+            minutes: 10080,
+            resetsAt: Math.floor(nextYearReset.getTime() / 1000),
+          },
+        ],
+      },
+      codex: {
+        observedAt: "not-a-date",
+        windows: [
+          { bucket: "codex", remainingPercent: 50, minutes: 300, resetsAt: 1e20 },
+        ],
+      },
+      copilot: {
+        observedAt: todayObserved.toISOString(),
+        windows: [],
+      },
+    }),
+  );
+
+  const initial = snapshot();
+  const waitFetch = nextFetchDone();
+  findAll(initial, (node) => node.type === "button")[0].props.onClick();
+  await waitFetch();
+
+  const loaded = snapshot();
+  const toolItems = findAll(
+    loaded,
+    (node) => node.type === "ul" && node.props?.className === "settings-tool-usage-tools",
+  )[0].props.children;
+  const byKey = Object.fromEntries(toolItems.map((item) => [item.key, item]));
+
+  // Compact dates + full tooltips: today reset has "Today, ...", same-year omits year, cross-year keeps year, today observedAt omits date.
+  const agTimes = findAll(byKey.antigravity, (node) => node.type === "time");
+  assert.equal(agTimes.length, 4);
+  assert.equal(text(agTimes[0]), `Today, ${timeFmt.format(todayReset)}`);
+  assert.equal(agTimes[0].props.title, fullFmt.format(todayReset));
+  assert.equal(text(agTimes[1]), sameYearFmt.format(sameYearReset));
+  assert.equal(agTimes[1].props.title, fullFmt.format(sameYearReset));
+  assert.equal(text(agTimes[2]), fullFmt.format(nextYearReset));
+  assert.equal(agTimes[2].props.title, fullFmt.format(nextYearReset));
+  assert.equal(text(agTimes[3]), timeFmt.format(todayObserved));
+  assert.equal(agTimes[3].props.title, fullFmt.format(todayObserved));
+
+  // Clamped percentages + non-hour minute badge ("45m"): 125 -> 100% (ok), -5 -> 0% (critical), NaN -> 0% (critical).
+  const agPeriods = findAll(byKey.antigravity, (n) => n.props?.className === "settings-tool-usage-window-period").map(text);
+  assert.deepEqual(agPeriods, ["45m", "5h", "7d"]);
+  const agBars = findAll(byKey.antigravity, (node) => node.props?.role === "progressbar");
+  assert.deepEqual(
+    agBars.map((bar) => bar.props["aria-valuenow"]),
+    [100, 0, 0],
+  );
+  const agValues = findAll(byKey.antigravity, (n) => n.props?.className?.includes("settings-tool-usage-window-value")).map(text);
+  assert.deepEqual(agValues, ["100% remaining", "0% remaining", "0% remaining"]);
+
+  // Invalid observedAt / resetsAt do not throw and omit invalid <time> elements.
+  assert.equal(findAll(byKey.codex, (node) => node.type === "time").length, 0);
+  assert.match(text(byKey.codex), /50% remaining/);
+  assert.doesNotMatch(text(byKey.codex), /Last checked/);
+  assert.doesNotMatch(text(byKey.codex), /Resets/);
+
+  // Empty windows array omits the nested windows <ul> so no dead grid row is created.
+  assert.equal(findAll(byKey.copilot, (n) => n.props?.className === "settings-tool-usage-windows").length, 0);
+  assert.match(text(byKey.copilot), /Last checked/);
 });
