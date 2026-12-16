@@ -1745,3 +1745,103 @@ fn authorize_exact_resume_rechecks_live_child_capacity_before_restoring_capabili
     );
     assert_eq!(machine.active_session().launch_generation, 3);
 }
+
+#[test]
+fn user_ui_checkpoint_exact_retry_succeeds_after_successor_attachment_and_restart_recovery() {
+    let policy = ContinuationPolicy {
+        enabled: true,
+        mode: ContinuationMode::ManualOnly,
+        max_continuations: 3,
+    };
+    let mut machine = ContinuationMachine::new(
+        sample_identity(),
+        policy,
+        None,
+        None,
+        "cont-0".into(),
+        "child-0".into(),
+        1,
+    )
+    .unwrap();
+    let ctx = sample_ctx();
+    let ui_caller = ContinuationCaller::UserUi {
+        expected_task_version: 7,
+    };
+
+    // Slot 0: UserUi commits checkpoint, predecessor exits, successor 1 attaches.
+    let env0 = orchestrated_envelope("ho-ui-slot-0", "child-0", 0, 1, "Continue slot 1");
+    let receipt0 = machine
+        .request_continuation(&ui_caller, &env0, &ctx)
+        .unwrap();
+    assert_eq!(receipt0.continuation_index, 0);
+    machine.observe_predecessor_exit("child-0", 1).unwrap();
+    machine
+        .reserve_successor(1, ReserveTrigger::ManualQuiescenceAck, "cont-1", &ctx)
+        .unwrap();
+    let bytes0 = machine.committed_handovers()[0].canonical_bytes().unwrap();
+    machine
+        .attach_successor_child("child-1", None, &bytes0, &ctx)
+        .unwrap();
+    assert_eq!(machine.current_index(), 1);
+    assert_eq!(machine.state(), ContinuationSlotState::SuccessorActive);
+
+    // Exact UI retry of slot 0 after attachment returns stored slot 0 receipt without mutating slot 1.
+    let retry0 = machine
+        .request_continuation(&ui_caller, &env0, &ctx)
+        .unwrap();
+    assert_eq!(retry0, receipt0);
+    assert_eq!(machine.current_index(), 1);
+    assert_eq!(machine.state(), ContinuationSlotState::SuccessorActive);
+    assert_eq!(machine.committed_handovers().len(), 1);
+
+    // Slot 1: UserUi commits a distinct checkpoint; slot 0 exact retry STILL returns receipt0,
+    // while a conflicting payload for slot 0 fails closed with 409.
+    let env1 = orchestrated_envelope("ho-ui-slot-1", "child-1", 1, 1, "Continue slot 2");
+    let receipt1 = machine
+        .request_continuation(&ui_caller, &env1, &ctx)
+        .unwrap();
+    assert_eq!(receipt1.continuation_index, 1);
+    assert_eq!(
+        machine
+            .request_continuation(&ui_caller, &env0, &ctx)
+            .unwrap(),
+        receipt0
+    );
+    let env0_conflict =
+        orchestrated_envelope("ho-ui-slot-0", "child-0", 0, 1, "Conflicting slot 0");
+    assert_eq!(
+        machine
+            .request_continuation(&ui_caller, &env0_conflict, &ctx)
+            .unwrap_err()
+            .status_code(),
+        409
+    );
+
+    // Advance to slot 2 via restart recovery and verify slot 1 exact UI retry still returns receipt1.
+    machine.observe_predecessor_exit("child-1", 1).unwrap();
+    machine
+        .reserve_successor(2, ReserveTrigger::ManualQuiescenceAck, "cont-2", &ctx)
+        .unwrap();
+    let mut restart_ctx = ctx.clone();
+    restart_ctx.sidecar_generation = 2;
+    let proof2 = VerifiedChildAttachment {
+        reservation_id: "res-task-impl-01".into(),
+        continuation_index: 2,
+        continuation_id: "cont-2".into(),
+        configuration_digest: CONFIG_DIGEST.into(),
+        child_session_id: "child-2".into(),
+        native_session_id: Some("native-2".into()),
+        launch_generation: 1,
+    };
+    assert_eq!(
+        machine.recover_after_restart(&restart_ctx, Some(&proof2)),
+        ContinuationSlotState::SuccessorActive
+    );
+    assert_eq!(machine.current_index(), 2);
+    assert_eq!(
+        machine
+            .request_continuation(&ui_caller, &env1, &restart_ctx)
+            .unwrap(),
+        receipt1
+    );
+}

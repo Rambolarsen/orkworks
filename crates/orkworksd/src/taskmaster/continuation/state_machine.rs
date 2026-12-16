@@ -364,10 +364,18 @@ impl ContinuationMachine {
             ));
         }
 
+        // Bind UserUi idempotency lookup to the envelope's original predecessorContinuationIndex
+        // so exact UI retries still return their stored durable receipt after current_index
+        // advances (while Child callers remain bound to the active unfenced slot).
+        let lookup_continuation_index = match derived_author {
+            HandoverAuthor::User => envelope_predecessor_continuation_index(envelope_bytes)
+                .unwrap_or(self.current_index),
+            HandoverAuthor::Child => self.current_index,
+        };
         // Check idempotency before CAS (exact retry returns stored receipt; differing payload fails 409).
         let idem_key = IdempotencySlotKey {
             reservation_id: self.identity.reservation_id.clone(),
-            continuation_index: self.current_index,
+            continuation_index: lookup_continuation_index,
             operation: ContinuationOperation::RequestContinuation,
         };
         let fingerprint = request_fingerprint_for_handover(derived_author, envelope_bytes);
@@ -987,6 +995,24 @@ impl ContinuationMachine {
         }
         Ok(())
     }
+}
+
+#[derive(serde::Deserialize)]
+struct EnvelopeSlotHint {
+    #[serde(rename = "sourceBinding")]
+    source_binding: SourceBindingSlotHint,
+}
+
+#[derive(serde::Deserialize)]
+struct SourceBindingSlotHint {
+    #[serde(rename = "predecessorContinuationIndex")]
+    predecessor_continuation_index: u8,
+}
+
+fn envelope_predecessor_continuation_index(envelope_bytes: &[u8]) -> Option<u8> {
+    serde_json::from_slice::<EnvelopeSlotHint>(envelope_bytes)
+        .ok()
+        .map(|hint| hint.source_binding.predecessor_continuation_index)
 }
 
 fn request_fingerprint_for_handover(author: HandoverAuthor, envelope_bytes: &[u8]) -> String {
