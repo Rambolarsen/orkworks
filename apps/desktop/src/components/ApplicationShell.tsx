@@ -1,5 +1,16 @@
 import { isSessionAlive } from "../sessionRuntimeState";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { PanelLeft, PanelRight, Plus, ChevronDown, ArrowRight, Lightbulb, BookOpen, Settings, Pin, PinOff, X, Copy, Check, CircleAlert } from "lucide-react";
 import AutoArchiveWarningBanner from "./AutoArchiveWarningBanner";
 import { pushToast } from "../feedback";
@@ -53,15 +64,44 @@ import RegionSeparator from "./RegionSeparator";
 import { disposeAllTerminals } from "../terminalStore";
 import { useCompactPopover } from "../useCompactPopover";
 import { useSessionAttentionAlerts } from "../useSessionAttentionAlerts";
+import {
+  SHELL_DESTINATION_TITLES,
+  classifyLayoutEscape,
+  deriveShellVisibility,
+  findResumeButtonForSessionsTab,
+  focusSessionsRegion,
+  focusShellFallback,
+  focusTerminalHeadingFallback,
+  isToolbarControlCoveredByOverlay,
+  resolveAutoArchiveWarning,
+  resolveClosePageFocusIntent,
+  resolveInvokerSelector,
+  resolveKnownSessionIds,
+  resolveReturnTarget,
+  resolveToolbarStaticSubtitle,
+  resolveToolbarSurface,
+  resolveToolbarTitle,
+  resolveUtilityHeading,
+  resolveUtilityReturnLabel,
+} from "../applicationShellHelpers";
 
 export type { ShellCommand, ShellDestination };
 
 type TerminalFocusIntent = "terminal" | { resumeSessionId: string; workspaceGeneration: number };
-const enabledResumeButton = "button[data-shell-resume]:enabled";
+type ShellFocusIntent = "composer" | "page" | "return" | "review-return" | "document-return" | "terminal-heading" | "sessions" | TerminalFocusIntent;
+type CopyStatus = "ready" | "copying" | "copied" | "failed";
 
-function CopyContinuationPrompt({ onCopied }: { onCopied: () => void }) {
-  const [status, setStatus] = useState<"ready" | "copying" | "copied" | "failed">("ready");
+const ENABLED_RESUME_BUTTON = "button[data-shell-resume]:enabled";
+const COPY_STATUS_NOTICE: Record<CopyStatus, string> = {
+  ready: "",
+  copying: "",
+  copied: "Prompt copied. Paste it into the terminal and submit it when ready.",
+  failed: "Could not copy the continuation prompt. Try again.",
+};
+const COPY_STATUS_ICON: Record<CopyStatus, typeof Copy> = { ready: Copy, copying: Copy, copied: Check, failed: CircleAlert };
 
+function CopyContinuationPrompt({ onCopied }: Readonly<{ onCopied: () => void }>) {
+  const [status, setStatus] = useState<CopyStatus>("ready");
   async function copyPrompt(button: HTMLButtonElement) {
     setStatus("copying");
     try {
@@ -75,18 +115,15 @@ function CopyContinuationPrompt({ onCopied }: { onCopied: () => void }) {
     setStatus("copied");
     onCopied();
   }
-
-  const notice = status === "copied"
-    ? "Prompt copied. Paste it into the terminal and submit it when ready."
-    : status === "failed" ? "Could not copy the continuation prompt. Try again." : "";
-  const Icon = status === "copied" ? Check : status === "failed" ? CircleAlert : Copy;
+  const notice = COPY_STATUS_NOTICE[status];
+  const Icon = COPY_STATUS_ICON[status];
   return <>
     <button type="button" data-copy-continuation-prompt aria-label="Copy continuation prompt"
       title={notice || "Copy continuation prompt"} disabled={status === "copying"} onClick={event => void copyPrompt(event.currentTarget)}>
       <Icon size={16} aria-hidden="true" />
       <span>Copy continuation</span>
     </button>
-    <span className="sr-only" role="status">{notice}</span>
+    <output className="sr-only">{notice}</output>
   </>;
 }
 
@@ -191,33 +228,85 @@ interface Props {
   preferences: ShellPreferencesProps;
 }
 
-const TITLES = { changes: "Changes", actions: "Actions", details: "Details", document: "Document", recommendations: "Recommendations", skills: "Skills" };
+function focusRequestedTarget(root: HTMLElement, focusTarget: FocusTarget, onFocusTerminal: () => void): void {
+  if (focusTarget.kind === "terminal") {
+    const terminalFocus = root.querySelector<HTMLElement>("[data-shell-terminal-focus]");
+    if (terminalFocus) {
+      terminalFocus.focus({ preventScroll: true });
+      onFocusTerminal();
+      return;
+    }
+    focusShellFallback(root);
+    return;
+  }
+  if (focusTarget.kind === "sessions") {
+    const target = document.getElementById("sessions-list") ?? root.querySelector<HTMLElement>("[data-shell-sessions-heading]");
+    if (target) target.focus({ preventScroll: true });
+    else focusShellFallback(root);
+    return;
+  }
+  const selector = focusTarget.kind === "review" ? "[data-shell-review-heading]" : "[data-shell-page-heading]";
+  const targeted = root.querySelector<HTMLElement>(selector);
+  if (targeted) targeted.focus({ preventScroll: true });
+  else focusShellFallback(root);
+}
 
-export default function ApplicationShell(props: Props) {
-  const { workspace, sessions, navigation, review, preview, composer, recommendations, preferences } = props;
-  const { backendStatus, generation: workspaceGeneration, isSwitching: isSwitchingWorkspace } = workspace;
-  const { inspector, centralSurface, focusTarget } = navigation;
-  const controller = navigation.controller;
-  const { jumpToSessionShortcut } = preferences;
-  const platform = typeof window === "undefined" ? undefined : window.orkworks?.platform;
-  const jumpShortcutLabel = jumpToSessionShortcut ? formatHotkeyLabel(jumpToSessionShortcut, platform) : undefined;
+function focusTerminalOrResume(
+  root: HTMLElement,
+  intent: ShellFocusIntent,
+  workspaceGeneration: number,
+  activeSessionId: string | undefined,
+  onFocusTerminal: () => void,
+): void {
+  if (typeof intent === "object" && intent.workspaceGeneration === workspaceGeneration && intent.resumeSessionId === activeSessionId) {
+    // Compact Sessions replaces the toolbar. Activate Resume after Terminal is visible.
+    const resume = root.querySelector<HTMLButtonElement>(ENABLED_RESUME_BUTTON);
+    if (resume) {
+      resume.click();
+      return;
+    }
+  }
+  root.querySelector<HTMLElement>("[data-shell-terminal-focus]")?.focus({ preventScroll: true });
+  onFocusTerminal();
+}
 
-  const rootRef = useRef<HTMLDivElement>(null);
-  const navigationMenuRef = useRef<HTMLDetailsElement>(null);
-  const navigationPopoverRef = useRef<HTMLDivElement>(null);
-  const [navigationMenuOpen, setNavigationMenuOpen] = useState(false);
-  const [sessionFilter, setSessionFilter] = useState<SessionListFilter>("all");
-  const [jumpScope, setJumpScope] = useState<{ generation: number; workspaceKey: string } | null>(null);
-  const jumpInvokerRef = useRef<HTMLElement | null>(null);
-  const jumpRecentByWorkspace = useRef(new Map<string, string[]>());
-  const invokerRef = useRef<HTMLElement | null>(null);
-  const invokerSelectorRef = useRef<string | null>(null);
-  const reviewInvoker = useRef<{ element: HTMLElement | null; selector: string | null } | null>(null);
-  const documentInvokerSessionId = useRef<string | null>(null);
-  const previewReadingPosition = useRef<PreviewReadingPosition | null>(null);
-  useEffect(() => { previewReadingPosition.current = null; }, [workspaceGeneration, sessions.activeId]);
-  const fallbackIntent = useRef(0);
-  const creationReturn = useRef<{ inspector: ShellDestination | null; sessionsPage: boolean } | null>(null);
+function applyShellFocusIntent(options: {
+  root: HTMLElement;
+  intent: ShellFocusIntent;
+  showComposer: boolean;
+  workspaceGeneration: number;
+  activeSessionId: string | undefined;
+  focusTarget: FocusTarget | undefined;
+  invokerRef: RefObject<HTMLElement | null>;
+  invokerSelectorRef: RefObject<string | null>;
+  onFocusTerminal: () => void;
+}): void {
+  const { root, intent, showComposer, workspaceGeneration, activeSessionId, focusTarget, invokerRef, invokerSelectorRef, onFocusTerminal } = options;
+  if (intent === "composer" && showComposer) {
+    root.querySelector<HTMLElement>("[data-shell-composer-focus]")?.focus({ preventScroll: true });
+    return;
+  }
+  const isReturnIntent = intent === "return" || intent === "review-return" || intent === "document-return";
+  if (isReturnIntent) {
+    const returnTarget = resolveReturnTarget(root, invokerRef.current, invokerSelectorRef.current);
+    if (returnTarget && returnTarget.getClientRects().length > 0) {
+      returnTarget.focus({ preventScroll: true });
+      invokerRef.current = null;
+      invokerSelectorRef.current = null;
+      return;
+    }
+  }
+  if (intent === "sessions") { focusSessionsRegion(root); return; }
+  if (intent === "terminal-heading" || intent === "document-return") { focusTerminalHeadingFallback(root); return; }
+  if (intent === "terminal" || intent === "review-return" || typeof intent === "object") {
+    focusTerminalOrResume(root, intent, workspaceGeneration, activeSessionId, onFocusTerminal);
+    return;
+  }
+  if (intent === "return" && focusTarget) { focusRequestedTarget(root, focusTarget, onFocusTerminal); return; }
+  focusShellFallback(root);
+}
+
+function useShellRoundTrip(workspaceGeneration: number, session: SessionInfo | null) {
   const roundTripRef = useRef<RoundTripState>(createRoundTripState());
   const reviewCaptureRef = useRef<(() => ReviewReadingPosition | null) | null>(null);
   const changesCaptureRef = useRef<(() => ChangesReadingPosition | null) | null>(null);
@@ -231,21 +320,70 @@ export default function ApplicationShell(props: Props) {
     restorePosition: ChangesReadingPosition | null;
     resetNotice: string | null;
   }>({ attemptKey: 0, restorePosition: null, resetNotice: null });
+  const currentScope = deriveRoundTripScope(workspaceGeneration, session);
+  roundTripRef.current = syncRoundTripScope(roundTripRef.current, currentScope);
+
   const endRoundTrip = useCallback(() => {
     roundTripRef.current = clearRoundTrip();
-    setReviewRestoreHandoff(prev => prev.restorePosition || prev.resetNotice
-      ? { attemptKey: prev.attemptKey + 1, restorePosition: null, resetNotice: null }
-      : prev);
-    setChangesRestoreHandoff(prev => prev.restorePosition || prev.resetNotice
-      ? { attemptKey: prev.attemptKey + 1, restorePosition: null, resetNotice: null }
-      : prev);
+    setReviewRestoreHandoff(prev => prev.restorePosition || prev.resetNotice ? { attemptKey: prev.attemptKey + 1, restorePosition: null, resetNotice: null } : prev);
+    setChangesRestoreHandoff(prev => prev.restorePosition || prev.resetNotice ? { attemptKey: prev.attemptKey + 1, restorePosition: null, resetNotice: null } : prev);
   }, []);
-  const jumpWorkspaceKey = workspace.info?.workspaceIdentity || workspace.info?.path || "";
+  const registerReviewCapture = useCallback((capture: (() => ReviewReadingPosition | null) | null) => { reviewCaptureRef.current = capture; }, []);
+  const registerChangesCapture = useCallback((capture: (() => ChangesReadingPosition | null) | null) => { changesCaptureRef.current = capture; }, []);
+  const consumeReviewRestore = useCallback(() => {
+    setReviewRestoreHandoff(prev => prev.restorePosition || prev.resetNotice ? { attemptKey: prev.attemptKey, restorePosition: null, resetNotice: null } : prev);
+  }, []);
+  const handleChangesScopeInvalidated = useCallback((_worktree: string, _branch: string, _reason: string) => {
+    roundTripRef.current = invalidateRoundTripForScopeChange(roundTripRef.current, currentScope, null);
+  }, [currentScope]);
+  const reviewBridge = useMemo<ReviewRoundTripBridge>(() => ({
+    attemptKey: reviewRestoreHandoff.attemptKey,
+    restorePosition: reviewRestoreHandoff.restorePosition,
+    resetNotice: reviewRestoreHandoff.resetNotice,
+    registerCapture: registerReviewCapture,
+    consumeRestore: consumeReviewRestore,
+  }), [reviewRestoreHandoff, registerReviewCapture, consumeReviewRestore]);
+
+  const enterReview = (): PlanDocumentKind | undefined => {
+    const capturedChanges = changesCaptureRef.current?.() ?? null;
+    const transition = enterReviewFromChanges(roundTripRef.current, currentScope, capturedChanges);
+    roundTripRef.current = transition.state;
+    setReviewRestoreHandoff(prev => ({ attemptKey: prev.attemptKey + 1, restorePosition: transition.restoreReview, resetNotice: transition.resetNotice }));
+    return transition.restoreReview?.kind;
+  };
+  const enterChanges = () => {
+    const capturedReview = reviewCaptureRef.current?.() ?? null;
+    const transition = enterChangesFromReview(roundTripRef.current, currentScope, capturedReview);
+    roundTripRef.current = transition.state;
+    setChangesRestoreHandoff(prev => ({ attemptKey: prev.attemptKey + 1, restorePosition: transition.restoreChanges, resetNotice: transition.resetNotice }));
+  };
+
+  return { endRoundTrip, enterReview, enterChanges, reviewBridge, changesRestoreHandoff, registerChangesCapture, handleChangesScopeInvalidated };
+}
+
+function useShellJumpPicker(options: {
+  workspaceGeneration: number;
+  jumpWorkspaceKey: string;
+  isSwitchingWorkspace: boolean;
+  hasWorkspace: boolean;
+  sessions: SessionInfo[];
+  activeSessionId: string | null;
+  sessionFilter: SessionListFilter;
+  rootRef: RefObject<HTMLDivElement | null>;
+  onSelectSession: (id: string) => void;
+  onFocusTerminalCommand: () => void;
+}) {
+  const { workspaceGeneration, jumpWorkspaceKey, isSwitchingWorkspace, hasWorkspace, sessions, activeSessionId, sessionFilter, rootRef, onSelectSession, onFocusTerminalCommand } = options;
+  const [jumpScope, setJumpScope] = useState<{ generation: number; workspaceKey: string } | null>(null);
+  const jumpInvokerRef = useRef<HTMLElement | null>(null);
+  const jumpRecentByWorkspace = useRef(new Map<string, string[]>());
+
   useEffect(() => {
-    if (!jumpWorkspaceKey || !sessions.activeId || !sessions.items.some(session => session.id === sessions.activeId)) return;
+    if (!jumpWorkspaceKey || !activeSessionId || !sessions.some(session => session.id === activeSessionId)) return;
     jumpRecentByWorkspace.current.set(jumpWorkspaceKey,
-      rememberJumpSelection(jumpRecentByWorkspace.current.get(jumpWorkspaceKey) ?? [], sessions.activeId, sessions.items));
-  }, [jumpWorkspaceKey, sessions.activeId, workspaceGeneration]);
+      rememberJumpSelection(jumpRecentByWorkspace.current.get(jumpWorkspaceKey) ?? [], activeSessionId, sessions));
+  }, [jumpWorkspaceKey, activeSessionId, workspaceGeneration]);
+
   const openJump = () => {
     if (document.querySelector('dialog:modal, [role="dialog"][aria-modal="true"]')) return;
     const focused = document.activeElement;
@@ -255,333 +393,63 @@ export default function ApplicationShell(props: Props) {
   };
   const closeJump = (restoreFocus: boolean) => {
     setJumpScope(null);
-    if (restoreFocus) queueMicrotask(() => {
+    if (!restoreFocus) return;
+    queueMicrotask(() => {
       const invoker = jumpInvokerRef.current;
       if (invoker?.isConnected) invoker.focus();
       else rootRef.current?.querySelector<HTMLElement>('[data-shell-command="jump-to-session"]')?.focus();
     });
   };
   const pickJump = (id: string) => {
-    const current = orderedSessionsForList(sessions.items, sessionFilter);
-    if (!current.some(session => session.id === id) || isSwitchingWorkspace
+    const current = orderedSessionsForList(sessions, sessionFilter);
+    if (!current.some(item => item.id === id) || isSwitchingWorkspace
       || jumpScope?.generation !== workspaceGeneration || jumpScope.workspaceKey !== jumpWorkspaceKey) return;
     closeJump(false);
-    selectSession(id);
-    commandRef.current("terminal");
+    onSelectSession(id);
+    onFocusTerminalCommand();
   };
-  const selectSession = useCallback((id: string) => {
-    creationReturn.current = null;
-    endRoundTrip();
-    sessions.onSelect(id);
-  }, [sessions.onSelect, endRoundTrip]);
-  const workspaceGenerationRef = useRef(workspaceGeneration);
-  workspaceGenerationRef.current = workspaceGeneration;
-  const focusIntent = useRef<"composer" | "page" | "return" | "review-return" | "document-return" | "terminal-heading" | "sessions" | TerminalFocusIntent | null>(null);
-  const [width, setWidth] = useState(() => window.innerWidth);
-  const [sessionsPage, setSessionsPage] = useState(false);
-  const [toolbarResumeWarningOpen, setToolbarResumeWarningOpen] = useState(false);
-  const [detailsResumeWarningOpen, setDetailsResumeWarningOpen] = useState(false);
-  const [focusTick, setFocusTick] = useState(0);
-  const [actionFocusRequest, setActionFocusRequest] = useState<{ scope: string; sequence: number }>({ scope: "", sequence: 0 });
-  const [actionInspection, setActionInspection] = useState<{ scope: string; row: ActionRow | null }>({ scope: "", row: null });
-  const actionsScope = `${workspace.info?.workspaceIdentity || workspace.info?.path || ""}:${workspaceGeneration}`;
-  const [recommendationExpansion, setRecommendationExpansion] = useState<{ scope: string; id: string | null; linkedId: string | null; focusPending: boolean }>({ scope: "", id: null, linkedId: null, focusPending: false });
-  const expandedRecommendationId = recommendationExpansion.scope === actionsScope ? recommendationExpansion.id : null;
-  const linkedRecommendationId = recommendationExpansion.scope === actionsScope ? recommendationExpansion.linkedId : null;
-  const toggleRecommendation = (id: string) => setRecommendationExpansion(previous => ({
+  const clearJump = useCallback(() => setJumpScope(null), []);
+  const visible = jumpScope?.generation === workspaceGeneration && jumpScope.workspaceKey === jumpWorkspaceKey && !isSwitchingWorkspace && hasWorkspace;
+  const recentIds = jumpRecentByWorkspace.current.get(jumpWorkspaceKey) ?? [];
+  return { isOpen: jumpScope !== null, visible, recentIds, openJump, closeJump, pickJump, clearJump };
+}
+
+function useRecommendationExpansion(actionsScope: string, recommendationsPage: boolean, onOpen: (id: string) => void) {
+  const [state, setState] = useState<{ scope: string; id: string | null; linkedId: string | null; focusPending: boolean }>({ scope: "", id: null, linkedId: null, focusPending: false });
+  useEffect(() => {
+    if (!recommendationsPage) setState(prev => prev.focusPending ? { ...prev, focusPending: false } : prev);
+  }, [recommendationsPage]);
+  const expandedId = state.scope === actionsScope ? state.id : null;
+  const linkedId = state.scope === actionsScope ? state.linkedId : null;
+  const toggle = (id: string) => setState(prev => ({
     scope: actionsScope,
-    id: previous.scope === actionsScope && previous.id === id ? null : id,
-    linkedId: previous.scope === actionsScope ? previous.linkedId : null,
+    id: prev.scope === actionsScope && prev.id === id ? null : id,
+    linkedId: prev.scope === actionsScope ? prev.linkedId : null,
     focusPending: false,
   }));
-  const openRecommendation = (id: string) => {
-    setRecommendationExpansion({ scope: actionsScope, id, linkedId: id, focusPending: true });
-    recommendations.onOpen(id);
+  const open = (id: string) => {
+    setState({ scope: actionsScope, id, linkedId: id, focusPending: true });
+    onOpen(id);
   };
-  const sourcesReady = !!workspace.info && !isSwitchingWorkspace && backendStatus === "connected";
-  const recommendationSource = useActionsRecommendations(actionsScope, sourcesReady && recommendations.taskmasterReady, workspace.info?.workspaceIdentity ?? "");
-  const actionsModel = useMemo(() => buildActionsOverview(
-    sourcesReady ? sessions.items : [],
-    sourcesReady ? sessions.sourceStatus ?? "loading" : "unavailable",
-    recommendationSource.items,
-    recommendationSource.status,
-  ), [sourcesReady, sessions.items, sessions.sourceStatus, recommendationSource.items, recommendationSource.status]);
-  const recommendationsPage = inspector === "recommendations";
+  const handleFocusHandled = (id: string) => setState(prev =>
+    prev.scope === actionsScope && prev.id === id && prev.focusPending ? { ...prev, focusPending: false } : prev);
+  return { expandedId, linkedId, focusPending: state.focusPending, toggle, open, handleFocusHandled };
+}
+
+function useUnpinnedInspectorDismiss(options: {
+  showInspector: boolean;
+  inspector: ShellDestination | null;
+  inspectorPinned: boolean | undefined;
+  rootRef: RefObject<HTMLDivElement | null>;
+  beginNavigation: () => number;
+  onInspect: (destination: ShellDestination | null) => void;
+  controller: ShellNavigationController | undefined;
+}): void {
+  const { showInspector, inspector, inspectorPinned, rootRef, beginNavigation, onInspect, controller } = options;
   useEffect(() => {
-    if (!recommendationsPage) setRecommendationExpansion(previous => previous.focusPending
-      ? { ...previous, focusPending: false } : previous);
-  }, [recommendationsPage]);
-  const handleRecommendationFocus = (id: string) => setRecommendationExpansion(previous =>
-    previous.scope === actionsScope && previous.id === id && previous.focusPending
-      ? { ...previous, focusPending: false } : previous);
-
-  const skillsPage = inspector === "skills";
-  const changesPage = inspector === "changes";
-  const centralUtility = recommendationsPage || skillsPage || changesPage;
-  const layout = computeShellLayout(width, preferences.value, inspector !== null && !centralUtility);
-  const compact = layout.mode === "compact";
-  const showSessionsPage = compact && sessionsPage;
-  const temporaryUtility = !showSessionsPage && inspector !== null && (layout.inspectorPage || centralUtility);
-  const showComposer = !!composer.content && !showSessionsPage && !temporaryUtility;
-  const reviewing = (centralSurface?.kind === "review" && centralSurface.sessionId === sessions.activeId)
-    || (!!review.error && !!sessions.activeId);
-  const showReview = reviewing && !showSessionsPage && !temporaryUtility && !showComposer;
-  const showTerminal = !showSessionsPage && !temporaryUtility && !showComposer && !reviewing;
-  const showSessions = showSessionsPage || layout.sessionsVisible;
-  useCompactPopover(compact && !showSessions && navigationMenuOpen, navigationMenuRef, navigationPopoverRef, "start");
-  useEffect(() => setNavigationMenuOpen(false), [workspaceGeneration, showSessions]);
-  const showInspector = !showSessionsPage && !centralUtility && layout.inspectorWidth > 0 && inspector !== null;
-  const session = sessions.items.find(s => s.id === sessions.activeId) ?? null;
-  const [pendingBannerSessionIds, setPendingBannerSessionIds] = useState<Set<string>>(() => new Set());
-  const currentRoundTripScope = deriveRoundTripScope(workspaceGeneration, session);
-  roundTripRef.current = syncRoundTripScope(roundTripRef.current, currentRoundTripScope);
-  const isResuming = !!session && !!sessions.resumingIds?.has(session.id);
-  const canResume = session?.lifecycle === "dead" && session.sessionState !== "archived"
-    && session.managedWorktree?.cleanupStatus !== "removed"
-    && backendStatus === "connected" && !isSwitchingWorkspace
-    && resumeChoices(session).some(option => !option.unavailable);
-
-  useLayoutEffect(() => {
-    const root = rootRef.current;
-    if (!root) return;
-    const measure = () => setWidth(root.clientWidth);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(root);
-    return () => observer.disconnect();
-  }, []);
-
-  const beginNavigation = () => controller ? controller.beginNavigationIntent() : ++fallbackIntent.current;
-  const isNavigationCurrent = (intent: number, generation: number) => controller
-    ? controller.isNavigationIntentCurrent(intent, generation)
-    : fallbackIntent.current === intent && workspaceGenerationRef.current === generation;
-
-  const requestFocus = (intent: NonNullable<typeof focusIntent.current>) => {
-    focusIntent.current = intent;
-    setFocusTick(tick => tick + 1);
-  };
-  const captureInvoker = (command: ShellCommand) => {
-    const element = document.activeElement;
-    invokerRef.current = element instanceof HTMLElement && element !== document.body
-      ? element
-      : rootRef.current?.querySelector<HTMLElement>(`[data-shell-command="${command}"]`) ?? null;
-    invokerSelectorRef.current = invokerRef.current?.closest(".shell-navigation-menu")
-      ? ".shell-navigation-menu summary"
-      : invokerRef.current?.dataset.shellCommand ? `[data-shell-command="${invokerRef.current.dataset.shellCommand}"]` : null;
-  };
-  const closePage = () => {
-    beginNavigation();
-    if (changesPage || !showReview) endRoundTrip();
-    setSessionsPage(false);
-    navigation.onInspect(null);
-    if (changesPage) review.onClose?.();
-    requestFocus(inspector === "document"
-      ? documentInvokerSessionId.current === sessions.activeId ? "document-return" : "terminal-heading"
-      : changesPage ? "terminal" : "return");
-  };
-  const closeReviewPage = () => {
-    endRoundTrip();
-    invokerRef.current = reviewInvoker.current?.element ?? null;
-    invokerSelectorRef.current = reviewInvoker.current?.selector ?? null;
-    reviewInvoker.current = null;
-    review.onClose?.();
-    requestFocus("review-return");
-  };
-  const openTerminal = (intent: TerminalFocusIntent = "terminal") => {
-    endRoundTrip();
-    review.onClose?.();
-    creationReturn.current = null;
-    composer.onCancel?.();
-    setSessionsPage(false);
-    navigation.onInspect(null);
-    requestFocus(intent);
-  };
-  const activateSelectedSession = (visibleSessionId?: string) => {
-    beginNavigation();
-    openTerminal(visibleSessionId && visibleSessionId === session?.id && canResume && !isResuming
-      ? { resumeSessionId: visibleSessionId, workspaceGeneration }
-      : "terminal");
-  };
-  const runCommand = (command: ShellCommand, reveal = false, toggleSessions = false, directRoundTrip = true) => {
-    if (command === "jump-to-session") { openJump(); return; }
-    if (jumpScope) setJumpScope(null);
-    const intent = beginNavigation();
-    if (command === "next-action") {
-      endRoundTrip();
-      if (!inspector && !sessionsPage) captureInvoker(command);
-      setSessionsPage(false);
-      navigation.onInspect("actions");
-      setActionFocusRequest(old => ({ scope: actionsScope, sequence: old.sequence + 1 }));
-      return;
-    }
-    if (command === "reset-layout") {
-      endRoundTrip();
-      const generation = workspaceGeneration;
-      void preferences.onReset().then(completed => {
-        if (!completed || !isNavigationCurrent(intent, generation)) return;
-        setSessionsPage(false);
-        navigation.onInspect(null);
-        preview.onClear();
-        previewReadingPosition.current = null;
-        requestFocus("terminal");
-      });
-    } else if (command === "review") {
-      if (!session?.hasOpenablePlan || !review.onOpen || backendStatus !== "connected" || isSwitchingWorkspace) return;
-      const directFromChanges = directRoundTrip && changesPage && !showSessionsPage && !showComposer;
-      let targetKind: PlanDocumentKind | undefined;
-      if (directFromChanges) {
-        const capturedChanges = changesCaptureRef.current?.() ?? null;
-        const transition = enterReviewFromChanges(roundTripRef.current, currentRoundTripScope, capturedChanges);
-        roundTripRef.current = transition.state;
-        targetKind = transition.restoreReview?.kind;
-        setReviewRestoreHandoff(prev => ({
-          attemptKey: prev.attemptKey + 1,
-          restorePosition: transition.restoreReview,
-          resetNotice: transition.resetNotice,
-        }));
-      } else {
-        endRoundTrip();
-      }
-      if (!reviewing) {
-        captureInvoker(command);
-        reviewInvoker.current = { element: invokerRef.current, selector: invokerSelectorRef.current };
-      }
-      creationReturn.current = null;
-      setSessionsPage(false);
-      composer.onCancel?.();
-      navigation.onInspect(null);
-      if (reviewing) requestFocus("page");
-      else review.onOpen(targetKind);
-    } else if (command === "new-session") {
-      endRoundTrip();
-      if (!creationReturn.current) {
-        creationReturn.current = { inspector, sessionsPage };
-        invokerRef.current = rootRef.current?.querySelector<HTMLElement>("[data-shell-create]") ?? null;
-        invokerSelectorRef.current = "[data-shell-create]";
-      }
-      setSessionsPage(false);
-      navigation.onInspect(null);
-      requestFocus("composer");
-    } else if (command === "cancel-new-session") {
-      endRoundTrip();
-      const target = creationReturn.current;
-      creationReturn.current = null;
-      composer.onCancel?.();
-      setSessionsPage(target?.sessionsPage ?? false);
-      navigation.onInspect(target?.inspector ?? null);
-      requestFocus(target?.sessionsPage ? "sessions" : "return");
-    } else if (command === "terminal") {
-      openTerminal();
-    } else if (command === "sessions") {
-      const list = document.getElementById("sessions-list");
-      const focused = list?.contains(document.activeElement) === true;
-      if (compact) {
-        if (sessionsPage && (focused || toggleSessions)) closePage();
-        else { endRoundTrip(); captureInvoker(command); setSessionsPage(true); navigation.onInspect(null); requestFocus("sessions"); }
-      } else if (layout.sessionsVisible && (focused || toggleSessions)) {
-        preferences.onChange({ ...preferences.value, sessionsVisible: false });
-        requestFocus(temporaryUtility ? "page" : "terminal");
-      } else {
-        captureInvoker(command);
-        preferences.onChange({ ...preferences.value, sessionsVisible: true });
-        requestFocus("sessions");
-      }
-    } else {
-      if (command === "recommendations" && !reveal && !shouldShowRecommendationsPanel(session)) return;
-      if (command === "document") {
-        if (!preview.state.target) return;
-        navigation.onInspect("document");
-        if (backendStatus === "connected") void preview.onRefresh();
-        requestFocus("page");
-        return;
-      }
-      if (inspector === command && !reveal) { closePage(); return; }
-      // Preserve the original invoker when changing utilities inside a temporary page.
-      if (!inspector && !sessionsPage) captureInvoker(command);
-      if (command === "changes") {
-        const leavingReview = showReview || (!!review.loading && !changesPage && !temporaryUtility && !showComposer && !showSessionsPage);
-        if (directRoundTrip && leavingReview) {
-          const capturedReview = reviewCaptureRef.current?.() ?? null;
-          const transition = enterChangesFromReview(roundTripRef.current, currentRoundTripScope, capturedReview);
-          roundTripRef.current = transition.state;
-          setChangesRestoreHandoff(prev => ({
-            attemptKey: prev.attemptKey + 1,
-            restorePosition: transition.restoreChanges,
-            resetNotice: transition.resetNotice,
-          }));
-        } else {
-          endRoundTrip();
-        }
-        review.onClose?.();
-        composer.onCancel?.();
-        creationReturn.current = null;
-      } else if (command !== "details" || changesPage || layout.inspectorPage) {
-        endRoundTrip();
-      }
-      setSessionsPage(false);
-      navigation.onInspect(command);
-      requestFocus("page");
-    }
-  };
-  const commandRef = useRef(runCommand);
-  commandRef.current = runCommand;
-  useSessionAttentionAlerts({
-    scope: sourcesReady && sessions.sourceStatus === "ready" ? actionsScope : null,
-    sessions: sessions.items,
-    visibleSessionId: showTerminal ? sessions.activeId : null,
-    dialogOpen: sessions.alertNavigationBlocked === true || toolbarResumeWarningOpen || detailsResumeWarningOpen,
-    desktopEnabled: preferences.desktopSessionNotifications === true,
-    openSession: (id) => {
-      selectSession(id);
-      commandRef.current("terminal");
-    },
-  });
-  useLayoutEffect(() => {
-    const dispatch: ShellCommandHandler = (command, reveal = false) => commandRef.current(command, reveal);
-    if (controller) return controller.registerCommandHandler(dispatch);
-    return navigation.onRegisterCommand?.(dispatch);
-  }, [controller, navigation.onRegisterCommand]);
-
-  useEffect(() => {
-    setJumpScope(null);
-    setSessionFilter("all");
-    setSessionsPage(false);
-    creationReturn.current = null;
-    invokerRef.current = null;
-    invokerSelectorRef.current = null;
-    reviewInvoker.current = null;
-    endRoundTrip();
-  }, [workspaceGeneration, endRoundTrip]);
-
-  const registerReviewCapture = useCallback((capture: (() => ReviewReadingPosition | null) | null) => {
-    reviewCaptureRef.current = capture;
-  }, []);
-  const registerChangesCapture = useCallback((capture: (() => ChangesReadingPosition | null) | null) => {
-    changesCaptureRef.current = capture;
-  }, []);
-  const consumeReviewRestore = useCallback(() => {
-    setReviewRestoreHandoff(prev => prev.restorePosition || prev.resetNotice
-      ? { attemptKey: prev.attemptKey, restorePosition: null, resetNotice: null }
-      : prev);
-  }, []);
-  const handleChangesScopeInvalidated = useCallback((_worktree: string, _branch: string, _reason: string) => {
-    roundTripRef.current = invalidateRoundTripForScopeChange(roundTripRef.current, currentRoundTripScope, null);
-  }, [currentRoundTripScope]);
-  const reviewRoundTripBridge = useMemo<ReviewRoundTripBridge>(() => ({
-    attemptKey: reviewRestoreHandoff.attemptKey,
-    restorePosition: reviewRestoreHandoff.restorePosition,
-    resetNotice: reviewRestoreHandoff.resetNotice,
-    registerCapture: registerReviewCapture,
-    consumeRestore: consumeReviewRestore,
-  }), [reviewRestoreHandoff, registerReviewCapture, consumeReviewRestore]);
-
-  useEffect(() => {
-    if (!showInspector || preferences.value.inspectorPinned) return;
+    if (!showInspector || inspectorPinned) return;
     let focusFrame = 0;
-    const dismissInspector = () => {
-      beginNavigation();
-      navigation.onInspect(null);
-    };
+    const dismissInspector = () => { beginNavigation(); onInspect(null); };
     const dismissOutsideInspector = (event: PointerEvent) => {
       cancelAnimationFrame(focusFrame);
       const target = event.target;
@@ -595,15 +463,7 @@ export default function ApplicationShell(props: Props) {
       cancelAnimationFrame(focusFrame);
       // Check after Chromium has moved focus in response to Tab.
       focusFrame = requestAnimationFrame(() => {
-        const control = document.activeElement;
-        const root = rootRef.current;
-        if (!control || control === previous || !root?.querySelector(".shell-toolbar")?.contains(control)) return;
-        const overlay = root.querySelector(".shell-inspector-host--overlay");
-        if (!overlay) return;
-        const target = control.getBoundingClientRect();
-        const panel = overlay.getBoundingClientRect();
-        if (target.right <= panel.left || target.left >= panel.right || target.bottom <= panel.top || target.top >= panel.bottom) return;
-        dismissInspector();
+        if (isToolbarControlCoveredByOverlay(rootRef.current, document.activeElement, previous)) dismissInspector();
       });
     };
     document.addEventListener("pointerdown", dismissOutsideInspector, true);
@@ -613,8 +473,34 @@ export default function ApplicationShell(props: Props) {
       document.removeEventListener("pointerdown", dismissOutsideInspector, true);
       document.removeEventListener("keydown", revealToolbarFocus, true);
     };
-  }, [showInspector, inspector, preferences.value.inspectorPinned, navigation.onInspect, controller]);
+  }, [showInspector, inspector, inspectorPinned, onInspect, controller]);
+}
 
+function useShellFocusEffects(options: {
+  rootRef: RefObject<HTMLDivElement | null>;
+  focusIntent: RefObject<ShellFocusIntent | null>;
+  invokerRef: RefObject<HTMLElement | null>;
+  invokerSelectorRef: RefObject<string | null>;
+  focusTick: number;
+  showComposer: boolean;
+  showTerminal: boolean;
+  showSessionsPage: boolean;
+  temporaryUtility: boolean;
+  showInspector: boolean;
+  reviewing: boolean;
+  reviewError: boolean | undefined;
+  inspector: ShellDestination | null;
+  previewActivation: number;
+  workspaceGeneration: number;
+  activeSessionId: string | undefined;
+  focusTarget: FocusTarget | undefined;
+  onFocusTerminal: () => void;
+}): void {
+  const {
+    rootRef, focusIntent, invokerRef, invokerSelectorRef, focusTick, showComposer, showTerminal,
+    showSessionsPage, temporaryUtility, showInspector, reviewing, reviewError, inspector,
+    previewActivation, workspaceGeneration, activeSessionId, focusTarget, onFocusTerminal,
+  } = options;
   useLayoutEffect(() => {
     const intent = focusIntent.current;
     focusIntent.current = null;
@@ -622,64 +508,11 @@ export default function ApplicationShell(props: Props) {
     if (!root) return;
     if (!intent) {
       // A responsive transition may remove the focused page or region.
-      if (document.activeElement === document.body) {
-        (root.querySelector<HTMLElement>("[data-shell-page-heading]") ?? root.querySelector<HTMLElement>("[data-shell-review-heading]") ?? root.querySelector<HTMLElement>("[data-shell-terminal-focus]") ?? root.querySelector<HTMLElement>("[data-shell-sessions-heading]"))?.focus({ preventScroll: true });
-      }
+      if (document.activeElement === document.body) focusShellFallback(root);
       return;
     }
-    let returnTarget = invokerRef.current?.isConnected && !invokerRef.current.closest("details:not([open])") && invokerRef.current.getClientRects().length
-      ? invokerRef.current
-      : invokerSelectorRef.current ? root.querySelector<HTMLElement>(invokerSelectorRef.current) : null;
-    const closedDisclosure = returnTarget?.closest("details:not([open])");
-    if (closedDisclosure) returnTarget = closedDisclosure.querySelector<HTMLElement>("summary");
-    const focusFallback = () => {
-      (root.querySelector<HTMLElement>("[data-shell-page-heading]") ?? root.querySelector<HTMLElement>("[data-shell-review-heading]") ?? root.querySelector<HTMLElement>("[data-shell-terminal-focus]") ?? root.querySelector<HTMLElement>("[data-shell-sessions-heading]"))?.focus({ preventScroll: true });
-    };
-    if (intent === "composer" && showComposer) {
-      root.querySelector<HTMLElement>("[data-shell-composer-focus]")?.focus({ preventScroll: true });
-    } else if ((intent === "return" || intent === "review-return" || intent === "document-return") && returnTarget?.getClientRects().length) {
-      returnTarget.focus({ preventScroll: true });
-      invokerRef.current = null;
-      invokerSelectorRef.current = null;
-    } else if (intent === "sessions") {
-      (document.getElementById("sessions-list") ?? root.querySelector<HTMLElement>("[data-shell-sessions-heading]"))?.focus({ preventScroll: true });
-    } else if (intent === "terminal-heading" || intent === "document-return") {
-      (root.querySelector<HTMLElement>("[data-shell-command=details]")
-        ?? root.querySelector<HTMLElement>(".shell-toolbar button")
-        ?? root.querySelector<HTMLElement>(".shell-sidebar-navigation button"))?.focus({ preventScroll: true });
-    } else if (intent === "terminal" || intent === "review-return" || typeof intent === "object") {
-      if (typeof intent === "object" && intent.workspaceGeneration === workspaceGeneration && intent.resumeSessionId === session?.id) {
-        // Compact Sessions replaces the toolbar. Activate Resume after Terminal is visible.
-        const resume = root.querySelector<HTMLButtonElement>(enabledResumeButton);
-        if (resume) {
-          resume.click();
-          return;
-        }
-      }
-      root.querySelector<HTMLElement>("[data-shell-terminal-focus]")?.focus({ preventScroll: true });
-      sessions.onFocusTerminal();
-    } else if (intent === "return" && focusTarget) {
-      if (focusTarget.kind === "terminal") {
-        const terminalFocus = root.querySelector<HTMLElement>("[data-shell-terminal-focus]");
-        if (terminalFocus) {
-          terminalFocus.focus({ preventScroll: true });
-          sessions.onFocusTerminal();
-        } else {
-          focusFallback();
-        }
-      } else {
-        const targeted = focusTarget.kind === "review"
-          ? root.querySelector<HTMLElement>("[data-shell-review-heading]")
-          : focusTarget.kind === "sessions"
-            ? (document.getElementById("sessions-list") ?? root.querySelector<HTMLElement>("[data-shell-sessions-heading]"))
-            : root.querySelector<HTMLElement>("[data-shell-page-heading]");
-        if (targeted) targeted.focus({ preventScroll: true });
-        else focusFallback();
-      }
-    } else {
-      focusFallback();
-    }
-  }, [focusTick, showTerminal, showSessionsPage, temporaryUtility, showInspector, focusTarget, sessions.onFocusTerminal]);
+    applyShellFocusIntent({ root, intent, showComposer, workspaceGeneration, activeSessionId, focusTarget, invokerRef, invokerSelectorRef, onFocusTerminal });
+  }, [focusTick, showTerminal, showSessionsPage, temporaryUtility, showInspector, focusTarget, onFocusTerminal]);
   useLayoutEffect(() => {
     if (showComposer) rootRef.current?.querySelector<HTMLElement>("[data-shell-composer-focus]")?.focus({ preventScroll: true });
   }, [showComposer]);
@@ -690,124 +523,786 @@ export default function ApplicationShell(props: Props) {
     if (inspector === "document" && (showInspector || temporaryUtility)) {
       rootRef.current?.querySelector<HTMLElement>("[data-shell-page-heading]")?.focus({ preventScroll: true });
     }
-  }, [inspector, preview.state.activation, showInspector, temporaryUtility]);
+  }, [inspector, previewActivation, showInspector, temporaryUtility]);
   useLayoutEffect(() => {
     // Retry removes its focused button; recover focus without stealing it from an inspector.
-    if (reviewing && !review.error && document.activeElement === document.body)
+    if (reviewing && !reviewError && document.activeElement === document.body) {
       rootRef.current?.querySelector<HTMLElement>("[data-shell-review-heading]")?.focus({ preventScroll: true });
-  }, [reviewing, review.error]);
+    }
+  }, [reviewing, reviewError]);
+}
 
+function useAutoArchiveBannerAction(onAction: ShellSessionsProps["onAction"]) {
+  const [pendingIds, setPendingIds] = useState<Set<string>>(() => new Set());
+  const isPending = (sessionId: string) => pendingIds.has(sessionId);
+  const runAction = (sessionId: string, token: string | null | undefined, action: "favorite" | "archive", fallbackError: string) => {
+    if (!onAction || !token || pendingIds.has(sessionId)) return;
+    setPendingIds(current => new Set(current).add(sessionId));
+    void onAction(sessionId, action, token)
+      .catch((error: unknown) => pushToast("error", error instanceof Error ? error.message : fallbackError))
+      .finally(() => {
+        setPendingIds(current => {
+          if (!current.has(sessionId)) return current;
+          const next = new Set(current);
+          next.delete(sessionId);
+          return next;
+        });
+      });
+  };
+  return { isPending, runAction };
+}
+
+interface ShellCommandContext {
+  props: Readonly<Props>;
+  rootRef: RefObject<HTMLDivElement | null>;
+  invokerRef: RefObject<HTMLElement | null>;
+  invokerSelectorRef: RefObject<string | null>;
+  reviewInvoker: RefObject<{ element: HTMLElement | null; selector: string | null } | null>;
+  documentInvokerSessionId: RefObject<string | null>;
+  previewReadingPosition: RefObject<PreviewReadingPosition | null>;
+  creationReturn: RefObject<{ inspector: ShellDestination | null; sessionsPage: boolean } | null>;
+  session: SessionInfo | null;
+  actionsScope: string;
+  layout: ReturnType<typeof computeShellLayout>;
+  compact: boolean;
+  sessionsPage: boolean;
+  showSessionsPage: boolean;
+  showComposer: boolean;
+  temporaryUtility: boolean;
+  reviewing: boolean;
+  showReview: boolean;
+  changesPage: boolean;
+  canResume: boolean;
+  isResuming: boolean;
+  sourcesReady: boolean;
+  jumpOpen: boolean;
+  openJump: () => void;
+  clearJump: () => void;
+  endRoundTrip: () => void;
+  enterReviewRoundTrip: () => PlanDocumentKind | undefined;
+  enterChangesRoundTrip: () => void;
+  setSessionsPage: (open: boolean) => void;
+  setActionFocusRequest: (updater: (old: { scope: string; sequence: number }) => { scope: string; sequence: number }) => void;
+  beginNavigation: () => number;
+  isNavigationCurrent: (intent: number, generation: number) => boolean;
+  requestFocus: (intent: ShellFocusIntent) => void;
+}
+
+function captureCommandInvoker(ctx: ShellCommandContext, command: ShellCommand): void {
+  const element = document.activeElement;
+  ctx.invokerRef.current = element instanceof HTMLElement && element !== document.body
+    ? element
+    : ctx.rootRef.current?.querySelector<HTMLElement>(`[data-shell-command="${command}"]`) ?? null;
+  ctx.invokerSelectorRef.current = resolveInvokerSelector(ctx.invokerRef.current);
+}
+
+function closeShellPage(ctx: ShellCommandContext): void {
+  ctx.beginNavigation();
+  if (ctx.changesPage || !ctx.showReview) ctx.endRoundTrip();
+  ctx.setSessionsPage(false);
+  ctx.props.navigation.onInspect(null);
+  if (ctx.changesPage) ctx.props.review.onClose?.();
+  ctx.requestFocus(resolveClosePageFocusIntent(
+    ctx.props.navigation.inspector,
+    ctx.changesPage,
+    ctx.documentInvokerSessionId.current === ctx.props.sessions.activeId,
+  ));
+}
+
+function closeShellReviewPage(ctx: ShellCommandContext): void {
+  ctx.endRoundTrip();
+  ctx.invokerRef.current = ctx.reviewInvoker.current?.element ?? null;
+  ctx.invokerSelectorRef.current = ctx.reviewInvoker.current?.selector ?? null;
+  ctx.reviewInvoker.current = null;
+  ctx.props.review.onClose?.();
+  ctx.requestFocus("review-return");
+}
+
+function openShellTerminal(ctx: ShellCommandContext, intent: TerminalFocusIntent = "terminal"): void {
+  ctx.endRoundTrip();
+  ctx.props.review.onClose?.();
+  ctx.creationReturn.current = null;
+  ctx.props.composer.onCancel?.();
+  ctx.setSessionsPage(false);
+  ctx.props.navigation.onInspect(null);
+  ctx.requestFocus(intent);
+}
+
+function runResetLayoutCommand(ctx: ShellCommandContext, intent: number): void {
+  ctx.endRoundTrip();
+  const generation = ctx.props.workspace.generation;
+  void ctx.props.preferences.onReset().then(completed => {
+    if (!completed || !ctx.isNavigationCurrent(intent, generation)) return;
+    ctx.setSessionsPage(false);
+    ctx.props.navigation.onInspect(null);
+    ctx.props.preview.onClear();
+    ctx.previewReadingPosition.current = null;
+    ctx.requestFocus("terminal");
+  });
+}
+
+function runReviewCommand(ctx: ShellCommandContext, directRoundTrip: boolean): void {
+  const { workspace, review, composer, navigation } = ctx.props;
+  if (!ctx.session?.hasOpenablePlan || !review.onOpen || workspace.backendStatus !== "connected" || workspace.isSwitching) return;
+  const directFromChanges = directRoundTrip && ctx.changesPage && !ctx.showSessionsPage && !ctx.showComposer;
+  let targetKind: PlanDocumentKind | undefined;
+  if (directFromChanges) targetKind = ctx.enterReviewRoundTrip();
+  else ctx.endRoundTrip();
+  if (!ctx.reviewing) {
+    captureCommandInvoker(ctx, "review");
+    ctx.reviewInvoker.current = { element: ctx.invokerRef.current, selector: ctx.invokerSelectorRef.current };
+  }
+  ctx.creationReturn.current = null;
+  ctx.setSessionsPage(false);
+  composer.onCancel?.();
+  navigation.onInspect(null);
+  if (ctx.reviewing) ctx.requestFocus("page");
+  else review.onOpen(targetKind);
+}
+
+function runNewSessionCommand(ctx: ShellCommandContext): void {
+  ctx.endRoundTrip();
+  if (!ctx.creationReturn.current) {
+    ctx.creationReturn.current = { inspector: ctx.props.navigation.inspector, sessionsPage: ctx.sessionsPage };
+    ctx.invokerRef.current = ctx.rootRef.current?.querySelector<HTMLElement>("[data-shell-create]") ?? null;
+    ctx.invokerSelectorRef.current = "[data-shell-create]";
+  }
+  ctx.setSessionsPage(false);
+  ctx.props.navigation.onInspect(null);
+  ctx.requestFocus("composer");
+}
+
+function runCancelNewSessionCommand(ctx: ShellCommandContext): void {
+  ctx.endRoundTrip();
+  const target = ctx.creationReturn.current;
+  ctx.creationReturn.current = null;
+  ctx.props.composer.onCancel?.();
+  ctx.setSessionsPage(target?.sessionsPage ?? false);
+  ctx.props.navigation.onInspect(target?.inspector ?? null);
+  ctx.requestFocus(target?.sessionsPage ? "sessions" : "return");
+}
+
+function runSessionsCommand(ctx: ShellCommandContext, toggleSessions: boolean): void {
+  const focused = document.getElementById("sessions-list")?.contains(document.activeElement) === true;
+  const shouldCollapse = focused || toggleSessions;
+  if (ctx.compact) {
+    if (ctx.sessionsPage && shouldCollapse) { closeShellPage(ctx); return; }
+    ctx.endRoundTrip();
+    captureCommandInvoker(ctx, "sessions");
+    ctx.setSessionsPage(true);
+    ctx.props.navigation.onInspect(null);
+    ctx.requestFocus("sessions");
+    return;
+  }
+  if (ctx.layout.sessionsVisible && shouldCollapse) {
+    ctx.props.preferences.onChange({ ...ctx.props.preferences.value, sessionsVisible: false });
+    ctx.requestFocus(ctx.temporaryUtility ? "page" : "terminal");
+    return;
+  }
+  captureCommandInvoker(ctx, "sessions");
+  ctx.props.preferences.onChange({ ...ctx.props.preferences.value, sessionsVisible: true });
+  ctx.requestFocus("sessions");
+}
+
+function prepareChangesNavigation(ctx: ShellCommandContext, directRoundTrip: boolean): void {
+  const leavingReview = ctx.showReview || (!!ctx.props.review.loading && !ctx.changesPage && !ctx.temporaryUtility && !ctx.showComposer && !ctx.showSessionsPage);
+  if (directRoundTrip && leavingReview) ctx.enterChangesRoundTrip();
+  else ctx.endRoundTrip();
+  ctx.props.review.onClose?.();
+  ctx.props.composer.onCancel?.();
+  ctx.creationReturn.current = null;
+}
+
+function runInspectorCommand(ctx: ShellCommandContext, command: ShellDestination, reveal: boolean, directRoundTrip: boolean): void {
+  const { workspace, navigation, preview } = ctx.props;
+  if (command === "recommendations" && !reveal && !shouldShowRecommendationsPanel(ctx.session)) return;
+  if (command === "document") {
+    if (!preview.state.target) return;
+    navigation.onInspect("document");
+    if (workspace.backendStatus === "connected") preview.onRefresh();
+    ctx.requestFocus("page");
+    return;
+  }
+  if (navigation.inspector === command && !reveal) { closeShellPage(ctx); return; }
+  // Preserve the original invoker when changing utilities inside a temporary page.
+  if (!navigation.inspector && !ctx.sessionsPage) captureCommandInvoker(ctx, command);
+  if (command === "changes") prepareChangesNavigation(ctx, directRoundTrip);
+  else if (command !== "details" || ctx.changesPage || ctx.layout.inspectorPage) ctx.endRoundTrip();
+  ctx.setSessionsPage(false);
+  navigation.onInspect(command);
+  ctx.requestFocus("page");
+}
+
+function dispatchShellCommand(ctx: ShellCommandContext, command: ShellCommand, reveal = false, toggleSessions = false, directRoundTrip = true): void {
+  if (command === "jump-to-session") { ctx.openJump(); return; }
+  if (ctx.jumpOpen) ctx.clearJump();
+  const intent = ctx.beginNavigation();
+  switch (command) {
+    case "next-action":
+      ctx.endRoundTrip();
+      if (!ctx.props.navigation.inspector && !ctx.sessionsPage) captureCommandInvoker(ctx, command);
+      ctx.setSessionsPage(false);
+      ctx.props.navigation.onInspect("actions");
+      ctx.setActionFocusRequest(old => ({ scope: ctx.actionsScope, sequence: old.sequence + 1 }));
+      return;
+    case "reset-layout": runResetLayoutCommand(ctx, intent); return;
+    case "review": runReviewCommand(ctx, directRoundTrip); return;
+    case "new-session": runNewSessionCommand(ctx); return;
+    case "cancel-new-session": runCancelNewSessionCommand(ctx); return;
+    case "terminal": openShellTerminal(ctx); return;
+    case "sessions": runSessionsCommand(ctx, toggleSessions); return;
+    default: runInspectorCommand(ctx, command, reveal, directRoundTrip);
+  }
+}
+
+function openDetailsPlanReview(ctx: ShellCommandContext, kind?: PlanDocumentKind): void {
+  if (!kind) { dispatchShellCommand(ctx, "review", false, false, false); return; }
+  const { workspace, review, composer, navigation } = ctx.props;
+  if (workspace.backendStatus !== "connected" || workspace.isSwitching || !review.onOpen) return;
+  ctx.endRoundTrip();
+  captureCommandInvoker(ctx, "review");
+  ctx.reviewInvoker.current = { element: ctx.invokerRef.current, selector: ctx.invokerSelectorRef.current };
+  ctx.setSessionsPage(false);
+  composer.onCancel?.();
+  if (ctx.layout.inspectorPage) navigation.onInspect(null);
+  review.onOpen(kind);
+}
+
+function openDetailsPlanPreview(ctx: ShellCommandContext, kind: PlanDocumentKind): void {
+  const { workspace, sessions, preview } = ctx.props;
+  if (workspace.backendStatus !== "connected" || workspace.isSwitching) return;
+  captureCommandInvoker(ctx, "document");
+  ctx.documentInvokerSessionId.current = sessions.activeId;
+  void preview.onOpen(kind).catch(() => pushToast("error", "This document is unavailable."));
+}
+
+function openActionSession(ctx: ShellCommandContext, id: string): void {
+  const { sessions, navigation } = ctx.props;
+  if (!ctx.sourcesReady || (sessions.sourceStatus !== "ready" && sessions.sourceStatus !== "partial") || !sessions.items.some(s => s.id === id)) return;
+  sessions.onSelect(id);
+  navigation.onInspect(null);
+  ctx.setSessionsPage(false);
+  ctx.requestFocus("terminal");
+}
+
+function ShellUtilityHeader(props: Readonly<{
+  temporary: boolean;
+  inspector: ShellDestination | null;
+  previewTarget: PreviewState["target"];
+  workspaceInfo: WorkspaceInfo | null;
+  hasComposer: boolean;
+  reviewing: boolean;
+  inspectorPinned: boolean | undefined;
+  onRunCommand: (command: ShellCommand, reveal?: boolean) => void;
+  onTogglePin: () => void;
+  onClose: () => void;
+}>) {
+  const { temporary, inspector, previewTarget, workspaceInfo, hasComposer, reviewing, inspectorPinned, onRunCommand, onTogglePin, onClose } = props;
+  const heading = resolveUtilityHeading(inspector, previewTarget);
+  const pinLabel = inspectorPinned ? "Unpin inspector" : "Pin inspector";
+  const returnContent = temporary ? resolveUtilityReturnLabel(Boolean(workspaceInfo), hasComposer, reviewing) : <X size={16} aria-hidden="true" />;
+  return <header className={"shell-region-header" + (temporary ? " shell-utility-header" : "")}>
+    <h2 data-shell-page-heading tabIndex={-1}>{heading}</h2>
+    {(inspector === "details" || inspector === "document") && <div className="shell-panel-modes" role="group" aria-label="Right panel content">
+      <button type="button" data-shell-mode="details" aria-pressed={inspector === "details"} onClick={() => onRunCommand("details", true)}>Details</button>
+      {previewTarget && <button type="button" data-shell-mode="document" aria-pressed={inspector === "document"} onClick={() => onRunCommand("document", true)}>Document</button>}
+    </div>}
+    {(inspector === "recommendations" || inspector === "actions") &&
+      <span className="shell-utility-scope">Workspace: {workspaceInfo?.path ?? "No workspace"}</span>}
+    {!temporary && <button type="button" data-shell-pin aria-pressed={!!inspectorPinned}
+      aria-label={pinLabel} title={pinLabel} onClick={onTogglePin}>
+      {inspectorPinned ? <PinOff size={15} aria-hidden="true" /> : <Pin size={15} aria-hidden="true" />}
+    </button>}
+    <button type="button" data-shell-return onClick={onClose}
+      aria-label={temporary ? undefined : "Close inspector"} title={temporary ? undefined : "Close inspector"}>
+      {returnContent}
+    </button>
+  </header>;
+}
+
+function ShellNavigationButtons(props: Readonly<{
+  hasWorkspace: boolean;
+  showRecommendations: boolean;
+  inspector: ShellDestination | null;
+  skillsPage: boolean;
+  iconOnly?: boolean;
+  onCreate: () => void;
+  onRunCommand: (command: ShellCommand) => void;
+}>) {
+  const { hasWorkspace, showRecommendations, inspector, skillsPage, iconOnly = false, onCreate, onRunCommand } = props;
+  return <>
+    {hasWorkspace && <button type="button" data-shell-create aria-label="New session" title={iconOnly ? "New session" : undefined} onClick={onCreate}><Plus size={16} aria-hidden="true" />{!iconOnly && "New session"}</button>}
+    {showRecommendations && <button type="button" data-shell-command="recommendations" aria-label="Recommendations" title={iconOnly ? "Recommendations" : undefined} aria-expanded={inspector === "recommendations"} onClick={() => onRunCommand("recommendations")}><Lightbulb size={16} aria-hidden="true" />{!iconOnly && "Recommendations"}</button>}
+    <button type="button" data-shell-command="skills" aria-label="Skills" title={iconOnly ? "Skills" : undefined} aria-expanded={skillsPage} onClick={() => onRunCommand("skills")}><BookOpen size={16} aria-hidden="true" />{!iconOnly && "Skills"}</button>
+  </>;
+}
+
+function ShellSessionControls(props: Readonly<{
+  shell: Readonly<Props>;
+  showComposer: boolean;
+  showTerminal: boolean;
+  sourcesReady: boolean;
+  compact: boolean;
+  actionsScope: string;
+  session: SessionInfo | null;
+  canResume: boolean;
+  isResuming: boolean;
+  reviewing: boolean;
+  changesPage: boolean;
+  onResumeWarningOpenChange: (open: boolean) => void;
+  onRunCommand: (command: ShellCommand) => void;
+}>) {
+  const { shell, showComposer, showTerminal, sourcesReady, compact, actionsScope, session, canResume, isResuming, reviewing, changesPage, onResumeWarningOpenChange, onRunCommand } = props;
+  const { workspace, sessions, review } = shell;
+  const workspaceIdentity = workspace.info?.workspaceIdentity || workspace.info?.path || "";
+  const alive = isSessionAlive(session);
+  const showCopyPrompt = showTerminal && sourcesReady && alive && session?.attention === "idle";
+  const showAttachImage = showTerminal && sourcesReady && Boolean(session && workspace.info) && alive && !isSessionStarting(session);
+  const worktreeRemoved = session?.managedWorktree?.cleanupStatus === "removed";
+  const changesDisabled = !(session?.repoRoot || session?.branch) || worktreeRemoved;
+  const changesTitle = worktreeRemoved ? `Managed worktree was removed on archive; Git branch ${session.managedWorktree?.branch} is preserved.` : undefined;
+  return <div className="shell-session-controls" role="group" aria-label="Session controls">
+    {!showComposer && session && workspace.info && <SessionAppMenu key={`${workspace.generation}:${session.id}:${sourcesReady}`}
+      workspacePath={workspaceIdentity} session={session} disabled={!sourcesReady} compact={compact} />}
+    {showCopyPrompt && session && <CopyContinuationPrompt key={`copy-prompt:${actionsScope}:${session.id}`} onCopied={sessions.onFocusTerminal} />}
+    {showAttachImage && session && <AttachTerminalImageButton key={`attach-image:${actionsScope}:${session.id}`}
+      sessionId={session.id} workspaceIdentity={workspaceIdentity}
+      disabled={workspace.isSwitching || workspace.backendStatus !== "connected"} onError={message => pushToast("error", message)} />}
+    {!showComposer && canResume && session && <ResumeChooser key={`${workspace.generation}:${session.id}`} header compact={compact}
+      pending={isResuming} options={resumeChoices(session)} onWarningOpenChange={onResumeWarningOpenChange} onSelect={option => sessions.onResume(session.id, option.strategy)} />}
+    {session?.hasOpenablePlan && review.onOpen && !showComposer && <button type="button" data-shell-command="review"
+      aria-pressed={reviewing} disabled={review.loading || workspace.backendStatus !== "connected" || workspace.isSwitching}
+      onClick={() => onRunCommand("review")}>{review.loading ? "Opening Review…" : "Review"}</button>}
+    {!showComposer && session && <button type="button" data-shell-command="changes" aria-expanded={changesPage}
+      disabled={changesDisabled} title={changesTitle} onClick={() => onRunCommand("changes")}>Changes</button>}
+    {(!showTerminal || review.loading) && <button type="button" data-shell-command="terminal" onClick={() => onRunCommand("terminal")}>Terminal</button>}
+  </div>;
+}
+
+function ShellToolbarContext(props: Readonly<{
+  showComposer: boolean;
+  skillsPage: boolean;
+  recommendationsPage: boolean;
+  temporaryUtility: boolean;
+  inspector: ShellDestination | null;
+  showReview: boolean;
+  session: SessionInfo | null;
+  harnesses: HarnessConfig[];
+}>) {
+  const { showComposer, skillsPage, recommendationsPage, temporaryUtility, inspector, showReview, session, harnesses } = props;
+  const toolbarTitle = resolveToolbarTitle(showComposer, skillsPage, recommendationsPage, session?.label);
+  const toolbarSurface = resolveToolbarSurface(temporaryUtility, inspector, showReview);
+  const toolbarToolLabel = session ? harnessDisplayName(harnesses, sessionCodingTool(session)) || "Unknown coding tool" : "No session selected";
+  const toolbarScopeLabel = temporaryUtility && inspector === "actions" ? "Workspace" : toolbarToolLabel;
+  const staticSubtitle = resolveToolbarStaticSubtitle(showComposer, skillsPage, recommendationsPage);
+  return <div className="shell-context">
+    <h1 data-shell-terminal-focus tabIndex={-1} title={toolbarTitle}>{toolbarTitle}</h1>
+    <span className="shell-context-scope" title={staticSubtitle ? undefined : toolbarScopeLabel}>
+      {staticSubtitle ?? <><strong className="shell-context-surface">{toolbarSurface}</strong>{" \u00b7 "}{toolbarScopeLabel}</>}
+    </span>
+  </div>;
+}
+
+function ShellNavigationMenu(props: Readonly<{
+  workspaceGeneration: number;
+  menuRef: RefObject<HTMLDetailsElement | null>;
+  popoverRef: RefObject<HTMLDivElement | null>;
+  workspaceNavigation: ReactNode;
+  settingsAndStatus: ReactNode;
+  onToggleOpen: (open: boolean) => void;
+}>) {
+  const { workspaceGeneration, menuRef, popoverRef, workspaceNavigation, settingsAndStatus, onToggleOpen } = props;
+  const handleMenuClick = (event: ReactMouseEvent<HTMLDetailsElement>) => {
+    if ((event.target as Element).closest("[data-shell-command], [data-shell-create], [data-shell-settings], .workspace-history-row-open, .workspace-history-other-folder")) {
+      event.currentTarget.open = false;
+      event.currentTarget.querySelector("summary")?.focus();
+    }
+  };
+  const handleMenuKeyDown = (event: ReactKeyboardEvent<HTMLDetailsElement>) => {
+    if (event.key !== "Escape" || event.currentTarget.querySelector(".workspace-history-panel")) return;
+    event.preventDefault(); event.stopPropagation();
+    event.currentTarget.open = false;
+    event.currentTarget.querySelector("summary")?.focus();
+  };
+  return <details ref={menuRef} key={workspaceGeneration} className="shell-navigation-menu"
+    onToggle={event => onToggleOpen(event.currentTarget.open)} onClick={handleMenuClick} onKeyDown={handleMenuKeyDown}>
+    <summary>Workspace<ChevronDown size={14} aria-hidden="true" /></summary>
+    <div ref={popoverRef} className="shell-navigation-popover">{workspaceNavigation}<footer className="shell-sidebar-footer">{settingsAndStatus}</footer></div>
+  </details>;
+}
+
+function ShellSidebarRail(props: Readonly<{
+  backendStatus: string;
+  navigationButtons: ReactNode;
+  onExpandSessions: () => void;
+  onOpenSettings: () => void;
+}>) {
+  const { backendStatus, navigationButtons, onExpandSessions, onOpenSettings } = props;
+  return <aside className="shell-sidebar-rail" aria-label="Collapsed sidebar" data-shell-region="rail">
+    <nav className="shell-sidebar-navigation" aria-label="Workspace navigation">
+      <button type="button" data-shell-command="sessions" aria-label="Expand sidebar" title="Expand sidebar" aria-expanded={false} onClick={onExpandSessions}><PanelLeft size={17} aria-hidden="true" /></button>
+      {navigationButtons}
+    </nav>
+    <footer className="shell-sidebar-footer">
+      <button type="button" data-shell-settings aria-label="Settings" title="Settings" onClick={onOpenSettings}><Settings size={16} aria-hidden="true" /></button>
+      {backendStatus !== "picker" && <span className={`shell-connection ${backendStatus === "connected" ? "ok" : "warn"}`} role="img" aria-label={`Connection: ${backendStatus}`} title={`Connection: ${backendStatus}`}><span aria-hidden="true" /></span>}
+    </footer>
+  </aside>;
+}
+
+function ShellUtilityContent(props: Readonly<{
+  shell: Readonly<Props>;
+  session: SessionInfo | null;
+  knownSessionIds: ReadonlySet<string> | undefined;
+  actionsScope: string;
+  actionsModel: ReturnType<typeof buildActionsOverview>;
+  actionFocusRequest: { scope: string; sequence: number };
+  actionInspection: { scope: string; row: ActionRow | null };
+  recommendationSource: ReturnType<typeof useActionsRecommendations>;
+  recommendationExpansion: ReturnType<typeof useRecommendationExpansion>;
+  previewReadingPosition: RefObject<PreviewReadingPosition | null>;
+  roundTrip: ReturnType<typeof useShellRoundTrip>;
+  onOpenPreviewReview: () => void;
+  onDetailsResumeWarningOpenChange: (open: boolean) => void;
+  onReviewChanges: () => void;
+  onReviewPlan: (kind?: PlanDocumentKind) => void;
+  onPreviewPlan: (kind: PlanDocumentKind) => void;
+  onInspectAction: (row: ActionRow | null) => void;
+  onActionFocusHandled: () => void;
+  onOpenActionSession: (id: string) => void;
+}>) {
+  const {
+    shell, session, knownSessionIds, actionsScope, actionsModel, actionFocusRequest, actionInspection,
+    recommendationSource, recommendationExpansion, previewReadingPosition, roundTrip,
+    onOpenPreviewReview, onDetailsResumeWarningOpenChange, onReviewChanges, onReviewPlan, onPreviewPlan,
+    onInspectAction, onActionFocusHandled, onOpenActionSession,
+  } = props;
+  const { workspace, sessions, navigation, review, preview, recommendations, preferences } = shell;
+  const isSwitchingWorkspace = workspace.isSwitching;
+  const workspacePath = workspace.info?.workspaceIdentity ?? workspace.info?.path ?? null;
+
+  switch (navigation.inspector) {
+    case "skills":
+      return <SkillsSettings currentWorkspacePath={isSwitchingWorkspace ? null : workspacePath} />;
+    case "document":
+      return <DocumentPreview preview={preview.state} position={previewReadingPosition} onRefresh={preview.onRefresh} onOpenReview={onOpenPreviewReview} />;
+    case "changes":
+      return <GitChangesPanel
+        key={`${workspace.generation}:${sessions.activeId}:${session?.repoRoot ?? ""}:${session?.worktreeBinding?.root ?? ""}:${session?.worktreeBinding?.commonDir ?? ""}:${roundTrip.changesRestoreHandoff.attemptKey}`}
+        session={session} restorePosition={roundTrip.changesRestoreHandoff.restorePosition} initialResetNotice={roundTrip.changesRestoreHandoff.resetNotice}
+        onCaptureRef={roundTrip.registerChangesCapture} onScopeInvalidated={roundTrip.handleChangesScopeInvalidated} />;
+    case "details":
+      return <SessionDetailPanel key={workspace.generation} sessions={sessions.items}
+        workspaceIdentity={isSwitchingWorkspace ? undefined : workspace.info?.workspaceIdentity} onTitleUpdated={sessions.onTitleUpdated}
+        visibleSessionId={navigation.visibleSubjectId} captureSelectionId={sessions.activeId} harnesses={sessions.harnesses}
+        onResumeWarningOpenChange={onDetailsResumeWarningOpenChange} onReviewChanges={onReviewChanges} onReviewPlan={onReviewPlan} onPreviewPlan={onPreviewPlan}
+        onRequestPlanReview={review.onRequestPlanReview} resumingSessionIds={sessions.resumingIds} onResumeSession={sessions.onResume}
+        onContinueInFreshSession={sessions.onContinueInFreshSession} onApplyDebugAttention={sessions.onApplyDebugAttention}
+        actionsEnabled={workspace.backendStatus === "connected" && !isSwitchingWorkspace} onSessionAction={sessions.onAction}
+        onRemoveManagedWorktree={sessions.onRemoveManagedWorktree} onOpenSettings={() => preferences.onOpenSettings("providers")}
+        onOpenRecommendation={recommendationExpansion.open} showDebugMetadata={preferences.debugSettings.showSessionIds} />;
+    case "actions":
+      return <ActionsOverview key={actionsScope} model={actionsModel} focusRequest={actionFocusRequest.scope === actionsScope ? actionFocusRequest.sequence : 0}
+        inspected={actionInspection.scope === actionsScope ? actionInspection.row : null}
+        onInspectAction={onInspectAction} onFocusHandled={onActionFocusHandled}
+        onOpenSession={onOpenActionSession} onOpenRecommendation={recommendationExpansion.open} />;
+    default:
+      return <RecommendationsPanel hasWorkspace={!!workspace.info && !isSwitchingWorkspace}
+        workspacePath={workspace.info?.workspaceIdentity ?? null} recommendationSource={recommendationSource}
+        taskmasterReady={recommendations.taskmasterReady} canFixWithAi={recommendations.canFixWithAi && isSessionAlive(session)}
+        knownSessionIds={knownSessionIds} onSelectSession={sessions.onSelect} onFixWithAi={recommendations.onFixWithAi} onRunCleanup={recommendations.onRunCleanup}
+        onOpenSettings={() => preferences.onOpenSettings("recommendations")} onOpenPrivacySettings={() => preferences.onOpenSettings("providers")}
+        focusedRecommendationId={recommendationExpansion.linkedId} expandedRecommendationId={recommendationExpansion.expandedId}
+        onToggleRecommendation={recommendationExpansion.toggle}
+        focusRecommendationId={recommendationExpansion.focusPending ? recommendationExpansion.expandedId : null}
+        onRecommendationFocusHandled={recommendationExpansion.handleFocusHandled} />;
+  }
+}
+
+function useShellElementWidth(rootRef: RefObject<HTMLDivElement | null>): number {
+  const [width, setWidth] = useState(() => window.innerWidth);
+  useLayoutEffect(() => {
+    const root = rootRef.current;
+    if (!root) return;
+    const measure = () => setWidth(root.clientWidth);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(root);
+    return () => observer.disconnect();
+  }, []);
+  return width;
+}
+
+function useNavigationIntent(
+  controller: ShellNavigationController | undefined,
+  workspaceGenerationRef: RefObject<number>,
+) {
+  const fallbackIntent = useRef(0);
+  const beginNavigation = () => controller ? controller.beginNavigationIntent() : ++fallbackIntent.current;
+  const isNavigationCurrent = (intent: number, generation: number) => controller
+    ? controller.isNavigationIntentCurrent(intent, generation)
+    : fallbackIntent.current === intent && workspaceGenerationRef.current === generation;
+  return { beginNavigation, isNavigationCurrent };
+}
+
+function useShellLifecycleEffects(
+  backendStatus: string,
+  visibility: {
+    showSessions: boolean;
+    showTerminal: boolean;
+    showInspector: boolean;
+    temporaryUtility: boolean;
+    inspector: ShellDestination | null;
+    showReview: boolean;
+  },
+): void {
+  const { showSessions, showTerminal, showInspector, temporaryUtility, inspector, showReview } = visibility;
   useEffect(() => {
     // Hidden terminal presentation has no CenterPanel effect to observe backend loss.
     if (backendStatus !== "connected") disposeAllTerminals();
   }, [backendStatus]);
-
   useEffect(() => {
-    for (const [id, visible] of Object.entries({ sessions: showSessions, terminal: showTerminal,
+    for (const [id, visible] of Object.entries({
+      sessions: showSessions, terminal: showTerminal,
       detail: inspector === "details" && (showInspector || temporaryUtility),
-      recommendations: inspector === "recommendations" && (showInspector || temporaryUtility), review: showReview })) {
+      recommendations: inspector === "recommendations" && (showInspector || temporaryUtility),
+      review: showReview,
+    })) {
       window.orkworks.notifyPanelVisibility(id, visible);
     }
   }, [showSessions, showTerminal, showInspector, temporaryUtility, inspector, showReview]);
+}
 
-  const renderUtility = () => {
-    if (skillsPage) return <SkillsSettings currentWorkspacePath={isSwitchingWorkspace ? null : workspace.info?.workspaceIdentity ?? workspace.info?.path ?? null} />;
-    if (inspector === "document") return <DocumentPreview preview={preview.state} position={previewReadingPosition}
-      onRefresh={preview.onRefresh} onOpenReview={() => {
-        captureInvoker("review");
-        reviewInvoker.current = { element: invokerRef.current, selector: invokerSelectorRef.current };
-        void preview.onOpenReview().catch(() => pushToast("error", "This document is no longer available for Review."));
-      }} />;
-    if (inspector === "changes") return <GitChangesPanel
-      key={`${workspaceGeneration}:${sessions.activeId}:${session?.repoRoot ?? ""}:${session?.worktreeBinding?.root ?? ""}:${session?.worktreeBinding?.commonDir ?? ""}:${changesRestoreHandoff.attemptKey}`}
-      session={sessions.items.find(s => s.id === sessions.activeId) ?? null}
-      restorePosition={changesRestoreHandoff.restorePosition}
-      initialResetNotice={changesRestoreHandoff.resetNotice}
-      onCaptureRef={registerChangesCapture}
-      onScopeInvalidated={handleChangesScopeInvalidated} />;
-    if (inspector === "details") return <SessionDetailPanel key={workspaceGeneration} sessions={sessions.items}
-      workspaceIdentity={isSwitchingWorkspace ? undefined : workspace.info?.workspaceIdentity} onTitleUpdated={sessions.onTitleUpdated}
-      visibleSessionId={navigation.visibleSubjectId} captureSelectionId={sessions.activeId} harnesses={sessions.harnesses}
-      onResumeWarningOpenChange={setDetailsResumeWarningOpen}
-      onReviewChanges={() => runCommand("changes", true, false, false)}
-      onReviewPlan={kind => {
-        if (!kind) { runCommand("review", false, false, false); return; }
-        if (backendStatus !== "connected" || isSwitchingWorkspace || !review.onOpen) return;
-        endRoundTrip();
-        captureInvoker("review");
-        reviewInvoker.current = { element: invokerRef.current, selector: invokerSelectorRef.current };
-        setSessionsPage(false);
-        composer.onCancel?.();
-        if (layout.inspectorPage) navigation.onInspect(null);
-        review.onOpen(kind);
-      }} onPreviewPlan={kind => {
-        if (backendStatus !== "connected" || isSwitchingWorkspace) return;
-        captureInvoker("document");
-        documentInvokerSessionId.current = sessions.activeId;
-        void preview.onOpen(kind).catch(() => pushToast("error", "This document is unavailable."));
-      }} onRequestPlanReview={review.onRequestPlanReview}
-      resumingSessionIds={sessions.resumingIds} onResumeSession={sessions.onResume} onContinueInFreshSession={sessions.onContinueInFreshSession} onApplyDebugAttention={sessions.onApplyDebugAttention}
-      actionsEnabled={backendStatus === "connected" && !isSwitchingWorkspace}
-      onSessionAction={sessions.onAction}
-      onRemoveManagedWorktree={sessions.onRemoveManagedWorktree}
-      onOpenSettings={() => preferences.onOpenSettings("providers")} onOpenRecommendation={openRecommendation}
-      showDebugMetadata={preferences.debugSettings.showSessionIds} />;
-    if (inspector === "actions") return <ActionsOverview key={actionsScope} model={actionsModel} focusRequest={actionFocusRequest.scope === actionsScope ? actionFocusRequest.sequence : 0}
-      inspected={actionInspection.scope === actionsScope ? actionInspection.row : null}
-      onInspectAction={row => setActionInspection({ scope: actionsScope, row })}
-      onFocusHandled={() => setActionFocusRequest(old => ({ ...old, scope: "" }))}
-      onOpenSession={id => {
-        if (!sourcesReady || (sessions.sourceStatus !== "ready" && sessions.sourceStatus !== "partial") || !sessions.items.some(s => s.id === id)) return;
-        sessions.onSelect(id);
-        navigation.onInspect(null);
-        setSessionsPage(false);
-        requestFocus("terminal");
-      }} onOpenRecommendation={openRecommendation} />;
-    return <RecommendationsPanel hasWorkspace={!!workspace.info && !isSwitchingWorkspace}
-      workspacePath={workspace.info?.workspaceIdentity ?? null}
-      recommendationSource={recommendationSource}
-      taskmasterReady={recommendations.taskmasterReady} canFixWithAi={recommendations.canFixWithAi && isSessionAlive(session)}
-      knownSessionIds={sourcesReady && (sessions.sourceStatus === "ready" || sessions.sourceStatus === "partial") ? new Set(sessions.items.map(item => item.id)) : undefined}
-      onSelectSession={sessions.onSelect} onFixWithAi={recommendations.onFixWithAi} onRunCleanup={recommendations.onRunCleanup}
-      onOpenSettings={() => preferences.onOpenSettings("recommendations")}
-      onOpenPrivacySettings={() => preferences.onOpenSettings("providers")}
-      focusedRecommendationId={linkedRecommendationId} expandedRecommendationId={expandedRecommendationId}
-      onToggleRecommendation={toggleRecommendation}
-      focusRecommendationId={recommendationExpansion.focusPending ? expandedRecommendationId : null}
-      onRecommendationFocusHandled={handleRecommendationFocus} />;
+function activateShellSession(ctx: ShellCommandContext, visibleSessionId?: string): void {
+  ctx.beginNavigation();
+  const shouldResume = Boolean(visibleSessionId && visibleSessionId === ctx.session?.id && ctx.canResume && !ctx.isResuming);
+  const intent: TerminalFocusIntent = shouldResume && visibleSessionId
+    ? { resumeSessionId: visibleSessionId, workspaceGeneration: ctx.props.workspace.generation }
+    : "terminal";
+  openShellTerminal(ctx, intent);
+}
+
+function handleShellLayoutKeyDown(
+  event: ReactKeyboardEvent<HTMLDivElement>,
+  showSessionsPage: boolean,
+  showReview: boolean,
+  onCloseReview: () => void,
+  onClosePage: () => void,
+): void {
+  if (event.defaultPrevented || event.key !== "Escape") return;
+  const action = classifyLayoutEscape(event.target as Element, showSessionsPage, showReview);
+  if (action === "none") return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (action === "close-review") onCloseReview();
+  else onClosePage();
+}
+
+function handleShellSessionsTabKeyDown(
+  event: ReactKeyboardEvent<HTMLElement>,
+  rootRef: RefObject<HTMLDivElement | null>,
+): void {
+  if (event.defaultPrevented || event.key !== "Tab" || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
+  const resume = findResumeButtonForSessionsTab(event.target, event.currentTarget, rootRef.current, ENABLED_RESUME_BUTTON);
+  if (!resume) return;
+  resume.focus();
+  if (document.activeElement === resume) event.preventDefault();
+}
+
+function resolveJumpShortcutLabel(shortcut: string | null | undefined) {
+  if (!shortcut) return undefined;
+  const platform = typeof window === "undefined" ? undefined : window.orkworks?.platform;
+  return formatHotkeyLabel(shortcut, platform);
+}
+
+function buildShellActionsModel(
+  sourcesReady: boolean,
+  sessions: ShellSessionsProps,
+  recommendationSource: ReturnType<typeof useActionsRecommendations>,
+) {
+  return buildActionsOverview(
+    sourcesReady ? sessions.items : [],
+    sourcesReady ? sessions.sourceStatus ?? "loading" : "unavailable",
+    recommendationSource.items,
+    recommendationSource.status,
+  );
+}
+
+function ShellTerminalRegion(props: Readonly<{
+  workspace: ShellWorkspaceProps;
+  sessions: ShellSessionsProps;
+  review: ShellReviewProps;
+  session: SessionInfo | null;
+  sourcesReady: boolean;
+  bannerAction: ReturnType<typeof useAutoArchiveBannerAction>;
+  documentInvokerSessionId: RefObject<string | null>;
+}>) {
+  const { workspace, sessions, review, session, sourcesReady, bannerAction, documentInvokerSessionId } = props;
+  const autoArchiveWarning = resolveAutoArchiveWarning(session);
+  const workspaceIdentity = workspace.isSwitching ? null : (workspace.info?.workspaceIdentity ?? workspace.info?.path ?? null);
+  return <section className="shell-region shell-region--central" aria-label="Terminal" data-shell-region="terminal">
+    {session && autoArchiveWarning && <AutoArchiveWarningBanner key={autoArchiveWarning.scheduledAt} scheduledAt={autoArchiveWarning.scheduledAt} variant="terminal"
+      disabled={!sourcesReady || !sessions.onAction || !session.sessionActionToken || bannerAction.isPending(session.id)}
+      onKeep={() => bannerAction.runAction(session.id, session.sessionActionToken, "favorite", "Could not favorite session.")}
+      onArchiveNow={() => bannerAction.runAction(session.id, session.sessionActionToken, "archive", "Could not archive session.")} />}
+    <TerminalPanel key={`${session?.id ?? "none"}-${sessions.resumeTick}`} backendStatus={workspace.backendStatus} session={session}
+      workspaceIdentity={workspaceIdentity}
+      onBackendUnavailable={workspace.onBackendUnavailable} onRetryBackend={workspace.onRetryBackend} onSelectPlan={(id, path) => {
+        documentInvokerSessionId.current = null;
+        return review.onSelectPlan?.(id, path) ?? Promise.reject(new Error("Document selection is unavailable."));
+      }} />
+  </section>;
+}
+
+function ShellInspectorHost(props: Readonly<{
+  layout: ReturnType<typeof computeShellLayout>;
+  inspector: ShellDestination | null;
+  previewTarget: PreviewState["target"];
+  workspaceInfo: WorkspaceInfo | null;
+  hasComposer: boolean;
+  reviewing: boolean;
+  preferences: ShellPreferencesProps;
+  utilityContent: ReactNode;
+  onRunCommand: (command: ShellCommand, reveal?: boolean) => void;
+  onTogglePin: () => void;
+  onClose: () => void;
+}>) {
+  const { layout, inspector, previewTarget, workspaceInfo, hasComposer, reviewing, preferences, utilityContent, onRunCommand, onTogglePin, onClose } = props;
+  return <div className={layout.inspectorOverlay ? "shell-inspector-host shell-inspector-host--overlay" : "shell-inspector-host"}
+    style={layout.inspectorOverlay ? { width: layout.inspectorWidth + 6 } : undefined}>
+    <RegionSeparator label="Inspector" direction={-1} minimum={280} maximum={layout.inspectorMaximum} value={layout.inspectorWidth}
+      onChange={value => preferences.onChange({ ...preferences.value, inspectorWidth: value })} />
+    <aside className="shell-region shell-region--inspector" aria-label="Contextual inspector" data-shell-region="inspector" tabIndex={-1}>
+      <ShellUtilityHeader temporary={false} inspector={inspector} previewTarget={previewTarget} workspaceInfo={workspaceInfo}
+        hasComposer={hasComposer} reviewing={reviewing} inspectorPinned={preferences.value.inspectorPinned}
+        onRunCommand={onRunCommand} onTogglePin={onTogglePin} onClose={onClose} />
+      {utilityContent}
+    </aside>
+  </div>;
+}
+
+export default function ApplicationShell(props: Readonly<Props>) {
+  const { workspace, sessions, navigation, review, preview, composer, recommendations, preferences } = props;
+  const { backendStatus, generation: workspaceGeneration, isSwitching: isSwitchingWorkspace } = workspace;
+  const { inspector, centralSurface, focusTarget } = navigation;
+  const controller = navigation.controller;
+  const { jumpToSessionShortcut } = preferences;
+  const jumpShortcutLabel = resolveJumpShortcutLabel(jumpToSessionShortcut);
+
+  const rootRef = useRef<HTMLDivElement>(null);
+  const navigationMenuRef = useRef<HTMLDetailsElement>(null);
+  const navigationPopoverRef = useRef<HTMLDivElement>(null);
+  const [navigationMenuOpen, setNavigationMenuOpen] = useState(false);
+  const [sessionFilter, setSessionFilter] = useState<SessionListFilter>("all");
+  const invokerRef = useRef<HTMLElement | null>(null);
+  const invokerSelectorRef = useRef<string | null>(null);
+  const reviewInvoker = useRef<{ element: HTMLElement | null; selector: string | null } | null>(null);
+  const documentInvokerSessionId = useRef<string | null>(null);
+  const previewReadingPosition = useRef<PreviewReadingPosition | null>(null);
+  useEffect(() => { previewReadingPosition.current = null; }, [workspaceGeneration, sessions.activeId]);
+  const creationReturn = useRef<{ inspector: ShellDestination | null; sessionsPage: boolean } | null>(null);
+  const workspaceGenerationRef = useRef(workspaceGeneration);
+  workspaceGenerationRef.current = workspaceGeneration;
+  const focusIntent = useRef<ShellFocusIntent | null>(null);
+  const width = useShellElementWidth(rootRef);
+  const [sessionsPage, setSessionsPage] = useState(false);
+  const [toolbarResumeWarningOpen, setToolbarResumeWarningOpen] = useState(false);
+  const [detailsResumeWarningOpen, setDetailsResumeWarningOpen] = useState(false);
+  const [focusTick, setFocusTick] = useState(0);
+  const [actionFocusRequest, setActionFocusRequest] = useState<{ scope: string; sequence: number }>({ scope: "", sequence: 0 });
+  const [actionInspection, setActionInspection] = useState<{ scope: string; row: ActionRow | null }>({ scope: "", row: null });
+
+  const jumpWorkspaceKey = workspace.info?.workspaceIdentity || workspace.info?.path || "";
+  const actionsScope = `${jumpWorkspaceKey}:${workspaceGeneration}`;
+  const sourcesReady = Boolean(workspace.info) && !isSwitchingWorkspace && backendStatus === "connected";
+  const recommendationSource = useActionsRecommendations(actionsScope, sourcesReady && recommendations.taskmasterReady, workspace.info?.workspaceIdentity ?? "");
+  const actionsModel = useMemo(
+    () => buildShellActionsModel(sourcesReady, sessions, recommendationSource),
+    [sourcesReady, sessions.items, sessions.sourceStatus, recommendationSource.items, recommendationSource.status],
+  );
+  const session = sessions.items.find(s => s.id === sessions.activeId) ?? null;
+  const view = deriveShellVisibility({
+    width, preferences: preferences.value, inspector, sessionsPage, hasComposer: Boolean(composer.content),
+    centralSurface, activeSessionId: sessions.activeId, reviewError: review.error,
+    session, resumingIds: sessions.resumingIds, backendStatus, isSwitchingWorkspace,
+  });
+  const {
+    recommendationsPage, skillsPage, changesPage, centralUtility, layout, compact,
+    showSessionsPage, temporaryUtility, showComposer, reviewing, showReview, showTerminal,
+    showSessions, showInspector, showRail, columns, isResuming, canResume,
+  } = view;
+  const recommendationExpansion = useRecommendationExpansion(actionsScope, recommendationsPage, recommendations.onOpen);
+  useCompactPopover(compact && !showSessions && navigationMenuOpen, navigationMenuRef, navigationPopoverRef, "start");
+  useEffect(() => setNavigationMenuOpen(false), [workspaceGeneration, showSessions]);
+  const roundTrip = useShellRoundTrip(workspaceGeneration, session);
+  const bannerAction = useAutoArchiveBannerAction(sessions.onAction);
+
+  const { beginNavigation, isNavigationCurrent } = useNavigationIntent(controller, workspaceGenerationRef);
+  const requestFocus = (intent: ShellFocusIntent) => { focusIntent.current = intent; setFocusTick(tick => tick + 1); };
+  const selectSession = useCallback((id: string) => {
+    creationReturn.current = null;
+    roundTrip.endRoundTrip();
+    sessions.onSelect(id);
+  }, [sessions.onSelect, roundTrip.endRoundTrip]);
+
+  const commandRef = useRef<(command: ShellCommand, reveal?: boolean, toggleSessions?: boolean, directRoundTrip?: boolean) => void>(() => {});
+  const jump = useShellJumpPicker({
+    workspaceGeneration, jumpWorkspaceKey, isSwitchingWorkspace, hasWorkspace: Boolean(workspace.info),
+    sessions: sessions.items, activeSessionId: sessions.activeId, sessionFilter, rootRef,
+    onSelectSession: selectSession, onFocusTerminalCommand: () => commandRef.current("terminal"),
+  });
+
+  const commandCtx: ShellCommandContext = {
+    props, rootRef, invokerRef, invokerSelectorRef, reviewInvoker, documentInvokerSessionId, previewReadingPosition,
+    creationReturn, session, actionsScope, layout, compact, sessionsPage, showSessionsPage, showComposer,
+    temporaryUtility, reviewing, showReview, changesPage, canResume, isResuming, sourcesReady,
+    jumpOpen: jump.isOpen, openJump: jump.openJump, clearJump: jump.clearJump,
+    endRoundTrip: roundTrip.endRoundTrip, enterReviewRoundTrip: roundTrip.enterReview, enterChangesRoundTrip: roundTrip.enterChanges,
+    setSessionsPage, setActionFocusRequest, beginNavigation, isNavigationCurrent, requestFocus,
   };
-  const utilityHeader = (temporary: boolean) => <header className={"shell-region-header" + (temporary ? " shell-utility-header" : "")}>
-    <h2 data-shell-page-heading tabIndex={-1}>{inspector === "document" && preview.state.target
-      ? `${preview.state.target.kind === "design" ? "Design" : preview.state.target.kind === "implementation" ? "Plan" : "Document"}: ${preview.state.target.title}`
-      : inspector ? TITLES[inspector] : "Details"}</h2>
-    {(inspector === "details" || inspector === "document") && <div className="shell-panel-modes" role="group" aria-label="Right panel content">
-      <button type="button" data-shell-mode="details" aria-pressed={inspector === "details"} onClick={() => runCommand("details", true)}>Details</button>
-      {preview.state.target && <button type="button" data-shell-mode="document" aria-pressed={inspector === "document"} onClick={() => runCommand("document", true)}>Document</button>}
-    </div>}
-    {(inspector === "recommendations" || inspector === "actions") &&
-      <span className="shell-utility-scope">Workspace: {workspace.info?.path ?? "No workspace"}</span>}
-    {!temporary && <button type="button" data-shell-pin aria-pressed={!!preferences.value.inspectorPinned}
-      aria-label={preferences.value.inspectorPinned ? "Unpin inspector" : "Pin inspector"}
-      title={preferences.value.inspectorPinned ? "Unpin inspector" : "Pin inspector"}
-      onClick={() => preferences.onChange({ ...preferences.value, inspectorPinned: !preferences.value.inspectorPinned })}>
-      {preferences.value.inspectorPinned ? <PinOff size={15} aria-hidden="true" /> : <Pin size={15} aria-hidden="true" />}
-    </button>}
-    <button type="button" data-shell-return onClick={closePage}
-      aria-label={temporary ? undefined : "Close inspector"} title={temporary ? undefined : "Close inspector"}>
-      {temporary ? (!workspace.info ? "Back to workspaces" : composer.content ? "Back to New session" : (reviewing ? "Back to Review" : "Back to Terminal")) : <X size={16} aria-hidden="true" />}
-    </button>
-  </header>;
-  const showRail = !compact && !layout.sessionsVisible;
-  const columns = [
-    ...(showRail ? ["52px"] : []),
-    ...(layout.sessionsVisible ? [`${layout.sessionsWidth}px`, "6px"] : []),
-    "minmax(0, 1fr)", ...(showInspector && !layout.inspectorOverlay ? ["6px", `${layout.inspectorWidth}px`] : []),
-  ];
-  const navigationButtons = (iconOnly = false) => <>
-    {workspace.info && <button type="button" data-shell-create aria-label="New session" title={iconOnly ? "New session" : undefined} onClick={composer.onCreate}><Plus size={16} aria-hidden="true" />{!iconOnly && "New session"}</button>}
-    {shouldShowRecommendationsPanel(session) && <button type="button" data-shell-command="recommendations" aria-label="Recommendations" title={iconOnly ? "Recommendations" : undefined} aria-expanded={inspector === "recommendations"} onClick={() => runCommand("recommendations")}><Lightbulb size={16} aria-hidden="true" />{!iconOnly && "Recommendations"}</button>}
-    <button type="button" data-shell-command="skills" aria-label="Skills" title={iconOnly ? "Skills" : undefined} aria-expanded={skillsPage} onClick={() => runCommand("skills")}><BookOpen size={16} aria-hidden="true" />{!iconOnly && "Skills"}</button>
-  </>;
+  const runCommand = (command: ShellCommand, reveal = false, toggleSessions = false, directRoundTrip = true) =>
+    dispatchShellCommand(commandCtx, command, reveal, toggleSessions, directRoundTrip);
+  commandRef.current = runCommand;
+  const closePage = () => closeShellPage(commandCtx);
+  const closeReviewPage = () => closeShellReviewPage(commandCtx);
+  const activateSelectedSession = (visibleSessionId?: string) => activateShellSession(commandCtx, visibleSessionId);
+
+  useSessionAttentionAlerts({
+    scope: sourcesReady && sessions.sourceStatus === "ready" ? actionsScope : null,
+    sessions: sessions.items,
+    visibleSessionId: showTerminal ? sessions.activeId : null,
+    dialogOpen: sessions.alertNavigationBlocked === true || toolbarResumeWarningOpen || detailsResumeWarningOpen,
+    desktopEnabled: preferences.desktopSessionNotifications === true,
+    openSession: id => { selectSession(id); commandRef.current("terminal"); },
+  });
+  useLayoutEffect(() => {
+    const dispatch: ShellCommandHandler = (command, reveal = false) => commandRef.current(command, reveal);
+    return controller ? controller.registerCommandHandler(dispatch) : navigation.onRegisterCommand?.(dispatch);
+  }, [controller, navigation.onRegisterCommand]);
+  useEffect(() => {
+    jump.clearJump();
+    setSessionFilter("all");
+    setSessionsPage(false);
+    creationReturn.current = null;
+    invokerRef.current = null;
+    invokerSelectorRef.current = null;
+    reviewInvoker.current = null;
+    roundTrip.endRoundTrip();
+  }, [workspaceGeneration, roundTrip.endRoundTrip, jump.clearJump]);
+
+  useUnpinnedInspectorDismiss({
+    showInspector, inspector, inspectorPinned: preferences.value.inspectorPinned, rootRef, beginNavigation,
+    onInspect: navigation.onInspect, controller,
+  });
+  useShellFocusEffects({
+    rootRef, focusIntent, invokerRef, invokerSelectorRef, focusTick, showComposer, showTerminal,
+    showSessionsPage, temporaryUtility, showInspector, reviewing, reviewError: review.error, inspector,
+    previewActivation: preview.state.activation, workspaceGeneration, activeSessionId: session?.id,
+    focusTarget, onFocusTerminal: sessions.onFocusTerminal,
+  });
+  useShellLifecycleEffects(backendStatus, { showSessions, showTerminal, showInspector, temporaryUtility, inspector, showReview });
+
+  const showRecommendations = shouldShowRecommendationsPanel(session);
   const workspaceNavigation = <>
     <div className="shell-sidebar-heading">
       <div className="shell-workspace">{workspace.control}</div>
@@ -815,73 +1310,53 @@ export default function ApplicationShell(props: Props) {
     </div>
     <nav className="shell-sidebar-navigation" aria-label="Workspace navigation">
       {showSessionsPage && <p className="shell-actions-counts" data-actions-counts>{actionsModel.sessionCountLabel} · {actionsModel.recommendationCountLabel}</p>}
-      {navigationButtons()}
+      <ShellNavigationButtons hasWorkspace={Boolean(workspace.info)} showRecommendations={showRecommendations} inspector={inspector} skillsPage={skillsPage} onCreate={composer.onCreate} onRunCommand={runCommand} />
     </nav>
   </>;
   const settingsAndStatus = <>
     <button type="button" data-shell-settings onClick={() => preferences.onOpenSettings()}><Settings size={16} aria-hidden="true" />Settings</button>
     {backendStatus !== "picker" && <span className={`shell-connection ${backendStatus === "connected" ? "ok" : "warn"}`}><span aria-hidden="true" />{backendStatus}</span>}
   </>;
-  const toolbarTitle = showComposer ? "New agent session" : skillsPage ? "Skills" : recommendationsPage ? "Recommendations" : session?.label || "Terminal";
-  const toolbarSurface = temporaryUtility && inspector ? TITLES[inspector] : showReview ? "Review" : "Terminal";
-  const toolbarToolLabel = session ? harnessDisplayName(sessions.harnesses, sessionCodingTool(session)) || "Unknown coding tool" : "No session selected";
-  const toolbarScopeLabel = temporaryUtility && inspector === "actions" ? "Workspace" : toolbarToolLabel;
+  const knownSessionIds = resolveKnownSessionIds(sourcesReady, sessions.sourceStatus, sessions.items);
+  const utilityContent = <ShellUtilityContent shell={props} session={session} knownSessionIds={knownSessionIds}
+    actionsScope={actionsScope} actionsModel={actionsModel} actionFocusRequest={actionFocusRequest} actionInspection={actionInspection}
+    recommendationSource={recommendationSource} recommendationExpansion={recommendationExpansion} previewReadingPosition={previewReadingPosition}
+    roundTrip={roundTrip}
+    onOpenPreviewReview={() => {
+      captureCommandInvoker(commandCtx, "review");
+      reviewInvoker.current = { element: invokerRef.current, selector: invokerSelectorRef.current };
+      void preview.onOpenReview().catch(() => pushToast("error", "This document is no longer available for Review."));
+    }}
+    onDetailsResumeWarningOpenChange={setDetailsResumeWarningOpen}
+    onReviewChanges={() => runCommand("changes", true, false, false)}
+    onReviewPlan={kind => openDetailsPlanReview(commandCtx, kind)}
+    onPreviewPlan={kind => openDetailsPlanPreview(commandCtx, kind)}
+    onInspectAction={row => setActionInspection({ scope: actionsScope, row })}
+    onActionFocusHandled={() => setActionFocusRequest(old => ({ ...old, scope: "" }))}
+    onOpenActionSession={id => openActionSession(commandCtx, id)} />;
+  const toggleInspectorPin = () => preferences.onChange({ ...preferences.value, inspectorPinned: !preferences.value.inspectorPinned });
+
   return <div ref={rootRef} className="shell-layout" inert={props.inert} data-mode={layout.mode} data-density={preferences.value.density}
-    onKeyDown={event => {
-      if (event.defaultPrevented || event.key !== "Escape") return;
-      const target = event.target as Element;
-      if (target.closest("[role=dialog]")) return;
-      if (target.closest(".shell-inspector-host, [data-shell-region=utility]")) {
-        event.preventDefault(); event.stopPropagation(); closePage(); return;
-      }
-      if (!showSessionsPage && !showReview) return;
-      // This handler owns document/temporary-page return, never terminal input or modal Escape.
-      if ((event.target as Element).closest("[role=dialog], [data-shell-region=terminal], .shell-navigation-menu")) return;
-      if ((event.target as Element).closest(".workspace-history-dropdown")?.querySelector(".workspace-history-panel")) return;
-      if (showReview && !(event.target as Element).closest("[data-shell-region=review], .shell-toolbar")) return;
-      event.preventDefault(); event.stopPropagation();
-      if (showReview) closeReviewPage();
-      else closePage();
-    }}>
+    onKeyDown={event => handleShellLayoutKeyDown(event, showSessionsPage, showReview, closeReviewPage, closePage)}>
     <div className="shell-grid" style={{ gridTemplateColumns: compact ? "minmax(0, 1fr)" : columns.join(" ") }}>
-      {showRail && <aside className="shell-sidebar-rail" aria-label="Collapsed sidebar" data-shell-region="rail">
-        <nav className="shell-sidebar-navigation" aria-label="Workspace navigation">
-          <button type="button" data-shell-command="sessions" aria-label="Expand sidebar" title="Expand sidebar" aria-expanded={false} onClick={() => runCommand("sessions", false, true)}><PanelLeft size={17} aria-hidden="true" /></button>
-          {navigationButtons(true)}
-        </nav>
-        <footer className="shell-sidebar-footer">
-          <button type="button" data-shell-settings aria-label="Settings" title="Settings" onClick={() => preferences.onOpenSettings()}><Settings size={16} aria-hidden="true" /></button>
-          {backendStatus !== "picker" && <span className={`shell-connection ${backendStatus === "connected" ? "ok" : "warn"}`} role="img" aria-label={`Connection: ${backendStatus}`} title={`Connection: ${backendStatus}`}><span aria-hidden="true" /></span>}
-        </footer>
-      </aside>}
+      {showRail && <ShellSidebarRail backendStatus={backendStatus}
+        navigationButtons={<ShellNavigationButtons hasWorkspace={Boolean(workspace.info)} showRecommendations={showRecommendations} inspector={inspector} skillsPage={skillsPage} iconOnly onCreate={composer.onCreate} onRunCommand={runCommand} />}
+        onExpandSessions={() => runCommand("sessions", false, true)} onOpenSettings={() => preferences.onOpenSettings()} />}
       {showSessions && <section className="shell-region shell-region--sessions" aria-label="Sessions region" data-shell-region="sessions"
-        onKeyDown={event => {
-          if (event.defaultPrevented || event.key !== "Tab" || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
-          if (!(event.target instanceof HTMLElement)) return;
-          const fromList = event.target.id === "sessions-list"
-            || (event.target.closest(".session-context-menu") && document.activeElement?.id === "sessions-list");
-          if (!fromList || !event.currentTarget.querySelector('#sessions-list [data-selected="true"]')) return;
-          const resume = rootRef.current?.querySelector<HTMLButtonElement>(enabledResumeButton);
-          if (!resume) return;
-          resume.focus();
-          if (document.activeElement === resume) event.preventDefault();
-        }}>
+        onKeyDown={event => handleShellSessionsTabKeyDown(event, rootRef)}>
         <div className="shell-sidebar-top">{workspaceNavigation}</div>
         <header className="shell-region-header shell-sessions-header"><h2 data-shell-sessions-heading tabIndex={-1}>Sessions</h2>
           <button type="button" data-shell-command="jump-to-session"
             title={jumpShortcutLabel ? `Jump to Session (${jumpShortcutLabel.visible})` : "Jump to Session"}
-            aria-description={jumpShortcutLabel?.spoken}
-            onClick={openJump}>Jump to Session</button>
+            aria-description={jumpShortcutLabel?.spoken} onClick={jump.openJump}>Jump to Session</button>
           {showSessionsPage && <button type="button" data-shell-command="sessions" data-shell-return onClick={closePage}>{reviewing ? "Back to Review" : "Back to Terminal"}</button>}
         </header>
         <SessionListPanel workspaceGeneration={workspaceGeneration} workspace={workspace.info} sessions={sessions.items} activeSessionId={sessions.activeId}
           sourceStatus={sourcesReady ? sessions.sourceStatus ?? "loading" : "unavailable"}
           unreadIds={sessions.unreadIds} acknowledgedIds={sessions.acknowledgedIds} harnesses={sessions.harnesses}
-          onSelectSession={selectSession} filter={sessionFilter} onFilterChange={setSessionFilter}
-          resumingSessionIds={sessions.resumingIds}
-          actionsEnabled={backendStatus === "connected" && !isSwitchingWorkspace}
-          onSessionAction={sessions.onAction} onResumeSession={sessions.onRowResume ?? sessions.onResume}
-          onActivateSession={activateSelectedSession} onOpenWorkspace={workspace.onOpen} />
+          onSelectSession={selectSession} filter={sessionFilter} onFilterChange={setSessionFilter} resumingSessionIds={sessions.resumingIds}
+          actionsEnabled={backendStatus === "connected" && !isSwitchingWorkspace} onSessionAction={sessions.onAction}
+          onResumeSession={sessions.onRowResume ?? sessions.onResume} onActivateSession={activateSelectedSession} onOpenWorkspace={workspace.onOpen} />
         <footer className="shell-sidebar-footer">{settingsAndStatus}</footer>
       </section>}
       {layout.sessionsVisible && <RegionSeparator label="Sessions" minimum={200} maximum={layout.sessionsMaximum} value={layout.sessionsWidth}
@@ -889,133 +1364,53 @@ export default function ApplicationShell(props: Props) {
       {(!showSessionsPage || !!composer.content) && <main className="shell-main" hidden={showSessionsPage}>
         <nav className="shell-toolbar" aria-label="Content navigation">
           {compact && <button type="button" data-shell-command="sessions" aria-label="Sessions" title="Sessions" aria-expanded={showSessions} onClick={() => runCommand("sessions", false, true)}><PanelLeft size={17} aria-hidden="true" /></button>}
-          {!showSessions && <details ref={navigationMenuRef} key={workspaceGeneration} className="shell-navigation-menu"
-          onToggle={event => setNavigationMenuOpen(event.currentTarget.open)} onClick={event => {
-            if ((event.target as Element).closest("[data-shell-command], [data-shell-create], [data-shell-settings], .workspace-history-row-open, .workspace-history-other-folder")) {
-              event.currentTarget.open = false;
-              event.currentTarget.querySelector("summary")?.focus();
-            }
-          }} onKeyDown={event => {
-            if (event.key !== "Escape" || event.currentTarget.querySelector(".workspace-history-panel")) return;
-            event.preventDefault(); event.stopPropagation();
-            event.currentTarget.open = false;
-            event.currentTarget.querySelector("summary")?.focus();
-          }}>
-            <summary>Workspace<ChevronDown size={14} aria-hidden="true" /></summary>
-            <div ref={navigationPopoverRef} className="shell-navigation-popover">{workspaceNavigation}<footer className="shell-sidebar-footer">{settingsAndStatus}</footer></div>
-          </details>}
-          <div className="shell-context">
-            <h1 data-shell-terminal-focus tabIndex={-1} title={toolbarTitle}>{toolbarTitle}</h1>
-            <span className="shell-context-scope" title={showComposer || skillsPage || recommendationsPage ? undefined : toolbarScopeLabel}>{showComposer ? "Start a session in this workspace" : skillsPage ? "Workspace and personal skills" : recommendationsPage ? "Workspace recommendations" : <>
-              <strong className="shell-context-surface">{toolbarSurface}</strong>{" \u00b7 "}{toolbarScopeLabel}
-            </>}</span>
-          </div>
-          <div className="shell-session-controls" role="group" aria-label="Session controls">
-          {!showComposer && session && workspace.info && <SessionAppMenu key={`${workspaceGeneration}:${session.id}:${sourcesReady}`}
-            workspacePath={workspace.info.workspaceIdentity || workspace.info.path} session={session} disabled={!sourcesReady} compact={compact} />}
-          {showTerminal && sourcesReady && isSessionAlive(session) && session.attention === "idle" &&
-            <CopyContinuationPrompt key={`copy-prompt:${actionsScope}:${session.id}`} onCopied={sessions.onFocusTerminal} />}
-          {showTerminal && sourcesReady && session && workspace.info && isSessionAlive(session) && !isSessionStarting(session) &&
-            <AttachTerminalImageButton
-              key={`attach-image:${actionsScope}:${session.id}`}
-              sessionId={session.id}
-              workspaceIdentity={workspace.info.workspaceIdentity || workspace.info.path}
-              disabled={isSwitchingWorkspace || backendStatus !== "connected"}
-              onError={message => pushToast("error", message)}
-            />}
-          {!showComposer && canResume && session && <ResumeChooser key={`${workspaceGeneration}:${session.id}`} header compact={compact}
-            pending={isResuming} options={resumeChoices(session)} onWarningOpenChange={setToolbarResumeWarningOpen} onSelect={option => sessions.onResume(session.id, option.strategy)} />}
-          {session?.hasOpenablePlan && review.onOpen && !showComposer && <button type="button" data-shell-command="review"
-            aria-pressed={reviewing} disabled={review.loading || backendStatus !== "connected" || isSwitchingWorkspace}
-            onClick={() => runCommand("review")}>{review.loading ? "Opening Review…" : "Review"}</button>}
-          {!showComposer && session && <button type="button" data-shell-command="changes" aria-expanded={changesPage}
-            disabled={!(session.repoRoot || session.branch) || session.managedWorktree?.cleanupStatus === "removed"}
-            title={session.managedWorktree?.cleanupStatus === "removed"
-              ? `Managed worktree was removed on archive; Git branch ${session.managedWorktree.branch} is preserved.`
-              : undefined}
-            onClick={() => runCommand("changes")}>Changes</button>}
-          {(!showTerminal || review.loading) && <button type="button" data-shell-command="terminal" onClick={() => runCommand("terminal")}>Terminal</button>}
-          </div>
+          {!showSessions && <ShellNavigationMenu workspaceGeneration={workspaceGeneration} menuRef={navigationMenuRef} popoverRef={navigationPopoverRef}
+            workspaceNavigation={workspaceNavigation} settingsAndStatus={settingsAndStatus} onToggleOpen={setNavigationMenuOpen} />}
+          <ShellToolbarContext showComposer={showComposer} skillsPage={skillsPage} recommendationsPage={recommendationsPage}
+            temporaryUtility={temporaryUtility} inspector={inspector} showReview={showReview} session={session} harnesses={sessions.harnesses} />
+          <ShellSessionControls shell={props} showComposer={showComposer} showTerminal={showTerminal} sourcesReady={sourcesReady} compact={compact}
+            actionsScope={actionsScope} session={session} canResume={canResume} isResuming={isResuming} reviewing={reviewing} changesPage={changesPage}
+            onResumeWarningOpenChange={setToolbarResumeWarningOpen} onRunCommand={runCommand} />
           <div className="shell-context-controls">
-          <div className="shell-actions-controls" role="group" aria-label="Workspace actions">
-            <button type="button" data-shell-command="actions"
-              aria-description={`${actionsModel.sessionCountLabel}; ${actionsModel.recommendationCountLabel}`}
-              aria-expanded={inspector === "actions"} onClick={() => runCommand("actions")}>
-              <span>Actions</span>
-              <span data-actions-counts aria-hidden="true">
-                <span data-actions-source="sessions">Attention <strong>{actionsModel.sessionCountValue}</strong></span>
-                <span data-actions-source="recommendations">Recommendations <strong>{actionsModel.recommendationCountValue}</strong></span>
-              </span>
-            </button>
-            <button type="button" data-shell-command="next-action" aria-label="Show next action" title="Show next action" onClick={() => runCommand("next-action")}><ArrowRight size={17} aria-hidden="true" /></button>
-          </div>
-          <button type="button" data-shell-command="details" aria-label="Details" title="Details" aria-expanded={inspector === "details"} onClick={() => runCommand("details")}><PanelRight size={17} aria-hidden="true" /></button>
+            <div className="shell-actions-controls" role="group" aria-label="Workspace actions">
+              <button type="button" data-shell-command="actions"
+                aria-description={`${actionsModel.sessionCountLabel}; ${actionsModel.recommendationCountLabel}`}
+                aria-expanded={inspector === "actions"} onClick={() => runCommand("actions")}>
+                <span>Actions</span>
+                <span data-actions-counts aria-hidden="true">
+                  <span data-actions-source="sessions">Attention <strong>{actionsModel.sessionCountValue}</strong></span>
+                  <span data-actions-source="recommendations">Recommendations <strong>{actionsModel.recommendationCountValue}</strong></span>
+                </span>
+              </button>
+              <button type="button" data-shell-command="next-action" aria-label="Show next action" title="Show next action" onClick={() => runCommand("next-action")}><ArrowRight size={17} aria-hidden="true" /></button>
+            </div>
+            <button type="button" data-shell-command="details" aria-label="Details" title="Details" aria-expanded={inspector === "details"} onClick={() => runCommand("details")}><PanelRight size={17} aria-hidden="true" /></button>
           </div>
         </nav>
         {composer.content && <section hidden={!showComposer} className="shell-region shell-region--central shell-composer-region" aria-label="New agent session" data-shell-region="new-session">{composer.content}</section>}
-        {showTerminal && <section className="shell-region shell-region--central" aria-label="Terminal" data-shell-region="terminal">
-          {session && session.sessionState === "active" && !session.favorited && session.autoArchiveWarning && (() => {
-            const targetId = session.id;
-            const targetToken = session.sessionActionToken;
-            const bannerPending = pendingBannerSessionIds.has(targetId);
-            const runBannerAction = (action: "favorite" | "archive", fallbackError: string) => {
-              if (!sessions.onAction || !targetToken || bannerPending) return;
-              setPendingBannerSessionIds((current) => new Set(current).add(targetId));
-              void sessions.onAction(targetId, action, targetToken)
-                .catch((error: unknown) => {
-                  pushToast("error", error instanceof Error ? error.message : fallbackError);
-                })
-                .finally(() => {
-                  setPendingBannerSessionIds((current) => {
-                    if (!current.has(targetId)) return current;
-                    const next = new Set(current);
-                    next.delete(targetId);
-                    return next;
-                  });
-                });
-            };
-            return (
-              <AutoArchiveWarningBanner
-                key={session.autoArchiveWarning.scheduledAt}
-                scheduledAt={session.autoArchiveWarning.scheduledAt}
-                variant="terminal"
-                disabled={!sourcesReady || !sessions.onAction || !targetToken || bannerPending}
-                onKeep={() => runBannerAction("favorite", "Could not favorite session.")}
-                onArchiveNow={() => runBannerAction("archive", "Could not archive session.")}
-              />
-            );
-          })()}
-          <TerminalPanel key={`${session?.id ?? "none"}-${sessions.resumeTick}`} backendStatus={backendStatus} session={session}
-            workspaceIdentity={isSwitchingWorkspace ? null : (workspace.info?.workspaceIdentity ?? workspace.info?.path ?? null)}
-            onBackendUnavailable={workspace.onBackendUnavailable} onRetryBackend={workspace.onRetryBackend} onSelectPlan={(id, path) => {
-              documentInvokerSessionId.current = null;
-              return review.onSelectPlan?.(id, path) ?? Promise.reject(new Error("Document selection is unavailable."));
-            }} />
-        </section>}
+        {showTerminal && <ShellTerminalRegion workspace={workspace} sessions={sessions} review={review} session={session}
+          sourcesReady={sourcesReady} bannerAction={bannerAction} documentInvokerSessionId={documentInvokerSessionId} />}
         {showReview && <section className="shell-region shell-region--central" aria-label="Review" data-shell-region="review">
           <header className="shell-region-header">
             <h2 data-shell-review-heading tabIndex={-1}>Review — {session?.label || "Selected session"}</h2>
             <button type="button" data-review-return onClick={closeReviewPage}>Back to Terminal</button>
           </header>
-          <ReviewRoundTripContext.Provider value={reviewRoundTripBridge}>
-            {review.content}
-          </ReviewRoundTripContext.Provider>
+          <ReviewRoundTripContext.Provider value={roundTrip.reviewBridge}>{review.content}</ReviewRoundTripContext.Provider>
         </section>}
-        {temporaryUtility && <section className="shell-region shell-region--central" aria-label={centralUtility && inspector ? TITLES[inspector] : "Temporary content page"} data-shell-region="utility">
-          {!skillsPage && !changesPage && utilityHeader(true)}{renderUtility()}
+        {temporaryUtility && <section className="shell-region shell-region--central" aria-label={centralUtility && inspector ? SHELL_DESTINATION_TITLES[inspector] : "Temporary content page"} data-shell-region="utility">
+          {!skillsPage && !changesPage && <ShellUtilityHeader temporary inspector={inspector} previewTarget={preview.state.target} workspaceInfo={workspace.info}
+            hasComposer={Boolean(composer.content)} reviewing={reviewing} inspectorPinned={preferences.value.inspectorPinned}
+            onRunCommand={runCommand} onTogglePin={toggleInspectorPin} onClose={closePage} />}
+          {utilityContent}
         </section>}
       </main>}
-      {showInspector && <div className={layout.inspectorOverlay ? "shell-inspector-host shell-inspector-host--overlay" : "shell-inspector-host"}
-        style={layout.inspectorOverlay ? { width: layout.inspectorWidth + 6 } : undefined}><RegionSeparator label="Inspector" direction={-1} minimum={280} maximum={layout.inspectorMaximum} value={layout.inspectorWidth}
-        onChange={value => preferences.onChange({ ...preferences.value, inspectorWidth: value })} />
-        <aside className="shell-region shell-region--inspector" aria-label="Contextual inspector" data-shell-region="inspector" tabIndex={-1}>
-          {utilityHeader(false)}{renderUtility()}
-        </aside></div>}
+      {showInspector && <ShellInspectorHost layout={layout} inspector={inspector} previewTarget={preview.state.target}
+        workspaceInfo={workspace.info} hasComposer={Boolean(composer.content)} reviewing={reviewing}
+        preferences={preferences} utilityContent={utilityContent}
+        onRunCommand={runCommand} onTogglePin={toggleInspectorPin} onClose={closePage} />}
     </div>
-    {jumpScope?.generation === workspaceGeneration && jumpScope.workspaceKey === jumpWorkspaceKey
-      && !isSwitchingWorkspace && workspace.info && <SessionJumpPicker
-      sessions={orderedSessionsForList(sessions.items, sessionFilter)} recentIds={jumpRecentByWorkspace.current.get(jumpWorkspaceKey) ?? []}
+    {jump.visible && <SessionJumpPicker sessions={orderedSessionsForList(sessions.items, sessionFilter)} recentIds={jump.recentIds}
       harnesses={sessions.harnesses} filter={sessionFilter} shortcut={jumpToSessionShortcut === null ? null : jumpShortcutLabel}
-      sourceStatus={sessions.sourceStatus} onPick={pickJump} onClose={() => closeJump(true)} />}
+      sourceStatus={sessions.sourceStatus} onPick={jump.pickJump} onClose={() => jump.closeJump(true)} />}
   </div>;
 }
