@@ -90,6 +90,16 @@ establish GUI or loopback-socket access: sandbox restrictions remain visible tes
 failures and require an authorized execution environment. The later native ABI
 repair, builds and tests retain their existing behavior.
 
+Because `.nvmrc` pins Node by major and `rust-toolchain.toml` tracks the moving
+`stable` channel, record the resolved Node, pnpm, Rust, and Cargo versions
+before a local rerun so you can compare them directly against the same report
+printed at the start of the Compose smoke job and the native Desktop/Rust CI
+jobs:
+
+```bash
+bash scripts/toolchain-versions.sh
+```
+
 On POSIX, local verification and the hosted Rust jobs run the 12-publisher
 completion test before the bulk Rust suite. The test uses the real publisher and
 file syncs, with the rest of the unit fixtures scheduled separately.
@@ -315,6 +325,7 @@ Podman and set `COMPOSE_PROJECT_NAME` to an unused name to start with empty volu
 
 ```bash
 podman compose build --pull dev
+podman compose run --rm -T dev bash scripts/toolchain-versions.sh
 podman compose run --rm -T dev pnpm --dir apps/desktop install --frozen-lockfile
 podman compose run --rm -T dev pnpm --dir apps/desktop exec tsc --noEmit
 podman compose run --rm -T dev node --experimental-strip-types --test apps/desktop/tests/api.test.ts
