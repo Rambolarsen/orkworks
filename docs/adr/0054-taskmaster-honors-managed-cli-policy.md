@@ -7,7 +7,7 @@ tags: ["orkworks", "architecture"]
 
 # Taskmaster reuses CLI logins and honors managed policy
 
-- Status: accepted
+- Status: accepted (amended on 2026-12-06 by [ADR 0133](0133-simplified-read-only-brain-analysis.md) to permit read-only workspace inspection for Brain analysis while keeping managed CLI policies authoritative and prohibiting writes or coding actions)
 - Deciders: repository owner
 - Date: 2026-09-10
 

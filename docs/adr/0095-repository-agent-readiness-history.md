@@ -9,7 +9,7 @@ workflow_status: approved
 
 # Repository agent-readiness scores and local history
 
-- Status: superseded in part by ADR 0096 on 2026-10-27; retained boundaries are listed below
+- Status: superseded in part by ADR 0096 on 2026-10-27 and as active Brain analysis UX by [ADR 0133](0133-simplified-read-only-brain-analysis.md) on 2026-12-06; retained boundaries are listed below
 - Deciders: repository owner
 - Date: 2026-10-25
 - Tracking: [#1063](https://github.com/Rambolarsen/orkworks/issues/1063)

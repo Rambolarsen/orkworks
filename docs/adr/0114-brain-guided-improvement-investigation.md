@@ -9,7 +9,7 @@ workflow_status: approved
 
 # Brain-guided manual improvement investigation
 
-- Status: accepted; owner approved the concrete design on 2026-11-12 ("go ahead").
+- Status: accepted; owner approved the concrete design on 2026-11-12 ("go ahead") (active Brain analysis UX superseded on 2026-12-06 by [ADR 0133](0133-simplified-read-only-brain-analysis.md)).
 - Decider: repository owner.
 - Date: 2026-11-12.
 - Tracking: [#1686](https://github.com/Rambolarsen/orkworks/issues/1686).

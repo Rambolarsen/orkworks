@@ -9,7 +9,7 @@ workflow_status: approved
 
 # Code-owned unverified improvement advice
 
-- Status: accepted; owner approved the reviewed design on 2026-11-17.
+- Status: accepted; owner approved the reviewed design on 2026-11-17 (superseded for `brain:v2:` cards on 2026-12-06 by [ADR 0133](0133-simplified-read-only-brain-analysis.md)).
 - Decider: repository owner.
 - Tracking: [#1694](https://github.com/Rambolarsen/orkworks/issues/1694).
 - Contract: [Unverified improvement advice](../superpowers/specs/2026-11-17-unverified-improvement-advice-design.md).

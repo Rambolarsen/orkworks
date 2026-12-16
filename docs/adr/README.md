@@ -17,7 +17,7 @@ See [ADR 0001](./0001-record-architecture-decisions.md) for the rationale.
 
 | ADR | Title | Status |
 |-----|-------|--------|
-| [0114](./0114-brain-guided-improvement-investigation.md) | Brain-guided manual improvement investigation | accepted; implementation/activation pending |
+| [0114](./0114-brain-guided-improvement-investigation.md) | Brain-guided manual improvement investigation | accepted; active Brain analysis UX superseded by [0133](./0133-simplified-read-only-brain-analysis.md) |
 | [0001](./0001-record-architecture-decisions.md) | Record architecture decisions | accepted |
 | [0002](./0002-electron-react-typescript-desktop.md) | Electron + React + TypeScript desktop shell | superseded by [0078](./0078-fixed-desktop-shell-and-central-navigation.md) |
 | [0003](./0003-rust-backend-axum-localhost.md) | Rust backend sidecar with Axum over localhost HTTP/WS |accepted; access posture superseded by [0117](./0117-authenticated-sidecar-listener.md) |
@@ -71,7 +71,7 @@ See [ADR 0001](./0001-record-architecture-decisions.md) for the rationale.
 | [0051](./0051-codex-deterministic-attention-hooks.md) | Codex deterministic attention hooks | superseded for OSC 7501 runtimes by ADR 0093; retained for legacy runtimes |
 | [0052](./0052-single-writer-workspace-lease.md) | Single-writer workspace lease for the sidecar | accepted |
 | [0053](./0053-taskmaster-knowledge-and-analysis.md) | Taskmaster knowledge distribution and independent analysis | superseded by 0054 |
-| [0054](./0054-taskmaster-honors-managed-cli-policy.md) | Taskmaster reuses CLI logins and honors managed policy | accepted |
+| [0054](./0054-taskmaster-honors-managed-cli-policy.md) | Taskmaster reuses CLI logins and honors managed policy | accepted; read-only Brain workspace inspection amended by [0133](./0133-simplified-read-only-brain-analysis.md) |
 | [0055](./0055-json-taskmaster-inference-adapters.md) | JSON-defined Taskmaster inference adapters | accepted |
 | [0056](./0056-one-sidecar-per-open-workspace.md) | One sidecar per open workspace | superseded by [0060](./0060-independent-workspace-instances.md) |
 | [0057](./0057-taskmaster-recommendation-rollups.md) | Taskmaster recommendation rollups | proposed |
@@ -104,9 +104,9 @@ See [ADR 0001](./0001-record-architecture-decisions.md) for the rationale.
 
 | [0084](./0084-recommendations-main-view.md) | Recommendations in the main view | accepted |
 
-| [0085](./0085-taskmaster-assessment-and-analysis-outcomes.md) | Taskmaster assessment reports and explicit analysis outcomes | accepted |
+| [0085](./0085-taskmaster-assessment-and-analysis-outcomes.md) | Taskmaster assessment reports and explicit analysis outcomes | accepted; active Brain analysis UX superseded by [0133](./0133-simplified-read-only-brain-analysis.md) |
 
-| [0086](./0086-repository-led-taskmaster-assessment.md) | Repository-led Taskmaster assessment with bounded evidence selection | accepted |
+| [0086](./0086-repository-led-taskmaster-assessment.md) | Repository-led Taskmaster assessment with bounded evidence selection | accepted; active Brain analysis UX superseded by [0133](./0133-simplified-read-only-brain-analysis.md) |
 
 | [0087](./0087-native-codex-assessment-response-constraints.md) | Native Codex assessment uses code-owned response constraints | accepted; compatibility and runtime evidence pending |
 
@@ -125,9 +125,9 @@ See [ADR 0001](./0001-record-architecture-decisions.md) for the rationale.
 
 - [Explicit session task-worktree binding](0094-explicit-session-worktree-binding.md) — Authenticated durable worktree reports supersede launch-directory fallback.
 
-- [Repository agent-readiness scores and local history](0095-repository-agent-readiness-history.md) — Superseded in part by [ADR 0096](0096-readiness-workflow-suggestions.md); standalone score/history boundaries remain accepted.
+- [Repository agent-readiness scores and local history](0095-repository-agent-readiness-history.md) — Superseded in part by [ADR 0096](0096-readiness-workflow-suggestions.md) and as active Brain analysis UX by [ADR 0133](0133-simplified-read-only-brain-analysis.md); standalone score/history boundaries remain accepted.
 
-- [Readiness workflow suggestions](0096-readiness-workflow-suggestions.md) — Accepted (#1091); owner approved design and implementation on 2026-10-27.
+- [Readiness workflow suggestions](0096-readiness-workflow-suggestions.md) — Accepted (#1091); active Brain analysis UX superseded by [ADR 0133](0133-simplified-read-only-brain-analysis.md).
 
 - [0097: Desktop-owned skill management](0097-desktop-skill-management.md) — Accepted Electron-main inventory and qualified APM install boundary.
 
@@ -163,9 +163,9 @@ See [ADR 0001](./0001-record-architecture-decisions.md) for the rationale.
 
 - [Isolated headless replay fixture](0113-headless-replay-fixture-isolation.md) — Accepted test-only offline container boundary for #95.
 
-- [Inert improvement text and fixed handoffs](0115-inert-improvement-text-and-fixed-handoffs.md) — Superseded for the new producer by ADR 0116; policy-2 records retain their original contract.
+- [Inert improvement text and fixed handoffs](0115-inert-improvement-text-and-fixed-handoffs.md) — Superseded for the new producer by ADR 0116 and for `brain:v2:` cards by [ADR 0133](0133-simplified-read-only-brain-analysis.md); policy-2 records retain their original contract.
 
-- [Code-owned unverified improvement advice](0116-unverified-improvement-advice.md) — Accepted producer-3 status, negotiated presentation and fixed warned handoffs; activation remains gated.
+- [Code-owned unverified improvement advice](0116-unverified-improvement-advice.md) — Accepted producer-3 status, negotiated presentation and fixed warned handoffs; superseded for `brain:v2:` cards by [ADR 0133](0133-simplified-read-only-brain-analysis.md).
 - [Authenticated sidecar listener with a renderer credential](0117-authenticated-sidecar-listener.md) — Accepted listener-wide credential and origin requirement; supersedes the loopback-only access posture.
 
 - [Pair resource assurance](0118-pair-resource-assurance.md) — Accepted owned file-length/fixed-arena capacities with uncapped native host costs; qualification and execution remain gated.
@@ -197,6 +197,8 @@ See [ADR 0001](./0001-record-architecture-decisions.md) for the rationale.
 - [Keep Peon evaluation capture ephemeral and attempt-bound](0131-ephemeral-peon-evaluation-capture.md) — Original one-shot capture decision, superseded by ADR 0135.
 
 - [Protect Codex review probes with an administrator provisioned executable](0132-protected-codex-review-executable.md) — Accepted administrator provisioned boot-volume custody for dormant qualification under #2353.
+
+- [Simplify Brain analysis to read-only CLI inspection](0133-simplified-read-only-brain-analysis.md) — Accepted on 2026-12-06 (#3045); amends [ADR 0054](0054-taskmaster-honors-managed-cli-policy.md) for read-only Brain workspace inspection, supersedes ADRs 0085, 0086, 0095, 0096, and 0114 as active Brain analysis UX, and supersedes ADRs 0115 and 0116 for `brain:v2:` cards.
 
 - [Keep Agent Host observation synthetic until native qualification](0134-dormant-agent-host-observation.md) — Accepted test-only pinned protocol observer for #2495; no product or native activation.
 - [Keep Peon capture bytes off disk until Save commit](0135-defer-peon-capture-writes-until-commit.md) — Accepted commit-time export custody for #1077.

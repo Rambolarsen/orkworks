@@ -8,7 +8,7 @@ status: stable
 
 # Repository-led Taskmaster assessment with bounded evidence selection
 
-- Status: accepted; owner approved the concrete design and implementation plan on 2026-10-18 (#931)
+- Status: accepted; owner approved the concrete design and implementation plan on 2026-10-18 (#931) (active Brain analysis UX superseded on 2026-12-06 by [ADR 0133](0133-simplified-read-only-brain-analysis.md))
 - Deciders: repository owner
 - Date: 2026-10-18
 - Tracking: [#929](https://github.com/Rambolarsen/orkworks/issues/929)
