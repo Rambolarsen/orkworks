@@ -128,7 +128,9 @@ export default function NewSessionDialog({
   const imageBusyRef = useRef(false);
   const [imageError, setImageError] = useState("");
   const [launchError, setLaunchError] = useState("");
-  const [imageTools, setImageTools] = useState<string[]>([]);
+  const [imageToolsLookup, setImageToolsLookup] = useState<"loading" | "failed" | "retrying" | string[]>("loading");
+  const imageCapabilityGeneration = useRef(0);
+  const readImageCapabilities = useRef<(() => void) | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const attachButton = useRef<HTMLButtonElement>(null);
   const [modelLookup, setModelLookup] = useState<{ harnessId: string; catalog: ProviderModelsResponse | null } | null>(null);
@@ -208,11 +210,33 @@ export default function NewSessionDialog({
 
   useEffect(() => {
     let cancelled = false;
-    window.orkworks.getBackendUrl().then((url) => backendFetch(`${url}/session-image-context`))
-      .then(async (response) => response.ok ? response.json() : null)
-      .then((capability) => { if (!cancelled && capability?.version === 1 && Array.isArray(capability.supportedHarnesses)) setImageTools(capability.supportedHarnesses.filter((id: unknown): id is string => typeof id === "string")); })
-      .catch(() => {});
-    return () => { cancelled = true; confirmationGeneration.current += 1; releaseImages(imagesRef.current); imagesRef.current = []; };
+    async function loadImageCapabilities() {
+      const generation = ++imageCapabilityGeneration.current;
+      try {
+        const url = await window.orkworks.getBackendUrl();
+        const response = await backendFetch(`${url}/session-image-context`);
+        const capability = response.ok ? await response.json() : null;
+        if (cancelled || generation !== imageCapabilityGeneration.current) return;
+        if (capability?.version === 1 && Array.isArray(capability.supportedHarnesses)) {
+          setImageToolsLookup(capability.supportedHarnesses.filter((id: unknown): id is string => typeof id === "string"));
+        } else {
+          setImageToolsLookup("failed");
+        }
+      } catch {
+        if (!cancelled && generation === imageCapabilityGeneration.current) {
+          setImageToolsLookup("failed");
+        }
+      }
+    }
+    readImageCapabilities.current = () => { void loadImageCapabilities(); };
+    void loadImageCapabilities();
+    return () => {
+      cancelled = true;
+      readImageCapabilities.current = null;
+      confirmationGeneration.current += 1;
+      releaseImages(imagesRef.current);
+      imagesRef.current = [];
+    };
   }, []);
 
   useEffect(() => {
@@ -290,14 +314,24 @@ export default function NewSessionDialog({
     imagesRef.current = imagesRef.current.filter((entry) => entry.id !== image.id);
     setImages(imagesRef.current);
   }
-  const imageUnsupported = images.length > 0 && !imageTools.includes(draft.harnessId);
+  const imageTools = Array.isArray(imageToolsLookup) ? imageToolsLookup : [];
+  const imageToolsPending = imageToolsLookup === "loading" || imageToolsLookup === "retrying";
+  const imageCheckPending = images.length > 0 && imageToolsPending;
+  const imageCheckFailed = images.length > 0 && imageToolsLookup === "failed";
+  const imageUnsupported = images.length > 0 && Array.isArray(imageToolsLookup) && !imageTools.includes(draft.harnessId);
+  const imageCheckBlocksStart = imageCheckPending || imageCheckFailed || imageUnsupported;
+  const retryImageCapabilities = () => {
+    if (confirmBusy || imageToolsPending || !readImageCapabilities.current) return;
+    setImageToolsLookup("retrying");
+    readImageCapabilities.current();
+  };
   const imageBytes = images.reduce((total, image) => total + image.bytes, 0);
   const imageUsage = images.length
     ? `${images.length} of ${IMAGE_LIMITS.count} images · ${formatImageBytes(imageBytes)} / ${IMAGE_LIMITS.totalMiB} MiB`
     : `Up to ${IMAGE_LIMITS.count} images · ${IMAGE_LIMITS.totalMiB} MiB total`;
   const handoverValidation = continuationSeed ? validateContinuationHandover(initialPrompt) : null;
   const continuationShellBlocked = Boolean(continuationSeed) && (!draft.harnessId || draft.harnessId === "generic-shell");
-  const canConfirm = !confirmBusy && !imageBusy && !imageUnsupported
+  const canConfirm = !confirmBusy && !imageBusy && !imageCheckBlocksStart
     && !continuationShellBlocked
     && (!handoverValidation || handoverValidation.valid)
     && (!requiresAcknowledgment || acknowledged)
@@ -836,7 +870,15 @@ export default function NewSessionDialog({
               <img src={image.previewUrl} alt={image.name} /><span title={image.name}>{image.name}</span>
               <button type="button" aria-label={`Remove ${image.name}`} disabled={confirmBusy} aria-disabled={imageBusy || undefined} onClick={(event) => removeImage(image, event.currentTarget)}>Remove</button>
             </li>)}</ul>}
-            {imageUnsupported && <p role="status">Image context is not verified for this coding tool/version/platform. Choose a supported tool or remove the images.</p>}
+            {imageCheckPending && <p className="new-session-image-status" role="status">Checking image support…</p>}
+            {imageCheckFailed && <div className="new-session-image-recovery">
+              <p role="status">Couldn’t check image support for this coding tool.</p>
+              <button type="button" className="ui-button ui-button--sm ui-button--secondary" disabled={confirmBusy} onClick={retryImageCapabilities}>Retry image check</button>
+            </div>}
+            {imageUnsupported && <div className="new-session-image-recovery">
+              <p role="status">Image context is not verified for this coding tool/version/platform. Choose a supported tool or remove the images.</p>
+              <button type="button" className="ui-button ui-button--sm ui-button--secondary" disabled={confirmBusy} onClick={retryImageCapabilities}>Recheck</button>
+            </div>}
             {imageError && <p className="new-session-image-error" role="alert">{imageError}</p>}
           </div>
 
@@ -849,7 +891,7 @@ export default function NewSessionDialog({
               <button type="button" className="ui-button ui-button--secondary" disabled={!canConfirm} onClick={event => void handleConfirm(event.currentTarget, undefined, true)}>Start without recovery</button>
             </div>}
             <span id="nsd-prompt-hint" className="new-session-prompt-hint">
-              {images.length > 0 && !imageUnsupported
+              {images.length > 0 && !imageCheckBlocksStart
                 ? "Leave the prompt blank to ask the tool to describe the images."
                 : "A prompt is optional."}
               {canConfirm && " Enter to start · Shift+Enter for a new line"}
