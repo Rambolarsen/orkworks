@@ -3,7 +3,8 @@ use super::handover::{
     HandoverSourceKind,
 };
 use super::{
-    ContinuationError, HARD_MAX_CONTINUATIONS, MAX_LIVE_CHILD_CEILING, MIN_LIVE_CHILD_CEILING,
+    ContinuationError, HARD_MAX_CONTINUATIONS, MAX_HANDOVER_ENVELOPE_BYTES, MAX_LIVE_CHILD_CEILING,
+    MIN_LIVE_CHILD_CEILING,
 };
 use crate::taskmaster::coordinator::sha256_hex;
 use std::collections::{BTreeMap, BTreeSet};
@@ -354,6 +355,14 @@ impl ContinuationMachine {
                 expected_task_version,
             } => (HandoverAuthor::User, *expected_task_version),
         };
+
+        // Enforce the bounded envelope size ceiling before allocating/hashing the request
+        // fingerprint or consulting the idempotency store.
+        if envelope_bytes.len() > MAX_HANDOVER_ENVELOPE_BYTES {
+            return Err(ContinuationError::PayloadTooLarge(
+                "handover submission envelope exceeds 16 KiB",
+            ));
+        }
 
         // Check idempotency before CAS (exact retry returns stored receipt; differing payload fails 409).
         let idem_key = IdempotencySlotKey {
@@ -718,7 +727,12 @@ impl ContinuationMachine {
             ));
         }
 
-        // Revalidate that delivered handover bytes match the pinned digest.
+        // Revalidate that delivered handover bytes are bounded and match the pinned digest.
+        if delivered_handover_bytes.len() > MAX_HANDOVER_ENVELOPE_BYTES {
+            return Err(ContinuationError::PayloadTooLarge(
+                "delivered handover exceeds 16 KiB",
+            ));
+        }
         let delivered: ContinuationHandoverV1 = serde_json::from_slice(delivered_handover_bytes)
             .map_err(|_| ContinuationError::Invalid("malformed delivered handover"))?;
         delivered.verify()?;
@@ -862,6 +876,19 @@ impl ContinuationMachine {
             return Err(ContinuationError::PredecessorResumeForbidden);
         }
         self.validate_run_and_ownership(ctx)?;
+        if !(MIN_LIVE_CHILD_CEILING..=MAX_LIVE_CHILD_CEILING).contains(&ctx.live_child_ceiling) {
+            return Err(ContinuationError::Invalid(
+                "live_child_ceiling out of bounds (1..=16)",
+            ));
+        }
+        let additional_slot = usize::from(self.sessions[pos].terminal_exit_observed);
+        let projected_slots = ctx
+            .other_live_children_and_reservations
+            .saturating_add(self.occupied_capacity_slots())
+            .saturating_add(additional_slot);
+        if projected_slots > ctx.live_child_ceiling {
+            return Err(ContinuationError::CapacityExhausted);
+        }
         let next_launch_generation = self.sessions[pos]
             .launch_generation
             .checked_add(1)

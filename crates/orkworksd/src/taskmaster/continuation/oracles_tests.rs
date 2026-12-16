@@ -1634,3 +1634,114 @@ fn authorize_exact_resume_rejects_revoked_plan_or_ownership_mismatch_while_activ
         401
     );
 }
+
+#[test]
+fn request_continuation_rejects_oversized_envelope_before_idempotency_and_fingerprinting() {
+    let policy = ContinuationPolicy {
+        enabled: true,
+        mode: ContinuationMode::ManualOnly,
+        max_continuations: 2,
+    };
+    let mut machine = ContinuationMachine::new(
+        sample_identity(),
+        policy,
+        None,
+        None,
+        "cont-0".into(),
+        "child-0".into(),
+        1,
+    )
+    .unwrap();
+    let ctx = sample_ctx();
+    let caller = ContinuationCaller::Child {
+        child_session_id: "child-0".into(),
+        launch_generation: 1,
+        expected_task_version: 7,
+    };
+    let oversized = vec![b' '; MAX_HANDOVER_ENVELOPE_BYTES + 1];
+
+    // Oversized envelope rejected with 413 on a fresh slot.
+    let err = machine
+        .request_continuation(&caller, &oversized, &ctx)
+        .unwrap_err();
+    assert_eq!(err.status_code(), 413);
+    assert_eq!(machine.state(), ContinuationSlotState::Active);
+
+    // Commit a valid handover on slot 0, then send an oversized payload to the same slot:
+    // MUST still return 413 (size bound enforced BEFORE fingerprinting / idempotency lookup,
+    // which would otherwise hash the oversized payload and return 409 Conflict).
+    let valid_env = orchestrated_envelope("ho-size-ok", "child-0", 0, 1, "Continue");
+    machine
+        .request_continuation(&caller, &valid_env, &ctx)
+        .unwrap();
+    let err = machine
+        .request_continuation(&caller, &oversized, &ctx)
+        .unwrap_err();
+    assert_eq!(err.status_code(), 413);
+}
+
+#[test]
+fn authorize_exact_resume_rechecks_live_child_capacity_before_restoring_capabilities() {
+    let policy = ContinuationPolicy {
+        enabled: true,
+        mode: ContinuationMode::ManualOnly,
+        max_continuations: 2,
+    };
+    let mut machine = ContinuationMachine::new(
+        sample_identity(),
+        policy,
+        None,
+        None,
+        "cont-0".into(),
+        "child-0".into(),
+        1,
+    )
+    .unwrap();
+    machine.observe_predecessor_exit("child-0", 1).unwrap();
+    assert_eq!(machine.occupied_capacity_slots(), 0);
+
+    // Out-of-bounds live-child ceiling fails closed.
+    let mut bad_ceiling = sample_ctx();
+    bad_ceiling.live_child_ceiling = 0;
+    assert!(matches!(
+        machine.authorize_exact_resume("child-0", &bad_ceiling),
+        Err(ContinuationError::Invalid(_))
+    ));
+    assert_eq!(machine.active_session().launch_generation, 1);
+    assert!(!machine.active_session().capabilities_active);
+
+    // Ceiling full via other live children/reservations -> CapacityExhausted, no state mutation.
+    let mut full_ctx = sample_ctx();
+    full_ctx.live_child_ceiling = 2;
+    full_ctx.other_live_children_and_reservations = 2;
+    assert_eq!(
+        machine.authorize_exact_resume("child-0", &full_ctx),
+        Err(ContinuationError::CapacityExhausted)
+    );
+    assert_eq!(machine.active_session().launch_generation, 1);
+    assert!(!machine.active_session().capabilities_active);
+    assert!(machine.active_session().terminal_exit_observed);
+    assert_eq!(machine.occupied_capacity_slots(), 0);
+
+    // Once capacity frees up (1 other + 1 resumed <= 2), exact resume succeeds.
+    full_ctx.other_live_children_and_reservations = 1;
+    let resumed = machine
+        .authorize_exact_resume("child-0", &full_ctx)
+        .unwrap();
+    assert_eq!(resumed.launch_generation, 2);
+    assert!(resumed.capabilities_active);
+    assert_eq!(machine.occupied_capacity_slots(), 1);
+
+    // When this session already occupies a slot (not exited), exact resume does not double-count
+    // its slot: 1 other + 1 already-occupied <= 2 succeeds, while 2 others + 1 > 2 fails.
+    let resumed_again = machine
+        .authorize_exact_resume("child-0", &full_ctx)
+        .unwrap();
+    assert_eq!(resumed_again.launch_generation, 3);
+    full_ctx.other_live_children_and_reservations = 2;
+    assert_eq!(
+        machine.authorize_exact_resume("child-0", &full_ctx),
+        Err(ContinuationError::CapacityExhausted)
+    );
+    assert_eq!(machine.active_session().launch_generation, 3);
+}
