@@ -1,10 +1,25 @@
 import { useEffect, useRef, useState } from "react";
-import { refreshCodingToolUsage, type CodingToolQuotaWindow, type CodingToolUsageResponse } from "../api";
+import {
+  refreshCodingToolUsage,
+  type CodingToolQuotaWindow,
+  type CodingToolUsageReading,
+  type CodingToolUsageResponse,
+} from "../api";
 import type { HarnessConfig } from "../harnessTypes";
 import Button from "./Button";
+import HarnessIcon from "./HarnessIcon";
 
 const percentage = new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 1 });
-const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+const fullDateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+const sameYearDateTime = new Intl.DateTimeFormat(undefined, {
+  month: "short",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+});
+const timeOnly = new Intl.DateTimeFormat(undefined, { timeStyle: "short" });
+
+type RemainingTone = "ok" | "low" | "critical";
 
 function windowLabel(minutes: number | null): string {
   if (minutes === null) return "Quota window";
@@ -13,20 +28,106 @@ function windowLabel(minutes: number | null): string {
   return `${minutes}-minute window`;
 }
 
-function QuotaWindow({ window }: { window: CodingToolQuotaWindow }) {
-  const reset = window.resetsAt === null ? null : new Date(window.resetsAt * 1000);
-  if (window.unlimited) {
-    return <li>{window.bucket} · Unlimited</li>;
+function shortWindowLabel(minutes: number): string {
+  if (minutes % 1440 === 0) return `${minutes / 1440}d`;
+  if (minutes % 60 === 0) return `${minutes / 60}h`;
+  return `${minutes}m`;
+}
+
+function remainingTone(percent: number): RemainingTone {
+  if (percent <= 10) return "critical";
+  if (percent <= 25) return "low";
+  return "ok";
+}
+
+function parseValidDate(value: string | number | null): Date | null {
+  if (value === null) return null;
+  if (typeof value === "number" && !Number.isFinite(value)) return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+function normalizePercent(value: number): number {
+  return Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : 0;
+}
+
+function formatCompactDateTime(date: Date, options?: { todayPrefix?: boolean }): string {
+  const now = new Date();
+  const sameYear = date.getFullYear() === now.getFullYear();
+  const sameDay = sameYear && date.getMonth() === now.getMonth() && date.getDate() === now.getDate();
+  if (sameDay) {
+    const formatted = timeOnly.format(date);
+    return options?.todayPrefix ? `Today, ${formatted}` : formatted;
   }
-  const showWindowLabel =
-    window.minutes !== null || window.bucket === "codex" || window.bucket === "claude-code";
+  if (sameYear) return sameYearDateTime.format(date);
+  return fullDateTime.format(date);
+}
+
+function readingForTool(usage: CodingToolUsageResponse | null, toolId: string): CodingToolUsageReading | null {
+  if (!usage) return null;
+  if (toolId === "codex") return usage.codex ?? null;
+  if (toolId === "antigravity") return usage.antigravity ?? null;
+  if (toolId === "copilot") return usage.copilot ?? null;
+  if (toolId === "claude-code") return usage["claude-code"] ?? null;
+  return null;
+}
+
+function QuotaWindow({ window }: { window: CodingToolQuotaWindow }) {
+  if (window.unlimited) {
+    return (
+      <li className="settings-tool-usage-window settings-tool-usage-window--unlimited">
+        <div className="settings-tool-usage-window-header">
+          <span className="settings-tool-usage-window-label">
+            <span className="settings-tool-usage-window-title">{window.bucket}</span>
+          </span>
+          <span className="settings-tool-usage-window-value settings-tool-usage-window-value--unlimited">
+            Unlimited
+          </span>
+        </div>
+      </li>
+    );
+  }
+
+  const reset = window.resetsAt === null ? null : parseValidDate(window.resetsAt * 1000);
   const showBucket = window.bucket !== "codex" && window.bucket !== "claude-code";
+  const primaryLabel = showBucket ? window.bucket : windowLabel(window.minutes);
+  const periodBadge = showBucket && window.minutes !== null ? shortWindowLabel(window.minutes) : null;
+  const clampedPercent = normalizePercent(window.remainingPercent);
+  const tone = remainingTone(clampedPercent);
+  const barLabel = periodBadge ? `${primaryLabel} (${periodBadge}) remaining` : `${primaryLabel} remaining`;
+
   return (
-    <li>
-      {showBucket ? `${window.bucket} · ` : ""}
-      {showWindowLabel ? `${windowLabel(window.minutes)} · ` : ""}
-      {percentage.format(window.remainingPercent / 100)} remaining
-      {reset ? <> · Resets <time dateTime={reset.toISOString()}>{dateTime.format(reset)}</time></> : null}
+    <li className="settings-tool-usage-window">
+      <div className="settings-tool-usage-window-header">
+        <span className="settings-tool-usage-window-label">
+          <span className="settings-tool-usage-window-title">{primaryLabel}</span>
+          {periodBadge && <span className="settings-tool-usage-window-period">{periodBadge}</span>}
+        </span>
+        <span className={`settings-tool-usage-window-value settings-tool-usage-window-value--${tone}`}>
+          {percentage.format(clampedPercent / 100)} remaining
+        </span>
+      </div>
+      <div
+        className="settings-tool-usage-bar"
+        role="progressbar"
+        aria-label={barLabel}
+        aria-valuenow={clampedPercent}
+        aria-valuemin={0}
+        aria-valuemax={100}
+      >
+        <span
+          className={`settings-tool-usage-bar-fill settings-tool-usage-bar-fill--${tone}`}
+          style={{ width: `${clampedPercent}%` }}
+        />
+      </div>
+      {reset && (
+        <span className="settings-tool-usage-reset">
+          Resets{" "}
+          <time dateTime={reset.toISOString()} title={fullDateTime.format(reset)}>
+            {formatCompactDateTime(reset, { todayPrefix: true })}
+          </time>
+        </span>
+      )}
     </li>
   );
 }
@@ -58,6 +159,13 @@ export default function CodingToolUsage({ tools }: { tools: readonly HarnessConf
   }
 
   if (tools.length === 0) return null;
+
+  const entries = tools.map((tool) => ({ tool, reading: readingForTool(usage, tool.id) }));
+  const orderedEntries = [
+    ...entries.filter((entry) => entry.reading !== null),
+    ...entries.filter((entry) => entry.reading === null),
+  ];
+
   return (
     <section className="settings-tool-usage" aria-labelledby="settings-tool-usage-title">
       <div className="settings-tool-usage-heading">
@@ -67,33 +175,41 @@ export default function CodingToolUsage({ tools }: { tools: readonly HarnessConf
         </Button>
       </div>
       <div aria-live="polite">
-        {busy && <p className="settings-config-status">Refreshing usage…</p>}
-        {failed && <p className="settings-config-status">Couldn’t refresh usage. Try again.</p>}
+        {busy && <p className="settings-tool-usage-status">Refreshing usage…</p>}
+        {failed && <p className="settings-tool-usage-status settings-tool-usage-status--error">Couldn’t refresh usage. Try again.</p>}
         <ul className="settings-tool-usage-tools">
-          {tools.map((tool) => {
-            const reading =
-              tool.id === "codex"
-                ? usage?.codex ?? null
-                : tool.id === "antigravity"
-                  ? usage?.antigravity ?? null
-                  : tool.id === "copilot"
-                    ? usage?.copilot ?? null
-                    : tool.id === "claude-code"
-                      ? usage?.["claude-code"] ?? null
-                      : null;
+          {orderedEntries.map(({ tool, reading }) => {
+            const observed = reading ? parseValidDate(reading.observedAt) : null;
             return (
-              <li key={tool.id}>
-                <strong>{tool.name}</strong>
-                {reading ? <>
-                  <ul>
-                    {reading.windows.map((window, index) => (
-                      <QuotaWindow key={`${window.bucket}-${index}`} window={window} />
-                    ))}
-                  </ul>
-                  <span className="settings-config-status">
-                    Last checked <time dateTime={reading.observedAt}>{dateTime.format(new Date(reading.observedAt))}</time>
-                  </span>
-                </> : <span className="settings-config-status"> · Usage unavailable</span>}
+              <li
+                key={tool.id}
+                className={`settings-tool-usage-tool${reading ? "" : " settings-tool-usage-tool--unavailable"}`}
+              >
+                <div className="settings-tool-usage-tool-name">
+                  <HarnessIcon tool={tool.name} size={15} />
+                  <strong>{tool.name}</strong>
+                </div>
+                {reading ? (
+                  <>
+                    {reading.windows.length > 0 && (
+                      <ul className="settings-tool-usage-windows">
+                        {reading.windows.map((window, index) => (
+                          <QuotaWindow key={`${window.bucket}-${index}`} window={window} />
+                        ))}
+                      </ul>
+                    )}
+                    {observed && (
+                      <span className="settings-tool-usage-checked">
+                        Last checked{" "}
+                        <time dateTime={reading.observedAt} title={fullDateTime.format(observed)}>
+                          {formatCompactDateTime(observed)}
+                        </time>
+                      </span>
+                    )}
+                  </>
+                ) : (
+                  <span className="settings-tool-usage-unavailable">Usage unavailable</span>
+                )}
               </li>
             );
           })}
