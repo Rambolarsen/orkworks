@@ -1339,9 +1339,8 @@ checks the exact baseline, file, and replacement before publishing the
 single unstaged edit in the prepared checkout. A failed or interrupted
 export leaves the checkout as it was before the request. The existing
 read-only Changes view displays the patch. Close removes the same guest.
-A second operator must reproduce the flow from the starter-kit instructions
-using a clean desktop setup and zero model requests. The preview is limited
-to the bundled fixture and its fixed check.
+Verify the flow from a clean desktop setup with zero OpenAI requests.
+The preview is limited to the bundled fixture and its fixed check.
 [Approved preview scope](https://github.com/Rambolarsen/orkworks/issues/3216#issuecomment-7750889499)
 
 #### Usage-limit awareness

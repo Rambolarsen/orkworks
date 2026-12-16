@@ -77,10 +77,13 @@ fixture_workspace="$("$kit/launch.py" --prepare-preview)"
 printf '%s\n' "$fixture_workspace"
 ```
 
-1. Open the printed checkout path in the disposable OrkWorks profile.
+1. In the disposable OrkWorks profile, choose **Open other folder…**.
+   Press **Command-Shift-G** in the folder picker, paste the printed checkout
+   path, and press **Return**. Select the `workspace` folder and choose **Open**.
 2. Set the custom tool's launch arguments to
    `["--preview-session", "--model", "{model}"]`. Use the same launcher and
-   model label as above. Start the session and send the same fixture prompt.
+   model label as above. Leave the composer prompt blank. Start the session,
+   then enter the fixture prompt above in the Freehand terminal.
 3. Wait for `Fixture test passed` in the session terminal. While that
    session is open, request the preview in the standalone Terminal.
 
