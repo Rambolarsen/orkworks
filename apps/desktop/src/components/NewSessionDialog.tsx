@@ -131,6 +131,9 @@ export default function NewSessionDialog({
   const [imageToolsLookup, setImageToolsLookup] = useState<"loading" | "failed" | "retrying" | string[]>("loading");
   const imageCapabilityGeneration = useRef(0);
   const readImageCapabilities = useRef<(() => void) | null>(null);
+  const retryImageButton = useRef<HTMLButtonElement>(null);
+  const restoreImageFocus = useRef(false);
+  const [imageRetrySource, setImageRetrySource] = useState<"failed" | "unsupported" | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const attachButton = useRef<HTMLButtonElement>(null);
   const [modelLookup, setModelLookup] = useState<{ harnessId: string; catalog: ProviderModelsResponse | null } | null>(null);
@@ -315,16 +318,28 @@ export default function NewSessionDialog({
     setImages(imagesRef.current);
   }
   const imageTools = Array.isArray(imageToolsLookup) ? imageToolsLookup : [];
-  const imageToolsPending = imageToolsLookup === "loading" || imageToolsLookup === "retrying";
-  const imageCheckPending = images.length > 0 && imageToolsPending;
+  const imageToolsLoading = imageToolsLookup === "loading";
+  const imageToolsRetrying = imageToolsLookup === "retrying";
+  const imageToolsPending = imageToolsLoading || imageToolsRetrying;
+  const imageCheckLoading = images.length > 0 && imageToolsLoading;
   const imageCheckFailed = images.length > 0 && imageToolsLookup === "failed";
   const imageUnsupported = images.length > 0 && Array.isArray(imageToolsLookup) && !imageTools.includes(draft.harnessId);
-  const imageCheckBlocksStart = imageCheckPending || imageCheckFailed || imageUnsupported;
-  const retryImageCapabilities = () => {
+  const imageCheckRetrying = images.length > 0 && imageToolsRetrying;
+  const imageCheckBlocksStart = imageCheckLoading || imageCheckRetrying || imageCheckFailed || imageUnsupported;
+  const retryImageCapabilities = (source: "failed" | "unsupported") => {
     if (confirmBusy || imageToolsPending || !readImageCapabilities.current) return;
+    restoreImageFocus.current = document.activeElement === retryImageButton.current;
+    setImageRetrySource(source);
     setImageToolsLookup("retrying");
     readImageCapabilities.current();
   };
+  useLayoutEffect(() => {
+    if (!restoreImageFocus.current || imageCheckBlocksStart) return;
+    restoreImageFocus.current = false;
+    if (document.activeElement !== document.body) return;
+    const target = confirmBusy ? cancelButton.current : promptRef.current;
+    target?.focus();
+  }, [imageCheckBlocksStart, confirmBusy]);
   const imageBytes = images.reduce((total, image) => total + image.bytes, 0);
   const imageUsage = images.length
     ? `${images.length} of ${IMAGE_LIMITS.count} images · ${formatImageBytes(imageBytes)} / ${IMAGE_LIMITS.totalMiB} MiB`
@@ -870,14 +885,24 @@ export default function NewSessionDialog({
               <img src={image.previewUrl} alt={image.name} /><span title={image.name}>{image.name}</span>
               <button type="button" aria-label={`Remove ${image.name}`} disabled={confirmBusy} aria-disabled={imageBusy || undefined} onClick={(event) => removeImage(image, event.currentTarget)}>Remove</button>
             </li>)}</ul>}
-            {imageCheckPending && <p className="new-session-image-status" role="status">Checking image support…</p>}
-            {imageCheckFailed && <div className="new-session-image-recovery">
-              <p role="status">Couldn’t check image support for this coding tool.</p>
-              <button type="button" className="ui-button ui-button--sm ui-button--secondary" disabled={confirmBusy} onClick={retryImageCapabilities}>Retry image check</button>
-            </div>}
-            {imageUnsupported && <div className="new-session-image-recovery">
-              <p role="status">Image context is not verified for this coding tool/version/platform. Choose a supported tool or remove the images.</p>
-              <button type="button" className="ui-button ui-button--sm ui-button--secondary" disabled={confirmBusy} onClick={retryImageCapabilities}>Recheck</button>
+            {imageCheckLoading && <p className="new-session-image-status" role="status">Checking image support…</p>}
+            {(imageCheckFailed || imageUnsupported || imageCheckRetrying) && <div className="new-session-image-recovery">
+              <p role="status">
+                {imageCheckRetrying
+                  ? "Checking image support…"
+                  : imageCheckFailed
+                    ? "Couldn’t check image support for this coding tool."
+                    : "Image context is not verified for this coding tool/version/platform. Choose a supported tool or remove the images."}
+              </p>
+              <button
+                type="button"
+                ref={retryImageButton}
+                className="ui-button ui-button--sm ui-button--secondary"
+                aria-disabled={imageToolsRetrying || confirmBusy || undefined}
+                onClick={() => retryImageCapabilities(imageCheckFailed ? "failed" : "unsupported")}
+              >
+                {(imageCheckRetrying ? imageRetrySource === "failed" : imageCheckFailed) ? "Retry image check" : "Recheck"}
+              </button>
             </div>}
             {imageError && <p className="new-session-image-error" role="alert">{imageError}</p>}
           </div>

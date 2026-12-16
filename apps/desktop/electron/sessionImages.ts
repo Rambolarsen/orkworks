@@ -95,7 +95,7 @@ export function normalizeLiveImageAttachment(value: unknown): LiveImageAttachmen
 }
 
 export async function submitImageSession(port: number, token: string, request: ImageCreation, signal?: AbortSignal, fetchImpl?: SidecarFetchImpl): Promise<unknown> {
-  const response = await sidecarSend(port,"session-image-context",{signal,timeoutMs:10000,fetchImpl});
+  const response = await sidecarSend(port,"session-image-context",{signal,timeoutMs:15000,fetchImpl});
   if (!response.ok) throw new Error("This sidecar does not support image context. Restart or update OrkWorks.");
   const capability = await response.json() as {version?:unknown; supportedHarnesses?:unknown};
   if (capability.version !== 1 || !Array.isArray(capability.supportedHarnesses) || !capability.supportedHarnesses.includes(request.harnessId)) throw new Error("Image context is not verified for this coding tool/version/platform.");

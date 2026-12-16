@@ -83,7 +83,7 @@ export async function submitManagedWorktreeSession(
     }
     const capabilityResponse = await sidecarSend(port, "session-image-context", {
       signal,
-      timeoutMs: 10000,
+      timeoutMs: 15000,
       fetchImpl,
     });
     if (!capabilityResponse.ok) {

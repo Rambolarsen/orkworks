@@ -513,8 +513,12 @@ if (process.versions.electron) {
       await wait('document.querySelectorAll(".new-session-image-list li").length===1');
       await wait('document.querySelector(".new-session-image-recovery button")?.textContent === "Retry image check"');
       assert.equal(await evaluate('document.querySelector(".new-session-confirm").disabled'), true, 'failed image check disables Start');
-      await evaluate('fixture.capabilityMode="ok";document.querySelector(".new-session-image-recovery button").click()');
+      await evaluate('fixture.capabilityMode="hold";const btn=document.querySelector(".new-session-image-recovery button");btn.focus();btn.click()');
+      await wait('document.querySelector(".new-session-image-recovery p")?.textContent === "Checking image support…"');
+      assert.equal(await evaluate('document.activeElement === document.querySelector(".new-session-image-recovery button")'), true, 'retrying keeps focus on the retry button');
+      await evaluate('fixture.resolveCapability({version:1,supportedHarnesses:["codex"]})');
       await wait('!document.querySelector(".new-session-confirm").disabled');
+      assert.equal(await evaluate('document.activeElement === document.querySelector("#nsd-prompt")'), true, 'resolving retry restores focus to the prompt');
       assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'), 'keep across retry');
       assert.equal(await evaluate('document.querySelectorAll(".new-session-image-list li").length'), 1);
       // Unverified tool result offers Recheck so a cold CLI timeout can recover in place.
