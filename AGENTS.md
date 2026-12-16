@@ -197,7 +197,8 @@ before architecture/stack/protocol implementation. Update domain entities when
 session metadata or lifecycle vocabulary changes. Never hand-edit generated
 APM assets to establish repository policy.
 
-Troubleshooting is loaded on demand: [Codex API](docs/agents/codex-api-troubleshooting.md),
+Troubleshooting is loaded on demand: [Claude hooks](docs/agents/claude-hook-troubleshooting.md),
+[Codex API](docs/agents/codex-api-troubleshooting.md),
 [Peon timeouts](docs/agents/peon-timeout-troubleshooting.md),
 [Peon/model-detection or repeated recommendation noise](docs/agents/peon-model-detection-troubleshooting.md),
 and [Serena startup](docs/agents/serena-mcp-startup-troubleshooting.md).

@@ -45,6 +45,8 @@ needed. This index is a routing map; do not load the entire bundle for every tas
 
 ## Troubleshooting
 
+- [Claude hook troubleshooting](claude-hook-troubleshooting.md) — Identifying
+  the effective hook owner and stage behind silent Claude Code hook failures.
 - [Codex API troubleshooting](codex-api-troubleshooting.md) — Safe diagnostics
   for generic Codex API failures.
 - [Peon timeout troubleshooting](peon-timeout-troubleshooting.md) — Recovery
