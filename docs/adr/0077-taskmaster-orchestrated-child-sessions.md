@@ -137,3 +137,28 @@ written scope acceptance is recorded on PR #747; #610's live
 criteria are aligned and obsolete #617 is closed as superseded, not implemented.
 Finalize component contracts and
 capability evidence and review each scoped execution plan before code starts.
+
+## Amendment — 2026-12-16 (proposed bounded fresh-session continuation)
+
+[ADR 0146](0146-bounded-fresh-session-continuation.md) and the
+[bounded fresh-session continuation design](../superpowers/specs/2026-12-16-bounded-fresh-session-continuation-design.md)
+([#3509](https://github.com/Rambolarsen/orkworks/issues/3509)) propose a scoped
+extension to this decision for rotating a single logical child task attempt to
+a fresh native conversation at a natural checkpoint via a bounded, digest-bound
+handover artifact.
+
+- **Unchanged baseline:** One logical reservation (`reservationId`) and frozen
+  `assignmentTaskVersion` per task, exact-plan approval, same-parent continuity,
+  cross-task worktree reuse requiring explicit user quiescence acknowledgement,
+  permanent predecessor fencing after successor reservation, and no implicit
+  retries or automatic integration all remain in force.
+- **Proposed narrow amendment:** Only when an approved exact plan revision
+  explicitly opts into `continuationPolicy.mode = "auto_on_terminal_checkpoint"`
+  with a finite `maxContinuations` cap (1–4, default `0`), same-task
+  continuation may reserve and launch the next `continuationIndex` after a
+  valid handover commit, observed predecessor terminal exit, and atomic
+  capability revocation—explicitly disclosing that observed exit is a
+  coding-tool boundary rather than OS confinement.
+- **Gate:** This amendment is proposed only and grants no runtime
+  implementation or adapter launch authority until ADR 0146 and its downstream
+  qualification gates are independently accepted.

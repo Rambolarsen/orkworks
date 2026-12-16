@@ -287,7 +287,7 @@ Taskmaster v1 does not:
 - perform arbitrary task decomposition
 - maintain a Jira-style task board
 - replace Peon session observation
-- manage the coding tool’s conversation context, compaction, or refresh, or recommend a replacement session merely because of conversation size, age, compaction, or suspected stale context
+- manage the coding tool’s conversation context, compaction, or refresh, or recommend a replacement session merely because of conversation size, age, compaction, or suspected stale context (any future manual/opt-in fresh-session continuation stays under the separately gated [#3509](https://github.com/Rambolarsen/orkworks/issues/3509) extension, without reopening automatic ordinary-session recommendations)
 - parse all raw terminal output independently of Peon
 - run an unrestricted autonomous multi-agent swarm
 - create or clean up Git worktrees outside the separately gated proposed ordinary-child orchestration extension
@@ -405,6 +405,28 @@ later separately reviewed removal must be clean, quiescent and plan-owned.
 Product/architecture decisions, ambiguous requirements, credentials/permissions,
 destructive actions, Git mutation or merge approval, conflicting high-confidence
 results and high-risk acceptance remain mandatory user escalations.
+
+#### Proposed bounded fresh-session continuation extension (#3509)
+
+[ADR 0146](../docs/adr/0146-bounded-fresh-session-continuation.md) and the
+[bounded fresh-session continuation design](../docs/superpowers/specs/2026-12-16-bounded-fresh-session-continuation-design.md)
+propose an opt-in extension for rotating long-running tasks to a fresh native
+conversation at a natural checkpoint using a compact, digest-bound handover
+artifact grounded in [#3508](https://github.com/Rambolarsen/orkworks/issues/3508).
+Within an orchestrated child task, continuations preserve one logical
+reservation (`reservationId`), frozen `assignmentTaskVersion`, exact plan/role
+configuration, and worktree ownership across ordered `continuationIndex` slots,
+permanently fencing predecessor capabilities and resume once a successor slot
+is reserved. Default orchestrated rotation remains manual (`manual_only`) with
+explicit user quiescence acknowledgement; opt-in exact-plan
+`auto_on_terminal_checkpoint` (bounded `maxContinuations` 1–4, default `0`)
+rotates only after a valid handover commit, observed predecessor terminal exit,
+and atomic capability revocation, explicitly disclosing the coding-tool-exit
+boundary. Ordinary sessions remain manual/assisted through existing explicit
+Start authority with no Taskmaster recommendation producer. Handover commits
+and predecessor exits never advance task dependencies; fresh orchestrator-parent
+rotation remains a separate future architecture decision. This extension is
+proposed only and grants no runtime implementation or adapter launch approval.
 
 The [ordinary-child baseline](../docs/superpowers/specs/2026-09-26-taskmaster-orchestrated-child-sessions-design.md),
 [hierarchy work specification](../docs/superpowers/plans/2026-10-04-agent-hierarchy-work-specification.md)
