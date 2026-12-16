@@ -3439,6 +3439,23 @@ function Invoke-RestMethod {
     }
 
     #[test]
+    fn report_harness_event_ps1_parses_the_rate_limits_flag() {
+        let script = include_str!("../../../scripts/report-harness-event.ps1");
+        assert!(
+            script.contains("[switch]$ReportRateLimits"),
+            "PS1 script must declare a -ReportRateLimits switch param so install-time flags bind"
+        );
+        assert!(
+            script.contains("/rate-limits"),
+            "PS1 script must POST to the rate-limits route in rate-limits mode"
+        );
+        assert!(
+            script.contains("five_hour") && script.contains("seven_day"),
+            "PS1 script must extract five_hour and seven_day rate-limit windows"
+        );
+    }
+
+    #[test]
     fn claude_integration_status_lists_plan_spec_reporting_in_coverage() {
         // ToolHookContract.reports_plan_path is consumed by base_status to
         // surface plan/spec reporting to the user-facing coverage summary.
