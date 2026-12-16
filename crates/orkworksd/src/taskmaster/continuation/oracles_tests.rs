@@ -424,7 +424,7 @@ fn oracle_04_negative_stale_checkpoint() {
 
     // Exact resume bumps launchGeneration to 2; old launchGeneration 1 -> 401 Unauthorized.
     machine.observe_predecessor_exit("child-0", 1).unwrap();
-    machine.authorize_exact_resume("child-0", 1).unwrap();
+    machine.authorize_exact_resume("child-0", &ctx).unwrap();
     let err = machine
         .request_continuation(
             &ContinuationCaller::Child {
@@ -786,7 +786,9 @@ fn oracle_09_negative_crash_recovery_after_reservation() {
 
     // Sidecar restarts with no verified child attachment -> Blocked, reservation slot retained
     // consuming capacity, never auto-spawns a second child.
-    let recovered = machine.recover_after_restart(2, None);
+    let mut restart_ctx = ctx.clone();
+    restart_ctx.sidecar_generation = 2;
+    let recovered = machine.recover_after_restart(&restart_ctx, None);
     assert_eq!(
         recovered,
         ContinuationSlotState::Blocked(BlockReason::InterruptedLaunchRecovery)
@@ -828,7 +830,7 @@ fn oracle_09_negative_crash_recovery_after_reservation() {
         launch_generation: 1,
     };
     assert_eq!(
-        m2.recover_after_restart(2, Some(&proof)),
+        m2.recover_after_restart(&restart_ctx, Some(&proof)),
         ContinuationSlotState::SuccessorActive
     );
     assert_eq!(m2.current_index(), 1);
@@ -947,7 +949,7 @@ fn oracle_11_negative_forbidden_predecessor_resume() {
 
     // Immediately after successor_reserved, predecessor resume is permanently forbidden.
     assert_eq!(
-        machine.authorize_exact_resume("child-0", 1),
+        machine.authorize_exact_resume("child-0", &ctx),
         Err(ContinuationError::PredecessorResumeForbidden)
     );
 
@@ -958,14 +960,14 @@ fn oracle_11_negative_forbidden_predecessor_resume() {
         .unwrap();
     machine.observe_predecessor_exit("child-1", 1).unwrap();
     assert_eq!(
-        machine.authorize_exact_resume("child-0", 1),
+        machine.authorize_exact_resume("child-0", &ctx),
         Err(ContinuationError::PredecessorResumeForbidden)
     );
     assert!(!machine.session_at(0).unwrap().capabilities_active);
 
     // Meanwhile exact resume of the unfenced successor (continuationIndex = 1) still works
     // and mints launchGeneration = 2 on the same continuationIndex and childSessionId.
-    let resumed = machine.authorize_exact_resume("child-1", 1).unwrap();
+    let resumed = machine.authorize_exact_resume("child-1", &ctx).unwrap();
     assert_eq!(resumed.continuation_index, 1);
     assert_eq!(resumed.child_session_id, "child-1");
     assert_eq!(resumed.launch_generation, 2);
@@ -1068,7 +1070,7 @@ fn multi_hop_rotation_reaches_hard_cap_four_and_fences_all_predecessors() {
     assert_eq!(machine.current_index(), HARD_MAX_CONTINUATIONS);
     for pred in 0..HARD_MAX_CONTINUATIONS {
         assert_eq!(
-            machine.authorize_exact_resume(&format!("child-{pred}"), 1),
+            machine.authorize_exact_resume(&format!("child-{pred}"), &ctx),
             Err(ContinuationError::PredecessorResumeForbidden)
         );
     }
@@ -1158,7 +1160,7 @@ fn exact_resume_from_quiescing_invalidates_pending_handover_and_restores_active(
     assert_eq!(machine.state(), ContinuationSlotState::Quiescing);
 
     // Exact resume before successor_reserved invalidates pending handover & restores Active.
-    let resumed = machine.authorize_exact_resume("child-0", 1).unwrap();
+    let resumed = machine.authorize_exact_resume("child-0", &ctx).unwrap();
     assert_eq!(resumed.launch_generation, 2);
     assert_eq!(machine.state(), ContinuationSlotState::Active);
 
@@ -1274,7 +1276,7 @@ fn authorize_exact_resume_rejected_when_blocked_by_plan_revocation_or_capacity()
 
     // Exact resume MUST be rejected without mutating launch_generation or restoring capabilities.
     assert_eq!(
-        machine.authorize_exact_resume("child-0", 1),
+        machine.authorize_exact_resume("child-0", &ctx),
         Err(ContinuationError::PlanRevokedOrCancelled)
     );
     assert_eq!(machine.active_session().launch_generation, 1);
@@ -1348,13 +1350,14 @@ fn exact_resume_supersedes_pending_result_candidates() {
     )
     .unwrap();
 
+    let ctx = sample_ctx();
     machine
         .register_pending_candidate("cand-gen-1", "child-0", 1)
         .unwrap();
     assert!(!machine.is_candidate_superseded("cand-gen-1"));
 
     machine.observe_predecessor_exit("child-0", 1).unwrap();
-    let resumed = machine.authorize_exact_resume("child-0", 1).unwrap();
+    let resumed = machine.authorize_exact_resume("child-0", &ctx).unwrap();
     assert_eq!(resumed.launch_generation, 2);
 
     // Exact resume supersedes prior-generation pending candidates (#744).
@@ -1395,7 +1398,7 @@ fn stale_exit_observation_from_prior_launch_generation_is_rejected() {
 
     // Launch generation 1 exits and is exactly resumed as launch generation 2 (same childSessionId).
     machine.observe_predecessor_exit("child-0", 1).unwrap();
-    let resumed = machine.authorize_exact_resume("child-0", 1).unwrap();
+    let resumed = machine.authorize_exact_resume("child-0", &ctx).unwrap();
     assert_eq!(resumed.launch_generation, 2);
     assert!(resumed.capabilities_active);
 
@@ -1488,4 +1491,146 @@ fn reserve_successor_ownership_mismatch_leaves_quiescing_retryable_without_fenci
     assert_eq!(receipt.continuation_index, 1);
     assert_eq!(machine.state(), ContinuationSlotState::SuccessorReserved);
     assert!(machine.session_at(0).unwrap().resume_forbidden);
+}
+
+#[test]
+fn recover_after_restart_blocks_and_retains_reservation_when_authority_revoked() {
+    let policy = ContinuationPolicy {
+        enabled: true,
+        mode: ContinuationMode::ManualOnly,
+        max_continuations: 2,
+    };
+    let proof = VerifiedChildAttachment {
+        reservation_id: "res-task-impl-01".into(),
+        continuation_index: 1,
+        continuation_id: "cont-1".into(),
+        configuration_digest: CONFIG_DIGEST.into(),
+        child_session_id: "child-1".into(),
+        native_session_id: Some("native-1".into()),
+        launch_generation: 1,
+    };
+    let setup_reserved = || {
+        let mut machine = ContinuationMachine::new(
+            sample_identity(),
+            policy,
+            None,
+            None,
+            "cont-0".into(),
+            "child-0".into(),
+            1,
+        )
+        .unwrap();
+        let ctx = sample_ctx();
+        let env = orchestrated_envelope("ho-rec-auth", "child-0", 0, 1, "Next");
+        machine
+            .request_continuation(
+                &ContinuationCaller::Child {
+                    child_session_id: "child-0".into(),
+                    launch_generation: 1,
+                    expected_task_version: 7,
+                },
+                &env,
+                &ctx,
+            )
+            .unwrap();
+        machine.observe_predecessor_exit("child-0", 1).unwrap();
+        machine
+            .reserve_successor(1, ReserveTrigger::ManualQuiescenceAck, "cont-1", &ctx)
+            .unwrap();
+        machine
+    };
+
+    // Case 1: Plan grant revoked before restart recovery -> Blocked(PlanRevokedOrCancelled),
+    // reservation retained consuming capacity, proof does NOT restore capabilities.
+    let mut m_revoked = setup_reserved();
+    let mut revoked_ctx = sample_ctx();
+    revoked_ctx.sidecar_generation = 2;
+    revoked_ctx.plan_grant_active = false;
+    assert_eq!(
+        m_revoked.recover_after_restart(&revoked_ctx, Some(&proof)),
+        ContinuationSlotState::Blocked(BlockReason::PlanRevokedOrCancelled)
+    );
+    assert_eq!(m_revoked.current_index(), 0);
+    assert!(m_revoked.pending_reservation().is_none());
+    assert_eq!(m_revoked.occupied_capacity_slots(), 1);
+    assert_eq!(
+        m_revoked
+            .submit_research_report("child-1", 1, "rep-revoked")
+            .unwrap_err()
+            .status_code(),
+        401
+    );
+
+    // Case 2: Run cancelled before restart recovery -> Blocked(PlanRevokedOrCancelled).
+    let mut m_cancelled = setup_reserved();
+    let mut cancelled_ctx = sample_ctx();
+    cancelled_ctx.sidecar_generation = 2;
+    cancelled_ctx.run_cancelled = true;
+    assert_eq!(
+        m_cancelled.recover_after_restart(&cancelled_ctx, Some(&proof)),
+        ContinuationSlotState::Blocked(BlockReason::PlanRevokedOrCancelled)
+    );
+    assert_eq!(m_cancelled.occupied_capacity_slots(), 1);
+
+    // Case 3: Ownership mismatch or failed/blocked task -> Blocked(PolicyOrOwnershipViolation).
+    let mut m_ownership = setup_reserved();
+    let mut wrong_ctx = sample_ctx();
+    wrong_ctx.sidecar_generation = 2;
+    wrong_ctx.source_worktree_binding_digest = ALT_WORKTREE_DIGEST.into();
+    assert_eq!(
+        m_ownership.recover_after_restart(&wrong_ctx, Some(&proof)),
+        ContinuationSlotState::Blocked(BlockReason::PolicyOrOwnershipViolation)
+    );
+    assert_eq!(m_ownership.occupied_capacity_slots(), 1);
+}
+
+#[test]
+fn authorize_exact_resume_rejects_revoked_plan_or_ownership_mismatch_while_active() {
+    let policy = ContinuationPolicy {
+        enabled: true,
+        mode: ContinuationMode::ManualOnly,
+        max_continuations: 2,
+    };
+    let mut machine = ContinuationMachine::new(
+        sample_identity(),
+        policy,
+        None,
+        None,
+        "cont-0".into(),
+        "child-0".into(),
+        1,
+    )
+    .unwrap();
+    machine.observe_predecessor_exit("child-0", 1).unwrap();
+    assert_eq!(machine.state(), ContinuationSlotState::Active);
+
+    // Revoked plan grant denies exact resume even before state transitions to Blocked.
+    let mut revoked_ctx = sample_ctx();
+    revoked_ctx.plan_grant_active = false;
+    assert_eq!(
+        machine.authorize_exact_resume("child-0", &revoked_ctx),
+        Err(ContinuationError::PlanRevokedOrCancelled)
+    );
+    assert_eq!(machine.active_session().launch_generation, 1);
+    assert!(!machine.active_session().capabilities_active);
+
+    // Ownership mismatch also fails closed without mutating session state.
+    let mut wrong_ctx = sample_ctx();
+    wrong_ctx.source_worktree_binding_digest = ALT_WORKTREE_DIGEST.into();
+    assert_eq!(
+        machine
+            .authorize_exact_resume("child-0", &wrong_ctx)
+            .unwrap_err()
+            .status_code(),
+        409
+    );
+    assert_eq!(machine.active_session().launch_generation, 1);
+    assert!(!machine.active_session().capabilities_active);
+    assert_eq!(
+        machine
+            .submit_research_report("child-0", 1, "late-report")
+            .unwrap_err()
+            .status_code(),
+        401
+    );
 }

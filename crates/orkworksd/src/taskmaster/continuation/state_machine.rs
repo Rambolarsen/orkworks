@@ -753,25 +753,47 @@ impl ContinuationMachine {
     }
 
     /// Crash / interrupted-launch recovery on sidecar restart.
-    /// Attaches an existing child ONLY when durable proof matches exact
+    /// Revalidates current run/plan/task/ownership authority before restoring capabilities,
+    /// then attaches an existing child ONLY when durable proof matches exact
     /// `(reservationId, continuationIndex, continuationId, configurationDigest)`.
-    /// Otherwise transitions to `Blocked(InterruptedLaunchRecovery)` and retains the
-    /// reservation slot (continuing to consume capacity) without auto-spawning.
+    /// Otherwise transitions to `Blocked(...)` and retains the reservation slot
+    /// (continuing to consume capacity) without auto-spawning.
     pub(crate) fn recover_after_restart(
         &mut self,
-        new_sidecar_generation: u64,
+        ctx: &RunContext,
         verified_attachment: Option<&VerifiedChildAttachment>,
     ) -> ContinuationSlotState {
         if self.state != ContinuationSlotState::SuccessorReserved {
             return self.state;
         }
-        let Some(reservation) = self.pending_reservation.clone() else {
+        let Some(reservation) = self.pending_reservation.take() else {
+            self.pending_handover = None;
             self.state = ContinuationSlotState::Blocked(BlockReason::InterruptedLaunchRecovery);
             return self.state;
         };
 
+        // Revalidate current authority before restoring capabilities or activating a recovered child.
+        if !ctx.plan_grant_active || ctx.run_cancelled {
+            self.retained_blocked_reservations.push(reservation);
+            self.pending_handover = None;
+            self.state = ContinuationSlotState::Blocked(BlockReason::PlanRevokedOrCancelled);
+            return self.state;
+        }
+        if ctx.task_failed_or_blocked
+            || ctx.workspace_id != self.identity.workspace_id
+            || ctx.repository_binding_digest != self.identity.repository_binding_digest
+            || ctx.source_worktree_binding_digest != self.identity.source_worktree_binding_digest
+        {
+            self.retained_blocked_reservations.push(reservation);
+            self.pending_handover = None;
+            self.state = ContinuationSlotState::Blocked(BlockReason::PolicyOrOwnershipViolation);
+            return self.state;
+        }
+
         if let Some(proof) = verified_attachment {
-            let exact_match = proof.reservation_id == reservation.reservation_id
+            let exact_match = validate_id(&proof.child_session_id, "childSessionId").is_ok()
+                && proof.launch_generation >= 1
+                && proof.reservation_id == reservation.reservation_id
                 && proof.continuation_index == reservation.continuation_index
                 && proof.continuation_id == reservation.continuation_id
                 && proof.configuration_digest == reservation.configuration_digest
@@ -786,22 +808,21 @@ impl ContinuationMachine {
                     child_session_id: proof.child_session_id.clone(),
                     native_session_id: proof.native_session_id.clone(),
                     launch_generation: proof.launch_generation,
-                    sidecar_generation: new_sidecar_generation,
+                    sidecar_generation: ctx.sidecar_generation,
                     capabilities_active: true,
                     terminal_exit_observed: false,
                     resume_forbidden: false,
                 });
                 self.current_index = reservation.continuation_index;
                 self.pending_handover = None;
-                self.pending_reservation = None;
                 self.state = ContinuationSlotState::SuccessorActive;
                 return self.state;
             }
         }
 
         // Ambiguous or missing attachment: transition to Blocked and retain reservation slot.
-        self.pending_reservation = None;
         self.retained_blocked_reservations.push(reservation);
+        self.pending_handover = None;
         self.state = ContinuationSlotState::Blocked(BlockReason::InterruptedLaunchRecovery);
         self.state
     }
@@ -809,12 +830,13 @@ impl ContinuationMachine {
     /// Exact native resume gate:
     /// - Permanently denied for any fenced predecessor (`resume_forbidden == true`),
     ///   even after the successor ends.
+    /// - Revalidates current run/plan/task/ownership authority before restoring capabilities.
     /// - Permitted for the current unfenced session, minting a new `launch_generation`
     ///   on the same `continuation_index` and `child_session_id`.
     pub(crate) fn authorize_exact_resume(
         &mut self,
         child_session_id: &str,
-        sidecar_generation: u64,
+        ctx: &RunContext,
     ) -> Result<&SlotRuntimeSession, ContinuationError> {
         if let ContinuationSlotState::Blocked(reason) = self.state {
             return match reason {
@@ -839,13 +861,14 @@ impl ContinuationMachine {
         if pos != usize::from(self.current_index) {
             return Err(ContinuationError::PredecessorResumeForbidden);
         }
+        self.validate_run_and_ownership(ctx)?;
         let next_launch_generation = self.sessions[pos]
             .launch_generation
             .checked_add(1)
             .ok_or(ContinuationError::Conflict("launchGeneration overflow"))?;
         let session = &mut self.sessions[pos];
         session.launch_generation = next_launch_generation;
-        session.sidecar_generation = sidecar_generation;
+        session.sidecar_generation = ctx.sidecar_generation;
         session.terminal_exit_observed = false;
         session.capabilities_active = true;
         // Supersede any pending unfinalized #744 result candidates from the prior launch
