@@ -80,18 +80,30 @@ def _missing_script_for_shell(argv, workspace_root=None):
                     candidate = Path(workspace_root) / candidate
                 return not candidate.exists()
         return False
-    for token in argv[1:]:
-        if token == "-c":
+    i = 1
+    while i < len(argv):
+        token = argv[i]
+        if token in ("-c", "-s"):
             return False
-        if token.startswith("-"):
+        if token == "--":
+            i += 1
+            break
+        if token in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file"):
+            i += 2
             continue
-        if "$" in token or "%" in token:
-            return False
-        candidate = Path(token)
-        if not candidate.is_absolute() and workspace_root is not None:
-            candidate = Path(workspace_root) / candidate
-        return not candidate.exists()
-    return False
+        if token.startswith(("-", "+")):
+            i += 1
+            continue
+        break
+    if i >= len(argv):
+        return False
+    token = argv[i]
+    if "$" in token or "%" in token:
+        return False
+    candidate = Path(token)
+    if not candidate.is_absolute() and workspace_root is not None:
+        candidate = Path(workspace_root) / candidate
+    return not candidate.exists()
 
 
 def _terminate_process_group(proc):
@@ -206,6 +218,9 @@ def collect_diagnostics(*, event, workspace_root, home_dir, probe=False, timeout
             continue
         try:
             raw = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            sources.append({"sourceScope": scope, "status": "malformed"})
+            continue
         except OSError:
             sources.append({"sourceScope": scope, "status": "unreadable"})
             continue

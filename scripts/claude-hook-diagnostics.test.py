@@ -308,6 +308,43 @@ class ClaudeHookDiagnosticsTests(unittest.TestCase):
             "stderrPresent": True,
         })
 
+    def test_bash_option_value_is_consumed_before_script_check(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            scripts_dir = workspace / "scripts"
+            scripts_dir.mkdir()
+            ok_script = scripts_dir / "ok.sh"
+            ok_script.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            ok_script.chmod(ok_script.stat().st_mode | stat.S_IXUSR)
+
+            outcome = self.module.probe_hook(
+                {"type": "command", "command": "/bin/bash", "args": ["-o", "errexit", "scripts/ok.sh"]},
+                event="UserPromptSubmit",
+                timeout=5,
+                workspace_root=workspace,
+            )
+            self.assertEqual(outcome, {"event": "UserPromptSubmit", "stage": "ok", "exitCode": 0, "stderrPresent": False})
+
+    def test_invalid_utf8_settings_file_is_marked_malformed_without_aborting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project_claude = root / "repo" / ".claude"
+            home_claude = root / "home" / ".claude"
+            project_claude.mkdir(parents=True)
+            home_claude.mkdir(parents=True)
+            (project_claude / "settings.local.json").write_bytes(b"\xff\xfe")
+            (home_claude / "settings.json").write_text(json.dumps({"hooks": {}}), encoding="utf-8")
+
+            report = self.module.collect_diagnostics(
+                event="UserPromptSubmit",
+                workspace_root=root / "repo",
+                home_dir=root / "home",
+                probe=False,
+            )
+            statuses = {s["sourceScope"]: s["status"] for s in report["sources"]}
+            self.assertEqual(statuses["workspace-local"], "malformed")
+            self.assertEqual(statuses["user"], "ok")
+
     def test_cli_outputs_bounded_json(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
