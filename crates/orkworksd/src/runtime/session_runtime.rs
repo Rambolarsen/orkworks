@@ -3302,7 +3302,7 @@ struct BuiltPtyCommand {
     codex_hook_report_relay: Option<super::codex_hook_report_relay::CodexHookReportRelay>,
     prompt_generation: Option<(String, String)>,
     #[cfg(windows)]
-    process_cwd: std::path::PathBuf,
+    process_cwd: String,
 }
 
 fn forward_inherited_terminal_env(
