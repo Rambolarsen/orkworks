@@ -10,6 +10,7 @@ pub(crate) mod completion;
 #[cfg(test)]
 pub(crate) mod completion_tests;
 pub(crate) mod context;
+mod continuation_provenance;
 pub(crate) mod coordinator;
 pub(crate) mod coordinator_store;
 #[cfg(test)]
