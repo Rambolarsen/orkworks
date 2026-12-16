@@ -622,4 +622,115 @@ mod route_tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["claude-code"], Value::Null);
     }
+
+    #[tokio::test]
+    async fn rate_limits_route_rejects_oversized_body_with_413() {
+        use axum::extract::DefaultBodyLimit;
+
+        let (dir, state) = adopted_state(&["claude-code"]);
+        let mut session = crate::test_support::test_session_metadata(
+            "claude-session",
+            "Claude session",
+            dir.path().display().to_string(),
+            "running",
+            "now",
+            "now",
+        );
+        session.harness = "claude-code".into();
+        state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .write_session(&session);
+
+        let claude_slot = Arc::new(Mutex::new(None));
+        let router = Router::new()
+            .route(
+                "/sessions/:id/rate-limits",
+                post(
+                    move |State(st): State<Arc<AppState>>,
+                          Path(id): Path<String>,
+                          Json(payload): Json<Value>| {
+                        let slot = claude_slot.clone();
+                        async move { report_claude_rate_limits_with(&st, &slot, &id, &payload) }
+                    },
+                ),
+            )
+            .layer(DefaultBodyLimit::max(MAX_RATE_LIMITS_BODY_BYTES))
+            .with_state(state);
+
+        let oversized = format!(
+            r#"{{"fiveHour":{{"usedPercentage":10}},"padding":"{}"}}"#,
+            "x".repeat(MAX_RATE_LIMITS_BODY_BYTES + 64)
+        );
+        let response = router
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/sessions/claude-session/rate-limits")
+                    .header("content-type", "application/json")
+                    .body(Body::from(oversized))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    #[tokio::test]
+    async fn rate_limits_route_rejects_non_claude_session_and_invalid_payload_with_400() {
+        let (dir, state) = adopted_state(&["claude-code", "codex"]);
+        let mut codex_session = crate::test_support::test_session_metadata(
+            "codex-session",
+            "Codex session",
+            dir.path().display().to_string(),
+            "running",
+            "now",
+            "now",
+        );
+        codex_session.harness = "codex".into();
+        let mut claude_session = crate::test_support::test_session_metadata(
+            "claude-session",
+            "Claude session",
+            dir.path().display().to_string(),
+            "running",
+            "now",
+            "now",
+        );
+        claude_session.harness = "claude-code".into();
+        {
+            let guard = state.workspace.lock().unwrap();
+            let meta = &guard.as_ref().unwrap().metadata;
+            meta.write_session(&codex_session);
+            meta.write_session(&claude_session);
+        }
+
+        let claude_slot = Arc::new(Mutex::new(None));
+        assert_eq!(
+            report_claude_rate_limits_with(
+                &state,
+                &claude_slot,
+                "codex-session",
+                &json!({"fiveHour": {"usedPercentage": 25.0}}),
+            ),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            report_claude_rate_limits_with(
+                &state,
+                &claude_slot,
+                "claude-session",
+                &json!({"fiveHour": {"usedPercentage": 101.0}}),
+            ),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            report_claude_rate_limits_with(&state, &claude_slot, "claude-session", &json!({})),
+            StatusCode::BAD_REQUEST
+        );
+        assert!(claude_slot.lock().unwrap().is_none());
+    }
 }

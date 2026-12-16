@@ -654,3 +654,57 @@ check_antigravity unknown-event '[]'
 
 # Real curl/HTTP coverage for the opt-in Antigravity receipt boundary.
 python3 "$script_dir/antigravity-receipts.test.py"
+
+# Claude statusLine `--report-rate-limits` mode: forwards only validated
+# `five_hour` / `seven_day` windows, strips unrelated fields, rejects booleans,
+# sends the report token via curl stdin config, and stays silent on stdout/stderr.
+run_claude_rate_limits() {
+  local name="$1"
+  local input_json="$2"
+  local bodies_file="$temp_dir/claude-rl-$name.bodies"
+  local configs_file="$temp_dir/claude-rl-$name.configs"
+  local stdout_file="$temp_dir/claude-rl-$name.out"
+  local stderr_file="$temp_dir/claude-rl-$name.err"
+  : > "$bodies_file"
+  : > "$configs_file"
+  printf '%s' "$input_json" | env -u ORKWORKS_CODEX_SESSION_REPORT_DIR \
+    PATH="$temp_dir/bin:$PATH" HOME="$temp_dir/home" \
+    ORKWORKS_SESSION_ID='orkworks-session-secret' \
+    ORKWORKS_PORT='4567' \
+    ORKWORKS_REPORT_TOKEN='report-token-secret' \
+    REAL_PYTHON3="$real_python3" \
+    TEST_HTTP_STATUS='204' \
+    TEST_CURL_BODIES_FILE="$bodies_file" \
+    TEST_CURL_CONFIGS_FILE="$configs_file" \
+    bash "$reporter" --marker "orkworks:harness-integration:v2:claude-code" \
+      --event StatusLine --report-rate-limits >"$stdout_file" 2>"$stderr_file"
+  test ! -s "$stdout_file"
+  test ! -s "$stderr_file"
+}
+
+run_claude_rate_limits valid '{"prompt":"secret-prompt","account":{"email":"x@y.test"},"rate_limits":{"five_hour":{"used_percentage":12.5,"resets_at":1800000000},"seven_day":{"used_percentage":24.0,"resets_at":"2026-12-22T07:13:31Z"}}}'
+python3 - "$temp_dir/claude-rl-valid.bodies" "$temp_dir/claude-rl-valid.configs" <<'PY'
+import json, sys
+bodies = [json.loads(line) for line in open(sys.argv[1]) if line.strip()]
+assert bodies == [{
+    "fiveHour": {"usedPercentage": 12.5, "resetsAt": 1800000000},
+    "sevenDay": {"usedPercentage": 24.0, "resetsAt": "2026-12-22T07:13:31Z"},
+}], bodies
+raw = open(sys.argv[1]).read()
+assert "secret-prompt" not in raw and "x@y.test" not in raw, raw
+configs = open(sys.argv[2]).read()
+assert configs.count("Authorization: Bearer report-token-secret") == 1, configs
+PY
+
+run_claude_rate_limits booleans '{"rate_limits":{"five_hour":{"used_percentage":true,"resets_at":1800000000},"seven_day":{"used_percentage":50,"resets_at":false}}}'
+python3 - "$temp_dir/claude-rl-booleans.bodies" <<'PY'
+import json, sys
+bodies = [json.loads(line) for line in open(sys.argv[1]) if line.strip()]
+assert bodies == [{"sevenDay": {"usedPercentage": 50}}], bodies
+PY
+
+run_claude_rate_limits missing '{"model":"claude-opus-5-5"}'
+test ! -s "$temp_dir/claude-rl-missing.bodies"
+
+run_claude_rate_limits invalid 'not-json'
+test ! -s "$temp_dir/claude-rl-invalid.bodies"
