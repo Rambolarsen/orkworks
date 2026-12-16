@@ -18,10 +18,12 @@ function QuotaWindow({ window }: { window: CodingToolQuotaWindow }) {
   if (window.unlimited) {
     return <li>{window.bucket} · Unlimited</li>;
   }
-  const showWindowLabel = window.minutes !== null || window.bucket === "codex";
+  const showWindowLabel =
+    window.minutes !== null || window.bucket === "codex" || window.bucket === "claude-code";
+  const showBucket = window.bucket !== "codex" && window.bucket !== "claude-code";
   return (
     <li>
-      {window.bucket === "codex" ? "" : `${window.bucket} · `}
+      {showBucket ? `${window.bucket} · ` : ""}
       {showWindowLabel ? `${windowLabel(window.minutes)} · ` : ""}
       {percentage.format(window.remainingPercent / 100)} remaining
       {reset ? <> · Resets <time dateTime={reset.toISOString()}>{dateTime.format(reset)}</time></> : null}
@@ -76,7 +78,9 @@ export default function CodingToolUsage({ tools }: { tools: readonly HarnessConf
                   ? usage?.antigravity ?? null
                   : tool.id === "copilot"
                     ? usage?.copilot ?? null
-                    : null;
+                    : tool.id === "claude-code"
+                      ? usage?.["claude-code"] ?? null
+                      : null;
             return (
               <li key={tool.id}>
                 <strong>{tool.name}</strong>

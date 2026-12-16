@@ -139,6 +139,7 @@ test("CodingToolUsage renders Codex, Antigravity (omitting null reset), Copilot 
     harness("antigravity", "Antigravity CLI"),
     harness("copilot", "GitHub Copilot CLI"),
     harness("claude-code", "Claude Code"),
+    harness("aider", "Aider"),
   ];
   let shouldFail = false;
   const { snapshot, nextFetchDone } = createHarness(t, tools, () => {
@@ -160,6 +161,13 @@ test("CodingToolUsage renders Codex, Antigravity (omitting null reset), Copilot 
         windows: [
           { bucket: "Premium interactions", remainingPercent: 39.7, minutes: null, resetsAt: 1800000000 },
           { bucket: "Chat", remainingPercent: 100, minutes: null, resetsAt: null, unlimited: true },
+        ],
+      },
+      "claude-code": {
+        observedAt: "2026-12-15T11:55:00Z",
+        windows: [
+          { bucket: "claude-code", remainingPercent: 87.5, minutes: 300, resetsAt: 1800000000 },
+          { bucket: "claude-code", remainingPercent: 76, minutes: 10080, resetsAt: null },
         ],
       },
     });
@@ -186,7 +194,10 @@ test("CodingToolUsage renders Codex, Antigravity (omitting null reset), Copilot 
   assert.match(byTool.copilot, /Premium interactions · 39\.7% remaining · Resets /);
   assert.doesNotMatch(byTool.copilot, /Quota window/);
   assert.match(byTool.copilot, /Chat · Unlimited/);
-  assert.match(byTool["claude-code"], /Usage unavailable/);
+  assert.match(byTool["claude-code"], /5-hour window · 87\.5% remaining · Resets /);
+  assert.match(byTool["claude-code"], /7-day window · 76% remaining/);
+  assert.doesNotMatch(byTool["claude-code"], /claude-code ·/);
+  assert.match(byTool.aider, /Usage unavailable/);
 
   shouldFail = true;
   const waitSecond = nextFetchDone();

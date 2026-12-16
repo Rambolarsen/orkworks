@@ -11,6 +11,10 @@ event=""
 # to `/sessions/:id/plan-path` and skips the generic attention + harness-
 # session POSTs entirely — the sidecar canonicalizes/rejects the path.
 report_plan_path="no"
+# Rate-limits mode: set by Claude's installed statusLine command passing
+# `--report-rate-limits`. Forwards only validated `rate_limits` windows
+# (five_hour / seven_day) to `/sessions/:id/rate-limits` and exits silently.
+report_rate_limits="no"
 while [ $# -gt 0 ]; do
   case "$1" in
     --marker)
@@ -32,6 +36,10 @@ while [ $# -gt 0 ]; do
       ;;
     --report-plan-path)
       report_plan_path="yes"
+      shift 1
+      ;;
+    --report-rate-limits)
+      report_rate_limits="yes"
       shift 1
       ;;
     --hook-fingerprint)
@@ -106,6 +114,46 @@ print(((ti.get("file_path") if isinstance(ti, dict) else None) or "") if isinsta
         esac
         ;;
     esac
+  fi
+  exit 0
+fi
+
+# Rate-limits mode: extract only `rate_limits.five_hour` and `rate_limits.seven_day`
+# (`used_percentage` and optional `resets_at`) from Claude's statusLine JSON payload
+# and POST them to `/sessions/:id/rate-limits`. Never echoes to stdout.
+if [ "$report_rate_limits" = "yes" ]; then
+  if [ -n "${ORKWORKS_SESSION_ID:-}" ] && [ -n "${ORKWORKS_PORT:-}" ]; then
+    rate_limits_payload="$(printf '%s' "$payload" | \
+      python3 -c 'import json,sys
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+rl = data.get("rate_limits") if isinstance(data, dict) else None
+if not isinstance(rl, dict):
+    sys.exit(0)
+out = {}
+for src, dst in (("five_hour", "fiveHour"), ("seven_day", "sevenDay")):
+    entry = rl.get(src)
+    if not isinstance(entry, dict):
+        continue
+    used = entry.get("used_percentage")
+    if isinstance(used, bool) or not isinstance(used, (int, float)):
+        continue
+    item = {"usedPercentage": used}
+    resets = entry.get("resets_at")
+    if not isinstance(resets, bool) and isinstance(resets, (int, float, str)):
+        item["resetsAt"] = resets
+    out[dst] = item
+if out:
+    print(json.dumps(out, separators=(",", ":")))' 2>/dev/null)" || true
+    if [ -n "$rate_limits_payload" ]; then
+      printf '%s\n' "header = \"Authorization: Bearer ${ORKWORKS_REPORT_TOKEN:-}\"" |
+      curl --config - -sS --max-time 5 --connect-timeout 2 -X POST \
+        "http://127.0.0.1:$ORKWORKS_PORT/sessions/$ORKWORKS_SESSION_ID/rate-limits" \
+        -H "Content-Type: application/json" \
+        -d "$rate_limits_payload" >/dev/null 2>&1 || true
+    fi
   fi
   exit 0
 fi

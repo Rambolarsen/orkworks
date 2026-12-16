@@ -661,6 +661,16 @@ pub(crate) fn build_router_with_access(
             )),
         )
         .route("/sessions/:id/plan-path", post(report_session_plan_path))
+        .merge(
+            Router::new()
+                .route(
+                    "/sessions/:id/rate-limits",
+                    post(http::quota_handlers::report_claude_rate_limits),
+                )
+                .layer(DefaultBodyLimit::max(
+                    http::quota_handlers::MAX_RATE_LIMITS_BODY_BYTES,
+                )),
+        )
         .route(
             "/sessions/:id/select-terminal-plan",
             post(select_terminal_plan),

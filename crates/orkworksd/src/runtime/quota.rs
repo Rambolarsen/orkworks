@@ -10,7 +10,7 @@ const MAX_RESPONSE_BYTES: usize = 512 * 1024;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(18);
 const MAX_BUCKET_LEN: usize = 80;
 
-#[derive(Serialize, PartialEq, Debug)]
+#[derive(Clone, Serialize, PartialEq, Debug)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct QuotaWindow {
     pub(crate) bucket: String,
@@ -53,6 +53,58 @@ pub(crate) fn parse_rfc3339_timestamp(raw: &str) -> Option<i64> {
         .ok()
         .map(|dt| dt.timestamp())
         .filter(|seconds| *seconds > 0)
+}
+
+fn parse_claude_reset_timestamp(value: &Value) -> Option<i64> {
+    if let Some(seconds) = value.as_i64() {
+        return (seconds > 0 && chrono::DateTime::from_timestamp(seconds, 0).is_some())
+            .then_some(seconds);
+    }
+    if let Some(seconds) = value.as_f64() {
+        if seconds.is_finite() && seconds > 0.0 && seconds <= i64::MAX as f64 {
+            let truncated = seconds as i64;
+            return chrono::DateTime::from_timestamp(truncated, 0)
+                .is_some()
+                .then_some(truncated);
+        }
+        return None;
+    }
+    value.as_str().and_then(parse_rfc3339_timestamp)
+}
+
+pub(crate) fn parse_claude_rate_limits(payload: &Value) -> Option<Vec<QuotaWindow>> {
+    let mut windows = Vec::new();
+    for (camel, snake, minutes) in [
+        ("fiveHour", "five_hour", 5 * 60),
+        ("sevenDay", "seven_day", 7 * 24 * 60),
+    ] {
+        let entry = payload.get(camel).or_else(|| payload.get(snake));
+        let Some(entry) = entry.and_then(Value::as_object) else {
+            continue;
+        };
+        let Some(used) = entry
+            .get("usedPercentage")
+            .or_else(|| entry.get("used_percentage"))
+            .and_then(Value::as_f64)
+        else {
+            continue;
+        };
+        if !used.is_finite() || !(0.0..=100.0).contains(&used) {
+            continue;
+        }
+        let resets_at = entry
+            .get("resetsAt")
+            .or_else(|| entry.get("resets_at"))
+            .and_then(parse_claude_reset_timestamp);
+        windows.push(QuotaWindow {
+            bucket: "claude-code".into(),
+            remaining_percent: 100.0 - used,
+            minutes: Some(minutes),
+            resets_at,
+            unlimited: None,
+        });
+    }
+    (!windows.is_empty()).then_some(windows)
 }
 
 fn valid_group_name(raw: &str) -> Option<&str> {
@@ -336,5 +388,57 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn parses_claude_rate_limits_windows_and_rejects_invalid_values() {
+        let camel = json!({
+            "fiveHour": { "usedPercentage": 12.5, "resetsAt": 1800000000 },
+            "sevenDay": { "usedPercentage": 25.0, "resetsAt": "2026-12-22T07:13:31Z" }
+        });
+        let windows = parse_claude_rate_limits(&camel).unwrap();
+        assert_eq!(
+            windows,
+            vec![
+                QuotaWindow {
+                    bucket: "claude-code".into(),
+                    remaining_percent: 87.5,
+                    minutes: Some(300),
+                    resets_at: Some(1_800_000_000),
+                    unlimited: None,
+                },
+                QuotaWindow {
+                    bucket: "claude-code".into(),
+                    remaining_percent: 75.0,
+                    minutes: Some(10080),
+                    resets_at: Some(
+                        chrono::DateTime::parse_from_rfc3339("2026-12-22T07:13:31Z")
+                            .unwrap()
+                            .timestamp()
+                    ),
+                    unlimited: None,
+                },
+            ]
+        );
+        let snake = json!({
+            "five_hour": { "used_percentage": 100, "resets_at": -5 }
+        });
+        assert_eq!(
+            parse_claude_rate_limits(&snake),
+            Some(vec![QuotaWindow {
+                bucket: "claude-code".into(),
+                remaining_percent: 0.0,
+                minutes: Some(300),
+                resets_at: None,
+                unlimited: None,
+            }])
+        );
+        assert_eq!(
+            parse_claude_rate_limits(&json!({
+                "fiveHour": { "usedPercentage": 101.0 }
+            })),
+            None
+        );
+        assert_eq!(parse_claude_rate_limits(&json!({})), None);
     }
 }

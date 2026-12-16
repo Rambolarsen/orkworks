@@ -158,7 +158,7 @@ fn session_route<'a>(method: &Method, path: &'a str) -> Option<SessionRoute<'a>>
     match (method, segments.as_slice()) {
         (
             &Method::POST,
-            ["sessions", id, "attention" | "harness-session" | "plan-path" | "workflow-observations"],
+            ["sessions", id, "attention" | "harness-session" | "plan-path" | "rate-limits" | "workflow-observations"],
         ) => Some(SessionRoute::Session(id)),
         (&Method::GET | &Method::PATCH, ["sessions", id, "metadata"]) => {
             Some(SessionRoute::Session(id))
@@ -390,7 +390,7 @@ mod tests {
                 .unwrap()
         };
 
-        for route in ["attention", "harness-session", "plan-path"] {
+        for route in ["attention", "harness-session", "plan-path", "rate-limits"] {
             assert_ne!(
                 status(request("POST", format!("/sessions/{session}/{route}"))).await,
                 StatusCode::UNAUTHORIZED,

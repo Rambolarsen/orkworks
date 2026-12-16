@@ -138,7 +138,8 @@ Published installers may predate these source changes.
 ### Coding tool account quota
 
 Settings quota reads support enabled built-in `codex` (command `codex`),
-`antigravity` (command `agy`), and `copilot` (command `copilot`) configurations.
+`antigravity` (command `agy`), `copilot` (command `copilot`), and `claude-code`
+(command `claude`) configurations.
 
 For Codex on Unix, the adapter uses the [Codex App Server account protocol](https://learn.chatgpt.com/docs/app-server#6-rate-limits-chatgpt)
 against the installed `codex` executable (resolved to an absolute path before
@@ -177,6 +178,20 @@ cleanup. When `account.list` is supported, it requires a single native
 entitlements are surfaced with `unlimited: true`; counted snapshots validate
 `remainingPercentage` in `[0.0, 100.0]` and optional RFC 3339 `resetDate`. No
 account identifiers, tokens, or raw RPC responses are retained.
+
+For Claude Code, which exposes no non-interactive quota CLI, the Claude
+integration installer adds an owned `statusLine` command to
+`.claude/settings.local.json` only when `statusLine` is absent (or already
+OrkWorks-owned) across `.claude/settings.local.json`, project
+`.claude/settings.json`, and user `~/.claude/settings.json`; any
+user-configured `statusLine` in any of those scopes is preserved without being
+shadowed. During active Claude turns, the reporter forwards only
+validated `rate_limits` (`five_hour` and `seven_day` `used_percentage` in
+`[0.0, 100.0]` and optional `resets_at`) to `POST /sessions/:id/rate-limits`
+(4 KiB cap, authenticated by `ORKWORKS_REPORT_TOKEN`). The sidecar retains the
+latest validated snapshot in memory only, scoped to the active workspace
+identity, and surfaces it through `POST /harnesses/usage/refresh`. No prompts,
+transcripts, account identifiers, or raw payloads are retained.
 
 ### OpenCode server isolation
 

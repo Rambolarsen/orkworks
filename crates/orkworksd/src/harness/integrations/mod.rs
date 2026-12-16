@@ -243,13 +243,41 @@ impl JsonHookHandler {
         status
     }
 
+    fn probe_document(
+        &self,
+        ctx: &IntegrationContext<'_>,
+        document: &Map<String, Value>,
+        reporter: &Path,
+    ) -> Result<FragmentState, IntegrationError> {
+        if self.contract.harness_id == "claude-code" {
+            claude::probe_for_workspace(document, reporter, ctx.workspace)
+        } else {
+            (self.probe)(document, reporter)
+        }
+    }
+
+    fn merge_document(
+        &self,
+        ctx: &IntegrationContext<'_>,
+        document: &mut Map<String, Value>,
+        reporter: &Path,
+    ) -> Result<(), IntegrationError> {
+        if self.contract.harness_id == "claude-code" {
+            claude::merge_for_workspace(document, reporter, ctx.workspace)
+        } else {
+            (self.merge)(document, reporter)
+        }
+    }
+
     fn status_from_document(
         &self,
         ctx: &IntegrationContext<'_>,
         document: &Map<String, Value>,
         reporter: &Path,
     ) -> Result<IntegrationStatus, IntegrationError> {
-        let (registration, ownership, diagnostics) = match (self.probe)(document, reporter)? {
+        let (registration, ownership, diagnostics) = match self
+            .probe_document(ctx, document, reporter)?
+        {
             FragmentState::Absent => (
                 IntegrationRegistration::Absent,
                 IntegrationOwnership::None,
@@ -413,7 +441,7 @@ impl IntegrationHandler for JsonHookHandler {
 
     fn install(&self, ctx: &IntegrationContext<'_>) -> Result<IntegrationStatus, IntegrationError> {
         let (transaction, mut document, reporter) = self.load(ctx)?;
-        match (self.probe)(&document, &reporter)? {
+        match self.probe_document(ctx, &document, &reporter)? {
             FragmentState::Installed => {
                 // The hook JSON can be tracked and remain byte-identical
                 // while the local stable reporter is stale after an app
@@ -426,7 +454,7 @@ impl IntegrationHandler for JsonHookHandler {
             FragmentState::Absent | FragmentState::Drifted => {}
         }
         let reporter = (self.reconcile)(ctx.reporter_assets)?;
-        (self.merge)(&mut document, &reporter)?;
+        self.merge_document(ctx, &mut document, &reporter)?;
         let replacement = serde_json::to_vec_pretty(&document)
             .map_err(|error| IntegrationError::InvalidConfig(error.to_string()))?;
         transaction.commit(&replacement)?;
@@ -750,9 +778,9 @@ mod tests {
         let script = include_str!("../../../scripts/report-harness-event.sh");
         let max_time_count = script.matches("--max-time").count();
         assert_eq!(
-            max_time_count, 5,
+            max_time_count, 6,
             "every possible curl call (Codex attention, prompt attention, harness-session, plan-path, \
-             Antigravity identity/attention) must cap its own runtime so a stuck orkworksd cannot hang the \
+             rate-limits, Antigravity identity/attention) must cap its own runtime so a stuck orkworksd cannot hang the \
              harness's own hook mechanism"
         );
     }
@@ -1601,9 +1629,9 @@ function Invoke-RestMethod {
         let script = include_str!("../../../scripts/report-harness-event.ps1");
         let timeout_count = script.matches("-TimeoutSec").count();
         assert_eq!(
-            timeout_count, 6,
+            timeout_count, 7,
             "every possible Invoke-RestMethod call (Codex attention, prompt attention, harness-session, \
-             plan-path, Antigravity identity and attention) must cap its own runtime so a stuck orkworksd cannot \
+             plan-path, rate-limits, Antigravity identity and attention) must cap its own runtime so a stuck orkworksd cannot \
              hang the harness's own hook mechanism"
         );
     }

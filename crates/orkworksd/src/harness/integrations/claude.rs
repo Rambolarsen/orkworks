@@ -133,6 +133,48 @@ fn plan_path_invocation_for_platform(
     invocation
 }
 
+fn status_line_command_for_platform(platform: ReporterPlatform, reporter: &Path) -> String {
+    let invocation =
+        event_reporter_invocation_for_platform(platform, reporter, MARKER, "StatusLine");
+    let flag = match platform {
+        ReporterPlatform::Posix => "--report-rate-limits",
+        ReporterPlatform::WindowsPowerShell => "-ReportRateLimits",
+    };
+    format!("{} {flag}", invocation.shell_command)
+}
+
+fn is_owned_status_line(value: &Value) -> bool {
+    value
+        .get("command")
+        .and_then(Value::as_str)
+        .is_some_and(|cmd| cmd.contains("orkworks:harness-integration:"))
+}
+
+fn status_line_matches(value: &Value, expected_command: &str) -> bool {
+    value.get("type").and_then(Value::as_str) == Some("command")
+        && value.get("command").and_then(Value::as_str) == Some(expected_command)
+}
+
+fn file_has_external_status_line(path: &Path) -> bool {
+    match std::fs::read(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => true,
+        Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
+            Ok(Value::Object(map)) => map
+                .get("statusLine")
+                .is_some_and(|value| !is_owned_status_line(value)),
+            _ => true,
+        },
+    }
+}
+
+fn has_external_status_line(workspace_root: &Path, user_home: Option<&Path>) -> bool {
+    if file_has_external_status_line(&workspace_root.join(".claude/settings.json")) {
+        return true;
+    }
+    user_home.is_some_and(|home| file_has_external_status_line(&home.join(".claude/settings.json")))
+}
+
 const TOOL_LABEL: &str = "Claude";
 
 const ALL_EVENTS: [EventProfile; 5] = [
@@ -216,8 +258,25 @@ fn probe(
     document: &Map<String, Value>,
     reporter: &Path,
 ) -> Result<FragmentState, IntegrationError> {
+    probe_with_status_line(document, reporter, true)
+}
+
+pub(super) fn probe_for_workspace(
+    document: &Map<String, Value>,
+    reporter: &Path,
+    workspace_root: &Path,
+) -> Result<FragmentState, IntegrationError> {
+    let allow_status_line = !has_external_status_line(workspace_root, dirs::home_dir().as_deref());
+    probe_with_status_line(document, reporter, allow_status_line)
+}
+
+fn probe_with_status_line(
+    document: &Map<String, Value>,
+    reporter: &Path,
+    allow_status_line: bool,
+) -> Result<FragmentState, IntegrationError> {
     let platform = ReporterPlatform::current();
-    hooks_map::probe_event_bundle(
+    let hooks_state = hooks_map::probe_event_bundle(
         document,
         TOOL_LABEL,
         &EVENTS,
@@ -233,7 +292,30 @@ fn probe(
         },
         &LEGACY_EVENTS,
         |_profile, group| marker_state(group, None, None, AsyncSpec::Any),
-    )
+    )?;
+    match hooks_state {
+        FragmentState::Installed => match (allow_status_line, document.get("statusLine")) {
+            (true, None) => return Ok(FragmentState::Drifted),
+            (true, Some(status_line))
+                if is_owned_status_line(status_line)
+                    && !status_line_matches(
+                        status_line,
+                        &status_line_command_for_platform(platform, reporter),
+                    ) =>
+            {
+                return Ok(FragmentState::Drifted);
+            }
+            (false, Some(status_line)) if is_owned_status_line(status_line) => {
+                return Ok(FragmentState::Drifted);
+            }
+            _ => {}
+        },
+        FragmentState::Absent if document.get("statusLine").is_some_and(is_owned_status_line) => {
+            return Ok(FragmentState::Drifted);
+        }
+        _ => {}
+    }
+    Ok(hooks_state)
 }
 
 pub(super) fn prompt_attention_probe(
@@ -250,6 +332,23 @@ pub(super) fn prompt_attention_probe(
 }
 
 fn merge(document: &mut Map<String, Value>, reporter: &Path) -> Result<(), IntegrationError> {
+    merge_with_status_line(document, reporter, true)
+}
+
+pub(super) fn merge_for_workspace(
+    document: &mut Map<String, Value>,
+    reporter: &Path,
+    workspace_root: &Path,
+) -> Result<(), IntegrationError> {
+    let allow_status_line = !has_external_status_line(workspace_root, dirs::home_dir().as_deref());
+    merge_with_status_line(document, reporter, allow_status_line)
+}
+
+fn merge_with_status_line(
+    document: &mut Map<String, Value>,
+    reporter: &Path,
+    allow_status_line: bool,
+) -> Result<(), IntegrationError> {
     if remove(document)? == FragmentState::Ambiguous {
         return Err(IntegrationError::OwnershipAmbiguous);
     }
@@ -269,17 +368,37 @@ fn merge(document: &mut Map<String, Value>, reporter: &Path) -> Result<(), Integ
                 json!({"matcher": profile.matcher(), "hooks": [hook]}),
             )
         }),
-    )
+    )?;
+    let should_write_status_line =
+        allow_status_line && document.get("statusLine").is_none_or(is_owned_status_line);
+    if should_write_status_line {
+        document.insert(
+            "statusLine".into(),
+            json!({
+                "type": "command",
+                "command": status_line_command_for_platform(platform, reporter),
+            }),
+        );
+    }
+    Ok(())
 }
 
 fn remove(document: &mut Map<String, Value>) -> Result<FragmentState, IntegrationError> {
-    hooks_map::remove_event_bundle(
+    let removed_status_line = document.get("statusLine").is_some_and(is_owned_status_line);
+    if removed_status_line {
+        document.remove("statusLine");
+    }
+    let hooks_state = hooks_map::remove_event_bundle(
         document,
         TOOL_LABEL,
         &ALL_EVENTS,
         |profile| profile.event_name(),
         |_profile, group| marker_state(group, None, None, AsyncSpec::Any),
-    )
+    )?;
+    if removed_status_line && hooks_state == FragmentState::Absent {
+        return Ok(FragmentState::Drifted);
+    }
+    Ok(hooks_state)
 }
 
 #[cfg(test)]
@@ -600,6 +719,122 @@ mod tests {
             probe(&narrowed, reporter).unwrap(),
             FragmentState::Drifted,
             "a narrowed matcher must read Drifted so install converges it"
+        );
+    }
+
+    #[test]
+    fn merge_installs_and_removes_owned_status_line_while_preserving_custom_status_line() {
+        let reporter = Path::new("/tmp/report-harness-event.sh");
+        let mut owned = Map::new();
+        merge(&mut owned, reporter).unwrap();
+        let installed_cmd = owned["statusLine"]["command"].as_str().unwrap();
+        assert!(installed_cmd.contains(MARKER));
+        assert!(installed_cmd.contains("StatusLine"));
+        assert_eq!(probe(&owned, reporter).unwrap(), FragmentState::Installed);
+
+        owned["statusLine"]["command"] = json!(format!("echo {MARKER} drifted"));
+        assert_eq!(probe(&owned, reporter).unwrap(), FragmentState::Drifted);
+
+        remove(&mut owned).unwrap();
+        assert!(!owned.contains_key("statusLine"));
+
+        // Orphaned owned statusLine without hooks is detected as Drifted and removed cleanly.
+        let mut orphaned = Map::new();
+        orphaned.insert(
+            "statusLine".into(),
+            json!({ "type": "command", "command": format!("echo {MARKER}") }),
+        );
+        assert_eq!(probe(&orphaned, reporter).unwrap(), FragmentState::Drifted);
+        assert_eq!(remove(&mut orphaned).unwrap(), FragmentState::Drifted);
+        assert!(!orphaned.contains_key("statusLine"));
+
+        // Hooks without statusLine report Drifted so existing installs converge on reconcile.
+        let mut missing_status_line = Map::new();
+        merge(&mut missing_status_line, reporter).unwrap();
+        missing_status_line.remove("statusLine");
+        assert_eq!(
+            probe(&missing_status_line, reporter).unwrap(),
+            FragmentState::Drifted
+        );
+
+        let mut custom = Map::new();
+        custom.insert(
+            "statusLine".into(),
+            json!({ "type": "command", "command": "/usr/local/bin/my-statusline" }),
+        );
+        merge(&mut custom, reporter).unwrap();
+        assert_eq!(
+            custom["statusLine"]["command"].as_str(),
+            Some("/usr/local/bin/my-statusline")
+        );
+        assert_eq!(probe(&custom, reporter).unwrap(), FragmentState::Installed);
+        remove(&mut custom).unwrap();
+        assert_eq!(
+            custom["statusLine"]["command"].as_str(),
+            Some("/usr/local/bin/my-statusline")
+        );
+    }
+
+    #[test]
+    fn preserves_custom_status_line_from_project_or_user_settings_scope() {
+        let workspace = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        assert!(!has_external_status_line(
+            workspace.path(),
+            Some(home.path())
+        ));
+
+        // Project-level .claude/settings.json statusLine suppresses local install.
+        let project_claude = workspace.path().join(".claude");
+        std::fs::create_dir_all(&project_claude).unwrap();
+        std::fs::write(
+            project_claude.join("settings.json"),
+            r#"{"statusLine":{"type":"command","command":"/usr/local/bin/project-sl"}}"#,
+        )
+        .unwrap();
+        assert!(has_external_status_line(
+            workspace.path(),
+            Some(home.path())
+        ));
+
+        // User-level ~/.claude/settings.json statusLine also suppresses local install.
+        std::fs::remove_file(project_claude.join("settings.json")).unwrap();
+        let home_claude = home.path().join(".claude");
+        std::fs::create_dir_all(&home_claude).unwrap();
+        std::fs::write(
+            home_claude.join("settings.json"),
+            r#"{"statusLine":{"type":"command","command":"/usr/local/bin/user-sl"}}"#,
+        )
+        .unwrap();
+        assert!(has_external_status_line(
+            workspace.path(),
+            Some(home.path())
+        ));
+
+        // When external statusLine is present, merge omits local statusLine and probe accepts it.
+        let reporter = Path::new("/tmp/report-harness-event.sh");
+        let mut doc = Map::new();
+        merge_with_status_line(&mut doc, reporter, false).unwrap();
+        assert!(!doc.contains_key("statusLine"));
+        assert_eq!(
+            probe_with_status_line(&doc, reporter, false).unwrap(),
+            FragmentState::Installed
+        );
+
+        // If an owned local statusLine was installed earlier, probe marks it Drifted and
+        // reconcile removes it so it stops shadowing the external statusLine.
+        let mut shadowing = Map::new();
+        merge_with_status_line(&mut shadowing, reporter, true).unwrap();
+        assert!(shadowing.contains_key("statusLine"));
+        assert_eq!(
+            probe_with_status_line(&shadowing, reporter, false).unwrap(),
+            FragmentState::Drifted
+        );
+        merge_with_status_line(&mut shadowing, reporter, false).unwrap();
+        assert!(!shadowing.contains_key("statusLine"));
+        assert_eq!(
+            probe_with_status_line(&shadowing, reporter, false).unwrap(),
+            FragmentState::Installed
         );
     }
 }
