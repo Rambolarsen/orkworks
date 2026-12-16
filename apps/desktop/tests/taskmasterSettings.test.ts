@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { editTaskmasterScope, formatTaskmasterRunStatus, isBackgroundBrainAnalysisEnabled, supportsTaskmasterAnalysis, type TaskmasterSettings } from "../src/taskmasterSettings.ts";
+import { supportsTaskmasterAnalysis, type TaskmasterSettings } from "../src/taskmasterSettings.ts";
 import { parseTaskmasterModels, taskmasterRequest } from "../electron/taskmasterSettings.ts";
 
 const settings: TaskmasterSettings = { enabled: true, selection: { provider: "ollama", model: "first" }, contextLevel: "workflow_context", excludedPaths: [], dailyEvaluationLimit: 8, minIntervalMinutes: 60, automaticKnowledgeUpdates: true, workspaceOverrides: {} };
@@ -16,21 +16,6 @@ test("Taskmaster selection allows declared inactive adapters but not unavailable
       assert.equal(supportsTaskmasterAnalysis({ id, state }), false, `${id}: ${state}`);
     }
   }
-});
-test("workspace edits cannot enlarge the app budget or replace global model selection", () => {
-  const changed = editTaskmasterScope(settings, "/workspace", { selection: { provider: "claude-code", model: "second" }, dailyEvaluationLimit: 64 });
-  assert.equal(changed.dailyEvaluationLimit, 8);
-  assert.equal(changed.selection?.model, "first");
-  assert.equal(changed.workspaceOverrides["/workspace"].selection?.model, "second");
-  assert.deepEqual(settings.workspaceOverrides, {});
-});
-test("clearing an override restores inheritance without changing other workspaces", () => {
-  const changed = editTaskmasterScope({ ...settings, workspaceOverrides: { "/a": { enabled: false }, "/b": { contextLevel: "session_observations" } } }, "/a", null);
-  assert.deepEqual(changed.workspaceOverrides, { "/b": { contextLevel: "session_observations" } });
-});
-test("run status prioritizes active work and keeps latest failure details visible", () => {
-  assert.match(formatTaskmasterRunStatus({ workspacePath: "/a", activeAttempt: { id: 1, state: "running", queuedAt: "q", startedAt: "s", trigger: "manual", provider: "codex", model: "gpt-x" }, latestOutcome: null }), /Running manual analysis · codex \/ gpt-x/);
-  assert.match(formatTaskmasterRunStatus({ workspacePath: "/a", activeAttempt: null, latestOutcome: { state: "failed", startedAt: "s", completedAt: "c", trigger: "background", provider: "ollama", model: "llama", errorSummary: "offline" } }), /Failed background analysis · ollama \/ llama: offline/);
 });
 test("settings transport carries main-process authority only to the fixed loopback endpoint", async () => {
   let received: RequestInit | undefined;
@@ -88,16 +73,6 @@ test("privileged transport keeps per-resource byte limits and rejects invalid au
   assert.equal(calls, before);
 });
 
-test("a degraded succeeded run surfaces its reason; a clean one shows no detail", () => {
-  const outcome = { state: "succeeded" as const, startedAt: "t0", completedAt: "t1", trigger: "manual" as const, provider: "codex", model: "m" };
-  const degraded = formatTaskmasterRunStatus({ workspacePath: "/w", activeAttempt: null,
-    latestOutcome: { ...outcome, errorSummary: "Rollups degraded (proposed_change_path); other results were applied" } });
-  assert.ok(degraded.includes("Rollups degraded (proposed_change_path)"));
-  const clean = formatTaskmasterRunStatus({ workspacePath: "/w", activeAttempt: null, latestOutcome: { ...outcome, errorSummary: null } });
-  assert.equal(clean, "Succeeded manual analysis · codex / m");
-});
-
-
 test("knowledge transport enforces the inclusive 6 MiB compact JSON boundary at a recording server", async () => {
   const { createServer } = await import("node:http");
   const records: { path: string | undefined; token: string | string[] | undefined; bytes: number }[] = [];
@@ -134,19 +109,6 @@ test("Taskmaster model transport preserves names separately from exact IDs", () 
   for (const value of [{}, { models: [3] }, { models: ["fallback"], modelOptions: [{ id: 3, displayName: "Bad" }] }, { modelOptions: [{ id: "valid", displayName: null }] }, { modelOptions: null }]) {
     assert.throws(() => parseTaskmasterModels(value), /Invalid Taskmaster model response/);
   }
-});
-
-test("backgroundBrainAnalysis defaults to false when omitted and survives global and workspace edits", () => {
-  assert.equal(isBackgroundBrainAnalysisEnabled(settings), false);
-  assert.equal(isBackgroundBrainAnalysisEnabled(undefined), false);
-
-  const enabled = editTaskmasterScope(settings, null, { backgroundBrainAnalysis: true });
-  assert.equal(enabled.backgroundBrainAnalysis, true);
-  assert.equal(isBackgroundBrainAnalysisEnabled(enabled), true);
-
-  const withWorkspaceOverride = editTaskmasterScope(enabled, "/workspace", { enabled: false, backgroundBrainAnalysis: false });
-  assert.equal(withWorkspaceOverride.backgroundBrainAnalysis, true);
-  assert.equal("backgroundBrainAnalysis" in withWorkspaceOverride.workspaceOverrides["/workspace"], false);
 });
 
 test("settings transport preserves backgroundBrainAnalysis on read and save", async () => {

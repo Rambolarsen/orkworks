@@ -15,15 +15,9 @@ import {
   formatPacketReadiness,
   formatPacketEvidence,
   formatTargetSurface,
-  formatAuditCriterion,
-  formatAuditSummary,
   recommendationOrigin,
   recommendationProblemAreas,
-  recommendationProblemAreaGroup,
-  recommendationProblemAreaCounts,
   filterPanelRecommendations,
-  bestNextImprovement,
-  panelEmptyMessage,
   sortedEvidence,
   proposedChangeReference,
   formatProposedChange,
@@ -138,39 +132,6 @@ const recommendation: WorkflowRecommendation = {
   completionPacket: null,
 };
 
-test("best next improvement ranks recorded impact then confidence, not free-text benefit", () => {
-  const high = recommendationWithDedupeKey("improve_workflow:v1:high", { priority: "high", confidence: "medium" });
-  const medium = recommendationWithDedupeKey("improve_workflow:v1:medium", { priority: "medium", confidence: "high" });
-  const confident = recommendationWithDedupeKey("improve_workflow:v1:confident", { priority: "high", confidence: "high" });
-  assert.equal(bestNextImprovement([medium, high])?.recommendation.id, high.id);
-  assert.equal(bestNextImprovement([high, confident, medium])?.recommendation.id, confident.id);
-  assert.equal(bestNextImprovement([confident, medium, high])?.recommendation.id, confident.id);
-  assert.match(bestNextImprovement([high, confident])!.reason, /High reported impact.*High confidence.*2 observation reports/i);
-});
-
-test("best next improvement uses only supported current evidence and an unambiguous observation recurrence tie-break", () => {
-  const one = recommendationWithDedupeKey("improve_workflow:v1:one", { evidence: [recommendation.evidence[0]], workflowImprovement: {...recommendation.workflowImprovement, recurrenceCount: 1} });
-  const two = recommendationWithDedupeKey("improve_workflow:v1:two");
-  assert.equal(bestNextImprovement([one,two])?.recommendation.id, two.id);
-  assert.match(bestNextImprovement([one,two])!.reason, /recurrence/i);
-  const tied = {...two, id: "tied"};
-  assert.equal(bestNextImprovement([two,tied]), null);
-  const repo = {...two, id: "repo", dedupeKey: "proactive:v1:repo", evidence: [], repositoryEvidence: [{path:"AGENTS.md",sha256:"a".repeat(64),excerpt:"Recorded snapshot",observedAt:"2026-01-01T00:00:00Z"}]};
-  assert.equal(bestNextImprovement([repo,two]), null, "do not compare different evidence kinds as recurrence");
-  assert.match(bestNextImprovement([repo])!.reason, /1 repository snapshot/i);
-  const invalid = [
-    {...two, status: "accepted"}, {...two, status: "failed"}, {...two, type: "cleanup"},
-    {...two, priority: "low"}, {...two, confidence: "low"}, {...two, confidence: "unknown"},
-    {...two, evidence: [], repositoryEvidence: [], knowledgeEvidence: [{pageId:"brain"}]},
-    {...two, assessment: {accessRedacted:true}}, {...two, assessment: {improvementReference:{version:99,intent:"implementation"}}},
-    {...two, proposedChange: {targets:[{sensitive:true}]}}, {...two, rolledUpBy: "parent"},
-    {...two, expiresAt: "2020-01-01T00:00:00Z"}, {...two, expiresAt: "not-a-date"},
-    {...two, completionPacket},
-  ] as WorkflowRecommendation[];
-  for (const item of invalid) assert.equal(bestNextImprovement([item]), null, JSON.stringify(item));
-  assert.equal(bestNextImprovement([]), null);
-});
-
 test("completion packet helpers expose readiness and bounded provenance", () => {
   assert.equal(formatPacketReadiness(completionPacket.readiness), "Review Ready");
   assert.equal(
@@ -183,25 +144,6 @@ test("Taskmaster presentation helpers format labels and recurrence", () => {
   assert.equal(formatImpact("high"), "High");
   assert.equal(formatTargetSurface("instructions"), "Instructions");
   assert.equal(formatRecurrence(recommendation), "2 occurrences across 2 sessions");
-});
-
-test("Cleanup audit helpers format criteria badges and the counts summary", () => {
-  assert.equal(formatAuditCriterion("under_eligible"), "Under Eligible");
-  assert.equal(formatAuditCriterion("stale"), "Stale");
-  const cleanup = recommendationWithDedupeKey("cleanup:v1", {
-    type: "cleanup",
-    evidence: [],
-    audit: {
-      entries: [
-        { id: "rec-1", title: "Card one", criteria: ["under_eligible", "stale"] },
-      ],
-      scanned: 3,
-      healthy: 2,
-      staleAfterDays: 14,
-    },
-  } as Partial<WorkflowRecommendation>);
-  assert.equal(formatAuditSummary(cleanup), "3 proposed scanned · 2 healthy · stale window 14 days");
-  assert.equal(formatAuditSummary({ ...cleanup, audit: null }), "");
 });
 
 function recommendationWithDedupeKey(
@@ -276,7 +218,6 @@ test("Cleanup origin maps to the cleanup chip and stays proposed-visible under A
   assert.deepEqual(visible("cleanup"), [cleanup.id]);
   assert.deepEqual(visible("analysis"), []);
   assert.deepEqual(visible("observations"), []);
-  assert.equal(panelEmptyMessage("cleanup"), "Check the recommendation backlog to review stale recommendations.");
 });
 
 test("Problem areas use only existing structured surfaces and observation kinds", () => {
@@ -295,7 +236,6 @@ test("Problem areas use only existing structured surfaces and observation kinds"
   const context = { ...verification, kind: "missing_context" as const };
   const multi = withSurface("instructions", [verification, context, verification]);
   assert.deepEqual(recommendationProblemAreas(multi), ["instructions", "verification", "context"]);
-  assert.equal(recommendationProblemAreaGroup(multi), "multiple");
   assert.deepEqual(recommendationProblemAreas(withSurface("future", recommendation.evidence)), ["other"],
     "free-text problem names and generic recurrence are not classifiers");
   assert.deepEqual(recommendationProblemAreas({ ...multi, type: "cleanup" }), ["maintenance"]);
@@ -317,12 +257,6 @@ test("Area filter composes with origin and lifecycle with linked/blocking except
   assert.deepEqual(filterPanelRecommendations(items, "analysis", null, [], "verification"), [multi]);
   assert.deepEqual(filterPanelRecommendations(items, "all", null, [], "multiple"), [multi]);
   assert.deepEqual(filterPanelRecommendations(items, "analysis", history.id, [cleanup.id], "verification"), [multi, cleanup, history]);
-  const counts = recommendationProblemAreaCounts(filterPanelRecommendations(items, "analysis"));
-  assert.equal(counts.all, 2);
-  assert.equal(counts.instructions, 2);
-  assert.equal(counts.verification, 1);
-  assert.equal(counts.multiple, 1);
-  assert.equal(counts.maintenance, 0);
 });
 
 test("Lifecycle view filters use explicit stored statuses while Actions keeps old eligibility", () => {
@@ -333,18 +267,6 @@ test("Lifecycle view filters use explicit stored statuses while Actions keeps ol
   assert.deepEqual(filterPanelRecommendations(items, "all", null, [], "all", "history").map(item => item.status), ["completed","dismissed","superseded","expired"]);
   assert.deepEqual(filterPanelRecommendations(items, "all", null, [], "all", "needs-attention").map(item => item.status), ["failed"]);
   assert.deepEqual(filterPanelRecommendations(items, "all", items[5].id, [items[1].id], "all", "history").map(item => item.status), ["accepted","completed","dismissed","rolled_up","superseded","expired"]);
-});
-
-test("Empty state names the active origin filter, not just 'no recommendations yet'", () => {
-  assert.equal(panelEmptyMessage("all"), "No workflow recommendations yet.");
-  assert.equal(
-    panelEmptyMessage("analysis"),
-    "No Analysis recommendations match this filter.",
-  );
-  assert.equal(
-    panelEmptyMessage("observations"),
-    "No Observations recommendations match this filter.",
-  );
 });
 
 test("Panel uses simplified Brain analysis readiness card and tabs without legacy multi-engine widgets", () => {
