@@ -437,7 +437,7 @@ if (process.versions.electron) {
         await evaluate('fixture.lifecycle({state:"opening"}); fixture.lifecycle({state:"ready",workspace:{path:"/tmp/next-workspace",workspaceIdentity:"/tmp/next-workspace",lastActiveSessionId:null,activeHarnessIds:["codex","generic-shell"]},historyDiagnostic:null});fixture.releaseQuota()');
         await waitFor('document.querySelector(".shell-navigation-menu > summary")');
         await evaluate('document.querySelector(".shell-navigation-menu > summary").click();document.querySelector("[data-shell-settings]").click()');
-        await waitFor('document.querySelector(".settings-tool-usage")?.textContent.includes("Usage unavailable")');
+        await waitFor('document.querySelector(".settings-tool-usage")?.textContent.includes("Select Refresh to check remaining allowance.")');
         assert.doesNotMatch(await evaluate('document.querySelector(".settings-tool-usage").textContent'), /75% remaining/);
         return;
       } else if (scenario === 'app-review-inert-improvement') {

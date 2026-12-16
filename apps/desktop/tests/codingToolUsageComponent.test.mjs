@@ -109,7 +109,7 @@ function createHarness(t, tools, responseFactory) {
     assert.equal(url, "http://fixture/harnesses/usage/refresh");
     assert.equal(options?.method, "POST");
     try {
-      return responseFactory();
+      return await responseFactory();
     } finally {
       queueMicrotask(() => resolveFetchDone());
     }
@@ -367,4 +367,107 @@ test("CodingToolUsage formats compact dates with tooltips and handles invalid da
   // Empty windows array omits the nested windows <ul> so no dead grid row is created.
   assert.equal(findAll(byKey.copilot, (n) => n.props?.className === "settings-tool-usage-windows").length, 0);
   assert.match(text(byKey.copilot), /Last checked/);
+});
+
+test("CodingToolUsage distinguishes pre-check, in-flight refresh, and failed refresh states", async (t) => {
+  const tools = [
+    harness("aider", "Aider"),
+    harness("codex", "Codex"),
+  ];
+  let pendingResolve;
+  let fetchStarted;
+  let resetFetchStarted = () => {
+    fetchStarted = new Promise((r) => {
+      pendingResolve = null;
+      resolveFetchStarted = r;
+    });
+  };
+  let resolveFetchStarted;
+  resetFetchStarted();
+
+  const { snapshot, nextFetchDone } = createHarness(t, tools, () => {
+    resolveFetchStarted();
+    return new Promise((resolve) => {
+      pendingResolve = resolve;
+    });
+  });
+
+  // 1. Pre-check state: calm prompt, no tool list or misleading "Usage unavailable".
+  const initial = snapshot();
+  assert.match(text(initial), /Select Refresh to check remaining allowance\./);
+  assert.doesNotMatch(text(initial), /Usage unavailable/);
+  assert.equal(
+    findAll(initial, (node) => node.type === "ul" && node.props?.className?.includes("settings-tool-usage-tools")).length,
+    0,
+  );
+
+  // 2. First refresh in flight: status text only, disabled Refresh button, no tool list or pre-check prompt.
+  const waitFirst = nextFetchDone();
+  findAll(initial, (node) => node.type === "button")[0].props.onClick();
+  await fetchStarted;
+  const firstInFlight = snapshot();
+  assert.match(text(firstInFlight), /Refreshing usage…/);
+  assert.doesNotMatch(text(firstInFlight), /Select Refresh to check remaining allowance\./);
+  assert.doesNotMatch(text(firstInFlight), /Usage unavailable/);
+  assert.equal(findAll(firstInFlight, (node) => node.type === "button")[0].props.disabled, true);
+  assert.equal(
+    findAll(firstInFlight, (node) => node.type === "ul" && node.props?.className?.includes("settings-tool-usage-tools")).length,
+    0,
+  );
+
+  pendingResolve(
+    Response.json({
+      codex: {
+        observedAt: "2026-12-15T12:00:00Z",
+        windows: [{ bucket: "codex", remainingPercent: 80, minutes: 300, resetsAt: 1800000000 }],
+      },
+    }),
+  );
+  await waitFirst();
+
+  const loaded = snapshot();
+  const loadedList = findAll(
+    loaded,
+    (node) => node.type === "ul" && node.props?.className?.includes("settings-tool-usage-tools"),
+  )[0];
+  assert.ok(loadedList, "Loaded state should render the tool list");
+  assert.equal(loadedList.props["aria-busy"], undefined);
+  assert.doesNotMatch(loadedList.props.className, /settings-tool-usage-tools--refreshing/);
+  assert.deepEqual(
+    loadedList.props.children.map((item) => item.key),
+    ["codex", "aider"],
+  );
+
+  // 3. Subsequent refresh in flight: preserves dimmed previous readings and sorted order without jumping.
+  resetFetchStarted();
+  const waitSecond = nextFetchDone();
+  findAll(loaded, (node) => node.type === "button")[0].props.onClick();
+  await fetchStarted;
+  const secondInFlight = snapshot();
+  assert.match(text(secondInFlight), /Refreshing usage…/);
+  assert.match(text(secondInFlight), /80% remaining/);
+  const refreshingList = findAll(
+    secondInFlight,
+    (node) => node.type === "ul" && node.props?.className?.includes("settings-tool-usage-tools"),
+  )[0];
+  assert.ok(refreshingList, "Subsequent refresh should keep previous readings visible while in flight");
+  assert.match(refreshingList.props.className, /settings-tool-usage-tools--refreshing/);
+  assert.equal(refreshingList.props["aria-busy"], true);
+  assert.deepEqual(
+    refreshingList.props.children.map((item) => item.key),
+    ["codex", "aider"],
+  );
+
+  // 4. Refresh failure: clears stale readings and shows only the error status (no misleading Usage unavailable rows).
+  pendingResolve(new Response(null, { status: 503 }));
+  await waitSecond();
+  const failed = snapshot();
+  assert.match(text(failed), /Couldn’t refresh usage\. Try again\./);
+  assert.doesNotMatch(text(failed), /80% remaining/);
+  assert.doesNotMatch(text(failed), /Usage unavailable/);
+  assert.doesNotMatch(text(failed), /Select Refresh to check remaining allowance\./);
+  assert.equal(
+    findAll(failed, (node) => node.type === "ul" && node.props?.className?.includes("settings-tool-usage-tools")).length,
+    0,
+  );
 });

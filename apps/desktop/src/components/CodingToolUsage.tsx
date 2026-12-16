@@ -145,13 +145,15 @@ export default function CodingToolUsage({ tools }: { tools: readonly HarnessConf
     request.current = controller;
     setBusy(true);
     setFailed(false);
-    setUsage(null);
     try {
       const url = await window.orkworks.getBackendUrl();
       const result = await refreshCodingToolUsage(url, controller.signal);
       if (!controller.signal.aborted) setUsage(result);
     } catch {
-      if (!controller.signal.aborted) setFailed(true);
+      if (!controller.signal.aborted) {
+        setUsage(null);
+        setFailed(true);
+      }
     } finally {
       request.current = null;
       if (!controller.signal.aborted) setBusy(false);
@@ -177,43 +179,51 @@ export default function CodingToolUsage({ tools }: { tools: readonly HarnessConf
       <div aria-live="polite">
         {busy && <p className="settings-tool-usage-status">Refreshing usage…</p>}
         {failed && <p className="settings-tool-usage-status settings-tool-usage-status--error">Couldn’t refresh usage. Try again.</p>}
-        <ul className="settings-tool-usage-tools">
-          {orderedEntries.map(({ tool, reading }) => {
-            const observed = reading ? parseValidDate(reading.observedAt) : null;
-            return (
-              <li
-                key={tool.id}
-                className={`settings-tool-usage-tool${reading ? "" : " settings-tool-usage-tool--unavailable"}`}
-              >
-                <div className="settings-tool-usage-tool-name">
-                  <HarnessIcon tool={tool.name} size={15} />
-                  <strong>{tool.name}</strong>
-                </div>
-                {reading ? (
-                  <>
-                    {reading.windows.length > 0 && (
-                      <ul className="settings-tool-usage-windows">
-                        {reading.windows.map((window, index) => (
-                          <QuotaWindow key={`${window.bucket}-${index}`} window={window} />
-                        ))}
-                      </ul>
-                    )}
-                    {observed && (
-                      <span className="settings-tool-usage-checked">
-                        Last checked{" "}
-                        <time dateTime={reading.observedAt} title={fullDateTime.format(observed)}>
-                          {formatCompactDateTime(observed)}
-                        </time>
-                      </span>
-                    )}
-                  </>
-                ) : (
-                  <span className="settings-tool-usage-unavailable">Usage unavailable</span>
-                )}
-              </li>
-            );
-          })}
-        </ul>
+        {usage === null && !busy && !failed && (
+          <p className="settings-tool-usage-empty">Select Refresh to check remaining allowance.</p>
+        )}
+        {usage !== null && (
+          <ul
+            className={`settings-tool-usage-tools${busy ? " settings-tool-usage-tools--refreshing" : ""}`}
+            aria-busy={busy || undefined}
+          >
+            {orderedEntries.map(({ tool, reading }) => {
+              const observed = reading ? parseValidDate(reading.observedAt) : null;
+              return (
+                <li
+                  key={tool.id}
+                  className={`settings-tool-usage-tool${reading ? "" : " settings-tool-usage-tool--unavailable"}`}
+                >
+                  <div className="settings-tool-usage-tool-name">
+                    <HarnessIcon tool={tool.name} size={15} />
+                    <strong>{tool.name}</strong>
+                  </div>
+                  {reading ? (
+                    <>
+                      {reading.windows.length > 0 && (
+                        <ul className="settings-tool-usage-windows">
+                          {reading.windows.map((window, index) => (
+                            <QuotaWindow key={`${window.bucket}-${index}`} window={window} />
+                          ))}
+                        </ul>
+                      )}
+                      {observed && (
+                        <span className="settings-tool-usage-checked">
+                          Last checked{" "}
+                          <time dateTime={reading.observedAt} title={fullDateTime.format(observed)}>
+                            {formatCompactDateTime(observed)}
+                          </time>
+                        </span>
+                      )}
+                    </>
+                  ) : (
+                    <span className="settings-tool-usage-unavailable">Usage unavailable</span>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
       </div>
     </section>
   );

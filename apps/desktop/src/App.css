@@ -623,7 +623,8 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   color: var(--text-primary);
 }
 
-.settings-tool-usage-status {
+.settings-tool-usage-status,
+.settings-tool-usage-empty {
   margin: 10px 0 0;
   font-size: var(--text-sm);
   color: var(--text-muted);
@@ -639,6 +640,11 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   list-style: none;
   margin: 0;
   padding: 0;
+  transition: opacity 150ms ease;
+}
+
+.settings-tool-usage-tools--refreshing {
+  opacity: 0.55;
 }
 
 .settings-tool-usage-tool {
