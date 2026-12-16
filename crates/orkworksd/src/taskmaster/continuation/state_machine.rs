@@ -465,16 +465,24 @@ impl ContinuationMachine {
     }
 
     /// Step 2 (`HandoverCommitted` -> `Quiescing`, or normal exit without handover):
-    /// Observes terminal process/PTY exit of the active child and atomically revokes
-    /// all of its capabilities. Never advances task dependencies.
+    /// Observes terminal process/PTY exit of the active child launch generation and
+    /// atomically revokes all of its capabilities. Rejects stale exit observations from
+    /// prior launch generations (which share the same `child_session_id` across exact
+    /// resume). Never advances task dependencies.
     pub(crate) fn observe_predecessor_exit(
         &mut self,
         child_session_id: &str,
+        launch_generation: u64,
     ) -> Result<(), ContinuationError> {
         let active = &mut self.sessions[usize::from(self.current_index)];
         if active.child_session_id != child_session_id {
             return Err(ContinuationError::Conflict(
                 "observed exit does not match active childSessionId",
+            ));
+        }
+        if active.launch_generation != launch_generation {
+            return Err(ContinuationError::Conflict(
+                "observed exit does not match active launchGeneration",
             ));
         }
         active.terminal_exit_observed = true;
@@ -552,6 +560,11 @@ impl ContinuationMachine {
         }
 
         // Revalidate workspace & worktree ownership bindings.
+        // Intentionally returns a retryable Conflict without transitioning to Blocked:
+        // predecessor fencing has not occurred yet, so a misrouted/stale caller context
+        // cannot permanently poison the slot before reservation commits. (By contrast,
+        // `attach_successor_child` transitions to Blocked(PolicyOrOwnershipViolation)
+        // because the predecessor is already permanently fenced once reserved.)
         if ctx.workspace_id != self.identity.workspace_id
             || ctx.repository_binding_digest != self.identity.repository_binding_digest
             || ctx.source_worktree_binding_digest != self.identity.source_worktree_binding_digest
@@ -628,15 +641,7 @@ impl ContinuationMachine {
             session.resume_forbidden = true;
         }
         // Supersede any pending unfinalized #744 result candidates from predecessors.
-        let predecessor_candidates: Vec<String> = self
-            .pending_result_candidates
-            .iter()
-            .filter_map(|(id, idx)| (*idx <= self.current_index).then_some(id.clone()))
-            .collect();
-        for cid in predecessor_candidates {
-            self.pending_result_candidates.remove(&cid);
-            self.superseded_result_candidates.insert(cid);
-        }
+        self.supersede_pending_candidates_through(self.current_index);
 
         let receipt = IdempotentReceipt {
             operation: ContinuationOperation::ReserveSuccessor,
@@ -834,14 +839,18 @@ impl ContinuationMachine {
         if pos != usize::from(self.current_index) {
             return Err(ContinuationError::PredecessorResumeForbidden);
         }
-        let session = &mut self.sessions[pos];
-        session.launch_generation = session
+        let next_launch_generation = self.sessions[pos]
             .launch_generation
             .checked_add(1)
             .ok_or(ContinuationError::Conflict("launchGeneration overflow"))?;
+        let session = &mut self.sessions[pos];
+        session.launch_generation = next_launch_generation;
         session.sidecar_generation = sidecar_generation;
         session.terminal_exit_observed = false;
         session.capabilities_active = true;
+        // Supersede any pending unfinalized #744 result candidates from the prior launch
+        // generation so stale path-backed evidence cannot remain eligible after exact resume.
+        self.supersede_pending_candidates_through(self.current_index);
         // Reconcile any pre-reservation pending handover so the resumed launch
         // cannot be stranded in Quiescing or consume an outdated handover.
         if matches!(
@@ -861,6 +870,18 @@ impl ContinuationMachine {
             };
         }
         Ok(&self.sessions[pos])
+    }
+
+    fn supersede_pending_candidates_through(&mut self, max_index: u8) {
+        let stale_candidates: Vec<String> = self
+            .pending_result_candidates
+            .iter()
+            .filter_map(|(id, idx)| (*idx <= max_index).then_some(id.clone()))
+            .collect();
+        for cid in stale_candidates {
+            self.pending_result_candidates.remove(&cid);
+            self.superseded_result_candidates.insert(cid);
+        }
     }
 
     fn validate_run_and_ownership(&self, ctx: &RunContext) -> Result<(), ContinuationError> {
