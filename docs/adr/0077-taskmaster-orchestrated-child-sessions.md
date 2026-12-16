@@ -162,3 +162,29 @@ handover artifact.
 - **Gate:** This amendment is proposed only and grants no runtime
   implementation or adapter launch authority until ADR 0146 and its downstream
   qualification gates are independently accepted.
+
+## Amendment — 2026-12-16 (proposed orchestrator-parent rotation)
+
+[ADR 0147](0147-bounded-orchestrator-parent-rotation.md) and the
+[orchestrator-parent rotation design](../superpowers/specs/2026-12-16-orchestrator-parent-rotation-design.md)
+([#3534](https://github.com/Rambolarsen/orkworks/issues/3534)) propose a
+separate, explicitly UI-authorized extension for rotating the orchestrator
+**parent** session to a fresh native conversation while keeping durable run
+state (`OrchestrationRunState`) authoritative.
+
+- **Unchanged baseline:** Same-parent continuity remains in force until ADR 0147
+  is explicitly accepted. Immutable `OrchestrationRunDefinition` and
+  `bootstrapConfigurationDigest`, non-transferability of bearers/grants,
+  `stageContinueRequired`, retained blockers, pending clarifications, exact-plan
+  reapproval (`awaiting_resume_approval`), and live child continuity all remain
+  binding.
+- **Proposed narrow amendment:** Allows explicit Electron-main
+  (`ORKWORKS_OPEN_PLAN_TOKEN`) `rotateOrchestratorParent` authorization (no
+  automatic parent rotation, hard cap `maxParentRotations` 0–8, default `0`) to
+  atomically revoke the prior parent's bearer and active grant, permanently
+  fence prior `parentSessionId`s from parent resume, and launch a replacement
+  parent with the identical immutable bootstrap and authoritative run snapshot
+  plus monotonic `eventCursor`.
+- **Gate:** Proposed only; grants no runtime implementation or adapter launch
+  authority until ADR 0147 and its offline 12-oracle and `#740` qualification
+  gates are independently accepted.

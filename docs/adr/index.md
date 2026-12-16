@@ -218,3 +218,5 @@ Decision records and their original rationale and consequences.
 - [Keep session erasure evidence outside recoverable workspaces](0145-session-erasure-custody.md) — Proposed local key custody, migration and record retirement for #2173.
 
 - [Bounded fresh-session continuation for orchestrated tasks](0146-bounded-fresh-session-continuation.md) — Proposed opt-in fresh-conversation rotation, bounded handover contract, and predecessor fencing for #3509.
+
+- [Bounded fresh-session rotation for orchestrator parents](0147-bounded-orchestrator-parent-rotation.md) — Proposed explicit UI-only orchestrator parent replacement, durable run-state handoff, cursor continuity, and permanent parent fencing for #3534.
