@@ -1,6 +1,10 @@
-import { parseTaskmasterModels, taskmasterAdviceRequest, taskmasterRequest, TaskmasterHttpError } from './taskmasterSettings.ts';
-
-type AdviceResource = Parameters<typeof taskmasterAdviceRequest>[2];
+import {
+  parseTaskmasterModels,
+  taskmasterAdviceRequest,
+  taskmasterRequest,
+  TaskmasterHttpError,
+  type AdviceResource,
+} from './taskmasterSettings.ts';
 
 export type TaskmasterAcceptOptions = {
   sessionId?: string;
@@ -24,52 +28,78 @@ export type TaskmasterIpcDependencies = {
   fetcher?: (url: string, init?: RequestInit) => Promise<Response>;
 };
 
+const HEX_SHA256_PATTERN = /^[0-9a-f]{64}$/i;
+// Reject whitespace and ASCII control characters without duplicating \t\n\v\f\r between \s and \x00-\x1f.
+const INVALID_IDEMPOTENCY_KEY_CHAR_PATTERN = /[\s\x00-\x08\x0e-\x1f\x7f]/;
+
+function parseOptionalNonEmptyString(value: unknown, errorMessage: string): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' || !value) throw new Error(errorMessage);
+  return value;
+}
+
+function parseOptionalString(value: unknown, errorMessage: string): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string') throw new Error(errorMessage);
+  return value;
+}
+
+function parseOptionalPositiveInt(value: unknown, errorMessage: string): number | undefined {
+  if (value === undefined) return undefined;
+  if (!Number.isInteger(value) || (value as number) <= 0) throw new Error(errorMessage);
+  return value as number;
+}
+
+function parseOptionalEvidenceFingerprint(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' || !HEX_SHA256_PATTERN.test(value)) {
+    throw new Error('Invalid completion packet evidence fingerprint.');
+  }
+  return value;
+}
+
+function parseOptionalIdempotencyKey(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (
+    typeof value !== 'string'
+    || value.length === 0
+    || value.length > 128
+    || INVALID_IDEMPOTENCY_KEY_CHAR_PATTERN.test(value)
+  ) {
+    throw new Error('Invalid completion packet idempotency key.');
+  }
+  return value;
+}
+
 export function normalizeRecommendationAcceptOptions(value: unknown): TaskmasterAcceptOptions {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw new Error('Invalid recommendation handoff.');
   }
-  const input = value as {
-    sessionId?: unknown;
-    prompt?: unknown;
-    packetRevision?: unknown;
-    evidenceFingerprint?: unknown;
-    idempotencyKey?: unknown;
-  };
-  if (input.sessionId !== undefined && (typeof input.sessionId !== 'string' || !input.sessionId)) {
-    throw new Error('Invalid recommendation handoff session.');
-  }
-  if (input.prompt !== undefined && typeof input.prompt !== 'string') {
-    throw new Error('Invalid recommendation handoff prompt.');
-  }
-  if (input.packetRevision !== undefined
-    && (!Number.isInteger(input.packetRevision) || (input.packetRevision as number) <= 0)) {
-    throw new Error('Invalid completion packet revision.');
-  }
-  if (input.evidenceFingerprint !== undefined
-    && (typeof input.evidenceFingerprint !== 'string' || !/^[0-9a-f]{64}$/i.test(input.evidenceFingerprint))) {
-    throw new Error('Invalid completion packet evidence fingerprint.');
-  }
-  if (input.idempotencyKey !== undefined
-    && (typeof input.idempotencyKey !== 'string'
-      || input.idempotencyKey.length === 0
-      || input.idempotencyKey.length > 128
-      || /[\s\x00-\x1f\x7f]/.test(input.idempotencyKey))) {
-    throw new Error('Invalid completion packet idempotency key.');
-  }
+  const input = value as Record<string, unknown>;
+  const sessionId = parseOptionalNonEmptyString(input.sessionId, 'Invalid recommendation handoff session.');
+  const prompt = parseOptionalString(input.prompt, 'Invalid recommendation handoff prompt.');
+  const packetRevision = parseOptionalPositiveInt(input.packetRevision, 'Invalid completion packet revision.');
+  const evidenceFingerprint = parseOptionalEvidenceFingerprint(input.evidenceFingerprint);
+  const idempotencyKey = parseOptionalIdempotencyKey(input.idempotencyKey);
   return {
-    ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId as string }),
-    ...(input.prompt === undefined ? {} : { prompt: input.prompt }),
-    ...(input.packetRevision === undefined ? {} : { packetRevision: input.packetRevision as number }),
-    ...(input.evidenceFingerprint === undefined ? {} : { evidenceFingerprint: input.evidenceFingerprint as string }),
-    ...(input.idempotencyKey === undefined ? {} : { idempotencyKey: input.idempotencyKey as string }),
+    ...(sessionId === undefined ? {} : { sessionId }),
+    ...(prompt === undefined ? {} : { prompt }),
+    ...(packetRevision === undefined ? {} : { packetRevision }),
+    ...(evidenceFingerprint === undefined ? {} : { evidenceFingerprint }),
+    ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
   };
 }
 
 /** Single main-process IPC owner for Taskmaster Brain analysis, advice (protocol v3), settings, and models. */
 export function installTaskmasterIpc(deps: TaskmasterIpcDependencies): void {
   const id = (value: unknown): string => {
-    if (typeof value !== 'string' || !value || value.length > 512) throw Error('Invalid recommendation ID');
+    if (typeof value !== 'string' || !value || value.length > 512) throw new Error('Invalid recommendation ID');
     return value;
+  };
+  const createWorkspaceGuard = (expectedWorkspace: unknown) => () => {
+    if (typeof expectedWorkspace !== 'string' || !expectedWorkspace || expectedWorkspace !== deps.workspaceIdentity()) {
+      throw new Error('Workspace changed; reload Recommendations');
+    }
   };
   const adviceRequest = async (
     expectedWorkspace: unknown,
@@ -78,21 +108,23 @@ export function installTaskmasterIpc(deps: TaskmasterIpcDependencies): void {
     recordId?: string,
     expectedBackend?: unknown,
   ) => {
-    const current = () => {
-      if (typeof expectedWorkspace !== 'string' || !expectedWorkspace || expectedWorkspace !== deps.workspaceIdentity()) {
-        throw Error('Workspace changed; reload Recommendations');
-      }
-    };
+    const current = createWorkspaceGuard(expectedWorkspace);
     current();
     return deps.withReady(async (port, token, signal) => {
       current();
       // An equality selector only: the supplied URL never becomes a fetch target.
       if (expectedBackend !== undefined && expectedBackend !== `http://127.0.0.1:${port}`) {
-        throw Error('Workspace changed; reload Recommendations');
+        throw new Error('Workspace changed; reload Recommendations');
       }
       let value: Record<string, unknown>;
       try {
-        value = await taskmasterAdviceRequest(port, token, resource, payload, recordId, deps.fetcher, signal, current);
+        value = await taskmasterAdviceRequest(port, token, resource, {
+          payload,
+          recommendationId: recordId,
+          fetcher: deps.fetcher,
+          requestSignal: signal,
+          assertCurrent: current,
+        });
       } catch (error) {
         if (!(error instanceof TaskmasterHttpError)) throw error;
         // Custom Error properties do not survive ipcRenderer.invoke. Carry only
@@ -104,22 +136,22 @@ export function installTaskmasterIpc(deps: TaskmasterIpcDependencies): void {
     });
   };
   const backendAdviceRequest = (workspace: unknown, expectedBackend: unknown, resource: AdviceResource, recordId?: string) => {
-    if (typeof expectedBackend !== 'string') throw Error('Workspace changed; reload Recommendations');
+    if (typeof expectedBackend !== 'string') throw new Error('Workspace changed; reload Recommendations');
     return adviceRequest(workspace, resource, undefined, recordId, expectedBackend);
   };
   const brainAnalysisRequest = async (
     expectedWorkspace: unknown,
     resource: 'brain-analysis' | 'run-brain-analysis' | 'cancel-brain-analysis',
   ) => {
-    const current = () => {
-      if (typeof expectedWorkspace !== 'string' || !expectedWorkspace || expectedWorkspace !== deps.workspaceIdentity()) {
-        throw Error('Workspace changed; reload Recommendations');
-      }
-    };
+    const current = createWorkspaceGuard(expectedWorkspace);
     current();
     return deps.withReady(async (port, token, signal) => {
       current();
-      const value = await taskmasterRequest(port, token, resource, undefined, deps.fetcher, current, signal);
+      const value = await taskmasterRequest(port, token, resource, undefined, {
+        fetcher: deps.fetcher,
+        assertCurrent: current,
+        requestSignal: signal,
+      });
       current();
       return value;
     });
@@ -129,7 +161,7 @@ export function installTaskmasterIpc(deps: TaskmasterIpcDependencies): void {
     const generation = deps.getGeneration();
     const port = await deps.getReadiness();
     if (generation !== deps.getGeneration()) throw new Error('Workspace changed; reopen Recommendations settings');
-    const result = await taskmasterRequest(port, deps.getToken(), 'settings', payload, deps.fetcher);
+    const result = await taskmasterRequest(port, deps.getToken(), 'settings', payload, { fetcher: deps.fetcher });
     if (generation !== deps.getGeneration()) throw new Error('Workspace changed; reopen Recommendations settings');
     const settings = result.settings as { automaticKnowledgeUpdates?: boolean } | undefined;
     deps.setKnowledgeUpdatesEnabled(settings?.automaticKnowledgeUpdates !== false);
@@ -147,7 +179,7 @@ export function installTaskmasterIpc(deps: TaskmasterIpcDependencies): void {
     const result = await taskmasterRequest(port, deps.getToken(), 'models', {
       provider,
       ...(ollamaBaseUrl === undefined ? {} : { ollamaBaseUrl }),
-    }, deps.fetcher);
+    }, { fetcher: deps.fetcher });
     if (generation !== deps.getGeneration()) throw new Error('Workspace changed; retry model discovery');
     return parseTaskmasterModels(result);
   }
@@ -162,18 +194,22 @@ export function installTaskmasterIpc(deps: TaskmasterIpcDependencies): void {
 
   deps.handle('preview-brain-retention', async (_event, workspace, days) => {
     if (typeof days !== 'number' || !Number.isInteger(days) || days < 0 || days > 999) {
-      throw Error('Invalid retention preview threshold');
+      throw new Error('Invalid retention preview threshold');
     }
     const generation = deps.getGeneration();
     const current = () => {
       if (typeof workspace !== 'string' || !workspace || workspace !== deps.workspaceIdentity() || generation !== deps.getGeneration()) {
-        throw Error('Workspace changed; retry retention preview');
+        throw new Error('Workspace changed; retry retention preview');
       }
     };
     current();
     return deps.withReady(async (port, token, signal) => {
       current();
-      const value = await taskmasterRequest(port, token, 'brain-retention-preview', { days }, deps.fetcher, current, signal);
+      const value = await taskmasterRequest(port, token, 'brain-retention-preview', { days }, {
+        fetcher: deps.fetcher,
+        assertCurrent: current,
+        requestSignal: signal,
+      });
       current();
       return value;
     });
@@ -182,14 +218,16 @@ export function installTaskmasterIpc(deps: TaskmasterIpcDependencies): void {
   deps.handle('get-advice-recommendations', (_event, workspace, expectedBackend) =>
     backendAdviceRequest(workspace, expectedBackend, 'recommendations'));
   deps.handle('get-advice-recommendation-inbox', (_event, workspace, expectedBackend, view) => {
-    if (view !== 'to-review' && view !== 'in-progress' && view !== 'needs-attention' && view !== 'history') throw Error('Invalid inbox view');
+    if (view !== 'to-review' && view !== 'in-progress' && view !== 'needs-attention' && view !== 'history') {
+      throw new Error('Invalid inbox view');
+    }
     return backendAdviceRequest(workspace, expectedBackend, `inbox-${view}`);
   });
   deps.handle('get-advice-recommendation', (_event, workspace, expectedBackend, recordId) =>
     backendAdviceRequest(workspace, expectedBackend, 'recommendation', id(recordId)));
   deps.handle('dismiss-advice-recommendation', (_event, workspace, recordId, reason) => {
     if (reason !== undefined && (typeof reason !== 'string' || [...reason].length > 500)) {
-      throw Error('Invalid dismissal reason');
+      throw new Error('Invalid dismissal reason');
     }
     return adviceRequest(workspace, 'dismiss-recommendation', reason === undefined ? {} : { reason }, id(recordId));
   });
