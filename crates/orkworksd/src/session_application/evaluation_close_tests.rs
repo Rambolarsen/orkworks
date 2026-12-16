@@ -273,21 +273,23 @@ fn startup_future(
     };
     crate::runtime::session_runtime::start_session_runtime(
         state,
-        "evaluation-close".into(),
-        crate::harness::CommandSpec {
-            program: "orkworks-evaluation-nonexistent-fixture".into(),
-            args: vec![],
-            cwd,
-        },
-        None,
-        control,
-        output,
-        kill,
-        portable_pty::PtySize {
-            rows: 24,
-            cols: 80,
-            pixel_width: 0,
-            pixel_height: 0,
+        crate::runtime::session_runtime::SessionRuntimeLaunch {
+            id: "evaluation-close".into(),
+            command: crate::harness::CommandSpec {
+                program: "orkworks-evaluation-nonexistent-fixture".into(),
+                args: vec![],
+                cwd,
+            },
+            initial_prompt: None,
+            control_rx: control,
+            output_tx: output,
+            kill_rx: kill,
+            initial_size: portable_pty::PtySize {
+                rows: 24,
+                cols: 80,
+                pixel_width: 0,
+                pixel_height: 0,
+            },
         },
     )
 }

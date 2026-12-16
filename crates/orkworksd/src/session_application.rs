@@ -7255,17 +7255,19 @@ async fn launch_resumed_runtime(launch: ResumedRuntimeLaunch) -> Result<(), Sess
     let startup_executable = command.program.clone();
     let runtime_future = crate::runtime::session_runtime::start_session_runtime(
         startup_state.clone(),
-        startup_id.clone(),
-        command,
-        None,
-        control_rx,
-        output_tx,
-        kill_tx.subscribe(),
-        PtySize {
-            rows: crate::runtime::session_runtime::DEFAULT_TERMINAL_ROWS,
-            cols: crate::runtime::session_runtime::DEFAULT_TERMINAL_COLS,
-            pixel_width: 0,
-            pixel_height: 0,
+        crate::runtime::session_runtime::SessionRuntimeLaunch {
+            id: startup_id.clone(),
+            command,
+            initial_prompt: None,
+            control_rx,
+            output_tx,
+            kill_rx: kill_tx.subscribe(),
+            initial_size: PtySize {
+                rows: crate::runtime::session_runtime::DEFAULT_TERMINAL_ROWS,
+                cols: crate::runtime::session_runtime::DEFAULT_TERMINAL_COLS,
+                pixel_width: 0,
+                pixel_height: 0,
+            },
         },
     );
     let startup_task = tokio::spawn(async move {
@@ -8639,17 +8641,19 @@ fn spawn_created_session_startup(startup: CreatedRuntimeStartup) {
     let startup_executable = command.program.clone();
     let runtime_future = crate::runtime::session_runtime::start_session_runtime(
         startup_state.clone(),
-        startup_id.clone(),
-        command,
-        runtime_initial_prompt,
-        control_rx,
-        output_tx,
-        kill_tx.subscribe(),
-        PtySize {
-            rows: crate::runtime::session_runtime::DEFAULT_TERMINAL_ROWS,
-            cols: crate::runtime::session_runtime::DEFAULT_TERMINAL_COLS,
-            pixel_width: 0,
-            pixel_height: 0,
+        crate::runtime::session_runtime::SessionRuntimeLaunch {
+            id: startup_id.clone(),
+            command,
+            initial_prompt: runtime_initial_prompt,
+            control_rx,
+            output_tx,
+            kill_rx: kill_tx.subscribe(),
+            initial_size: PtySize {
+                rows: crate::runtime::session_runtime::DEFAULT_TERMINAL_ROWS,
+                cols: crate::runtime::session_runtime::DEFAULT_TERMINAL_COLS,
+                pixel_width: 0,
+                pixel_height: 0,
+            },
         },
     );
     tokio::spawn(async move {
@@ -15141,17 +15145,19 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
         };
         start_session_runtime(
             state.clone(),
-            id.into(),
-            command,
-            None,
-            control_rx,
-            output,
-            kill_rx,
-            portable_pty::PtySize {
-                rows: 24,
-                cols: 80,
-                pixel_width: 0,
-                pixel_height: 0,
+            crate::runtime::session_runtime::SessionRuntimeLaunch {
+                id: id.into(),
+                command,
+                initial_prompt: None,
+                control_rx,
+                output_tx: output,
+                kill_rx,
+                initial_size: portable_pty::PtySize {
+                    rows: 24,
+                    cols: 80,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                },
             },
         )
         .await
@@ -19280,21 +19286,23 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
         );
         start_session_runtime(
             state.clone(),
-            id.into(),
-            harness::CommandSpec {
-                program: "/usr/bin/python3".into(),
-                args: vec!["-u".into(), "-c".into(), script],
-                cwd: root.display().to_string(),
-            },
-            None,
-            control_rx,
-            output_tx,
-            kill_rx,
-            portable_pty::PtySize {
-                rows: 24,
-                cols: 80,
-                pixel_width: 0,
-                pixel_height: 0,
+            crate::runtime::session_runtime::SessionRuntimeLaunch {
+                id: id.into(),
+                command: harness::CommandSpec {
+                    program: "/usr/bin/python3".into(),
+                    args: vec!["-u".into(), "-c".into(), script],
+                    cwd: root.display().to_string(),
+                },
+                initial_prompt: None,
+                control_rx,
+                output_tx,
+                kill_rx,
+                initial_size: portable_pty::PtySize {
+                    rows: 24,
+                    cols: 80,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                },
             },
         )
         .await
