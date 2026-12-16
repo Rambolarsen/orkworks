@@ -8,6 +8,8 @@ Dated design records; these do not establish current product behavior.
 
 ## Documents
 
+- [Bounded fresh-session continuation for orchestrated tasks](2026-12-16-bounded-fresh-session-continuation-design.md) — Proposed opt-in fresh-conversation rotation, compact handover contract, quiescence gates, and model-free verification oracles for #3509.
+
 - [Keeping forgotten sessions out of recovery](2026-12-15-session-erasure-recovery-design.md) — Proposed independent erasure records and checks for older backups and loose files after whole-session Forget.
 
 - [Brain worker settlement and workspace custody](2026-12-12-brain-worker-settlement-design.md) — Proposed ownership through worker settlement, with a synthetic registry and workspace lease witness for #2173.

@@ -218,3 +218,5 @@ See [ADR 0001](./0001-record-architecture-decisions.md) for the rationale.
 - [Wire the default-off registered Codex Brain owner](0144-default-off-registered-codex-brain-owner.md) — Windows x64 native dispatch groundwork for #2173.
 
 - [Keep session erasure evidence outside recoverable workspaces](0145-session-erasure-custody.md) — Proposed local key custody, migration and record retirement for #2173.
+
+- [Bounded fresh-session continuation for orchestrated tasks](0146-bounded-fresh-session-continuation.md) — Proposed opt-in fresh-conversation rotation, bounded handover contract, and predecessor fencing for #3509.
