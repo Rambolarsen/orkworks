@@ -103,8 +103,9 @@ export default function NewSessionDialog({
       .map(([harnessId]) => harnessId),
   ]), [detectionStatuses]);
   const selectable = useMemo(
-    () => detectedSelectableHarnesses(harnesses, detectedHarnessIds),
-    [detectedHarnessIds, harnessesKey],
+    () => detectedSelectableHarnesses(harnesses, detectedHarnessIds)
+      .filter((harness) => !continuationSeed || harness.id !== "generic-shell"),
+    [detectedHarnessIds, harnessesKey, continuationSeed],
   );
   const [draft, setDraft] = useState(() => resolveInitialDraft(harnesses, continuationSeed));
   const [initialPrompt, setInitialPrompt] = useState(() => continuationSeed?.handoverText ?? "");
@@ -295,7 +296,9 @@ export default function NewSessionDialog({
     ? `${images.length} of ${IMAGE_LIMITS.count} images · ${formatImageBytes(imageBytes)} / ${IMAGE_LIMITS.totalMiB} MiB`
     : `Up to ${IMAGE_LIMITS.count} images · ${IMAGE_LIMITS.totalMiB} MiB total`;
   const handoverValidation = continuationSeed ? validateContinuationHandover(initialPrompt) : null;
+  const continuationShellBlocked = Boolean(continuationSeed) && (!draft.harnessId || draft.harnessId === "generic-shell");
   const canConfirm = !confirmBusy && !imageBusy && !imageUnsupported
+    && !continuationShellBlocked
     && (!handoverValidation || handoverValidation.valid)
     && (!requiresAcknowledgment || acknowledged)
     && !restoredModelUnavailable && !restoredEffortUnavailable
@@ -838,6 +841,7 @@ export default function NewSessionDialog({
           </div>
 
           <footer className="new-session-footer">
+            {continuationShellBlocked && <p className="new-session-launch-error" role="alert">Select a coding tool (not Shell) to continue with a handover.</p>}
             {handoverValidation?.error && <p className="new-session-launch-error" role="alert" data-continuation-handover-error>{handoverValidation.error}</p>}
             {launchError && <p className="new-session-launch-error" role="alert">{launchError}</p>}
             {recoveryUnavailable && <div className="new-session-draft-recovery">

@@ -7,6 +7,7 @@ import {
   buildOrdinaryContinuationDraft,
   computeHandoverDigest,
   frameUntrustedContinuationHandover,
+  ordinaryContinuationBlockReason,
   validateContinuationHandover,
 } from "../src/ordinaryContinuation.ts";
 import type { SessionInfo } from "../src/api.ts";
@@ -120,5 +121,30 @@ test("Electron normalizeContinuationLineage forwards valid lineage and rejects i
   assert.throws(
     () => normalizeContinuationLineage({ continuationLineage: { ...valid, handoverDigest: "short" } }),
     /handover digest/i,
+  );
+});
+
+test("ordinaryContinuationBlockReason blocks managed worktrees, bound worktrees, and plain Shell", () => {
+  assert.equal(ordinaryContinuationBlockReason(makeSession()), null);
+  assert.match(
+    ordinaryContinuationBlockReason(makeSession({ harnessId: "generic-shell" })) ?? "",
+    /Shell/i,
+  );
+  assert.match(
+    ordinaryContinuationBlockReason(makeSession({
+      managedWorktree: {
+        root: "/tmp/wt",
+        branch: "orkworks/test",
+        baseRef: "main",
+        cleanupStatus: "active",
+      },
+    })) ?? "",
+    /managed-worktree/i,
+  );
+  assert.match(
+    ordinaryContinuationBlockReason(makeSession({
+      worktreeBinding: { root: "/repo/sibling-wt", commonDir: "/repo/.git" },
+    })) ?? "",
+    /worktree-bound/i,
   );
 });

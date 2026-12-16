@@ -8789,6 +8789,16 @@ async fn admit_new_session(
         .clone();
     let mut resolved_launch =
         resolve_create_session_launch(&state, &registry, &req, cwd.clone()).await?;
+    if req.continuation_lineage.is_some()
+        && matches!(
+            resolved_launch.session_harness_id.as_deref(),
+            None | Some("generic-shell")
+        )
+    {
+        return Err(SessionError::BadRequest(
+            "Continuation handovers require a coding tool harness, not a plain shell.",
+        ));
+    }
     let session_harness = resolved_launch
         .session_harness_id
         .as_deref()

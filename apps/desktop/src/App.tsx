@@ -25,7 +25,7 @@ import {
 import { VOCAB } from "./labels";
 import { pushToast } from "./feedback";
 import { activeNewSessionHarnesses } from "./newSessionDialogState";
-import { buildOrdinaryContinuationDraft, type OrdinaryContinuationDraft } from "./ordinaryContinuation";
+import { buildOrdinaryContinuationDraft, ordinaryContinuationBlockReason, type OrdinaryContinuationDraft } from "./ordinaryContinuation";
 import { createCreationDraftRecovery } from "./creationDraftRecovery";
 import {
   type SessionAction,
@@ -519,7 +519,7 @@ function App() {
   }, [workspaceSessionController, requestShellCommand]);
 
   const handleContinueInFreshSession = useCallback((session: SessionInfo) => {
-    if (!workspaceSessionController.isAdmissionEnabled() || session.managedWorktree) return;
+    if (!workspaceSessionController.isAdmissionEnabled() || ordinaryContinuationBlockReason(session)) return;
     composerIntent.current += 1;
     setContinuationSeed(buildOrdinaryContinuationDraft(session));
     setNewSessionOpen(true);

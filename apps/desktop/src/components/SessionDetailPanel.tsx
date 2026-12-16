@@ -29,6 +29,7 @@ import {
 } from "../labels";
 import { pushToast } from "../feedback";
 import { useSessionDetailActions } from "../useSessionDetailActions";
+import { ordinaryContinuationBlockReason } from "../ordinaryContinuation";
 import {
   activityLabel,
   attentionBadgeText,
@@ -365,19 +366,20 @@ function SessionDetailPanel({ sessions, visibleSessionId, captureSelectionId, ha
               <span className="session-menu-description">Recent session checkpoints · {activityText}</span></span>
             <ChevronRight size={14} aria-hidden="true" />
           </button>
-          {onContinueInFreshSession && (
-            <button type="button" className="session-menu-item" data-continue-fresh-session
-              disabled={!actionsEnabled || !!managedWorktree}
-              title={managedWorktree
-                ? "Not yet supported for managed-worktree sessions. Open the worktree as a workspace or use Resume."
-                : "Start a fresh session with a compact editable handover from this session"}
-              onClick={() => onContinueInFreshSession(active)}>
-              <span className="session-menu-icon"><History size={16} aria-hidden="true" /></span>
-              <span className="session-menu-text"><span className="session-menu-label">Continue in fresh session</span>
-                <span className="session-menu-description">{managedWorktree ? "Unavailable for managed-worktree sessions" : "Open Start with a compact handover (≤ 8 KiB)"}</span></span>
-              <ChevronRight size={14} aria-hidden="true" />
-            </button>
-          )}
+          {onContinueInFreshSession && (() => {
+            const blockReason = ordinaryContinuationBlockReason(active);
+            return (
+              <button type="button" className="session-menu-item" data-continue-fresh-session
+                disabled={!actionsEnabled || !!blockReason}
+                title={blockReason || "Start a fresh session with a compact editable handover from this session"}
+                onClick={() => onContinueInFreshSession(active)}>
+                <span className="session-menu-icon"><History size={16} aria-hidden="true" /></span>
+                <span className="session-menu-text"><span className="session-menu-label">Continue in fresh session</span>
+                  <span className="session-menu-description">{blockReason ? "Unavailable for this session" : "Open Start with a compact handover (≤ 8 KiB)"}</span></span>
+                <ChevronRight size={14} aria-hidden="true" />
+              </button>
+            );
+          })()}
         </nav>
       )}
       {!showingActivity && active.enrichment && active.enrichment.state !== "ready" && (

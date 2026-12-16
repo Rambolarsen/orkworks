@@ -641,6 +641,9 @@ pub(crate) async fn create_session(
         if lineage.validate().is_err() {
             return axum::http::StatusCode::BAD_REQUEST.into_response();
         }
+        if req.harness_id.as_deref() == Some("generic-shell") {
+            return axum::http::StatusCode::BAD_REQUEST.into_response();
+        }
         if req
             .initial_prompt
             .as_ref()
@@ -10202,7 +10205,7 @@ mod tests {
             State(state.clone()),
             HeaderMap::new(),
             Json(CreateSessionRequest {
-                harness_id: Some("generic-shell".into()),
+                harness_id: Some("codex".into()),
                 initial_prompt: Some("Task: continue ordinary work".into()),
                 continuation_lineage: Some(lineage.clone()),
                 ..Default::default()
@@ -10313,11 +10316,30 @@ mod tests {
         .into_response();
         assert_eq!(bad_digest.status(), axum::http::StatusCode::BAD_REQUEST);
 
+        let shell_target = create_session(
+            State(state.clone()),
+            HeaderMap::new(),
+            Json(CreateSessionRequest {
+                harness_id: Some("generic-shell".into()),
+                initial_prompt: Some("Task: never run in shell".into()),
+                continuation_lineage: Some(metadata::ContinuationLineage {
+                    lineage_id: "lin-1".into(),
+                    predecessor_session_id: "sess-0".into(),
+                    continuation_index: 1,
+                    handover_digest: "d".repeat(64),
+                }),
+                ..Default::default()
+            }),
+        )
+        .await
+        .into_response();
+        assert_eq!(shell_target.status(), axum::http::StatusCode::BAD_REQUEST);
+
         let oversized_handover = create_session(
             State(state),
             HeaderMap::new(),
             Json(CreateSessionRequest {
-                harness_id: Some("generic-shell".into()),
+                harness_id: Some("codex".into()),
                 initial_prompt: Some(
                     "x".repeat(metadata::MAX_CONTINUATION_INITIAL_PROMPT_BYTES + 1),
                 ),

@@ -46,6 +46,20 @@ export async function computeHandoverDigest(handoverText: string): Promise<strin
     .join("");
 }
 
+export function ordinaryContinuationBlockReason(session: SessionInfo): string | null {
+  if (session.managedWorktree) {
+    return "Unavailable for managed-worktree sessions. Open the worktree as a workspace or use Resume.";
+  }
+  if (session.worktreeBinding?.root) {
+    return "Unavailable for worktree-bound sessions. Open the bound worktree as a workspace or use Resume.";
+  }
+  const tool = session.harnessId ?? session.harness;
+  if (tool === "generic-shell") {
+    return "Unavailable for plain Shell sessions because handovers are only delivered to coding tools.";
+  }
+  return null;
+}
+
 export function buildOrdinaryContinuationDraft(session: SessionInfo): OrdinaryContinuationDraft {
   const lineageId = session.continuationLineage?.lineageId ?? session.id;
   const continuationIndex = (session.continuationLineage?.continuationIndex ?? 0) + 1;
