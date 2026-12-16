@@ -308,6 +308,16 @@ impl ResearchReportV2 {
                 self.report_version
             )));
         }
+        validate_report_body(ReportBodyView {
+            question_ids: &self.question_ids,
+            expected_question_ids: None,
+            evidence_references: &self.evidence_references,
+            findings: &self.findings,
+            uncertainties: &self.uncertainties,
+            blockers: &self.blockers,
+            recommendations: &self.recommendations,
+            limitations: &self.limitations,
+        })?;
         validate_digest(&self.content_digest, "contentDigest")?;
         let expected = self.compute_content_digest()?;
         if self.content_digest != expected {
@@ -600,116 +610,138 @@ impl ReportStreamV2State {
 
     fn validate_draft(&self, draft: &ResearchReportV2Draft) -> Result<(), ProvenanceError> {
         validate_id(&draft.report_id, "reportId")?;
-        validate_sorted_unique_ids(&draft.question_ids, 1, MAX_QUESTIONS, "questionIds")?;
-        if draft.question_ids != self.assigned_question_ids {
+        validate_report_body(ReportBodyView {
+            question_ids: &draft.question_ids,
+            expected_question_ids: Some(&self.assigned_question_ids),
+            evidence_references: &draft.evidence_references,
+            findings: &draft.findings,
+            uncertainties: &draft.uncertainties,
+            blockers: &draft.blockers,
+            recommendations: &draft.recommendations,
+            limitations: &draft.limitations,
+        })
+    }
+}
+
+struct ReportBodyView<'a> {
+    question_ids: &'a [String],
+    expected_question_ids: Option<&'a [String]>,
+    evidence_references: &'a [ReportEvidenceReference],
+    findings: &'a [ReportFinding],
+    uncertainties: &'a [String],
+    blockers: &'a [String],
+    recommendations: &'a [String],
+    limitations: &'a [String],
+}
+
+fn validate_report_body(body: ReportBodyView<'_>) -> Result<(), ProvenanceError> {
+    validate_sorted_unique_ids(body.question_ids, 1, MAX_QUESTIONS, "questionIds")?;
+    if let Some(assigned) = body.expected_question_ids {
+        if body.question_ids != assigned {
             return Err(ProvenanceError::InvalidInput(
                 "report questionIds must match assigned task questions".into(),
             ));
         }
+    }
 
-        if draft.evidence_references.len() > MAX_EVIDENCE_REFS {
-            return Err(ProvenanceError::InvalidInput(format!(
-                "evidenceReferences exceeds {MAX_EVIDENCE_REFS}"
-            )));
-        }
-        let mut ref_ids = BTreeSet::new();
-        let mut prev_ref_id: Option<&str> = None;
-        for reference in &draft.evidence_references {
-            reference.validate()?;
-            let id = reference.id();
-            if prev_ref_id.is_some_and(|prev| prev >= id) || !ref_ids.insert(id) {
-                return Err(ProvenanceError::InvalidInput(
-                    "evidenceReferences must be sorted and unique by id".into(),
-                ));
-            }
-            prev_ref_id = Some(id);
-        }
-
-        if draft.findings.len() > MAX_FINDINGS {
-            return Err(ProvenanceError::InvalidInput(format!(
-                "findings exceeds {MAX_FINDINGS}"
-            )));
-        }
-        let question_set: BTreeSet<&str> = self
-            .assigned_question_ids
-            .iter()
-            .map(String::as_str)
-            .collect();
-        for finding in &draft.findings {
-            validate_sorted_unique_ids(
-                &finding.question_ids,
-                1,
-                MAX_QUESTIONS,
-                "finding.questionIds",
-            )?;
-            if !finding
-                .question_ids
-                .iter()
-                .all(|q| question_set.contains(q.as_str()))
-            {
-                return Err(ProvenanceError::InvalidInput(
-                    "finding references unassigned questionId".into(),
-                ));
-            }
-            validate_text(&finding.answer, 1, MAX_TEXT_BYTES, "finding.answer")?;
-            validate_sorted_unique_ids(
-                &finding.evidence_reference_ids,
-                0,
-                MAX_EVIDENCE_REFS,
-                "finding.evidenceReferenceIds",
-            )?;
-            if !finding
-                .evidence_reference_ids
-                .iter()
-                .all(|r| ref_ids.contains(r.as_str()))
-            {
-                return Err(ProvenanceError::InvalidInput(
-                    "finding references undeclared evidenceReferenceId".into(),
-                ));
-            }
-            if finding.classification == FindingClassification::Established
-                && finding.evidence_reference_ids.is_empty()
-            {
-                return Err(ProvenanceError::InvalidInput(
-                    "established finding requires at least one evidence reference".into(),
-                ));
-            }
-            let finding_bytes = canonical_json_bytes(finding).map_err(|err| {
-                ProvenanceError::InvalidInput(format!("canonical JSON error: {err:?}"))
-            })?;
-            if finding_bytes.len() > MAX_FINDING_BYTES {
-                return Err(ProvenanceError::Oversize {
-                    actual: finding_bytes.len(),
-                    limit: MAX_FINDING_BYTES,
-                });
-            }
-        }
-
-        for (field, items) in [
-            ("uncertainties", &draft.uncertainties),
-            ("blockers", &draft.blockers),
-            ("recommendations", &draft.recommendations),
-            ("limitations", &draft.limitations),
-        ] {
-            if items.len() > MAX_AGGREGATE_TEXT_ITEMS {
-                return Err(ProvenanceError::InvalidInput(format!(
-                    "{field} exceeds {MAX_AGGREGATE_TEXT_ITEMS}"
-                )));
-            }
-            for item in items {
-                validate_text(item, 1, MAX_TEXT_BYTES, field)?;
-            }
-        }
-        if draft.uncertainties.len() + draft.blockers.len() > MAX_AGGREGATE_TEXT_ITEMS
-            || draft.recommendations.len() + draft.limitations.len() > MAX_AGGREGATE_TEXT_ITEMS
-        {
+    if body.evidence_references.len() > MAX_EVIDENCE_REFS {
+        return Err(ProvenanceError::InvalidInput(format!(
+            "evidenceReferences exceeds {MAX_EVIDENCE_REFS}"
+        )));
+    }
+    let mut ref_ids = BTreeSet::new();
+    let mut prev_ref_id: Option<&str> = None;
+    for reference in body.evidence_references {
+        reference.validate()?;
+        let id = reference.id();
+        if prev_ref_id.is_some_and(|prev| prev >= id) || !ref_ids.insert(id) {
             return Err(ProvenanceError::InvalidInput(
-                "report aggregate text count exceeds 16".into(),
+                "evidenceReferences must be sorted and unique by id".into(),
             ));
         }
-
-        Ok(())
+        prev_ref_id = Some(id);
     }
+
+    if body.findings.len() > MAX_FINDINGS {
+        return Err(ProvenanceError::InvalidInput(format!(
+            "findings exceeds {MAX_FINDINGS}"
+        )));
+    }
+    let question_set: BTreeSet<&str> = body.question_ids.iter().map(String::as_str).collect();
+    for finding in body.findings {
+        validate_sorted_unique_ids(
+            &finding.question_ids,
+            1,
+            MAX_QUESTIONS,
+            "finding.questionIds",
+        )?;
+        if !finding
+            .question_ids
+            .iter()
+            .all(|q| question_set.contains(q.as_str()))
+        {
+            return Err(ProvenanceError::InvalidInput(
+                "finding references unassigned questionId".into(),
+            ));
+        }
+        validate_text(&finding.answer, 1, MAX_TEXT_BYTES, "finding.answer")?;
+        validate_sorted_unique_ids(
+            &finding.evidence_reference_ids,
+            0,
+            MAX_EVIDENCE_REFS,
+            "finding.evidenceReferenceIds",
+        )?;
+        if !finding
+            .evidence_reference_ids
+            .iter()
+            .all(|r| ref_ids.contains(r.as_str()))
+        {
+            return Err(ProvenanceError::InvalidInput(
+                "finding references undeclared evidenceReferenceId".into(),
+            ));
+        }
+        if finding.classification == FindingClassification::Established
+            && finding.evidence_reference_ids.is_empty()
+        {
+            return Err(ProvenanceError::InvalidInput(
+                "established finding requires at least one evidence reference".into(),
+            ));
+        }
+        let finding_bytes = canonical_json_bytes(finding).map_err(|err| {
+            ProvenanceError::InvalidInput(format!("canonical JSON error: {err:?}"))
+        })?;
+        if finding_bytes.len() > MAX_FINDING_BYTES {
+            return Err(ProvenanceError::Oversize {
+                actual: finding_bytes.len(),
+                limit: MAX_FINDING_BYTES,
+            });
+        }
+    }
+
+    for (field, items) in [
+        ("uncertainties", body.uncertainties),
+        ("blockers", body.blockers),
+        ("recommendations", body.recommendations),
+        ("limitations", body.limitations),
+    ] {
+        if items.len() > MAX_AGGREGATE_TEXT_ITEMS {
+            return Err(ProvenanceError::InvalidInput(format!(
+                "{field} exceeds {MAX_AGGREGATE_TEXT_ITEMS}"
+            )));
+        }
+        for item in items {
+            validate_text(item, 1, MAX_TEXT_BYTES, field)?;
+        }
+    }
+    if body.uncertainties.len() + body.blockers.len() > MAX_AGGREGATE_TEXT_ITEMS
+        || body.recommendations.len() + body.limitations.len() > MAX_AGGREGATE_TEXT_ITEMS
+    {
+        return Err(ProvenanceError::InvalidInput(
+            "report aggregate text count exceeds 16".into(),
+        ));
+    }
+
+    Ok(())
 }
 
 fn validate_sorted_unique_ids(

@@ -1273,7 +1273,7 @@ fn v2_report_url_evidence_reuses_strict_v1_uri_and_utc_timestamp_grammar() {
         retrieved_at: "2026-12-16T12:00:00Z".into(),
         excerpt_digest: hex64('b'),
     }];
-    assert!(stream
+    let good_receipt = stream
         .submit_child_report(
             &fence,
             &slot0,
@@ -1282,5 +1282,32 @@ fn v2_report_url_evidence_reuses_strict_v1_uri_and_utc_timestamp_grammar() {
             None,
             &good_draft,
         )
-        .is_ok());
+        .expect("valid URL and UTC timestamp succeed");
+
+    // Deserialized v2 report with recomputed digest but violated body invariants must be rejected
+    // by ReportEvidenceSourceV2::from_report (established without evidence, duplicate questionIds).
+    let mut unbacked = good_receipt.report.clone();
+    unbacked.findings[0].evidence_reference_ids.clear();
+    let mut unbacked_val = serde_json::to_value(&unbacked).unwrap();
+    unbacked_val
+        .as_object_mut()
+        .unwrap()
+        .remove("contentDigest");
+    let (recomputed, _) = domain_digest(RESEARCH_REPORT_V2_DOMAIN, &unbacked_val).unwrap();
+    unbacked.content_digest = recomputed;
+    assert!(matches!(
+        super::report_stream::ReportEvidenceSourceV2::from_report(&sample_stream_key(), &unbacked),
+        Err(ProvenanceError::InvalidInput(_))
+    ));
+
+    let mut dup_q = good_receipt.report;
+    dup_q.question_ids = vec!["q1".into(), "q1".into()];
+    let mut dup_val = serde_json::to_value(&dup_q).unwrap();
+    dup_val.as_object_mut().unwrap().remove("contentDigest");
+    let (recomputed_dup, _) = domain_digest(RESEARCH_REPORT_V2_DOMAIN, &dup_val).unwrap();
+    dup_q.content_digest = recomputed_dup;
+    assert!(matches!(
+        super::report_stream::ReportEvidenceSourceV2::from_report(&sample_stream_key(), &dup_q),
+        Err(ProvenanceError::InvalidInput(_))
+    ));
 }
