@@ -190,22 +190,71 @@ class ClaudeHookDiagnosticsTests(unittest.TestCase):
             self.assertEqual(outcome, {"event": "Stop", "stage": "ok", "exitCode": 0, "stderrPresent": False})
 
     def test_timeout_is_classified_without_leaking_output(self):
-        with patch.object(
-            self.module.subprocess,
-            "run",
-            side_effect=self.module.subprocess.TimeoutExpired(["/bin/bash"], 1),
-        ):
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp) / "orphan-wrote.txt"
+            hook_entry = {
+                "type": "command",
+                "command": f"(sleep 0.35; echo leaked > '{marker}') & sleep 10",
+            }
+            outcome = self.module.probe_hook(hook_entry, event="UserPromptSubmit", timeout=0.15)
+            self.assertEqual(outcome, {
+                "event": "UserPromptSubmit",
+                "stage": "timeout",
+                "exitCode": None,
+                "stderrPresent": False,
+            })
+            import time
+            time.sleep(0.45)
+            self.assertFalse(marker.exists(), "timed-out probe left descendant process alive")
+
+    def test_relative_hook_path_resolves_against_selected_workspace(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp) / "other-workspace"
+            scripts_dir = workspace / "scripts"
+            scripts_dir.mkdir(parents=True)
+            ok_script = scripts_dir / "ok.sh"
+            ok_script.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            ok_script.chmod(ok_script.stat().st_mode | stat.S_IXUSR)
+
             outcome = self.module.probe_hook(
-                {"type": "command", "command": "/bin/bash", "args": ["-c", "sleep 10"]},
+                {"type": "command", "command": "/bin/bash", "args": ["scripts/ok.sh"]},
                 event="UserPromptSubmit",
-                timeout=1,
+                timeout=5,
+                workspace_root=workspace,
             )
-        self.assertEqual(outcome, {
-            "event": "UserPromptSubmit",
-            "stage": "timeout",
-            "exitCode": None,
-            "stderrPresent": False,
-        })
+            self.assertEqual(outcome, {"event": "UserPromptSubmit", "stage": "ok", "exitCode": 0, "stderrPresent": False})
+
+    def test_command_string_preserves_shell_builtins_and_env_assignments(self):
+        for cmd in ("command true", "HOOK_DIAG_FLAG=1 true"):
+            with self.subTest(cmd=cmd):
+                outcome = self.module.probe_hook(
+                    {"type": "command", "command": cmd},
+                    event="UserPromptSubmit",
+                    timeout=5,
+                )
+                self.assertEqual(outcome, {"event": "UserPromptSubmit", "stage": "ok", "exitCode": 0, "stderrPresent": False})
+
+    def test_non_utf8_stderr_bytes_do_not_crash_probe(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "binary-stderr.sh"
+            script.write_text(
+                "#!/usr/bin/env bash\n"
+                "printf '\\377\\376' >&2\n"
+                "exit 3\n",
+                encoding="utf-8",
+            )
+            script.chmod(script.stat().st_mode | stat.S_IXUSR)
+            outcome = self.module.probe_hook(
+                {"type": "command", "command": "/bin/bash", "args": [str(script)]},
+                event="UserPromptSubmit",
+                timeout=5,
+            )
+            self.assertEqual(outcome, {
+                "event": "UserPromptSubmit",
+                "stage": "processing",
+                "exitCode": 3,
+                "stderrPresent": True,
+            })
 
     def test_cli_outputs_bounded_json(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -9,7 +9,7 @@ processing failures while retaining only event, owner, stage, and exit metadata.
 import argparse
 import json
 import os
-import shlex
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -52,16 +52,13 @@ def _build_argv(hook_entry):
     args = hook_entry.get("args")
     if isinstance(args, list) and all(isinstance(item, str) for item in args):
         return [command, *args]
-    if any(ch in command for ch in ("$", "|", ";", "&", ">", "<", "`")):
-        return ["/bin/sh", "-c", command]
-    try:
-        tokens = shlex.split(command)
-    except ValueError:
-        return None
-    return tokens or None
+    shell = hook_entry.get("shell")
+    if isinstance(shell, str) and shell.strip().lower() in ("bash", "/bin/bash"):
+        return ["bash", "-c", command]
+    return ["/bin/sh", "-c", command]
 
 
-def _missing_script_for_shell(argv):
+def _missing_script_for_shell(argv, workspace_root=None):
     if len(argv) < 2:
         return False
     program_name = Path(argv[0]).name.lower()
@@ -75,50 +72,78 @@ def _missing_script_for_shell(argv):
         if "$" in token or "%" in token:
             return False
         candidate = Path(token)
+        if not candidate.is_absolute() and workspace_root is not None:
+            candidate = Path(workspace_root) / candidate
         return not candidate.exists()
     return False
+
+
+def _terminate_process_group(proc):
+    if os.name == "posix":
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+            return
+        except ProcessLookupError:
+            return
+        except OSError:
+            pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
 
 
 def probe_hook(hook_entry, *, event, timeout=5, workspace_root=None):
     argv = _build_argv(hook_entry)
     if not argv:
         return {"event": event, "stage": "pre-startup", "exitCode": 127, "stderrPresent": False}
-    if _missing_script_for_shell(argv):
+    if _missing_script_for_shell(argv, workspace_root):
         return {"event": event, "stage": "pre-startup", "exitCode": 127, "stderrPresent": False}
 
     synthetic_payload = json.dumps(
         {"hook_event_name": event, "session_id": "synthetic-diagnostic-session"},
         separators=(",", ":"),
-    )
+    ).encode("utf-8")
+    cwd = str(workspace_root) if workspace_root is not None else None
+    popen_kwargs = {
+        "stdin": subprocess.PIPE,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "env": _clean_probe_env(workspace_root),
+        "cwd": cwd,
+    }
+    if os.name == "posix":
+        popen_kwargs["start_new_session"] = True
     try:
-        result = subprocess.run(
-            argv,
-            input=synthetic_payload,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            env=_clean_probe_env(workspace_root),
-        )
+        proc = subprocess.Popen(argv, **popen_kwargs)
     except FileNotFoundError:
         return {"event": event, "stage": "pre-startup", "exitCode": 127, "stderrPresent": False}
     except PermissionError:
         return {"event": event, "stage": "pre-startup", "exitCode": 126, "stderrPresent": False}
-    except subprocess.TimeoutExpired:
-        return {"event": event, "stage": "timeout", "exitCode": None, "stderrPresent": False}
     except OSError:
         return {"event": event, "stage": "pre-startup", "exitCode": 126, "stderrPresent": False}
 
-    stderr_present = bool(result.stderr.strip())
-    if result.returncode == 0:
+    try:
+        _stdout_bytes, stderr_bytes = proc.communicate(input=synthetic_payload, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _terminate_process_group(proc)
+        try:
+            proc.communicate(timeout=2)
+        except Exception:
+            pass
+        return {"event": event, "stage": "timeout", "exitCode": None, "stderrPresent": False}
+
+    stderr_present = bool((stderr_bytes or b"").strip())
+    if proc.returncode == 0:
         stage = "ok"
-    elif result.returncode in (126, 127):
+    elif proc.returncode in (126, 127):
         stage = "pre-startup"
     else:
         stage = "processing"
     return {
         "event": event,
         "stage": stage,
-        "exitCode": result.returncode,
+        "exitCode": proc.returncode,
         "stderrPresent": stderr_present,
     }
 
