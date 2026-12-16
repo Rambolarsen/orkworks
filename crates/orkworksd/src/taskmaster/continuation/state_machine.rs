@@ -153,6 +153,9 @@ pub(crate) struct ContinuationMachine {
     state: ContinuationSlotState,
     current_index: u8,
     sessions: Vec<SlotRuntimeSession>,
+    /// Append-only audit history of all immutable handovers ever committed (including
+    /// any later cancelled, superseded on exact resume, or retained after plan revocation);
+    /// `pending_handover` holds the sole handover eligible for the next reservation.
     committed_handovers: Vec<ContinuationHandoverV1>,
     pending_handover: Option<ContinuationHandoverV1>,
     pending_reservation: Option<SuccessorReservation>,
@@ -299,6 +302,11 @@ impl ContinuationMachine {
         child_session_id: &str,
         launch_generation: u64,
     ) -> Result<u8, ContinuationError> {
+        if matches!(self.state, ContinuationSlotState::Blocked(_)) {
+            return Err(ContinuationError::Unauthorized(
+                "continuation slot is blocked; producer capabilities inactive",
+            ));
+        }
         let active = self.active_session();
         if active.child_session_id != child_session_id {
             return Err(ContinuationError::Unauthorized(
@@ -405,9 +413,15 @@ impl ContinuationMachine {
             continuation_id: None,
         };
 
+        let already_quiesced = self.active_session().terminal_exit_observed
+            && !self.active_session().capabilities_active;
         self.committed_handovers.push(handover.clone());
         self.pending_handover = Some(handover);
-        self.state = ContinuationSlotState::HandoverCommitted;
+        self.state = if already_quiesced {
+            ContinuationSlotState::Quiescing
+        } else {
+            ContinuationSlotState::HandoverCommitted
+        };
         self.idempotency_store.insert(
             idem_key,
             StoredIdempotencyEntry {
@@ -797,6 +811,16 @@ impl ContinuationMachine {
         child_session_id: &str,
         sidecar_generation: u64,
     ) -> Result<&SlotRuntimeSession, ContinuationError> {
+        if let ContinuationSlotState::Blocked(reason) = self.state {
+            return match reason {
+                BlockReason::PlanRevokedOrCancelled => {
+                    Err(ContinuationError::PlanRevokedOrCancelled)
+                }
+                _ => Err(ContinuationError::Conflict(
+                    "cannot resume while continuation slot is blocked",
+                )),
+            };
+        }
         let Some(pos) = self
             .sessions
             .iter()

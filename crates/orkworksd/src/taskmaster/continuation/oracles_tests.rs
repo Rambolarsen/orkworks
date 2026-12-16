@@ -1228,3 +1228,104 @@ fn attach_successor_child_blocks_if_plan_revoked_after_reservation() {
     assert_eq!(machine.current_index(), 0);
     assert_eq!(machine.occupied_capacity_slots(), 1);
 }
+
+#[test]
+fn authorize_exact_resume_rejected_when_blocked_by_plan_revocation_or_capacity() {
+    let policy = ContinuationPolicy {
+        enabled: true,
+        mode: ContinuationMode::ManualOnly,
+        max_continuations: 2,
+    };
+    let mut machine = ContinuationMachine::new(
+        sample_identity(),
+        policy,
+        None,
+        None,
+        "cont-0".into(),
+        "child-0".into(),
+        1,
+    )
+    .unwrap();
+    let mut ctx = sample_ctx();
+    let env = orchestrated_envelope("ho-block-resume", "child-0", 0, 1, "Next");
+    machine
+        .request_continuation(
+            &ContinuationCaller::Child {
+                child_session_id: "child-0".into(),
+                launch_generation: 1,
+                expected_task_version: 7,
+            },
+            &env,
+            &ctx,
+        )
+        .unwrap();
+    machine.observe_predecessor_exit("child-0").unwrap();
+
+    // Plan revoked before reserve_successor -> Blocked(PlanRevokedOrCancelled) with resume_forbidden still false.
+    ctx.plan_grant_active = false;
+    assert_eq!(
+        machine.reserve_successor(1, ReserveTrigger::ManualQuiescenceAck, "cont-1", &ctx),
+        Err(ContinuationError::PlanRevokedOrCancelled)
+    );
+    assert_eq!(
+        machine.state(),
+        ContinuationSlotState::Blocked(BlockReason::PlanRevokedOrCancelled)
+    );
+
+    // Exact resume MUST be rejected without mutating launch_generation or restoring capabilities.
+    assert_eq!(
+        machine.authorize_exact_resume("child-0", 1),
+        Err(ContinuationError::PlanRevokedOrCancelled)
+    );
+    assert_eq!(machine.active_session().launch_generation, 1);
+    assert!(!machine.active_session().capabilities_active);
+    assert!(matches!(
+        machine.submit_research_report("child-0", 1, "late-blocked-report"),
+        Err(ContinuationError::Unauthorized(_))
+    ));
+}
+
+#[test]
+fn user_ui_continuation_after_terminal_exit_transitions_directly_to_quiescing() {
+    let policy = ContinuationPolicy {
+        enabled: true,
+        mode: ContinuationMode::ManualOnly,
+        max_continuations: 2,
+    };
+    let mut machine = ContinuationMachine::new(
+        sample_identity(),
+        policy,
+        None,
+        None,
+        "cont-0".into(),
+        "child-0".into(),
+        1,
+    )
+    .unwrap();
+    let ctx = sample_ctx();
+
+    // Child exits normally before user decides to continue via UI.
+    machine.observe_predecessor_exit("child-0").unwrap();
+    assert_eq!(machine.state(), ContinuationSlotState::Active);
+
+    // User initiates continuation via UI after exit -> transitions directly to Quiescing.
+    let env = orchestrated_envelope("ho-ui-after-exit", "child-0", 0, 1, "Continue after exit");
+    let receipt = machine
+        .request_continuation(
+            &ContinuationCaller::UserUi {
+                expected_task_version: 7,
+            },
+            &env,
+            &ctx,
+        )
+        .unwrap();
+    assert_eq!(receipt.handover_id, "ho-ui-after-exit");
+    assert_eq!(machine.state(), ContinuationSlotState::Quiescing);
+
+    // Reservation succeeds immediately on user quiescence acknowledgement without duplicate exit.
+    let res_receipt = machine
+        .reserve_successor(1, ReserveTrigger::ManualQuiescenceAck, "cont-1", &ctx)
+        .unwrap();
+    assert_eq!(res_receipt.continuation_index, 1);
+    assert_eq!(machine.state(), ContinuationSlotState::SuccessorReserved);
+}
