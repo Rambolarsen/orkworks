@@ -256,6 +256,58 @@ class ClaudeHookDiagnosticsTests(unittest.TestCase):
                 "stderrPresent": True,
             })
 
+    def test_relative_workspace_argument_normalizes_claude_project_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            scripts_dir = repo / "scripts"
+            scripts_dir.mkdir(parents=True)
+            ok_script = scripts_dir / "ok.sh"
+            ok_script.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            ok_script.chmod(ok_script.stat().st_mode | stat.S_IXUSR)
+
+            previous_cwd = os.getcwd()
+            try:
+                os.chdir(root)
+                outcome = self.module.probe_hook(
+                    {"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/ok.sh\""},
+                    event="Stop",
+                    timeout=5,
+                    workspace_root="repo",
+                )
+            finally:
+                os.chdir(previous_cwd)
+            self.assertEqual(outcome, {"event": "Stop", "stage": "ok", "exitCode": 0, "stderrPresent": False})
+
+    def test_powershell_execution_policy_bypass_is_not_treated_as_script_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "report-harness-event.ps1"
+            script.write_text("exit 0\n", encoding="utf-8")
+            existing_argv = [
+                "powershell.exe", "-NoProfile", "-NonInteractive",
+                "-ExecutionPolicy", "Bypass", "-File", str(script),
+                "-Marker", "orkworks:harness-integration:v2:claude-code",
+            ]
+            missing_argv = [
+                "powershell.exe", "-NoProfile", "-NonInteractive",
+                "-ExecutionPolicy", "Bypass", "-File", str(Path(tmp) / "missing.ps1"),
+            ]
+            self.assertFalse(self.module._missing_script_for_shell(existing_argv))
+            self.assertTrue(self.module._missing_script_for_shell(missing_argv))
+
+    def test_timeout_preserves_stderr_presence(self):
+        outcome = self.module.probe_hook(
+            {"type": "command", "command": "printf 'hook failed\\n' >&2; sleep 10"},
+            event="UserPromptSubmit",
+            timeout=0.15,
+        )
+        self.assertEqual(outcome, {
+            "event": "UserPromptSubmit",
+            "stage": "timeout",
+            "exitCode": None,
+            "stderrPresent": True,
+        })
+
     def test_cli_outputs_bounded_json(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

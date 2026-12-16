@@ -64,8 +64,24 @@ def _missing_script_for_shell(argv, workspace_root=None):
     program_name = Path(argv[0]).name.lower()
     if program_name not in SHELL_NAMES:
         return False
+    if program_name in ("pwsh", "powershell", "powershell.exe"):
+        for index, token in enumerate(argv[1:], start=1):
+            lower = token.lower()
+            if lower in ("-command", "-encodedcommand", "-c"):
+                return False
+            if lower == "-file":
+                if index + 1 >= len(argv):
+                    return True
+                script_token = argv[index + 1]
+                if script_token == "-" or "$" in script_token or "%" in script_token:
+                    return False
+                candidate = Path(script_token)
+                if not candidate.is_absolute() and workspace_root is not None:
+                    candidate = Path(workspace_root) / candidate
+                return not candidate.exists()
+        return False
     for token in argv[1:]:
-        if token in ("-c", "-Command", "-EncodedCommand"):
+        if token == "-c":
             return False
         if token.startswith("-"):
             continue
@@ -94,22 +110,23 @@ def _terminate_process_group(proc):
 
 
 def probe_hook(hook_entry, *, event, timeout=5, workspace_root=None):
+    resolved_workspace = Path(workspace_root).resolve() if workspace_root is not None else None
     argv = _build_argv(hook_entry)
     if not argv:
         return {"event": event, "stage": "pre-startup", "exitCode": 127, "stderrPresent": False}
-    if _missing_script_for_shell(argv, workspace_root):
+    if _missing_script_for_shell(argv, resolved_workspace):
         return {"event": event, "stage": "pre-startup", "exitCode": 127, "stderrPresent": False}
 
     synthetic_payload = json.dumps(
         {"hook_event_name": event, "session_id": "synthetic-diagnostic-session"},
         separators=(",", ":"),
     ).encode("utf-8")
-    cwd = str(workspace_root) if workspace_root is not None else None
+    cwd = str(resolved_workspace) if resolved_workspace is not None else None
     popen_kwargs = {
         "stdin": subprocess.PIPE,
         "stdout": subprocess.PIPE,
         "stderr": subprocess.PIPE,
-        "env": _clean_probe_env(workspace_root),
+        "env": _clean_probe_env(resolved_workspace),
         "cwd": cwd,
     }
     if os.name == "posix":
@@ -125,13 +142,17 @@ def probe_hook(hook_entry, *, event, timeout=5, workspace_root=None):
 
     try:
         _stdout_bytes, stderr_bytes = proc.communicate(input=synthetic_payload, timeout=timeout)
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as exc:
+        stderr_chunks = [exc.stderr if isinstance(exc.stderr, bytes) else b""]
         _terminate_process_group(proc)
         try:
-            proc.communicate(timeout=2)
+            _tail_out, tail_err = proc.communicate(timeout=2)
+            if isinstance(tail_err, bytes):
+                stderr_chunks.append(tail_err)
         except Exception:
             pass
-        return {"event": event, "stage": "timeout", "exitCode": None, "stderrPresent": False}
+        stderr_present = bool(b"".join(stderr_chunks).strip())
+        return {"event": event, "stage": "timeout", "exitCode": None, "stderrPresent": stderr_present}
 
     stderr_present = bool((stderr_bytes or b"").strip())
     if proc.returncode == 0:
