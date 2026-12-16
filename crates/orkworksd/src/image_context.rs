@@ -253,13 +253,19 @@ async fn delivery(
 
 #[cfg(not(all(windows, target_arch = "x86_64")))]
 async fn macos_codex_delivery(command: &str) -> Option<ImageDelivery> {
+    use crate::harness::detect::{parse_version_token, probe_image_output};
+
     let tool = crate::harness::detect::probe_installed_tool(command)?;
-    let version = crate::harness::detect::probe_tool_version(&tool.executable).await?;
-    if crate::harness::detect::parse_version_token(&version)? < (0, 163, 0) {
+    let version = probe_image_output(&tool.executable, "--version").await?;
+    let parsed = [&version.stdout, &version.stderr]
+        .into_iter()
+        .filter_map(|stream| std::str::from_utf8(stream).ok())
+        .find_map(parse_version_token)?;
+    if parsed < (0, 163, 0) {
         return None;
     }
-    let help = crate::harness::detect::probe_tool_help(&tool.executable).await?;
-    has_codex_image_option(&help).then_some(ImageDelivery::NativeCodex)
+    let help = probe_image_output(&tool.executable, "--help").await?;
+    image_help_matches(&help, has_codex_image_option).then_some(ImageDelivery::NativeCodex)
 }
 
 #[cfg(not(all(windows, target_arch = "x86_64")))]
@@ -829,6 +835,37 @@ mod tests {
         assert!(delivery("codex", "/nonexistent/codex", None)
             .await
             .is_none());
+    }
+
+    #[tokio::test]
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    async fn macos_codex_image_delivery_uses_cold_probe_budget_and_tolerates_stderr_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("codex");
+        let write_script = |script: &str| {
+            std::fs::write(&bin, format!("#!/bin/sh\n{script}\n")).unwrap();
+            crate::test_support::make_test_executable(&bin);
+        };
+        let command = bin.to_str().unwrap();
+
+        // A cold CLI startup exceeding the legacy 3s probe timeout (but within the 6s image
+        // probe budget) with a benign stderr warning must still be admitted.
+        write_script(
+            "case \"$1\" in\n--version) sleep 3.5; printf 'WARNING: path alias exists\\n' >&2; printf 'codex-cli 0.177.4\\n';;\n--help) printf '  -i, --image <FILE>...\\n';;\n*) exit 2;;\nesac",
+        );
+        assert!(
+            delivery("codex", command, None).await.is_some(),
+            "cold >3s Codex version probe with stderr warning should succeed within 6s budget"
+        );
+
+        // Non-zero --version exit must be rejected.
+        write_script(
+            "case \"$1\" in\n--version) printf 'codex-cli 0.177.4\\n'; exit 1;;\n--help) printf '  -i, --image <FILE>...\\n';;\n*) exit 2;;\nesac",
+        );
+        assert!(
+            delivery("codex", command, None).await.is_none(),
+            "non-zero Codex --version exit must be rejected"
+        );
     }
 
     #[tokio::test]
