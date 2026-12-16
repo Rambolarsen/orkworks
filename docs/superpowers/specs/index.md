@@ -8,6 +8,8 @@ Dated design records; these do not establish current product behavior.
 
 ## Documents
 
+- [Continuation provenance for #742 report streams and #744 assignment evaluations](2026-12-16-continuation-provenance-contracts-design.md) — Proposed v2 #742 report stream keys, #744 result provenance, rotation superseding, predecessor fencing, v1 compatibility, and #745 descriptive continuationCount for #3532.
+
 - [Bounded fresh-session rotation for orchestrator parents](2026-12-16-orchestrator-parent-rotation-design.md) — Proposed explicit UI-authorized orchestrator-parent replacement, durable run-state and cursor handoff, permanent predecessor fencing, and 12 model-free verification oracles for #3534.
 
 - [Bounded fresh-session continuation for orchestrated tasks](2026-12-16-bounded-fresh-session-continuation-design.md) — Proposed opt-in fresh-conversation rotation, compact handover contract, quiescence gates, and model-free verification oracles for #3509.
