@@ -279,6 +279,75 @@ class MaintainerOverridePreflightTests(unittest.TestCase):
         self.assertEqual(parsed["reviewedSha"], HEAD_SHA)
         self.assertEqual(parsed["effort"], "low")
 
+    def test_docs_only_inside_product_dir_is_exempt_and_does_not_stale_review(self):
+        docs_in_product_pr = {**PR_BASE, "body": "## Summary\n- Update AGENTS.md\n"}
+        with patch.object(self.module.pr_check_evidence, "collect", return_value=make_snapshot(pr_meta=docs_in_product_pr)), \
+                patch.object(self.module.pr_check_evidence, "pr_metadata", side_effect=[docs_in_product_pr, docs_in_product_pr]), \
+                patch.object(self.module, "fetch_required_contexts", return_value={"state": "ok", "contexts": REQUIRED_CONTEXTS}), \
+                patch.object(self.module, "fetch_pr_files", return_value={"state": "ok", "files": ["apps/desktop/AGENTS.md", "crates/orkworksd/AGENTS.md"]}):
+            report = self.module.run_preflight("owner/repo", 42)
+        self.assertTrue(report["preflightSatisfied"])
+        self.assertFalse(report["codeReview"]["required"])
+        self.assertEqual(report["codeReview"]["state"], "exempt")
+
+        followup_pr = {**PR_BASE, "body": VALID_BODY.replace(HEAD_SHA, OLD_SHA)}
+        with patch.object(self.module.pr_check_evidence, "collect", return_value=make_snapshot(pr_meta=followup_pr)), \
+                patch.object(self.module.pr_check_evidence, "pr_metadata", side_effect=[followup_pr, followup_pr]), \
+                patch.object(self.module, "fetch_required_contexts", return_value={"state": "ok", "contexts": REQUIRED_CONTEXTS}), \
+                patch.object(self.module, "fetch_pr_files", return_value={"state": "ok", "files": ["apps/desktop/src/App.tsx", "apps/desktop/AGENTS.md"]}), \
+                patch.object(self.module, "fetch_compare", return_value={
+                    "state": "ok", "status": "ahead", "files": ["apps/desktop/AGENTS.md"], "truncated": False,
+                }):
+            followup_report = self.module.run_preflight("owner/repo", 42)
+        self.assertTrue(followup_report["preflightSatisfied"])
+        self.assertEqual(followup_report["codeReview"]["state"], "current-code-diff")
+
+    def test_rename_out_of_product_dir_preserves_previous_filename(self):
+        paginated_rename = [[{
+            "filename": "scripts/moved.ts",
+            "previous_filename": "apps/desktop/src/moved.ts",
+        }]]
+        with patch.object(
+            self.module.subprocess,
+            "run",
+            return_value=subprocess.CompletedProcess([], 0, json.dumps(paginated_rename), ""),
+        ):
+            files_res = self.module.fetch_pr_files("owner/repo", 42)
+        self.assertEqual(files_res["state"], "ok")
+        self.assertIn("apps/desktop/src/moved.ts", files_res["files"])
+        self.assertIn("scripts/moved.ts", files_res["files"])
+
+        compare_rename = {
+            "status": "ahead",
+            "files": [{"filename": "scripts/moved.ts", "previous_filename": "crates/orkworksd/src/moved.rs"}],
+        }
+        with patch.object(
+            self.module.subprocess,
+            "run",
+            return_value=subprocess.CompletedProcess([], 0, json.dumps(compare_rename), ""),
+        ):
+            cmp_res = self.module.fetch_compare("owner/repo", OLD_SHA, HEAD_SHA)
+        self.assertEqual(cmp_res["state"], "ok")
+        self.assertIn("crates/orkworksd/src/moved.rs", cmp_res["files"])
+
+    def test_linked_review_artifact_satisfies_code_review(self):
+        linked_pr = {
+            **PR_BASE,
+            "body": "## Summary\n- Code change\n\n## Code review\n- See [review comment](https://github.com/owner/repo/pull/42#issuecomment-999)\n",
+        }
+        artifact_text = f"Reviewed code head SHA: `{HEAD_SHA}`\nEffort: `low`\nFindings: None.\n"
+        with patch.object(self.module.pr_check_evidence, "collect", return_value=make_snapshot(pr_meta=linked_pr)), \
+                patch.object(self.module.pr_check_evidence, "pr_metadata", side_effect=[linked_pr, linked_pr]), \
+                patch.object(self.module, "fetch_required_contexts", return_value={"state": "ok", "contexts": REQUIRED_CONTEXTS}), \
+                patch.object(self.module, "fetch_pr_files", return_value={"state": "ok", "files": ["apps/desktop/src/App.tsx"]}), \
+                patch.object(self.module, "fetch_review_artifact", return_value={"state": "ok", "content": artifact_text}) as fetch_art:
+            report = self.module.run_preflight("owner/repo", 42)
+        self.assertTrue(report["preflightSatisfied"])
+        self.assertEqual(report["codeReview"]["state"], "current")
+        self.assertEqual(report["codeReview"]["reviewedSha"], HEAD_SHA)
+        self.assertEqual(report["codeReview"]["effort"], "low")
+        fetch_art.assert_called_once()
+
     def test_cli_exit_codes_for_satisfied_unresolved_and_error(self):
         for outcome, expected_code in [
             ({"preflightSatisfied": True, "mergeDecision": "maintainer-required"}, 0),

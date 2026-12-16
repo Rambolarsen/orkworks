@@ -21,6 +21,10 @@ PASSING_BUCKETS = ("pass", "skipping")
 COMPARE_FILE_CAP = 300
 
 
+def is_reviewable_code_path(path):
+    return path.startswith(CODE_REVIEW_PREFIXES) and not path.lower().endswith(".md")
+
+
 def _load_pr_check_evidence():
     script = Path(__file__).with_name("pr-check-evidence.py")
     spec = importlib.util.spec_from_file_location("pr_check_evidence", script)
@@ -77,6 +81,21 @@ def fetch_required_contexts(repo, base_ref):
     return {"state": "ok", "contexts": contexts}
 
 
+def _gh_api_raw(endpoint, *, accept=None):
+    command = ["gh", "api", "--hostname", "github.com", "--method", "GET"]
+    if accept:
+        command.extend(["-H", f"Accept: {accept}"])
+    command.append(endpoint)
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return None, type(error).__name__
+    if result.returncode != 0:
+        detail = result.stderr.strip()[:600] or f"gh api exited {result.returncode}"
+        return None, detail
+    return result.stdout, None
+
+
 def fetch_pr_files(repo, pr):
     endpoint = f"repos/{repo}/pulls/{pr}/files?per_page=100"
     payload, error = _gh_api_json(endpoint, paginate_slurp=True)
@@ -89,6 +108,9 @@ def fetch_pr_files(repo, pr):
             if not isinstance(row, dict) or not isinstance(row.get("filename"), str):
                 return {"state": "unavailable", "error": "malformed PR file entry", "files": []}
             files.append(row["filename"])
+            prev = row.get("previous_filename")
+            if isinstance(prev, str) and prev:
+                files.append(prev)
     return {"state": "ok", "files": files}
 
 
@@ -106,22 +128,83 @@ def fetch_compare(repo, base_sha, head_sha):
         if not isinstance(row, dict) or not isinstance(row.get("filename"), str):
             return {"state": "unavailable", "error": "malformed compare file entry", "status": None, "files": [], "truncated": True}
         files.append(row["filename"])
-    return {"state": "ok", "status": status, "files": files, "truncated": len(files) >= COMPARE_FILE_CAP}
+        prev = row.get("previous_filename")
+        if isinstance(prev, str) and prev:
+            files.append(prev)
+    return {"state": "ok", "status": status, "files": files, "truncated": len(raw_files) >= COMPARE_FILE_CAP}
+
+
+def extract_review_fields(text):
+    sha_match = re.search(r"(?i)reviewed\b[^:\n]*\bsha\b[^0-9a-f\n]*([0-9a-f]{7,40})\b", text or "")
+    effort_match = re.search(r"(?i)\beffort\b[^a-z\n]*(low|medium|high)\b", text or "")
+    return {
+        "reviewedSha": sha_match.group(1).lower() if sha_match else None,
+        "effort": effort_match.group(1).lower() if effort_match else None,
+    }
 
 
 def parse_code_review(body):
     cleaned = re.sub(r"<!--.*?-->", "", body or "", flags=re.DOTALL)
     match = re.search(r"(?im)^##\s+code\s+review\s*$(.*?)(?=^##\s+|\Z)", cleaned, flags=re.DOTALL)
     if not match:
-        return {"sectionPresent": False, "reviewedSha": None, "effort": None}
+        return {"sectionPresent": False, "reviewedSha": None, "effort": None, "artifactLinks": []}
     section = match.group(1)
-    sha_match = re.search(r"(?i)reviewed\b[^:\n]*\bsha\b[^0-9a-f\n]*([0-9a-f]{7,40})\b", section)
-    effort_match = re.search(r"(?i)\beffort\b[^a-z\n]*(low|medium|high)\b", section)
+    fields = extract_review_fields(section)
+    links = []
+    seen = set()
+    for target in re.findall(r"\[[^\]]*\]\(([^)\s]+)\)", section):
+        if target not in seen:
+            seen.add(target)
+            links.append(target)
+    for url in re.findall(r"https://github\.com/[^\s)>]+", section):
+        if url not in seen:
+            seen.add(url)
+            links.append(url)
     return {
         "sectionPresent": True,
-        "reviewedSha": sha_match.group(1).lower() if sha_match else None,
-        "effort": effort_match.group(1).lower() if effort_match else None,
+        "reviewedSha": fields["reviewedSha"],
+        "effort": fields["effort"],
+        "artifactLinks": links,
     }
+
+
+def fetch_review_artifact(repo, pr, head_sha, target):
+    repo_esc = re.escape(repo)
+    comment_match = re.fullmatch(rf"https://github\.com/{repo_esc}/pull/{pr}#issuecomment-(\d+)", target)
+    if comment_match:
+        payload, error = _gh_api_json(f"repos/{repo}/issues/comments/{comment_match.group(1)}")
+        if error is not None or not isinstance(payload, dict) or not isinstance(payload.get("body"), str):
+            return {"state": "unavailable", "error": error or "malformed comment payload", "content": None}
+        return {"state": "ok", "content": payload["body"]}
+
+    review_match = re.fullmatch(rf"https://github\.com/{repo_esc}/pull/{pr}#pullrequestreview-(\d+)", target)
+    if review_match:
+        payload, error = _gh_api_json(f"repos/{repo}/pulls/{pr}/reviews/{review_match.group(1)}")
+        if error is not None or not isinstance(payload, dict) or not isinstance(payload.get("body"), str):
+            return {"state": "unavailable", "error": error or "malformed review payload", "content": None}
+        return {"state": "ok", "content": payload["body"]}
+
+    blob_match = re.fullmatch(rf"https://github\.com/{repo_esc}/blob/([^/]+)/(.+)", target)
+    if blob_match:
+        ref = urllib.parse.quote(blob_match.group(1), safe="")
+        rel_path = blob_match.group(2).split("#", 1)[0].split("?", 1)[0]
+        encoded_path = urllib.parse.quote(rel_path, safe="/")
+        content, error = _gh_api_raw(f"repos/{repo}/contents/{encoded_path}?ref={ref}", accept="application/vnd.github.raw+json")
+        if error is not None:
+            return {"state": "unavailable", "error": error, "content": None}
+        return {"state": "ok", "content": content}
+
+    if "://" not in target and not target.startswith("#"):
+        rel_path = target.split("#", 1)[0].split("?", 1)[0].lstrip("./")
+        parts = rel_path.split("/")
+        if rel_path and all(part not in ("", ".", "..") for part in parts) and rel_path.lower().endswith((".md", ".txt")):
+            encoded_path = urllib.parse.quote(rel_path, safe="/")
+            content, error = _gh_api_raw(f"repos/{repo}/contents/{encoded_path}?ref={head_sha}", accept="application/vnd.github.raw+json")
+            if error is not None:
+                return {"state": "unavailable", "error": error, "content": None}
+            return {"state": "ok", "content": content}
+
+    return {"state": "unsupported", "error": "unsupported review artifact link", "content": None}
 
 
 def _evaluate_required_contexts(protection, all_checks_inventory, unresolved):
@@ -186,7 +269,7 @@ def _evaluate_required_contexts(protection, all_checks_inventory, unresolved):
     }
 
 
-def _evaluate_code_review(repo, head_sha, pr_body, files_result, unresolved):
+def _evaluate_code_review(repo, pr, head_sha, pr_body, files_result, unresolved):
     if files_result["state"] != "ok":
         unresolved.append("pr-files-unavailable")
         return {
@@ -198,7 +281,7 @@ def _evaluate_code_review(repo, head_sha, pr_body, files_result, unresolved):
             "reviewedSha": None,
             "effort": None,
         }
-    code_files = [path for path in files_result["files"] if path.startswith(CODE_REVIEW_PREFIXES)]
+    code_files = [path for path in files_result["files"] if is_reviewable_code_path(path)]
     if not code_files:
         return {
             "required": False,
@@ -211,7 +294,30 @@ def _evaluate_code_review(repo, head_sha, pr_body, files_result, unresolved):
     parsed = parse_code_review(pr_body)
     reviewed_sha = parsed["reviewedSha"]
     effort = parsed["effort"]
+    artifact_error = None
+    if (not reviewed_sha or not effort) and parsed["artifactLinks"]:
+        for link in parsed["artifactLinks"]:
+            artifact = fetch_review_artifact(repo, pr, head_sha, link)
+            if artifact["state"] == "ok":
+                fields = extract_review_fields(artifact["content"])
+                if fields["reviewedSha"] and fields["effort"]:
+                    reviewed_sha = fields["reviewedSha"]
+                    effort = fields["effort"]
+                    break
+            elif artifact["state"] == "unavailable" and artifact_error is None:
+                artifact_error = artifact.get("error")
     if not reviewed_sha or not effort:
+        if artifact_error is not None:
+            unresolved.append("code-review-artifact-unavailable")
+            return {
+                "required": True,
+                "state": "artifact-unavailable",
+                "satisfied": False,
+                "error": artifact_error,
+                "codeFilesCount": len(code_files),
+                "reviewedSha": reviewed_sha,
+                "effort": effort,
+            }
         unresolved.append("missing-code-review")
         return {
             "required": True,
@@ -242,7 +348,7 @@ def _evaluate_code_review(repo, head_sha, pr_body, files_result, unresolved):
             "reviewedSha": reviewed_sha,
             "effort": effort,
         }
-    code_changed_since_review = any(path.startswith(CODE_REVIEW_PREFIXES) for path in compare["files"])
+    code_changed_since_review = any(is_reviewable_code_path(path) for path in compare["files"])
     if compare["status"] == "ahead" and not compare["truncated"] and not code_changed_since_review:
         return {
             "required": True,
@@ -286,6 +392,7 @@ def run_preflight(repo, pr):
     required_contexts = _evaluate_required_contexts(protection, snapshot["all"], unresolved)
     code_review = _evaluate_code_review(
         repo,
+        pr,
         snapshot["pr"]["headSha"],
         pr_before.get("body", ""),
         files_result,
