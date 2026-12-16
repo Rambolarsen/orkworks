@@ -346,10 +346,11 @@ export default function NewSessionDialog({
 
   useEffect(() => {
     if (!continuationSeed?.model || selectionEdited.current || !selectedCatalog) return;
+    if (draft.harnessId !== continuationSeed.harnessId) return;
     if (models.length > 0 && draft.model && !models.includes(draft.model)) {
       setCustomModelRequested(true);
     }
-  }, [continuationSeed?.model, selectedCatalog, models, draft.model]);
+  }, [continuationSeed?.harnessId, continuationSeed?.model, selectedCatalog, models, draft.harnessId, draft.model]);
 
   useEffect(() => {
     const { harnessId } = draft;

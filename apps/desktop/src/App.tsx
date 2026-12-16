@@ -957,7 +957,7 @@ function App() {
             key={`${shellNavigation.workspaceGeneration}:${continuationSeed?.predecessorSessionId ?? "new"}`}
             harnesses={filteredHarnesses} providerRuntime={providerRuntime}
             continuationSeed={continuationSeed}
-            recovery={{
+            recovery={continuationSeed ? undefined : {
               ...draftRecovery.view(creationScope),
               begin: (snapshot, withoutRecovery, acknowledgment) => draftRecovery.begin(creationScope, snapshot, withoutRecovery, acknowledgment),
               restore: id => draftRecovery.restore(creationScope, id),
