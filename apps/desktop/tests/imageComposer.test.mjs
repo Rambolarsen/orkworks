@@ -516,6 +516,7 @@ if (process.versions.electron) {
       await evaluate('fixture.capabilityMode="hold";const btn=document.querySelector(".new-session-image-recovery button");btn.focus();btn.click()');
       await wait('document.querySelector(".new-session-image-recovery p")?.textContent === "Checking image support…"');
       assert.equal(await evaluate('document.activeElement === document.querySelector(".new-session-image-recovery button")'), true, 'retrying keeps focus on the retry button');
+      assert.equal(await evaluate('getComputedStyle(document.querySelector(".new-session-image-recovery button")).opacity'), '0.6', 'aria-disabled retry button dims visually while retrying');
       await evaluate('fixture.resolveCapability({version:1,supportedHarnesses:["codex"]})');
       await wait('!document.querySelector(".new-session-confirm").disabled');
       assert.equal(await evaluate('document.activeElement === document.querySelector("#nsd-prompt")'), true, 'resolving retry restores focus to the prompt');

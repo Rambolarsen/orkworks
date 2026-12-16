@@ -719,13 +719,6 @@ async fn probe_tool_version_with_timeout(executable: &Path, timeout: Duration) -
     probe_tool_output(executable, "--version", timeout, false).await
 }
 
-/// Help is capability evidence only when the executable exits successfully.
-/// Share the version probe's time/output bounds and cancellation cleanup.
-#[cfg(not(all(windows, target_arch = "x86_64")))]
-pub(crate) async fn probe_tool_help(executable: &Path) -> Option<String> {
-    probe_tool_output(executable, "--help", Duration::from_secs(3), true).await
-}
-
 pub(crate) async fn probe_image_output(
     executable: &Path,
     argument: &str,
