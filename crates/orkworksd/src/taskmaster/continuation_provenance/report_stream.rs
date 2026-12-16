@@ -2,8 +2,8 @@
 
 use super::{
     domain_digest, validate_digest, validate_id, validate_root_relative_path, validate_text,
-    ContinuationFence, ContinuationProducerProvenance, ProvenanceError, MAX_CONTINUATIONS,
-    MAX_REPORT_BYTES, MAX_REPORT_VERSIONS,
+    ContinuationFence, ContinuationProducerProvenance, ProvenanceError, MAX_REPORT_BYTES,
+    MAX_REPORT_VERSIONS,
 };
 use crate::taskmaster::coordinator::canonical_json_bytes;
 use serde::{Deserialize, Serialize};
@@ -297,12 +297,9 @@ impl ResearchReportV2 {
                 "ResearchReportV2 requires schemaVersion 2".into(),
             ));
         }
-        if self.continuation_index > MAX_CONTINUATIONS {
-            return Err(ProvenanceError::InvalidInput(format!(
-                "continuationIndex {} exceeds {MAX_CONTINUATIONS}",
-                self.continuation_index
-            )));
-        }
+        validate_id(&self.report_id, "reportId")?;
+        self.producer_provenance().validate()?;
+        validate_digest(&self.sidecar_generation, "sidecarGeneration")?;
         if !(1..=MAX_REPORT_VERSIONS).contains(&self.report_version) {
             return Err(ProvenanceError::InvalidInput(format!(
                 "reportVersion {} outside 1..={MAX_REPORT_VERSIONS}",

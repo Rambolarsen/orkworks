@@ -1039,4 +1039,28 @@ fn v2_report_stream_rejects_oversize_report_and_tampered_legacy_v1_digest() {
         project_legacy_v1_report(workspace_id, &tampered),
         Err(ProvenanceError::InvalidInput(_))
     ));
+
+    // Deserialized v2 report with malformed provenance/header fields fails validate_digest.
+    let valid_v1 = stream
+        .submit_child_report(
+            &fence,
+            &slot0,
+            &sidecar_gen,
+            "idem-valid-1",
+            None,
+            &sample_report_draft("rep-ok", 1, "valid report"),
+        )
+        .unwrap();
+    let mut bad_session = valid_v1.report.clone();
+    bad_session.child_session_id = "bad/session id".into();
+    assert!(matches!(
+        bad_session.validate_digest(),
+        Err(ProvenanceError::InvalidInput(_))
+    ));
+    let mut bad_sidecar = valid_v1.report;
+    bad_sidecar.sidecar_generation = "not-hex".into();
+    assert!(matches!(
+        bad_sidecar.validate_digest(),
+        Err(ProvenanceError::InvalidInput(_))
+    ));
 }
