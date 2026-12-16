@@ -244,3 +244,5 @@ Capability research, validation results, and evidence fixtures.
 - [Terminal input bookkeeping fence timing](terminal-input-bookkeeping-timing.md) — Exact synthetic revision counts and lock hold timing by submitted-line and attention-transition case.
 
 - [Organization action-token fence timing](organization-action-token-timing.md) — Synthetic exact-token and shared-fence evidence for deferred cache-miss settlement.
+
+- [Continuation handover and terminal-exit qualification](continuation-handover-qualification.md) — Bounded offline fixtures and sanitized per-adapter capability evidence for digest-bound `ContinuationHandoverV1` initial delivery and terminal exit observation under #740 and ADR 0146.

@@ -449,3 +449,27 @@ unknown. The scanner stopped before the chat counter updated; its zero is not a
 zero-usage receipt. The single attempt is exhausted and raw roots were removed.
 This does not recover #1280’s missing trigger. All six profiles remain
 unverified/no-go and #740 stays open.
+
+## Continuation handover and terminal-exit qualification — 2026-12-16
+
+[#3533](https://github.com/Rambolarsen/orkworks/issues/3533) records the
+[bounded offline continuation handover and terminal-exit qualification](continuation-handover-qualification.md)
+for [ADR 0146](../adr/0146-bounded-fresh-session-continuation.md). Source
+inspection of `crates/orkworksd/` and the deterministic fixture suite
+(`pnpm --dir docs docs:check`) verify canonical `ContinuationHandoverV1`
+digest framing (8 KiB JSON / 16 KiB envelope, untrusted-data framing, control-sequence
+rejection, no raw transcript or blind global `SessionStart` hook injection),
+Windows ConPTY 32,767 UTF-16 argv bounds, fail-closed PTY editor checks, and
+terminal exit/revocation drain semantics (`READER_EXIT_DRAIN_GRACE = 1 s`,
+`WINDOWS_READER_CANCEL_GRACE = 500 ms`, coding-tool exit boundary disclosure).
+
+No live native coding-tool launch or model turn ran. Across `macos/aarch64`,
+`windows/x86_64`, and `linux/x86_64`:
+- All six active coding-tool adapters (`codex`, `claude-code`, `opencode`,
+  `antigravity`, `copilot`, `aider`) remain **unqualified / blocked** for
+  orchestrated `auto_on_terminal_checkpoint` and restricted to ordinary manual
+  Start (`#3530`), with **no silent fallback**.
+- `generic-shell` is **permanently disqualified** from continuation handover
+  injection because PTY writes execute as shell commands.
+- All six `#740` role profiles remain **unverified/no-go**, and `#740` stays
+  open.
