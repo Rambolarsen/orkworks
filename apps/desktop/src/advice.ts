@@ -1,7 +1,6 @@
 // Renderer-owned presentation contract; no generated text establishes check status.
 import { ApiError } from './requestError.ts';
 export const unverifiedAdviceWarning = 'Checks remain unverified. Run the proposed validation before relying on it.';
-export type AdviceMetadata = { protocolVersion?: 3; verificationStatus?: 'unverified' };
 
 const object = (value: unknown): Record<string, unknown> | undefined =>
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
