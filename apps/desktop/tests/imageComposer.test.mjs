@@ -494,6 +494,45 @@ if (process.versions.electron) {
       await wait('!!document.querySelector(".new-session-composer")');
       await new Promise(resolve=>setTimeout(resolve,200));
       assert.equal(await evaluate('document.querySelectorAll(".new-session-image-list li").length'),0);
+      // Pending, failed, and unverified /session-image-context responses distinguish loading from unsupported and allow in-place retry/recheck without losing the draft.
+      await evaluate('fixture.capabilityMode="hold";fixture.hide();fixture.show()');
+      await wait('!!document.querySelector(".new-session-composer")');
+      await evaluate('fixture.choose("#nsd-harness","codex");fixture.setPrompt("keep while checking");fixture.paste(fixture.file("pending.png"))');
+      await wait('document.querySelectorAll(".new-session-image-list li").length===1');
+      assert.equal(await evaluate('document.querySelector(".new-session-confirm").disabled'), true, 'pending image check disables Start');
+      assert.equal(await evaluate('document.querySelector(".new-session-image-status")?.textContent'), 'Checking image support…');
+      assert.equal(await evaluate('document.querySelector(".new-session-images").textContent.includes("Image context is not verified")'), false, 'pending check must not claim tool is unverified');
+      await evaluate('fixture.resolveCapability({version:1,supportedHarnesses:["codex"]})');
+      await wait('!document.querySelector(".new-session-confirm").disabled');
+      assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'), 'keep while checking');
+      assert.equal(await evaluate('document.querySelectorAll(".new-session-image-list li").length'), 1);
+      // Failed capability check offers Retry image check without discarding the draft.
+      await evaluate('fixture.capabilityMode="fail";fixture.hide();fixture.show()');
+      await wait('!!document.querySelector(".new-session-composer")');
+      await evaluate('fixture.choose("#nsd-harness","codex");fixture.setPrompt("keep across retry");fixture.paste(fixture.file("retry-cap.png"))');
+      await wait('document.querySelectorAll(".new-session-image-list li").length===1');
+      await wait('document.querySelector(".new-session-image-recovery button")?.textContent === "Retry image check"');
+      assert.equal(await evaluate('document.querySelector(".new-session-confirm").disabled'), true, 'failed image check disables Start');
+      await evaluate('fixture.capabilityMode="hold";const btn=document.querySelector(".new-session-image-recovery button");btn.focus();btn.click()');
+      await wait('document.querySelector(".new-session-image-recovery p")?.textContent === "Checking image support…"');
+      assert.equal(await evaluate('document.activeElement === document.querySelector(".new-session-image-recovery button")'), true, 'retrying keeps focus on the retry button');
+      await evaluate('fixture.resolveCapability({version:1,supportedHarnesses:["codex"]})');
+      await wait('!document.querySelector(".new-session-confirm").disabled');
+      assert.equal(await evaluate('document.activeElement === document.querySelector("#nsd-prompt")'), true, 'resolving retry restores focus to the prompt');
+      assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'), 'keep across retry');
+      assert.equal(await evaluate('document.querySelectorAll(".new-session-image-list li").length'), 1);
+      // Unverified tool result offers Recheck so a cold CLI timeout can recover in place.
+      await evaluate('fixture.capabilityMode="empty";fixture.hide();fixture.show()');
+      await wait('!!document.querySelector(".new-session-composer")');
+      await evaluate('fixture.choose("#nsd-harness","codex");fixture.setPrompt("keep across recheck");fixture.paste(fixture.file("recheck.png"))');
+      await wait('document.querySelectorAll(".new-session-image-list li").length===1');
+      await wait('document.querySelector(".new-session-image-recovery button")?.textContent === "Recheck"');
+      assert.equal(await evaluate('document.querySelector(".new-session-confirm").disabled'), true, 'unverified tool disables Start');
+      assert.equal(await evaluate('document.querySelector(".new-session-image-recovery p")?.textContent.includes("Image context is not verified")'), true);
+      await evaluate('fixture.capabilityMode="ok";document.querySelector(".new-session-image-recovery button").click()');
+      await wait('!document.querySelector(".new-session-confirm").disabled');
+      assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'), 'keep across recheck');
+      assert.equal(await evaluate('document.querySelectorAll(".new-session-image-list li").length'), 1);
       assert.deepEqual(await evaluate('fixture.errors'),[]);
     } catch(error) {console.error(error);app.exit(1);return;}
     win.destroy();app.quit();
@@ -547,7 +586,17 @@ if (process.versions.electron) {
             return {ok:true,status:{toolDetected:fixture.detectionFailure!=='missing'}};
           },
         };
-        window.fetch=async()=>new Response(JSON.stringify({version:1,supportedHarnesses:['codex']}));
+        window.fetch=async(url)=>{
+          if(String(url).includes('/session-image-context')){
+            if(fixture.capabilityMode==='hold'){
+              const payload=await new Promise(resolve=>{fixture.resolveCapability=resolve});
+              return new Response(JSON.stringify(payload));
+            }
+            if(fixture.capabilityMode==='fail') throw new Error('capability offline');
+            if(fixture.capabilityMode==='empty') return new Response(JSON.stringify({version:1,supportedHarnesses:[]}));
+          }
+          return new Response(JSON.stringify({version:1,supportedHarnesses:['codex']}));
+        };
         fixture.file=name=>new File([Uint8Array.from(atob(fixture.png),char=>char.charCodeAt(0))],name,{type:'image/png'});
         fixture.drop=files=>{const data=new DataTransfer();files.forEach(file=>data.items.add(file));document.querySelector('.new-session-composer').dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:data}))};
         fixture.paste=(file,text)=>{const data=new DataTransfer();data.items.add(file);if(text)data.setData('text/plain',text);const prompt=document.querySelector('#nsd-prompt');prompt.focus();const event=new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:data});prompt.dispatchEvent(event);return event.defaultPrevented};

@@ -4081,6 +4081,9 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .new-session-image-list button { justify-self: start; border: 0; color: inherit; background: transparent; text-decoration: underline; cursor: pointer; }
 .new-session-image-list button:is(:disabled, [aria-disabled="true"]) { opacity: .5; cursor: default; }
 .new-session-image-error { color: var(--state-error); width: 100%; overflow-wrap: anywhere; }
+.new-session-image-status { width: 100%; margin: 0; color: var(--text-muted); font-size: var(--text-xs); }
+.new-session-image-recovery { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; width: 100%; }
+.new-session-image-recovery p { margin: 0; }
 
 .session-app-menu { position: relative; flex-shrink: 0; }
 .session-app-popover {

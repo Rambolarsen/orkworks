@@ -735,6 +735,8 @@ pub(crate) async fn probe_image_output(
     run_image_probe(&mut command).await
 }
 
+const IMAGE_PROBE_TIMEOUT: Duration = Duration::from_secs(6);
+
 async fn run_image_probe(
     command: &mut std::process::Command,
 ) -> Option<crate::probe_process::CapturedOutput> {
@@ -745,7 +747,7 @@ async fn run_image_probe(
             reject_overflow: true,
             require_success: true,
         },
-        Duration::from_secs(3),
+        IMAGE_PROBE_TIMEOUT,
     )
     .await
     .ok()
@@ -1148,6 +1150,12 @@ mod tests {
                 "failed, oversized or timed-out probe must not admit: {script}"
             );
         }
+    }
+
+    #[test]
+    fn image_probe_timeout_allows_cold_cli_startup_within_bounded_limit() {
+        assert!(IMAGE_PROBE_TIMEOUT >= Duration::from_secs(6));
+        assert!(IMAGE_PROBE_TIMEOUT < Duration::from_secs(10));
     }
 
     #[test]
