@@ -4,11 +4,18 @@ export interface SessionImageEntry {
   mimeType: string;
   dataBase64: string;
 }
+export interface ContinuationLineage {
+  lineageId: string;
+  predecessorSessionId: string;
+  continuationIndex: number;
+  handoverDigest: string;
+}
 export interface ImageCreation {
   terminalColorMode?: "light" | "dark";
   terminalColorReplyVersion?: 1;
   harnessId: string; model?: string; reasoningEffort?: string; initialPrompt?: string; expectedWorkspacePath: string;
   initialImages: SessionImageEntry[];
+  continuationLineage?: ContinuationLineage;
 }
 export interface LiveImageAttachment {
   sessionId: string;
@@ -39,6 +46,23 @@ export function normalizeTerminalColor(input: Record<string, unknown>): Pick<Ima
   return terminalColorReplyVersion === 1 ? { terminalColorMode, terminalColorReplyVersion } : { terminalColorMode };
 }
 
+export function normalizeContinuationLineage(input: Record<string, unknown>): { continuationLineage?: ContinuationLineage } {
+  const raw = input.continuationLineage;
+  if (raw === undefined) return {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Invalid continuation lineage.");
+  const { lineageId, predecessorSessionId, continuationIndex, handoverDigest } = raw as Record<string, unknown>;
+  const validId = (value: unknown): value is string =>
+    typeof value === "string" && value.length > 0 && value.length <= 128 && value.trim() === value;
+  if (!validId(lineageId) || !validId(predecessorSessionId)) throw new Error("Invalid continuation lineage identifier.");
+  if (typeof continuationIndex !== "number" || !Number.isInteger(continuationIndex) || continuationIndex < 1 || continuationIndex > 1000) {
+    throw new Error("Invalid continuation index.");
+  }
+  if (typeof handoverDigest !== "string" || !/^[0-9a-f]{64}$/.test(handoverDigest)) {
+    throw new Error("Invalid continuation handover digest.");
+  }
+  return { continuationLineage: { lineageId, predecessorSessionId, continuationIndex, handoverDigest } };
+}
+
 export function normalizeImageCreation(value: unknown): ImageCreation {
   if (!value || typeof value !== "object") throw new Error("Invalid image session request.");
   const input = value as Record<string,unknown>;
@@ -49,6 +73,7 @@ export function normalizeImageCreation(value: unknown): ImageCreation {
   const initialImages = normalizeImageEntries(input.initialImages);
   return {harnessId:input.harnessId, reasoningEffort:input.reasoningEffort as string | undefined, model:input.model as string | undefined, initialPrompt:input.initialPrompt as string | undefined, expectedWorkspacePath:input.imageWorkspacePath, initialImages,
     ...normalizeTerminalColor(input),
+    ...normalizeContinuationLineage(input),
   };
 }
 

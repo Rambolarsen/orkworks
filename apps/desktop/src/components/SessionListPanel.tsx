@@ -120,6 +120,8 @@ export function areSessionListRowPropsEqual(prev: SessionListRowProps, next: Ses
     a.favorited === b.favorited &&
     a.managedWorktree?.cleanupStatus === b.managedWorktree?.cleanupStatus &&
     a.managedWorktree?.cleanupNote === b.managedWorktree?.cleanupNote &&
+    a.continuationLineage?.continuationIndex === b.continuationLineage?.continuationIndex &&
+    a.continuationLineage?.predecessorSessionId === b.continuationLineage?.predecessorSessionId &&
     a.terminalOutcome === b.terminalOutcome &&
     a.attention === b.attention &&
     a.attentionReason === b.attentionReason &&
@@ -243,6 +245,15 @@ const SessionListRow = memo(function SessionListRow({
               title={s.managedWorktree.cleanupNote || `Could not remove managed worktree at ${s.managedWorktree.root}`}
             >
               Worktree cleanup failed
+            </span>
+          )}
+          {s.continuationLineage && (
+            <span
+              className="session-row-checking"
+              data-continuation-badge
+              title={`Continuation #${s.continuationLineage.continuationIndex} from ${s.continuationLineage.predecessorSessionId}`}
+            >
+              Cont. #{s.continuationLineage.continuationIndex}
             </span>
           )}
           <span className="session-row-meta">

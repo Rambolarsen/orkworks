@@ -234,6 +234,7 @@ export interface SessionInfo {
   resume?: ResumeMemory;
   resumeOptions?: ResumeOption[];
   resumedFrom?: string;
+  continuationLineage?: import("./harnessTypes").ContinuationLineage;
   hasOpenablePlan?: boolean;
   planDocuments?: BranchDocuments;
 }
@@ -279,6 +280,9 @@ export async function createSession(
   if (!resp.ok) {
     if (resp.status === 409) {
       throw new CreateSessionError("Couldn't start a new session. Check that the intended workspace is open and try again.", "workspace-conflict");
+    }
+    if (resp.status === 413 && opts?.continuationLineage) {
+      throw new CreateSessionError("Handover exceeds the 8 KiB limit. Trim the handover note and try again.");
     }
     if (resp.status === 400 && opts?.reasoningEffort) {
       throw new CreateSessionError("Couldn't start a new session. Try selecting tool default effort.");

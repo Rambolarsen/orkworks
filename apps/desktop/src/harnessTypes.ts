@@ -570,6 +570,13 @@ export interface TerminalColorLaunchOptions {
   terminalColorReplyVersion?: 1;
 }
 
+export interface ContinuationLineage {
+  lineageId: string;
+  predecessorSessionId: string;
+  continuationIndex: number;
+  handoverDigest: string;
+}
+
 export interface CreateSessionOptions extends Partial<TerminalColorLaunchOptions> {
   reasoningEffort?: string;
   initialImages?: Array<{name: string; mimeType: string; dataBase64: string}>;
@@ -580,6 +587,7 @@ export interface CreateSessionOptions extends Partial<TerminalColorLaunchOptions
   harnessId?: string;
   model?: string;
   initialPrompt?: string;
+  continuationLineage?: ContinuationLineage;
 }
 
 export type IntegrationRegistration = "unsupported" | "absent" | "installed" | "drifted" | "error";

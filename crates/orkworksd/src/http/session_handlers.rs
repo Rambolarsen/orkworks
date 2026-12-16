@@ -637,6 +637,18 @@ pub(crate) async fn create_session(
             return status.into_response();
         }
     }
+    if let Some(ref lineage) = req.continuation_lineage {
+        if lineage.validate().is_err() {
+            return axum::http::StatusCode::BAD_REQUEST.into_response();
+        }
+        if req
+            .initial_prompt
+            .as_ref()
+            .is_some_and(|prompt| prompt.len() > metadata::MAX_CONTINUATION_INITIAL_PROMPT_BYTES)
+        {
+            return axum::http::StatusCode::PAYLOAD_TOO_LARGE.into_response();
+        }
+    }
     let projection_state = state.clone();
     SessionApplication::new(state)
         .create_session(crate::session_application::CreateSessionCommand {
@@ -652,6 +664,7 @@ pub(crate) async fn create_session(
             initial_prompt: req.initial_prompt,
             worktree_mode: req.worktree_mode,
             base_ref: req.base_ref,
+            continuation_lineage: req.continuation_lineage,
         })
         .await
         .map(|mut info| {
@@ -1150,6 +1163,8 @@ pub(crate) struct CreateSessionRequest {
     pub(crate) worktree_mode: Option<crate::session_application::WorktreeMode>,
     #[serde(rename = "baseRef", default)]
     pub(crate) base_ref: Option<String>,
+    #[serde(rename = "continuationLineage", default)]
+    pub(crate) continuation_lineage: Option<metadata::ContinuationLineage>,
 }
 
 #[cfg(test)]
@@ -2062,6 +2077,7 @@ mod tests {
             harness_session_id_confidence: None,
             harness_session_id_captured_at: None,
             resumed_from: None,
+            continuation_lineage: None,
             last_user_input: None,
         }
     }
@@ -3167,6 +3183,7 @@ mod tests {
                     harness_session_id_confidence: None,
                     harness_session_id_captured_at: None,
                     resumed_from: None,
+                    continuation_lineage: None,
                     last_user_input: None,
                 });
         }
@@ -3605,6 +3622,7 @@ mod tests {
                     harness_session_id_confidence: None,
                     harness_session_id_captured_at: None,
                     resumed_from: None,
+                    continuation_lineage: None,
                     last_user_input: None,
                 });
         }
@@ -4945,6 +4963,7 @@ mod tests {
                     harness_session_id_confidence: None,
                     harness_session_id_captured_at: None,
                     resumed_from: None,
+                    continuation_lineage: None,
                     last_user_input: None,
                 });
         }
@@ -5062,6 +5081,7 @@ mod tests {
                     harness_session_id_confidence: None,
                     harness_session_id_captured_at: None,
                     resumed_from: None,
+                    continuation_lineage: None,
                     last_user_input: None,
                 });
         }
@@ -6084,6 +6104,7 @@ mod tests {
                     harness_session_id_confidence: None,
                     harness_session_id_captured_at: None,
                     resumed_from: None,
+                    continuation_lineage: None,
                     last_user_input: None,
                 });
         }
@@ -8399,6 +8420,7 @@ mod tests {
                 harness_session_id_confidence: None,
                 harness_session_id_captured_at: None,
                 resumed_from: None,
+                continuation_lineage: None,
                 last_user_input: None,
             });
         }
@@ -8685,6 +8707,7 @@ mod tests {
                     harness_session_id_confidence: None,
                     harness_session_id_captured_at: None,
                     resumed_from: None,
+                    continuation_lineage: None,
                     last_user_input: None,
                 });
         }
@@ -9866,6 +9889,7 @@ mod tests {
                 harness_session_id_confidence: None,
                 harness_session_id_captured_at: None,
                 resumed_from: None,
+                continuation_lineage: None,
                 last_user_input: None,
             });
         }
@@ -10161,6 +10185,157 @@ mod tests {
         .into_response();
 
         assert_eq!(response.status(), axum::http::StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn create_session_persists_and_projects_optional_continuation_lineage() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_app_state_with_workspace(dir.path());
+        let lineage = metadata::ContinuationLineage {
+            lineage_id: "lin-root-1".into(),
+            predecessor_session_id: "sess-prev-0".into(),
+            continuation_index: 1,
+            handover_digest: "a".repeat(64),
+        };
+
+        let response = create_session(
+            State(state.clone()),
+            HeaderMap::new(),
+            Json(CreateSessionRequest {
+                harness_id: Some("generic-shell".into()),
+                initial_prompt: Some("Task: continue ordinary work".into()),
+                continuation_lineage: Some(lineage.clone()),
+                ..Default::default()
+            }),
+        )
+        .await
+        .into_response();
+
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let created: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let created_id = created["id"].as_str().unwrap().to_string();
+        assert_eq!(
+            created["continuationLineage"],
+            serde_json::json!({
+                "lineageId": "lin-root-1",
+                "predecessorSessionId": "sess-prev-0",
+                "continuationIndex": 1,
+                "handoverDigest": "a".repeat(64),
+            })
+        );
+
+        let persisted = state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .read_session(&created_id)
+            .expect("persisted session metadata");
+        assert_eq!(persisted.continuation_lineage.as_ref(), Some(&lineage));
+
+        let listed = SessionProjection::new(state.clone())
+            .list_with_transient_retries()
+            .unwrap();
+        let projected = listed
+            .iter()
+            .find(|info| info.id == created_id)
+            .expect("projected session");
+        assert_eq!(projected.continuation_lineage.as_ref(), Some(&lineage));
+    }
+
+    #[tokio::test]
+    async fn create_session_without_continuation_lineage_omits_field_in_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_app_state_with_workspace(dir.path());
+
+        let response = create_session(
+            State(state),
+            HeaderMap::new(),
+            Json(CreateSessionRequest {
+                harness_id: Some("generic-shell".into()),
+                ..Default::default()
+            }),
+        )
+        .await
+        .into_response();
+
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let created: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert!(created.get("continuationLineage").is_none());
+    }
+
+    #[tokio::test]
+    async fn create_session_rejects_invalid_or_oversized_continuation_lineage() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_app_state_with_workspace(dir.path());
+
+        let zero_index = create_session(
+            State(state.clone()),
+            HeaderMap::new(),
+            Json(CreateSessionRequest {
+                harness_id: Some("generic-shell".into()),
+                continuation_lineage: Some(metadata::ContinuationLineage {
+                    lineage_id: "lin-1".into(),
+                    predecessor_session_id: "sess-0".into(),
+                    continuation_index: 0,
+                    handover_digest: "b".repeat(64),
+                }),
+                ..Default::default()
+            }),
+        )
+        .await
+        .into_response();
+        assert_eq!(zero_index.status(), axum::http::StatusCode::BAD_REQUEST);
+
+        let bad_digest = create_session(
+            State(state.clone()),
+            HeaderMap::new(),
+            Json(CreateSessionRequest {
+                harness_id: Some("generic-shell".into()),
+                continuation_lineage: Some(metadata::ContinuationLineage {
+                    lineage_id: "lin-1".into(),
+                    predecessor_session_id: "sess-0".into(),
+                    continuation_index: 1,
+                    handover_digest: "not-a-sha256".into(),
+                }),
+                ..Default::default()
+            }),
+        )
+        .await
+        .into_response();
+        assert_eq!(bad_digest.status(), axum::http::StatusCode::BAD_REQUEST);
+
+        let oversized_handover = create_session(
+            State(state),
+            HeaderMap::new(),
+            Json(CreateSessionRequest {
+                harness_id: Some("generic-shell".into()),
+                initial_prompt: Some(
+                    "x".repeat(metadata::MAX_CONTINUATION_INITIAL_PROMPT_BYTES + 1),
+                ),
+                continuation_lineage: Some(metadata::ContinuationLineage {
+                    lineage_id: "lin-1".into(),
+                    predecessor_session_id: "sess-0".into(),
+                    continuation_index: 1,
+                    handover_digest: "c".repeat(64),
+                }),
+                ..Default::default()
+            }),
+        )
+        .await
+        .into_response();
+        assert_eq!(
+            oversized_handover.status(),
+            axum::http::StatusCode::PAYLOAD_TOO_LARGE
+        );
     }
 
     #[tokio::test]

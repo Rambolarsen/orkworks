@@ -6443,6 +6443,7 @@ mod tests {
                 harness_session_id_confidence: None,
                 harness_session_id_captured_at: None,
                 resumed_from: None,
+                continuation_lineage: None,
                 last_user_input: None,
             });
         }
@@ -6611,6 +6612,7 @@ mod tests {
                 harness_session_id_confidence: None,
                 harness_session_id_captured_at: None,
                 resumed_from: None,
+                continuation_lineage: None,
                 last_user_input: None,
             });
         }
@@ -6843,6 +6845,7 @@ mod tests {
                 harness_session_id_confidence: None,
                 harness_session_id_captured_at: None,
                 resumed_from: None,
+                continuation_lineage: None,
                 last_user_input: None,
             });
         }
@@ -7079,6 +7082,7 @@ mod tests {
                 harness_session_id_confidence: None,
                 harness_session_id_captured_at: None,
                 resumed_from: None,
+                continuation_lineage: None,
                 last_user_input: None,
             });
         }
