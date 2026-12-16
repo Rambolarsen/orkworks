@@ -335,6 +335,11 @@ impl ContinuationMachine {
                 expected_task_version,
             } => {
                 self.validate_producer_submission(child_session_id, *launch_generation)?;
+                if self.active_session().sidecar_generation != ctx.sidecar_generation {
+                    return Err(ContinuationError::Unauthorized(
+                        "superseded sidecarGeneration",
+                    ));
+                }
                 (HandoverAuthor::Child, *expected_task_version)
             }
             ContinuationCaller::UserUi {
@@ -432,7 +437,11 @@ impl ContinuationMachine {
             ));
         }
         self.pending_handover = None;
-        self.state = ContinuationSlotState::Active;
+        self.state = if self.current_index == 0 {
+            ContinuationSlotState::Active
+        } else {
+            ContinuationSlotState::SuccessorActive
+        };
         self.idempotency_store.remove(&IdempotencySlotKey {
             reservation_id: self.identity.reservation_id.clone(),
             continuation_index: self.current_index,
@@ -468,19 +477,16 @@ impl ContinuationMachine {
     /// predecessors (`index <= current_index`).
     pub(crate) fn reserve_successor(
         &mut self,
+        target_continuation_index: u8,
         trigger: ReserveTrigger,
         successor_continuation_id: &str,
         ctx: &RunContext,
     ) -> Result<IdempotentReceipt, ContinuationError> {
         validate_id(successor_continuation_id, "successorContinuationId")?;
-        let next_index = self
-            .current_index
-            .checked_add(1)
-            .ok_or(ContinuationError::ContinuationCapExhausted)?;
 
         let idem_key = IdempotencySlotKey {
             reservation_id: self.identity.reservation_id.clone(),
-            continuation_index: next_index,
+            continuation_index: target_continuation_index,
             operation: ContinuationOperation::ReserveSuccessor,
         };
         let fingerprint = request_fingerprint_for_reserve(trigger, successor_continuation_id);
@@ -490,6 +496,16 @@ impl ContinuationMachine {
             }
             return Err(ContinuationError::Conflict(
                 "conflicting payload for successor reservation idempotency key",
+            ));
+        }
+
+        let next_index = self
+            .current_index
+            .checked_add(1)
+            .ok_or(ContinuationError::ContinuationCapExhausted)?;
+        if target_continuation_index != next_index {
+            return Err(ContinuationError::Conflict(
+                "target continuationIndex does not match next continuation slot",
             ));
         }
 
@@ -630,14 +646,14 @@ impl ContinuationMachine {
     }
 
     /// Step 4 (`SuccessorReserved` -> `SuccessorActive`):
-    /// Revalidates delivered handover bytes against the pinned `handover_digest` and
-    /// attaches the unique successor child session.
+    /// Revalidates current run/plan/ownership authority and delivered handover bytes against
+    /// the pinned `handover_digest`, then attaches the unique successor child session.
     pub(crate) fn attach_successor_child(
         &mut self,
         child_session_id: &str,
         native_session_id: Option<String>,
         delivered_handover_bytes: &[u8],
-        sidecar_generation: u64,
+        ctx: &RunContext,
     ) -> Result<&SlotRuntimeSession, ContinuationError> {
         validate_id(child_session_id, "childSessionId")?;
         if self.state != ContinuationSlotState::SuccessorReserved {
@@ -645,6 +661,30 @@ impl ContinuationMachine {
                 "attach_successor_child requires successor_reserved state",
             ));
         }
+        // Revalidate authority before activating the successor; retain blocked reservation if revoked.
+        if !ctx.plan_grant_active || ctx.run_cancelled {
+            if let Some(reservation) = self.pending_reservation.take() {
+                self.retained_blocked_reservations.push(reservation);
+            }
+            self.pending_handover = None;
+            self.state = ContinuationSlotState::Blocked(BlockReason::PlanRevokedOrCancelled);
+            return Err(ContinuationError::PlanRevokedOrCancelled);
+        }
+        if ctx.task_failed_or_blocked
+            || ctx.workspace_id != self.identity.workspace_id
+            || ctx.repository_binding_digest != self.identity.repository_binding_digest
+            || ctx.source_worktree_binding_digest != self.identity.source_worktree_binding_digest
+        {
+            if let Some(reservation) = self.pending_reservation.take() {
+                self.retained_blocked_reservations.push(reservation);
+            }
+            self.pending_handover = None;
+            self.state = ContinuationSlotState::Blocked(BlockReason::PolicyOrOwnershipViolation);
+            return Err(ContinuationError::Conflict(
+                "task state or ownership invalid at successor activation",
+            ));
+        }
+
         let reservation = self
             .pending_reservation
             .as_ref()
@@ -680,7 +720,7 @@ impl ContinuationMachine {
             child_session_id: child_session_id.to_owned(),
             native_session_id,
             launch_generation: 1,
-            sidecar_generation,
+            sidecar_generation: ctx.sidecar_generation,
             capabilities_active: true,
             terminal_exit_observed: false,
             resume_forbidden: false,
@@ -778,6 +818,24 @@ impl ContinuationMachine {
         session.sidecar_generation = sidecar_generation;
         session.terminal_exit_observed = false;
         session.capabilities_active = true;
+        // Reconcile any pre-reservation pending handover so the resumed launch
+        // cannot be stranded in Quiescing or consume an outdated handover.
+        if matches!(
+            self.state,
+            ContinuationSlotState::HandoverCommitted | ContinuationSlotState::Quiescing
+        ) {
+            self.pending_handover = None;
+            self.idempotency_store.remove(&IdempotencySlotKey {
+                reservation_id: self.identity.reservation_id.clone(),
+                continuation_index: self.current_index,
+                operation: ContinuationOperation::RequestContinuation,
+            });
+            self.state = if self.current_index == 0 {
+                ContinuationSlotState::Active
+            } else {
+                ContinuationSlotState::SuccessorActive
+            };
+        }
         Ok(&self.sessions[pos])
     }
 

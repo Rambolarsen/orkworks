@@ -276,12 +276,12 @@ fn oracle_01_positive_manual_orchestrated_continuation() {
 
     // Auto trigger must be rejected in manual_only mode.
     assert!(machine
-        .reserve_successor(ReserveTrigger::AutoOnTerminalCheckpoint, "cont-1", &ctx)
+        .reserve_successor(1, ReserveTrigger::AutoOnTerminalCheckpoint, "cont-1", &ctx)
         .is_err());
 
     // User acknowledges quiescence -> successor reserved, predecessor permanently fenced.
     let reserve_receipt = machine
-        .reserve_successor(ReserveTrigger::ManualQuiescenceAck, "cont-1", &ctx)
+        .reserve_successor(1, ReserveTrigger::ManualQuiescenceAck, "cont-1", &ctx)
         .unwrap();
     assert_eq!(machine.state(), ContinuationSlotState::SuccessorReserved);
     assert_eq!(reserve_receipt.continuation_index, 1);
@@ -293,7 +293,7 @@ fn oracle_01_positive_manual_orchestrated_continuation() {
 
     let committed_bytes = machine.committed_handovers()[0].canonical_bytes().unwrap();
     let successor = machine
-        .attach_successor_child("child-1", Some("native-1".into()), &committed_bytes, 1)
+        .attach_successor_child("child-1", Some("native-1".into()), &committed_bytes, &ctx)
         .unwrap()
         .clone();
     assert_eq!(machine.state(), ContinuationSlotState::SuccessorActive);
@@ -341,19 +341,24 @@ fn oracle_02_positive_opt_in_auto_continuation() {
     // Unqualified adapter cannot auto-rotate.
     ctx.adapter_qualified_for_auto = false;
     assert_eq!(
-        machine.reserve_successor(ReserveTrigger::AutoOnTerminalCheckpoint, "cont-1", &ctx),
+        machine.reserve_successor(1, ReserveTrigger::AutoOnTerminalCheckpoint, "cont-1", &ctx),
         Err(ContinuationError::AdapterNotQualifiedForAuto)
     );
 
     // Qualified adapter auto-reserves and launches with pinned handoverDigest; no dependency advanced.
     ctx.adapter_qualified_for_auto = true;
     let reserved = machine
-        .reserve_successor(ReserveTrigger::AutoOnTerminalCheckpoint, "cont-1", &ctx)
+        .reserve_successor(1, ReserveTrigger::AutoOnTerminalCheckpoint, "cont-1", &ctx)
         .unwrap();
     assert_eq!(reserved.handover_digest, commit.handover_digest);
     let committed_bytes = machine.committed_handovers()[0].canonical_bytes().unwrap();
     machine
-        .attach_successor_child("child-1", Some("native-auto-1".into()), &committed_bytes, 1)
+        .attach_successor_child(
+            "child-1",
+            Some("native-auto-1".into()),
+            &committed_bytes,
+            &ctx,
+        )
         .unwrap();
     assert_eq!(machine.current_index(), 1);
     assert_eq!(machine.state(), ContinuationSlotState::SuccessorActive);
@@ -475,20 +480,31 @@ fn oracle_05_negative_duplicate_continuation_request() {
         .unwrap_err();
     assert_eq!(err.status_code(), 409);
 
-    // Same idempotency guarantees for reserve_successor.
+    // Same idempotency guarantees for reserve_successor (before and after attachment).
     machine.observe_predecessor_exit("child-0").unwrap();
     let res_first = machine
-        .reserve_successor(ReserveTrigger::ManualQuiescenceAck, "cont-1", &ctx)
+        .reserve_successor(1, ReserveTrigger::ManualQuiescenceAck, "cont-1", &ctx)
         .unwrap();
     let res_retry = machine
-        .reserve_successor(ReserveTrigger::ManualQuiescenceAck, "cont-1", &ctx)
+        .reserve_successor(1, ReserveTrigger::ManualQuiescenceAck, "cont-1", &ctx)
         .unwrap();
     assert_eq!(res_retry, res_first);
 
     let res_conflict = machine
-        .reserve_successor(ReserveTrigger::ManualQuiescenceAck, "cont-1-other", &ctx)
+        .reserve_successor(1, ReserveTrigger::ManualQuiescenceAck, "cont-1-other", &ctx)
         .unwrap_err();
     assert_eq!(res_conflict.status_code(), 409);
+
+    // Exact retry for slot 1 AFTER attachment advances current_index to 1 still returns stored receipt.
+    let bytes = machine.committed_handovers()[0].canonical_bytes().unwrap();
+    machine
+        .attach_successor_child("child-1", None, &bytes, &ctx)
+        .unwrap();
+    assert_eq!(machine.current_index(), 1);
+    let res_retry_after_attach = machine
+        .reserve_successor(1, ReserveTrigger::ManualQuiescenceAck, "cont-1", &ctx)
+        .unwrap();
+    assert_eq!(res_retry_after_attach, res_first);
 }
 
 #[test]
@@ -541,7 +557,7 @@ fn oracle_06_negative_missing_or_conflicting_ownership() {
     let ctx = sample_ctx();
     machine.request_continuation(&caller, &env, &ctx).unwrap();
     let err = machine
-        .reserve_successor(ReserveTrigger::ManualQuiescenceAck, "cont-1", &ctx)
+        .reserve_successor(1, ReserveTrigger::ManualQuiescenceAck, "cont-1", &ctx)
         .unwrap_err();
     assert_eq!(err.status_code(), 409);
     assert!(machine.pending_reservation().is_none());
@@ -580,11 +596,11 @@ fn oracle_07_negative_capacity_or_continuation_cap_exhaustion() {
         .unwrap();
     machine.observe_predecessor_exit("child-0").unwrap();
     machine
-        .reserve_successor(ReserveTrigger::ManualQuiescenceAck, "cont-1", &ctx)
+        .reserve_successor(1, ReserveTrigger::ManualQuiescenceAck, "cont-1", &ctx)
         .unwrap();
     let bytes0 = machine.committed_handovers()[0].canonical_bytes().unwrap();
     machine
-        .attach_successor_child("child-1", None, &bytes0, 1)
+        .attach_successor_child("child-1", None, &bytes0, &ctx)
         .unwrap();
     assert_eq!(machine.current_index(), 1);
 
@@ -634,7 +650,7 @@ fn oracle_07_negative_capacity_or_continuation_cap_exhaustion() {
     .unwrap();
     m2.observe_predecessor_exit("child-0").unwrap();
     assert_eq!(
-        m2.reserve_successor(ReserveTrigger::ManualQuiescenceAck, "cont-1", &full_ctx),
+        m2.reserve_successor(1, ReserveTrigger::ManualQuiescenceAck, "cont-1", &full_ctx),
         Err(ContinuationError::CapacityExhausted)
     );
     assert_eq!(
@@ -680,7 +696,7 @@ fn oracle_08_negative_plan_revocation_or_cancellation() {
     // committed handover retained as history only.
     ctx.plan_grant_active = false;
     assert_eq!(
-        machine.reserve_successor(ReserveTrigger::AutoOnTerminalCheckpoint, "cont-1", &ctx),
+        machine.reserve_successor(1, ReserveTrigger::AutoOnTerminalCheckpoint, "cont-1", &ctx),
         Err(ContinuationError::PlanRevokedOrCancelled)
     );
     assert_eq!(
@@ -717,6 +733,7 @@ fn oracle_08_negative_plan_revocation_or_cancellation() {
     cancel_ctx.run_cancelled = true;
     assert_eq!(
         m_cancel.reserve_successor(
+            1,
             ReserveTrigger::AutoOnTerminalCheckpoint,
             "cont-1",
             &cancel_ctx
@@ -762,7 +779,7 @@ fn oracle_09_negative_crash_recovery_after_reservation() {
         .unwrap();
     machine.observe_predecessor_exit("child-0").unwrap();
     machine
-        .reserve_successor(ReserveTrigger::ManualQuiescenceAck, "cont-1", &ctx)
+        .reserve_successor(1, ReserveTrigger::ManualQuiescenceAck, "cont-1", &ctx)
         .unwrap();
     assert_eq!(machine.state(), ContinuationSlotState::SuccessorReserved);
     assert_eq!(machine.occupied_capacity_slots(), 1);
@@ -799,7 +816,7 @@ fn oracle_09_negative_crash_recovery_after_reservation() {
     )
     .unwrap();
     m2.observe_predecessor_exit("child-0").unwrap();
-    m2.reserve_successor(ReserveTrigger::ManualQuiescenceAck, "cont-1", &ctx)
+    m2.reserve_successor(1, ReserveTrigger::ManualQuiescenceAck, "cont-1", &ctx)
         .unwrap();
     let proof = VerifiedChildAttachment {
         reservation_id: "res-task-impl-01".into(),
@@ -858,7 +875,7 @@ fn oracle_10_negative_stale_predecessor_report() {
         .unwrap();
     machine.observe_predecessor_exit("child-0").unwrap();
     machine
-        .reserve_successor(ReserveTrigger::ManualQuiescenceAck, "cont-1", &ctx)
+        .reserve_successor(1, ReserveTrigger::ManualQuiescenceAck, "cont-1", &ctx)
         .unwrap();
 
     // Pending predecessor candidate is superseded on rotation.
@@ -867,7 +884,7 @@ fn oracle_10_negative_stale_predecessor_report() {
     // Attach successor and let successor record its own report.
     let bytes = machine.committed_handovers()[0].canonical_bytes().unwrap();
     machine
-        .attach_successor_child("child-1", None, &bytes, 1)
+        .attach_successor_child("child-1", None, &bytes, &ctx)
         .unwrap();
     machine
         .submit_research_report("child-1", 1, "rep-1")
@@ -925,7 +942,7 @@ fn oracle_11_negative_forbidden_predecessor_resume() {
         .unwrap();
     machine.observe_predecessor_exit("child-0").unwrap();
     machine
-        .reserve_successor(ReserveTrigger::ManualQuiescenceAck, "cont-1", &ctx)
+        .reserve_successor(1, ReserveTrigger::ManualQuiescenceAck, "cont-1", &ctx)
         .unwrap();
 
     // Immediately after successor_reserved, predecessor resume is permanently forbidden.
@@ -937,7 +954,7 @@ fn oracle_11_negative_forbidden_predecessor_resume() {
     // Attach successor and then end successor -> predecessor resume STILL permanently forbidden.
     let bytes = machine.committed_handovers()[0].canonical_bytes().unwrap();
     machine
-        .attach_successor_child("child-1", None, &bytes, 1)
+        .attach_successor_child("child-1", None, &bytes, &ctx)
         .unwrap();
     machine.observe_predecessor_exit("child-1").unwrap();
     assert_eq!(
@@ -1031,6 +1048,7 @@ fn multi_hop_rotation_reaches_hard_cap_four_and_fences_all_predecessors() {
         machine.observe_predecessor_exit(&cur_child).unwrap();
         machine
             .reserve_successor(
+                next_idx,
                 ReserveTrigger::AutoOnTerminalCheckpoint,
                 &format!("cont-{next_idx}"),
                 &ctx,
@@ -1043,7 +1061,7 @@ fn multi_hop_rotation_reaches_hard_cap_four_and_fences_all_predecessors() {
             .canonical_bytes()
             .unwrap();
         machine
-            .attach_successor_child(&format!("child-{next_idx}"), None, &bytes, 1)
+            .attach_successor_child(&format!("child-{next_idx}"), None, &bytes, &ctx)
             .unwrap();
     }
 
@@ -1068,4 +1086,145 @@ fn multi_hop_rotation_reaches_hard_cap_four_and_fences_all_predecessors() {
         Err(ContinuationError::ContinuationCapExhausted)
     );
     assert_eq!(machine.current_index(), HARD_MAX_CONTINUATIONS);
+}
+
+#[test]
+fn stale_sidecar_generation_rejected_before_checkpoint_commit() {
+    let policy = ContinuationPolicy {
+        enabled: true,
+        mode: ContinuationMode::ManualOnly,
+        max_continuations: 2,
+    };
+    let mut machine = ContinuationMachine::new(
+        sample_identity(),
+        policy,
+        None,
+        None,
+        "cont-0".into(),
+        "child-0".into(),
+        1,
+    )
+    .unwrap();
+    let mut ctx = sample_ctx();
+    ctx.sidecar_generation = 2;
+    let env = orchestrated_envelope("ho-gen", "child-0", 0, 1, "Next");
+    let err = machine
+        .request_continuation(
+            &ContinuationCaller::Child {
+                child_session_id: "child-0".into(),
+                launch_generation: 1,
+                expected_task_version: 7,
+            },
+            &env,
+            &ctx,
+        )
+        .unwrap_err();
+    assert_eq!(err.status_code(), 401);
+    assert_eq!(machine.state(), ContinuationSlotState::Active);
+    assert!(machine.committed_handovers().is_empty());
+}
+
+#[test]
+fn exact_resume_from_quiescing_invalidates_pending_handover_and_restores_active() {
+    let policy = ContinuationPolicy {
+        enabled: true,
+        mode: ContinuationMode::ManualOnly,
+        max_continuations: 2,
+    };
+    let mut machine = ContinuationMachine::new(
+        sample_identity(),
+        policy,
+        None,
+        None,
+        "cont-0".into(),
+        "child-0".into(),
+        1,
+    )
+    .unwrap();
+    let ctx = sample_ctx();
+    let env_old = orchestrated_envelope("ho-old", "child-0", 0, 1, "Old gen");
+    machine
+        .request_continuation(
+            &ContinuationCaller::Child {
+                child_session_id: "child-0".into(),
+                launch_generation: 1,
+                expected_task_version: 7,
+            },
+            &env_old,
+            &ctx,
+        )
+        .unwrap();
+    machine.observe_predecessor_exit("child-0").unwrap();
+    assert_eq!(machine.state(), ContinuationSlotState::Quiescing);
+
+    // Exact resume before successor_reserved invalidates pending handover & restores Active.
+    let resumed = machine.authorize_exact_resume("child-0", 1).unwrap();
+    assert_eq!(resumed.launch_generation, 2);
+    assert_eq!(machine.state(), ContinuationSlotState::Active);
+
+    // Resumed child can now submit a fresh checkpoint for launchGeneration 2.
+    let env_new = orchestrated_envelope("ho-new", "child-0", 0, 2, "New gen");
+    let receipt = machine
+        .request_continuation(
+            &ContinuationCaller::Child {
+                child_session_id: "child-0".into(),
+                launch_generation: 2,
+                expected_task_version: 7,
+            },
+            &env_new,
+            &ctx,
+        )
+        .unwrap();
+    assert_eq!(receipt.handover_id, "ho-new");
+    assert_eq!(machine.state(), ContinuationSlotState::HandoverCommitted);
+}
+
+#[test]
+fn attach_successor_child_blocks_if_plan_revoked_after_reservation() {
+    let policy = ContinuationPolicy {
+        enabled: true,
+        mode: ContinuationMode::ManualOnly,
+        max_continuations: 2,
+    };
+    let mut machine = ContinuationMachine::new(
+        sample_identity(),
+        policy,
+        None,
+        None,
+        "cont-0".into(),
+        "child-0".into(),
+        1,
+    )
+    .unwrap();
+    let mut ctx = sample_ctx();
+    let env = orchestrated_envelope("ho-late-revoke", "child-0", 0, 1, "Next");
+    machine
+        .request_continuation(
+            &ContinuationCaller::Child {
+                child_session_id: "child-0".into(),
+                launch_generation: 1,
+                expected_task_version: 7,
+            },
+            &env,
+            &ctx,
+        )
+        .unwrap();
+    machine.observe_predecessor_exit("child-0").unwrap();
+    machine
+        .reserve_successor(1, ReserveTrigger::ManualQuiescenceAck, "cont-1", &ctx)
+        .unwrap();
+    let bytes = machine.committed_handovers()[0].canonical_bytes().unwrap();
+
+    // Plan grant revoked between reserve_successor and attach_successor_child.
+    ctx.plan_grant_active = false;
+    assert_eq!(
+        machine.attach_successor_child("child-1", None, &bytes, &ctx),
+        Err(ContinuationError::PlanRevokedOrCancelled)
+    );
+    assert_eq!(
+        machine.state(),
+        ContinuationSlotState::Blocked(BlockReason::PlanRevokedOrCancelled)
+    );
+    assert_eq!(machine.current_index(), 0);
+    assert_eq!(machine.occupied_capacity_slots(), 1);
 }
