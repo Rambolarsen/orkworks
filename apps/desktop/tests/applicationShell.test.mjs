@@ -154,6 +154,28 @@ if (process.versions.electron) {
         assert.equal(await evaluate('fixture.quotaMethod'), 'POST');
         assert.equal(await evaluate('document.querySelector(".settings-tool-usage li time").dateTime'), '2027-01-15T08:00:00.000Z');
         assert.match(await evaluate('document.querySelector(".settings-tool-usage").textContent'), /Last checked/);
+        win.webContents.debugger.attach('1.3');
+        try {
+          await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+          assert.equal(await evaluate('matchMedia("(prefers-reduced-motion: reduce)").matches'), true);
+          const reducedMotion = await evaluate(`(() => {
+            const selectors = ['.settings-tool-usage-tools', '.settings-tool-usage-bar-fill', '.settings-modal .ui-toggle-thumb'];
+            return selectors.map(selector => {
+              const el = document.querySelector(selector);
+              const style = el ? getComputedStyle(el) : null;
+              return { selector, present: Boolean(el), transitionProperty: style?.transitionProperty, transitionDuration: style?.transitionDuration, animationName: style?.animationName };
+            });
+          })()`);
+          for (const entry of reducedMotion) {
+            assert.equal(entry.present, true, `expected ${entry.selector} to be mounted`);
+            assert.equal(entry.transitionProperty, 'none', `${entry.selector} should disable transitions under prefers-reduced-motion`);
+            assert.equal(entry.transitionDuration, '0s', `${entry.selector} should have 0s transitionDuration under prefers-reduced-motion`);
+            assert.equal(entry.animationName, 'none', `${entry.selector} should disable animations under prefers-reduced-motion`);
+          }
+        } finally {
+          await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', { features: [] }).catch(() => {});
+          win.webContents.debugger.detach();
+        }
         await evaluate('fixture.quotaUnavailable = true; document.querySelector(".settings-tool-usage button").click()');
         await waitFor('fixture.quotaRefreshes === 2 && document.querySelector(".settings-tool-usage button:not([disabled])")');
         assert.match(await evaluate('document.querySelector(".settings-tool-usage").textContent'), /Usage unavailable/);
