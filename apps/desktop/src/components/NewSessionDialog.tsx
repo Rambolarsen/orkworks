@@ -139,7 +139,9 @@ export default function NewSessionDialog({
   const visibleModels = draft.harnessId === "claude-code" && !moreModels
     ? models.filter(model => CLAUDE_MAIN_MODELS.has(model) || model === draft.model)
     : models;
-  const [customModelRequested, setCustomModelRequested] = useState(() => localStorage.getItem(LS_MODEL_CUSTOM_KEY) === "1");
+  const [customModelRequested, setCustomModelRequested] = useState(() =>
+    continuationSeed ? false : localStorage.getItem(LS_MODEL_CUSTOM_KEY) === "1"
+  );
   const modelChoice = resolveModelChoice(models, draft.model, customModelRequested);
   const selectedModel = models.includes(draft.model) ? draft.model : "";
   const customModelInput = useRef<HTMLInputElement>(null);
@@ -343,6 +345,13 @@ export default function NewSessionDialog({
   }, [detectionComplete, selectable, reviewRecoveredSelection]);
 
   useEffect(() => {
+    if (!continuationSeed?.model || selectionEdited.current || !selectedCatalog) return;
+    if (models.length > 0 && draft.model && !models.includes(draft.model)) {
+      setCustomModelRequested(true);
+    }
+  }, [continuationSeed?.model, selectedCatalog, models, draft.model]);
+
+  useEffect(() => {
     const { harnessId } = draft;
     if (!harnessId) {
       setModelLookup(null);
@@ -409,7 +418,7 @@ export default function NewSessionDialog({
   const handleConfirm = useCallback(async (invoker: HTMLElement, keyEvent?: React.KeyboardEvent, withoutRecovery = false) => {
     if (!canConfirm || confirmBusyRef.current || imageBusyRef.current || (imagesRef.current.length > 0 && !imageTools.includes(draft.harnessId))) return;
     keyEvent?.preventDefault();
-    const reservation = recovery?.begin(startInWorktree || imagesRef.current.length ? null : {
+    const reservation = recovery?.begin(startInWorktree || imagesRef.current.length || continuationSeed ? null : {
       prompt: initialPrompt,
       harnessId: draft.harnessId,
       model: modelChoice.model ?? "",
@@ -462,18 +471,19 @@ export default function NewSessionDialog({
       } catch {
         // Remembering the selection is optional; submit the current draft.
       }
+      const trimmedHandover = initialPrompt.trim();
       const continuationLineage = continuationSeed
         ? {
           lineageId: continuationSeed.lineageId,
           predecessorSessionId: continuationSeed.predecessorSessionId,
           continuationIndex: continuationSeed.continuationIndex,
-          handoverDigest: await computeHandoverDigest(initialPrompt),
+          handoverDigest: await computeHandoverDigest(trimmedHandover),
         }
         : undefined;
       if (generation !== confirmationGeneration.current) return;
       const submittedPrompt = continuationLineage
-        ? frameUntrustedContinuationHandover(initialPrompt, continuationLineage)
-        : initialPrompt.trim() || undefined;
+        ? frameUntrustedContinuationHandover(trimmedHandover, continuationLineage)
+        : trimmedHandover || undefined;
       await onConfirm({
         harnessId,
         model,

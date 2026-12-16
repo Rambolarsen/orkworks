@@ -39,7 +39,7 @@ export function validateContinuationHandover(text: string): HandoverValidationRe
 }
 
 export async function computeHandoverDigest(handoverText: string): Promise<string> {
-  const payload = utf8Encoder.encode(`${HANDOVER_DIGEST_DOMAIN}${handoverText}`);
+  const payload = utf8Encoder.encode(`${HANDOVER_DIGEST_DOMAIN}${handoverText.trim()}`);
   const hashBuffer = await globalThis.crypto.subtle.digest("SHA-256", payload);
   return Array.from(new Uint8Array(hashBuffer))
     .map((byte) => byte.toString(16).padStart(2, "0"))

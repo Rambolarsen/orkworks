@@ -519,7 +519,7 @@ function App() {
   }, [workspaceSessionController, requestShellCommand]);
 
   const handleContinueInFreshSession = useCallback((session: SessionInfo) => {
-    if (!workspaceSessionController.isAdmissionEnabled()) return;
+    if (!workspaceSessionController.isAdmissionEnabled() || session.managedWorktree) return;
     composerIntent.current += 1;
     setContinuationSeed(buildOrdinaryContinuationDraft(session));
     setNewSessionOpen(true);
