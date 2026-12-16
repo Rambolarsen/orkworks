@@ -8,6 +8,8 @@ Dated design records; these do not establish current product behavior.
 
 ## Documents
 
+- [Bounded fresh-session rotation for orchestrator parents](2026-12-16-orchestrator-parent-rotation-design.md) — Proposed explicit UI-authorized orchestrator-parent replacement, durable run-state and cursor handoff, permanent predecessor fencing, and 12 model-free verification oracles for #3534.
+
 - [Bounded fresh-session continuation for orchestrated tasks](2026-12-16-bounded-fresh-session-continuation-design.md) — Proposed opt-in fresh-conversation rotation, compact handover contract, quiescence gates, and model-free verification oracles for #3509.
 
 - [Keeping forgotten sessions out of recovery](2026-12-15-session-erasure-recovery-design.md) — Proposed independent erasure records and checks for older backups and loose files after whole-session Forget.

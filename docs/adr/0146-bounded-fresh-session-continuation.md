@@ -79,8 +79,10 @@ Introduce **bounded fresh-session continuation** as defined in the
    and optional lineage metadata, with no automatic rotation and no Taskmaster
    recommendation producer (preserving the retired `#66`–`#69` chain).
 7. **Parent rotation stays separate:** Fresh orchestrator-parent rotation
-   remains out of scope and requires its own future architecture decision;
-   ADR 0077's same-parent continuity remains binding.
+   remains outside this ADR and is specified separately in
+   [ADR 0147](0147-bounded-orchestrator-parent-rotation.md)
+   ([#3534](https://github.com/Rambolarsen/orkworks/issues/3534)); ADR 0077's
+   same-parent continuity baseline remains binding until ADR 0147 is accepted.
 
 ## Consequences
 

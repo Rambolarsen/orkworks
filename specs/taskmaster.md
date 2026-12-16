@@ -425,8 +425,12 @@ and atomic capability revocation, explicitly disclosing the coding-tool-exit
 boundary. Ordinary sessions remain manual/assisted through existing explicit
 Start authority with no Taskmaster recommendation producer. Handover commits
 and predecessor exits never advance task dependencies; fresh orchestrator-parent
-rotation remains a separate future architecture decision. This extension is
-proposed only and grants no runtime implementation or adapter launch approval.
+rotation is specified separately in [#3534](https://github.com/Rambolarsen/orkworks/issues/3534)
+([ADR 0147](../docs/adr/0147-bounded-orchestrator-parent-rotation.md),
+[parent-rotation design](../docs/superpowers/specs/2026-12-16-orchestrator-parent-rotation-design.md))
+as explicit UI-only replacement (`manual_only`) keeping durable run state
+authoritative and permanently fencing prior parent authority. Both extensions
+are proposed only and grant no runtime implementation or adapter launch approval.
 
 The [ordinary-child baseline](../docs/superpowers/specs/2026-09-26-taskmaster-orchestrated-child-sessions-design.md),
 [hierarchy work specification](../docs/superpowers/plans/2026-10-04-agent-hierarchy-work-specification.md)
