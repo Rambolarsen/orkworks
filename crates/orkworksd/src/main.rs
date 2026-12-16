@@ -1166,6 +1166,7 @@ pub(crate) mod test_support {
             resume: None,
             resume_options: vec![],
             resumed_from: None,
+            continuation_lineage: None,
             has_openable_plan: None,
             plan_documents: None,
             auto_archive_warning: None,
@@ -1242,6 +1243,7 @@ pub(crate) mod test_support {
             harness_session_id_confidence: None,
             harness_session_id_captured_at: None,
             resumed_from: None,
+            continuation_lineage: None,
             last_user_input: None,
         }
     }

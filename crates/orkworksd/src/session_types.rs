@@ -206,6 +206,11 @@ pub(crate) struct SessionInfo {
     pub(crate) resume_options: Vec<metadata::ResumeOption>,
     #[serde(rename = "resumedFrom", skip_serializing_if = "Option::is_none")]
     pub(crate) resumed_from: Option<String>,
+    #[serde(
+        rename = "continuationLineage",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) continuation_lineage: Option<metadata::ContinuationLineage>,
     #[serde(rename = "hasOpenablePlan", skip_serializing_if = "Option::is_none")]
     pub(crate) has_openable_plan: Option<bool>,
     #[serde(rename = "planDocuments", skip_serializing_if = "Option::is_none")]
@@ -321,6 +326,7 @@ impl SessionInfo {
             resume: None,
             resume_options: vec![],
             resumed_from: None,
+            continuation_lineage: None,
             has_openable_plan: None,
             plan_documents: None,
         }
@@ -458,6 +464,7 @@ mod tests {
             resume: None,
             resume_options: vec![],
             resumed_from: None,
+            continuation_lineage: None,
             has_openable_plan: None,
             plan_documents: None,
         }

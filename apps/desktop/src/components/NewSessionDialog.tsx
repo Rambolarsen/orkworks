@@ -8,6 +8,7 @@ import type { CreationDraftOutcome, CreationDraftRecoveryControls } from "../cre
 import { getWorkspaceGitBranches, type ProviderRuntimeResponse, type WorkspaceGitBranchOption, type WorkspaceGitBranchesResponse } from "../api";
 import { getHarnessDetectionStatus } from "../harnessDetection";
 import { CUSTOM_MODEL_VALUE, canStartNewSession, detectedSelectableHarnesses, resolveModelChoice, syncDraftWithHarnesses, type NewSessionDraft } from "../newSessionDialogState";
+import { MAX_CONTINUATION_HANDOVER_BYTES, computeHandoverDigest, frameUntrustedContinuationHandover, validateContinuationHandover, type OrdinaryContinuationDraft } from "../ordinaryContinuation";
 
 import { IMAGE_ACCEPT, IMAGE_LIMITS, formatImageBytes, prepareImageBatch, releaseImages, type DraftImage } from "../sessionImages";
 
@@ -17,6 +18,7 @@ interface NewSessionDialogProps {
   harnesses: HarnessConfig[];
   providerRuntime: ProviderRuntimeResponse | null;
   recovery?: CreationDraftRecoveryControls;
+  continuationSeed?: OrdinaryContinuationDraft | null;
   onConfirm: (opts: CreateSessionOptions, attemptId?: number) => Promise<void>;
   onCancel: () => void;
   onOpenUsage?: (trigger: HTMLButtonElement) => void;
@@ -60,7 +62,13 @@ function getSavedDraft(): NewSessionDraft | null {
   };
 }
 
-function resolveInitialDraft(harnesses: HarnessConfig[]) {
+function resolveInitialDraft(harnesses: HarnessConfig[], continuationSeed?: OrdinaryContinuationDraft | null) {
+  if (continuationSeed?.harnessId && harnesses.some((harness) => harness.id === continuationSeed.harnessId && !harness.retired)) {
+    return {
+      harnessId: continuationSeed.harnessId,
+      model: continuationSeed.model,
+    };
+  }
   const savedDraft = getSavedDraft();
   if (savedDraft && harnesses.some((harness) => harness.id === savedDraft.harnessId && !harness.retired)) {
     return savedDraft;
@@ -77,6 +85,7 @@ export default function NewSessionDialog({
   harnesses,
   providerRuntime,
   recovery,
+  continuationSeed = null,
   onConfirm,
   onCancel,
   onOpenUsage,
@@ -94,11 +103,12 @@ export default function NewSessionDialog({
       .map(([harnessId]) => harnessId),
   ]), [detectionStatuses]);
   const selectable = useMemo(
-    () => detectedSelectableHarnesses(harnesses, detectedHarnessIds),
-    [detectedHarnessIds, harnessesKey],
+    () => detectedSelectableHarnesses(harnesses, detectedHarnessIds)
+      .filter((harness) => !continuationSeed || harness.id !== "generic-shell"),
+    [detectedHarnessIds, harnessesKey, continuationSeed],
   );
-  const [draft, setDraft] = useState(() => resolveInitialDraft(harnesses));
-  const [initialPrompt, setInitialPrompt] = useState("");
+  const [draft, setDraft] = useState(() => resolveInitialDraft(harnesses, continuationSeed));
+  const [initialPrompt, setInitialPrompt] = useState(() => continuationSeed?.handoverText ?? "");
   const [worktreeMode, setWorktreeMode] = useState<"current" | "new">("current");
   const [branchLookup, setBranchLookup] = useState<WorkspaceGitBranchesResponse | "loading" | "failed" | "retrying" | null>(null);
   const retryingBranches = branchLookup === "retrying";
@@ -130,7 +140,9 @@ export default function NewSessionDialog({
   const visibleModels = draft.harnessId === "claude-code" && !moreModels
     ? models.filter(model => CLAUDE_MAIN_MODELS.has(model) || model === draft.model)
     : models;
-  const [customModelRequested, setCustomModelRequested] = useState(() => localStorage.getItem(LS_MODEL_CUSTOM_KEY) === "1");
+  const [customModelRequested, setCustomModelRequested] = useState(() =>
+    continuationSeed ? false : localStorage.getItem(LS_MODEL_CUSTOM_KEY) === "1"
+  );
   const modelChoice = resolveModelChoice(models, draft.model, customModelRequested);
   const selectedModel = models.includes(draft.model) ? draft.model : "";
   const customModelInput = useRef<HTMLInputElement>(null);
@@ -283,7 +295,11 @@ export default function NewSessionDialog({
   const imageUsage = images.length
     ? `${images.length} of ${IMAGE_LIMITS.count} images · ${formatImageBytes(imageBytes)} / ${IMAGE_LIMITS.totalMiB} MiB`
     : `Up to ${IMAGE_LIMITS.count} images · ${IMAGE_LIMITS.totalMiB} MiB total`;
+  const handoverValidation = continuationSeed ? validateContinuationHandover(initialPrompt) : null;
+  const continuationShellBlocked = Boolean(continuationSeed) && (!draft.harnessId || draft.harnessId === "generic-shell");
   const canConfirm = !confirmBusy && !imageBusy && !imageUnsupported
+    && !continuationShellBlocked
+    && (!handoverValidation || handoverValidation.valid)
     && (!requiresAcknowledgment || acknowledged)
     && !restoredModelUnavailable && !restoredEffortUnavailable
     && canStartNewSession(selectable, draft.harnessId, detectedHarnessIds);
@@ -330,6 +346,14 @@ export default function NewSessionDialog({
       ? { harnessId: "", model: "" }
       : syncDraftWithHarnesses(current, selectable, getSavedDraft()));
   }, [detectionComplete, selectable, reviewRecoveredSelection]);
+
+  useEffect(() => {
+    if (!continuationSeed?.model || selectionEdited.current || !selectedCatalog) return;
+    if (draft.harnessId !== continuationSeed.harnessId) return;
+    if (models.length > 0 && draft.model && !models.includes(draft.model)) {
+      setCustomModelRequested(true);
+    }
+  }, [continuationSeed?.harnessId, continuationSeed?.model, selectedCatalog, models, draft.harnessId, draft.model]);
 
   useEffect(() => {
     const { harnessId } = draft;
@@ -398,7 +422,7 @@ export default function NewSessionDialog({
   const handleConfirm = useCallback(async (invoker: HTMLElement, keyEvent?: React.KeyboardEvent, withoutRecovery = false) => {
     if (!canConfirm || confirmBusyRef.current || imageBusyRef.current || (imagesRef.current.length > 0 && !imageTools.includes(draft.harnessId))) return;
     keyEvent?.preventDefault();
-    const reservation = recovery?.begin(startInWorktree || imagesRef.current.length ? null : {
+    const reservation = recovery?.begin(startInWorktree || imagesRef.current.length || continuationSeed ? null : {
       prompt: initialPrompt,
       harnessId: draft.harnessId,
       model: modelChoice.model ?? "",
@@ -451,11 +475,25 @@ export default function NewSessionDialog({
       } catch {
         // Remembering the selection is optional; submit the current draft.
       }
+      const trimmedHandover = initialPrompt.trim();
+      const continuationLineage = continuationSeed
+        ? {
+          lineageId: continuationSeed.lineageId,
+          predecessorSessionId: continuationSeed.predecessorSessionId,
+          continuationIndex: continuationSeed.continuationIndex,
+          handoverDigest: await computeHandoverDigest(trimmedHandover),
+        }
+        : undefined;
+      if (generation !== confirmationGeneration.current) return;
+      const submittedPrompt = continuationLineage
+        ? frameUntrustedContinuationHandover(trimmedHandover, continuationLineage)
+        : trimmedHandover || undefined;
       await onConfirm({
         harnessId,
         model,
         ...(selectedEffort ? { reasoningEffort: selectedEffort } : {}),
-        initialPrompt: initialPrompt.trim() || undefined,
+        initialPrompt: submittedPrompt,
+        ...(continuationLineage ? { continuationLineage } : {}),
         ...(startInWorktree
           ? {
             worktreeMode: "new" as const,
@@ -685,7 +723,12 @@ export default function NewSessionDialog({
           <p id="nsd-branch-status" className="new-session-lookup-status" role="status">
             {branchLookup === "loading" ? "Checking which branches are available… You can still start in the current workspace." : ""}
           </p>
-          <h2 id="new-session-title"><label htmlFor="nsd-prompt">What can I do for you today?</label></h2>
+          <h2 id="new-session-title"><label htmlFor="nsd-prompt">{continuationSeed ? "Continue in fresh session" : "What can I do for you today?"}</label></h2>
+          {continuationSeed && (
+            <p className="new-session-workspace-context" data-continuation-seed-summary>
+              Continuing from {continuationSeed.predecessorLabel} · Continuation #{continuationSeed.continuationIndex} · Untrusted work context ({handoverValidation?.bytes.toLocaleString() ?? 0} / {MAX_CONTINUATION_HANDOVER_BYTES.toLocaleString()} bytes)
+            </p>
+          )}
         </header>
 
         <div className="new-session-body">
@@ -798,6 +841,8 @@ export default function NewSessionDialog({
           </div>
 
           <footer className="new-session-footer">
+            {continuationShellBlocked && <p className="new-session-launch-error" role="alert">Select a coding tool (not Shell) to continue with a handover.</p>}
+            {handoverValidation?.error && <p className="new-session-launch-error" role="alert" data-continuation-handover-error>{handoverValidation.error}</p>}
             {launchError && <p className="new-session-launch-error" role="alert">{launchError}</p>}
             {recoveryUnavailable && <div className="new-session-draft-recovery">
               <p role="status">Draft recovery is unavailable for this attempt. Copy your text before starting, or proceed without recovery.</p>

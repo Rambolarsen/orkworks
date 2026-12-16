@@ -1,5 +1,5 @@
 import { sidecarSend, errorFromBody, type SidecarFetchImpl } from "./sidecarClient.ts";
-import { normalizeImageCreation, normalizeTerminalColor } from "./sessionImages.ts";
+import { normalizeContinuationLineage, normalizeImageCreation, normalizeTerminalColor, type ContinuationLineage } from "./sessionImages.ts";
 
 export interface ManagedWorktreeCreation {
   terminalColorMode?: "light" | "dark";
@@ -12,6 +12,7 @@ export interface ManagedWorktreeCreation {
   worktreeMode: "new";
   baseRef?: string;
   initialImages?: Array<{ name: string; mimeType: string; dataBase64: string }>;
+  continuationLineage?: ContinuationLineage;
 }
 
 export function normalizeManagedWorktreeCreation(value: unknown): ManagedWorktreeCreation {
@@ -57,6 +58,7 @@ export function normalizeManagedWorktreeCreation(value: unknown): ManagedWorktre
 
   return {
     ...normalizeTerminalColor(input),
+    ...normalizeContinuationLineage(input),
     ...(input.harnessId !== undefined ? { harnessId: input.harnessId } : {}),
     ...(input.model !== undefined ? { model: input.model } : {}),
     ...(input.reasoningEffort !== undefined ? { reasoningEffort: input.reasoningEffort } : {}),

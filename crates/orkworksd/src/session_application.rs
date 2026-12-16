@@ -383,6 +383,7 @@ pub(crate) struct CreateSessionCommand {
     pub(crate) initial_prompt: Option<String>,
     pub(crate) worktree_mode: Option<WorktreeMode>,
     pub(crate) base_ref: Option<String>,
+    pub(crate) continuation_lineage: Option<metadata::ContinuationLineage>,
 }
 
 pub(crate) struct AttentionSignal {
@@ -7086,6 +7087,7 @@ fn build_resumed_session_info(
         )
         .options,
         resumed_from: meta.resumed_from.clone(),
+        continuation_lineage: meta.continuation_lineage.clone(),
         has_openable_plan: None,
         plan_documents: None,
         auto_archive_warning: None,
@@ -7628,6 +7630,7 @@ struct CreateAdmissionInputs<'a> {
     integration_enabled: bool,
     provisioned_worktree: Option<&'a crate::managed_worktree::ProvisionedWorktree>,
     req_prompt: Option<String>,
+    continuation_lineage: Option<metadata::ContinuationLineage>,
     terminal_color: Option<crate::runtime::terminal_color::TerminalColorRequest>,
     kill_tx: tokio::sync::watch::Sender<bool>,
 }
@@ -8035,6 +8038,7 @@ fn build_created_session_info(
     resolved_launch: &ResolvedSessionLaunch,
     git_ctx: &git::GitContext,
     worktree_binding: Option<crate::session_location::WorktreeBinding>,
+    continuation_lineage: Option<metadata::ContinuationLineage>,
 ) -> SessionInfo {
     SessionInfo {
         worktree_binding,
@@ -8107,6 +8111,7 @@ fn build_created_session_info(
         }),
         resume_options: vec![],
         resumed_from: None,
+        continuation_lineage,
         has_openable_plan: None,
         plan_documents: None,
         auto_archive_warning: None,
@@ -8324,6 +8329,7 @@ fn persist_created_session_records(
         harness_session_id_confidence: None,
         harness_session_id_captured_at: None,
         resumed_from: inputs.info.resumed_from.clone(),
+        continuation_lineage: inputs.info.continuation_lineage.clone(),
     };
     if let Err(error) = ws.metadata.try_write_session(&record) {
         tracing::error!(session_id = %inputs.id, %error, "new session persistence failed");
@@ -8377,6 +8383,7 @@ where
         integration_enabled,
         provisioned_worktree,
         req_prompt,
+        continuation_lineage,
         terminal_color,
         kill_tx,
     } = inputs;
@@ -8396,6 +8403,7 @@ where
         &resolved_launch,
         &git_ctx,
         initial_worktree_binding.clone(),
+        continuation_lineage,
     );
 
     let mut staged_images =
@@ -8781,6 +8789,16 @@ async fn admit_new_session(
         .clone();
     let mut resolved_launch =
         resolve_create_session_launch(&state, &registry, &req, cwd.clone()).await?;
+    if req.continuation_lineage.is_some()
+        && matches!(
+            resolved_launch.session_harness_id.as_deref(),
+            None | Some("generic-shell")
+        )
+    {
+        return Err(SessionError::BadRequest(
+            "Continuation handovers require a coding tool harness, not a plain shell.",
+        ));
+    }
     let session_harness = resolved_launch
         .session_harness_id
         .as_deref()
@@ -8843,6 +8861,7 @@ async fn admit_new_session(
             integration_enabled,
             provisioned_worktree: provisioned_worktree.as_ref(),
             req_prompt: req.initial_prompt,
+            continuation_lineage: req.continuation_lineage,
             terminal_color: req.terminal_color,
             kill_tx,
         },

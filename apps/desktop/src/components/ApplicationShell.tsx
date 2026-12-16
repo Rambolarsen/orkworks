@@ -121,6 +121,7 @@ export interface ShellSessionsProps {
   onRemoveManagedWorktree?: (id: string, token: string) => Promise<ManagedWorktreeRemoveResult | void>;
   onResume: (id: string, strategy?: ResumeStrategy) => void;
   onRowResume?: (id: string) => void;
+  onContinueInFreshSession?: (session: SessionInfo) => void;
   onApplyDebugAttention: (id: string, attention: SessionAttention, message?: string) => void;
   onTitleUpdated?: () => void;
   onFocusTerminal: () => void;
@@ -745,7 +746,7 @@ export default function ApplicationShell(props: Props) {
         documentInvokerSessionId.current = sessions.activeId;
         void preview.onOpen(kind).catch(() => pushToast("error", "This document is unavailable."));
       }} onRequestPlanReview={review.onRequestPlanReview}
-      resumingSessionIds={sessions.resumingIds} onResumeSession={sessions.onResume} onApplyDebugAttention={sessions.onApplyDebugAttention}
+      resumingSessionIds={sessions.resumingIds} onResumeSession={sessions.onResume} onContinueInFreshSession={sessions.onContinueInFreshSession} onApplyDebugAttention={sessions.onApplyDebugAttention}
       actionsEnabled={backendStatus === "connected" && !isSwitchingWorkspace}
       onSessionAction={sessions.onAction}
       onRemoveManagedWorktree={sessions.onRemoveManagedWorktree}

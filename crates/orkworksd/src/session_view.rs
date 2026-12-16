@@ -444,6 +444,9 @@ pub(crate) fn project_session_info(
         resumed_from: meta
             .and_then(|m| m.resumed_from.clone())
             .or(info.resumed_from),
+        continuation_lineage: meta
+            .and_then(|m| m.continuation_lineage.clone())
+            .or(info.continuation_lineage),
         has_openable_plan: None,
         plan_documents: None,
         auto_archive_warning: info.auto_archive_warning,
@@ -623,6 +626,7 @@ mod tests {
             resume: None,
             resume_options: vec![],
             resumed_from: None,
+            continuation_lineage: None,
             has_openable_plan: None,
             plan_documents: None,
             auto_archive_warning: None,
@@ -763,6 +767,7 @@ mod tests {
             harness_session_id_confidence: None,
             harness_session_id_captured_at: None,
             resumed_from: None,
+            continuation_lineage: None,
             last_user_input: None,
         };
         let harness = harness("claude-code");
@@ -922,6 +927,7 @@ mod tests {
             harness_session_id_confidence: None,
             harness_session_id_captured_at: None,
             resumed_from: None,
+            continuation_lineage: None,
             last_user_input: None,
         };
         let harness = harness("claude-code");

@@ -25,6 +25,7 @@ import {
 import { VOCAB } from "./labels";
 import { pushToast } from "./feedback";
 import { activeNewSessionHarnesses } from "./newSessionDialogState";
+import { buildOrdinaryContinuationDraft, ordinaryContinuationBlockReason, type OrdinaryContinuationDraft } from "./ordinaryContinuation";
 import { createCreationDraftRecovery } from "./creationDraftRecovery";
 import {
   type SessionAction,
@@ -117,6 +118,7 @@ function App() {
   const [harnessDocumentRevision, setHarnessDocumentRevision] = useState<string | null>(null);
   const [activeHarnessIds, setActiveHarnessIds] = useState<string[]>([]);
   const [newSessionOpen, setNewSessionOpen] = useState(false);
+  const [continuationSeed, setContinuationSeed] = useState<OrdinaryContinuationDraft | null>(null);
   const [automaticComposerDismissed, setAutomaticComposerDismissed] = useState(false);
   const composerIntent = useRef(0);
   const [, setRecoveryRevision] = useState(0);
@@ -132,6 +134,7 @@ function App() {
   const closeNewSession = useCallback(() => {
     composerIntent.current += 1;
     setNewSessionOpen(false);
+    setContinuationSeed(null);
     setAutomaticComposerDismissed(true);
   }, []);
   const cancelNewSession = useCallback(() => {
@@ -510,6 +513,15 @@ function App() {
   const handleCreateSession = useCallback(async () => {
     if (!workspaceSessionController.isAdmissionEnabled()) return;
     composerIntent.current += 1;
+    setContinuationSeed(null);
+    setNewSessionOpen(true);
+    requestShellCommand("new-session");
+  }, [workspaceSessionController, requestShellCommand]);
+
+  const handleContinueInFreshSession = useCallback((session: SessionInfo) => {
+    if (!workspaceSessionController.isAdmissionEnabled() || ordinaryContinuationBlockReason(session)) return;
+    composerIntent.current += 1;
+    setContinuationSeed(buildOrdinaryContinuationDraft(session));
     setNewSessionOpen(true);
     requestShellCommand("new-session");
   }, [workspaceSessionController, requestShellCommand]);
@@ -900,6 +912,7 @@ function App() {
           onRemoveManagedWorktree: handleRemoveManagedWorktree,
           onResume: handleResumeSession,
           onRowResume: handleRowResumeSession,
+          onContinueInFreshSession: handleContinueInFreshSession,
           onApplyDebugAttention: handleApplyDebugAttention,
           onTitleUpdated: () => { void refreshSessions(); },
           onFocusTerminal: handleFocusTerminal,
@@ -941,9 +954,10 @@ function App() {
           content: showNewSession ? <NewSessionDialog
             workspacePath={workspace?.workspaceIdentity ?? ""}
             workspaceDisplayPath={workspace?.path}
-            key={shellNavigation.workspaceGeneration}
+            key={`${shellNavigation.workspaceGeneration}:${continuationSeed?.predecessorSessionId ?? "new"}`}
             harnesses={filteredHarnesses} providerRuntime={providerRuntime}
-            recovery={{
+            continuationSeed={continuationSeed}
+            recovery={continuationSeed ? undefined : {
               ...draftRecovery.view(creationScope),
               begin: (snapshot, withoutRecovery, acknowledgment) => draftRecovery.begin(creationScope, snapshot, withoutRecovery, acknowledgment),
               restore: id => draftRecovery.restore(creationScope, id),

@@ -29,6 +29,7 @@ import {
 } from "../labels";
 import { pushToast } from "../feedback";
 import { useSessionDetailActions } from "../useSessionDetailActions";
+import { ordinaryContinuationBlockReason } from "../ordinaryContinuation";
 import {
   activityLabel,
   attentionBadgeText,
@@ -69,6 +70,7 @@ interface SessionDetailPanelProps {
   harnesses: HarnessConfig[];
   resumingSessionIds?: ReadonlySet<string>;
   onResumeSession: (id: string, strategy?: ResumeStrategy) => void;
+  onContinueInFreshSession?: (session: SessionInfo) => void;
   onResumeWarningOpenChange?: (open: boolean) => void;
   onApplyDebugAttention: (id: string, attention: SessionAttention, message?: string) => void;
   onOpenSettings: () => void;
@@ -85,7 +87,7 @@ interface SessionDetailPanelProps {
   onRemoveManagedWorktree?: (id: string, token: string) => Promise<ManagedWorktreeRemoveResult | void>;
 }
 
-function SessionDetailPanel({ sessions, visibleSessionId, captureSelectionId, harnesses, resumingSessionIds, onResumeSession, onResumeWarningOpenChange, onApplyDebugAttention, onOpenSettings, showDebugMetadata, onReviewChanges, onReviewPlan, onPreviewPlan, onRequestPlanReview, onOpenRecommendation, workspaceIdentity, onTitleUpdated, actionsEnabled = true, onSessionAction, onRemoveManagedWorktree }: Readonly<SessionDetailPanelProps>) {
+function SessionDetailPanel({ sessions, visibleSessionId, captureSelectionId, harnesses, resumingSessionIds, onResumeSession, onContinueInFreshSession, onResumeWarningOpenChange, onApplyDebugAttention, onOpenSettings, showDebugMetadata, onReviewChanges, onReviewPlan, onPreviewPlan, onRequestPlanReview, onOpenRecommendation, workspaceIdentity, onTitleUpdated, actionsEnabled = true, onSessionAction, onRemoveManagedWorktree }: Readonly<SessionDetailPanelProps>) {
   const [debugAttention, setDebugAttention] = useState<SessionAttention>("working");
   const [debugMessage, setDebugMessage] = useState("");
   const pendingReviews = useRef(new Set<string>());
@@ -364,6 +366,20 @@ function SessionDetailPanel({ sessions, visibleSessionId, captureSelectionId, ha
               <span className="session-menu-description">Recent session checkpoints · {activityText}</span></span>
             <ChevronRight size={14} aria-hidden="true" />
           </button>
+          {onContinueInFreshSession && (() => {
+            const blockReason = ordinaryContinuationBlockReason(active);
+            return (
+              <button type="button" className="session-menu-item" data-continue-fresh-session
+                disabled={!actionsEnabled || !!blockReason}
+                title={blockReason || "Start a fresh session with a compact editable handover from this session"}
+                onClick={() => onContinueInFreshSession(active)}>
+                <span className="session-menu-icon"><History size={16} aria-hidden="true" /></span>
+                <span className="session-menu-text"><span className="session-menu-label">Continue in fresh session</span>
+                  <span className="session-menu-description">{blockReason ? "Unavailable for this session" : "Open Start with a compact handover (≤ 8 KiB)"}</span></span>
+                <ChevronRight size={14} aria-hidden="true" />
+              </button>
+            );
+          })()}
         </nav>
       )}
       {!showingActivity && active.enrichment && active.enrichment.state !== "ready" && (
@@ -535,6 +551,19 @@ function SessionDetailPanel({ sessions, visibleSessionId, captureSelectionId, ha
               Base: {managedWorktree.baseRef} · Status: {managedWorktree.cleanupStatus.replace("_", " ")}
             </span>
           </DetailField>}
+          {active.continuationLineage && (() => {
+            const lineage = active.continuationLineage;
+            const predecessor = sessions.find(entry => entry.id === lineage.predecessorSessionId);
+            return (
+              <DetailField className="detail-fact detail-fact--wide" label="Continuation lineage">
+                <span>Continuation #{lineage.continuationIndex}</span>
+                <span className="session-detail-value-sub">
+                  From {predecessor?.label || lineage.predecessorSessionId}
+                  {" · "}Handover {lineage.handoverDigest.slice(0, 12)}
+                </span>
+              </DetailField>
+            );
+          })()}
           {attn === "capped" && active.usageLimitEvidence && (
             <DetailField className="detail-fact detail-fact--wide usage-limit-evidence" label="Capped evidence">
               <span className="usage-limit-evidence-row">{active.usageLimitEvidence.matchedRow}</span>

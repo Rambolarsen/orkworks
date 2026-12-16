@@ -383,6 +383,50 @@ impl ResumeOption {
     }
 }
 
+pub(crate) const MAX_CONTINUATION_HANDOVER_BYTES: usize = 8 * 1024;
+pub(crate) const MAX_CONTINUATION_INITIAL_PROMPT_BYTES: usize =
+    MAX_CONTINUATION_HANDOVER_BYTES + 512;
+const MAX_CONTINUATION_ID_BYTES: usize = 128;
+const MAX_CONTINUATION_INDEX: u32 = 1000;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContinuationLineage {
+    pub lineage_id: String,
+    pub predecessor_session_id: String,
+    pub continuation_index: u32,
+    pub handover_digest: String,
+}
+
+impl ContinuationLineage {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        let valid_id = |value: &str| {
+            !value.is_empty()
+                && value.len() <= MAX_CONTINUATION_ID_BYTES
+                && value.trim() == value
+                && !value.chars().any(char::is_control)
+        };
+        if !valid_id(&self.lineage_id) {
+            return Err("invalid continuation lineageId");
+        }
+        if !valid_id(&self.predecessor_session_id) {
+            return Err("invalid continuation predecessorSessionId");
+        }
+        if self.continuation_index < 1 || self.continuation_index > MAX_CONTINUATION_INDEX {
+            return Err("invalid continuationIndex");
+        }
+        if self.handover_digest.len() != 64
+            || !self
+                .handover_digest
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            return Err("invalid continuation handoverDigest");
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionMetadata {
     #[serde(flatten, default)]
@@ -528,6 +572,12 @@ pub struct SessionMetadata {
     pub harness_session_id_captured_at: Option<String>,
     #[serde(rename = "resumedFrom", skip_serializing_if = "Option::is_none")]
     pub resumed_from: Option<String>,
+    #[serde(
+        rename = "continuationLineage",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub continuation_lineage: Option<ContinuationLineage>,
     #[serde(rename = "lastUserInput", skip_serializing_if = "Option::is_none")]
     pub last_user_input: Option<String>,
 }
@@ -899,6 +949,7 @@ pub(crate) fn assert_session_metadata_serializes_connectivity_terminal_outcome_a
         harness_session_id_confidence: None,
         harness_session_id_captured_at: None,
         resumed_from: None,
+        continuation_lineage: None,
         last_user_input: None,
     };
 
@@ -3342,6 +3393,7 @@ mod tests {
             harness_session_id_confidence: None,
             harness_session_id_captured_at: None,
             resumed_from: None,
+            continuation_lineage: None,
             last_user_input: None,
         };
         store.write_session(&meta);
@@ -3986,6 +4038,7 @@ mod tests {
             harness_session_id_confidence: None,
             harness_session_id_captured_at: None,
             resumed_from: None,
+            continuation_lineage: None,
             last_user_input: None,
         });
 
@@ -4144,6 +4197,7 @@ mod tests {
             harness_session_id_confidence: None,
             harness_session_id_captured_at: None,
             resumed_from: None,
+            continuation_lineage: None,
             last_user_input: None,
         });
 
@@ -5089,6 +5143,7 @@ mod tests {
             harness_session_id_confidence: None,
             harness_session_id_captured_at: None,
             resumed_from: None,
+            continuation_lineage: None,
             last_user_input: None,
         }
     }
