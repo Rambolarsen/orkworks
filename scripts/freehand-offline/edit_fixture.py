@@ -1,9 +1,13 @@
 """The disposable repository, exact diff, and single allowed tool call."""
 import hashlib
-import os
 import re
 import subprocess
 from threading import Lock
+
+MESSAGE = "message.txt"
+DRAFT = b"draft\n"
+APPROVED = b"approved\n"
+CONTROL = b"keep\n"
 
 MODEL = "gpt-5.2"
 PROMPT = "Change message.txt from draft to approved. Leave the rest of the fixture alone."
@@ -18,9 +22,9 @@ class EditFailure(RuntimeError):
 
 def git(work, *args):
     return subprocess.run(
-        ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fileMode=true", *args], cwd=work,
-        env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(work.parent),
-             "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "LANG": "C"},
+        ["/usr/bin/git", "-c", "core.hooksPath=/dev/null", "-c", "core.fileMode=true", *args], cwd=work,
+        env={"PATH": "/usr/bin:/bin", "HOME": str(work.parent),
+             "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_OPTIONAL_LOCKS": "0", "LANG": "C"},
         capture_output=True, check=True, timeout=8,
     ).stdout
 
@@ -31,9 +35,11 @@ def status(work):
 
 def init_repo(work):
     work.mkdir(mode=0o700)
-    git(work, "init", "-q", "--object-format=sha1")
-    (work / "message.txt").write_bytes(b"draft\n")
-    (work / "control.txt").write_bytes(b"keep\n")
+    git(work, "init", "-q", "--template=", "--object-format=sha1")
+    for name, contents in ((MESSAGE, DRAFT), ("control.txt", CONTROL)):
+        target = work / name
+        target.write_bytes(contents)
+        target.chmod(0o644)
     git(work, "add", "message.txt", "control.txt")
     git(work, "-c", "user.name=Offline Pilot", "-c", "user.email=pilot@invalid",
         "commit", "-q", "-m", "Create synthetic fixture")
@@ -44,7 +50,7 @@ def verify_edit(work):
         prefix = f"blob {len(text)}\0".encode("ascii")
         return hashlib.sha1(prefix + text).hexdigest()[:7]
 
-    old, new = blob(b"draft\n"), blob(b"approved\n")
+    old, new = blob(DRAFT), blob(APPROVED)
     expected = (
         "diff --git a/message.txt b/message.txt\n"
         f"index {old}..{new} 100644\n"

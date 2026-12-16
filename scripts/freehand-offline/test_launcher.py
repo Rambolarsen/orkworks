@@ -1,10 +1,11 @@
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import launch
 from edit_fixture import EditFailure, git, init_repo, verify_edit
@@ -62,6 +63,28 @@ class LauncherTests(unittest.TestCase):
         self.assertFalse(any(arg.startswith(("--mount", "--volume", "--env-host", "--privileged")) for arg in arguments))
         self.assertNotIn("-it", arguments)
         self.assertIn("-it", launch.container_args("image", "interactive", "fixture"))
+
+    def test_export_is_bound_to_the_running_pinned_container(self):
+        container = "a" * 64
+        image = "sha256:" + "b" * 64
+        command = ["podman"]
+        env = {}
+        with patch.object(launch, "bounded_preview", return_value=b"fixture") as export:
+            for state in (f"{container} {'c' * 64} true", f"{container} {image} false", f"invalid {image} true"):
+                with self.subTest(state=state), self.assertRaises(launch.PreviewError):
+                    launch.export_preview(Mock(return_value=state), command, env, container, "fixture", image)
+            export.assert_not_called()
+            result = launch.export_preview(Mock(return_value=f"{container} {image} true"),
+                                           command, env, container, "fixture", image)
+            self.assertEqual(result, b"fixture")
+            export.assert_called_once_with(["podman", "exec", container, *launch.GUEST_ENTRY, "export", "fixture"], env)
+
+    def test_transport_rejects_oversized_and_failed_exports(self):
+        command = [sys.executable, "-I", "-c"]
+        self.assertEqual(launch.bounded_preview([*command, "print('fixture')"], {}), b"fixture\n")
+        for script in ("print('x' * 4096)", "print('fixture'); raise SystemExit(1)"):
+            with self.subTest(script=script), self.assertRaises(launch.PreviewError):
+                launch.bounded_preview([*command, script], {})
 
 
 class DiffTests(unittest.TestCase):
