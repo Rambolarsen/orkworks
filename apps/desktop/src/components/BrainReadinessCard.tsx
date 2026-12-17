@@ -253,6 +253,7 @@ export default function BrainReadinessCard({
                   {linkedRecs.length > 0 && onOpenRecommendation && (
                     <div
                       className="brain-breakdown-links"
+                      role="group"
                       aria-label={`Active recommendations for ${formatConceptLabel(conceptId)}`}
                     >
                       <span className="brain-breakdown-links-label">Active:</span>

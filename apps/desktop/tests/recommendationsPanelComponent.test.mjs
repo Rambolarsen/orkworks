@@ -1824,4 +1824,16 @@ test("Breakdown rows show read-only links to active Brain recommendations and ju
   assert.equal(view.calls.focusBrainAnalysis.length, 0);
   const analysisTab = nodes(view.render()).find((n) => n.props?.role === "tab" && text(n).startsWith("Analysis"));
   assert.equal(analysisTab.props["aria-selected"], true);
+
+  // When the recommendation list errors, Breakdown omits links rather than showing stale badges.
+  const errored = await mountPanel(t, {
+    toReview: [proposedRec],
+    onGetInboxView: () => { throw new Error("Inbox unavailable"); },
+  });
+  const erroredToggle = nodes(errored.render()).find((n) => n.type === "button" && text(n).trim() === "Breakdown");
+  erroredToggle.props.onClick();
+  const erroredLinks = nodes(errored.render()).filter(
+    (n) => n.type === "button" && n.props?.className?.includes("brain-breakdown-rec-link"),
+  );
+  assert.equal(erroredLinks.length, 0, "Breakdown must not render recommendation links when inbox load failed");
 });
