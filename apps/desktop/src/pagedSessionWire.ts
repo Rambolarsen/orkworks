@@ -182,7 +182,7 @@ function decodeRecordedFacts(input: unknown): RecordedFacts {
     || !nullableString(facts.worktreeRoot) || typeof facts.harness !== "string"
     || typeof facts.model !== "string" || !nullableString(facts.summary)
     || !nullableString(facts.outcome) || typeof facts.createdAt !== "string" || !facts.createdAt
-    || typeof facts.lastActivityAt !== "string" || !facts.lastActivityAt
+    || typeof facts.lastActivityAt !== "string"
     || !nullableString(facts.nativeId)) return invalid();
   return {
     repository: facts.repository as string | null,

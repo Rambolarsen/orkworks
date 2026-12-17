@@ -363,8 +363,23 @@ test("a missing route, wrong detail, or oversized detail preserves selection as 
         model: "gpt-5",
         summary: null,
         outcome: null,
-        createdAt,
+        createdAt: "",
         lastActivityAt: "",
+        nativeId: null,
+      },
+    }),
+    Response.json({
+      ...detail("selected"),
+      recorded: {
+        repository: null,
+        branch: null,
+        worktreeRoot: null,
+        harness: "codex",
+        model: "gpt-5",
+        summary: null,
+        outcome: null,
+        createdAt,
+        lastActivityAt: 123,
         nativeId: null,
       },
     }),
@@ -1259,6 +1274,30 @@ test("selected detail preserves recorded historical facts separately from curren
     assert.equal(selection.detail.availability.replay, "unavailable");
     assert.equal(selection.detail.availability.nativeResume, "unsupported");
     assert.equal(selection.detail.availability.currentBranch, "current-branch");
+  }
+
+  // An empty recorded lastActivityAt string is valid in canonical storage and must remain readable.
+  const emptyActivity = controller.selectSession({ id: "empty-activity", createdAt });
+  f.reads[1].settle(Response.json({
+    ...detail("empty-activity"),
+    recorded: {
+      repository: null,
+      branch: null,
+      worktreeRoot: null,
+      harness: "codex",
+      model: "",
+      summary: null,
+      outcome: null,
+      createdAt,
+      lastActivityAt: "",
+      nativeId: null,
+    },
+  }));
+  await emptyActivity;
+  const emptySelection = f.latest().selection;
+  assert.equal(emptySelection?.status, "ready");
+  if (emptySelection?.status === "ready") {
+    assert.equal(emptySelection.detail.recorded?.lastActivityAt, "");
   }
   controller.dispose();
 });
