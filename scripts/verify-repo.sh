@@ -8,9 +8,10 @@ run_desktop=0
 run_docs=0
 use_changed=0
 explicit_surface=0
+explicit_base=""
 
 usage() {
-  echo "usage: $0 [--dry-run] [--changed] [--rust] [--desktop] [--docs]" >&2
+  echo "usage: $0 [--dry-run] [--changed [--base <ref>]] [--rust] [--desktop] [--docs]" >&2
   exit 2
 }
 
@@ -35,6 +36,19 @@ while [ "$#" -gt 0 ]; do
       use_changed=1
       explicit_surface=1
       ;;
+    --base)
+      if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+        usage
+      fi
+      explicit_base="$2"
+      shift
+      ;;
+    --base=*)
+      explicit_base="${1#--base=}"
+      if [ -z "$explicit_base" ]; then
+        usage
+      fi
+      ;;
     *)
       usage
       ;;
@@ -42,32 +56,75 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 
+if [ -n "$explicit_base" ] && [ "$use_changed" -eq 0 ]; then
+  usage
+fi
+
+select_all_surfaces_fallback() {
+  local reason="$1"
+  printf '[verify] --changed fallback (all surfaces): %s\n' "$reason" >&2
+  run_rust=1
+  run_desktop=1
+  run_docs=1
+}
+
 detect_changed_surfaces() {
-  local branch base_ref="" changed="" file
-  branch="$(git -C "$repo_root" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
-  if [ -n "$branch" ] && [ "$branch" != "main" ] && [ "$branch" != "HEAD" ]; then
-    if git -C "$repo_root" rev-parse --verify --quiet origin/main >/dev/null 2>&1; then
+  local branch base_ref="" base_commit="" committed="" unstaged="" staged="" untracked="" changed="" file
+
+  if ! branch="$(git -C "$repo_root" rev-parse --abbrev-ref HEAD 2>/dev/null)"; then
+    select_all_surfaces_fallback "unable to resolve current Git branch"
+    return
+  fi
+
+  if [ -n "$explicit_base" ]; then
+    if ! base_commit="$(git -C "$repo_root" rev-parse --verify --quiet "${explicit_base}^{commit}" 2>/dev/null)"; then
+      select_all_surfaces_fallback "explicit base ref '${explicit_base}' is unavailable"
+      return
+    fi
+    base_ref="$explicit_base"
+  elif [ -z "$branch" ] || [ "$branch" = "HEAD" ]; then
+    select_all_surfaces_fallback "detached HEAD without --base <ref>"
+    return
+  elif [ "$branch" != "main" ]; then
+    if base_commit="$(git -C "$repo_root" rev-parse --verify --quiet "origin/main^{commit}" 2>/dev/null)"; then
       base_ref="origin/main"
-    elif git -C "$repo_root" rev-parse --verify --quiet main >/dev/null 2>&1; then
+    elif base_commit="$(git -C "$repo_root" rev-parse --verify --quiet "main^{commit}" 2>/dev/null)"; then
       base_ref="main"
+    else
+      select_all_surfaces_fallback "no base ref (origin/main or main) available for branch '${branch}'"
+      return
     fi
   fi
 
+  if [ -n "$base_commit" ]; then
+    if ! committed="$(git -C "$repo_root" diff --name-only "${base_commit}...HEAD" 2>/dev/null)"; then
+      select_all_surfaces_fallback "git diff against '${base_ref}...HEAD' failed"
+      return
+    fi
+  fi
+
+  if ! unstaged="$(git -C "$repo_root" diff --name-only HEAD 2>/dev/null)"; then
+    select_all_surfaces_fallback "git diff against HEAD failed"
+    return
+  fi
+
+  if ! staged="$(git -C "$repo_root" diff --cached --name-only 2>/dev/null)"; then
+    select_all_surfaces_fallback "git diff --cached failed"
+    return
+  fi
+
+  if ! untracked="$(git -C "$repo_root" ls-files --others --exclude-standard 2>/dev/null)"; then
+    select_all_surfaces_fallback "git ls-files failed"
+    return
+  fi
+
   changed="$(
-    {
-      if [ -n "$base_ref" ]; then
-        git -C "$repo_root" diff --name-only "${base_ref}...HEAD" 2>/dev/null || true
-      fi
-      git -C "$repo_root" diff --name-only HEAD 2>/dev/null || true
-      git -C "$repo_root" diff --cached --name-only 2>/dev/null || true
-      git -C "$repo_root" ls-files --others --exclude-standard 2>/dev/null || true
-    } | sed '/^$/d' | sort -u
+    printf '%s\n%s\n%s\n%s\n' "$committed" "$unstaged" "$staged" "$untracked" \
+      | sed '/^$/d' | sort -u
   )"
 
   if [ -z "$changed" ]; then
-    run_rust=1
-    run_desktop=1
-    run_docs=1
+    select_all_surfaces_fallback "no changed files detected"
     return
   fi
 
