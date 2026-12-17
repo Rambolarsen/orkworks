@@ -110,3 +110,66 @@ test('dry-run needs no installed dependencies and performs no expensive work', t
   assert.equal(f.reached(), false);
   assert.match(result.stdout, /Docs build/);
 });
+
+test('--docs skips desktop dependency, fs-ext, and python3 prerequisite checks', t => {
+  const f = fixture(t);
+  rmSync(join(f.root, 'apps'), { recursive: true });
+  f.write('bin/python3', '#!/bin/sh\nexit 49\n');
+  f.write('bin/pnpm', '#!/bin/sh\nexit 78\n');
+  chmodSync(join(f.root, 'bin/pnpm'), 0o755);
+  const result = f.result('--docs');
+  assert.equal(result.status, 78, result.stdout + result.stderr);
+  assert.equal(f.reached(), false);
+  assert.match(result.stdout, /Docs build/);
+  assert.doesNotMatch(result.stdout, /Rust formatting|Desktop tests/);
+});
+
+test('--desktop skips docs dependency and python3 prerequisite checks', t => {
+  const f = fixture(t);
+  rmSync(join(f.root, 'docs'), { recursive: true });
+  f.write('bin/python3', '#!/bin/sh\nexit 49\n');
+  f.write('bin/pnpm', '#!/bin/sh\nexit 79\n');
+  chmodSync(join(f.root, 'bin/pnpm'), 0o755);
+  const result = f.result('--desktop');
+  assert.equal(result.status, 79, result.stdout + result.stderr);
+  assert.equal(f.reached(), false);
+  assert.match(result.stdout, /Desktop type-check/);
+  assert.doesNotMatch(result.stdout, /Rust formatting|Docs build/);
+});
+
+test('--rust skips docs dependency checks while keeping desktop and python3 checks', t => {
+  const f = fixture(t);
+  rmSync(join(f.root, 'docs'), { recursive: true });
+  const result = f.result('--rust');
+  assert.equal(result.status, 77, result.stdout + result.stderr);
+  assert.equal(f.reached(), true);
+  assert.match(result.stdout, /Rust formatting/);
+  assert.doesNotMatch(result.stdout, /Docs build|Desktop tests/);
+});
+
+test('--changed selects only matching surfaces in a git checkout', t => {
+  const f = fixture(t);
+  const git = (...args) => spawnSync('git', ['-C', f.root, ...args], { encoding: 'utf8' });
+  assert.equal(git('init', '-q', '-b', 'main').status, 0);
+  assert.equal(git('config', 'user.name', 'Test User').status, 0);
+  assert.equal(git('config', 'user.email', 'test@example.com').status, 0);
+  f.write('docs/guide.md', '# Guide\n');
+  assert.equal(git('add', '-A').status, 0);
+  assert.equal(git('commit', '-q', '-m', 'init').status, 0);
+  assert.equal(git('checkout', '-q', '-b', 'docs-only').status, 0);
+  f.write('docs/guide.md', '# Guide updated\n');
+  assert.equal(git('add', 'docs/guide.md').status, 0);
+  assert.equal(git('commit', '-q', '-m', 'update docs').status, 0);
+
+  const docsOnly = f.result('--changed', '--dry-run');
+  assert.equal(docsOnly.status, 0, docsOnly.stdout + docsOnly.stderr);
+  assert.match(docsOnly.stdout, /Docs build/);
+  assert.doesNotMatch(docsOnly.stdout, /Rust build|Desktop build/);
+
+  f.write('apps/desktop/src/demo.ts', 'export const x = 1;\n');
+  const docsAndDesktop = f.result('--changed', '--dry-run');
+  assert.equal(docsAndDesktop.status, 0, docsAndDesktop.stdout + docsAndDesktop.stderr);
+  assert.match(docsAndDesktop.stdout, /Docs build/);
+  assert.match(docsAndDesktop.stdout, /Desktop build/);
+  assert.doesNotMatch(docsAndDesktop.stdout, /Rust build/);
+});

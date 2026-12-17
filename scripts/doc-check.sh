@@ -4,17 +4,33 @@
 # adapters for other coding tools.
 #
 # Usage: doc-check.sh [<git-diff-range>]
-#   No args: working tree + staged changes vs HEAD.
+#   No args: working tree + staged changes vs HEAD, plus committed branch diff
+#            against origin/main (or main) when on a non-main branch.
 #   With a range, e.g. "origin/main...HEAD": committed-history diff.
 
-RANGE="$1"
+RANGE="${1:-}"
+BRANCH_RANGE=""
 if [ -n "$RANGE" ]; then
   if ! CHANGED=$(git diff --name-only "$RANGE" 2>/dev/null); then
     echo "[doc-check] warning: could not resolve diff range '$RANGE'; skipping drift check."
     exit 0
   fi
 else
-  CHANGED=$(git diff --name-only HEAD 2>/dev/null; git diff --cached --name-only 2>/dev/null) || exit 0
+  BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true)
+  if [ -n "$BRANCH" ] && [ "$BRANCH" != "main" ] && [ "$BRANCH" != "HEAD" ]; then
+    if git rev-parse --verify --quiet origin/main >/dev/null 2>&1; then
+      BRANCH_RANGE="origin/main...HEAD"
+    elif git rev-parse --verify --quiet main >/dev/null 2>&1; then
+      BRANCH_RANGE="main...HEAD"
+    fi
+  fi
+  CHANGED=$({
+    if [ -n "$BRANCH_RANGE" ]; then
+      git diff --name-only "$BRANCH_RANGE" 2>/dev/null || true
+    fi
+    git diff --name-only HEAD 2>/dev/null || true
+    git diff --cached --name-only 2>/dev/null || true
+  } | sed '/^$/d' | sort -u) || exit 0
 fi
 [ -z "$CHANGED" ] && exit 0
 
@@ -27,9 +43,25 @@ if echo "$CHANGED" | grep -qE '^apps/desktop/(src|electron)/|^crates/orkworksd/(
 fi
 
 # docs/agents/architecture.md — new routes, Rust modules, IPC boundary, API client, or deps
-DIFF_TARGET="${RANGE:-HEAD}"
-NEW_RUST=$(git diff --name-status "$DIFF_TARGET" 2>/dev/null | grep -E '^A.*crates/orkworksd/src/' | wc -l)
-NEW_ROUTES=$(git diff "$DIFF_TARGET" -- crates/orkworksd/src/main.rs 2>/dev/null | grep -cE '^\+.*\.route\(')
+count_added_rust_and_routes() {
+  local target="$1"
+  local added_rust added_routes
+  added_rust=$(git diff --name-status "$target" 2>/dev/null | grep -cE '^A.*crates/orkworksd/src/' || true)
+  added_routes=$(git diff "$target" -- crates/orkworksd/src/main.rs 2>/dev/null | grep -cE '^\+.*\.route\(' || true)
+  NEW_RUST=$((NEW_RUST + added_rust))
+  NEW_ROUTES=$((NEW_ROUTES + added_routes))
+}
+
+NEW_RUST=0
+NEW_ROUTES=0
+if [ -n "$RANGE" ]; then
+  count_added_rust_and_routes "$RANGE"
+else
+  if [ -n "$BRANCH_RANGE" ]; then
+    count_added_rust_and_routes "$BRANCH_RANGE"
+  fi
+  count_added_rust_and_routes HEAD
+fi
 if echo "$CHANGED" | grep -qE 'apps/desktop/src/api\.ts|apps/desktop/electron/(main|preload)|apps/desktop/package\.json|Cargo\.toml' \
     || [ "$NEW_RUST" -gt 0 ] || [ "$NEW_ROUTES" -gt 0 ]; then
   echo "$CHANGED" | grep -q 'docs/agents/architecture\.md' || \

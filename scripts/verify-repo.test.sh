@@ -19,10 +19,11 @@ expected_steps=(
   'Rust tests'
   'OpenCode reporter tests'
   'Desktop type-check'
-  'Native Electron ABI repair'
   'Desktop tests'
   'Desktop build'
+  'Native Electron ABI repair'
   'Docs build'
+  'Repo skill sync'
   'Git diff check'
   'Documentation currency'
   'Worktree currency'
@@ -37,6 +38,33 @@ for step in "${expected_steps[@]}"; do
 done
 
 grep -Fq 'node --test crates/orkworksd/scripts/opencode-session-reporter.test.mjs' <<<"$output"
+grep -Fq 'sync-repo-skills.mjs --check' <<<"$output"
+grep -Fq 'worktree-check.sh --local-only' <<<"$output"
+
+docs_output="$(
+  cd "$repo_root"
+  bash "$helper" --docs --dry-run
+)"
+grep -Fq '[verify] Docs build' <<<"$docs_output"
+grep -Fq '[verify] Repo skill sync' <<<"$docs_output"
+if grep -Fq '[verify] Rust build' <<<"$docs_output" || grep -Fq '[verify] Desktop build' <<<"$docs_output"; then
+  echo 'verify-repo --docs unexpectedly included Rust or Desktop steps' >&2
+  exit 1
+fi
+
+desktop_output="$(
+  cd "$repo_root"
+  bash "$helper" --desktop --dry-run
+)"
+grep -Fq '[verify] Desktop tests' <<<"$desktop_output"
+grep -Fq '[verify] Desktop build' <<<"$desktop_output"
+grep -Fq '[verify] Native Electron ABI repair' <<<"$desktop_output"
+if grep -Fq '[verify] Rust build' <<<"$desktop_output" || grep -Fq '[verify] Docs build' <<<"$desktop_output"; then
+  echo 'verify-repo --desktop unexpectedly included Rust or Docs steps' >&2
+  exit 1
+fi
+
+bash "$repo_root/scripts/doc-check.test.sh"
 
 if VERIFY_REPO_TEST_FAIL_STEP='Desktop build' bash "$helper" --dry-run \
     >"$fixture/output" 2>&1; then
