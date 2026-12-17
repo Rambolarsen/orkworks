@@ -5,7 +5,7 @@ import { parseTaskmasterModels, taskmasterRequest } from "../electron/taskmaster
 
 const settings: TaskmasterSettings = { enabled: true, selection: { provider: "ollama", model: "first" }, contextLevel: "workflow_context", excludedPaths: [], dailyEvaluationLimit: 8, minIntervalMinutes: 60, automaticKnowledgeUpdates: true, workspaceOverrides: {} };
 test("legacy empty HTTP failures retain their established invalid-response message", async () => {
-  await assert.rejects(taskmasterRequest(4321, "token", "knowledge", {}, async () => new Response(null, {status:401})), /Invalid Taskmaster response/);
+  await assert.rejects(taskmasterRequest(4321, "token", "knowledge", {}, { fetcher: async () => new Response(null, {status:401}) }), /Invalid Taskmaster response/);
 });
 test("Taskmaster selection allows declared inactive adapters but not unavailable providers", () => {
   for (const id of ["ollama", "codex", "claude-code", "copilot", "opencode", "aider", "custom"]) {
@@ -19,41 +19,41 @@ test("Taskmaster selection allows declared inactive adapters but not unavailable
 });
 test("settings transport carries main-process authority only to the fixed loopback endpoint", async () => {
   let received: RequestInit | undefined;
-  const result = await taskmasterRequest(4321, "test-authority", "settings", settings, async (url, init) => {
+  const result = await taskmasterRequest(4321, "test-authority", "settings", settings, { fetcher: async (url, init) => {
     assert.equal(url, "http://127.0.0.1:4321/settings/taskmaster");
     received = init;
     return new Response(JSON.stringify({ analysisStatus: "ready" }));
-  });
+  } });
   assert.equal((received?.headers as Record<string, string>)["x-orkworks-open-plan-token"], "test-authority");
   assert.equal(received?.method, "POST");
   assert.deepEqual(result, { analysisStatus: "ready" });
 });
 test("model refresh uses the authenticated fixed Taskmaster discovery route", async () => {
   let received: RequestInit | undefined;
-  const result = await taskmasterRequest(4321, "test-authority", "models", { provider: "ollama", ollamaBaseUrl: "http://127.0.0.1:11434" }, async (url, init) => {
+  const result = await taskmasterRequest(4321, "test-authority", "models", { provider: "ollama", ollamaBaseUrl: "http://127.0.0.1:11434" }, { fetcher: async (url, init) => {
     assert.equal(url, "http://127.0.0.1:4321/settings/taskmaster/models");
     received = init;
     return new Response(JSON.stringify({ models: ["llama3"] }));
-  });
+  } });
   assert.equal((received?.headers as Record<string, string>)["x-orkworks-open-plan-token"], "test-authority");
   assert.equal(received?.method, "POST");
   assert.deepEqual(result, { models: ["llama3"] });
 });
 test("model discovery rejects oversized provider responses", async () => {
   await assert.rejects(
-    taskmasterRequest(4321, "test-authority", "models", { provider: "codex" }, async () =>
-      new Response(JSON.stringify({ models: ["x".repeat(300 * 1024)] }))),
+    taskmasterRequest(4321, "test-authority", "models", { provider: "codex" }, { fetcher: async () =>
+      new Response(JSON.stringify({ models: ["x".repeat(300 * 1024)] })) }),
     /response too large/,
   );
 });
 test("settings transport rejects sidecar errors without reporting a successful save", async () => {
-  await assert.rejects(taskmasterRequest(4321, "test-authority", "settings", settings, async () => new Response(JSON.stringify({ error: "invalid limit" }), { status: 400 })), /invalid limit/);
-  await assert.rejects(taskmasterRequest(4321, "test-authority", "models", { provider: "codex" }, async () => new Response(JSON.stringify({ error: { code: "timeout", message: "Codex app-server timed out" } }), { status: 502 })), /Codex app-server timed out/);
+  await assert.rejects(taskmasterRequest(4321, "test-authority", "settings", settings, { fetcher: async () => new Response(JSON.stringify({ error: "invalid limit" }), { status: 400 }) }), /invalid limit/);
+  await assert.rejects(taskmasterRequest(4321, "test-authority", "models", { provider: "codex" }, { fetcher: async () => new Response(JSON.stringify({ error: { code: "timeout", message: "Codex app-server timed out" } }), { status: 502 }) }), /Codex app-server timed out/);
 });
 test("privileged transport rejects non-object success responses", async () => {
   for (const value of [null, [], "saved"]) {
     await assert.rejects(taskmasterRequest(4321, "test-authority", "settings", undefined,
-      async () => new Response(JSON.stringify(value))), /Invalid.*response/);
+      { fetcher: async () => new Response(JSON.stringify(value)) }), /Invalid.*response/);
   }
 });
 test("privileged transport keeps per-resource byte limits and rejects invalid authority before fetch", async () => {
@@ -61,14 +61,14 @@ test("privileged transport keeps per-resource byte limits and rejects invalid au
   const fetcher = async () => { calls++; return new Response("{}"); };
   for (const [resource, limit] of [["settings", 65536], ["knowledge", 6291456], ["models", 65536]] as const) {
     // JSON quotes consume two bytes; multibyte text must be counted as UTF-8.
-    await taskmasterRequest(4321, "token", resource, "x".repeat(limit - 2), fetcher);
+    await taskmasterRequest(4321, "token", resource, "x".repeat(limit - 2), { fetcher });
     const before = calls;
-    await assert.rejects(taskmasterRequest(4321, "token", resource, "é".repeat(limit / 2), fetcher), /too large/);
+    await assert.rejects(taskmasterRequest(4321, "token", resource, "é".repeat(limit / 2), { fetcher }), /too large/);
     assert.equal(calls, before);
   }
   const before = calls;
   for (const [port, token] of [[0, "token"], [65536, "token"], [4321, ""]] as const) {
-    await assert.rejects(taskmasterRequest(port, token, "settings", undefined, fetcher), /unavailable/);
+    await assert.rejects(taskmasterRequest(port, token, "settings", undefined, { fetcher }), /unavailable/);
   }
   assert.equal(calls, before);
 });
@@ -114,10 +114,10 @@ test("Taskmaster model transport preserves names separately from exact IDs", () 
 test("settings transport preserves backgroundBrainAnalysis on read and save", async () => {
   let sentBody: unknown;
   const payload: TaskmasterSettings = { ...settings, backgroundBrainAnalysis: true };
-  const result = await taskmasterRequest(4321, "test-authority", "settings", payload, async (_url, init) => {
+  const result = await taskmasterRequest(4321, "test-authority", "settings", payload, { fetcher: async (_url, init) => {
     sentBody = JSON.parse(String(init?.body));
     return new Response(JSON.stringify({ settings: payload, effectiveSettings: payload }));
-  });
+  } });
   assert.equal((sentBody as TaskmasterSettings).backgroundBrainAnalysis, true);
   assert.equal((result.settings as TaskmasterSettings).backgroundBrainAnalysis, true);
 });
