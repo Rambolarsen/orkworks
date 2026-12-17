@@ -322,17 +322,12 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 
 .settings-modal-header {
   display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 16px 20px;
-  border-color: var(--border-subtle);
-  flex-shrink: 0;
-}
-
-.settings-modal-header {
   align-items: flex-start;
   justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px;
   border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
 }
 
 .settings-modal-header h2,
@@ -358,8 +353,12 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 }
 
 .settings-icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 28px;
-  height: 24px;
+  height: 28px;
+  flex-shrink: 0;
   border: 0;
   border-radius: var(--radius-sm);
   color: var(--text-secondary);
@@ -368,6 +367,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   font-size: var(--text-lg);
   line-height: 1;
   cursor: pointer;
+  transition: var(--transition-control);
 }
 
 .settings-icon-button:hover {
@@ -405,13 +405,16 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   color: var(--text-secondary);
   background: transparent;
   cursor: pointer;
+  transition: var(--transition-control);
 }
 
 .settings-nav-button:hover {
   color: var(--text-primary);
+  background: var(--surface-3);
 }
 
-.settings-nav-button--active {
+.settings-nav-button--active,
+.settings-nav-button--active:hover {
   background: var(--surface-active);
   color: var(--text-primary);
   font-weight: 600;
@@ -3318,7 +3321,9 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 }
 
 .new-session-dialog {
-  width: min(480px, calc(100vw - 32px));
+  width: min(clamp(480px, 52vw, 580px), calc(100vw - 32px));
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
   border: 1px solid var(--border-default);
   border-radius: var(--radius-modal);
   background: var(--surface-1);
@@ -3368,7 +3373,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   color: var(--text-primary);
   font: inherit;
   font-size: var(--text-md);
-  padding: 4px 8px;
+  padding: 6px 10px;
 }
 
 .new-session-textarea {
@@ -3379,8 +3384,12 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   color: var(--text-primary);
   font: inherit;
   font-size: var(--text-md);
-  padding: 6px 8px;
+  padding: 8px 10px;
   resize: vertical;
+}
+
+.new-session-dialog :is(.new-session-select, .new-session-input, .new-session-textarea):focus {
+  border-color: var(--accent-focus);
 }
 
 .new-session-footer {
@@ -3403,6 +3412,12 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   cursor: pointer;
 }
 
+.new-session-cancel:hover:not(:disabled) {
+  color: var(--text-primary);
+  background: var(--surface-3);
+  border-color: var(--text-muted);
+}
+
 .new-session-confirm {
   background: var(--accent-bg);
   border: 1px solid var(--accent-strong);
@@ -3412,6 +3427,10 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   font-size: var(--text-md);
   padding: 5px 14px;
   cursor: pointer;
+}
+
+.new-session-confirm:hover:not(:disabled) {
+  background: var(--accent-bg-hover);
 }
 
 .new-session-confirm:disabled {
@@ -3431,8 +3450,9 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   margin-right: auto;
 }
 
-.new-session-ghost:hover {
+.new-session-ghost:hover:not(:disabled) {
   color: var(--text-primary);
+  background: var(--surface-3);
 }
 
 .new-session-config-copy {
@@ -4850,32 +4870,48 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .session-jump-backdrop {
   position: fixed; inset: 0; z-index: 1000; display: flex; justify-content: center;
   align-items: flex-start; padding: min(16vh, 120px) 16px 16px;
-  background: rgb(0 0 0 / 45%);
+  background: var(--scrim);
 }
 .session-jump-dialog {
-  width: min(560px, 100%); max-height: 70vh; display: flex; flex-direction: column;
-  padding: 16px; border: 1px solid var(--border-default); border-radius: 10px;
-  background: var(--surface-1); box-shadow: 0 18px 50px rgb(0 0 0 / 30%);
+  width: min(clamp(560px, 60vw, 680px), 100%); max-height: 70vh; display: flex; flex-direction: column;
+  padding: 16px; border: 1px solid var(--border-default); border-radius: var(--radius-modal);
+  background: var(--surface-1); box-shadow: var(--shadow-modal);
 }
 .session-jump-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .session-jump-heading-text { min-width: 0; display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; }
-.session-jump-heading h2 { margin: 0; font-size: 16px; }
-.session-jump-shortcut, .session-jump-scope { color: var(--text-secondary); font-size: 12px; line-height: 1.4; }
+.session-jump-heading h2 { margin: 0; font-size: var(--text-xl); }
+.session-jump-shortcut, .session-jump-scope { color: var(--text-secondary); font-size: var(--text-sm); line-height: 1.4; }
 .session-jump-shortcut { margin: 0; }
+.session-jump-shortcut kbd {
+  display: inline-block; padding: 0 5px; border: 1px solid var(--border-default); border-radius: var(--radius-sm);
+  background: var(--surface-2); color: var(--text-primary); font-family: var(--font-mono); font-size: var(--text-xs); line-height: 1.25;
+}
 .session-jump-scope { display: flex; flex-direction: column; gap: 2px; margin: 10px 0; }
 .session-jump-scope-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
 .session-jump-scope-heading button {
-  flex: none; padding: 0 4px; border: 1px solid var(--border-default); border-radius: 4px;
+  flex: none; padding: 0 6px; border: 1px solid var(--border-default); border-radius: var(--radius-sm);
   background: var(--surface-1); color: var(--text-primary); font: inherit; cursor: pointer;
+  transition: var(--transition-control);
 }
-.session-jump-scope-heading button[aria-pressed="true"] { background: var(--surface-2); }
+.session-jump-scope-heading button:hover { background: var(--surface-3); }
+.session-jump-scope-heading button[aria-pressed="true"] { background: var(--surface-active); border-color: var(--accent); }
 .session-jump-recent { font-weight: 600; }
-.session-jump-heading button { flex: none; border: 0; background: none; color: var(--text-secondary); cursor: pointer; }
-.session-jump-dialog input { width: 100%; padding: 9px 10px; border: 1px solid var(--border-default); border-radius: 6px; background: var(--surface-2); color: var(--text-primary); }
+.session-jump-heading button {
+  flex: none; padding: 2px 6px; border: 0; border-radius: var(--radius-sm);
+  background: transparent; color: var(--text-secondary); font: inherit; font-size: var(--text-sm); cursor: pointer;
+  transition: var(--transition-control);
+}
+.session-jump-heading button:hover { color: var(--text-primary); background: var(--surface-3); }
+.session-jump-dialog input {
+  width: 100%; padding: 9px 12px; border: 1px solid var(--border-default); border-radius: var(--radius-md);
+  background: var(--surface-2); color: var(--text-primary); transition: var(--transition-control);
+}
+.session-jump-dialog input:focus { border-color: var(--accent-focus); }
 .session-jump-dialog ul { min-height: 0; overflow: auto; margin: 10px 0 0; padding: 0; list-style: none; }
 /* Match the native button font used before rows became listbox options. */
-.session-jump-dialog li { font: -webkit-small-control; display: flex; flex-direction: column; align-items: flex-start; gap: 3px; padding: 8px 10px; border: 0; border-radius: 5px; background: none; color: var(--text-primary); text-align: left; cursor: pointer; }
-.session-jump-dialog li[aria-selected="true"], .session-jump-dialog li:hover { background: var(--surface-2); }
+.session-jump-dialog li { font: -webkit-small-control; display: flex; flex-direction: column; align-items: flex-start; gap: 3px; padding: 8px 10px; border: 0; border-radius: var(--radius-sm); background: none; color: var(--text-primary); text-align: left; cursor: pointer; transition: var(--transition-control); }
+.session-jump-dialog li:hover { background: var(--surface-2); }
+.session-jump-dialog li[aria-selected="true"] { background: var(--surface-active); box-shadow: inset 2px 0 0 var(--accent); }
 .session-jump-meta, .session-jump-empty { color: var(--text-secondary); font-size: 12px; }
 .session-jump-title, .session-jump-meta, .session-jump-shortcut { overflow-wrap: anywhere; }
 .session-jump-location { align-self: stretch; }

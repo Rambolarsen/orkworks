@@ -122,6 +122,36 @@ test("settings modal layout keeps a stable top anchor, scales with the viewport,
   assert.match(source, /@media\s*\(max-width:\s*640px\)\s*\{[\s\S]*?\.settings-body\s*\{[^}]*flex-direction:\s*column/);
 });
 
+test("modals and dialogs share overlay tokens, interactive hover/focus states, and viewport bounds", () => {
+  const source = readFileSync(new URL("../src/App.css", import.meta.url), "utf8");
+  const settingsHeaders = source.match(/\.settings-modal-header\s*\{/g) ?? [];
+  const settingsClose = source.match(/\.settings-icon-button\s*\{([^}]*)\}/)?.[1] ?? "";
+  const settingsNavHover = source.match(/\.settings-nav-button:hover\s*\{([^}]*)\}/)?.[1] ?? "";
+  const jumpBackdrop = source.match(/\.session-jump-backdrop\s*\{([^}]*)\}/)?.[1] ?? "";
+  const jumpDialog = source.match(/\.session-jump-dialog\s*\{([^}]*)\}/)?.[1] ?? "";
+  const jumpSelected = source.match(/\.session-jump-dialog li\[aria-selected="true"\]\s*\{([^}]*)\}/)?.[1] ?? "";
+  const newSessionDialog = source.match(/(?<!\[data-platform="win32"\] )\.new-session-dialog\s*\{([^}]*)\}/)?.[1] ?? "";
+
+  assert.equal(settingsHeaders.length, 1, "Settings modal header rule should not be duplicated");
+  assert.match(settingsClose, /display:\s*inline-flex/);
+  assert.match(settingsClose, /width:\s*28px/);
+  assert.match(settingsClose, /height:\s*28px/);
+  assert.match(settingsNavHover, /background:\s*var\(--surface-3\)/);
+
+  assert.match(jumpBackdrop, /background:\s*var\(--scrim\)/);
+  assert.match(jumpDialog, /border-radius:\s*var\(--radius-modal\)/);
+  assert.match(jumpDialog, /box-shadow:\s*var\(--shadow-modal\)/);
+  assert.match(jumpDialog, /width:\s*min\(clamp\(/);
+  assert.match(jumpSelected, /background:\s*var\(--surface-active\)/);
+  assert.match(source, /\.session-jump-heading button:hover\s*\{[^}]*background:\s*var\(--surface-3\)/);
+  assert.match(source, /\.session-jump-dialog input:focus\s*\{[^}]*border-color:\s*var\(--accent-focus\)/);
+
+  assert.match(newSessionDialog, /max-height:\s*calc\(100vh - 48px\)/);
+  assert.match(newSessionDialog, /overflow-y:\s*auto/);
+  assert.match(source, /\.new-session-cancel:hover:not\(:disabled\)\s*\{[^}]*background:\s*var\(--surface-3\)/);
+  assert.match(source, /\.new-session-confirm:hover:not\(:disabled\)\s*\{[^}]*background:\s*var\(--accent-bg-hover\)/);
+});
+
 test("SessionDetailPanel groups content into situation/actions/facts/provenance zones", () => {
   const source = readFileSync(new URL("../src/components/SessionDetailPanel.tsx", import.meta.url), "utf8");
 
