@@ -136,8 +136,8 @@ html, body, #root {
   border-radius: var(--radius-md);
 }
 
-.titlebar-switch-button:hover {
-  color: var(--text-secondary);
+.titlebar-switch-button:hover:not(:disabled) {
+  color: var(--text-primary);
   background: var(--surface-3);
 }
 
@@ -153,12 +153,12 @@ html, body, #root {
   cursor: pointer;
 }
 
-.titlebar-open-button:hover {
+.titlebar-open-button:hover:not(:disabled) {
   background: var(--accent-bg-hover);
 }
 
 .titlebar-settings-button {
-  border: 1px solid var(--attention-idle);
+  border: 1px solid var(--border-default);
   border-radius: var(--radius-md);
   padding: var(--space-1) var(--space-4);
   color: var(--text-primary);
@@ -168,7 +168,7 @@ html, body, #root {
   cursor: pointer;
 }
 
-.titlebar-settings-button:hover {
+.titlebar-settings-button:hover:not(:disabled) {
   background: var(--surface-active);
 }
 
@@ -233,7 +233,7 @@ html, body, #root {
   cursor: pointer;
 }
 
-.backend-recovery-button:hover {
+.backend-recovery-button:hover:not(:disabled) {
   background: var(--accent-bg-hover);
 }
 
@@ -1974,6 +1974,10 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   color: var(--accent);
 }
 
+.review-plan-content a:hover {
+  color: var(--accent-strong);
+}
+
 .review-plan-content hr {
   margin: var(--space-5) 0;
   border: none;
@@ -3216,17 +3220,25 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 }
 
 .toast-dismiss {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
   border: none;
+  border-radius: var(--radius-sm);
   background: none;
   color: var(--text-muted);
   font-size: var(--text-lg);
   cursor: pointer;
   line-height: 1;
-  padding: 0 var(--space-1);
+  padding: 0;
 }
 
 .toast-dismiss:hover {
   color: var(--text-primary);
+  background: color-mix(in srgb, var(--text-primary) 10%, transparent);
 }
 
 /* Fixed application shell */
@@ -4356,10 +4368,9 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 }
 
 .review-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; flex-shrink: 0; }
-.review-actions button:disabled { opacity: 0.5; cursor: default; }
 .review-step-switcher { display: inline-flex; padding: 2px; border: 1px solid var(--border-default); border-radius: var(--radius-sm); }
 .review-step-switcher button { padding: 4px 9px; border: 0; border-radius: calc(var(--radius-sm) - 2px); font-size: var(--text-xs); }
-.review-actions .review-step-switcher button[aria-pressed="true"] { background: var(--surface-active); color: var(--text-primary); }
+.review-actions .review-step-switcher button[aria-pressed="true"], .review-actions .review-step-switcher button[aria-pressed="true"]:hover { background: var(--surface-active); color: var(--text-primary); }
 .review-change-notice { padding: 8px 12px; font-size: var(--text-sm); color: var(--text-muted); }
 [data-shell-review-heading] { min-width: 0; overflow-wrap: anywhere; }
 
@@ -4497,8 +4508,10 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .git-changes { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; overflow: auto; overflow-wrap: anywhere; background: var(--surface-1); container-type: inline-size; }
 .git-changes button, .git-changes select, .git-changes input { font: inherit; font-size: var(--text-sm); color: var(--text-secondary); background: var(--surface-2); border: 1px solid var(--border-default); border-radius: var(--radius-sm); padding: 7px 10px; min-width: 0; }
 .git-changes button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; cursor: pointer; }
-.git-changes button:hover { background: var(--surface-3); color: var(--text-primary); }
-.git-changes button:disabled { opacity: .55; cursor: default; }
+.git-changes button:hover:not(:disabled) { background: var(--surface-3); color: var(--text-primary); }
+.git-changes button:disabled { opacity: .55; cursor: not-allowed; }
+.git-changes :is(select, input):hover:not(:disabled):not(:focus) { border-color: var(--text-muted); }
+.git-changes :is(select, input):focus { border-color: var(--accent-focus); }
 .git-changes p { font-size: var(--text-sm); line-height: 1.6; color: var(--text-muted); }
 .git-changes-header { padding: 18px 22px 14px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex: 0 0 auto; }
 .git-changes-header h2 { margin: 0 0 7px; font-size: var(--text-2xl); color: var(--text-primary); }
@@ -4527,7 +4540,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .git-changes-filter input { width: 100%; }
 .git-changes-files { list-style: none; margin: 0; padding: 0 0 8px; overflow: auto; flex: 1; min-height: 0; }
 .git-changes-files button { display: flex; text-align: left; justify-content: start; width: 100%; padding: 11px 12px; gap: 9px; border: 0; border-left: 2px solid transparent; border-radius: 0; background: transparent; white-space: normal; }
-.git-changes-files button[aria-pressed=true] { border-left-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--surface-1)); }
+.git-changes-files button[aria-pressed=true], .git-changes-files button[aria-pressed=true]:hover { border-left-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--surface-1)); color: var(--text-primary); }
 .git-changes-files button:focus-visible { outline-offset: -3px; }
 .git-changes-file-status { font: var(--text-xs) var(--font-mono); color: var(--text-muted); flex-shrink: 0; }
 .git-changes-file-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
@@ -4543,11 +4556,11 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .git-changes-step { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border: 1px solid var(--border-default); border-radius: var(--radius-sm); }
 .git-changes-step button { display: inline-flex; align-items: center; justify-content: center; padding: 5px 6px; border: 0; background: transparent; color: var(--text-secondary); cursor: pointer; }
 .git-changes-step button:hover:not(:disabled) { background: var(--surface-3); color: var(--text-primary); }
-.git-changes-step button:disabled, .git-changes-step button:disabled:hover { opacity: 0.4; background: transparent; color: var(--text-secondary); cursor: default; }
+.git-changes-step button:disabled, .git-changes-step button:disabled:hover { opacity: 0.4; background: transparent; color: var(--text-secondary); cursor: not-allowed; }
 .git-changes-step-count { padding: 0 6px; font-size: var(--text-xs); color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 .git-changes-mode { display: inline-flex; padding: 2px; border: 1px solid var(--border-default); border-radius: var(--radius-sm); }
 .git-changes-mode button { padding: 5px 8px; border: 0; background: transparent; font-size: var(--text-xs); }
-.git-changes-mode button[aria-pressed=true] { background: var(--surface-active); color: var(--text-primary); }
+.git-changes-mode button[aria-pressed=true], .git-changes-mode button[aria-pressed=true]:hover { background: var(--surface-active); color: var(--text-primary); }
 .git-changes-file-content { flex: 1; min-height: 0; min-width: 0; overflow: auto; }
 .git-changes-file-content > p, .git-changes-file > p, .git-changes-file-list > p { padding: 14px; }
 .git-changes-patch { font: var(--text-sm)/25px var(--font-mono); min-width: 100%; width: max-content; color: var(--text-secondary); tab-size: 4; }
