@@ -46,7 +46,7 @@ import { ReviewRoundTripContext, type ReviewRoundTripBridge } from "./ReviewPane
 import SessionListPanel from "./SessionListPanel";
 import SessionJumpPicker from "./SessionJumpPicker";
 import { formatHotkeyLabel } from "../hotkeyLabel";
-import { orderedSessionsForList, rememberJumpSelection, type SessionListFilter } from "../sessionJump";
+import { orderedAllLoadedSessions, rememberJumpSelection, type SessionListFilter } from "../sessionJump";
 import SessionAppMenu from "./SessionAppMenu";
 import ResumeChooser from "./ResumeChooser";
 import GitChangesPanel from "./GitChangesPanel";
@@ -368,12 +368,11 @@ function useShellJumpPicker(options: {
   hasWorkspace: boolean;
   sessions: SessionInfo[];
   activeSessionId: string | null;
-  sessionFilter: SessionListFilter;
   rootRef: RefObject<HTMLDivElement | null>;
   onSelectSession: (id: string) => void;
   onFocusTerminalCommand: () => void;
 }) {
-  const { workspaceGeneration, jumpWorkspaceKey, isSwitchingWorkspace, hasWorkspace, sessions, activeSessionId, sessionFilter, rootRef, onSelectSession, onFocusTerminalCommand } = options;
+  const { workspaceGeneration, jumpWorkspaceKey, isSwitchingWorkspace, hasWorkspace, sessions, activeSessionId, rootRef, onSelectSession, onFocusTerminalCommand } = options;
   const [jumpScope, setJumpScope] = useState<{ generation: number; workspaceKey: string } | null>(null);
   const jumpInvokerRef = useRef<HTMLElement | null>(null);
   const jumpRecentByWorkspace = useRef(new Map<string, string[]>());
@@ -401,7 +400,7 @@ function useShellJumpPicker(options: {
     });
   };
   const pickJump = (id: string) => {
-    const current = orderedSessionsForList(sessions, sessionFilter);
+    const current = orderedAllLoadedSessions(sessions);
     if (!current.some(item => item.id === id) || isSwitchingWorkspace
       || jumpScope?.generation !== workspaceGeneration || jumpScope.workspaceKey !== jumpWorkspaceKey) return;
     closeJump(false);
@@ -1249,7 +1248,7 @@ export default function ApplicationShell(props: Readonly<Props>) {
   const commandRef = useRef<(command: ShellCommand, reveal?: boolean, toggleSessions?: boolean, directRoundTrip?: boolean) => void>(() => {});
   const jump = useShellJumpPicker({
     workspaceGeneration, jumpWorkspaceKey, isSwitchingWorkspace, hasWorkspace: Boolean(workspace.info),
-    sessions: sessions.items, activeSessionId: sessions.activeId, sessionFilter, rootRef,
+    sessions: sessions.items, activeSessionId: sessions.activeId, rootRef,
     onSelectSession: selectSession, onFocusTerminalCommand: () => commandRef.current("terminal"),
   });
 
@@ -1410,8 +1409,8 @@ export default function ApplicationShell(props: Readonly<Props>) {
         preferences={preferences} utilityContent={utilityContent}
         onRunCommand={runCommand} onTogglePin={toggleInspectorPin} onClose={closePage} />}
     </div>
-    {jump.visible && <SessionJumpPicker sessions={orderedSessionsForList(sessions.items, sessionFilter)} recentIds={jump.recentIds}
-      harnesses={sessions.harnesses} filter={sessionFilter} shortcut={jumpToSessionShortcut === null ? null : jumpShortcutLabel}
+    {jump.visible && <SessionJumpPicker sessions={orderedAllLoadedSessions(sessions.items)} recentIds={jump.recentIds}
+      harnesses={sessions.harnesses} shortcut={jumpToSessionShortcut === null ? null : jumpShortcutLabel}
       sourceStatus={sessions.sourceStatus} onPick={jump.pickJump} onClose={() => jump.closeJump(true)} />}
   </div>;
 }
