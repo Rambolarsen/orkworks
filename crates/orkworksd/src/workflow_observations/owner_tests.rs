@@ -89,3 +89,14 @@ fn ignored_entries_cannot_complete_legacy_preflight_after_deadline_expiry() {
     assert_eq!(fs::read(dir.join("ignored.tmp")).unwrap(), b"retained");
     assert!(!dir.join("sequence").exists());
 }
+
+#[test]
+fn preflight_bound_override_resets_after_one_legacy_preflight() {
+    let root = tempfile::tempdir().unwrap();
+    operation::preflight_bound(std::time::Duration::ZERO);
+    let expired = WorkflowObservationStore::open(root.path().into());
+    assert!(
+        matches!(expired, Err(StoreError::Io(error)) if error.kind() == std::io::ErrorKind::TimedOut)
+    );
+    assert!(WorkflowObservationStore::open(root.path().into()).is_ok());
+}

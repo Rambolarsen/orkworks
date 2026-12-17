@@ -3603,7 +3603,7 @@ mod owner_tests;
 #[cfg(not(test))]
 const OPERATION_BOUND: std::time::Duration = std::time::Duration::from_secs(2);
 #[cfg(test)]
-const OPERATION_BOUND: std::time::Duration = std::time::Duration::from_secs(30);
+pub(crate) const OPERATION_BOUND: std::time::Duration = std::time::Duration::from_secs(30);
 
 mod operation;
 pub(crate) use operation::{SqlCandidate, SqlCleanup, SqlOwner};
