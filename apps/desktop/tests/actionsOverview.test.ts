@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildActionsOverview } from "../src/actionsOverview.ts";
+import { buildActionsOverview, canonicalAttentionSessionIds, selectNextAttentionSessionId } from "../src/actionsOverview.ts";
 import type { SessionInfo, WorkflowRecommendation } from "../src/api.ts";
 import { unverifiedRecommendation } from './fixtures/unverifiedAdvice.ts';
 
@@ -98,4 +98,33 @@ test("live Needs You sessions carry verified attentionReason and change revision
   ], "ready", [], "ready");
   assert.equal(generic.rows[0].attentionReason, undefined);
   assert.notEqual(generic.rows[0].revision, replaced.rows[0].revision);
+});
+
+test("canonicalAttentionSessionIds and selectNextAttentionSessionId cycle live attention sessions in canonical order with wrap-around", () => {
+  const sessions = [
+    session("working-1", { attention: "working" }),
+    session("failed-1", { attention: "failed" }),
+    session("dead-needs", { lifecycle: "dead", status: "ended", attention: "needs_you" }),
+    session("blocked-1", { attention: "blocked" }),
+    session("needs-1", { attention: "needs_you" }),
+    session("archived-blocked", { sessionState: "archived", lifecycle: "alive", attention: "blocked" }),
+    session("needs-2", { attention: "waiting_for_input" }),
+    session("idle-1", { attention: "idle" }),
+  ];
+
+  assert.deepEqual(canonicalAttentionSessionIds(sessions), ["needs-1", "needs-2", "blocked-1", "failed-1"]);
+
+  // Starting from no selection or a non-attention session jumps to the first canonical attention session.
+  assert.equal(selectNextAttentionSessionId(sessions, null), "needs-1");
+  assert.equal(selectNextAttentionSessionId(sessions, "working-1"), "needs-1");
+
+  // Cycles cleanly through canonical order and wraps around.
+  assert.equal(selectNextAttentionSessionId(sessions, "needs-1"), "needs-2");
+  assert.equal(selectNextAttentionSessionId(sessions, "needs-2"), "blocked-1");
+  assert.equal(selectNextAttentionSessionId(sessions, "blocked-1"), "failed-1");
+  assert.equal(selectNextAttentionSessionId(sessions, "failed-1"), "needs-1");
+
+  // Single attention session stays selected; no attention sessions returns null.
+  assert.equal(selectNextAttentionSessionId([session("only", { attention: "blocked" })], "only"), "only");
+  assert.equal(selectNextAttentionSessionId([session("w", { attention: "working" }), session("i", { attention: "idle" })], "w"), null);
 });

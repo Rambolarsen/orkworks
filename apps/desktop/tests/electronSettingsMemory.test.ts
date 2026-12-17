@@ -23,6 +23,7 @@ import {
   writeSettings,
 } from "../electron/settingsMemory.ts";
 import type { PeonAppliedState, PeonSelection, ProviderSettings } from "../electron/providerTypes.ts";
+import { acceleratorFromKeyboardEvent } from "../src/hotkeyCapture.ts";
 
 async function recoverSettingsForTest(dir: string, persist = writeSettings) {
   return createSettingsRecovery(dir, persist).recover(async () => {}, () => {});
@@ -1262,4 +1263,135 @@ test("a primary with canonical provider settings but missing required desktop fi
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("new optional triage and view shortcuts default to unset, preserve existing saved chords, and reject duplicates, reserved OS/Electron chords, and native terminal chords", () => {
+  const addedOptional = [
+    "openReview",
+    "openChanges",
+    "toggleActionsPanel",
+    "nextAction",
+    "jumpToNextAttentionSession",
+  ] as const;
+
+  for (const action of addedOptional) {
+    assert.equal(DEFAULT_HOTKEYS[action], null);
+  }
+
+  // Upgrade from a canonical pre-PR settings.json lacking the 5 new keys preserves all existing chords
+  // intact WITHOUT marking the file migrated or triggering Peon settings recovery.
+  const dir = mkdtempSync(join(tmpdir(), "orkworks-settings-upgrade-"));
+  try {
+    writeSettings(dir, {
+      ...DEFAULT_SETTINGS,
+      hotkeys: {
+        ...DEFAULT_HOTKEYS,
+        newSession: "CmdOrCtrl+Alt+N",
+        toggleSessionsPanel: "CmdOrCtrl+Alt+S",
+        toggleDetailPanel: "CmdOrCtrl+Alt+D",
+        toggleTerminalPanel: "CmdOrCtrl+Alt+T",
+        toggleRecommendationsPanel: "CmdOrCtrl+Alt+R",
+        resetLayout: null,
+        jumpToSession: "CmdOrCtrl+P",
+      },
+    });
+    const preUpgrade = JSON.parse(readFileSync(settingsPath(dir), "utf8"));
+    for (const action of addedOptional) {
+      delete preUpgrade.hotkeys[action];
+    }
+    writeFileSync(settingsPath(dir), `${JSON.stringify(preUpgrade, null, 2)}\n`);
+
+    const load = readSettingsWithMigration(dir);
+    assert.equal(load.source, "primary");
+    assert.equal(load.migrated, false, "absent default-null optional shortcuts must not trigger settings migration");
+    assert.equal(createSettingsRecovery(dir).pending(), false, "absent default-null optional shortcuts must not trigger Peon recovery");
+    assert.equal(load.settings.hotkeys.newSession, "CmdOrCtrl+Alt+N");
+    assert.equal(load.settings.hotkeys.jumpToSession, "CmdOrCtrl+P");
+    for (const action of addedOptional) {
+      assert.equal(load.settings.hotkeys[action], null);
+    }
+
+    // Conversely, a malformed value present on one of the new keys still triggers migration/recovery.
+    preUpgrade.hotkeys.openReview = "NotValidKey";
+    writeFileSync(settingsPath(dir), `${JSON.stringify(preUpgrade, null, 2)}\n`);
+    assert.equal(readSettingsWithMigration(dir).migrated, true);
+    assert.equal(createSettingsRecovery(dir).pending(), true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  // Valid custom assignments pass.
+  const valid = validateHotkeys({
+    ...DEFAULT_HOTKEYS,
+    openReview: "CmdOrCtrl+Shift+V",
+    openChanges: "CmdOrCtrl+Shift+G",
+    toggleActionsPanel: "CmdOrCtrl+Shift+A",
+    nextAction: "CmdOrCtrl+Shift+N",
+    jumpToNextAttentionSession: "CmdOrCtrl+Alt+J",
+  });
+  assert.deepEqual(valid, { ok: true, errors: {} });
+
+  // Duplicates among new and existing shortcuts are rejected.
+  const duplicate = validateHotkeys({
+    ...DEFAULT_HOTKEYS,
+    openReview: "CmdOrCtrl+Shift+G",
+    openChanges: "CmdOrCtrl+Shift+G",
+  });
+  assert.equal(duplicate.ok, false);
+  assert.match(duplicate.errors.openChanges?.[0] ?? "", /Duplicate shortcut/);
+
+  // Reserved OS/Electron chords and native terminal control chords are rejected.
+  const reserved = validateHotkeys({
+    ...DEFAULT_HOTKEYS,
+    openReview: "CmdOrCtrl+C",
+    openChanges: "CmdOrCtrl+Q",
+    toggleActionsPanel: "Control+C",
+    nextAction: "Ctrl+D",
+    jumpToNextAttentionSession: "CmdOrCtrl+R",
+  });
+  assert.equal(reserved.ok, false);
+  assert.match(reserved.errors.openReview?.[0] ?? "", /reserved/i);
+  assert.match(reserved.errors.openChanges?.[0] ?? "", /reserved/i);
+  assert.match(reserved.errors.toggleActionsPanel?.[0] ?? "", /terminal/i);
+  assert.match(reserved.errors.nextAction?.[0] ?? "", /terminal/i);
+  assert.match(reserved.errors.jumpToNextAttentionSession?.[0] ?? "", /reserved/i);
+
+  // Captured Ctrl+<terminal chord> emits CmdOrCtrl+<key>, which resolves to Control on Linux/Windows.
+  const captureCtrl = (key: string) =>
+    acceleratorFromKeyboardEvent({
+      key,
+      metaKey: false,
+      ctrlKey: true,
+      altKey: false,
+      shiftKey: false,
+      preventDefault() {},
+      stopPropagation() {},
+    } as KeyboardEvent);
+
+  const capturedTerminalChords = {
+    ...DEFAULT_HOTKEYS,
+    openReview: captureCtrl("d"),
+    openChanges: captureCtrl("l"),
+    toggleActionsPanel: captureCtrl("e"),
+    nextAction: captureCtrl("k"),
+    jumpToNextAttentionSession: captureCtrl("u"),
+  };
+  assert.equal(capturedTerminalChords.openReview, "CmdOrCtrl+D");
+
+  for (const platform of ["linux", "win32"] as const) {
+    assert.deepEqual(validateHotkeys(DEFAULT_HOTKEYS, platform), { ok: true, errors: {} });
+    const platformConflict = validateHotkeys(capturedTerminalChords, platform);
+    assert.equal(platformConflict.ok, false);
+    assert.match(platformConflict.errors.openReview?.[0] ?? "", /terminal/i);
+    assert.match(platformConflict.errors.openChanges?.[0] ?? "", /terminal/i);
+    assert.match(platformConflict.errors.toggleActionsPanel?.[0] ?? "", /terminal/i);
+    assert.match(platformConflict.errors.nextAction?.[0] ?? "", /terminal/i);
+    assert.match(platformConflict.errors.jumpToNextAttentionSession?.[0] ?? "", /terminal/i);
+  }
+
+  // On macOS, CmdOrCtrl+D binds Command+D (not Control+D), while explicit Control+D stays blocked.
+  assert.deepEqual(validateHotkeys(capturedTerminalChords, "darwin"), { ok: true, errors: {} });
+  const macExplicitControl = validateHotkeys({ ...DEFAULT_HOTKEYS, openReview: "Control+D" }, "darwin");
+  assert.equal(macExplicitControl.ok, false);
+  assert.match(macExplicitControl.errors.openReview?.[0] ?? "", /terminal/i);
 });

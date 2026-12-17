@@ -798,9 +798,10 @@ function App() {
     else if (action === "new-session") void handleCreateSession();
     else if (action === "reset-layout") requestShellCommand("reset-layout");
     else if (action === "jump-to-session") requestShellCommand("jump-to-session");
+    else if (action === "jump-to-next-attention-session") requestShellCommand("jump-to-next-attention-session");
     else if (action === "focus" && panelId) {
       const destination = panelId === "detail" ? "details" : panelId;
-      if (["sessions", "terminal", "review", "details", "recommendations", "actions", "next-action"].includes(destination)) {
+      if (["sessions", "terminal", "review", "changes", "details", "recommendations", "actions", "next-action"].includes(destination)) {
         requestShellCommand(destination as ShellCommand);
       }
     }

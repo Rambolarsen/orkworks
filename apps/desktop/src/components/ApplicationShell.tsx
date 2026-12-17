@@ -59,7 +59,7 @@ import { eligibleFixTargetSessions } from "../taskmasterFixHandoff";
 import RecommendationsPanel from "./RecommendationsPanel";
 import SkillsSettings from "./SkillsSettings";
 import ActionsOverview from "./ActionsOverview";
-import { buildActionsOverview, type ActionRow, type ActionsSourceStatus } from "../actionsOverview";
+import { buildActionsOverview, selectNextAttentionSessionId, type ActionRow, type ActionsSourceStatus } from "../actionsOverview";
 import { useActionsRecommendations } from "../useActionsRecommendations";
 import RegionSeparator from "./RegionSeparator";
 import { disposeAllTerminals } from "../terminalStore";
@@ -578,6 +578,7 @@ interface ShellCommandContext {
   jumpOpen: boolean;
   openJump: () => void;
   clearJump: () => void;
+  selectSession: (id: string) => void;
   endRoundTrip: () => void;
   enterReviewRoundTrip: () => PlanDocumentKind | undefined;
   enterChangesRoundTrip: () => void;
@@ -716,6 +717,7 @@ function prepareChangesNavigation(ctx: ShellCommandContext, directRoundTrip: boo
 function runInspectorCommand(ctx: ShellCommandContext, command: ShellDestination, reveal: boolean, directRoundTrip: boolean): void {
   const { workspace, navigation, preview } = ctx.props;
   if (command === "recommendations" && !reveal && !shouldShowRecommendationsPanel(Boolean(workspace.info))) return;
+  if (command === "actions" && !reveal && !workspace.info) return;
   if (command === "document") {
     if (!preview.state.target) return;
     navigation.onInspect("document");
@@ -724,6 +726,10 @@ function runInspectorCommand(ctx: ShellCommandContext, command: ShellDestination
     return;
   }
   if (navigation.inspector === command && !reveal) { closeShellPage(ctx); return; }
+  if (command === "changes") {
+    const worktreeRemoved = ctx.session?.managedWorktree?.cleanupStatus === "removed";
+    if (!ctx.session || !(ctx.session.repoRoot || ctx.session.branch) || worktreeRemoved) return;
+  }
   // Preserve the original invoker when changing utilities inside a temporary page.
   if (!navigation.inspector && !ctx.sessionsPage) captureCommandInvoker(ctx, command);
   if (command === "changes") prepareChangesNavigation(ctx, directRoundTrip);
@@ -733,12 +739,47 @@ function runInspectorCommand(ctx: ShellCommandContext, command: ShellDestination
   ctx.requestFocus("page");
 }
 
+function hasBlockingModalDialog(ignoreJumpPicker = false): boolean {
+  const selector = ignoreJumpPicker
+    ? 'dialog:modal:not(.session-jump-backdrop), [role="dialog"][aria-modal="true"]:not(.session-jump-backdrop)'
+    : 'dialog:modal, [role="dialog"][aria-modal="true"]';
+  return Boolean(document.querySelector(selector));
+}
+
+function runJumpToNextAttentionCommand(ctx: ShellCommandContext): void {
+  const { workspace, sessions } = ctx.props;
+  if (!workspace.info || workspace.isSwitching || !ctx.sourcesReady) return;
+  if (hasBlockingModalDialog(true)) return;
+  const sourceStatus = sessions.sourceStatus ?? "loading";
+  if (sourceStatus !== "ready" && sourceStatus !== "partial") {
+    pushToast("info", sourceStatus === "loading" ? "Session list is still loading." : "Session list is unavailable.");
+    return;
+  }
+  const targetId = selectNextAttentionSessionId(sessions.items, sessions.activeId);
+  if (!targetId) {
+    pushToast("info", "No live sessions need attention.");
+    return;
+  }
+  ctx.selectSession(targetId);
+  openShellTerminal(ctx, "terminal");
+}
+
 function dispatchShellCommand(ctx: ShellCommandContext, command: ShellCommand, reveal = false, toggleSessions = false, directRoundTrip = true): void {
   if (command === "jump-to-session") { ctx.openJump(); return; }
+  if (command === "jump-to-next-attention-session") {
+    if (hasBlockingModalDialog(true)) return;
+    if (ctx.jumpOpen) ctx.clearJump();
+    runJumpToNextAttentionCommand(ctx);
+    return;
+  }
+  if ((command === "review" || command === "changes" || command === "actions" || command === "next-action") && hasBlockingModalDialog(true)) {
+    return;
+  }
   if (ctx.jumpOpen) ctx.clearJump();
   const intent = ctx.beginNavigation();
   switch (command) {
     case "next-action":
+      if (!ctx.props.workspace.info) return;
       ctx.endRoundTrip();
       if (!ctx.props.navigation.inspector && !ctx.sessionsPage) captureCommandInvoker(ctx, command);
       ctx.setSessionsPage(false);
@@ -1257,7 +1298,7 @@ export default function ApplicationShell(props: Readonly<Props>) {
     props, rootRef, invokerRef, invokerSelectorRef, reviewInvoker, documentInvokerSessionId, previewReadingPosition,
     creationReturn, session, actionsScope, layout, compact, sessionsPage, showSessionsPage, showComposer,
     temporaryUtility, reviewing, showReview, changesPage, canResume, isResuming, sourcesReady,
-    jumpOpen: jump.isOpen, openJump: jump.openJump, clearJump: jump.clearJump,
+    jumpOpen: jump.isOpen, openJump: jump.openJump, clearJump: jump.clearJump, selectSession,
     endRoundTrip: roundTrip.endRoundTrip, enterReviewRoundTrip: roundTrip.enterReview, enterChangesRoundTrip: roundTrip.enterChanges,
     setSessionsPage, setActionFocusRequest, beginNavigation, isNavigationCurrent, requestFocus,
   };

@@ -2,7 +2,14 @@ import type { MenuItemConstructorOptions } from "electron";
 import type { AppSettings } from "./settingsMemory";
 
 export interface MenuCommand {
-  action: "new-session" | "focus" | "reset-layout" | "jump-to-session" | "open-settings" | "check-for-updates";
+  action:
+    | "new-session"
+    | "focus"
+    | "reset-layout"
+    | "jump-to-session"
+    | "jump-to-next-attention-session"
+    | "open-settings"
+    | "check-for-updates";
   panelId?: string;
 }
 
@@ -105,8 +112,21 @@ export function buildMenuTemplate(options: BuildMenuTemplateOptions): MenuItemCo
         { id: "jump-to-session", label: "Jump to Session", enabled: !isCapturing,
           accelerator: acceleratorUnlessCapturing(options.settings.hotkeys.jumpToSession),
           click: () => sendIfNotCapturing({ action: "jump-to-session" }) },
+        { id: "jump-to-next-attention-session", label: "Jump to Next Attention Session", enabled: !isCapturing,
+          accelerator: acceleratorUnlessCapturing(options.settings.hotkeys.jumpToNextAttentionSession),
+          click: () => sendIfNotCapturing({ action: "jump-to-next-attention-session" }) },
         { id: "review", label: "Review", enabled: !isCapturing,
+          accelerator: acceleratorUnlessCapturing(options.settings.hotkeys.openReview),
           click: () => sendIfNotCapturing({ action: "focus", panelId: "review" }) },
+        { id: "changes", label: "Changes", enabled: !isCapturing,
+          accelerator: acceleratorUnlessCapturing(options.settings.hotkeys.openChanges),
+          click: () => sendIfNotCapturing({ action: "focus", panelId: "changes" }) },
+        { id: "actions", label: "Actions", enabled: !isCapturing,
+          accelerator: acceleratorUnlessCapturing(options.settings.hotkeys.toggleActionsPanel),
+          click: () => sendIfNotCapturing({ action: "focus", panelId: "actions" }) },
+        { id: "next-action", label: "Next Action", enabled: !isCapturing,
+          accelerator: acceleratorUnlessCapturing(options.settings.hotkeys.nextAction),
+          click: () => sendIfNotCapturing({ action: "focus", panelId: "next-action" }) },
         { type: "separator" },
         resetLayoutItem,
         { type: "separator" },

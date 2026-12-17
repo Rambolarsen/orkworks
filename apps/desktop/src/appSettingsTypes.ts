@@ -42,6 +42,11 @@ export interface HotkeySettings {
   toggleDetailPanel: string;
   toggleTerminalPanel: string;
   toggleRecommendationsPanel: string;
+  openReview: string | null;
+  openChanges: string | null;
+  toggleActionsPanel: string | null;
+  nextAction: string | null;
+  jumpToNextAttentionSession: string | null;
   resetLayout: string | null;
   jumpToSession: string | null;
 }

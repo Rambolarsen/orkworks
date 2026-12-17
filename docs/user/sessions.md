@@ -398,6 +398,16 @@ or **Open recommendation** to use the existing recommendation controls. Close
 Actions to return to the previous central view. Changed or missing items require
 a new inspection before their details become current.
 
+In current source builds, **Settings → Hotkeys** and the **View** menu also let
+you assign optional shortcuts for **Review**, **Changes**, **Actions**, **Next
+Action** (the same non-selecting two-step inspection), and **Jump to Next
+Attention Session** (an explicit session-switching shortcut that cycles live
+sessions in Needs You, Blocked, Failed order with wrap-around, acknowledges only
+the selected session, and shows a brief notice if none needs attention). All
+five start unset so existing saved shortcuts remain intact; saving validates
+against duplicates, reserved OS or application menu chords, and native terminal
+control chords. Older published installers may not include these shortcuts yet.
+
 When a live session enters **Needs You** and the coding tool supplies a verified
 wait reason (Codex or qualified Antigravity OSC 7501 status, Claude Code or
 GitHub Copilot CLI notification hooks, or OpenCode V2 permission/question

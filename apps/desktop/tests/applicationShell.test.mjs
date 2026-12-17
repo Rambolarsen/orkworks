@@ -518,6 +518,83 @@ if (process.versions.electron) {
         await waitFor('document.querySelector(".settings-tool-usage")?.textContent.includes("Select Refresh to check remaining allowance.")');
         assert.doesNotMatch(await evaluate('document.querySelector(".settings-tool-usage").textContent'), /75% remaining/);
         return;
+      } else if (scenario === 'app-review-nav-shortcuts') {
+        const selected = id => `document.querySelector('[data-session-id="${id}"]')?.dataset.selected === 'true'`;
+        await waitFor('fixture.runtime()?.terminal.element?.isConnected');
+        await waitFor(selected('created'));
+
+        // 1. Review shortcut opens Review when an artifact is available.
+        await evaluate('fixture.menu({ action: "focus", panelId: "review" })');
+        await waitFor('document.querySelector("[data-shell-region=review]")?.textContent.includes("Current plan")');
+
+        // 2. Changes shortcut opens Changes and repeats to close.
+        await evaluate('fixture.menu({ action: "focus", panelId: "changes" })');
+        await waitFor('document.querySelector("main [data-shell-region=utility]") && document.querySelector("[data-shell-command=changes]")?.getAttribute("aria-expanded") === "true"');
+        await evaluate('fixture.menu({ action: "focus", panelId: "changes" })');
+        await waitFor('!document.querySelector("main [data-shell-region=utility]")');
+
+        // 3. Actions shortcut opens Actions and repeats to close.
+        await evaluate('fixture.menu({ action: "focus", panelId: "actions" })');
+        await waitFor('document.querySelector(".actions-overview")');
+        await evaluate('fixture.menu({ action: "focus", panelId: "actions" })');
+        await waitFor('!document.querySelector(".actions-overview")');
+
+        // 4. Next action shortcut triggers two-step inspection without selecting another session.
+        await evaluate('fixture.menu({ action: "focus", panelId: "next-action" })');
+        await waitFor('document.activeElement?.dataset?.actionKey === "session:needs-sess"');
+        assert.equal(await evaluate(selected('created')), true, 'two-step Next action must not select a terminal');
+
+        // 5. Jump to next attention session cycles canonical order (needs_you -> blocked -> failed -> wrap) and closes inspector.
+        await evaluate('fixture.menu({ action: "jump-to-next-attention-session" })');
+        await waitFor(selected('needs-sess'));
+        await waitFor('!document.querySelector(".actions-overview")');
+
+        await evaluate('fixture.menu({ action: "jump-to-next-attention-session" })');
+        await waitFor(selected('blocked-sess'));
+
+        await evaluate('fixture.menu({ action: "jump-to-next-attention-session" })');
+        await waitFor(selected('failed-sess'));
+
+        await evaluate('fixture.menu({ action: "jump-to-next-attention-session" })');
+        await waitFor(selected('needs-sess'));
+
+        // 5b. Pressing Jump to next attention session while Jump to Session picker is open closes the picker and jumps.
+        await evaluate('fixture.menu({ action: "jump-to-session" })');
+        await waitFor('document.querySelector(".session-jump-dialog")');
+        await evaluate('fixture.menu({ action: "jump-to-next-attention-session" })');
+        await waitFor('!document.querySelector(".session-jump-dialog")');
+        await waitFor(selected('blocked-sess'));
+
+        // 5c. Blocking modals (e.g. Settings) suppress all 5 navigation/triage shortcuts.
+        await evaluate('document.querySelector("[data-shell-settings]").click()');
+        await waitFor('document.querySelector(".settings-nav")');
+        await evaluate('fixture.menu({ action: "jump-to-next-attention-session" }); fixture.menu({ action: "focus", panelId: "actions" }); fixture.menu({ action: "focus", panelId: "changes" }); fixture.menu({ action: "focus", panelId: "review" }); fixture.menu({ action: "focus", panelId: "next-action" });');
+        await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+        assert.equal(await evaluate(selected('blocked-sess')), true, 'blocking modal suppresses jump-to-next-attention-session');
+        assert.equal(await evaluate('!!document.querySelector(".actions-overview")'), false, 'blocking modal suppresses Actions/Next action');
+        assert.equal(await evaluate('!!document.querySelector("[data-shell-region=review]")'), false, 'blocking modal suppresses Review');
+        await evaluate('document.querySelector("[aria-label=\\"Close settings\\"]").click()');
+        await waitFor('!document.querySelector(".settings-nav")');
+
+        // 6. When no live session needs attention, emit brief status notice without switching sessions;
+        //    Changes is a no-op without repoRoot/branch or when worktree is removed; Review is a no-op without an openable plan.
+        await evaluate('fixture.sessionList=fixture.sessionList.map(s=>({...s,attention:"working",hasOpenablePlan:false,repoRoot:null,branch:null}));fixture.lifecycle({state:"ready",workspace:{path:"/tmp/test",workspaceIdentity:"/tmp/test",lastActiveSessionId:"created",activeHarnessIds:["generic-shell"]},historyDiagnostic:null})');
+        await waitFor(selected('created'));
+        await evaluate('fixture.menu({ action: "jump-to-next-attention-session" })');
+        await waitFor('document.querySelector(".toast")?.textContent.includes("No live sessions need attention.")');
+        assert.equal(await evaluate(selected('created')), true);
+
+        await evaluate('fixture.menu({ action: "focus", panelId: "changes" }); fixture.menu({ action: "focus", panelId: "review" })');
+        await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+        assert.equal(await evaluate('!!document.querySelector("main [data-shell-region=utility]")'), false, 'Changes shortcut must stay unavailable without a Git repo/branch');
+        assert.equal(await evaluate('!!document.querySelector("[data-shell-region=review]")'), false, 'Review shortcut must stay a no-op without an openable plan');
+
+        await evaluate('fixture.sessionList=fixture.sessionList.map(s=>({...s,repoRoot:"/tmp/test",branch:"feature",managedWorktree:{path:"/tmp/wt",branch:"feature",cleanupStatus:"removed"}}));fixture.lifecycle({state:"ready",workspace:{path:"/tmp/test",workspaceIdentity:"/tmp/test",lastActiveSessionId:"created",activeHarnessIds:["generic-shell"]},historyDiagnostic:null})');
+        await waitFor(selected('created'));
+        await evaluate('fixture.menu({ action: "focus", panelId: "changes" })');
+        await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+        assert.equal(await evaluate('!!document.querySelector("main [data-shell-region=utility]")'), false, 'Changes shortcut must stay unavailable when managed worktree is removed');
+        return;
       } else if (scenario === 'app-review-inert-improvement') {
         let firstAdviceCase=true;
         for (const version of [2,3]) for (const intent of ['implementation','investigation']) {
@@ -7131,7 +7208,7 @@ if (process.versions.electron) {
   const { tmpdir } = await import('node:os');
   const { join, resolve } = await import('node:path');
   const { build } = await import('esbuild');
-  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-breakdown-actions','recommendation-card-inbox','recommendation-evidence-detail','recommendation-outcome-history','recommendation-action-dismiss','recommendation-action-dismiss-failed','app-review-branch-documents','app-review-round-trip','jump-to-session','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','peon-capture-inspector','app-skills-picker','app-workspace-picker-connecting','app-workspace-hook-notice','app-session-attention-alerts','app-session-auto-archive-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-active-save-queue','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-short-chrome','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-replay-cancel','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','app-creation-draft-recovery','app-creation-draft-late','app-creation-draft-budget','app-creation-draft-selection','app-creation-draft-predispatch','app-creation-draft-invalid','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-queued-arrows','sessions-browse','session-attention-filter','session-group-context','terminal-copy-context-menu','terminal-launch-color','terminal-warm-browse-fit','terminal-renderer-lifecycle','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','document-offline-switch','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
+  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-nav-shortcuts','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-breakdown-actions','recommendation-card-inbox','recommendation-evidence-detail','recommendation-outcome-history','recommendation-action-dismiss','recommendation-action-dismiss-failed','app-review-branch-documents','app-review-round-trip','jump-to-session','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','peon-capture-inspector','app-skills-picker','app-workspace-picker-connecting','app-workspace-hook-notice','app-session-attention-alerts','app-session-auto-archive-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-active-save-queue','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-short-chrome','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-replay-cancel','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','app-creation-draft-recovery','app-creation-draft-late','app-creation-draft-budget','app-creation-draft-selection','app-creation-draft-predispatch','app-creation-draft-invalid','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-queued-arrows','sessions-browse','session-attention-filter','session-group-context','terminal-copy-context-menu','terminal-launch-color','terminal-warm-browse-fit','terminal-renderer-lifecycle','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','document-offline-switch','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
     const require = createRequire(import.meta.url);
     const root = fileURLToPath(new URL('../', import.meta.url));
     const directory = mkdtempSync(join(tmpdir(), 'orkworks-shell-'));
@@ -7358,6 +7435,14 @@ if (process.versions.electron) {
             if(${javascriptLiteral(scenario)}==='app-review-terminal-links')fixture.plan='# Clicked document';fixture.savedSurface=${javascriptLiteral(scenario)}.includes('restore')||${javascriptLiteral(scenario)}==='app-review-opening-navigation'?'review':'terminal';
             const reviewSession=id=>({id,label:id,harness:'generic-shell',harnessId:'generic-shell',lifecycle:'alive',status:'running',cwd:'/tmp/test',created_at:'2026-10-13T10:00:00Z',memoryState:'live',resumeStrategy:'none',hasOpenablePlan:true,repoRoot:'/tmp/test',branch:'feature'});
             fixture.sessionList=${javascriptLiteral(scenario)}.startsWith('app-review')||${javascriptLiteral(scenario)}==='app-startup-composer'?[reviewSession('created'),reviewSession('other')]:[];
+            if(${scenario === 'app-review-nav-shortcuts'}) {
+              fixture.sessionList=[
+                {...reviewSession('created'), attention:'working'},
+                {...reviewSession('failed-sess'), attention:'failed'},
+                {...reviewSession('blocked-sess'), attention:'blocked'},
+                {...reviewSession('needs-sess'), attention:'needs_you'},
+              ];
+            }
             if(${scenario === 'app-review-branch-documents' || scenario === 'app-review-round-trip'})for(const session of fixture.sessionList)session.planDocuments={branch:'feature',sharedSessions:2,steps:[{kind:'design',title:'Design document',available:true,pinned:false,source:'git_history',selectionId:'d'.repeat(64)},{kind:'implementation',title:'Implementation document',available:true,pinned:${scenario === 'app-review-round-trip'},source:'agent_reported',selectionId:'a'.repeat(64)}]};
             if(${scenario === 'app-review-round-trip'})fixture.currentImplementation='# Pinned Implementation Plan\\n\\n'+Array.from({length:30},(_,i)=>'Requirement '+(i+1)+': Detailed acceptance requirement text that wraps cleanly across multiple lines when the desktop window is narrowed from wide to compact layout for keyboard review round trips.').join('\\n\\n');
             if (${['app-session-attention-alerts', 'app-session-auto-archive-alerts', 'app-session-alert-resume-warning'].includes(scenario)}) {
@@ -7426,7 +7511,7 @@ if (process.versions.electron) {
               window.orkworks.showSessionAttentionNotification=(id,kind)=>new Promise(complete=>fixture.desktopAlerts.push({id,kind,complete}));
               window.orkworks.closeSessionAttentionNotification=async id=>{fixture.closedAlerts.push(id)};
             }
-            if (${['app-workspace-hook-notice','app-session-attention-alerts','app-session-auto-archive-alerts','app-settings-keyboard','app-coding-tools-keyboard','app-creation-draft-selection'].includes(scenario)}) {
+            if (${['app-workspace-hook-notice','app-session-attention-alerts','app-session-auto-archive-alerts','app-settings-keyboard','app-coding-tools-keyboard','app-creation-draft-selection','app-review-nav-shortcuts'].includes(scenario)}) {
               window.orkworks.getSettings=async()=>({
                 hotkeys:${scenario === 'app-settings-keyboard' ? '{newSession:"CmdOrCtrl+Shift+S"}' : '{}'},defaultHotkeys:{},retention:{version:2,autoArchiveAfterDays:7,autoArchiveActiveSessions:${scenario !== 'app-creation-draft-selection'},deleteArchivedAfterDays:30},desktopSessionNotifications:fixture.desktopEnabled,
                 debug:{showSessionIds:false,rendererHealthLogMs:0},
