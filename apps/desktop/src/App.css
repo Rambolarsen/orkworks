@@ -350,6 +350,8 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .settings-section-copy {
   margin: 0 0 16px;
   color: var(--text-muted);
+  line-height: var(--leading-normal);
+  max-width: 68ch;
 }
 
 .settings-icon-button {
@@ -477,6 +479,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   margin-top: 14px;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
+  background: var(--surface-2);
   overflow: hidden;
 }
 
@@ -549,6 +552,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   margin-top: 14px;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
+  background: var(--surface-2);
   overflow: hidden;
 }
 
@@ -606,6 +610,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   margin: 0;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
+  background: var(--surface-2);
   overflow: hidden;
 }
 
@@ -915,8 +920,13 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
+  padding: 4px 6px;
   cursor: pointer;
   border-radius: var(--radius-md);
+}
+
+.settings-config-item-header:hover {
+  background: var(--surface-2);
 }
 
 .settings-config-item-header-actions {
@@ -1067,10 +1077,24 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   width: 100%;
   border: 1px solid var(--border-default);
   border-radius: var(--radius-md);
-  padding: 6px 8px;
+  padding: 6px 10px;
   color: var(--text-primary);
   background: var(--surface-0);
   font: inherit;
+}
+
+.settings-config-custom-path-input:hover:not(:disabled):not(:focus) {
+  border-color: var(--text-muted);
+}
+
+.settings-config-custom-path-input:focus {
+  outline: none;
+  border-color: var(--accent-focus);
+}
+
+.settings-config-custom-path-input:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .settings-config-custom-path-actions {
@@ -1141,8 +1165,9 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .provider-card {
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
-  padding: 10px 12px;
-  margin-bottom: 8px;
+  background: var(--surface-2);
+  padding: 12px 14px;
+  margin-bottom: 10px;
 }
 
 .provider-label {
@@ -1156,16 +1181,25 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   width: 100%;
   border: 1px solid var(--border-default);
   border-radius: var(--radius-md);
-  padding: 4px 7px;
+  padding: 6px 10px;
   color: var(--text-primary);
   background: var(--surface-0);
   font: inherit;
   font-size: var(--text-md);
 }
 
+.provider-model-select:hover:not(:disabled):not(:focus) {
+  border-color: var(--text-muted);
+}
+
 .provider-model-select:focus {
   outline: none;
   border-color: var(--accent-focus);
+}
+
+.provider-model-select:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 
@@ -1258,6 +1292,11 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   font: inherit;
   font-size: var(--text-sm);
   cursor: pointer;
+}
+
+.harness-config-editor-back:hover {
+  color: var(--accent-strong);
+  text-decoration: underline;
 }
 
 .harness-config-editor-notice,
@@ -1614,16 +1653,25 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .ui-input {
   border: 1px solid var(--border-default);
   border-radius: var(--radius-md);
-  padding: 4px 7px;
+  padding: 6px 10px;
   color: var(--text-primary);
   background: var(--surface-0);
   font: inherit;
   font-size: var(--text-md);
 }
 
+.ui-input:hover:not(:disabled):not(:focus) {
+  border-color: var(--text-muted);
+}
+
 .ui-input:focus {
   outline: none;
   border-color: var(--accent-focus);
+}
+
+.ui-input:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .terminal-shell {
@@ -3163,7 +3211,8 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .shell-layout { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
 .shell-toolbar { display: flex; flex: 0 0 auto; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-3); background: var(--surface-0); }
 .review-actions button, .shell-toolbar button, .shell-region-header button, .shell-sidebar-heading > button, .shell-sidebar-navigation button, .shell-sidebar-footer button, .shell-navigation-menu summary { display: inline-flex; align-items: center; gap: var(--space-2); padding: 7px 9px; border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--text-secondary); font: inherit; font-size: var(--text-sm); cursor: pointer; }
-.review-actions button:hover, .shell-toolbar button:hover, .shell-region-header button:hover, .shell-sidebar-heading > button:hover, .shell-sidebar-navigation button:hover, .shell-sidebar-footer button:hover, .shell-navigation-menu summary:hover { background: var(--surface-3); color: var(--text-primary); }
+.review-actions button:hover:not(:disabled):not([aria-disabled="true"]), .shell-toolbar button:hover:not(:disabled):not([aria-disabled="true"]), .shell-region-header button:hover:not(:disabled):not([aria-disabled="true"]), .shell-sidebar-heading > button:hover:not(:disabled):not([aria-disabled="true"]), .shell-sidebar-navigation button:hover:not(:disabled):not([aria-disabled="true"]), .shell-sidebar-footer button:hover:not(:disabled):not([aria-disabled="true"]), .shell-navigation-menu summary:hover { background: var(--surface-3); color: var(--text-primary); }
+.review-actions button:is(:disabled, [aria-disabled="true"]), .shell-toolbar button:is(:disabled, [aria-disabled="true"]), .shell-region-header button:is(:disabled, [aria-disabled="true"]), .shell-sidebar-heading > button:is(:disabled, [aria-disabled="true"]), .shell-sidebar-navigation button:is(:disabled, [aria-disabled="true"]), .shell-sidebar-footer button:is(:disabled, [aria-disabled="true"]) { opacity: 0.55; cursor: not-allowed; }
 .shell-toolbar button[aria-expanded="true"], .shell-main:has(> [data-shell-region="review"]) .shell-toolbar [data-shell-command="review"][aria-pressed="true"], .shell-sidebar-navigation button[aria-expanded="true"] { background: var(--surface-3); color: var(--text-primary); }
 .shell-context { flex: 1 1 160px; min-width: min(120px, 100%); display: flex; flex-direction: column; }
 .shell-context h1 { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-sm); font-weight: var(--weight-medium); color: var(--text-primary); }
