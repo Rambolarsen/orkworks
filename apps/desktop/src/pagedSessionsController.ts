@@ -487,6 +487,12 @@ export function createPagedSessionsController(options: Options) {
       && (createdAt === undefined || selection.createdAt === undefined || selection.createdAt === createdAt);
   }
 
+  function hasReplacementIdentity(id: string, createdAt: string): boolean {
+    return live.some(row => row.id === id && row.createdAt !== createdAt)
+      || historyPages.some(page => page.rows.some(row => row.id === id && row.createdAt !== createdAt))
+      || (selection?.id === id && selection.createdAt !== undefined && selection.createdAt !== createdAt);
+  }
+
   function isActionPreconditionCurrent(precondition: PagedSessionActionPrecondition): boolean {
     if (!sessionId(precondition.id) || precondition.token !== formatActionPreconditionToken(precondition)) {
       return false;
@@ -534,9 +540,11 @@ export function createPagedSessionsController(options: Options) {
       token: precondition.token,
     };
     pendingActions.set(precondition.id, entry);
+    const currentAction = () => !disposed && pendingActions.get(precondition.id) === entry;
     let dispatched = false;
     try {
       publish();
+      if (!currentAction()) return;
       dispatched = true;
       const result = await options.executeAction({
         origin,
@@ -547,13 +555,16 @@ export function createPagedSessionsController(options: Options) {
         action,
         token: precondition.token,
       });
-      if (disposed) return;
+      if (!currentAction()) return;
       if (action === "delete") {
-        options.onTerminalDispose?.(precondition.id);
-        live = live.filter(row => row.id !== precondition.id);
+        if (!hasReplacementIdentity(precondition.id, precondition.createdAt)) {
+          options.onTerminalDispose?.(precondition.id);
+          if (!currentAction()) return;
+        }
+        live = live.filter(row => !(row.id === precondition.id && row.createdAt === precondition.createdAt));
         historyPages = historyPages.map(page => ({
           ...page,
-          rows: page.rows.filter(row => row.id !== precondition.id),
+          rows: page.rows.filter(row => !(row.id === precondition.id && row.createdAt === precondition.createdAt)),
         }));
         if (selectionMatches(precondition.id, precondition.createdAt)) {
           detailRequest?.abort();
@@ -561,19 +572,20 @@ export function createPagedSessionsController(options: Options) {
           selection = null;
         }
         publish();
+        if (!currentAction()) return;
         await refreshAfterMutation(precondition.id, precondition.createdAt, false);
       } else {
         await refreshAfterMutation(precondition.id, precondition.createdAt, true);
       }
       return result;
     } catch (error) {
-      if (disposed) return;
+      if (!currentAction()) return;
       if (!dispatched) throw error;
       const hadMatchingSelection = selectionMatches(precondition.id, precondition.createdAt);
       await refreshAfterMutation(precondition.id, precondition.createdAt, hadMatchingSelection);
-      if (disposed) return;
+      if (!currentAction()) return;
       if (action === "delete" && hadMatchingSelection && selectionMatches(precondition.id, precondition.createdAt)
-        && selection?.status === "not-found") {
+        && selection?.status === "not-found" && !hasReplacementIdentity(precondition.id, precondition.createdAt)) {
         options.onTerminalDispose?.(precondition.id);
       }
       throw error;
@@ -601,7 +613,9 @@ export function createPagedSessionsController(options: Options) {
     let dispatched = false;
     try {
       options.onTerminalDispose?.(identity.id);
+      if (!active()) return;
       publish();
+      if (!active()) return;
       dispatched = true;
       const result = await options.executeResume({
         origin,

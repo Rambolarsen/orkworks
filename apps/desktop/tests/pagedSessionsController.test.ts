@@ -1097,3 +1097,109 @@ test("synchronous callback failure during resume unwinds pendingResumes instead 
   assert.equal(updates.at(-1)?.pendingResumes["wedged-check"], undefined);
   controller.dispose();
 });
+
+test("confirmed delete reconciles only the deleted creation identity and preserves replacement sessions", async () => {
+  const f = harness();
+  const controller = f.start()!;
+  f.initial(0, "reused-id");
+  f.reads[0].settle(Response.json(page(["other"])));
+  await settle();
+  await controller.setQuery({ state: "active" });
+
+  const oldPre = controller.getActionPrecondition("reused-id")!;
+  const deleting = controller.runSessionAction(oldPre, "delete");
+  assert.equal(f.actions.length, 1);
+
+  // Replacement session with the same ID and newer createdAt arrives while the old delete is in flight.
+  const newerCreatedAt = "2026-02-01T00:00:00Z";
+  f.receive(0, {
+    version: 2, instance: "opening", reset: false, base: 0, sequence: 1,
+    changed: [{ ...summary("reused-id", "active"), createdAt: newerCreatedAt, lifecyclePhase: "active" }],
+    removed: [],
+  });
+  assert.equal(f.latest().live[0]?.createdAt, newerCreatedAt);
+
+  f.actions[0].resolve();
+  await deleting;
+  assert.deepEqual(f.disposedTerminals, []);
+  assert.equal(f.latest().live.length, 1);
+  assert.equal(f.latest().live[0]?.id, "reused-id");
+  assert.equal(f.latest().live[0]?.createdAt, newerCreatedAt);
+  controller.dispose();
+});
+
+test("synchronous dispose inside onChange or onTerminalDispose prevents executor dispatch", async () => {
+  let actionCalls = 0;
+  let resumeCalls = 0;
+  let disposeOnPendingAction = false;
+  let controllerA!: NonNullable<ReturnType<typeof createPagedSessionsController>>;
+  const socketsA: Array<{ onmessage: ((e: { data: string }) => void) | null; onclose: (() => void) | null; onerror: (() => void) | null; close(): void }> = [];
+  controllerA = createPagedSessionsController({
+    binding: { backendUrl: "http://127.0.0.1:1234", workspaceIdentity: "/workspace", sessionReadProtocol: 2 },
+    onChange(snapshot) {
+      if (disposeOnPendingAction && snapshot.pendingActions["live-a"]) {
+        controllerA.dispose();
+      }
+    },
+    executeAction() {
+      actionCalls += 1;
+      return Promise.resolve();
+    },
+    createSocket() {
+      const socket = { onmessage: null, onclose: null, onerror: null, close() {} };
+      socketsA.push(socket);
+      return socket as unknown as WebSocket;
+    },
+    fetch: () => new Promise(() => {}),
+    scheduler: { set: () => 1, clear: () => {} },
+  })!;
+  socketsA[0].onmessage?.({
+    data: JSON.stringify({
+      version: 2, instance: "opening", reset: true, sequence: 0, history_changed: "7",
+      changed: [{ ...summary("live-a", "active"), lifecyclePhase: "active" }], removed: [],
+    }),
+  });
+  const preA = controllerA.getActionPrecondition("live-a")!;
+  disposeOnPendingAction = true;
+  await controllerA.runSessionAction(preA, "delete");
+  assert.equal(actionCalls, 0);
+
+  let controllerB!: NonNullable<ReturnType<typeof createPagedSessionsController>>;
+  controllerB = createPagedSessionsController({
+    binding: { backendUrl: "http://127.0.0.1:1234", workspaceIdentity: "/workspace", sessionReadProtocol: 2 },
+    onChange() {},
+    onTerminalDispose() {
+      controllerB.dispose();
+    },
+    executeResume() {
+      resumeCalls += 1;
+      return Promise.resolve();
+    },
+    createSocket: () => ({ onmessage: null, onclose: null, onerror: null, close() {} }) as unknown as WebSocket,
+    fetch: () => new Promise(() => {}),
+    scheduler: { set: () => 1, clear: () => {} },
+  })!;
+  await controllerB.runResumeSession({ id: "resume-b", createdAt });
+  assert.equal(resumeCalls, 0);
+
+  let disposeOnPendingResume = false;
+  let controllerC!: NonNullable<ReturnType<typeof createPagedSessionsController>>;
+  controllerC = createPagedSessionsController({
+    binding: { backendUrl: "http://127.0.0.1:1234", workspaceIdentity: "/workspace", sessionReadProtocol: 2 },
+    onChange(snapshot) {
+      if (disposeOnPendingResume && snapshot.pendingResumes["resume-c"]) {
+        controllerC.dispose();
+      }
+    },
+    executeResume() {
+      resumeCalls += 1;
+      return Promise.resolve();
+    },
+    createSocket: () => ({ onmessage: null, onclose: null, onerror: null, close() {} }) as unknown as WebSocket,
+    fetch: () => new Promise(() => {}),
+    scheduler: { set: () => 1, clear: () => {} },
+  })!;
+  disposeOnPendingResume = true;
+  await controllerC.runResumeSession({ id: "resume-c", createdAt });
+  assert.equal(resumeCalls, 0);
+});
