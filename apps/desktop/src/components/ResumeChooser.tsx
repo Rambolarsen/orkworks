@@ -37,7 +37,12 @@ export default function ResumeChooser({ options, onSelect, header = false, pendi
     const outside = (event: PointerEvent) => {
       if (!root.current?.contains(event.target as Node)) setOpen(false);
     };
-    const resize = () => setOpen(false);
+    const initialWidth = window.innerWidth;
+    const initialHeight = window.innerHeight;
+    const resize = () => {
+      if (window.innerWidth === initialWidth && window.innerHeight === initialHeight) return;
+      setOpen(false);
+    };
     document.addEventListener("pointerdown", outside);
     window.addEventListener("resize", resize);
     return () => { document.removeEventListener("pointerdown", outside); window.removeEventListener("resize", resize); };

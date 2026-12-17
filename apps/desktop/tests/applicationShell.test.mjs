@@ -5201,6 +5201,18 @@ if (process.versions.electron) {
           await evaluate('fixture.resumed=[];document.querySelector("[data-resume-toggle]").click()');
           await waitFor('document.querySelector("[data-resume-options]")');
           assert.deepEqual(await evaluate('fixture.resumed'),[],'opening choices does not resume');
+          await evaluate('window.dispatchEvent(new Event("resize"))');
+          await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+          assert.equal(await evaluate('Boolean(document.querySelector("[data-resume-options]"))'), true, 'no-op resize must not dismiss Resume choices');
+          {
+            const [origW, origH] = win.getContentSize();
+            win.setContentSize(origW - 40, origH);
+            await waitFor('!document.querySelector("[data-resume-options]")');
+            win.setContentSize(origW, origH);
+            await waitFor(`innerWidth === ${origW} && innerHeight === ${origH}`);
+            await evaluate('document.querySelector("[data-resume-toggle]").click()');
+            await waitFor('document.querySelector("[data-resume-options]")');
+          }
           if (process.env.ORKWORKS_CAPTURE_RESUME) {
             await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
             const {writeFileSync}=await import('node:fs');
