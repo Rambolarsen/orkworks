@@ -59,6 +59,9 @@ class ComposeDevSmokeRoutingTests(unittest.TestCase):
             with self.subTest(changed=changed):
                 self.assertTrue(matches_any_pattern(changed, self.patterns))
 
+    def test_nvmrc_only_pr_triggers_compose_smoke(self):
+        self.assertTrue(matches_any_pattern(".nvmrc", self.patterns))
+
     def test_smoke_test_only_prs_trigger_compose_smoke(self):
         for changed in (
             "apps/desktop/tests/api.test.ts",
@@ -76,6 +79,22 @@ class ComposeDevSmokeRoutingTests(unittest.TestCase):
         ):
             with self.subTest(changed=changed):
                 self.assertFalse(matches_any_pattern(changed, self.patterns))
+
+    def test_workflow_validates_compose_node_against_nvmrc(self):
+        check_marker = "bash scripts/toolchain-versions.sh --check-node"
+        install_marker = "pnpm --dir apps/desktop install --frozen-lockfile"
+        self.assertIn(check_marker, self.text)
+        self.assertLess(self.text.index(check_marker), self.text.index(install_marker))
+
+    def test_native_desktop_ci_reads_nvmrc(self):
+        for rel in (".github/workflows/pr-ci.yml", ".github/workflows/main-ci.yml"):
+            with self.subTest(workflow=rel):
+                text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+                desktop_start = text.index("\n  desktop:\n")
+                rust_start = text.index("\n  rust:\n")
+                desktop_block = text[desktop_start:rust_start]
+                self.assertIn("node-version-file: .nvmrc", desktop_block)
+                self.assertNotRegex(desktop_block, r"(?m)^\s+node-version:\s*")
 
     def test_workflow_preserves_fresh_volumes_and_clean_tracked_files_check(self):
         self.assertIn("COMPOSE_PROJECT_NAME: orkworks-dev-smoke-${{ github.run_id }}-${{ github.run_attempt }}", self.text)

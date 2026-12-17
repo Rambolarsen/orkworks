@@ -101,11 +101,15 @@ repeat runs and `cargo test`. Close-out steps also verify repo-skill sync
 (`node scripts/sync-repo-skills.mjs --check`) and run worktree checks locally
 (`--local-only`).
 
-Because `.nvmrc` pins Node by major and `rust-toolchain.toml` tracks the moving
-`stable` channel, record the resolved Node, pnpm, Rust, and Cargo versions
-before a local rerun so you can compare them directly against the same report
-printed at the start of the Compose smoke job and the native Desktop/Rust CI
-jobs:
+Because `.nvmrc` pins Node by major (read by native Desktop/Rust CI and
+validated by Compose smoke via `--check-node`) and `rust-toolchain.toml`
+intentionally tracks the moving `stable` channel (new Rust stable releases are
+picked up continuously by PR CI, daily Main CI, and the weekly Compose `--pull`
+build; if a release breaks clippy or builds, fix forward on `stable` or
+temporarily pin `channel = "1.x.y"` in `rust-toolchain.toml` while tracking the
+fix), record the resolved Node, pnpm, Rust, and Cargo versions before a local
+rerun so you can compare them directly against the same report printed at the
+start of the Compose smoke job and the native Desktop/Rust CI jobs:
 
 ```bash
 bash scripts/toolchain-versions.sh
@@ -337,7 +341,7 @@ Podman and set `COMPOSE_PROJECT_NAME` to an unused name to start with empty volu
 
 ```bash
 podman compose build --pull dev
-podman compose run --rm -T dev bash scripts/toolchain-versions.sh
+podman compose run --rm -T dev bash scripts/toolchain-versions.sh --check-node
 podman compose run --rm -T dev pnpm --dir apps/desktop install --frozen-lockfile
 podman compose run --rm -T dev pnpm --dir apps/desktop exec tsc --noEmit
 podman compose run --rm -T dev node --experimental-strip-types --test apps/desktop/tests/api.test.ts

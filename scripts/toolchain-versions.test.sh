@@ -59,6 +59,71 @@ actual_partial="$(PATH="$partial_bin" /bin/bash "$script_path")"
 expected_partial="$(printf 'node: v22.14.0\npnpm: unavailable\nrustc: unavailable\ncargo: unavailable')"
 assert_eq "$expected_partial" "$actual_partial" "missing and failing tools"
 
+# 2b. --check-node succeeds when resolved Node matches the fixture's .nvmrc
+fixture_repo="$tmp_dir/fixture-repo"
+mkdir -p "$fixture_repo/scripts"
+cp "$script_path" "$fixture_repo/scripts/toolchain-versions.sh"
+printf '22\n' > "$fixture_repo/.nvmrc"
+
+actual_check_ok="$(PATH="$all_bin:/usr/bin:/bin" bash "$fixture_repo/scripts/toolchain-versions.sh" --check-node)"
+assert_eq "$expected_all" "$actual_check_ok" "--check-node matching major"
+
+# 2c. Changing only .nvmrc in the fixture fails with both declared and resolved Node versions reported
+printf '24\n' > "$fixture_repo/.nvmrc"
+mismatch_stdout="$tmp_dir/mismatch.out"
+mismatch_stderr="$tmp_dir/mismatch.err"
+if PATH="$all_bin:/usr/bin:/bin" bash "$fixture_repo/scripts/toolchain-versions.sh" --check-node >"$mismatch_stdout" 2>"$mismatch_stderr"; then
+  printf 'FAIL (--check-node mismatch): expected non-zero exit\n' >&2
+  exit 1
+fi
+assert_eq "$expected_all" "$(cat "$mismatch_stdout")" "--check-node mismatch still prints resolved versions"
+mismatch_err_text="$(cat "$mismatch_stderr")"
+case "$mismatch_err_text" in
+  *"24"*"v22.14.0"*|*"v22.14.0"*"24"*) ;;
+  *)
+    printf 'FAIL (--check-node mismatch): expected stderr to report both 24 and v22.14.0, got:\n%s\n' "$mismatch_err_text" >&2
+    exit 1
+    ;;
+esac
+
+# 2d. --check-node handles minor/patch pins and rejects missing node or invalid .nvmrc
+printf '22.14\n' > "$fixture_repo/.nvmrc"
+PATH="$all_bin:/usr/bin:/bin" bash "$fixture_repo/scripts/toolchain-versions.sh" --check-node >/dev/null
+
+printf '22.15\n' > "$fixture_repo/.nvmrc"
+if PATH="$all_bin:/usr/bin:/bin" bash "$fixture_repo/scripts/toolchain-versions.sh" --check-node >/dev/null 2>"$tmp_dir/minor.err"; then
+  printf 'FAIL (--check-node minor mismatch): expected non-zero exit\n' >&2
+  exit 1
+fi
+case "$(cat "$tmp_dir/minor.err")" in
+  *"22.15"*"v22.14.0"*|*"v22.14.0"*"22.15"*) ;;
+  *)
+    printf 'FAIL (--check-node minor mismatch): expected both 22.15 and v22.14.0, got:\n%s\n' "$(cat "$tmp_dir/minor.err")" >&2
+    exit 1
+    ;;
+esac
+
+printf '22\n' > "$fixture_repo/.nvmrc"
+empty_bin="$tmp_dir/empty-bin"
+mkdir -p "$empty_bin"
+if PATH="$empty_bin" /bin/bash "$fixture_repo/scripts/toolchain-versions.sh" --check-node >/dev/null 2>"$tmp_dir/missing-node.err"; then
+  printf 'FAIL (--check-node missing node): expected non-zero exit\n' >&2
+  exit 1
+fi
+case "$(cat "$tmp_dir/missing-node.err")" in
+  *"22"*"unavailable"*|*"unavailable"*"22"*) ;;
+  *)
+    printf 'FAIL (--check-node missing node): expected both 22 and unavailable, got:\n%s\n' "$(cat "$tmp_dir/missing-node.err")" >&2
+    exit 1
+    ;;
+esac
+
+printf 'lts/*\n' > "$fixture_repo/.nvmrc"
+if PATH="$all_bin:/usr/bin:/bin" bash "$fixture_repo/scripts/toolchain-versions.sh" --check-node >/dev/null 2>"$tmp_dir/invalid-nvmrc.err"; then
+  printf 'FAIL (--check-node invalid .nvmrc): expected non-zero exit\n' >&2
+  exit 1
+fi
+
 # 3. Workflow placement: Compose smoke, Main CI, and PR CI print versions before install/build/test
 python3 - "$repo_root" <<'PY'
 import pathlib, sys
@@ -78,7 +143,7 @@ def check_order(rel_path, first_marker, second_marker):
 
 check_order(
     ".github/workflows/compose-dev-smoke.yml",
-    "bash scripts/toolchain-versions.sh",
+    "bash scripts/toolchain-versions.sh --check-node",
     "pnpm --dir apps/desktop install --frozen-lockfile",
 )
 

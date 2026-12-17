@@ -1,5 +1,9 @@
-# Pins the Rust toolchain for both the container and host so they agree on
-# versions (issue #80). Matches release.yml, which uses dtolnay/rust-toolchain@stable.
+# Tracks Rust `stable` for both the container and host so they share the same
+# channel and components (issue #80; matches release.yml's dtolnay/rust-toolchain@stable).
+# Update cadence: new stable releases are picked up continuously on PR CI, daily
+# Main CI, and weekly Compose smoke (`--pull`), with resolved versions logged by
+# scripts/toolchain-versions.sh. If a Rust release breaks clippy or builds, fix
+# forward on stable or temporarily pin `channel = "1.x.y"` while tracking the fix.
 [toolchain]
 channel = "stable"
 components = ["clippy", "rustfmt"]
