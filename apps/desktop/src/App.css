@@ -1563,13 +1563,13 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 }
 
 .ui-button--secondary {
-  border: 1px solid var(--border-default);
-  color: var(--text-secondary);
-  background: var(--surface-2);
+  border: 1px solid currentColor;
+  color: var(--secondary-button-foreground);
+  background: var(--surface-3);
 }
 
 .ui-button--secondary:hover:not(:disabled):not([aria-disabled="true"]) {
-  background: var(--surface-3);
+  background: color-mix(in srgb, var(--text-primary) 5%, var(--surface-3));
 }
 
 .ui-button--ghost {
@@ -1592,13 +1592,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   background: var(--accent-bg-hover);
 }
 
-.settings-modal .ui-button--secondary {
-  border-color: color-mix(in srgb, var(--text-muted) 75%, var(--border-default));
-  background: transparent;
-  color: var(--text-primary);
-}
-
-.settings-modal :is(.ui-button--secondary, .ui-button--ghost):hover:not(:disabled):not([aria-disabled="true"]) {
+.settings-modal .ui-button--ghost:hover:not(:disabled):not([aria-disabled="true"]) {
   background: color-mix(in srgb, var(--accent-focus) 9%, var(--surface-1));
 }
 
@@ -3751,6 +3745,12 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .recommendation-facts { display: grid; gap: var(--space-2); margin: var(--space-4) 0; }
 .recommendation-facts div { display: flex; justify-content: space-between; gap: var(--space-3); }
 .taskmaster-settings { display: flex; flex-direction: column; gap: var(--space-3); }
+
+.taskmaster-settings > .settings-subsection-actions,
+.taskmaster-settings > .settings-subsection-actions > p {
+  margin: 0;
+}
+
 .taskmaster-run-status { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-3); border: 1px solid var(--border-default); border-radius: var(--radius-sm); background: var(--surface-2); }
 .taskmaster-run-status p { margin: 0; color: var(--text-secondary); overflow-wrap: anywhere; }
 .taskmaster-settings > label { display: flex; flex-direction: column; gap: var(--space-2); }

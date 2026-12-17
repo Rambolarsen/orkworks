@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { supportsTaskmasterAnalysis, type TaskmasterModelOption, type TaskmasterSettings as Settings, type TaskmasterSettingsStatus } from "../taskmasterSettings";
+import Button from "./Button";
 
 const CLI_PROVIDER_IDS = new Set(["codex", "claude-code"]);
 
@@ -188,16 +189,18 @@ export default function TaskmasterSettings(_props: { currentWorkspacePath?: stri
       )}
       <p className="settings-section-copy">Provider readiness or a model suggestion does not confirm successful execution. A successful analysis run confirms the model worked for that request.</p>
       {canRefreshModels && <>
-        <button type="button" disabled={refreshBusy} onClick={() => void refreshModels()}>
-          {refreshBusy ? "Refreshing models…" : "Refresh model suggestions"}
-        </button>
-        <p className="settings-section-copy" aria-live="polite">
-          {refreshBusy
-            ? "Loading the provider's current model list…"
-            : refreshed?.key === provider
-              ? `Showing ${models.length} live model suggestions.`
-              : "Model suggestions unavailable. Retry refresh or enter a model ID."}
-        </p>
+        <div className="settings-subsection-actions">
+          <Button variant="secondary" size="sm" disabled={refreshBusy} onClick={() => void refreshModels()}>
+            {refreshBusy ? "Refreshing models…" : "Refresh model suggestions"}
+          </Button>
+          <p className="settings-section-copy" aria-live="polite">
+            {refreshBusy
+              ? "Loading the provider's current model list…"
+              : refreshed?.key === provider
+                ? `Showing ${models.length} live model suggestions.`
+                : "Model suggestions unavailable. Retry refresh or enter a model ID."}
+          </p>
+        </div>
         {refreshError && <p role="alert">{refreshError}</p>}
       </>}
       <label>Reasoning effort
@@ -231,11 +234,13 @@ export default function TaskmasterSettings(_props: { currentWorkspacePath?: stri
     </p>
 
     {error && <p role="alert">{error}</p>}
-    <p role="status" className="settings-save-feedback">{busy ? "Saving recommendation settings…"
-      : saved ? "Recommendation settings saved."
-      : dirty ? "Unsaved recommendation changes — Save to apply." : "No unsaved changes."}</p>
-    <button type="button" disabled={busy} onClick={() => void save()}>
-      {busy ? "Saving…" : "Save recommendation settings"}
-    </button>
+    <div className="settings-subsection-actions">
+      <Button variant={dirty ? "primary" : "secondary"} size="sm" disabled={busy} onClick={() => void save()}>
+        {busy ? "Saving…" : "Save recommendation settings"}
+      </Button>
+      <p role="status" className="settings-save-feedback">{busy ? "Saving recommendation settings…"
+        : saved ? "Recommendation settings saved."
+        : dirty ? "Unsaved recommendation changes — Save to apply." : "No unsaved changes."}</p>
+    </div>
   </div>;
 }
