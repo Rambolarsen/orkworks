@@ -20,6 +20,17 @@ const rows = (from: number, count = 50) => Array.from({ length: count }, (_, i) 
 const settle = () => new Promise<void>(resolve => setImmediate(resolve));
 function harness() {
   const reads: Array<{ route: string; signal: AbortSignal; settle(response: Response): void }> = [];
+  const actions: Array<{
+    request: { origin: string; id: string; createdAt: string; organizationRevision: string; state: string; action: string; token: string };
+    resolve(value?: unknown): void;
+    reject(error: Error): void;
+  }> = [];
+  const resumes: Array<{
+    request: { origin: string; id: string; createdAt?: string };
+    resolve(value?: unknown): void;
+    reject(error: Error): void;
+  }> = [];
+  const disposedTerminals: string[] = [];
   const sockets: Array<{
     onmessage: ((event: { data: string }) => void) | null;
     onclose: (() => void) | null; onerror: (() => void) | null; close(): void;
@@ -31,6 +42,15 @@ function harness() {
     return createPagedSessionsController({
       binding: { backendUrl: "http://127.0.0.1:1234", workspaceIdentity: workspace, sessionReadProtocol },
       onChange: snapshot => updates.push(snapshot),
+      executeAction(request) {
+        return new Promise((resolve, reject) => actions.push({ request, resolve, reject }));
+      },
+      executeResume(request) {
+        return new Promise((resolve, reject) => resumes.push({ request, resolve, reject }));
+      },
+      onTerminalDispose(id) {
+        disposedTerminals.push(id);
+      },
       createSocket() {
         const socket = { onmessage: null, onclose: null, onerror: null, close() {} };
         sockets.push(socket);
@@ -49,7 +69,7 @@ function harness() {
   const receive = (index: number, value: unknown) =>
     sockets[index].onmessage?.({ data: JSON.stringify(value) });
   return {
-    start, reads, sockets, updates, receive,
+    start, reads, actions, resumes, disposedTerminals, sockets, updates, receive,
     initial(index = 0, id = "live", instance = "opening") {
       receive(index, { version: 2, instance, reset: true, sequence: 0, history_changed: "7",
         changed: [{ ...summary(id, "active"), lifecyclePhase: "active" }], removed: [] });
@@ -690,5 +710,390 @@ test("initialQuery applies on startup without flashing default unfiltered histor
   await settle();
   assert.deepEqual(updates.at(-1)?.history.rows.map(row => row.id), ["arch-rel"]);
   assert.deepEqual(updates.at(-1)?.live.map(row => row.id), ["live-rel"]);
+  controller.dispose();
+});
+
+test("exact-row action preconditions bind live, history, and off-page selection and reject stale or unloaded targets", async () => {
+  const f = harness();
+  const controller = f.start()!;
+  // While connecting (not yet live), preconditions fail closed.
+  assert.equal(controller.getActionPrecondition("live-1"), null);
+
+  f.initial(0, "live-1");
+  f.reads[0].settle(Response.json({
+    rows: [{ ...summary("history-0", "closed"), organizationRevision: "2" }, ...rows(1, 49).map(id => summary(id))],
+    cursor: "cursor_1",
+    hasMore: true,
+    generation: "7",
+  }));
+  await settle();
+
+  const selecting = controller.selectSession({ id: "off-page-1", createdAt });
+  f.reads[1].settle(Response.json({
+    ...detail("off-page-1"),
+    organization: { state: "archived", revision: "5" },
+  }));
+  await selecting;
+
+  const livePre = controller.getActionPrecondition("live-1");
+  const histPre = controller.getActionPrecondition("history-0");
+  const offPagePre = controller.getActionPrecondition("off-page-1");
+  assert.ok(livePre && histPre && offPagePre);
+  assert.equal(livePre.organizationRevision, "0");
+  assert.equal(histPre.organizationRevision, "2");
+  assert.equal(offPagePre.organizationRevision, "5");
+  assert.equal(offPagePre.state, "archived");
+  assert.equal(controller.getActionPrecondition("unloaded-row"), null);
+  assert.equal(controller.isActionPreconditionCurrent(livePre), true);
+  assert.equal(controller.isActionPreconditionCurrent(histPre), true);
+  assert.equal(controller.isActionPreconditionCurrent(offPagePre), true);
+  assert.equal(controller.isActionPreconditionCurrent({ ...livePre, token: "tampered" }), false);
+
+  // Stream bump invalidates the prior live precondition and fails closed before dispatch.
+  f.receive(0, {
+    version: 2, instance: "opening", reset: false, base: 0, sequence: 1,
+    changed: [{ ...summary("live-1", "active"), organizationRevision: "1", lifecyclePhase: "active" }],
+    removed: [],
+  });
+  assert.equal(controller.isActionPreconditionCurrent(livePre), false);
+  await assert.rejects(() => controller.runSessionAction(livePre, "close"), /stale/i);
+  assert.equal(f.actions.length, 0);
+
+  // Evict history-0 out of the 200-row rolling window; it becomes unloaded (not deleted), while off-page selection stays actionable.
+  for (let i = 1; i <= 4; i++) {
+    const load = controller.loadOlder();
+    f.reads.at(-1)!.settle(Response.json(page(rows(50 * i), `cursor_${i + 1}`)));
+    await load;
+  }
+  assert.equal(controller.getActionPrecondition("history-0"), null);
+  assert.equal(controller.isActionPreconditionCurrent(histPre), false);
+  await assert.rejects(() => controller.runSessionAction(histPre, "archive"), /stale/i);
+  assert.equal(f.actions.length, 0);
+  assert.deepEqual(f.disposedTerminals, []);
+  assert.equal(controller.isActionPreconditionCurrent(offPagePre), true);
+
+  // Disconnecting transport fails closed on preconditions even while stale rows stay displayed.
+  f.sockets[0].onclose?.();
+  assert.equal(controller.getActionPrecondition("live-1"), null);
+  assert.equal(controller.getActionPrecondition("off-page-1"), null);
+  assert.equal(controller.isActionPreconditionCurrent(offPagePre), false);
+  await assert.rejects(() => controller.runSessionAction(offPagePre, "restore"), /stale/i);
+  assert.equal(f.actions.length, 0);
+
+  // When both live and selection hold the same ID, prefer the highest decimal organizationRevision, and fail closed if createdAt disagrees.
+  f.runTimer(1_000);
+  f.receive(1, {
+    version: 2, instance: "reconnected", reset: true, sequence: 0, history_changed: "8",
+    changed: [{ ...summary("live-1", "active"), organizationRevision: "10", lifecyclePhase: "active" }],
+    removed: [],
+  });
+  f.reads.at(-1)!.settle(Response.json(page(["history-new"], null, "8")));
+  await settle();
+  const selectLive = controller.selectSession({ id: "live-1", createdAt });
+  f.reads.at(-1)!.settle(Response.json({
+    ...detail("live-1"),
+    organization: { state: "active", revision: "9" },
+  }));
+  await selectLive;
+  assert.equal(controller.getActionPrecondition("live-1")?.organizationRevision, "10");
+
+  const mismatchedLive = controller.selectSession({ id: "live-1" });
+  f.reads.at(-1)!.settle(Response.json({
+    ...detail("live-1", "2026-02-02T00:00:00Z"),
+    organization: { state: "active", revision: "11" },
+  }));
+  await mismatchedLive;
+  assert.equal(controller.getActionPrecondition("live-1"), null);
+
+  // Equal organizationRevision with conflicting non-live states fails closed.
+  const selectConflict = controller.selectSession({ id: "history-new", createdAt });
+  f.reads.at(-1)!.settle(Response.json({
+    ...detail("history-new"),
+    organization: { state: "archived", revision: "0" },
+  }));
+  await selectConflict;
+  assert.equal(controller.getActionPrecondition("history-new"), null);
+  controller.dispose();
+});
+
+test("pending actions survive page refreshes and filter changes, enforce single-flight, and refresh state without hijacking selection", async () => {
+  const f = harness();
+  const controller = f.start()!;
+  f.initial(0, "live-1");
+  f.reads[0].settle(Response.json(page(["hist-1", "hist-2"])));
+  await settle();
+
+  const selecting = controller.selectSession({ id: "other-selected", createdAt });
+  f.reads[1].settle(Response.json(detail("other-selected")));
+  await selecting;
+  const exactOther = f.latest().selection;
+
+  const histPre = controller.getActionPrecondition("hist-1")!;
+  const archiving = controller.runSessionAction(histPre, "archive");
+  assert.equal(f.actions.length, 1);
+  assert.deepEqual(f.actions[0].request, {
+    origin: "http://127.0.0.1:1234",
+    id: "hist-1",
+    createdAt,
+    organizationRevision: "0",
+    state: "closed",
+    action: "archive",
+    token: histPre.token,
+  });
+  assert.equal(f.latest().pendingActions["hist-1"]?.action, "archive");
+
+  // Single-flight: duplicate action and conflicting resume on same session are rejected.
+  await assert.rejects(() => controller.runSessionAction(histPre, "archive"), /already running/i);
+  await assert.rejects(() => controller.runResumeSession({ id: "hist-1", createdAt }), /already running/i);
+  assert.equal(f.actions.length, 1);
+  assert.equal(f.resumes.length, 0);
+
+  // Page invalidation and filter change preserve pendingActions["hist-1"].
+  f.receive(0, {
+    version: 2, instance: "opening", reset: false, base: 0, sequence: 1,
+    history_changed: "8", changed: [], removed: [],
+  });
+  f.reads.at(-1)!.settle(Response.json(page(["hist-2"], null, "8")));
+  await settle();
+  assert.equal(f.latest().pendingActions["hist-1"]?.action, "archive");
+
+  const switched = controller.setQuery({ state: "archived" });
+  f.reads.at(-1)!.settle(Response.json(page([], null, "8")));
+  await switched;
+  assert.equal(f.latest().pendingActions["hist-1"]?.action, "archive");
+
+  // Settle action: refreshes history, clears pendingActions, preserves unrelated selection.
+  f.actions[0].resolve();
+  await settle();
+  assert.equal(f.reads.at(-1)!.route, "/sessions/history?limit=50&state=archived");
+  f.reads.at(-1)!.settle(Response.json(page(["hist-1"], null, "9")));
+  await archiving;
+  assert.equal(f.latest().pendingActions["hist-1"], undefined);
+  assert.equal(f.latest().selection, exactOther);
+
+  // Off-page selected session action refreshes exact detail when selection stays on that ID.
+  const selOff = controller.selectSession({ id: "off-page-sel", createdAt });
+  f.reads.at(-1)!.settle(Response.json({
+    ...detail("off-page-sel"),
+    organization: { state: "archived", revision: "3" },
+  }));
+  await selOff;
+  const offPre = controller.getActionPrecondition("off-page-sel")!;
+  const restoring = controller.runSessionAction(offPre, "restore");
+  f.actions[1].resolve();
+  await settle();
+  const refreshReads = f.reads.slice(-2);
+  const histRefresh = refreshReads.find(r => r.route.startsWith("/sessions/history"))!;
+  const detailRefresh = refreshReads.find(r => r.route === "/sessions/off-page-sel")!;
+  histRefresh.settle(Response.json(page([], null, "10")));
+  detailRefresh.settle(Response.json({
+    ...detail("off-page-sel"),
+    organization: { state: "closed", revision: "4" },
+  }));
+  await restoring;
+  assert.equal(controller.getActionPrecondition("off-page-sel")?.state, "closed");
+  assert.equal(controller.getActionPrecondition("off-page-sel")?.organizationRevision, "4");
+
+  // If user switches selection while an action on the old selection is in flight, settlement must not overwrite the new selection.
+  const reArchiving = controller.runSessionAction(controller.getActionPrecondition("off-page-sel")!, "archive");
+  const pickNew = controller.selectSession({ id: "user-picked", createdAt });
+  f.reads.at(-1)!.settle(Response.json(detail("user-picked")));
+  await pickNew;
+  const userPickedSelection = f.latest().selection;
+  f.actions[2].resolve();
+  await settle();
+  assert.equal(f.reads.at(-1)!.route, "/sessions/history?limit=50&state=archived");
+  f.reads.at(-1)!.settle(Response.json(page(["off-page-sel"], null, "11")));
+  await reArchiving;
+  assert.equal(f.latest().selection, userPickedSelection);
+  controller.dispose();
+});
+
+test("confirmed delete disposes terminal and clears matching selection; failed delete never treats unloaded rows as deleted", async () => {
+  const f = harness();
+  const controller = f.start()!;
+  f.initial(0, "live-1");
+  f.reads[0].settle(Response.json(page(["del-selected", "fail-unselected", "partial-selected", "still-selected"])));
+  await settle();
+
+  // Case A: Confirmed delete on selected row clears selection to null (never auto-selecting another row) and disposes terminal.
+  const selectA = controller.selectSession({ id: "del-selected", createdAt });
+  f.reads.at(-1)!.settle(Response.json(detail("del-selected")));
+  await selectA;
+  const delPreA = controller.getActionPrecondition("del-selected")!;
+  const deletingA = controller.runSessionAction(delPreA, "delete");
+  f.actions[0].resolve();
+  await settle();
+  assert.deepEqual(f.disposedTerminals, ["del-selected"]);
+  assert.equal(f.latest().selection, null);
+  assert.equal(f.latest().history.rows.some(r => r.id === "del-selected"), false);
+  f.reads.at(-1)!.settle(Response.json(page(["fail-unselected", "partial-selected", "still-selected"], null, "8")));
+  await deletingA;
+  assert.equal(f.latest().selection, null);
+
+  // Case B: Failed delete on unselected row that is absent from refreshed page does NOT dispose terminal.
+  const delPreB = controller.getActionPrecondition("fail-unselected")!;
+  const deletingB = controller.runSessionAction(delPreB, "delete");
+  f.actions[1].reject(new Error("Storage busy"));
+  await settle();
+  // Refreshed page omits fail-unselected (e.g. pushed off-page); absence is unloaded, not deleted.
+  f.reads.at(-1)!.settle(Response.json(page(["partial-selected", "still-selected"], "next_cursor", "9")));
+  await assert.rejects(() => deletingB, /Storage busy/);
+  assert.deepEqual(f.disposedTerminals, ["del-selected"]);
+  assert.equal(f.latest().pendingActions["fail-unselected"], undefined);
+
+  // Case C: Failed delete on selected row where exact GET /sessions/:id returns 404 session_not_found confirms deletion.
+  const selectC = controller.selectSession({ id: "partial-selected", createdAt });
+  f.reads.at(-1)!.settle(Response.json(detail("partial-selected")));
+  await selectC;
+  const delPreC = controller.getActionPrecondition("partial-selected")!;
+  const deletingC = controller.runSessionAction(delPreC, "delete");
+  f.actions[2].reject(new Error("Connection reset"));
+  await settle();
+  const cReads = f.reads.slice(-2);
+  cReads.find(r => r.route.startsWith("/sessions/history"))!.settle(Response.json(page(["still-selected"], null, "10")));
+  cReads.find(r => r.route === "/sessions/partial-selected")!.settle(Response.json({ reasonCode: "session_not_found" }, { status: 404 }));
+  await assert.rejects(() => deletingC, /Connection reset/);
+  assert.equal(f.latest().selection?.status, "not-found");
+  assert.deepEqual(f.disposedTerminals, ["del-selected", "partial-selected"]);
+
+  // Case D: Failed delete on selected row where exact GET /sessions/:id still returns 200 preserves selection and terminal.
+  const selectD = controller.selectSession({ id: "still-selected", createdAt });
+  f.reads.at(-1)!.settle(Response.json(detail("still-selected")));
+  await selectD;
+  const delPreD = controller.getActionPrecondition("still-selected")!;
+  const deletingD = controller.runSessionAction(delPreD, "delete");
+  f.actions[3].reject(new Error("Permission denied"));
+  await settle();
+  const dReads = f.reads.slice(-2);
+  dReads.find(r => r.route.startsWith("/sessions/history"))!.settle(Response.json(page(["still-selected"], null, "11")));
+  dReads.find(r => r.route === "/sessions/still-selected")!.settle(Response.json(detail("still-selected")));
+  await assert.rejects(() => deletingD, /Permission denied/);
+  assert.equal(f.latest().selection?.status, "ready");
+  assert.deepEqual(f.disposedTerminals, ["del-selected", "partial-selected"]);
+  controller.dispose();
+});
+
+test("pending resumes survive refreshes, get superseded by sessionAction, and ignore late settlement after dispose", async () => {
+  const f = harness();
+  const controller = f.start()!;
+  f.initial(0, "live-1");
+  f.reads[0].settle(Response.json(page(["hist-1", "hist-2"])));
+  await settle();
+
+  const resuming1 = controller.runResumeSession({ id: "hist-1", createdAt });
+  assert.deepEqual(f.disposedTerminals, ["hist-1"]);
+  assert.equal(f.resumes.length, 1);
+  assert.deepEqual(f.latest().pendingResumes["hist-1"], { id: "hist-1", createdAt });
+
+  // Duplicate resume on same session is a no-op.
+  await controller.runResumeSession({ id: "hist-1", createdAt });
+  assert.equal(f.resumes.length, 1);
+
+  // Page refresh preserves pendingResumes.
+  f.receive(0, {
+    version: 2, instance: "opening", reset: false, base: 0, sequence: 1,
+    history_changed: "8", changed: [], removed: [],
+  });
+  f.reads.at(-1)!.settle(Response.json(page(["hist-1", "hist-2"], null, "8")));
+  await settle();
+  assert.deepEqual(f.latest().pendingResumes["hist-1"], { id: "hist-1", createdAt });
+
+  // Conflicting sessionAction supersedes the in-flight resume and clears pendingResumes immediately.
+  const hist1Pre = controller.getActionPrecondition("hist-1")!;
+  const archiving1 = controller.runSessionAction(hist1Pre, "archive");
+  assert.equal(f.latest().pendingResumes["hist-1"], undefined);
+  f.actions[0].resolve();
+  await settle();
+  f.reads.at(-1)!.settle(Response.json(page(["hist-2"], null, "9")));
+  await archiving1;
+  assert.equal(f.latest().pendingResumes["hist-1"], undefined);
+
+  // A new resume can start for hist-1 even before the abandoned superseded promise settles.
+  const retryResume = controller.runResumeSession({ id: "hist-1", createdAt });
+  assert.equal(f.resumes.length, 2);
+  assert.deepEqual(f.latest().pendingResumes["hist-1"], { id: "hist-1", createdAt });
+
+  const readsBeforeLateResume = f.reads.length;
+  f.resumes[0].resolve();
+  await resuming1;
+  assert.equal(f.reads.length, readsBeforeLateResume);
+  assert.deepEqual(f.latest().pendingResumes["hist-1"], { id: "hist-1", createdAt });
+
+  f.resumes[1].resolve();
+  await settle();
+  f.reads.at(-1)!.settle(Response.json(page(["hist-2"], null, "10")));
+  await retryResume;
+  assert.equal(f.latest().pendingResumes["hist-1"], undefined);
+
+  // Normal resume on selected row refreshes history and exact detail without changing selection.
+  const sel2 = controller.selectSession({ id: "hist-2", createdAt });
+  f.reads.at(-1)!.settle(Response.json(detail("hist-2")));
+  await sel2;
+  const resuming2 = controller.runResumeSession({ id: "hist-2", createdAt });
+  f.resumes[2].resolve();
+  await settle();
+  const r2Reads = f.reads.slice(-2);
+  r2Reads.find(r => r.route.startsWith("/sessions/history"))!.settle(Response.json(page([], null, "11")));
+  r2Reads.find(r => r.route === "/sessions/hist-2")!.settle(Response.json({
+    ...detail("hist-2"),
+    organization: { state: "active", revision: "1" },
+  }));
+  await resuming2;
+  assert.equal(f.latest().selection?.id, "hist-2");
+  assert.equal(f.latest().pendingResumes["hist-2"], undefined);
+
+  // Pending resumes store __proto__ safely as an own property.
+  const protoResume = controller.runResumeSession({ id: "__proto__", createdAt });
+  assert.equal(Object.hasOwn(f.latest().pendingResumes, "__proto__"), true);
+  f.resumes[3].resolve();
+  await settle();
+  f.reads.at(-1)!.settle(Response.json(page([], null, "12")));
+  await protoResume;
+  assert.equal(Object.hasOwn(f.latest().pendingResumes, "__proto__"), false);
+
+  // Dispose ignores late action/resume settlements completely.
+  const livePre = controller.getActionPrecondition("live-1")!;
+  const danglingAction = controller.runSessionAction(livePre, "delete");
+  const danglingResume = controller.runResumeSession({ id: "other-resume", createdAt });
+  const updatesBeforeDispose = f.updates.length;
+  const readsBeforeDispose = f.reads.length;
+  const disposedBefore = f.disposedTerminals.length;
+  controller.dispose();
+  f.actions[1].resolve();
+  f.resumes[4].reject(new Error("late failure"));
+  await danglingAction;
+  await danglingResume;
+  assert.equal(f.updates.length, updatesBeforeDispose);
+  assert.equal(f.reads.length, readsBeforeDispose);
+  assert.equal(f.disposedTerminals.length, disposedBefore);
+});
+
+test("synchronous callback failure during resume unwinds pendingResumes instead of wedging the session", async () => {
+  const updates: PagedSessionsSnapshot[] = [];
+  let shouldThrow = true;
+  let resumeCalls = 0;
+  const controller = createPagedSessionsController({
+    binding: { backendUrl: "http://127.0.0.1:1234", workspaceIdentity: "/workspace", sessionReadProtocol: 2 },
+    onChange: snapshot => updates.push(snapshot),
+    onTerminalDispose() {
+      if (shouldThrow) throw new Error("dispose hook boom");
+    },
+    executeResume() {
+      resumeCalls += 1;
+      return Promise.resolve();
+    },
+    createSocket: () => ({ onmessage: null, onclose: null, onerror: null, close() {} }) as unknown as WebSocket,
+    fetch: () => new Promise(() => {}),
+    scheduler: { set: () => 1, clear: () => {} },
+  })!;
+  await assert.rejects(() => controller.runResumeSession({ id: "wedged-check", createdAt }), /dispose hook boom/);
+  assert.equal(updates.at(-1)?.pendingResumes["wedged-check"], undefined);
+  assert.equal(resumeCalls, 0);
+
+  shouldThrow = false;
+  await controller.runResumeSession({ id: "wedged-check", createdAt });
+  assert.equal(resumeCalls, 1);
+  assert.equal(updates.at(-1)?.pendingResumes["wedged-check"], undefined);
   controller.dispose();
 });

@@ -3,11 +3,13 @@ import {
   negotiatedSessionReadBase, startPagedSessionReads, type PagedSessionReadOptions, type SessionReadEvent,
 } from "./pagedSessionReads.ts";
 import {
-  buildHistorySearchParams, compareDecimal, decodeHistoryPage, decodeSessionDetail, DETAIL_BYTES,
-  HISTORY_BYTES, historyErrorForStatus, historyQueryKey, normalizeHistoryQuery,
-  readSessionJson, sessionId, sessionReadErrorReason, validateHistoryQuery,
+  actionPreconditionFromDetail, actionPreconditionFromSummary, buildHistorySearchParams,
+  compareDecimal, decodeHistoryPage, decodeSessionDetail, DETAIL_BYTES,
+  formatActionPreconditionToken, HISTORY_BYTES, historyErrorForStatus, historyQueryKey,
+  normalizeHistoryQuery, readSessionJson, sessionId, sessionReadErrorReason, validateHistoryQuery,
   type HistoryErrorReason, type HistoryPage, type LiveSummary, type PagedHistoryQuery,
-  type PagedHistoryQueryInput, type SessionDetail, type SessionSummary,
+  type PagedHistoryQueryInput, type PagedSessionAction, type PagedSessionActionPrecondition,
+  type SessionDetail, type SessionSummary,
 } from "./pagedSessionWire.ts";
 
 const MAX_HISTORY_ROWS = 200;
@@ -25,6 +27,34 @@ type Selection = SelectedIdentity & (
 
 export type PagedHistoryStatus = "loading" | "ready" | "invalid-query" | "unavailable";
 
+export interface PagedPendingAction {
+  id: string;
+  createdAt: string;
+  action: PagedSessionAction;
+  token: string;
+}
+
+export interface PagedPendingResume {
+  id: string;
+  createdAt?: string;
+}
+
+export interface PagedSessionActionRequest {
+  origin: string;
+  id: string;
+  createdAt: string;
+  organizationRevision: string;
+  state: SessionSummary["state"];
+  action: PagedSessionAction;
+  token: string;
+}
+
+export interface PagedSessionResumeRequest {
+  origin: string;
+  id: string;
+  createdAt?: string;
+}
+
 export interface PagedSessionsSnapshot {
   source: "connecting" | SessionReadEvent["source"];
   live: readonly LiveSummary[];
@@ -38,10 +68,15 @@ export interface PagedSessionsSnapshot {
     hasMore: boolean;
   };
   selection: Selection | null;
+  pendingActions: Readonly<Record<string, PagedPendingAction>>;
+  pendingResumes: Readonly<Record<string, PagedPendingResume>>;
 }
 
 type Options = Omit<PagedSessionReadOptions, "onEvent" | "historyQuery"> & {
   initialQuery?: PagedHistoryQueryInput;
+  executeAction?: (request: PagedSessionActionRequest) => Promise<unknown>;
+  executeResume?: (request: PagedSessionResumeRequest) => Promise<unknown>;
+  onTerminalDispose?: (id: string) => void;
   onChange(snapshot: PagedSessionsSnapshot): void;
 };
 
@@ -91,13 +126,25 @@ export function createPagedSessionsController(options: Options) {
   let selection: Selection | null = null;
   let historyRequest: AbortController | null = null;
   let detailRequest: AbortController | null = null;
+  const pendingActions = new Map<string, PagedPendingAction>();
+  const pendingResumes = new Map<string, PagedPendingResume & { superseded: boolean }>();
   let disposed = false;
 
   function publish(): void {
     if (disposed) return;
     const liveIds = new Set(live.map(row => row.id));
+    const resumesSnapshot = Object.fromEntries(
+      [...pendingResumes].map(([id, entry]): [string, PagedPendingResume] => [
+        id,
+        entry.createdAt !== undefined
+          ? { id: entry.id, createdAt: entry.createdAt }
+          : { id: entry.id },
+      ]),
+    );
     options.onChange({
       source, live, query, selection,
+      pendingActions: Object.fromEntries(pendingActions),
+      pendingResumes: resumesSnapshot,
       history: {
         rows: historyPages.flatMap(page => page.rows.filter(row => !liveIds.has(row.id))),
         status: historyStatus,
@@ -402,6 +449,182 @@ export function createPagedSessionsController(options: Options) {
     }
   }
 
+  function getActionPrecondition(id: string): PagedSessionActionPrecondition | null {
+    if (disposed || !sessionId(id) || (source !== "stream" && source !== "rest")) return null;
+    if (selection?.id === id && selection.status === "not-found") return null;
+    const candidates: Array<{ fromLive: boolean; value: PagedSessionActionPrecondition }> = [];
+    const liveRow = live.find(row => row.id === id);
+    if (liveRow) candidates.push({ fromLive: true, value: actionPreconditionFromSummary(liveRow) });
+    if (windowCurrent) {
+      for (const page of historyPages) {
+        const match = page.rows.find(row => row.id === id);
+        if (match) {
+          candidates.push({ fromLive: false, value: actionPreconditionFromSummary(match) });
+          break;
+        }
+      }
+    }
+    if (selection?.id === id && selection.status === "ready") {
+      candidates.push({ fromLive: false, value: actionPreconditionFromDetail(selection.detail) });
+    }
+    if (!candidates.length) return null;
+    let best = candidates[0];
+    for (let i = 1; i < candidates.length; i++) {
+      const next = candidates[i];
+      if (next.value.createdAt !== best.value.createdAt) return null;
+      const cmp = compareDecimal(next.value.organizationRevision, best.value.organizationRevision);
+      if (cmp > 0) {
+        best = next;
+      } else if (cmp === 0 && next.value.state !== best.value.state && !best.fromLive) {
+        return null;
+      }
+    }
+    return best.value;
+  }
+
+  function selectionMatches(id: string, createdAt: string | undefined): boolean {
+    return selection?.id === id
+      && (createdAt === undefined || selection.createdAt === undefined || selection.createdAt === createdAt);
+  }
+
+  function isActionPreconditionCurrent(precondition: PagedSessionActionPrecondition): boolean {
+    if (!sessionId(precondition.id) || precondition.token !== formatActionPreconditionToken(precondition)) {
+      return false;
+    }
+    const current = getActionPrecondition(precondition.id);
+    return current !== null && current.token === precondition.token;
+  }
+
+  async function refreshAfterMutation(
+    id: string,
+    createdAt: string | undefined,
+    refreshSelection: boolean,
+  ): Promise<void> {
+    if (disposed) return;
+    const tasks: Promise<void>[] = [];
+    if (query.state !== "active" && queryError === null && (source === "stream" || source === "rest")) {
+      tasks.push(refreshHistory());
+    }
+    if (refreshSelection && selectionMatches(id, createdAt)) {
+      tasks.push(selectSession({ id, ...(createdAt !== undefined ? { createdAt } : {}) }));
+    }
+    await Promise.all(tasks);
+  }
+
+  async function runSessionAction(
+    precondition: PagedSessionActionPrecondition,
+    action: PagedSessionAction,
+  ): Promise<unknown> {
+    if (disposed) return;
+    if (!options.executeAction) throw new Error("Session actions are not configured.");
+    if (!sessionId(precondition.id)) throw new Error("Invalid session action precondition.");
+    if (pendingActions.has(precondition.id)) throw new Error("A session action is already running.");
+    if (!isActionPreconditionCurrent(precondition)) {
+      throw new Error("Session action precondition is stale; refresh and try again.");
+    }
+    const resume = pendingResumes.get(precondition.id);
+    if (resume) {
+      resume.superseded = true;
+      pendingResumes.delete(precondition.id);
+    }
+    const entry: PagedPendingAction = {
+      id: precondition.id,
+      createdAt: precondition.createdAt,
+      action,
+      token: precondition.token,
+    };
+    pendingActions.set(precondition.id, entry);
+    let dispatched = false;
+    try {
+      publish();
+      dispatched = true;
+      const result = await options.executeAction({
+        origin,
+        id: precondition.id,
+        createdAt: precondition.createdAt,
+        organizationRevision: precondition.organizationRevision,
+        state: precondition.state,
+        action,
+        token: precondition.token,
+      });
+      if (disposed) return;
+      if (action === "delete") {
+        options.onTerminalDispose?.(precondition.id);
+        live = live.filter(row => row.id !== precondition.id);
+        historyPages = historyPages.map(page => ({
+          ...page,
+          rows: page.rows.filter(row => row.id !== precondition.id),
+        }));
+        if (selectionMatches(precondition.id, precondition.createdAt)) {
+          detailRequest?.abort();
+          detailRequest = null;
+          selection = null;
+        }
+        publish();
+        await refreshAfterMutation(precondition.id, precondition.createdAt, false);
+      } else {
+        await refreshAfterMutation(precondition.id, precondition.createdAt, true);
+      }
+      return result;
+    } catch (error) {
+      if (disposed) return;
+      if (!dispatched) throw error;
+      const hadMatchingSelection = selectionMatches(precondition.id, precondition.createdAt);
+      await refreshAfterMutation(precondition.id, precondition.createdAt, hadMatchingSelection);
+      if (disposed) return;
+      if (action === "delete" && hadMatchingSelection && selectionMatches(precondition.id, precondition.createdAt)
+        && selection?.status === "not-found") {
+        options.onTerminalDispose?.(precondition.id);
+      }
+      throw error;
+    } finally {
+      if (pendingActions.get(precondition.id) === entry) {
+        pendingActions.delete(precondition.id);
+        if (!disposed) publish();
+      }
+    }
+  }
+
+  async function runResumeSession(identity: SelectedIdentity): Promise<unknown> {
+    if (disposed) return;
+    if (!options.executeResume) throw new Error("Session resume is not configured.");
+    if (!sessionId(identity.id)) throw new Error("Invalid session identity.");
+    if (pendingResumes.has(identity.id)) return;
+    if (pendingActions.has(identity.id)) throw new Error("A session action is already running.");
+    const operation: PagedPendingResume & { superseded: boolean } = {
+      id: identity.id,
+      ...(identity.createdAt !== undefined ? { createdAt: identity.createdAt } : {}),
+      superseded: false,
+    };
+    pendingResumes.set(identity.id, operation);
+    const active = () => !disposed && pendingResumes.get(identity.id) === operation && !operation.superseded;
+    let dispatched = false;
+    try {
+      options.onTerminalDispose?.(identity.id);
+      publish();
+      dispatched = true;
+      const result = await options.executeResume({
+        origin,
+        id: identity.id,
+        ...(identity.createdAt !== undefined ? { createdAt: identity.createdAt } : {}),
+      });
+      if (!active()) return;
+      await refreshAfterMutation(identity.id, identity.createdAt, true);
+      return result;
+    } catch (error) {
+      if (!active()) return;
+      if (!dispatched) throw error;
+      await refreshAfterMutation(identity.id, identity.createdAt, true);
+      if (!active()) return;
+      throw error;
+    } finally {
+      if (pendingResumes.get(identity.id) === operation) {
+        pendingResumes.delete(identity.id);
+        if (!disposed) publish();
+      }
+    }
+  }
+
   const subscription = startPagedSessionReads({
     ...options,
     onEvent: accept,
@@ -421,8 +644,15 @@ export function createPagedSessionsController(options: Options) {
       return cursor == null ? Promise.resolve() : readHistory(cursor);
     },
     selectSession,
+    getActionPrecondition,
+    isActionPreconditionCurrent,
+    runSessionAction,
+    runResumeSession,
     dispose() {
       disposed = true;
+      for (const resume of pendingResumes.values()) resume.superseded = true;
+      pendingActions.clear();
+      pendingResumes.clear();
       subscription?.dispose();
       retireHistory();
       detailRequest?.abort();

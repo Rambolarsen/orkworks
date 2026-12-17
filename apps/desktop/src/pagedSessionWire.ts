@@ -14,6 +14,15 @@ const MAX_REVISION = "18446744073709551615";
 
 export type PagedHistoryStateFilter = "all" | "active" | "closed" | "archived";
 export type HistoryErrorReason = "invalid_history_query" | "history_too_large" | "history_unavailable";
+export type PagedSessionAction = "close" | "archive" | "restore" | "delete" | "favorite" | "unfavorite";
+
+export interface PagedSessionActionPrecondition {
+  id: string;
+  createdAt: string;
+  organizationRevision: string;
+  state: SessionSummary["state"];
+  token: string;
+}
 
 export interface PagedHistoryQuery {
   state: PagedHistoryStateFilter;
@@ -275,6 +284,37 @@ export function validateHistoryQuery(query: PagedHistoryQuery): HistoryErrorReas
 
 export function historyQueryKey(query: PagedHistoryQuery): string {
   return JSON.stringify([query.state, query.harness ?? null, query.repository ?? null, query.branch ?? null, query.q ?? null]);
+}
+
+export function formatActionPreconditionToken(
+  precondition: Omit<PagedSessionActionPrecondition, "token">,
+): string {
+  return JSON.stringify([
+    precondition.id,
+    precondition.createdAt,
+    precondition.organizationRevision,
+    precondition.state,
+  ]);
+}
+
+export function actionPreconditionFromSummary(row: SessionSummary): PagedSessionActionPrecondition {
+  const base = {
+    id: row.id,
+    createdAt: row.createdAt,
+    organizationRevision: row.organizationRevision,
+    state: row.state,
+  };
+  return { ...base, token: formatActionPreconditionToken(base) };
+}
+
+export function actionPreconditionFromDetail(detail: SessionDetail): PagedSessionActionPrecondition {
+  const base = {
+    id: detail.document.id,
+    createdAt: detail.document.createdAt,
+    organizationRevision: detail.organization.revision,
+    state: detail.organization.state,
+  };
+  return { ...base, token: formatActionPreconditionToken(base) };
 }
 
 /** Bound bytes before parsing and reject a truncated or invalid UTF-8 document. */
