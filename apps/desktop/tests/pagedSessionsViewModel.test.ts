@@ -188,6 +188,39 @@ test("list view never portrays loading, invalid-query, or unavailable storage as
   }));
   assert.equal(trulyEmpty.isEmpty, true);
   assert.equal(trulyEmpty.historyNotice, null);
+
+  // Healthy REST fallback with empty ready history is empty and reconnecting, not partial.
+  const restEmpty = projectPagedSessionsList(baseSnapshot({
+    source: "rest",
+    live: [],
+    history: {
+      rows: [],
+      status: "ready",
+      generation: "5",
+      hasEarlier: false,
+      hasMore: false,
+    },
+  }));
+  assert.equal(restEmpty.isEmpty, true);
+  assert.equal(restEmpty.isPartial, false);
+  assert.equal(restEmpty.isReconnecting, true);
+
+  // Under query.state === "active" with unavailable source, retry-history is false and isReconnecting stays true at 0 rows.
+  const activeDisconnected = projectPagedSessionsList(baseSnapshot({
+    source: "unavailable",
+    live: [],
+    query: { state: "active" },
+    history: {
+      rows: [],
+      status: "unavailable",
+      hasEarlier: true,
+      hasMore: true,
+    },
+  }));
+  assert.equal(activeDisconnected.isEmpty, false);
+  assert.equal(activeDisconnected.isPartial, false);
+  assert.equal(activeDisconnected.canRetryHistory, false);
+  assert.equal(activeDisconnected.isReconnecting, true);
 });
 
 test("selected detail separates recorded facts from current availability and maps all five resume states", () => {
@@ -302,25 +335,91 @@ test("selected detail surfaces typed storage errors and falls back to document f
     assert.equal(unavailable.canRetry, true);
   }
 
+  const invalidId = projectSelectedSessionDetail(baseSnapshot({
+    selection: {
+      id: "bad-id",
+      createdAt: CREATED,
+      status: "unavailable",
+      errorReason: "invalid_session_id",
+    },
+  }));
+  assert.equal(invalidId?.status, "unavailable");
+  if (invalidId?.status === "unavailable") {
+    assert.equal(invalidId.notice.category, "invalid-query");
+    assert.equal(invalidId.canRetry, false);
+    assert.match(invalidId.notice.message, /session identifier/i);
+  }
+
   const legacyDetail = projectSelectedSessionDetail(baseSnapshot({
     selection: {
       id: "closed-1",
       createdAt: CREATED,
       status: "ready",
-      detail: detail("closed-1", {
-        worktree: "not_checked",
-        plan: "not_checked",
-        replay: "not_checked",
-        nativeResume: "not_checked",
-      }),
+      detail: {
+        document: {
+          id: "closed-1",
+          createdAt: CREATED,
+          metadataRevision: "2",
+          repoRoot: "/work/repo",
+          branch: "recorded-branch",
+          cwd: "/work/cwd-fallback",
+          worktreeBinding: { root: "/work/wt-root", commonDir: "/work/repo/.git" },
+          harnessId: "codex",
+          modelId: "gpt-5",
+          summary: "",
+          status: "killed",
+          lastActivity: "2026-01-01T00:05:00Z",
+          resume: { harnessSessionId: "codex-native-1" },
+        },
+        organization: { state: "closed", revision: "2" },
+        availability: {
+          worktree: "not_checked",
+          plan: "not_checked",
+          replay: "not_checked",
+          nativeResume: "not_checked",
+        },
+      },
     },
   }));
   assert.equal(legacyDetail?.status, "ready");
   if (legacyDetail?.status === "ready") {
     assert.equal(legacyDetail.recorded.repository, "/work/repo");
     assert.equal(legacyDetail.recorded.branch, "recorded-branch");
+    assert.equal(legacyDetail.recorded.worktreeRoot, "/work/wt-root");
+    assert.equal(legacyDetail.recorded.summary, "");
+    assert.equal(legacyDetail.recorded.outcome, "killed");
     assert.equal(legacyDetail.recorded.harness, "codex");
     assert.equal(legacyDetail.recorded.nativeId, "codex-native-1");
+  }
+
+  // Same ID with a different createdAt is treated as off-page (not matching the loaded row).
+  const differentCreation = projectSelectedSessionDetail(baseSnapshot({
+    selection: {
+      id: "closed-1",
+      createdAt: "2025-12-31T23:59:59Z",
+      status: "ready",
+      detail: {
+        ...detail("closed-1", {
+          worktree: "not_checked",
+          plan: "not_checked",
+          replay: "not_checked",
+          nativeResume: "not_checked",
+        }),
+        document: {
+          ...detail("closed-1", {
+            worktree: "not_checked",
+            plan: "not_checked",
+            replay: "not_checked",
+            nativeResume: "not_checked",
+          }).document,
+          createdAt: "2025-12-31T23:59:59Z",
+        },
+      },
+    },
+  }));
+  assert.equal(differentCreation?.status, "ready");
+  if (differentCreation?.status === "ready") {
+    assert.equal(differentCreation.isOffPage, true);
   }
 });
 
@@ -352,6 +451,10 @@ test("keyboard navigation moves deterministically across visible rows without mu
   assert.deepEqual(resolveKeyboardNavigationTarget(view.visibleRows, "closed-2", "prev"), { id: "closed-1", createdAt: CREATED });
   assert.deepEqual(resolveKeyboardNavigationTarget(view.visibleRows, "off-page-id", "next"), { id: "live-1", createdAt: CREATED });
   assert.deepEqual(resolveKeyboardNavigationTarget(view.visibleRows, "off-page-id", "prev"), { id: "closed-2", createdAt: CREATED });
+  assert.deepEqual(
+    resolveKeyboardNavigationTarget(view.visibleRows, { id: "live-1", createdAt: "2025-12-31T00:00:00Z" }, "next"),
+    { id: "live-1", createdAt: CREATED },
+  );
   assert.deepEqual(resolveKeyboardNavigationTarget(view.visibleRows, "closed-1", "first"), { id: "live-1", createdAt: CREATED });
   assert.deepEqual(resolveKeyboardNavigationTarget(view.visibleRows, "live-1", "last"), { id: "closed-2", createdAt: CREATED });
   assert.equal(resolveKeyboardNavigationTarget([], "live-1", "next"), null);

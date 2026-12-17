@@ -139,20 +139,17 @@ export function projectPagedSessionsList(snapshot: PagedSessionsSnapshot): Paged
 
   const historyNotice = historyNoticeForSnapshot(snapshot);
   const isLoading = snapshot.source === "connecting" || snapshot.history.status === "loading";
-  const isReconnecting = snapshot.source === "connecting"
-    || snapshot.source === "rest"
-    || (snapshot.source === "unavailable" && (snapshot.live.length > 0 || snapshot.history.rows.length > 0));
-  const isPartial = snapshot.history.hasEarlier
-    || snapshot.history.hasMore
-    || snapshot.source === "rest"
-    || (snapshot.history.status === "unavailable" && visibleRows.length > 0);
+  const isReconnecting = snapshot.source !== "stream";
+  const isPartial = (includeHistory && (snapshot.history.hasEarlier || snapshot.history.hasMore))
+    || (snapshot.history.status === "unavailable" && visibleRows.length > 0)
+    || (snapshot.source === "rest" && includeHistory && snapshot.history.status !== "ready" && visibleRows.length > 0);
   // Never portray loading, invalid-query, or unavailable storage as empty history.
   const isEmpty = !isLoading
     && snapshot.source !== "unavailable"
     && snapshot.history.status === "ready"
     && visibleRows.length === 0;
   const canLoadOlder = includeHistory && snapshot.history.status === "ready" && snapshot.history.hasMore;
-  const canRetryHistory = historyNotice !== null && historyNotice.retryable;
+  const canRetryHistory = includeHistory && historyNotice !== null && historyNotice.retryable;
 
   return {
     activeSummary: { totalLiveCount: snapshot.live.length },
@@ -347,7 +344,7 @@ export function projectSelectedSessionDetail(snapshot: PagedSessionsSnapshot): P
 
 export function resolveKeyboardNavigationTarget(
   rows: readonly PagedSessionRowItem[],
-  currentSelectionId: string | null,
+  currentSelection: { id: string; createdAt?: string } | string | null,
   direction: "next" | "prev" | "first" | "last",
 ): { id: string; createdAt: string } | null {
   if (!rows.length) return null;
@@ -358,9 +355,15 @@ export function resolveKeyboardNavigationTarget(
     const last = rows[rows.length - 1].summary;
     return { id: last.id, createdAt: last.createdAt };
   }
-  const index = currentSelectionId === null
+  const targetId = typeof currentSelection === "string" ? currentSelection : currentSelection?.id ?? null;
+  const targetCreatedAt = typeof currentSelection === "object" && currentSelection !== null
+    ? currentSelection.createdAt
+    : undefined;
+  const index = targetId === null
     ? -1
-    : rows.findIndex(row => row.summary.id === currentSelectionId);
+    : rows.findIndex(row =>
+      row.summary.id === targetId
+      && (targetCreatedAt === undefined || row.summary.createdAt === targetCreatedAt));
   if (index === -1) {
     const fallback = direction === "next" ? rows[0].summary : rows[rows.length - 1].summary;
     return { id: fallback.id, createdAt: fallback.createdAt };

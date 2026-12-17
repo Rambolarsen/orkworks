@@ -511,6 +511,14 @@ export function createPagedSessionsController(options: Options) {
       && (createdAt === undefined || selection.createdAt === undefined || selection.createdAt === createdAt);
   }
 
+  function mutationErrorMatches(id: string, createdAt: string | undefined): boolean {
+    return lastMutationError !== null
+      && lastMutationError.id === id
+      && (createdAt === undefined
+        || lastMutationError.createdAt === undefined
+        || lastMutationError.createdAt === createdAt);
+  }
+
   function hasReplacementIdentity(id: string, createdAt: string): boolean {
     return live.some(row => row.id === id && row.createdAt !== createdAt)
       || historyPages.some(page => page.rows.some(row => row.id === id && row.createdAt !== createdAt))
@@ -580,7 +588,7 @@ export function createPagedSessionsController(options: Options) {
         token: precondition.token,
       });
       if (!currentAction()) return;
-      if (lastMutationError?.id === precondition.id) lastMutationError = null;
+      if (mutationErrorMatches(precondition.id, precondition.createdAt)) lastMutationError = null;
       if (action === "delete") {
         if (!hasReplacementIdentity(precondition.id, precondition.createdAt)) {
           options.onTerminalDispose?.(precondition.id);
@@ -654,7 +662,7 @@ export function createPagedSessionsController(options: Options) {
         ...(identity.createdAt !== undefined ? { createdAt: identity.createdAt } : {}),
       });
       if (!active()) return;
-      if (lastMutationError?.id === identity.id) lastMutationError = null;
+      if (mutationErrorMatches(identity.id, identity.createdAt)) lastMutationError = null;
       await refreshAfterMutation(identity.id, identity.createdAt, true);
       return result;
     } catch (error) {

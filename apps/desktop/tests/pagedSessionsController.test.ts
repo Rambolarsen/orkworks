@@ -1325,7 +1325,26 @@ test("detail read preserves typed detail error reasons and failed mutations reco
   settlePendingReads();
   await settle();
 
-  // Typed detail errors: 413 and 503 preserve exact reasonCode on selection.
+  // Typed detail errors: 400, 413, and 503 preserve exact reasonCode; non-JSON error falls back without errorReason.
+  const invalidId = controller.selectSession({ id: "closed-1", createdAt });
+  f.reads[settledReadIndex++].settle(Response.json({ reasonCode: "invalid_session_id" }, { status: 400 }));
+  await invalidId;
+  assert.deepEqual(f.latest().selection, {
+    id: "closed-1",
+    createdAt,
+    status: "unavailable",
+    errorReason: "invalid_session_id",
+  });
+
+  const nonJson503 = controller.selectSession({ id: "closed-1", createdAt });
+  f.reads[settledReadIndex++].settle(new Response("upstream gateway error", { status: 503 }));
+  await nonJson503;
+  assert.deepEqual(f.latest().selection, {
+    id: "closed-1",
+    createdAt,
+    status: "unavailable",
+  });
+
   const tooLarge = controller.selectSession({ id: "closed-1", createdAt });
   f.reads[settledReadIndex++].settle(Response.json({ reasonCode: "session_detail_too_large" }, { status: 413 }));
   await tooLarge;
@@ -1372,6 +1391,16 @@ test("detail read preserves typed detail error reasons and failed mutations reco
   await assert.rejects(() => failing);
   assert.equal(f.latest().lastMutationError?.notice.category, "disk-full");
   assert.equal(f.latest().lastMutationError?.notice.retryable, false);
+
+  // Cross-session isolation: success on live-1 does not clear closed-1's recorded error.
+  const livePre = controller.getActionPrecondition("live-1")!;
+  const liveOk = controller.runSessionAction(livePre, "favorite");
+  f.actions.at(-1)!.resolve({ ok: true });
+  await settle();
+  settlePendingReads();
+  await liveOk;
+  assert.equal(f.latest().lastMutationError?.id, "closed-1");
+  assert.equal(f.latest().lastMutationError?.notice.category, "disk-full");
 
   const pre3 = controller.getActionPrecondition("closed-1")!;
   const succeeding = controller.runSessionAction(pre3, "archive");

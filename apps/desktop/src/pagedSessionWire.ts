@@ -370,7 +370,14 @@ export function classifyPagedStorageError(input: unknown): PagedStorageNotice {
       "The requested session data exceeds the safe read limit.",
     );
   }
-  if (rawReason === "invalid_history_query" || rawReason === "invalid_session_id" || status === 400) {
+  if (rawReason === "invalid_session_id") {
+    return withCode(
+      "invalid-query",
+      false,
+      "The requested session identifier is not valid.",
+    );
+  }
+  if (rawReason === "invalid_history_query" || status === 400) {
     return withCode(
       "invalid-query",
       false,
