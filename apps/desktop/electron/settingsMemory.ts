@@ -836,7 +836,10 @@ function jsonValuesEqual(left: unknown, right: unknown): boolean {
   return false;
 }
 
-export function validateHotkeys(hotkeys: HotkeySettings): HotkeyValidationResult {
+export function validateHotkeys(
+  hotkeys: HotkeySettings,
+  platform: NodeJS.Platform = process.platform,
+): HotkeyValidationResult {
   const errors: HotkeyValidationErrors = {};
   const seen = new Map<string, HotkeyDefinition>();
 
@@ -856,7 +859,7 @@ export function validateHotkeys(hotkeys: HotkeySettings): HotkeyValidationResult
     }
 
     const key = canonicalAccelerator(trimmed);
-    const reservedError = reservedAcceleratorError(key);
+    const reservedError = reservedAcceleratorError(key, platform);
     if (reservedError) {
       addError(errors, definition.action, reservedError);
       continue;
@@ -1035,11 +1038,22 @@ const NATIVE_TERMINAL_ACCELERATORS = new Set([
   "control+w",
 ]);
 
-function reservedAcceleratorError(canonical: string): string | null {
-  if (RESERVED_OS_ACCELERATORS.has(canonical)) {
+function effectivePlatformAccelerator(canonical: string, platform: NodeJS.Platform): string {
+  const parts = canonical.split("+");
+  const key = parts.at(-1) ?? "";
+  const effectivePrimary = platform === "darwin" ? "command" : "control";
+  const modifiers = Array.from(
+    new Set(parts.slice(0, -1).map((part) => (part === "commandorcontrol" ? effectivePrimary : part))),
+  );
+  return [...modifiers, key].join("+");
+}
+
+function reservedAcceleratorError(canonical: string, platform: NodeJS.Platform): string | null {
+  const effective = effectivePlatformAccelerator(canonical, platform);
+  if (RESERVED_OS_ACCELERATORS.has(canonical) || RESERVED_OS_ACCELERATORS.has(effective)) {
     return "Shortcut is reserved by the OS or application menu.";
   }
-  if (NATIVE_TERMINAL_ACCELERATORS.has(canonical)) {
+  if (NATIVE_TERMINAL_ACCELERATORS.has(canonical) || NATIVE_TERMINAL_ACCELERATORS.has(effective)) {
     return "Shortcut conflicts with a native terminal control chord.";
   }
   return null;

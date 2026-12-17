@@ -23,6 +23,7 @@ import {
   writeSettings,
 } from "../electron/settingsMemory.ts";
 import type { PeonAppliedState, PeonSelection, ProviderSettings } from "../electron/providerTypes.ts";
+import { acceleratorFromKeyboardEvent } from "../src/hotkeyCapture.ts";
 
 async function recoverSettingsForTest(dir: string, persist = writeSettings) {
   return createSettingsRecovery(dir, persist).recover(async () => {}, () => {});
@@ -1354,4 +1355,43 @@ test("new optional triage and view shortcuts default to unset, preserve existing
   assert.match(reserved.errors.toggleActionsPanel?.[0] ?? "", /terminal/i);
   assert.match(reserved.errors.nextAction?.[0] ?? "", /terminal/i);
   assert.match(reserved.errors.jumpToNextAttentionSession?.[0] ?? "", /reserved/i);
+
+  // Captured Ctrl+<terminal chord> emits CmdOrCtrl+<key>, which resolves to Control on Linux/Windows.
+  const captureCtrl = (key: string) =>
+    acceleratorFromKeyboardEvent({
+      key,
+      metaKey: false,
+      ctrlKey: true,
+      altKey: false,
+      shiftKey: false,
+      preventDefault() {},
+      stopPropagation() {},
+    } as KeyboardEvent);
+
+  const capturedTerminalChords = {
+    ...DEFAULT_HOTKEYS,
+    openReview: captureCtrl("d"),
+    openChanges: captureCtrl("l"),
+    toggleActionsPanel: captureCtrl("e"),
+    nextAction: captureCtrl("k"),
+    jumpToNextAttentionSession: captureCtrl("u"),
+  };
+  assert.equal(capturedTerminalChords.openReview, "CmdOrCtrl+D");
+
+  for (const platform of ["linux", "win32"] as const) {
+    assert.deepEqual(validateHotkeys(DEFAULT_HOTKEYS, platform), { ok: true, errors: {} });
+    const platformConflict = validateHotkeys(capturedTerminalChords, platform);
+    assert.equal(platformConflict.ok, false);
+    assert.match(platformConflict.errors.openReview?.[0] ?? "", /terminal/i);
+    assert.match(platformConflict.errors.openChanges?.[0] ?? "", /terminal/i);
+    assert.match(platformConflict.errors.toggleActionsPanel?.[0] ?? "", /terminal/i);
+    assert.match(platformConflict.errors.nextAction?.[0] ?? "", /terminal/i);
+    assert.match(platformConflict.errors.jumpToNextAttentionSession?.[0] ?? "", /terminal/i);
+  }
+
+  // On macOS, CmdOrCtrl+D binds Command+D (not Control+D), while explicit Control+D stays blocked.
+  assert.deepEqual(validateHotkeys(capturedTerminalChords, "darwin"), { ok: true, errors: {} });
+  const macExplicitControl = validateHotkeys({ ...DEFAULT_HOTKEYS, openReview: "Control+D" }, "darwin");
+  assert.equal(macExplicitControl.ok, false);
+  assert.match(macExplicitControl.errors.openReview?.[0] ?? "", /terminal/i);
 });
