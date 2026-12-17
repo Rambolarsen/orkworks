@@ -4,14 +4,14 @@ use std::io::{BufRead, Read};
 #[cfg(test)]
 thread_local! {pub(super) static AFTER_ENTRY:std::cell::RefCell<Option<Box<dyn FnOnce()>>>=std::cell::RefCell::new(None);}
 // Tests scan large fixture directories under whole-suite load, so they get the
-// shared generous bound by default; a test that needs the real expiry sets its
-// own (#3521).
+// shared generous bound by default; a test that needs a custom expiry sets a
+// one-shot override consumed on read (#3521, #3627).
 #[cfg(test)]
 thread_local! {pub(super) static BOUND:std::cell::Cell<std::time::Duration>=const{std::cell::Cell::new(crate::workflow_observations::OPERATION_BOUND)};}
 fn bound() -> std::time::Duration {
     #[cfg(test)]
     {
-        BOUND.with(std::cell::Cell::get)
+        BOUND.with(|slot| slot.replace(crate::workflow_observations::OPERATION_BOUND))
     }
     #[cfg(not(test))]
     {

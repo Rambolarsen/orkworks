@@ -37,6 +37,9 @@ async fn fixture() -> (
         .unwrap();
     (root, lease, workflow, store, source)
 }
+fn scan_request() -> ScanRequest {
+    ScanRequest::capture(Instant::now() + crate::workflow_observations::OPERATION_BOUND).unwrap()
+}
 fn value() -> ObservationCandidate {
     ObservationCandidate {
         kind: ObservationKind::Obstacle,
@@ -112,12 +115,7 @@ async fn admitted_write_grant_owns_exclusivity_and_retains_sql_floor_on_payload_
     ));
     assert!(workflow.workspace_observations().is_err());
     assert!(matches!(
-        writer.persist(
-            ScanRequest::capture(Instant::now() + Duration::from_secs(2)).unwrap(),
-            ObservationOrigin::Peon,
-            "",
-            value()
-        ),
+        writer.persist(scan_request(), ObservationOrigin::Peon, "", value()),
         Err(WriteError::Candidate(RecordError::EmptyIdempotencyKey))
     ));
     assert!(workflow.sql_candidate(&lease).is_ok());
@@ -142,7 +140,7 @@ async fn admitted_writer_cannot_extend_original_claim_deadline_with_a_new_scan_r
             &claim,
         )
         .unwrap();
-    let scan = ScanRequest::capture(Instant::now() + Duration::from_secs(2)).unwrap();
+    let scan = scan_request();
     tokio::time::sleep(Duration::from_millis(230)).await;
     assert!(matches!(
         writer.persist(scan, ObservationOrigin::Peon, "key", value()),
@@ -194,12 +192,7 @@ async fn admitted_effect_keeps_exclusivity_past_expiry_and_returns_its_definitiv
         );
     });
     let result = writer
-        .persist(
-            ScanRequest::capture(Instant::now() + Duration::from_secs(2)).unwrap(),
-            ObservationOrigin::Peon,
-            "key",
-            value(),
-        )
+        .persist(scan_request(), ObservationOrigin::Peon, "key", value())
         .unwrap();
     let crate::workflow_observations::RecordOutcome::Accepted(accepted) = result else {
         panic!("definitive committed receipt")
@@ -219,12 +212,7 @@ async fn admitted_effect_keeps_exclusivity_past_expiry_and_returns_its_definitiv
             &FileClaim::new(),
         )
         .unwrap()
-        .persist(
-            ScanRequest::capture(Instant::now() + Duration::from_secs(2)).unwrap(),
-            ObservationOrigin::Peon,
-            "key",
-            value(),
-        )
+        .persist(scan_request(), ObservationOrigin::Peon, "key", value())
         .unwrap();
     assert!(
         matches!(retry,crate::workflow_observations::RecordOutcome::Duplicate{observation_id,sequence:1,..} if observation_id==accepted.id)
@@ -286,31 +274,18 @@ async fn retained_batch_writer_cannot_reuse_the_admitted_grant() {
         )
         .unwrap();
     let first = writer
-        .persist_batch(
-            ScanRequest::capture(Instant::now() + Duration::from_secs(2)).unwrap(),
-            7,
-            vec![(0, value())],
-        )
+        .persist_batch(scan_request(), 7, vec![(0, value())])
         .unwrap();
     assert!(matches!(
         &first[0].1,
         Ok(crate::workflow_observations::RecordOutcome::Accepted(_))
     ));
     assert!(matches!(
-        writer.persist_batch(
-            ScanRequest::capture(Instant::now() + Duration::from_secs(2)).unwrap(),
-            8,
-            vec![(0, value())]
-        ),
+        writer.persist_batch(scan_request(), 8, vec![(0, value())]),
         Err(WriteError::Storage(StoreError::Conflict))
     ));
     assert!(matches!(
-        writer.persist(
-            ScanRequest::capture(Instant::now() + Duration::from_secs(2)).unwrap(),
-            ObservationOrigin::Peon,
-            "other",
-            value()
-        ),
+        writer.persist(scan_request(), ObservationOrigin::Peon, "other", value()),
         Err(WriteError::Storage(StoreError::Conflict))
     ));
     assert_eq!(
