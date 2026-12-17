@@ -87,9 +87,8 @@ function resolveInitialDraft(
     : harnesses;
   const savedDraft = getSavedDraft();
   if (
-    savedDraft
+    savedDraft && harnesses.some((harness) => harness.id === savedDraft.harnessId && !harness.retired)
     && (!codingToolRequired || savedDraft.harnessId !== "generic-shell")
-    && candidateHarnesses.some((harness) => harness.id === savedDraft.harnessId && !harness.retired)
   ) {
     return savedDraft;
   }
