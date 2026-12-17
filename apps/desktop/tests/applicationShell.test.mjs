@@ -4592,6 +4592,10 @@ if (process.versions.electron) {
           assert.equal(await evaluate('document.activeElement.dataset.shellCommand'),'details');
         } else if (scenario === 'toolbar-summary') {
           const surface = name => `document.querySelector(".shell-context-surface")?.textContent===${javascriptLiteral(name)}`;
+          const resizeTo = async (width, mode) => {
+            await win.setContentSize(width, 700);
+            await waitFor(`window.innerWidth===${width} && document.querySelector(".shell-layout").dataset.mode===${javascriptLiteral(mode)}`);
+          };
           await waitFor('document.querySelector("[data-shell-terminal-focus]")?.textContent==="coding"');
           assert.equal(await evaluate('document.querySelector("[data-shell-terminal-focus]").title'), 'coding', 'the whole selected session title remains available');
           assert.ok(await evaluate(surface('Terminal')), 'initial central surface is explicit');
@@ -4608,15 +4612,14 @@ if (process.versions.electron) {
             await waitForTool(label);
           }
           const longName = 'LongCustomToolName'.repeat(16);
-          await win.setContentSize(360,700);
-          await waitFor('document.querySelector(".shell-layout").dataset.mode==="compact"');
+          await resizeTo(360, 'compact');
           await evaluate('fixture.setSessionState({harness:"long-custom",harnessId:"long-custom"})');
           await waitForTool(longName);
           const longScope = await evaluate(`(()=>{const el=document.querySelector('.shell-context-scope');return {title:el.title,overflow:getComputedStyle(el).overflowX,wrap:getComputedStyle(el).whiteSpace}})()`);
           assert.deepEqual(longScope, {title:longName,overflow:'hidden',wrap:'nowrap'}, 'long registry names are bounded and fully recoverable');
           await evaluate('fixture.setSessionState({})');
           await waitForTool('Codex');
-          await win.setContentSize(1280,700);
+          await resizeTo(1280, 'wide');
           assert.ok(await evaluate('parseFloat(getComputedStyle(document.querySelector(".shell-session-controls")).borderTopWidth)>0'), 'session commands are visually grouped apart from workspace controls');
           await evaluate('fixture.setSessionState({hasOpenablePlan:true,branch:"feature"})');
           await waitFor('document.querySelector("[data-shell-command=review]:enabled")');
@@ -4626,8 +4629,7 @@ if (process.versions.electron) {
           const reviewBackground = () => evaluate('getComputedStyle(document.querySelector("[data-shell-command=review]")).backgroundColor');
           const selectedReviewBackground = await reviewBackground();
           assert.notEqual(selectedReviewBackground, 'rgba(0, 0, 0, 0)', 'visible Review is highlighted');
-          await win.setContentSize(640,700);
-          await waitFor('document.querySelector(".shell-layout").dataset.mode==="compact"');
+          await resizeTo(640, 'compact');
           await click('actions');
           await waitFor(surface('Actions'));
           assert.equal(await reviewBackground(), 'rgba(0, 0, 0, 0)', 'retained Review is not highlighted behind a compact Actions page');
@@ -4641,8 +4643,7 @@ if (process.versions.electron) {
           await click('terminal');
           await waitFor(surface('Terminal'));
           await evaluate('fixture.setSessionState({})');
-          await win.setContentSize(640,700);
-          await waitFor('document.querySelector(".shell-layout").dataset.mode==="compact"');
+          await resizeTo(640, 'compact');
           const summaryPoint = await evaluate('(()=>{const group=document.querySelector(".shell-actions-controls").getBoundingClientRect();const next=document.querySelector("[data-shell-command=next-action]").getBoundingClientRect();return {x:Math.round(group.right-next.width-12),y:Math.round(group.top+group.height/2)}})()');
           win.webContents.sendInputEvent({type:'mouseDown',button:'left',clickCount:1,...summaryPoint});
           win.webContents.sendInputEvent({type:'mouseUp',button:'left',clickCount:1,...summaryPoint});
@@ -4657,8 +4658,8 @@ if (process.versions.electron) {
           win.webContents.sendInputEvent({type:'keyUp',keyCode:'Tab'});
           await waitFor('document.activeElement.dataset.shellCommand==="next-action"');
           assert.equal(await evaluate('document.activeElement.getAttribute("aria-label")||document.activeElement.textContent'),'Show next action');
-          for (const width of [1280,640,360]) {
-            await win.setContentSize(width,700);
+          for (const [width, mode] of [[1280,'wide'],[640,'compact'],[360,'compact']]) {
+            await resizeTo(width, mode);
             await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
             const bounds = await evaluate(`(() => {
               const selectors=['[data-shell-terminal-focus]','[data-shell-command=actions]','[data-actions-counts]','[data-shell-command=next-action]','[data-shell-command=details]'];
@@ -4673,7 +4674,7 @@ if (process.versions.electron) {
               assert.match(await evaluate('document.querySelector("[data-actions-source=recommendations]").textContent'),/Recommendations.*unavailable/);
             }
           }
-          await win.setContentSize(640,700);
+          await resizeTo(640, 'compact');
           await evaluate('fixture.setSessionState({lifecycle:"dead",status:"ended",memoryState:"resumable",resumeStrategy:"exact",hasOpenablePlan:true,repoRoot:"/tmp/test",branch:"feature",resumeOptions:[{strategy:"exact",available:true,label:"Exact",preferred:true},{strategy:"latest_cwd",available:true,label:"Latest in folder"}]})');
           await waitFor('document.querySelector("[data-shell-resume]")');
           await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
