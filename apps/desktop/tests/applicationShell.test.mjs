@@ -595,13 +595,19 @@ if (process.versions.electron) {
 
         // Workspace Recommendations stay reachable on a generic-shell selection,
         // Fix with AI requires explicit choice of a live coding-tool session,
-        // and Draft in New session… prefills the ordinary composer without calling accept or starting a session.
+        // assessment/approval-gated recommendations omit Draft in New session…,
+        // and eligible ordinary unbound recommendations prefill the ordinary composer without calling accept or starting a session.
         await fresh();
         await evaluate('fixture.sessionList=[{...fixture.sessionList[0],harnessId:"generic-shell",harness:"generic-shell"},{...fixture.sessionList[1],harnessId:"codex",harness:"Codex"}];fixture.lifecycle({state:"ready",workspace:{path:"/tmp/test",workspaceIdentity:"/tmp/test",lastActiveSessionId:"created",activeHarnessIds:["codex","generic-shell"]},historyDiagnostic:null})');
         await waitFor('fixture.runtime()?.terminal.element?.isConnected');
         await waitFor('!!document.querySelector("[data-shell-command=recommendations]")');
         await evaluate('document.querySelector("[data-shell-command=recommendations]").click()');
         await waitFor('document.querySelector(".recommendation-fix")');
+        assert.equal(
+          await evaluate('!!document.querySelector(".recommendation-draft-session")'),
+          false,
+          'legacy assessment/approval-gated recommendation must not expose Draft in New session…',
+        );
         await evaluate('document.querySelector(".recommendation-fix").click()');
         await waitFor('document.activeElement.id==="fix-with-ai-target-session"');
         assert.equal(await evaluate('document.querySelector("#fix-with-ai-target-session").value'), '');
@@ -614,11 +620,15 @@ if (process.versions.electron) {
         await evaluate('document.querySelector("[role=dialog] .new-session-cancel").click()');
         await waitFor('!document.querySelector("[role=dialog]")');
 
+        // Now load an eligible ordinary unbound Brain recommendation and verify Draft in New session….
+        await evaluate('fixture.recommendation={...fixture.recommendation,id:"recommendation-ordinary",title:"Ordinary unbound fix",dedupeKey:"brain:v2:verification:ordinary",requiresApproval:false,targetSessionId:null,assessment:null,completionPacket:null};fixture.lifecycle({state:"ready",workspace:{path:"/tmp/test",workspaceIdentity:"/tmp/test",lastActiveSessionId:"created",activeHarnessIds:["codex","generic-shell"]},historyDiagnostic:null})');
+        await waitFor('!!document.querySelector("[data-shell-command=recommendations]")');
+        await evaluate('document.querySelector("[data-shell-command=recommendations]").click()');
         await waitFor('document.querySelector(".recommendation-draft-session")');
         await evaluate('document.querySelector(".recommendation-draft-session").click()');
         await waitFor('document.querySelector("#nsd-prompt")');
         const draftPrompt = await evaluate('document.querySelector("#nsd-prompt").value');
-        assert.match(draftPrompt, /GET \/taskmaster\/recommendations\/recommendation-inert/);
+        assert.match(draftPrompt, /GET \/taskmaster\/recommendations\/recommendation-ordinary/);
         assert.equal(await evaluate('!!document.querySelector("[data-recommendation-draft-summary]")'), true);
         assert.deepEqual(await evaluate('fixture.accepted'), [], 'Draft in New session… must never call accept');
         assert.equal(await evaluate('fixture.posts'), 0, 'Draft in New session… must never auto-start a session');

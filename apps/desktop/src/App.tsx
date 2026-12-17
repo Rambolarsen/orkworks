@@ -199,6 +199,7 @@ function App() {
       workspaceIdentity: event.workspace.workspaceIdentity ?? "", generation,
     } : null);
     closeNewSession();
+    setFixRequest(null);
     setAutomaticComposerDismissed(false);
     setProviderRuntime(null);
     shellNavigationController.handleLifecycleTransition(

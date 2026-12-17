@@ -34,10 +34,16 @@ export function resolveDefaultFixTargetSessionId(
   return candidates.some((session) => session.id === activeSessionId) ? activeSessionId : null;
 }
 
+// Mirrors sidecar `complete_indirect` eligibility in
+// `crates/orkworksd/src/taskmaster/store.rs`: ordinary unbound proposed
+// `improve_workflow` recommendations only (no assessment, packet, approval
+// gate, or bound target session).
 export function canDraftRecommendationInNewSession(recommendation: WorkflowRecommendation): boolean {
   if (recommendation.type !== "improve_workflow" || recommendation.status !== "proposed") return false;
-  if (recommendation.assessment?.accessRedacted === true) return false;
-  if (recommendation.completionPacket) return false;
+  if (recommendation.assessment != null) return false;
+  if (recommendation.completionPacket != null) return false;
+  if (recommendation.requiresApproval) return false;
+  if (recommendation.targetSessionId) return false;
   if (!adviceIsSupported(recommendation)) return false;
   if (readImprovementIntent(recommendation.assessment) === null) return false;
   try {

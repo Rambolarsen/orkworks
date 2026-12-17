@@ -34,6 +34,7 @@ export default function FixWithAiDialog({
   const [selectedSessionId, setSelectedSessionId] = useState<string>(initialTargetSessionId ?? "");
   const targetSelectRef = useRef<HTMLSelectElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const cancelButtonRef = useRef<HTMLButtonElement>(null);
 
   const selectedTargetAvailable = Boolean(selectedSessionId)
     && targetSessions.some((session) => session.id === selectedSessionId);
@@ -43,10 +44,18 @@ export default function FixWithAiDialog({
   useEffect(() => {
     if (initialTargetSessionId) {
       textareaRef.current?.focus();
-    } else {
+    } else if (targetSessions.length > 0) {
       targetSelectRef.current?.focus();
+    } else {
+      cancelButtonRef.current?.focus();
     }
   }, [initialTargetSessionId]);
+
+  useEffect(() => {
+    if (targetSessions.length === 0 && (document.activeElement === targetSelectRef.current || document.activeElement === document.body)) {
+      cancelButtonRef.current?.focus();
+    }
+  }, [targetSessions.length]);
 
   useEffect(() => {
     function onDocKeyDown(e: KeyboardEvent) {
@@ -135,7 +144,7 @@ export default function FixWithAiDialog({
         </div>
 
         <footer className="new-session-footer">
-          <button type="button" className="new-session-cancel" onClick={onCancel}>Cancel</button>
+          <button ref={cancelButtonRef} type="button" className="new-session-cancel" onClick={onCancel}>Cancel</button>
           <button
             type="button"
             className="new-session-confirm"

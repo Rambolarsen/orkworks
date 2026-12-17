@@ -47,7 +47,7 @@ function makeRecommendation(overrides: Partial<WorkflowRecommendation> = {}): Wo
     suggestedWorkingDirectory: null,
     suggestedPrompt: null,
     confidence: "high",
-    requiresApproval: true,
+    requiresApproval: false,
     dedupeKey: "improve_workflow:v1:test:verify",
     createdAt: "2026-12-17T10:00:00Z",
     updatedAt: "2026-12-17T10:00:00Z",
@@ -134,11 +134,19 @@ test("resolveDefaultFixTargetSessionId defaults only when the selected session i
   assert.equal(resolveDefaultFixTargetSessionId([], "live-codex"), null);
 });
 
-test("canDraftRecommendationInNewSession allows ordinary unbound proposed recommendations and excludes packets, redacted, cleanup, or unsupported advice", () => {
+test("canDraftRecommendationInNewSession matches sidecar complete_indirect eligibility (ordinary unbound proposals only)", () => {
   assert.equal(canDraftRecommendationInNewSession(makeRecommendation()), true);
   assert.equal(canDraftRecommendationInNewSession(makeRecommendation({ status: "accepted" })), false);
   assert.equal(canDraftRecommendationInNewSession(makeRecommendation({ type: "cleanup" })), false);
+  assert.equal(canDraftRecommendationInNewSession(makeRecommendation({ requiresApproval: true })), false);
+  assert.equal(canDraftRecommendationInNewSession(makeRecommendation({ targetSessionId: "sess-bound" })), false);
   assert.equal(canDraftRecommendationInNewSession(makeRecommendation({ assessment: { accessRedacted: true } })), false);
+  assert.equal(
+    canDraftRecommendationInNewSession(makeRecommendation({
+      assessment: { improvementReference: { version: 2, intent: "implementation" } },
+    })),
+    false,
+  );
   assert.equal(
     canDraftRecommendationInNewSession(makeRecommendation({
       completionPacket: {
