@@ -22,13 +22,22 @@ type BranchDocumentStepsProps = Omit<BranchDocumentContentProps, "documents"> & 
   documents: BranchDocuments | undefined;
 };
 
+function availableSummary(documents: BranchDocuments | undefined): string {
+  const hasDesign = documents?.steps.some(step => step.kind === "design" && step.available) ?? false;
+  const hasPlan = documents?.steps.some(step => step.kind === "implementation" && step.available) ?? false;
+  if (hasDesign && hasPlan) return "Design · Plan available";
+  if (hasDesign) return "Design available";
+  if (hasPlan) return "Plan available";
+  return "Specification and implementation plan";
+}
+
 export default function BranchDocumentSteps({ documents, ...props }: BranchDocumentStepsProps) {
   return <details className="branch-documents" aria-label="Design and implementation documents">
     <summary className="session-menu-item">
       <span className="session-menu-icon"><NotebookPen size={16} aria-hidden="true" /></span>
       <span className="session-menu-text">
         <span className="session-menu-label">Design &amp; plan</span>
-        <span className="session-menu-description">Specification and implementation plan</span>
+        <span className="session-menu-description">{availableSummary(documents)}</span>
       </span>
       <ChevronRight className="branch-documents-chevron" size={14} aria-hidden="true" />
     </summary>

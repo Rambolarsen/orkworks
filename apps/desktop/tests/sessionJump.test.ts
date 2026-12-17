@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { filterSessionsForList, jumpCandidates, rememberJumpSelection } from "../src/sessionJump.ts";
+import { filterSessionsForList, jumpCandidates, rememberJumpSelection, SESSION_LIST_FILTER_LABELS } from "../src/sessionJump.ts";
 import { buildActionsOverview } from "../src/actionsOverview.ts";
 import type { SessionInfo } from "../src/api.ts";
 
@@ -68,4 +68,21 @@ test("Needs attention filters canonical live Actions obligations without changin
   assert.deepEqual(jumpCandidates(filtered, "working", []).map(s => s.id), []);
   assert.deepEqual(jumpCandidates(filtered, "", ["question", "idle"]).map(s => s.id), ["question", "failed", "blocked", "legacy"]);
   assert.deepEqual(filterSessionsForList([], "attention"), []);
+});
+
+test("Dirty worktrees filter isolates retained_dirty and removal_failed managed worktrees across session states", () => {
+  const row = (id: string, fields: Partial<SessionInfo> = {}): SessionInfo => ({
+    id, label: id, status: "running", lifecycle: "alive", sessionState: "active",
+    cwd: "/repo", created_at: "2026-12-11T00:00:00Z", ...fields,
+  });
+  const baseWorktree = { root: "/wt", branch: "feat", baseBranch: "main", workspaceId: "ws" };
+  const mixed = [
+    row("plain"),
+    row("active-wt", { managedWorktree: { ...baseWorktree, cleanupStatus: "active" } }),
+    row("removed-wt", { sessionState: "archived", managedWorktree: { ...baseWorktree, cleanupStatus: "removed" } }),
+    row("dirty-closed", { sessionState: "closed", lifecycle: "dead", managedWorktree: { ...baseWorktree, cleanupStatus: "retained_dirty" } }),
+    row("failed-archived", { sessionState: "archived", lifecycle: "dead", managedWorktree: { ...baseWorktree, cleanupStatus: "removal_failed" } }),
+  ];
+  assert.equal(SESSION_LIST_FILTER_LABELS.dirty_worktrees, "Dirty worktrees");
+  assert.deepEqual(filterSessionsForList(mixed, "dirty_worktrees").map(s => s.id), ["dirty-closed", "failed-archived"]);
 });

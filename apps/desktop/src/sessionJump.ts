@@ -3,12 +3,13 @@ import { groupSessionList } from "./sessionGroups.ts";
 import { isHistoricalSession } from "./sessionRuntimeState.ts";
 import { needsAttention, sessionAttentionStatus } from "./sessionSort.ts";
 
-export type SessionListFilter = "all" | "active" | "closed" | "archived" | "favorites" | "attention";
+export type SessionListFilter = "all" | "active" | "closed" | "archived" | "favorites" | "attention" | "dirty_worktrees";
 
 export const SESSION_LIST_FILTER_LABELS: Record<SessionListFilter, string> = {
   all: "All unarchived",
   active: "Active",
   attention: "Needs attention",
+  dirty_worktrees: "Dirty worktrees",
   closed: "Closed",
   archived: "Archived",
   favorites: "Favorites",
@@ -18,6 +19,10 @@ export function filterSessionsForList(sessions: SessionInfo[], filter: SessionLi
   return sessions.filter(session => {
     if (filter === "favorites") return session.favorited === true;
     if (filter === "attention") return !isHistoricalSession(session) && needsAttention(sessionAttentionStatus(session));
+    if (filter === "dirty_worktrees") {
+      const cleanupStatus = session.managedWorktree?.cleanupStatus;
+      return cleanupStatus === "retained_dirty" || cleanupStatus === "removal_failed";
+    }
     const state = session.sessionState === undefined ? (session.lifecycle === "dead" ? "closed" : "active") : session.sessionState;
     return filter === "all" ? state !== "archived" : state === filter;
   });

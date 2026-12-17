@@ -935,6 +935,8 @@ function App() {
             } : null}
             loading={reviewEnrichmentPending || review.loading || isSwitchingWorkspace}
             error={!reviewEnrichmentPending && review.error} changed={review.changed} canRequest={sessionAdmissionEnabled && isSessionAlive(activeSession)}
+            availableSteps={activeSession?.planDocuments?.steps.filter(step => step.available).map(step => step.kind)}
+            onSelectStep={kind => { void openReview(kind); }}
             onRefresh={refreshReview} onRequest={id => requestIndependentReview(id, visibleReviewDocument?.kind, visibleReviewDocument?.selectionId)} /> : null,
           loading: review.loading,
           error: review.error,

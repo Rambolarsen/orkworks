@@ -14,8 +14,30 @@ import {
   type ChangesReadingPosition,
   type DiffReadingAnchor,
 } from "../reviewRoundTrip";
-import { RefreshCw, GitBranch, Search } from "lucide-react";
+import { ChevronLeft, ChevronRight, RefreshCw, GitBranch, Search } from "lucide-react";
 import GitDiff from "./GitDiff";
+
+export interface FileStepNavigation {
+  index: number;
+  total: number;
+  prevPath: string | null;
+  nextPath: string | null;
+}
+
+export function resolveFileStepNavigation(
+  files: readonly { path: string }[],
+  selectedPath: string | undefined,
+): FileStepNavigation | null {
+  if (files.length <= 1 || !selectedPath) return null;
+  const index = files.findIndex(item => item.path === selectedPath);
+  if (index < 0) return null;
+  return {
+    index,
+    total: files.length,
+    prevPath: index > 0 ? files[index - 1].path : null,
+    nextPath: index < files.length - 1 ? files[index + 1].path : null,
+  };
+}
 
 const message = (e: unknown) => e instanceof Error ? e.message : "Changes unavailable; retry.";
 
@@ -394,9 +416,22 @@ export default function GitChangesPanel({
         {f.additions !== null && totals(f.additions,f.deletions ?? 0)}
       </button></li>)}</ul>
       </nav>
-      <section className="git-changes-file" aria-label="Selected file diff">{file ? <>
+      <section className="git-changes-file" aria-label="Selected file diff">{file ? (() => {
+        const fileStep = resolveFileStepNavigation(visibleFiles, file.path);
+        return <>
         <header className="git-changes-file-header"><div><h3>{name(file.path)}</h3><p>{file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}</p></div>
           {file.additions !== null && totals(file.additions,file.deletions ?? 0)}
+          {fileStep && (
+            <div className="git-changes-step" role="group" aria-label="File navigation">
+              <button type="button" data-git-prev-file disabled={!fileStep.prevPath} aria-label="Previous file" title="Previous file" onClick={() => fileStep.prevPath && chooseFile(fileStep.prevPath)}>
+                <ChevronLeft size={14} aria-hidden="true" />
+              </button>
+              <span className="git-changes-step-count" aria-live="polite">{fileStep.index + 1} / {fileStep.total}</span>
+              <button type="button" data-git-next-file disabled={!fileStep.nextPath} aria-label="Next file" title="Next file" onClick={() => fileStep.nextPath && chooseFile(fileStep.nextPath)}>
+                <ChevronRight size={14} aria-hidden="true" />
+              </button>
+            </div>
+          )}
           <div className="git-changes-mode" role="group" aria-label="Diff layout">{(["unified","split"] as const).map(mode => <button key={mode} type="button" data-diff-mode={mode} aria-pressed={diffMode === mode} onClick={() => setDiffMode(mode)}>{mode === "unified" ? "Unified" : "Split"}</button>)}</div>
         </header>
         <div className="git-changes-file-content" ref={patchScroller} onScroll={event => {
@@ -418,7 +453,8 @@ export default function GitChangesPanel({
         />
         {text?.result && !text.result.patch && !text.result.notice && <p>No text patch for this change.</p>}
         </div>
-      </> : <p>Select a changed file to inspect its diff.</p>}</section>
+      </>;
+      })() : <p>Select a changed file to inspect its diff.</p>}</section>
     </div>}
   </section>;
 }

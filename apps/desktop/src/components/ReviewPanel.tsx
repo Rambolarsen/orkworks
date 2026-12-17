@@ -59,11 +59,13 @@ interface ReviewPanelProps {
   error: boolean;
   changed: boolean;
   canRequest: boolean;
+  availableSteps?: readonly PlanDocumentKind[];
+  onSelectStep?: (kind: PlanDocumentKind) => void;
   onRefresh: () => void;
   onRequest: (sessionId: string) => Promise<void>;
 }
 
-function ReviewPanel({ sessionId, content, documentIdentity, loading, error, changed, canRequest, onRefresh, onRequest }: ReviewPanelProps) {
+function ReviewPanel({ sessionId, content, documentIdentity, loading, error, changed, canRequest, availableSteps, onSelectStep, onRefresh, onRequest }: ReviewPanelProps) {
   const roundTrip = useContext(ReviewRoundTripContext);
   const [requesting, setRequesting] = useState(false);
   const [requestError, setRequestError] = useState<string | null>(null);
@@ -142,8 +144,30 @@ function ReviewPanel({ sessionId, content, documentIdentity, loading, error, cha
   };
   const visibleNotice = roundTripNotice
     ?? (changed && !loading && !error ? "Plan changed. Showing refreshed content." : null);
+  const showStepSwitcher = Boolean(
+    onSelectStep && availableSteps?.includes("design") && availableSteps.includes("implementation"),
+  );
   return <>
     <div className="review-actions">
+      {showStepSwitcher && (
+        <div className="review-step-switcher" role="group" aria-label="Document step">
+          {(["design", "implementation"] as const).map(kind => {
+            const active = documentIdentity?.kind === kind;
+            return (
+              <button
+                key={kind}
+                type="button"
+                data-review-step={kind}
+                aria-pressed={active}
+                disabled={loading}
+                onClick={() => { if (!active) onSelectStep?.(kind); }}
+              >
+                {kind === "design" ? "Design" : "Plan"}
+              </button>
+            );
+          })}
+        </div>
+      )}
       <button type="button" data-review-refresh disabled={loading} onClick={handleRefresh}>Refresh plan</button>
       {canRequest && <button type="button" data-review-request disabled={requesting || loading || error || content === null} onClick={requestReview}>
         {requesting ? "Requesting review…" : "Request independent review"}

@@ -4231,9 +4231,11 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   .new-session-composer .new-session-textarea { height: clamp(96px, 36vh, 150px); min-height: 96px; }
 }
 
-.review-actions { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 12px; flex-shrink: 0; }
-
+.review-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; flex-shrink: 0; }
 .review-actions button:disabled { opacity: 0.5; cursor: default; }
+.review-step-switcher { display: inline-flex; padding: 2px; border: 1px solid var(--border-default); border-radius: var(--radius-sm); }
+.review-step-switcher button { padding: 4px 9px; border: 0; border-radius: calc(var(--radius-sm) - 2px); font-size: var(--text-xs); }
+.review-actions .review-step-switcher button[aria-pressed="true"] { background: var(--surface-active); color: var(--text-primary); }
 .review-change-notice { padding: 8px 12px; font-size: var(--text-sm); color: var(--text-muted); }
 [data-shell-review-heading] { min-width: 0; overflow-wrap: anywhere; }
 
@@ -4414,6 +4416,11 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .git-changes-file-header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 18px; border-bottom: 1px solid var(--border-default); flex: 0 0 auto; }
 .git-changes-file-header > div:first-child { flex: 1; min-width: 100px; }
 .git-changes-file-header p { font-size: var(--text-xs); margin-top: 4px; }
+.git-changes-step { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border: 1px solid var(--border-default); border-radius: var(--radius-sm); }
+.git-changes-step button { display: inline-flex; align-items: center; justify-content: center; padding: 5px 6px; border: 0; background: transparent; color: var(--text-secondary); cursor: pointer; }
+.git-changes-step button:hover:not(:disabled) { background: var(--surface-3); color: var(--text-primary); }
+.git-changes-step button:disabled, .git-changes-step button:disabled:hover { opacity: 0.4; background: transparent; color: var(--text-secondary); cursor: default; }
+.git-changes-step-count { padding: 0 6px; font-size: var(--text-xs); color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 .git-changes-mode { display: inline-flex; padding: 2px; border: 1px solid var(--border-default); border-radius: var(--radius-sm); }
 .git-changes-mode button { padding: 5px 8px; border: 0; background: transparent; font-size: var(--text-xs); }
 .git-changes-mode button[aria-pressed=true] { background: var(--surface-active); color: var(--text-primary); }

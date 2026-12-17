@@ -39,3 +39,11 @@ test('invalid records offer an explicit reset while unsafe records only offer re
 test('does not show a sharing count for zero or one non-archived session',()=>{
  for (const sharedSessions of [0,1]) assert.doesNotMatch(render({...data,sharedSessions}),/Shared by/);
 });
+
+test('collapsed summary reflects available document steps without expanding',()=>{
+ assert.match(render(data),/Design · Plan available/);
+ assert.match(render({...data,steps:[data.steps[0],{kind:'implementation',available:false,pinned:false}]}),/Design available/);
+ assert.match(render({...data,steps:[{kind:'design',available:false,pinned:false},data.steps[1]]}),/Plan available/);
+ assert.match(render({...data,steps:[]}),/Specification and implementation plan/);
+ assert.match(renderToStaticMarkup(createElement(Steps,{sessionId:'session',documents:undefined,onOpen(){},onUseLatest:async()=>{}})),/Specification and implementation plan/);
+});
