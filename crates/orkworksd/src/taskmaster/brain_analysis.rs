@@ -1,8 +1,8 @@
 //! Read-only CLI Brain analysis runner and background trigger (#3045 / ADR 0133).
 
 use super::brain_analysis_store::{
-    validate_and_score, BackgroundUsageStore, BrainAnalysisFile, BrainAnalysisRunRecord,
-    BrainAnalysisRunState, BrainAnalysisSnapshot, BrainAnalysisStore,
+    validate_and_score, validate_focused_output, BackgroundUsageStore, BrainAnalysisFile,
+    BrainAnalysisRunRecord, BrainAnalysisRunState, BrainAnalysisSnapshot, BrainAnalysisStore,
     DEFAULT_MAX_BACKGROUND_RUNS_PER_DAY,
 };
 use super::knowledge::{KnowledgeBundle, KnowledgePage};
@@ -375,6 +375,21 @@ impl ResolvedCliExecutable {
         }
         true
     }
+}
+
+const MAX_FOCUS_EXISTING_RECS: usize = 20;
+const MAX_FOCUS_EXISTING_TITLE_CHARS: usize = 160;
+const MAX_FOCUS_EXISTING_SUMMARY_CHARS: usize = 240;
+
+#[derive(Clone, Debug)]
+struct FocusTarget {
+    snapshot_id: String,
+    concept_id: String,
+    maturity: Option<u8>,
+    rationale: String,
+    next_step: String,
+    evidence_paths: Vec<String>,
+    existing_recommendations: Vec<(String, String)>,
 }
 
 struct WorkspaceCapture {
@@ -918,7 +933,18 @@ impl BrainAnalysisManager {
         state: Arc<AppState>,
         runtime_root: PathBuf,
     ) -> BrainAnalysisAdmission {
-        self.admit_run_internal(state, runtime_root, true).0
+        self.admit_run_internal(state, runtime_root, true, None).0
+    }
+
+    pub(crate) fn trigger_focused(
+        &self,
+        state: Arc<AppState>,
+        runtime_root: PathBuf,
+        snapshot_id: String,
+        concept_id: String,
+    ) -> BrainAnalysisAdmission {
+        self.admit_run_internal(state, runtime_root, true, Some((snapshot_id, concept_id)))
+            .0
     }
 
     pub(crate) fn maybe_trigger_background(
@@ -930,7 +956,7 @@ impl BrainAnalysisManager {
         if !runtime.is_background_brain_analysis_enabled() {
             return BackgroundTriggerOutcome::Blocked;
         }
-        self.admit_run_internal(state, runtime_root, false).1
+        self.admit_run_internal(state, runtime_root, false, None).1
     }
 
     pub(crate) fn notify_workspace_selected(&self, state: Arc<AppState>, runtime_root: PathBuf) {
@@ -1146,10 +1172,21 @@ impl BrainAnalysisManager {
         state: Arc<AppState>,
         runtime_root: PathBuf,
         is_manual: bool,
+        focus_request: Option<(String, String)>,
     ) -> (BrainAnalysisAdmission, BackgroundTriggerOutcome) {
         let blocked = |admission| (admission, BackgroundTriggerOutcome::Blocked);
         let Some(workspace) = capture_workspace(&state) else {
             return blocked(unavailable("No workspace is selected"));
+        };
+
+        let focus_target = match focus_request {
+            Some((snapshot_id, concept_id)) => {
+                match resolve_focus_target(&workspace, &snapshot_id, &concept_id) {
+                    Ok(target) => Some(target),
+                    Err(reason) => return blocked(unavailable(reason)),
+                }
+            }
+            None => None,
         };
 
         let runtime = self.open_runtime(&runtime_root);
@@ -1290,6 +1327,10 @@ impl BrainAnalysisManager {
             error: None,
             blocked_reason: None,
             snapshot_id: None,
+            focus_concept_id: focus_target.as_ref().map(|f| f.concept_id.clone()),
+            focus_snapshot_id: focus_target.as_ref().map(|f| f.snapshot_id.clone()),
+            outcome_note: None,
+            published_recommendation_ids: Vec::new(),
         };
         let active = Arc::new(ActiveRun::new(
             run_record.clone(),
@@ -1442,6 +1483,7 @@ impl BrainAnalysisManager {
                 rubric,
                 git_head,
                 is_manual,
+                focus_target,
                 timeout,
                 #[cfg(test)]
                 test_publication,
@@ -1544,6 +1586,7 @@ async fn run_brain_analysis_task(
     rubric: ReadinessRubric,
     git_head: Option<String>,
     is_manual: bool,
+    focus_target: Option<FocusTarget>,
     timeout: Duration,
     #[cfg(test)] test_publication: Option<TestPublicationPause>,
     #[cfg(all(windows, target_arch = "x86_64"))] candidate: Option<windows_candidate::Pending>,
@@ -1575,6 +1618,7 @@ async fn run_brain_analysis_task(
         &bundle,
         &rubric,
         &workspace.observations,
+        focus_target.as_ref(),
     ) {
         Ok(prepared) => prepared,
         Err(error) => {
@@ -1677,6 +1721,7 @@ async fn run_brain_analysis_task(
             &rubric,
             git_head,
             is_manual,
+            focus_target.as_ref(),
             &raw_stdout,
         );
         drop(custody);
@@ -1700,6 +1745,7 @@ fn finalize_completed_brain_analysis(
     rubric: &ReadinessRubric,
     git_head: Option<String>,
     is_manual: bool,
+    focus_target: Option<&FocusTarget>,
     raw_stdout: &str,
 ) {
     let raw_json = match config.profile {
@@ -1714,6 +1760,115 @@ fn finalize_completed_brain_analysis(
             return;
         }
     };
+
+    if let Some(focus) = focus_target {
+        let focused_output = match validate_focused_output(&raw_json, rubric, &focus.concept_id) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                persist_failed_run(
+                    state,
+                    active,
+                    format!("Invalid focused Brain analysis output: {error}"),
+                );
+                return;
+            }
+        };
+
+        let publish_focused = move || -> bool {
+            let mut control = active
+                .control
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if control.cancelled || control.finalized {
+                return false;
+            }
+            let Ok(workspace_guard) = state.workspace.lock() else {
+                control.finalized = true;
+                return false;
+            };
+            if !active.matches_workspace(workspace_guard.as_ref()) {
+                control.finalized = true;
+                return false;
+            }
+
+            let publish_result = match focused_output.recommendation {
+                Some(rec) => super::publish_focused_brain_analysis_recommendation(
+                    &workspace.recommendation_store,
+                    &workspace.workspace_id,
+                    &focus.snapshot_id,
+                    git_head.as_deref(),
+                    &rec,
+                )
+                .map(|ids| {
+                    let note = if ids.is_empty() {
+                        Some(
+                            "An active or completed recommendation already covers this finding."
+                                .into(),
+                        )
+                    } else {
+                        Some(focused_output.summary)
+                    };
+                    (ids, note)
+                }),
+                None => Ok((Vec::new(), Some(focused_output.summary))),
+            };
+
+            let completion_error = match publish_result {
+                Ok((published_recommendation_ids, outcome_note)) => {
+                    let completed_run = BrainAnalysisRunRecord {
+                        state: BrainAnalysisRunState::Succeeded,
+                        completed_at: Some(now_iso()),
+                        error: None,
+                        blocked_reason: None,
+                        snapshot_id: None,
+                        outcome_note,
+                        published_recommendation_ids,
+                        ..active.run.clone()
+                    };
+                    match BrainAnalysisStore::open(&active.metadata_root).save_run(completed_run) {
+                        Ok(()) => {
+                            control.finalized = true;
+                            None
+                        }
+                        Err(error) => Some(format!("Failed to save focused Brain run: {error}")),
+                    }
+                }
+                Err(error) => Some(format!("Failed to publish Brain recommendation: {error}")),
+            };
+            if let Some(error) = completion_error {
+                persist_failed_run_locked(active, &mut control, workspace_guard.as_ref(), error);
+                false
+            } else {
+                true
+            }
+        };
+
+        let published = if let Some((receipt, runtime_root)) = privacy_revalidation {
+            let runtime = state.brain_analysis.open_runtime(runtime_root);
+            match receipt.admit_publication(state, &runtime, publish_focused) {
+                Ok(published) => published,
+                Err(reason) => {
+                    persist_blocked_run(state, active, reason.code());
+                    return;
+                }
+            }
+        } else {
+            if !executable.is_current() {
+                persist_failed_run(
+                    state,
+                    active,
+                    "Registered Codex CLI selection changed during Brain analysis".into(),
+                );
+                return;
+            }
+            publish_focused()
+        };
+
+        if published {
+            state.updates.recommendations_changed();
+        }
+        return;
+    }
 
     let (output, coverage, overall_score) = match validate_and_score(&raw_json, rubric) {
         Ok(scored) => scored,
@@ -2554,6 +2709,67 @@ fn read_git_head(workspace_path: &Path) -> Option<String> {
         .or_else(|| head.target().map(|oid| oid.to_string()))
 }
 
+fn recommendation_item_schema() -> Value {
+    let concept_enum = json!(CONCEPT_IDS);
+    let nullable_string = json!({"anyOf": [{"type": "string"}, {"type": "null"}]});
+    let string_array = json!({"type": "array", "items": {"type": "string"}});
+
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+            "title",
+            "summary",
+            "proposedImprovement",
+            "expectedBenefit",
+            "targetSurface",
+            "priority",
+            "conceptIds",
+            "evidencePaths",
+            "verificationHint"
+        ],
+        "properties": {
+            "title": {"type": "string"},
+            "summary": {"type": "string"},
+            "proposedImprovement": {"type": "string"},
+            "expectedBenefit": {"type": "string"},
+            "targetSurface": {
+                "type": "string",
+                "enum": ["instructions", "skill", "test", "tooling", "documentation"]
+            },
+            "priority": {
+                "type": "string",
+                "enum": ["low", "medium", "high"]
+            },
+            "conceptIds": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 3,
+                "items": {"type": "string", "enum": concept_enum}
+            },
+            "evidencePaths": string_array,
+            "verificationHint": nullable_string
+        }
+    })
+}
+
+fn focused_brain_analysis_output_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["summary", "recommendation"],
+        "properties": {
+            "summary": {"type": "string"},
+            "recommendation": {
+                "anyOf": [
+                    recommendation_item_schema(),
+                    {"type": "null"}
+                ]
+            }
+        }
+    })
+}
+
 fn brain_analysis_output_schema() -> Value {
     let concept_enum = json!(CONCEPT_IDS);
     let nullable_string = json!({"anyOf": [{"type": "string"}, {"type": "null"}]});
@@ -2587,43 +2803,7 @@ fn brain_analysis_output_schema() -> Value {
             "recommendations": {
                 "type": "array",
                 "maxItems": 5,
-                "items": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": [
-                        "title",
-                        "summary",
-                        "proposedImprovement",
-                        "expectedBenefit",
-                        "targetSurface",
-                        "priority",
-                        "conceptIds",
-                        "evidencePaths",
-                        "verificationHint"
-                    ],
-                    "properties": {
-                        "title": {"type": "string"},
-                        "summary": {"type": "string"},
-                        "proposedImprovement": {"type": "string"},
-                        "expectedBenefit": {"type": "string"},
-                        "targetSurface": {
-                            "type": "string",
-                            "enum": ["instructions", "skill", "test", "tooling", "documentation"]
-                        },
-                        "priority": {
-                            "type": "string",
-                            "enum": ["low", "medium", "high"]
-                        },
-                        "conceptIds": {
-                            "type": "array",
-                            "minItems": 1,
-                            "maxItems": 3,
-                            "items": {"type": "string", "enum": concept_enum}
-                        },
-                        "evidencePaths": string_array,
-                        "verificationHint": nullable_string
-                    }
-                }
+                "items": recommendation_item_schema()
             }
         }
     })
@@ -2801,6 +2981,243 @@ fn build_prompt(
     out
 }
 
+fn resolve_focus_target(
+    workspace: &WorkspaceCapture,
+    snapshot_id: &str,
+    concept_id: &str,
+) -> Result<FocusTarget, String> {
+    if !CONCEPT_IDS.contains(&concept_id) {
+        return Err(format!("Unknown readiness concept: {concept_id}"));
+    }
+    let stored = BrainAnalysisStore::open(&workspace.metadata_root)
+        .load()
+        .map_err(|error| format!("Failed to read saved readiness snapshots: {error}"))?;
+    let snapshot = stored
+        .snapshots
+        .iter()
+        .find(|snap| snap.id == snapshot_id)
+        .ok_or_else(|| "Saved readiness snapshot was not found".to_string())?;
+    let rating = snapshot
+        .concepts
+        .iter()
+        .find(|concept| concept.concept_id == concept_id)
+        .ok_or_else(|| "Selected breakdown area was not found in the saved snapshot".to_string())?;
+    let next_step = rating
+        .next_step
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .ok_or_else(|| "Selected breakdown area has no next step to analyze".to_string())?
+        .to_string();
+
+    let existing_recommendations = workspace
+        .recommendation_store
+        .list()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|rec| {
+            matches!(
+                rec.status,
+                super::RecommendationStatus::Proposed
+                    | super::RecommendationStatus::Accepted
+                    | super::RecommendationStatus::Executing
+            )
+        })
+        .take(MAX_FOCUS_EXISTING_RECS)
+        .map(|rec| {
+            let title: String = rec
+                .title
+                .chars()
+                .take(MAX_FOCUS_EXISTING_TITLE_CHARS)
+                .collect();
+            let summary: String = rec
+                .summary
+                .chars()
+                .take(MAX_FOCUS_EXISTING_SUMMARY_CHARS)
+                .collect();
+            (title, summary)
+        })
+        .collect();
+
+    Ok(FocusTarget {
+        snapshot_id: snapshot.id.clone(),
+        concept_id: rating.concept_id.clone(),
+        maturity: rating.maturity,
+        rationale: rating.rationale.clone(),
+        next_step,
+        evidence_paths: rating.evidence_paths.clone(),
+        existing_recommendations,
+    })
+}
+
+fn build_focused_prompt(
+    profile: NativeProfile,
+    bundle: &KnowledgeBundle,
+    rubric: &ReadinessRubric,
+    observations: &[WorkflowObservation],
+    materialized_brain_dir: Option<&Path>,
+    focus: &FocusTarget,
+) -> String {
+    let mut out = String::with_capacity(12 * 1024);
+    out.push_str(
+        "You are performing a focused read-only agent-readiness Brain analysis on ONE specific breakdown finding in the repository in your current working directory.\n\
+         Rules:\n\
+         - Inspect the current repository read-only, starting from the cited evidence paths and related files, to verify whether this finding still applies.\n\
+         - Do NOT edit files, do NOT run mutating git/shell commands, and do NOT read `.env`, private keys, tokens, or credential files.\n\
+         - If the finding is still a concrete, actionable gap that is not already covered by an existing active recommendation below, return ONE concrete, high-precision `recommendation` that includes the focused `conceptId` first in `conceptIds`.\n\
+         - If inspection shows the finding is already addressed, superseded, covered by an active recommendation, or not actionable, return `\"recommendation\": null` and explain briefly in `summary`.\n\
+         - Use repo-relative POSIX `evidencePaths` (no leading `/`, no `..`, no backslashes).\n\
+         - Return ONLY valid JSON matching the required schema.\n\n",
+    );
+
+    out.push_str(&format!(
+        "## Focused Breakdown Finding (snapshot `{}`)\n",
+        focus.snapshot_id
+    ));
+    out.push_str(&format!("- Concept ID: `{}`\n", focus.concept_id));
+    match focus.maturity {
+        Some(level) => out.push_str(&format!("- Saved maturity: {level} / 4\n")),
+        None => out.push_str("- Saved maturity: Unassessed\n"),
+    }
+    out.push_str(&format!(
+        "- Saved rationale: {}\n",
+        focus.rationale.replace('\n', " ")
+    ));
+    out.push_str(&format!(
+        "- Saved next step to investigate: {}\n",
+        focus.next_step.replace('\n', " ")
+    ));
+    if !focus.evidence_paths.is_empty() {
+        out.push_str(&format!(
+            "- Saved evidence paths: {}\n",
+            focus.evidence_paths.join(", ")
+        ));
+    }
+
+    if let Some(concept) = rubric
+        .concepts
+        .iter()
+        .find(|item| item.concept_id == focus.concept_id)
+    {
+        out.push_str(&format!(
+            "\n## Rubric Entry (`{}` rev {}, bundle `{}`)\n- `{}` (page: `{}`): 0={}, 1={}, 2={}, 3={}, 4={}\n",
+            rubric.id,
+            rubric.revision,
+            bundle.version,
+            concept.concept_id,
+            concept.page_id,
+            concept.levels.first().map(String::as_str).unwrap_or("0"),
+            concept.levels.get(1).map(String::as_str).unwrap_or("1"),
+            concept.levels.get(2).map(String::as_str).unwrap_or("2"),
+            concept.levels.get(3).map(String::as_str).unwrap_or("3"),
+            concept.levels.get(4).map(String::as_str).unwrap_or("4"),
+        ));
+    }
+
+    if !focus.existing_recommendations.is_empty() {
+        out.push_str("\n## Existing Active Recommendations (Avoid Duplicates)\n");
+        for (title, summary) in &focus.existing_recommendations {
+            out.push_str(&format!(
+                "- {} — {}\n",
+                title.replace('\n', " "),
+                summary.replace('\n', " ")
+            ));
+        }
+    }
+
+    if !observations.is_empty() {
+        out.push_str("\n## Recent Peon Workflow Observations (Optional Context)\n");
+        for obs in observations.iter().take(MAX_PROMPT_OBSERVATIONS) {
+            let desc: String = obs
+                .description
+                .chars()
+                .take(MAX_OBSERVATION_DESCRIPTION_CHARS)
+                .collect();
+            let evidence: String = obs
+                .evidence
+                .chars()
+                .take(MAX_OBSERVATION_EVIDENCE_CHARS)
+                .collect();
+            out.push_str(&format!(
+                "- [{} | {}] {} — {}\n",
+                obs.observed_at,
+                serde_json::to_string(&obs.kind).unwrap_or_default(),
+                desc.replace('\n', " "),
+                evidence.replace('\n', " ")
+            ));
+        }
+    }
+
+    let focused_page_id = rubric
+        .concepts
+        .iter()
+        .find(|item| item.concept_id == focus.concept_id)
+        .map(|item| item.page_id.as_str());
+
+    match materialized_brain_dir {
+        None => {
+            out.push_str("\n## Verified Brain Knowledge Pages\n");
+            for page in &bundle.pages {
+                out.push_str(&format!(
+                    "\n### `{}` — {} ({})\n{}\n",
+                    page.id, page.title, page.page_type, page.content
+                ));
+            }
+        }
+        Some(brain_dir) => match profile {
+            NativeProfile::Claude => {
+                out.push_str("\n## Brain Knowledge Index\n");
+                for page in &bundle.pages {
+                    out.push_str(&format!(
+                        "- `{}` | {} | type={}\n",
+                        page.id, page.title, page.page_type
+                    ));
+                }
+                out.push_str(&format!(
+                    "\n## Verified Brain Knowledge Directory (Read-Only)\n\
+                     Full verified Brain reference Markdown files are mounted read-only at `{}`.\n\
+                     Use `Read` on any page ID from the Brain Knowledge Index above when you need deeper guidance.\n",
+                    brain_dir.display()
+                ));
+            }
+            NativeProfile::Codex | NativeProfile::Ollama => {
+                let rubric_pages: HashSet<&str> =
+                    rubric.concepts.iter().map(|c| c.page_id.as_str()).collect();
+                let mut prioritized: Vec<&KnowledgePage> = bundle.pages.iter().collect();
+                prioritized.sort_by_key(|page| {
+                    let is_focused = focused_page_id == Some(page.id.as_str());
+                    (
+                        u8::from(!is_focused),
+                        page_priority(page, &rubric_pages),
+                        page.id.as_str(),
+                    )
+                });
+
+                out.push_str(&format!(
+                    "\n## Verified Brain Knowledge Pages (Prioritized Within 150 KiB Budget)\n\
+                     Additional Brain reference pages not embedded below are materialized read-only at `{}` as secondary reference.\n",
+                    brain_dir.display()
+                ));
+                let mut used_bytes = 0usize;
+                for page in prioritized {
+                    let entry_bytes = page.content.len();
+                    if used_bytes.saturating_add(entry_bytes) > EMBEDDED_BRAIN_PAGE_BUDGET_BYTES {
+                        continue;
+                    }
+                    used_bytes = used_bytes.saturating_add(entry_bytes);
+                    out.push_str(&format!(
+                        "\n### `{}` — {} ({})\n{}\n",
+                        page.id, page.title, page.page_type, page.content
+                    ));
+                }
+            }
+        },
+    }
+
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
 fn build_cli_invocation(
     profile: NativeProfile,
     executable: &Path,
@@ -2810,6 +3227,7 @@ fn build_cli_invocation(
     bundle: &KnowledgeBundle,
     rubric: &ReadinessRubric,
     observations: &[WorkflowObservation],
+    focus_target: Option<&FocusTarget>,
 ) -> Result<PreparedCliInvocation, String> {
     let temp_dir = tempfile::Builder::new()
         .prefix("orkworks-brain-analysis-")
@@ -2824,9 +3242,24 @@ fn build_cli_invocation(
         (None, Vec::new())
     };
 
-    let schema_json = serde_json::to_string(&brain_analysis_output_schema())
+    let schema_value = if focus_target.is_some() {
+        focused_brain_analysis_output_schema()
+    } else {
+        brain_analysis_output_schema()
+    };
+    let schema_json = serde_json::to_string(&schema_value)
         .map_err(|error| format!("Failed to serialize Brain analysis schema: {error}"))?;
-    let prompt = build_prompt(profile, bundle, rubric, observations, brain_dir.as_deref());
+    let prompt = match focus_target {
+        Some(focus) => build_focused_prompt(
+            profile,
+            bundle,
+            rubric,
+            observations,
+            brain_dir.as_deref(),
+            focus,
+        ),
+        None => build_prompt(profile, bundle, rubric, observations, brain_dir.as_deref()),
+    };
 
     let mut command = Command::new(executable);
     crate::providers::set_inference_environment(&mut command);
@@ -3766,6 +4199,7 @@ mod tests {
             &bundle,
             bundle.readiness_rubric.as_ref().unwrap(),
             &[],
+            None,
         )
         .unwrap();
         (fixture.command, fixture._temp_files)
@@ -3787,6 +4221,7 @@ mod tests {
             &bundle,
             &rubric,
             &[],
+            None,
         )
         .unwrap();
 
@@ -3846,6 +4281,7 @@ mod tests {
             &bundle,
             &rubric,
             &[],
+            None,
         )
         .unwrap();
 
@@ -3926,6 +4362,7 @@ mod tests {
             &bundle,
             &rubric,
             &[],
+            None,
         )
         .unwrap();
         let claude_brain_dir = claude
@@ -3957,6 +4394,7 @@ mod tests {
             &bundle,
             &rubric,
             &[],
+            None,
         )
         .unwrap();
         let codex_brain_dir = codex
@@ -4689,6 +5127,10 @@ mod tests {
                 error: None,
                 blocked_reason: None,
                 snapshot_id: None,
+                focus_concept_id: None,
+                focus_snapshot_id: None,
+                outcome_note: None,
+                published_recommendation_ids: Vec::new(),
             })
             .unwrap();
 
@@ -4777,6 +5219,10 @@ mod tests {
                 error: None,
                 blocked_reason: None,
                 snapshot_id: None,
+                focus_concept_id: None,
+                focus_snapshot_id: None,
+                outcome_note: None,
+                published_recommendation_ids: Vec::new(),
             },
             path.clone(),
             instance_id,
@@ -4909,6 +5355,10 @@ mod tests {
             error: None,
             blocked_reason: None,
             snapshot_id: None,
+            focus_concept_id: None,
+            focus_snapshot_id: None,
+            outcome_note: None,
+            published_recommendation_ids: Vec::new(),
         };
         let active = Arc::new(ActiveRun::new(
             run.clone(),
@@ -4985,6 +5435,10 @@ mod tests {
             error: None,
             blocked_reason: None,
             snapshot_id: None,
+            focus_concept_id: None,
+            focus_snapshot_id: None,
+            outcome_note: None,
+            published_recommendation_ids: Vec::new(),
         };
         BrainAnalysisStore::open(&metadata_root_a)
             .save_run(run.clone())
@@ -5754,6 +6208,10 @@ mod tests {
                     error: None,
                     blocked_reason: None,
                     snapshot_id: None,
+                    focus_concept_id: None,
+                    focus_snapshot_id: None,
+                    outcome_note: None,
+                    published_recommendation_ids: Vec::new(),
                 },
                 dir.path().to_path_buf(),
                 1,
@@ -5921,6 +6379,10 @@ mod tests {
                 error: None,
                 blocked_reason: None,
                 snapshot_id: None,
+                focus_concept_id: None,
+                focus_snapshot_id: None,
+                outcome_note: None,
+                published_recommendation_ids: Vec::new(),
             },
             workspace.workspace_path.clone(),
             workspace.workspace_instance_id,
@@ -5939,6 +6401,7 @@ mod tests {
             &rubric,
             git_head.clone(),
             true,
+            None,
             &raw_stdout,
         );
 
@@ -5978,6 +6441,10 @@ mod tests {
                 error: None,
                 blocked_reason: None,
                 snapshot_id: None,
+                focus_concept_id: None,
+                focus_snapshot_id: None,
+                outcome_note: None,
+                published_recommendation_ids: Vec::new(),
             },
             workspace.workspace_path.clone(),
             workspace.workspace_instance_id,
@@ -5995,6 +6462,7 @@ mod tests {
             &rubric,
             git_head,
             true,
+            None,
             &raw_stdout,
         );
         let stored_ok = BrainAnalysisStore::open(&workspace.metadata_root)
@@ -6006,5 +6474,273 @@ mod tests {
         );
         assert_eq!(stored_ok.snapshots.len(), 1);
         assert_eq!(workspace.recommendation_store.list().unwrap().len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn focused_codex_run_publishes_recommendation_without_mutating_snapshots() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("repo");
+        fs::create_dir_all(&workspace).unwrap();
+        let head = init_git_repo(&workspace);
+        let runtime_root = dir.path().join("runtime");
+        setup_runtime_with_bundle(&runtime_root, "codex", "gpt-5.4", false, "brain-5", 1);
+
+        let state = test_state(&workspace);
+        let metadata_root = {
+            let guard = state.workspace.lock().unwrap();
+            guard.as_ref().unwrap().metadata.root_path()
+        };
+
+        // Seed two snapshots (historical + latest) so we verify historical targeting too.
+        let store = BrainAnalysisStore::open(&metadata_root);
+        let make_concepts =
+            |next_step: Option<&str>| -> Vec<crate::taskmaster::brain_analysis_store::ConceptRating> {
+                CONCEPT_IDS
+                    .iter()
+                    .map(|id| crate::taskmaster::brain_analysis_store::ConceptRating {
+                    concept_id: (*id).into(),
+                    maturity: Some(3),
+                    rationale: format!("Checked {id}."),
+                    next_step: if *id == "context-discovery" {
+                        next_step.map(str::to_string)
+                    } else if *id == "progressive-disclosure" {
+                        None
+                    } else {
+                        Some(format!("Improve {id}."))
+                    },
+                    evidence_paths: vec!["AGENTS.md".into()],
+                })
+                .collect()
+        };
+        let older_snap = BrainAnalysisSnapshot {
+            id: "brain-snapshot-older".into(),
+            started_at: "2026-12-01T08:00:00Z".into(),
+            completed_at: "2026-12-01T08:01:00Z".into(),
+            provider: "codex".into(),
+            model: "gpt-5.4".into(),
+            reasoning_effort: Some("medium".into()),
+            git_head: Some(head.clone()),
+            bundle_version: "brain-5".into(),
+            summary: "Older baseline.".into(),
+            concepts: make_concepts(Some("Link README Compose quick start to CI commands.")),
+            coverage: 14,
+            overall_score: Some(75),
+            recommendation_ids: vec![],
+        };
+        let latest_snap = BrainAnalysisSnapshot {
+            id: "brain-snapshot-latest".into(),
+            started_at: "2026-12-06T08:00:00Z".into(),
+            completed_at: "2026-12-06T08:01:00Z".into(),
+            provider: "codex".into(),
+            model: "gpt-5.4".into(),
+            reasoning_effort: Some("medium".into()),
+            git_head: Some(head.clone()),
+            bundle_version: "brain-5".into(),
+            summary: "Latest baseline.".into(),
+            concepts: make_concepts(Some("Document Compose quick start in README.md.")),
+            coverage: 14,
+            overall_score: Some(95),
+            recommendation_ids: vec![],
+        };
+        for snap in [older_snap.clone(), latest_snap.clone()] {
+            store
+                .record_completed_run(
+                    BrainAnalysisRunRecord {
+                        id: format!("run-for-{}", snap.id),
+                        state: BrainAnalysisRunState::Succeeded,
+                        is_manual: true,
+                        provider: "codex".into(),
+                        model: "gpt-5.4".into(),
+                        reasoning_effort: Some("medium".into()),
+                        started_at: snap.started_at.clone(),
+                        completed_at: Some(snap.completed_at.clone()),
+                        error: None,
+                        blocked_reason: None,
+                        snapshot_id: Some(snap.id.clone()),
+                        focus_concept_id: None,
+                        focus_snapshot_id: None,
+                        outcome_note: None,
+                        published_recommendation_ids: Vec::new(),
+                    },
+                    snap,
+                )
+                .unwrap();
+        }
+
+        // Validation guards: unknown snapshot and concept without nextStep are rejected.
+        let missing_snap = state.brain_analysis.trigger_focused(
+            state.clone(),
+            runtime_root.clone(),
+            "brain-snapshot-missing".into(),
+            "context-discovery".into(),
+        );
+        assert_eq!(missing_snap.outcome, "unavailable");
+
+        let no_next_step = state.brain_analysis.trigger_focused(
+            state.clone(),
+            runtime_root.clone(),
+            "brain-snapshot-latest".into(),
+            "progressive-disclosure".into(),
+        );
+        assert_eq!(no_next_step.outcome, "unavailable");
+
+        let focused_json = json!({
+            "summary": "README Compose command still diverges from CI.",
+            "recommendation": {
+                "title": "Align README Compose quick start with CI",
+                "summary": "Link README Compose steps to the CI-verified command.",
+                "proposedImprovement": "Update README.md Compose quick start to invoke the maintained CI command.",
+                "expectedBenefit": "Agents and contributors run the maintained Compose path immediately.",
+                "targetSurface": "documentation",
+                "priority": "medium",
+                "conceptIds": ["context-discovery"],
+                "evidencePaths": ["AGENTS.md"],
+                "verificationHint": "Run pnpm --dir docs docs:check"
+            }
+        })
+        .to_string();
+        let payload_file = dir.path().join("focused-output.json");
+        fs::write(&payload_file, &focused_json).unwrap();
+        let prompt_capture = dir.path().join("focused-prompt.txt");
+        let stub = dir.path().join("fake-codex-focused");
+        let script = format!(
+            "#!/bin/sh\n\
+             set -eu\n\
+             cat > '{}'\n\
+             python3 -c 'import json, sys; text = open(sys.argv[1]).read(); print(json.dumps({{\"type\":\"item.completed\",\"item\":{{\"type\":\"agent_message\",\"text\":text}}}})); print(json.dumps({{\"type\":\"turn.completed\"}}))' '{}'\n",
+            prompt_capture.display(),
+            payload_file.display()
+        );
+        crate::test_support::write_test_executable(&stub, &script);
+        state.brain_analysis.set_test_executable("codex", stub);
+
+        // Seed an existing proposed Brain recommendation for a different area so we prove
+        // focused runs do NOT supersede unrelated proposed cards.
+        let existing_proposed_ids = {
+            let guard = state.workspace.lock().unwrap();
+            let ws = guard.as_ref().unwrap();
+            crate::taskmaster::publish_brain_analysis_recommendations(
+                &ws.recommendation_store,
+                &ws.path.display().to_string(),
+                "brain-snapshot-latest",
+                Some(head.as_str()),
+                true,
+                &[
+                    crate::taskmaster::brain_analysis_store::ProposedBrainRecommendation {
+                        title: "Add verification script".into(),
+                        summary: "Add scripts/verify-repo.sh.".into(),
+                        proposed_improvement: "Create scripts/verify-repo.sh.".into(),
+                        expected_benefit: "Consistent verification.".into(),
+                        target_surface: crate::taskmaster::TargetSurface::Test,
+                        priority: crate::workflow_observations::Impact::High,
+                        concept_ids: vec!["verification".into()],
+                        evidence_paths: vec!["AGENTS.md".into()],
+                        verification_hint: None,
+                    },
+                ],
+            )
+            .unwrap()
+        };
+        assert_eq!(existing_proposed_ids.len(), 1);
+
+        // Run against the older historical snapshot to prove historical targeting works.
+        let admission = state.brain_analysis.trigger_focused(
+            state.clone(),
+            runtime_root.clone(),
+            "brain-snapshot-older".into(),
+            "context-discovery".into(),
+        );
+        assert_eq!(admission.outcome, "started");
+        let run_id = admission.run_id.expect("focused run id");
+
+        let status = wait_for_run_terminal(&state, &runtime_root, Duration::from_secs(10)).await;
+        let run = status.run.expect("run record");
+        assert_eq!(run.id, run_id);
+        assert_eq!(run.state, BrainAnalysisRunState::Succeeded);
+        assert_eq!(run.snapshot_id, None);
+        assert_eq!(run.focus_concept_id.as_deref(), Some("context-discovery"));
+        assert_eq!(
+            run.focus_snapshot_id.as_deref(),
+            Some("brain-snapshot-older")
+        );
+        assert_eq!(run.published_recommendation_ids.len(), 1);
+        assert_eq!(status.snapshots.len(), 2);
+        assert_eq!(
+            status.latest_snapshot.as_ref().map(|s| s.id.as_str()),
+            Some("brain-snapshot-latest")
+        );
+        assert_eq!(
+            status
+                .latest_snapshot
+                .as_ref()
+                .and_then(|s| s.overall_score),
+            Some(95)
+        );
+
+        let recs = state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .recommendation_store
+            .list()
+            .unwrap();
+        assert_eq!(recs.len(), 2);
+        let existing_rec = recs
+            .iter()
+            .find(|r| r.id == existing_proposed_ids[0])
+            .expect("existing recommendation still present");
+        assert_eq!(
+            existing_rec.status,
+            crate::taskmaster::RecommendationStatus::Proposed,
+            "focused run must NOT supersede unrelated proposed Brain recommendations"
+        );
+        let focused_rec = recs
+            .iter()
+            .find(|r| r.id == run.published_recommendation_ids[0])
+            .expect("focused recommendation present");
+        assert!(focused_rec
+            .dedupe_key
+            .starts_with("brain:v2:context-discovery:"));
+        assert_eq!(
+            focused_rec
+                .brain_analysis
+                .as_ref()
+                .map(|m| m.snapshot_id.as_str()),
+            Some("brain-snapshot-older")
+        );
+
+        let captured_prompt = fs::read_to_string(&prompt_capture).unwrap();
+        assert!(captured_prompt.contains("Link README Compose quick start to CI commands."));
+        assert!(captured_prompt.contains("context-discovery"));
+
+        // Second focused run returns recommendation: null (already addressed) and includes existing active rec in prompt.
+        let resolved_json = json!({
+            "summary": "This finding is already covered by the existing README recommendation.",
+            "recommendation": null
+        })
+        .to_string();
+        fs::write(&payload_file, &resolved_json).unwrap();
+
+        let second = state.brain_analysis.trigger_focused(
+            state.clone(),
+            runtime_root.clone(),
+            "brain-snapshot-latest".into(),
+            "context-discovery".into(),
+        );
+        assert_eq!(second.outcome, "started");
+        let status2 = wait_for_run_terminal(&state, &runtime_root, Duration::from_secs(10)).await;
+        let run2 = status2.run.expect("second run record");
+        assert_eq!(run2.state, BrainAnalysisRunState::Succeeded);
+        assert!(run2.published_recommendation_ids.is_empty());
+        assert_eq!(
+            run2.outcome_note.as_deref(),
+            Some("This finding is already covered by the existing README recommendation.")
+        );
+        assert_eq!(status2.snapshots.len(), 2);
+        let second_prompt = fs::read_to_string(&prompt_capture).unwrap();
+        assert!(second_prompt.contains("Align README Compose quick start with CI"));
     }
 }

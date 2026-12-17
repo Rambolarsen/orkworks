@@ -19,9 +19,12 @@ export default function BrainReadinessCard({
   actionError,
   isRunning,
   startingRun,
+  startingFocusConceptId = null,
+  canAnalyze = false,
   nowMs,
   selectedSnapshotId,
   onSelectSnapshot,
+  onCreateRecommendationFromNextStep,
   onRetry,
 }: Readonly<{
   status: BrainAnalysisStatus | null;
@@ -30,9 +33,12 @@ export default function BrainReadinessCard({
   actionError?: string;
   isRunning: boolean;
   startingRun: boolean;
+  startingFocusConceptId?: string | null;
+  canAnalyze?: boolean;
   nowMs: number;
   selectedSnapshotId: string | null;
   onSelectSnapshot: (id: string | null) => void;
+  onCreateRecommendationFromNextStep?: (snapshotId: string, conceptId: string) => void;
   onRetry: () => void;
 }>) {
   const [breakdownOpen, setBreakdownOpen] = useState(false);
@@ -66,13 +72,23 @@ export default function BrainReadinessCard({
 
   const run = status?.run ?? null;
   const activeProviderLabel = formatProviderLabel(
-    run?.state === "running" ? run.provider : status?.provider,
+    !startingRun && run?.state === "running" ? run.provider : status?.provider,
   );
+  const activeFocusConceptId = startingRun
+    ? startingFocusConceptId
+    : (run?.state === "running" ? (run.focusConceptId ?? null) : null);
   const failedError = !isRunning && run?.state === "failed"
     ? (run.error || "Brain analysis failed.")
     : null;
   const elapsedSuffix = run?.startedAt && !startingRun ? ` (${formatElapsed(run.startedAt, nowMs)})` : "";
   const cancelledNotice = !isRunning && run?.state === "cancelled";
+  const focusedNoopNotice = !isRunning
+    && run?.state === "succeeded"
+    && run.focusConceptId
+    && (!run.publishedRecommendationIds || run.publishedRecommendationIds.length === 0)
+    && run.outcomeNote
+    ? `No new recommendation for ${formatConceptLabel(run.focusConceptId)}: ${run.outcomeNote}`
+    : null;
 
   return (
     <section className="brain-readiness-card" aria-label="Agent readiness">
@@ -148,7 +164,9 @@ export default function BrainReadinessCard({
 
       {isRunning && (
         <p className="brain-readiness-activity" role="status" aria-live="polite">
-          {`Inspecting repository with ${activeProviderLabel}…${elapsedSuffix}`}
+          {activeFocusConceptId
+            ? `Creating recommendation for ${formatConceptLabel(activeFocusConceptId)} with ${activeProviderLabel}…${elapsedSuffix}`
+            : `Inspecting repository with ${activeProviderLabel}…${elapsedSuffix}`}
         </p>
       )}
 
@@ -161,6 +179,12 @@ export default function BrainReadinessCard({
       {cancelledNotice && (
         <p className="brain-readiness-notice" role="status">
           Brain analysis was cancelled.
+        </p>
+      )}
+
+      {focusedNoopNotice && (
+        <p className="brain-readiness-notice" role="status">
+          {focusedNoopNotice}
         </p>
       )}
 
@@ -199,9 +223,25 @@ export default function BrainReadinessCard({
                   </div>
                   {rating?.rationale && <p className="brain-breakdown-rationale">{rating.rationale}</p>}
                   {rating?.nextStep && (
-                    <p className="brain-breakdown-next">
-                      <strong>Next step:</strong> {rating.nextStep}
-                    </p>
+                    <div className="brain-breakdown-next-row">
+                      <p className="brain-breakdown-next">
+                        <strong>Next step:</strong> {rating.nextStep}
+                      </p>
+                      {onCreateRecommendationFromNextStep && (
+                        <button
+                          type="button"
+                          className="brain-breakdown-action"
+                          disabled={!canAnalyze || isRunning}
+                          onClick={() => onCreateRecommendationFromNextStep(activeSnapshot.id, conceptId)}
+                        >
+                          {isRunning
+                            && activeFocusConceptId === conceptId
+                            && (startingRun || run?.focusSnapshotId === activeSnapshot.id)
+                            ? "Analyzing…"
+                            : "Create recommendation"}
+                        </button>
+                      )}
+                    </div>
                   )}
                   {rating && rating.evidencePaths.length > 0 && (
                     <p className="brain-breakdown-paths">

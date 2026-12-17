@@ -338,3 +338,40 @@ test('retention preview is one scoped read-only request with a validated integer
   replaced = fixture({ outcome: 'available', days: 30 }, () => replaced.bumpGeneration());
   await assert.rejects(replaced.invoke('preview-brain-retention', '/repo', 30), /Workspace changed/);
 });
+
+test('focus-brain-analysis IPC validates target, strips unknown fields, and enforces workspace fencing', async () => {
+  const f = fixture({ outcome: 'started', runId: 'brain-run-focused' });
+  assert.equal(f.handlers.has('focus-brain-analysis'), true);
+
+  await f.invoke('focus-brain-analysis', '/repo', {
+    snapshotId: 'brain-snapshot-1',
+    conceptId: 'context-discovery',
+    extra: 'ignored',
+  });
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0].url, 'http://127.0.0.1:1234/taskmaster/brain-analysis/focus');
+  assert.equal(f.calls[0].init?.method, 'POST');
+  assert.equal(new Headers(f.calls[0].init?.headers).get('x-orkworks-open-plan-token'), 'test-authority');
+  assert.equal(new Headers(f.calls[0].init?.headers).get('X-OrkWorks-Advice-Protocol'), null);
+  assert.deepEqual(JSON.parse(f.calls[0].init?.body as string), {
+    snapshotId: 'brain-snapshot-1',
+    conceptId: 'context-discovery',
+  });
+
+  for (const bad of [
+    null,
+    'snap-1',
+    {},
+    { snapshotId: '', conceptId: 'context-discovery' },
+    { snapshotId: 's'.repeat(129), conceptId: 'context-discovery' },
+    { snapshotId: 'snap-1', conceptId: '' },
+    { snapshotId: 'snap-1', conceptId: 'BAD CONCEPT!' },
+  ]) {
+    await assert.rejects(f.invoke('focus-brain-analysis', '/repo', bad), /Invalid Brain analysis focus/);
+  }
+  await assert.rejects(
+    f.invoke('focus-brain-analysis', '/other', { snapshotId: 'snap-1', conceptId: 'context-discovery' }),
+    /Workspace changed/,
+  );
+  assert.equal(f.calls.length, 1);
+});

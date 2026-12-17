@@ -11,6 +11,7 @@ import {
 } from "../api.ts";
 import {
   cancelBrainAnalysis,
+  focusBrainAnalysis,
   getBrainAnalysis,
   runBrainAnalysis,
   type BrainAnalysisStatus,
@@ -43,6 +44,7 @@ export interface RecommendationsPanelProps {
   onRunCleanup?: (recommendation: WorkflowRecommendation) => void | PromiseLike<unknown>;
   focusedRecommendationId?: string | null;
   expandedRecommendationId?: string | null;
+  onOpenRecommendation?: (id: string) => void;
   onToggleRecommendation?: (id: string) => void;
   focusRecommendationId?: string | null;
   onRecommendationFocusHandled?: (id: string) => void;
@@ -64,6 +66,7 @@ function RecommendationsPanel({
   onFixWithAi,
   focusedRecommendationId,
   expandedRecommendationId: controlledExpandedId,
+  onOpenRecommendation,
   onToggleRecommendation,
   focusRecommendationId,
   onRecommendationFocusHandled,
@@ -102,6 +105,7 @@ function RecommendationsPanel({
   const [brainLoadError, setBrainLoadError] = useState<string>();
   const [brainActionError, setBrainActionError] = useState<string>();
   const [startingRun, setStartingRun] = useState(false);
+  const [startingFocusConceptId, setStartingFocusConceptId] = useState<string | null>(null);
   const [cancellingRun, setCancellingRun] = useState(false);
   const [selectedSnapshotId, setSelectedSnapshotId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -312,6 +316,17 @@ function RecommendationsPanel({
 
         if (previousRunState === "running" && nextRunState === "succeeded") {
           void refreshRecommendationsRef.current({ afterPending: true });
+          const createdId = next.run?.focusConceptId
+            ? (next.run.publishedRecommendationIds?.[0] ?? null)
+            : null;
+          if (createdId) {
+            setActiveTab("analysis");
+            if (onOpenRecommendation) {
+              onOpenRecommendation(createdId);
+            } else {
+              setLocalExpandedId(createdId);
+            }
+          }
         }
       } catch (cause) {
         if (!isCurrent()) return;
@@ -319,7 +334,7 @@ function RecommendationsPanel({
         setBrainLoadError(cause instanceof Error ? cause.message : "Couldn't load Brain analysis status.");
       }
     },
-    [hasWorkspace, taskmasterReady, workspacePath, captureWorkspaceGuard],
+    [hasWorkspace, taskmasterReady, workspacePath, captureWorkspaceGuard, onOpenRecommendation],
   );
 
   // Reset all workspace-scoped state when workspace changes or disconnects
@@ -343,6 +358,7 @@ function RecommendationsPanel({
     setBrainLoadError(undefined);
     setBrainActionError(undefined);
     setStartingRun(false);
+    setStartingFocusConceptId(null);
     setCancellingRun(false);
     setActiveRecommendations([]);
     setHistoryRecommendations([]);
@@ -464,6 +480,7 @@ function RecommendationsPanel({
     if (!hasWorkspace || !taskmasterReady || !workspacePath || isRunning || isUnavailable || isPrivacyBlocked) return;
     const isCurrent = captureWorkspaceGuard();
     setStartingRun(true);
+    setStartingFocusConceptId(null);
     setBrainActionError(undefined);
     try {
       const admission = await runBrainAnalysis(workspacePath);
@@ -486,6 +503,40 @@ function RecommendationsPanel({
       setBrainActionError(cause instanceof Error ? cause.message : "Couldn't start Brain analysis.");
     } finally {
       if (isCurrent()) setStartingRun(false);
+    }
+  }
+
+  async function handleCreateRecommendationFromNextStep(snapshotId: string, conceptId: string) {
+    if (!hasWorkspace || !taskmasterReady || !workspacePath || isRunning || isUnavailable || isPrivacyBlocked) return;
+    const isCurrent = captureWorkspaceGuard();
+    setStartingRun(true);
+    setStartingFocusConceptId(conceptId);
+    setBrainActionError(undefined);
+    try {
+      const admission = await focusBrainAnalysis(workspacePath, { snapshotId, conceptId });
+      if (!isCurrent()) return;
+      if (admission.outcome === "blocked") {
+        setStartingRun(false);
+        setStartingFocusConceptId(null);
+        await refreshBrainStatus(true);
+        return;
+      }
+      if (admission.outcome === "unavailable") {
+        setBrainActionError(admission.reason ?? "Brain analysis is unavailable.");
+        setStartingRun(false);
+        setStartingFocusConceptId(null);
+        return;
+      }
+      prevRunStateRef.current = "running";
+      await refreshBrainStatus(true);
+    } catch (cause) {
+      if (!isCurrent()) return;
+      setBrainActionError(cause instanceof Error ? cause.message : "Couldn't start focused Brain analysis.");
+    } finally {
+      if (isCurrent()) {
+        setStartingRun(false);
+        setStartingFocusConceptId(null);
+      }
     }
   }
 
@@ -671,9 +722,13 @@ function RecommendationsPanel({
             actionError={brainActionError}
             isRunning={isRunning}
             startingRun={startingRun}
+            startingFocusConceptId={startingFocusConceptId}
+            canAnalyze={hasWorkspace && taskmasterReady && !isUnavailable && !isPrivacyBlocked}
             nowMs={nowMs}
             selectedSnapshotId={selectedSnapshotId}
             onSelectSnapshot={setSelectedSnapshotId}
+            onCreateRecommendationFromNextStep={(snapshotId, conceptId) =>
+              void handleCreateRecommendationFromNextStep(snapshotId, conceptId)}
             onRetry={() => void refreshBrainStatus(false)}
           />
 

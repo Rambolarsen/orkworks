@@ -182,6 +182,18 @@ pub(super) fn classify(
             {
                 Some(id)
             }
+            (BrainAnalysisRunState::Succeeded, None)
+                if run
+                    .focus_concept_id
+                    .as_deref()
+                    .is_some_and(|concept| CONCEPT_IDS.contains(&concept))
+                    && run.focus_snapshot_id.as_deref().is_some_and(snapshot_id)
+                    && !times.last().is_some_and(|last| start < *last) =>
+            {
+                run.focus_snapshot_id
+                    .as_deref()
+                    .filter(|fid| ids.contains(*fid))
+            }
             (BrainAnalysisRunState::Succeeded, _) | (_, Some(_)) => return invalid(),
             _ if times.last().is_some_and(|last| start < *last) => return invalid(),
             _ => None,
@@ -591,6 +603,10 @@ mod tests {
             error: None,
             blocked_reason: None,
             snapshot_id: None,
+            focus_concept_id: None,
+            focus_snapshot_id: None,
+            outcome_note: None,
+            published_recommendation_ids: Vec::new(),
         });
         assert_eq!(
             classify(30, now(), r.clone(), HashSet::new()).outcome,
@@ -610,5 +626,35 @@ mod tests {
             classify(30, now(), r, HashSet::new()).outcome,
             "unavailable"
         );
+
+        // A succeeded focused run leaves snapshot_id None and protects its focus_snapshot_id.
+        let mut focused_report = report(vec![
+            snapshot(60, true),
+            snapshot(45, true),
+            snapshot(5, true),
+        ]);
+        let focused_snap_id = focused_report.snapshots[0].id.clone();
+        focused_report.current_run = Some(BrainAnalysisRunRecord {
+            id: format!("brain-run-{}", uuid::Uuid::new_v4()),
+            state: BrainAnalysisRunState::Succeeded,
+            is_manual: true,
+            provider: "codex".into(),
+            model: "synthetic".into(),
+            reasoning_effort: None,
+            started_at: now().to_rfc3339(),
+            completed_at: Some(now().to_rfc3339()),
+            error: None,
+            blocked_reason: None,
+            snapshot_id: None,
+            focus_concept_id: Some("context-discovery".into()),
+            focus_snapshot_id: Some(focused_snap_id.clone()),
+            outcome_note: None,
+            published_recommendation_ids: Vec::new(),
+        });
+        let preview = classify(30, now(), focused_report, HashSet::new());
+        assert_eq!(preview.outcome, "available");
+        assert_eq!(preview.rows[0].id, focused_snap_id);
+        assert_eq!(preview.rows[0].classification, "protected");
+        assert_eq!(preview.rows[0].reason, "current_run");
     }
 }

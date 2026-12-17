@@ -1,6 +1,7 @@
 //! Electron-authorized, selected-workspace-only Brain analysis HTTP endpoints (#3045 / ADR 0133).
 
 use crate::taskmaster::brain_analysis::BrainAnalysisCancelResponse;
+use crate::taskmaster::readiness_rubric::CONCEPT_IDS;
 use axum::{
     body::Bytes,
     extract::State,
@@ -47,6 +48,60 @@ pub(crate) async fn trigger(
         state
             .brain_analysis
             .trigger_manual(state.clone(), runtime_root)
+    })
+    .await
+    {
+        Ok(result) => Json(result).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+pub(crate) const MAX_FOCUS_BODY_BYTES: usize = 512;
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct FocusedBrainAnalysisRequest {
+    snapshot_id: String,
+    concept_id: String,
+}
+
+pub(crate) async fn focus(
+    State(state): State<Arc<crate::AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Err(status) = super::taskmaster_settings_handlers::authorize_taskmaster_request(&headers)
+    {
+        return status.into_response();
+    }
+    let input =
+        match super::parse_bounded_json::<FocusedBrainAnalysisRequest>(&body, MAX_FOCUS_BODY_BYTES)
+        {
+            Ok(input) => input,
+            Err(super::BoundedJsonError::TooLarge) => {
+                return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+            }
+            Err(super::BoundedJsonError::InvalidJson) => {
+                return StatusCode::BAD_REQUEST.into_response();
+            }
+        };
+    if input.snapshot_id.is_empty()
+        || input.snapshot_id.len() > 128
+        || input.snapshot_id.trim() != input.snapshot_id
+        || input.snapshot_id.chars().any(char::is_control)
+        || !CONCEPT_IDS.contains(&input.concept_id.as_str())
+    {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    match tokio::task::spawn_blocking(move || {
+        let runtime = super::taskmaster_settings_handlers::runtime_for(&state);
+        let runtime_root = runtime.root_path().to_path_buf();
+        state.brain_analysis.trigger_focused(
+            state.clone(),
+            runtime_root,
+            input.snapshot_id,
+            input.concept_id,
+        )
     })
     .await
     {
@@ -779,5 +834,89 @@ mod tests {
             after_head_change.snapshots[1].git_head.as_deref(),
             Some(second_head.as_str())
         );
+    }
+
+    #[tokio::test]
+    async fn brain_analysis_focus_route_enforces_auth_bounds_and_validation() {
+        let _token = crate::test_support::open_plan_token::set("brain-focus-token").await;
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(dir.path());
+        let router = crate::build_router_with_access(
+            state.clone(),
+            ApiAccess::enforced("renderer-only-token".into()),
+        );
+
+        let build_req = |body: String, auth: Option<(&str, &str)>| {
+            let mut req = Request::builder()
+                .method("POST")
+                .uri("/taskmaster/brain-analysis/focus");
+            if let Some((header, value)) = auth {
+                req = req.header(header, value);
+            }
+            req.body(Body::from(body)).unwrap()
+        };
+
+        // Unauthenticated and renderer-only requests fail with 401.
+        for auth in [
+            None,
+            Some(("x-orkworks-renderer-token", "renderer-only-token")),
+        ] {
+            let resp = router
+                .clone()
+                .oneshot(build_req(
+                    r#"{"snapshotId":"snap-1","conceptId":"context-discovery"}"#.into(),
+                    auth,
+                ))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        }
+
+        // Invalid bodies fail with 400.
+        for invalid in [
+            "",
+            "{}",
+            r#"{"snapshotId":"","conceptId":"context-discovery"}"#,
+            r#"{"snapshotId":"snap-1","conceptId":"not-a-concept"}"#,
+            r#"{"snapshotId":"snap-1","conceptId":"context-discovery","extra":true}"#,
+        ] {
+            let resp = router
+                .clone()
+                .oneshot(build_req(
+                    invalid.into(),
+                    Some(("x-orkworks-open-plan-token", "brain-focus-token")),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "body: {invalid}");
+        }
+
+        // Oversized body fails with 413.
+        let oversized = format!(
+            r#"{{"snapshotId":"{}","conceptId":"context-discovery"}}"#,
+            "a".repeat(600)
+        );
+        let resp = router
+            .clone()
+            .oneshot(build_req(
+                oversized,
+                Some(("x-orkworks-open-plan-token", "brain-focus-token")),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+        // Well-formed body reaches trigger_focused and returns typed admission JSON.
+        let ok = router
+            .oneshot(build_req(
+                r#"{"snapshotId":"snap-missing","conceptId":"context-discovery"}"#.into(),
+                Some(("x-orkworks-open-plan-token", "brain-focus-token")),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), StatusCode::OK);
+        let admission: BrainAnalysisAdmission =
+            serde_json::from_slice(&to_bytes(ok.into_body(), 64 * 1024).await.unwrap()).unwrap();
+        assert_eq!(admission.outcome, "unavailable");
     }
 }

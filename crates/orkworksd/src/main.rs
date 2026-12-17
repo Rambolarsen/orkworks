@@ -711,6 +711,12 @@ pub(crate) fn build_router_with_access(
                 .post(http::brain_analysis_handlers::trigger),
         )
         .route(
+            "/taskmaster/brain-analysis/focus",
+            post(http::brain_analysis_handlers::focus).layer(DefaultBodyLimit::max(
+                http::brain_analysis_handlers::MAX_FOCUS_BODY_BYTES,
+            )),
+        )
+        .route(
             "/taskmaster/brain-analysis/cancel",
             post(http::brain_analysis_handlers::cancel),
         )

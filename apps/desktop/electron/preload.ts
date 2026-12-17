@@ -107,6 +107,8 @@ contextBridge.exposeInMainWorld("orkworks", {
   getBrainAnalysis: (workspacePath: string): Promise<Record<string, unknown>> => ipcRenderer.invoke("get-brain-analysis", workspacePath),
   previewBrainRetention: (workspacePath: string, days: number): Promise<Record<string, unknown>> => ipcRenderer.invoke("preview-brain-retention", workspacePath, days),
   runBrainAnalysis: (workspacePath: string): Promise<Record<string, unknown>> => ipcRenderer.invoke("run-brain-analysis", workspacePath),
+  focusBrainAnalysis: (workspacePath: string, request: { snapshotId: string; conceptId: string }): Promise<Record<string, unknown>> =>
+    ipcRenderer.invoke("focus-brain-analysis", workspacePath, request),
   cancelBrainAnalysis: (workspacePath: string): Promise<Record<string, unknown>> => ipcRenderer.invoke("cancel-brain-analysis", workspacePath),
   getAdviceRecommendations: (workspacePath: string, expectedBackendUrl: string): Promise<Record<string, unknown>> => ipcRenderer.invoke("get-advice-recommendations", workspacePath, expectedBackendUrl),
   getAdviceRecommendationInbox: (workspacePath: string, expectedBackendUrl: string, view: "to-review" | "in-progress" | "needs-attention" | "history"): Promise<Record<string, unknown>> => ipcRenderer.invoke("get-advice-recommendation-inbox", workspacePath, expectedBackendUrl, view),

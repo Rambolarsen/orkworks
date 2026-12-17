@@ -205,6 +205,10 @@ fn register_stand_in(
         error: None,
         blocked_reason: None,
         snapshot_id: None,
+        focus_concept_id: None,
+        focus_snapshot_id: None,
+        outcome_note: None,
+        published_recommendation_ids: Vec::new(),
     };
     let active = Arc::new(ActiveRun::new(
         run.clone(),
