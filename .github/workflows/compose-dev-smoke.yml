@@ -11,7 +11,17 @@ name: Compose dev smoke
       - .dockerignore
       - Containerfile
       - compose.yaml
+      - rust-toolchain.toml
       - scripts/toolchain-versions.sh
+      - apps/desktop/package.json
+      - apps/desktop/pnpm-lock.yaml
+      - apps/desktop/pnpm-workspace.yaml
+      - apps/desktop/patches/**
+      - apps/desktop/scripts/setup-electron.mjs
+      - apps/desktop/tests/api.test.ts
+      - crates/orkworksd/Cargo.toml
+      - crates/orkworksd/Cargo.lock
+      - crates/orkworksd/tests/live_paste_transport.rs
 
 permissions:
   contents: read
