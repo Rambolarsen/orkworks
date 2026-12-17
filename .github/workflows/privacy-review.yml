@@ -8,6 +8,10 @@ name: Privacy review
 permissions:
   contents: read
 
+concurrency:
+  group: privacy-review-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   privacy:
     name: Processing register and PR declaration

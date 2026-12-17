@@ -90,19 +90,39 @@ export function packageDigest(files) {
   return hash.digest('hex');
 }
 
+export function needsMeasure(previous, release, nowSeconds) {
+  if (!previous) return true;
+  validate(previous);
+  const {version} = releaseFrom(release);
+  const known = previous.entries.some(row => compare(row[0], version) === 0);
+  if (!known) return true;
+  return nowSeconds - previous.issuedAt >= 86400;
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [previous, output] = process.argv.slice(2);
-  const key = createPrivateKey({key: Buffer.from(process.env.CODEX_CATALOG_SIGNING_KEY, 'base64'),type:'pkcs8',format:'der'});
-  const pub = createPublicKey(key);
-  const pin = readFileSync(new URL('../crates/orkworksd/resources/codex-catalog.pub',import.meta.url),'utf8').trim();
-  requireValid(pub.export({format:'der',type:'spki'}).toString('base64') === pin);
-  const old = previous === '-' ? null : verifyList(readFileSync(previous,'utf8'),pub);
-  const additions = JSON.parse(process.env.CANDIDATES);
-  requireValid(Array.isArray(additions) && additions.length > 0 && additions.length <= 8);
-  const next = extend(old, additions, Math.floor(Date.now()/1000));
-  // Renew well before the seven-day expiry, without hourly empty commits.
-  const unchanged = old && JSON.stringify(old.entries) === JSON.stringify(next.entries);
-  if (!unchanged || next.issuedAt-old.issuedAt >= 86400) {
-    writeFileSync(output,signList(next,key)+'\n',{flag:'wx'});
+  const args = process.argv.slice(2);
+  if (args[0] === '--check-needed') {
+    const [previous, releaseFile] = args.slice(1);
+    const pin = readFileSync(new URL('../crates/orkworksd/resources/codex-catalog.pub',import.meta.url),'utf8').trim();
+    const pub = createPublicKey({key: Buffer.from(pin, 'base64'), type:'spki', format:'der'});
+    const old = previous === '-' ? null : verifyList(readFileSync(previous,'utf8'),pub);
+    const release = JSON.parse(readFileSync(releaseFile,'utf8'));
+    const needed = needsMeasure(old, release, Math.floor(Date.now()/1000));
+    process.stdout.write(needed ? 'true\n' : 'false\n');
+  } else {
+    const [previous, output] = args;
+    const key = createPrivateKey({key: Buffer.from(process.env.CODEX_CATALOG_SIGNING_KEY, 'base64'),type:'pkcs8',format:'der'});
+    const pub = createPublicKey(key);
+    const pin = readFileSync(new URL('../crates/orkworksd/resources/codex-catalog.pub',import.meta.url),'utf8').trim();
+    requireValid(pub.export({format:'der',type:'spki'}).toString('base64') === pin);
+    const old = previous === '-' ? null : verifyList(readFileSync(previous,'utf8'),pub);
+    const additions = JSON.parse(process.env.CANDIDATES);
+    requireValid(Array.isArray(additions) && additions.length > 0 && additions.length <= 8);
+    const next = extend(old, additions, Math.floor(Date.now()/1000));
+    // Renew well before the seven-day expiry, without hourly empty commits.
+    const unchanged = old && JSON.stringify(old.entries) === JSON.stringify(next.entries);
+    if (!unchanged || next.issuedAt-old.issuedAt >= 86400) {
+      writeFileSync(output,signList(next,key)+'\n',{flag:'wx'});
+    }
   }
 }

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {generateKeyPairSync} from 'node:crypto';
-import {extend, signList, verifyList, releaseFrom, packageDigest} from './codex-catalog.mjs';
+import {extend, signList, verifyList, releaseFrom, packageDigest, needsMeasure} from './codex-catalog.mjs';
 import {execFileSync} from 'node:child_process';
 import {mkdtempSync, mkdirSync, copyFileSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -98,4 +98,44 @@ test('publish to an isolated branch only after explicit bootstrap and pin valida
   publish();
   assert.equal(git('--git-dir=remote','rev-list','--count','codex-release-list'),'2');
   assert.deepEqual(verifyList(git('--git-dir=remote','show','codex-release-list:catalog.json'),publicKey).entries,[a]);
+});
+
+test('needsMeasure skips macOS download when latest release is known and fresh', t => {
+  const assetA = {name:'codex-package-aarch64-apple-darwin.tar.gz', digest:'sha256:'+a[1], size:123};
+  const assetB = {name:'codex-package-aarch64-apple-darwin.tar.gz', digest:'sha256:'+b[1], size:123};
+  const relA = {tag_name:'rust-v0.177.9', draft:false, prerelease:false, assets:[assetA]};
+  const relB = {tag_name:'rust-v0.177.10', draft:false, prerelease:false, assets:[assetB]};
+
+  assert.equal(needsMeasure(null, relA, now), true);
+  assert.equal(needsMeasure(initial, relA, now + 3600), false);
+  assert.equal(needsMeasure(initial, relA, now + 86400), true);
+  assert.equal(needsMeasure(initial, relB, now + 3600), true);
+
+  // Verify CLI --check-needed with pinned public key.
+  const cwd = mkdtempSync(join(tmpdir(),'catalog-check-'));
+  t.after(()=>rmSync(cwd,{recursive:true,force:true}));
+  mkdirSync(join(cwd,'scripts'));
+  mkdirSync(join(cwd,'crates/orkworksd/resources'),{recursive:true});
+  copyFileSync(new URL('codex-catalog.mjs',import.meta.url),join(cwd,'scripts/codex-catalog.mjs'));
+  writeFileSync(
+    join(cwd,'crates/orkworksd/resources/codex-catalog.pub'),
+    publicKey.export({format:'der',type:'spki'}).toString('base64') + '\n',
+  );
+  const fresh = signList(extend(null, [a], Math.floor(Date.now()/1000) - 60), privateKey);
+  const stale = signList(extend(null, [a], Math.floor(Date.now()/1000) - 86500), privateKey);
+  writeFileSync(join(cwd,'fresh.json'), fresh);
+  writeFileSync(join(cwd,'stale.json'), stale);
+  writeFileSync(join(cwd,'relA.json'), JSON.stringify(relA));
+  writeFileSync(join(cwd,'relB.json'), JSON.stringify(relB));
+
+  const check = (prev, rel) => execFileSync(
+    process.execPath,
+    ['scripts/codex-catalog.mjs', '--check-needed', prev, rel],
+    {cwd, encoding:'utf8', stdio:'pipe'},
+  ).trim();
+
+  assert.equal(check('-', 'relA.json'), 'true');
+  assert.equal(check('fresh.json', 'relA.json'), 'false');
+  assert.equal(check('stale.json', 'relA.json'), 'true');
+  assert.equal(check('fresh.json', 'relB.json'), 'true');
 });
