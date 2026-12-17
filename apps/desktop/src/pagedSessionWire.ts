@@ -6,7 +6,6 @@ export const DETAIL_BYTES = 2 * 1024 * 1024;
 export const HISTORY_LIMIT = 50;
 const HISTORY_FILTER_BYTES = 4096;
 const HISTORY_SEARCH_BYTES = 256;
-const HISTORY_SEARCH_MAX_TOKENS = 8;
 const HISTORY_QUERY_MAX_BYTES = 48 * 1024;
 const SUMMARY_BYTES = 8 * 1024;
 const LIVE_LIMIT = (LIVE_BYTES - 16 * 1024) / SUMMARY_BYTES;
@@ -219,13 +218,9 @@ function hasForbiddenSearchChar(text: string): boolean {
     if ('"*:()^{}+'.includes(symbol)) return true;
     const code = symbol.codePointAt(0)!;
     const isControl = code <= 0x1f || (code >= 0x7f && code <= 0x9f);
-    if (isControl && !/\s/.test(symbol)) return true;
+    if (isControl && !/[\s\u0085]/.test(symbol)) return true;
   }
   return false;
-}
-
-function unicode61Tokens(text: string): string[] {
-  return text.normalize("NFD").replace(/\p{Mn}+/gu, "").toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
 }
 
 export function normalizeHistoryQuery(input?: PagedHistoryQueryInput): PagedHistoryQuery {
@@ -267,12 +262,10 @@ export function validateHistoryQuery(query: PagedHistoryQuery): HistoryErrorReas
     if (!fitsUtf8(query.q, HISTORY_SEARCH_BYTES) || hasForbiddenSearchChar(query.q)) {
       return "invalid_history_query";
     }
-    const words = query.q.split(/\s+/);
+    const words = query.q.split(/[\s\u0085]+/);
     if (words.some(word => word === "OR" || word === "AND" || word === "NOT" || word === "NEAR" || word.startsWith("-"))) {
       return "invalid_history_query";
     }
-    const tokens = unicode61Tokens(query.q);
-    if (tokens.length === 0 || tokens.length > HISTORY_SEARCH_MAX_TOKENS) return "invalid_history_query";
   }
   if (query.state !== "active" && buildHistorySearchParams(query).toString().length > HISTORY_QUERY_MAX_BYTES) {
     return "invalid_history_query";
@@ -282,28 +275,6 @@ export function validateHistoryQuery(query: PagedHistoryQuery): HistoryErrorReas
 
 export function historyQueryKey(query: PagedHistoryQuery): string {
   return JSON.stringify([query.state, query.harness ?? null, query.repository ?? null, query.branch ?? null, query.q ?? null]);
-}
-
-export function filterLiveSummaries(live: readonly LiveSummary[], query: PagedHistoryQuery): readonly LiveSummary[] {
-  if (validateHistoryQuery(query) !== null || query.state === "closed" || query.state === "archived") return [];
-  if (query.harness === undefined && query.repository === undefined && query.branch === undefined && query.q === undefined) {
-    return live;
-  }
-  const searchTokens = query.q === undefined ? null : unicode61Tokens(query.q);
-  return live.filter(row => {
-    if (query.harness !== undefined && row.harness !== query.harness) return false;
-    if (query.repository !== undefined && row.repository !== query.repository) return false;
-    if (query.branch !== undefined && row.branch !== query.branch) return false;
-    if (!searchTokens) return true;
-    const fields = [row.title, row.summary, row.repository, row.branch, row.nativeId];
-    const rowTokens = fields.flatMap(value => (value === null ? [] : unicode61Tokens(value)));
-    const exactTokens = new Set(rowTokens);
-    const last = searchTokens.length - 1;
-    for (let i = 0; i < last; i++) {
-      if (!exactTokens.has(searchTokens[i])) return false;
-    }
-    return rowTokens.some(token => token.startsWith(searchTokens[last]));
-  });
 }
 
 /** Bound bytes before parsing and reject a truncated or invalid UTF-8 document. */

@@ -4,7 +4,7 @@ import {
 } from "./pagedSessionReads.ts";
 import {
   buildHistorySearchParams, compareDecimal, decodeHistoryPage, decodeSessionDetail, DETAIL_BYTES,
-  filterLiveSummaries, HISTORY_BYTES, historyErrorForStatus, historyQueryKey, normalizeHistoryQuery,
+  HISTORY_BYTES, historyErrorForStatus, historyQueryKey, normalizeHistoryQuery,
   readSessionJson, sessionId, sessionReadErrorReason, validateHistoryQuery,
   type HistoryErrorReason, type HistoryPage, type LiveSummary, type PagedHistoryQuery,
   type PagedHistoryQueryInput, type SessionDetail, type SessionSummary,
@@ -28,7 +28,6 @@ export type PagedHistoryStatus = "loading" | "ready" | "invalid-query" | "unavai
 export interface PagedSessionsSnapshot {
   source: "connecting" | SessionReadEvent["source"];
   live: readonly LiveSummary[];
-  visibleLive: readonly LiveSummary[];
   query: PagedHistoryQuery;
   history: {
     rows: readonly SessionSummary[];
@@ -97,9 +96,8 @@ export function createPagedSessionsController(options: Options) {
   function publish(): void {
     if (disposed) return;
     const liveIds = new Set(live.map(row => row.id));
-    const visibleLive = historyStatus === "invalid-query" ? [] : filterLiveSummaries(live, query);
     options.onChange({
-      source, live, visibleLive, query, selection,
+      source, live, query, selection,
       history: {
         rows: historyPages.flatMap(page => page.rows.filter(row => !liveIds.has(row.id))),
         status: historyStatus,
