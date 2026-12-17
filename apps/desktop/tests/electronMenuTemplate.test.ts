@@ -142,3 +142,49 @@ test("Jump to Session uses its saved shortcut and suppresses commands during cap
   captured?.click?.({} as never, {} as never, {} as never);
   assert.equal(commands.length, 1);
 });
+
+test("Review, Changes, Actions, Next Action, and Jump to Next Attention Session use saved shortcuts and suppress during capture", () => {
+  const commands: unknown[] = [];
+  const customHotkeys = {
+    ...DEFAULT_SETTINGS.hotkeys,
+    openReview: "CmdOrCtrl+Shift+V",
+    openChanges: "CmdOrCtrl+Shift+G",
+    toggleActionsPanel: "CmdOrCtrl+Shift+A",
+    nextAction: "CmdOrCtrl+Shift+N",
+    jumpToNextAttentionSession: "CmdOrCtrl+Alt+J",
+  };
+  const build = (capturing: boolean) => buildMenuTemplate({
+    appName: "OrkWorks",
+    platform: "darwin",
+    settings: { ...DEFAULT_SETTINGS, hotkeys: customHotkeys },
+    openExternal: () => {},
+    isHotkeyCaptureActive: () => capturing,
+    sendCommand: (command) => commands.push(command),
+  });
+
+  const active = build(false);
+  const expectations: Array<[string, string, unknown]> = [
+    ["review", "CmdOrCtrl+Shift+V", { action: "focus", panelId: "review" }],
+    ["changes", "CmdOrCtrl+Shift+G", { action: "focus", panelId: "changes" }],
+    ["actions", "CmdOrCtrl+Shift+A", { action: "focus", panelId: "actions" }],
+    ["next-action", "CmdOrCtrl+Shift+N", { action: "focus", panelId: "next-action" }],
+    ["jump-to-next-attention-session", "CmdOrCtrl+Alt+J", { action: "jump-to-next-attention-session" }],
+  ];
+  for (const [id, accelerator, expectedCommand] of expectations) {
+    const item = findMenuItem(active, id);
+    assert.ok(item, `${id} menu item exists`);
+    assert.equal(item.accelerator, accelerator);
+    item.click?.({} as never, {} as never, {} as never);
+    assert.deepEqual(commands.at(-1), expectedCommand);
+  }
+
+  const captured = build(true);
+  const countBefore = commands.length;
+  for (const [id] of expectations) {
+    const item = findMenuItem(captured, id);
+    assert.equal(item?.accelerator, undefined);
+    assert.equal(item?.enabled, false);
+    item?.click?.({} as never, {} as never, {} as never);
+  }
+  assert.equal(commands.length, countBefore);
+});

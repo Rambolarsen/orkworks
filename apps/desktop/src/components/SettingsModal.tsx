@@ -95,6 +95,11 @@ const hotkeyRows: Array<{ action: HotkeyAction; label: string; optional?: boolea
   { action: "toggleDetailPanel", label: "Detail Panel" },
   { action: "toggleTerminalPanel", label: "Terminal Panel" },
   { action: "toggleRecommendationsPanel", label: "Recommendations Panel" },
+  { action: "openReview", label: "Review", optional: true },
+  { action: "openChanges", label: "Changes", optional: true },
+  { action: "toggleActionsPanel", label: "Actions", optional: true },
+  { action: "nextAction", label: "Next Action", optional: true },
+  { action: "jumpToNextAttentionSession", label: "Jump to Next Attention Session", optional: true },
   { action: "resetLayout", label: "Reset Layout", optional: true },
   { action: "jumpToSession", label: "Jump to Session", optional: true },
 ];
@@ -755,7 +760,7 @@ export default function SettingsModal({ initialSection = "tools", focusUsage, re
     });
   }
 
-  const hotkeysDirty = hotkeyRows.some(({ action }) => draft[action] !== savedHotkeys[action]);
+  const hotkeysDirty = hotkeyRows.some(({ action }) => (draft[action] ?? null) !== (savedHotkeys[action] ?? null));
   const retentionDayDirty = retentionInputs.autoArchiveAfterDays !== savedSettingsRef.current.retention.autoArchiveAfterDays
     || retentionInputs.deleteArchivedAfterDays !== savedSettingsRef.current.retention.deleteArchivedAfterDays;
   const retentionFeedback = retentionDayDirty && retentionSaveStatus === "Saved" ? null : retentionSaveStatus;
@@ -1383,7 +1388,7 @@ export default function SettingsModal({ initialSection = "tools", focusUsage, re
                           variant="ghost"
                           size="sm"
                           onClick={() => {
-                            updateHotkeyDraft((current) => ({ ...current, [row.action]: defaultHotkeys[row.action] }));
+                            updateHotkeyDraft((current) => ({ ...current, [row.action]: defaultHotkeys[row.action] ?? null }));
                           }}
                         >
                           Reset

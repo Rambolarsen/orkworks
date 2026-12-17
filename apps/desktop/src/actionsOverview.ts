@@ -23,7 +23,35 @@ const GROUPS: Record<string, string> = {
   needs_you: "Needs You", waiting_for_input: "Needs You", blocked: "Blocked", failed: "Failed",
   done: "Done", stale: "Stale", working: "Working", idle: "Idle",
 };
+const ATTENTION_GROUPS = ["Needs You", "Blocked", "Failed"] as const;
 const ORDER = ["Needs You", "Blocked", "Failed", "Done", "Stale", "Working", "Idle"];
+
+export function canonicalAttentionSessionIds(sessions: readonly SessionInfo[]): string[] {
+  const seen = new Set<string>();
+  const entries: Array<{ id: string; rank: number }> = [];
+  for (const session of sessions) {
+    if (isHistoricalSession(session) || seen.has(session.id)) continue;
+    seen.add(session.id);
+    const group = GROUPS[sessionAttentionStatus(session)];
+    const rank = ATTENTION_GROUPS.indexOf(group as (typeof ATTENTION_GROUPS)[number]);
+    if (rank === -1) continue;
+    entries.push({ id: session.id, rank });
+  }
+  // Stable sort preserves existing session order within each canonical attention group.
+  entries.sort((a, b) => a.rank - b.rank);
+  return entries.map((entry) => entry.id);
+}
+
+export function selectNextAttentionSessionId(
+  sessions: readonly SessionInfo[],
+  activeSessionId: string | null | undefined,
+): string | null {
+  const ordered = canonicalAttentionSessionIds(sessions);
+  if (ordered.length === 0) return null;
+  const currentIndex = activeSessionId ? ordered.indexOf(activeSessionId) : -1;
+  if (currentIndex === -1) return ordered[0];
+  return ordered[(currentIndex + 1) % ordered.length];
+}
 
 function countValue(count: number, status: ActionsSourceStatus): string {
   return String(status === "ready" ? count : status === "partial" ? `${count} known (partial)` : status);

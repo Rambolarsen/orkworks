@@ -57,6 +57,11 @@ export interface HotkeySettings {
   toggleDetailPanel: string;
   toggleTerminalPanel: string;
   toggleRecommendationsPanel: string;
+  openReview: string | null;
+  openChanges: string | null;
+  toggleActionsPanel: string | null;
+  nextAction: string | null;
+  jumpToNextAttentionSession: string | null;
   resetLayout: string | null;
   jumpToSession: string | null;
 }
@@ -67,7 +72,7 @@ export interface HotkeyDefinition {
   action: HotkeyAction;
   label: string;
   required: boolean;
-  menuAction: "new-session" | "focus" | "reset-layout" | "jump-to-session";
+  menuAction: "new-session" | "focus" | "reset-layout" | "jump-to-session" | "jump-to-next-attention-session";
   panelId?: string;
 }
 
@@ -107,6 +112,16 @@ export const HOTKEY_DEFINITIONS: HotkeyDefinition[] = [
     menuAction: "focus",
     panelId: "recommendations",
   },
+  { action: "openReview", label: "Review", required: false, menuAction: "focus", panelId: "review" },
+  { action: "openChanges", label: "Changes", required: false, menuAction: "focus", panelId: "changes" },
+  { action: "toggleActionsPanel", label: "Actions", required: false, menuAction: "focus", panelId: "actions" },
+  { action: "nextAction", label: "Next Action", required: false, menuAction: "focus", panelId: "next-action" },
+  {
+    action: "jumpToNextAttentionSession",
+    label: "Jump to Next Attention Session",
+    required: false,
+    menuAction: "jump-to-next-attention-session",
+  },
   { action: "resetLayout", label: "Reset Layout", required: false, menuAction: "reset-layout" },
   { action: "jumpToSession", label: "Jump to Session", required: false, menuAction: "jump-to-session" },
 ];
@@ -117,6 +132,11 @@ export const DEFAULT_HOTKEYS: HotkeySettings = {
   toggleDetailPanel: "CmdOrCtrl+Shift+D",
   toggleTerminalPanel: "CmdOrCtrl+Shift+T",
   toggleRecommendationsPanel: "CmdOrCtrl+Shift+R",
+  openReview: null,
+  openChanges: null,
+  toggleActionsPanel: null,
+  nextAction: null,
+  jumpToNextAttentionSession: null,
   resetLayout: null,
   jumpToSession: "CmdOrCtrl+P",
 };
@@ -574,6 +594,11 @@ export function normalizeHotkeys(value: unknown): HotkeySettings {
       source.toggleRecommendationsPanel,
       DEFAULT_HOTKEYS.toggleRecommendationsPanel,
     ),
+    openReview: optionalHotkeyOrNull(source.openReview),
+    openChanges: optionalHotkeyOrNull(source.openChanges),
+    toggleActionsPanel: optionalHotkeyOrNull(source.toggleActionsPanel),
+    nextAction: optionalHotkeyOrNull(source.nextAction),
+    jumpToNextAttentionSession: optionalHotkeyOrNull(source.jumpToNextAttentionSession),
     resetLayout: optionalHotkeyOrNull(source.resetLayout),
     jumpToSession: useJumpDefault ? jumpDefault : optionalHotkeyOrNull(savedJumpShortcut),
   };
@@ -807,6 +832,12 @@ export function validateHotkeys(hotkeys: HotkeySettings): HotkeyValidationResult
     }
 
     const key = canonicalAccelerator(trimmed);
+    const reservedError = reservedAcceleratorError(key);
+    if (reservedError) {
+      addError(errors, definition.action, reservedError);
+      continue;
+    }
+
     const duplicate = seen.get(key);
     if (duplicate) {
       addError(errors, definition.action, `Duplicate shortcut also used by ${duplicate.label}.`);
@@ -849,6 +880,11 @@ function hotkeysForSave(value: unknown): HotkeySettings {
     toggleDetailPanel: trimHotkeyForSave(source.toggleDetailPanel),
     toggleTerminalPanel: trimHotkeyForSave(source.toggleTerminalPanel),
     toggleRecommendationsPanel: trimHotkeyForSave(source.toggleRecommendationsPanel),
+    openReview: trimHotkeyForSave(source.openReview) || null,
+    openChanges: trimHotkeyForSave(source.openChanges) || null,
+    toggleActionsPanel: trimHotkeyForSave(source.toggleActionsPanel) || null,
+    nextAction: trimHotkeyForSave(source.nextAction) || null,
+    jumpToNextAttentionSession: trimHotkeyForSave(source.jumpToNextAttentionSession) || null,
     resetLayout: trimHotkeyForSave(source.resetLayout) || null,
     jumpToSession: trimHotkeyForSave(source.jumpToSession) || null,
   };
@@ -932,6 +968,57 @@ function canonicalAccelerator(accelerator: string): string {
   const key = parts.find((part) => !modifierNames.has(part)) ?? "";
 
   return [...modifiers, key].join("+").toLowerCase();
+}
+
+const RESERVED_OS_ACCELERATORS = new Set([
+  "commandorcontrol+c",
+  "commandorcontrol+v",
+  "commandorcontrol+x",
+  "commandorcontrol+a",
+  "commandorcontrol+z",
+  "commandorcontrol+shift+z",
+  "commandorcontrol+y",
+  "commandorcontrol+q",
+  "commandorcontrol+w",
+  "commandorcontrol+m",
+  "commandorcontrol+h",
+  "commandorcontrol+r",
+  "commandorcontrol+0",
+  "command+c",
+  "command+v",
+  "command+x",
+  "command+a",
+  "command+z",
+  "command+shift+z",
+  "command+q",
+  "command+w",
+  "command+m",
+  "command+h",
+  "command+r",
+  "command+0",
+]);
+
+const NATIVE_TERMINAL_ACCELERATORS = new Set([
+  "control+c",
+  "control+d",
+  "control+z",
+  "control+l",
+  "control+r",
+  "control+a",
+  "control+e",
+  "control+k",
+  "control+u",
+  "control+w",
+]);
+
+function reservedAcceleratorError(canonical: string): string | null {
+  if (RESERVED_OS_ACCELERATORS.has(canonical)) {
+    return "Shortcut is reserved by the OS or application menu.";
+  }
+  if (NATIVE_TERMINAL_ACCELERATORS.has(canonical)) {
+    return "Shortcut conflicts with a native terminal control chord.";
+  }
+  return null;
 }
 
 function isSupportedKey(key: string): boolean {

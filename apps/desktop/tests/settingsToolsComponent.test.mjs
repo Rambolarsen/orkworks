@@ -369,9 +369,21 @@ test("restoring equivalent hotkey defaults ignores property insertion order", as
   assert.deepEqual(view.calls, []);
 });
 
-for (const action of ["newSession", "toggleSessionsPanel", "toggleDetailPanel", "toggleTerminalPanel", "toggleRecommendationsPanel", "resetLayout"]) {
+for (const action of ["newSession", "toggleSessionsPanel", "toggleDetailPanel", "toggleTerminalPanel", "toggleRecommendationsPanel", "openReview", "openChanges", "toggleActionsPanel", "nextAction", "jumpToNextAttentionSession", "resetLayout"]) {
   test(`hotkey ${action} changes can be discarded and saved`, async (t) => {
-    const defaults = { newSession: "Ctrl+N", toggleSessionsPanel: "Ctrl+1", toggleDetailPanel: "Ctrl+2", toggleTerminalPanel: "Ctrl+3", toggleRecommendationsPanel: "Ctrl+5", resetLayout: null };
+    const defaults = {
+      newSession: "Ctrl+N",
+      toggleSessionsPanel: "Ctrl+1",
+      toggleDetailPanel: "Ctrl+2",
+      toggleTerminalPanel: "Ctrl+3",
+      toggleRecommendationsPanel: "Ctrl+5",
+      openReview: null,
+      openChanges: null,
+      toggleActionsPanel: null,
+      nextAction: null,
+      jumpToNextAttentionSession: null,
+      resetLayout: null,
+    };
     const saved = { ...defaults, [action]: "Ctrl+Shift+9" };
     const view = await fixture(t, { section: "hotkeys", settings: { hotkeys: saved, defaultHotkeys: defaults } });
     const button = (label) => nodes(view.render()).find((node) => node.type?.name === "Button" && text(node) === label);

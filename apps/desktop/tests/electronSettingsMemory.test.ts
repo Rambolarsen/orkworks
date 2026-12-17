@@ -1263,3 +1263,78 @@ test("a primary with canonical provider settings but missing required desktop fi
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("new optional triage and view shortcuts default to unset, preserve existing saved chords, and reject duplicates, reserved OS/Electron chords, and native terminal chords", () => {
+  const addedOptional = [
+    "openReview",
+    "openChanges",
+    "toggleActionsPanel",
+    "nextAction",
+    "jumpToNextAttentionSession",
+  ] as const;
+
+  for (const action of addedOptional) {
+    assert.equal(DEFAULT_HOTKEYS[action], null);
+  }
+
+  // Upgrade from a settings file lacking the 5 new keys preserves all existing chords intact.
+  const dir = mkdtempSync(join(tmpdir(), "orkworks-settings-upgrade-"));
+  try {
+    writeFileSync(settingsPath(dir), JSON.stringify({
+      version: 1,
+      hotkeys: {
+        newSession: "CmdOrCtrl+Alt+N",
+        toggleSessionsPanel: "CmdOrCtrl+Alt+S",
+        toggleDetailPanel: "CmdOrCtrl+Alt+D",
+        toggleTerminalPanel: "CmdOrCtrl+Alt+T",
+        toggleRecommendationsPanel: "CmdOrCtrl+Alt+R",
+        resetLayout: null,
+        jumpToSession: "CmdOrCtrl+P",
+      },
+    }));
+    const loaded = readSettings(dir);
+    assert.equal(loaded.hotkeys.newSession, "CmdOrCtrl+Alt+N");
+    assert.equal(loaded.hotkeys.jumpToSession, "CmdOrCtrl+P");
+    for (const action of addedOptional) {
+      assert.equal(loaded.hotkeys[action], null);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  // Valid custom assignments pass.
+  const valid = validateHotkeys({
+    ...DEFAULT_HOTKEYS,
+    openReview: "CmdOrCtrl+Shift+V",
+    openChanges: "CmdOrCtrl+Shift+G",
+    toggleActionsPanel: "CmdOrCtrl+Shift+A",
+    nextAction: "CmdOrCtrl+Shift+N",
+    jumpToNextAttentionSession: "CmdOrCtrl+Alt+J",
+  });
+  assert.deepEqual(valid, { ok: true, errors: {} });
+
+  // Duplicates among new and existing shortcuts are rejected.
+  const duplicate = validateHotkeys({
+    ...DEFAULT_HOTKEYS,
+    openReview: "CmdOrCtrl+Shift+G",
+    openChanges: "CmdOrCtrl+Shift+G",
+  });
+  assert.equal(duplicate.ok, false);
+  assert.match(duplicate.errors.openChanges?.[0] ?? "", /Duplicate shortcut/);
+
+  // Reserved OS/Electron chords and native terminal control chords are rejected.
+  const reserved = validateHotkeys({
+    ...DEFAULT_HOTKEYS,
+    openReview: "CmdOrCtrl+C",
+    openChanges: "CmdOrCtrl+Q",
+    toggleActionsPanel: "Control+C",
+    nextAction: "Ctrl+D",
+    jumpToNextAttentionSession: "CmdOrCtrl+R",
+  });
+  assert.equal(reserved.ok, false);
+  assert.match(reserved.errors.openReview?.[0] ?? "", /reserved/i);
+  assert.match(reserved.errors.openChanges?.[0] ?? "", /reserved/i);
+  assert.match(reserved.errors.toggleActionsPanel?.[0] ?? "", /terminal/i);
+  assert.match(reserved.errors.nextAction?.[0] ?? "", /terminal/i);
+  assert.match(reserved.errors.jumpToNextAttentionSession?.[0] ?? "", /reserved/i);
+});
