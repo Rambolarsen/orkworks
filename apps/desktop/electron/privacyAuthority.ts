@@ -2,6 +2,7 @@
 import { sidecarUrl, type SidecarFetchImpl } from "./sidecarClient.ts";
 
 export type PrivacyRevision = number[];
+export type ExecutionLocation = "local" | "external" | "unknown";
 export interface PrivacyGrantView {
   grantRevision: PrivacyRevision;
   workspace: string;
@@ -9,7 +10,7 @@ export interface PrivacyGrantView {
   provider: string;
   model: string;
   endpoint: string | null;
-  execution: "local" | "external" | "unknown";
+  execution: ExecutionLocation;
   context: "peon_terminal" | "session_observations" | "workflow" | "source_code";
   exclusions: string[];
   disclosureVersion: number;
@@ -68,7 +69,7 @@ export interface TaskmasterPurposeDisclosure {
   provider: string;
   model: string;
   endpoint: string | null;
-  execution: "local" | "external" | "unknown";
+  execution: ExecutionLocation;
   context: "session_observations" | "workflow" | "source_code";
   exclusions: string[];
   disclosureVersion: number;
@@ -119,7 +120,7 @@ export interface PeonDisclosurePreview {
   provider: string;
   model: string;
   endpoint: string | null;
-  execution: "local" | "external" | "unknown";
+  execution: ExecutionLocation;
   automatic: true;
   context: "peon_terminal";
   disclosureVersion: number;
@@ -135,7 +136,7 @@ export interface PeonDisclosureReview {
   provider: string;
   model: string;
   endpoint: string | null;
-  execution: "local" | "external" | "unknown";
+  execution: ExecutionLocation;
   automatic: true;
   context: "peon_terminal";
   disclosureVersion: number;
@@ -169,26 +170,38 @@ const pendingId = (value: unknown): value is string => typeof value === "string"
 const text = (value: unknown, limit: number): value is string => typeof value === "string" && value.length > 0 && Buffer.byteLength(value) <= limit && !/[\x00-\x1f\x7f-\x9f]/u.test(value);
 const oneOf = <T extends string>(value: unknown, options: readonly T[]): value is T => typeof value === "string" && options.includes(value as T);
 
-function mutation(raw: unknown): PrivacyAuthorityMutation {
-  if (record(raw)) {
-    if ((raw.action === "approvePeon" || raw.action === "approveTaskmasterManual" || raw.action === "approveTaskmasterBackground")
-      && exactKeys(raw, ["action", "expectedRevision", "reviewToken"])
-      && expectedRevision(raw.expectedRevision)
-      && bytes(raw.reviewToken, 32))
-      return { action: raw.action, expectedRevision: raw.expectedRevision && [...raw.expectedRevision], reviewToken: [...raw.reviewToken] };
-    if (raw.action === "revokeAll" && exactKeys(raw, ["action", "expectedRevision"]) && expectedRevision(raw.expectedRevision))
-      return { action: raw.action, expectedRevision: raw.expectedRevision && [...raw.expectedRevision] };
-    if (raw.action === "revokeGrant" && exactKeys(raw, ["action", "expectedRevision", "grantRevision"]) && expectedRevision(raw.expectedRevision) && revision(raw.grantRevision))
-      return { action: raw.action, expectedRevision: raw.expectedRevision && [...raw.expectedRevision], grantRevision: [...raw.grantRevision] };
-    if (raw.action === "recoverPending" && exactKeys(raw, ["action", "pendingId"]) && pendingId(raw.pendingId))
-      return { action: raw.action, pendingId: raw.pendingId };
-    if (raw.action === "recoverCorrupt" && exactKeys(raw, ["action", "recoveryToken"]) && bytes(raw.recoveryToken, 32))
-      return { action: raw.action, recoveryToken: [...raw.recoveryToken] };
+function parseApproveMutation(raw: Record<string, unknown>): PrivacyAuthorityMutation | null {
+  if (
+    (raw.action === "approvePeon" || raw.action === "approveTaskmasterManual" || raw.action === "approveTaskmasterBackground")
+    && exactKeys(raw, ["action", "expectedRevision", "reviewToken"])
+    && expectedRevision(raw.expectedRevision)
+    && bytes(raw.reviewToken, 32)
+  ) {
+    return { action: raw.action, expectedRevision: raw.expectedRevision && [...raw.expectedRevision], reviewToken: [...raw.reviewToken] };
   }
-  throw Error("Invalid privacy authority request");
+  return null;
 }
 
-function invalidResponse(label = "Invalid privacy authority response"): never { throw Error(label); }
+function mutation(raw: unknown): PrivacyAuthorityMutation {
+  if (!record(raw)) throw new Error("Invalid privacy authority request");
+  const approval = parseApproveMutation(raw);
+  if (approval) return approval;
+  if (raw.action === "revokeAll" && exactKeys(raw, ["action", "expectedRevision"]) && expectedRevision(raw.expectedRevision)) {
+    return { action: raw.action, expectedRevision: raw.expectedRevision && [...raw.expectedRevision] };
+  }
+  if (raw.action === "revokeGrant" && exactKeys(raw, ["action", "expectedRevision", "grantRevision"]) && expectedRevision(raw.expectedRevision) && revision(raw.grantRevision)) {
+    return { action: raw.action, expectedRevision: raw.expectedRevision && [...raw.expectedRevision], grantRevision: [...raw.grantRevision] };
+  }
+  if (raw.action === "recoverPending" && exactKeys(raw, ["action", "pendingId"]) && pendingId(raw.pendingId)) {
+    return { action: raw.action, pendingId: raw.pendingId };
+  }
+  if (raw.action === "recoverCorrupt" && exactKeys(raw, ["action", "recoveryToken"]) && bytes(raw.recoveryToken, 32)) {
+    return { action: raw.action, recoveryToken: [...raw.recoveryToken] };
+  }
+  throw new Error("Invalid privacy authority request");
+}
+
+function invalidResponse(label = "Invalid privacy authority response"): never { throw new Error(label); }
 const positiveInt = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 0xffffffff;
 const nonNegativeInt = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 0xffffffff;
 function canonicalOrigin(value: unknown): value is string {
@@ -232,6 +245,15 @@ function view(raw: unknown): PrivacyAuthorityView {
   return invalidResponse();
 }
 
+function parsePeonEndpoint(provider: string, rawEndpoint: unknown, invalidMessage: string): string | null {
+  if (provider === "ollama") {
+    if (!canonicalOrigin(rawEndpoint)) invalidResponse(invalidMessage);
+    return rawEndpoint;
+  }
+  if (rawEndpoint !== null) invalidResponse(invalidMessage);
+  return null;
+}
+
 function peonDisclosureFields<State extends "preview-only" | "review-ready">(
   raw: unknown,
   expectedState: State,
@@ -250,9 +272,7 @@ function peonDisclosureFields<State extends "preview-only" | "review-ready">(
     || !positiveInt(raw.disclosureVersion)
     || raw.terminalMayContainPrivateContent !== true
     || !record(raw.contextLimits)) invalidResponse(invalidMessage);
-  const endpoint: string | null = raw.provider === "ollama"
-    ? (canonicalOrigin(raw.endpoint) ? raw.endpoint : invalidResponse(invalidMessage))
-    : (raw.endpoint === null ? null : invalidResponse(invalidMessage));
+  const endpoint = parsePeonEndpoint(raw.provider, raw.endpoint, invalidMessage);
   const limits = raw.contextLimits;
   if (!positiveInt(limits.outputPrefixMaxScalars)
     || !positiveInt(limits.titleInstructionPrefixMaxScalars)
@@ -336,7 +356,120 @@ const TASKMASTER_CLI_LIMIT_KEYS = [
 
 function taskmasterReviewPurpose(raw: unknown): TaskmasterReviewPurpose {
   if (raw === "taskmaster_manual" || raw === "taskmaster_background") return raw;
-  throw Error("Invalid Taskmaster disclosure review request");
+  throw new Error("Invalid Taskmaster disclosure review request");
+}
+
+function assertOllamaRepoLimits(
+  limits: TaskmasterOllamaContextLimits,
+  context: TaskmasterPurposeDisclosure["context"],
+  expectedPurpose: TaskmasterReviewPurpose,
+  invalidMessage: string,
+): void {
+  if (context === "session_observations") {
+    const allZero = limits.repositoryFilesEnabled === false
+      && limits.maxFiles === 0 && limits.maxSingleFileBytes === 0
+      && limits.maxRangeBytes === 0 && limits.maxRanges === 0
+      && limits.maxTotalBytes === 0 && limits.maxDepth === 0
+      && limits.maxPaths === 0 && limits.maxCatalogPaths === 0
+      && limits.maxCatalogBytes === 0;
+    if (!allZero) invalidResponse(invalidMessage);
+    return;
+  }
+  const hasPositiveRepoLimits = limits.repositoryFilesEnabled === true
+    && positiveInt(limits.maxFiles) && positiveInt(limits.maxSingleFileBytes)
+    && positiveInt(limits.maxRangeBytes) && positiveInt(limits.maxRanges)
+    && positiveInt(limits.maxTotalBytes) && positiveInt(limits.maxDepth)
+    && positiveInt(limits.maxPaths);
+  if (!hasPositiveRepoLimits) invalidResponse(invalidMessage);
+  const catalogValid = expectedPurpose === "taskmaster_background"
+    ? limits.maxCatalogPaths === 0 && limits.maxCatalogBytes === 0
+    : positiveInt(limits.maxCatalogPaths) && positiveInt(limits.maxCatalogBytes);
+  if (!catalogValid) invalidResponse(invalidMessage);
+}
+
+function validateTaskmasterOllamaLimits(
+  rawEndpoint: unknown,
+  limits: Record<string, unknown>,
+  context: TaskmasterPurposeDisclosure["context"],
+  expectedPurpose: TaskmasterReviewPurpose,
+  invalidMessage: string,
+): { endpoint: string; limits: TaskmasterOllamaContextLimits } {
+  if (!canonicalOrigin(rawEndpoint) || !exactKeys(limits, TASKMASTER_OLLAMA_LIMIT_KEYS)) {
+    invalidResponse(invalidMessage);
+  }
+  if (!positiveInt(limits.maxWorkflowObservations)
+    || !positiveInt(limits.maxProposedRecommendations)
+    || limits.includesRollupSnapshots !== true
+    || !positiveInt(limits.maxRollupInputBytes)
+    || typeof limits.repositoryFilesEnabled !== "boolean"
+    || !nonNegativeInt(limits.maxFiles)
+    || !nonNegativeInt(limits.maxSingleFileBytes)
+    || !nonNegativeInt(limits.maxRangeBytes)
+    || !nonNegativeInt(limits.maxRanges)
+    || !nonNegativeInt(limits.maxTotalBytes)
+    || !nonNegativeInt(limits.maxDepth)
+    || !nonNegativeInt(limits.maxPaths)
+    || !nonNegativeInt(limits.maxCatalogPaths)
+    || !nonNegativeInt(limits.maxCatalogBytes)) invalidResponse(invalidMessage);
+  const validatedLimits: TaskmasterOllamaContextLimits = {
+    maxWorkflowObservations: limits.maxWorkflowObservations,
+    maxProposedRecommendations: limits.maxProposedRecommendations,
+    includesRollupSnapshots: limits.includesRollupSnapshots,
+    maxRollupInputBytes: limits.maxRollupInputBytes,
+    repositoryFilesEnabled: limits.repositoryFilesEnabled,
+    maxFiles: limits.maxFiles,
+    maxSingleFileBytes: limits.maxSingleFileBytes,
+    maxRangeBytes: limits.maxRangeBytes,
+    maxRanges: limits.maxRanges,
+    maxTotalBytes: limits.maxTotalBytes,
+    maxDepth: limits.maxDepth,
+    maxPaths: limits.maxPaths,
+    maxCatalogPaths: limits.maxCatalogPaths,
+    maxCatalogBytes: limits.maxCatalogBytes,
+  };
+  assertOllamaRepoLimits(validatedLimits, context, expectedPurpose, invalidMessage);
+  return { endpoint: rawEndpoint, limits: validatedLimits };
+}
+
+function validateTaskmasterCliLimits(
+  raw: { endpoint: unknown; context: string; exclusions: unknown[]; disclosureVersion: number },
+  limits: Record<string, unknown>,
+  expectedPurpose: TaskmasterReviewPurpose,
+  invalidMessage: string,
+): TaskmasterCliContextLimits {
+  if (raw.endpoint !== null
+    || raw.context !== "source_code"
+    || raw.exclusions.length !== 0
+    || raw.disclosureVersion < 2
+    || !exactKeys(limits, TASKMASTER_CLI_LIMIT_KEYS)
+    || limits.mode !== "cli_read_only"
+    || !(limits.reasoningEffort === null || text(limits.reasoningEffort, 64))
+    || !positiveInt(limits.maxWorkflowObservations)
+    || !positiveInt(limits.maxObservationDescriptionChars)
+    || !positiveInt(limits.maxObservationEvidenceChars)
+    || !positiveInt(limits.embeddedBrainPageBudgetBytes)
+    || !nonNegativeInt(limits.maxBackgroundRunsPerDay)
+    || !nonNegativeInt(limits.backgroundCooldownMinutes)
+    || limits.cliDirectReadOnlyRepositoryInspection !== true
+    || limits.sidecarFileCapsEnforced !== false) {
+    invalidResponse(invalidMessage);
+  }
+  const backgroundCadenceValid = expectedPurpose === "taskmaster_background"
+    ? positiveInt(limits.maxBackgroundRunsPerDay) && positiveInt(limits.backgroundCooldownMinutes)
+    : limits.maxBackgroundRunsPerDay === 0 && limits.backgroundCooldownMinutes === 0;
+  if (!backgroundCadenceValid) invalidResponse(invalidMessage);
+  return {
+    mode: limits.mode,
+    reasoningEffort: limits.reasoningEffort,
+    maxWorkflowObservations: limits.maxWorkflowObservations,
+    maxObservationDescriptionChars: limits.maxObservationDescriptionChars,
+    maxObservationEvidenceChars: limits.maxObservationEvidenceChars,
+    embeddedBrainPageBudgetBytes: limits.embeddedBrainPageBudgetBytes,
+    maxBackgroundRunsPerDay: limits.maxBackgroundRunsPerDay,
+    backgroundCooldownMinutes: limits.backgroundCooldownMinutes,
+    cliDirectReadOnlyRepositoryInspection: limits.cliDirectReadOnlyRepositoryInspection,
+    sidecarFileCapsEnforced: limits.sidecarFileCapsEnforced,
+  };
 }
 
 function taskmasterPurposeDisclosure(
@@ -365,97 +498,17 @@ function taskmasterPurposeDisclosure(
   let validatedLimits: TaskmasterContextLimits;
 
   if (raw.provider === "ollama") {
-    if (!canonicalOrigin(raw.endpoint) || !exactKeys(limits, TASKMASTER_OLLAMA_LIMIT_KEYS)) {
-      invalidResponse(invalidMessage);
-    }
-    validatedEndpoint = raw.endpoint;
-    if (!positiveInt(limits.maxWorkflowObservations)
-      || !positiveInt(limits.maxProposedRecommendations)
-      || limits.includesRollupSnapshots !== true
-      || !positiveInt(limits.maxRollupInputBytes)
-      || typeof limits.repositoryFilesEnabled !== "boolean"
-      || !nonNegativeInt(limits.maxFiles)
-      || !nonNegativeInt(limits.maxSingleFileBytes)
-      || !nonNegativeInt(limits.maxRangeBytes)
-      || !nonNegativeInt(limits.maxRanges)
-      || !nonNegativeInt(limits.maxTotalBytes)
-      || !nonNegativeInt(limits.maxDepth)
-      || !nonNegativeInt(limits.maxPaths)
-      || !nonNegativeInt(limits.maxCatalogPaths)
-      || !nonNegativeInt(limits.maxCatalogBytes)) invalidResponse(invalidMessage);
-    if (raw.context === "session_observations") {
-      if (limits.repositoryFilesEnabled !== false
-        || limits.maxFiles !== 0 || limits.maxSingleFileBytes !== 0
-        || limits.maxRangeBytes !== 0 || limits.maxRanges !== 0
-        || limits.maxTotalBytes !== 0 || limits.maxDepth !== 0
-        || limits.maxPaths !== 0 || limits.maxCatalogPaths !== 0
-        || limits.maxCatalogBytes !== 0) invalidResponse(invalidMessage);
-    } else {
-      if (limits.repositoryFilesEnabled !== true
-        || !positiveInt(limits.maxFiles) || !positiveInt(limits.maxSingleFileBytes)
-        || !positiveInt(limits.maxRangeBytes) || !positiveInt(limits.maxRanges)
-        || !positiveInt(limits.maxTotalBytes) || !positiveInt(limits.maxDepth)
-        || !positiveInt(limits.maxPaths)) invalidResponse(invalidMessage);
-      if (expectedPurpose === "taskmaster_background") {
-        if (limits.maxCatalogPaths !== 0 || limits.maxCatalogBytes !== 0) invalidResponse(invalidMessage);
-      } else if (!positiveInt(limits.maxCatalogPaths) || !positiveInt(limits.maxCatalogBytes)) {
-        invalidResponse(invalidMessage);
-      }
-    }
-    validatedLimits = {
-      maxWorkflowObservations: limits.maxWorkflowObservations,
-      maxProposedRecommendations: limits.maxProposedRecommendations,
-      includesRollupSnapshots: limits.includesRollupSnapshots,
-      maxRollupInputBytes: limits.maxRollupInputBytes,
-      repositoryFilesEnabled: limits.repositoryFilesEnabled,
-      maxFiles: limits.maxFiles,
-      maxSingleFileBytes: limits.maxSingleFileBytes,
-      maxRangeBytes: limits.maxRangeBytes,
-      maxRanges: limits.maxRanges,
-      maxTotalBytes: limits.maxTotalBytes,
-      maxDepth: limits.maxDepth,
-      maxPaths: limits.maxPaths,
-      maxCatalogPaths: limits.maxCatalogPaths,
-      maxCatalogBytes: limits.maxCatalogBytes,
-    };
+    const validated = validateTaskmasterOllamaLimits(raw.endpoint, limits, raw.context, expectedPurpose, invalidMessage);
+    validatedEndpoint = validated.endpoint;
+    validatedLimits = validated.limits;
   } else {
-    if (raw.endpoint !== null
-      || raw.context !== "source_code"
-      || raw.exclusions.length !== 0
-      || raw.disclosureVersion < 2
-      || !exactKeys(limits, TASKMASTER_CLI_LIMIT_KEYS)
-      || limits.mode !== "cli_read_only"
-      || !(limits.reasoningEffort === null || text(limits.reasoningEffort, 64))
-      || !positiveInt(limits.maxWorkflowObservations)
-      || !positiveInt(limits.maxObservationDescriptionChars)
-      || !positiveInt(limits.maxObservationEvidenceChars)
-      || !positiveInt(limits.embeddedBrainPageBudgetBytes)
-      || !nonNegativeInt(limits.maxBackgroundRunsPerDay)
-      || !nonNegativeInt(limits.backgroundCooldownMinutes)
-      || limits.cliDirectReadOnlyRepositoryInspection !== true
-      || limits.sidecarFileCapsEnforced !== false) {
-      invalidResponse(invalidMessage);
-    }
-    if (expectedPurpose === "taskmaster_background") {
-      if (!positiveInt(limits.maxBackgroundRunsPerDay) || !positiveInt(limits.backgroundCooldownMinutes)) {
-        invalidResponse(invalidMessage);
-      }
-    } else if (limits.maxBackgroundRunsPerDay !== 0 || limits.backgroundCooldownMinutes !== 0) {
-      invalidResponse(invalidMessage);
-    }
     validatedEndpoint = null;
-    validatedLimits = {
-      mode: limits.mode,
-      reasoningEffort: limits.reasoningEffort,
-      maxWorkflowObservations: limits.maxWorkflowObservations,
-      maxObservationDescriptionChars: limits.maxObservationDescriptionChars,
-      maxObservationEvidenceChars: limits.maxObservationEvidenceChars,
-      embeddedBrainPageBudgetBytes: limits.embeddedBrainPageBudgetBytes,
-      maxBackgroundRunsPerDay: limits.maxBackgroundRunsPerDay,
-      backgroundCooldownMinutes: limits.backgroundCooldownMinutes,
-      cliDirectReadOnlyRepositoryInspection: limits.cliDirectReadOnlyRepositoryInspection,
-      sidecarFileCapsEnforced: limits.sidecarFileCapsEnforced,
-    };
+    validatedLimits = validateTaskmasterCliLimits(
+      { endpoint: raw.endpoint, context: raw.context, exclusions: raw.exclusions, disclosureVersion: raw.disclosureVersion },
+      limits,
+      expectedPurpose,
+      invalidMessage,
+    );
   }
 
   return {
@@ -518,7 +571,12 @@ function taskmasterDisclosureReview(raw: unknown, expectedPurpose: TaskmasterRev
 
 function current(context: PrivacyContext): void {
   context.assertCurrent();
-  if (context.signal.aborted) throw Error("Sidecar changed; refresh stored provider authority");
+  if (context.signal.aborted) throw new Error("Sidecar changed; refresh stored provider authority");
+}
+function assertAvailable(context: PrivacyContext, unavailableMessage: string): void {
+  if (!Number.isInteger(context.port) || context.port < 1 || context.port > 65535 || !context.token) {
+    throw new Error(unavailableMessage);
+  }
 }
 async function readJsonBody(response: Response, context: PrivacyContext, failurePrefix: string, invalidMessage: string): Promise<unknown> {
   try {
@@ -529,7 +587,7 @@ async function readJsonBody(response: Response, context: PrivacyContext, failure
   }
   if (!response.ok) {
     await response.body?.cancel().catch(() => {});
-    throw Error(`${failurePrefix} (${response.status})`);
+    throw new Error(`${failurePrefix} (${response.status})`);
   }
   if (!response.body) return invalidResponse(invalidMessage);
   const reader = response.body.getReader();
@@ -541,7 +599,7 @@ async function readJsonBody(response: Response, context: PrivacyContext, failure
       const { done, value } = await reader.read();
       current(context);
       if (done) { complete = true; break; }
-      if (value.byteLength > MAX_RESPONSE - size) throw Error(`${failurePrefix} response too large`);
+      if (value.byteLength > MAX_RESPONSE - size) throw new Error(`${failurePrefix} response too large`);
       size += value.byteLength;
       chunks.push(value);
     }
@@ -556,7 +614,7 @@ type PreferenceRevocation = { action: "revokePeon"; expectedRevision: PrivacyRev
 
 async function request(context: PrivacyContext, payload: PrivacyAuthorityMutation | PreferenceRevocation | undefined, fetcher: SidecarFetchImpl): Promise<PrivacyAuthorityView> {
   current(context);
-  if (!Number.isInteger(context.port) || context.port < 1 || context.port > 65535 || !context.token) throw Error("Privacy authority unavailable");
+  assertAvailable(context, "Privacy authority unavailable");
   const response = await fetcher(sidecarUrl(context.port, "settings/privacy/authority"), {
     method: payload ? "POST" : "GET",
     headers: { "x-orkworks-open-plan-token": context.token, ...(payload ? { "Content-Type": "application/json" } : {}) },
@@ -570,7 +628,7 @@ async function request(context: PrivacyContext, payload: PrivacyAuthorityMutatio
 }
 async function requestPeonDisclosure(context: PrivacyContext, fetcher: SidecarFetchImpl): Promise<PeonDisclosurePreview> {
   current(context);
-  if (!Number.isInteger(context.port) || context.port < 1 || context.port > 65535 || !context.token) throw Error("Peon disclosure unavailable");
+  assertAvailable(context, "Peon disclosure unavailable");
   const response = await fetcher(sidecarUrl(context.port, "settings/privacy/peon-disclosure"), {
     method: "GET",
     headers: { "x-orkworks-open-plan-token": context.token },
@@ -582,7 +640,7 @@ async function requestPeonDisclosure(context: PrivacyContext, fetcher: SidecarFe
 }
 async function requestPeonDisclosureReview(context: PrivacyContext, fetcher: SidecarFetchImpl): Promise<PeonDisclosureReview> {
   current(context);
-  if (!Number.isInteger(context.port) || context.port < 1 || context.port > 65535 || !context.token) throw Error("Peon disclosure review unavailable");
+  assertAvailable(context, "Peon disclosure review unavailable");
   const response = await fetcher(sidecarUrl(context.port, "settings/privacy/peon-disclosure/review"), {
     method: "POST",
     headers: { "x-orkworks-open-plan-token": context.token, "Content-Type": "application/json" },
@@ -595,7 +653,7 @@ async function requestPeonDisclosureReview(context: PrivacyContext, fetcher: Sid
 }
 async function requestTaskmasterDisclosure(context: PrivacyContext, fetcher: SidecarFetchImpl): Promise<TaskmasterDisclosurePreview> {
   current(context);
-  if (!Number.isInteger(context.port) || context.port < 1 || context.port > 65535 || !context.token) throw Error("Taskmaster disclosure unavailable");
+  assertAvailable(context, "Taskmaster disclosure unavailable");
   const response = await fetcher(sidecarUrl(context.port, "settings/privacy/taskmaster-disclosure"), {
     method: "GET",
     headers: { "x-orkworks-open-plan-token": context.token },
@@ -611,7 +669,7 @@ async function requestTaskmasterDisclosureReview(
   fetcher: SidecarFetchImpl,
 ): Promise<TaskmasterDisclosureReview> {
   current(context);
-  if (!Number.isInteger(context.port) || context.port < 1 || context.port > 65535 || !context.token) throw Error("Taskmaster disclosure review unavailable");
+  assertAvailable(context, "Taskmaster disclosure review unavailable");
   const response = await fetcher(sidecarUrl(context.port, "settings/privacy/taskmaster-disclosure/review"), {
     method: "POST",
     headers: { "x-orkworks-open-plan-token": context.token, "Content-Type": "application/json" },
@@ -629,10 +687,10 @@ async function requestTaskmasterDisclosureReview(
 // Internal desktop preference transaction only, never accepted by renderer IPC.
 export async function revokePeonBeforePreferenceChange(context: PrivacyContext, fetcher: SidecarFetchImpl = fetch): Promise<void> {
   const observed = await request(context, undefined, fetcher);
-  if (observed.state !== "stored") throw Error("Peon authority requires recovery before changing provider preferences");
+  if (observed.state !== "stored") throw new Error("Peon authority requires recovery before changing provider preferences");
   const revoked = await request(context, { action: "revokePeon", expectedRevision: observed.revision }, fetcher);
   if (revoked.state !== "stored" || revoked.locallyDenied || revoked.grants.some(grant => grant.purpose === "peon")) {
-    throw Error("Peon authority could not be durably revoked");
+    throw new Error("Peon authority could not be durably revoked");
   }
 }
 
