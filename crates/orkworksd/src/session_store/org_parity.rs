@@ -135,7 +135,7 @@ pub(crate) struct FavoriteSummaryRow {
     pub(crate) created_at: String,
     pub(crate) stored_choice: SessionState,
     pub(crate) indexed_state: String,
-    pub(crate) organization_revision: u64,
+    pub(crate) organization_revision: String,
     pub(crate) favorited: bool,
     pub(crate) recency: i64,
     pub(crate) title: String,
@@ -265,6 +265,13 @@ fn verify_organization_table_shape(conn: &Connection) -> Result<()> {
         .map(|name| (*name).to_owned())
         .collect();
     if columns != expected {
+        return Err(StoreError::Unsupported);
+    }
+    let mut idx_stmt = conn.prepare("PRAGMA index_list(organization)")?;
+    let indexes: BTreeSet<String> = idx_stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<std::result::Result<BTreeSet<_>, _>>()?;
+    if !indexes.contains("organization_favorited") {
         return Err(StoreError::Unsupported);
     }
     Ok(())
@@ -1121,7 +1128,7 @@ impl SchemaV3ParityStore {
                 created_at,
                 stored_choice: org.state,
                 indexed_state,
-                organization_revision: org.revision,
+                organization_revision: org.revision.to_string(),
                 favorited: true,
                 recency,
                 title,
@@ -1258,6 +1265,19 @@ mod tests {
         }
         assert!(matches!(
             SchemaV3ParityStore::open(&mismatch_path, WORKSPACE),
+            Err(StoreError::Unsupported)
+        ));
+
+        // Dropping the required organization_favorited index is refused on open.
+        let no_idx_path = dir.path().join("no-idx.sqlite");
+        drop(SchemaV3ParityStore::create(&no_idx_path, WORKSPACE).unwrap());
+        {
+            let conn = Connection::open(&no_idx_path).unwrap();
+            conn.execute("DROP INDEX organization_favorited", [])
+                .unwrap();
+        }
+        assert!(matches!(
+            SchemaV3ParityStore::open(&no_idx_path, WORKSPACE),
             Err(StoreError::Unsupported)
         ));
     }
@@ -2401,7 +2421,7 @@ mod tests {
             })
             .unwrap();
 
-        // Invalid page limits are rejected.
+        // Invalid page limits and cursor IDs are rejected.
         assert!(matches!(
             store.list_favorites(0, None),
             Err(StoreError::Invalid(_))
@@ -2410,25 +2430,52 @@ mod tests {
             store.list_favorites(101, None),
             Err(StoreError::Invalid(_))
         ));
+        assert!(matches!(
+            store.list_favorites(10, Some((0, "../bad-id"))),
+            Err(StoreError::Invalid(_))
+        ));
 
-        // Page 1 (limit 2): returns fav-active, fav-closed with has_more=true.
+        // Seed an equal-recency tie-break favorite, a non-favorited org row, and a deleted favorite
+        // to verify exact (recency DESC, id DESC) ordering and exclusion rules.
+        for (id, status, last_act, favorite, mark_deleted) in [
+            ("fav-tie-a", "ended", "2026-01-04T00:00:00Z", true, false),
+            ("not-fav-org", "ended", "2026-01-06T00:00:00Z", false, false),
+            ("fav-deleted", "ended", "2026-01-07T00:00:00Z", true, true),
+        ] {
+            let mut doc = session_doc(id, CREATED, status);
+            doc["lastActivity"] = serde_json::json!(last_act);
+            store.insert_session(doc).unwrap();
+            store
+                .apply_organization_mutation(OrganizationMutation {
+                    id: id.into(),
+                    created_at: CREATED.into(),
+                    expected_revision: 0,
+                    now: CHANGED.into(),
+                    intent: OrganizationMutationIntent::SetFavorited {
+                        favorited: favorite,
+                    },
+                })
+                .unwrap();
+            if mark_deleted {
+                store
+                    .conn
+                    .execute("UPDATE sessions SET deleted=1 WHERE id=?1", [id])
+                    .unwrap();
+            }
+        }
+
+        // Page 1 (limit 2): fav-active (01-05), then equal-recency tie-break fav-tie-a > fav-closed (01-04).
         let p1 = store.list_favorites(2, None).unwrap();
         assert!(p1.has_more);
         assert_eq!(
             p1.rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
-            vec!["fav-active", "fav-closed"]
+            vec!["fav-active", "fav-tie-a"]
         );
         assert_eq!(p1.rows[0].indexed_state, "active");
+        assert_eq!(p1.rows[0].organization_revision, "1");
         assert_eq!(p1.rows[1].indexed_state, "closed");
 
-        // Serialized FavoriteSummaryRow must never expose raw custody fields (commonDir/managedHookFiles).
-        let serialized_wt_row = serde_json::to_string(&p1.rows[1]).unwrap();
-        assert!(serialized_wt_row.contains("/work/trees/fav-closed"));
-        assert!(!serialized_wt_row.contains("commonDir"));
-        assert!(!serialized_wt_row.contains("managedHookFiles"));
-        assert!(!serialized_wt_row.contains("secret-hash"));
-
-        // Page 2 using (recency, id) anchor: returns fav-arch with has_more=false.
+        // Page 2 using (recency, id) anchor: crosses equal-recency tie to fav-closed, then fav-arch.
         let last = p1.rows.last().unwrap();
         let p2 = store
             .list_favorites(2, Some((last.recency, last.id.as_str())))
@@ -2436,10 +2483,20 @@ mod tests {
         assert!(!p2.has_more);
         assert_eq!(
             p2.rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
-            vec!["fav-arch"]
+            vec!["fav-closed", "fav-arch"]
         );
-        assert_eq!(p2.rows[0].stored_choice, SessionState::Archived);
-        assert_eq!(p2.rows[0].indexed_state, "archived");
+        assert_eq!(p2.rows[0].indexed_state, "closed");
+        assert_eq!(p2.rows[0].organization_revision, "2");
+        assert_eq!(p2.rows[1].stored_choice, SessionState::Archived);
+        assert_eq!(p2.rows[1].indexed_state, "archived");
+
+        // Serialized FavoriteSummaryRow must encode revision as String and never expose raw custody fields.
+        let serialized_wt_row = serde_json::to_string(&p2.rows[0]).unwrap();
+        assert!(serialized_wt_row.contains("\"organizationRevision\":\"2\""));
+        assert!(serialized_wt_row.contains("/work/trees/fav-closed"));
+        assert!(!serialized_wt_row.contains("commonDir"));
+        assert!(!serialized_wt_row.contains("managedHookFiles"));
+        assert!(!serialized_wt_row.contains("secret-hash"));
 
         // Restore on non-archived and Archive on already-archived both fail with Conflict.
         assert!(matches!(
@@ -2489,7 +2546,7 @@ mod tests {
                 [],
             )
             .unwrap();
-        assert_eq!(store.list_favorites(10, None).unwrap().rows.len(), 3);
+        assert_eq!(store.list_favorites(10, None).unwrap().rows.len(), 4);
         let raw = Connection::open(&db_path).unwrap();
         raw.execute_batch(
             "PRAGMA foreign_keys = OFF;
