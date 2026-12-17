@@ -331,6 +331,27 @@ commands, if desired, require explicit settings scope approval.
 | Capacity / Recommendations | Open/focus respective inspector/page; repeating that active utility closes it and restores focus |
 | Reset Layout | Reset region widths, visibility and presentation defaults; no session lifecycle or workspace operation |
 
+### Amendment — customizable triage and view shortcuts (owner-approved 2026-12-17, [#3587](https://github.com/Rambolarsen/orkworks/issues/3587))
+
+To reduce round-trips without weakening the single-central-context invariant or
+two-step `Show next action` semantics, Settings → Keyboard Shortcuts scope is
+expanded with five optional customizable commands (subject to the same
+duplicate, reserved-chord, and native-terminal revalidation; existing saved
+chords remain intact):
+
+| Added command identity | Approved meaning |
+| --- | --- |
+| Review | Open/focus Review for the selected session when an artifact is available |
+| Changes | Open/focus Changes for the selected session |
+| Actions | Open/focus the workspace `Actions` inspector/page; repeating closes it and restores focus |
+| Next action | Trigger existing two-step `Show next action` inspection (never selects a terminal or approves a result) |
+| Jump to next attention session | Distinct, explicitly session-switching shortcut that selects and focuses the next live session in canonical attention order (`needs_you`, `blocked`, `failed`) with wrap-around, acknowledging only that explicitly selected session and emitting a brief status notice if none needs attention |
+
+Two-step `Show next action` and inspector inspection remain non-selecting.
+Workspace `Recommendations` also remains reachable from the sidebar and its
+shortcut whenever a workspace is open, even with no session or a generic shell
+selected.
+
 Use semantic buttons, landmarks, headings and a Sessions listbox. Sessions
 Up/Down retains existing explicit selection behavior; Enter focuses its
 terminal. In Workflow, arrows traverse the outline/disclosures, Enter inspects,

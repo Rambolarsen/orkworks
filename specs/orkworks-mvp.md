@@ -946,21 +946,43 @@ The first useful MVP should include:
   and an optional contextual inspector
 - **Jump to session** opens a transient, keyboard-first picker from a labeled
   action in the Sessions header, View > Jump to Session, or its saved
-  shortcut. It uses only sessions already shown in the current workspace's
-  Sessions list; it makes no new session or workspace query. With an empty
-  query, show recently selected sessions first using in-memory selection order
-  per workspace, pruned to the current list, then the list's existing order.
-  Filtering matches session title, branch, or worktree name from available list
-  data. Each result shows its coding tool and current attention status.
-  Missing branch or worktree data contributes no invented search text.
+  shortcut. It searches across **all loaded sessions in the current workspace**
+  (active, closed, and archived), regardless of the Sessions sidebar's active
+  `State` filter; it still makes no new session or workspace query. With an
+  empty query, show recently selected sessions first using in-memory selection
+  order per workspace, pruned to the loaded workspace list, then the existing
+  grouping/sort order. Filtering matches session title, branch, worktree name,
+  coding tool display name, and current attention or dirty-worktree status from
+  available loaded list data. Each result shows its coding tool, current
+  attention status, and an explicit lifecycle badge (`Closed`, `Archived`) when
+  non-active so the user sees session state before selecting. Missing branch,
+  worktree, coding tool, or status fields contribute no invented search text
+  (owner-approved amendment, 2026-12-17, [#3587](https://github.com/Rambolarsen/orkworks/issues/3587)).
 - Opening the picker, typing, and moving its highlight never select or
   acknowledge a session or change attention. Arrow keys move the highlight;
   Enter or a result click invokes the existing exact-session selection path.
-  Recheck that the ID still belongs to the displayed current-workspace list
-  before selection. A stopped session opens its existing Terminal/history
+  Recheck that the ID still belongs to the loaded current-workspace list before
+  selection. A stopped or archived session opens its existing Terminal/history
   without resuming. Escape closes the picker and restores the invoker's focus
   when available. A workspace switch closes it without selection. The picker
   does not become a persisted central destination or a second terminal.
+- **Triage and view customizable shortcuts** (owner-approved amendment,
+  2026-12-17, [#3587](https://github.com/Rambolarsen/orkworks/issues/3587)): in
+  addition to the existing shell shortcuts, Settings → Keyboard Shortcuts
+  exposes five optional, user-customizable commands—validated against
+  duplicates, reserved OS/Electron chords, and native terminal chords while
+  retaining existing saved chords:
+  - **Review** — open/focus Review for the selected session when an artifact is available.
+  - **Changes** — open/focus Changes for the selected session.
+  - **Actions** — open/focus (or close on repeat) the workspace `Actions` inspector/page.
+  - **Next action** — trigger the existing two-step `Show next action` inspection (revealing/focusing the next obligation in Workflow or `Actions` without selecting a terminal or approving a result).
+  - **Jump to next attention session** — a separate, explicitly session-switching shortcut (distinct from two-step `Show next action` and never auto-triggered) that selects and focuses the next live session in canonical attention order (`needs_you`, `blocked`, `failed`) with wrap-around, acknowledging only that explicitly selected session, and showing a brief status notice when no live session needs attention.
+- **Workspace Recommendations accessibility** (owner-approved amendment,
+  2026-12-17, [#3587](https://github.com/Rambolarsen/orkworks/issues/3587)):
+  because `Recommendations` is workspace-scoped, its sidebar navigation entry
+  and keyboard shortcut remain reachable whenever a workspace is open—even when
+  no session is selected or a generic shell session is selected—without
+  selecting or starting a session.
 - New session uses a transient composer in the main content pane with a large
   prompt and inline coding tool/model choices in a friendly introduction above it.
   Ordinary user-started sessions also offer optional Reasoning effort for verified
