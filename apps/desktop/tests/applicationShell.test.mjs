@@ -283,14 +283,15 @@ if (process.versions.electron) {
           const styleFor = label => {
             const button = [...actions.querySelectorAll('button')].find(control => control.textContent.trim() === label);
             const style = getComputedStyle(button);
-            return {fill: style.backgroundColor, border: style.borderTopColor, width: style.borderTopWidth};
+            return {fill: style.backgroundColor, label: style.color, border: style.borderTopColor, width: style.borderTopWidth};
           };
           return {view: styleFor('View config'), duplicate: styleFor('Duplicate')};
         })()`);
         const transparent = 'rgba(0, 0, 0, 0)';
-        assert.equal(toolActionPaint.view.fill, transparent, 'View config is outlined without a gray fill');
+        assert.equal(toolActionPaint.view.fill, 'rgb(33, 37, 46)', 'View config uses the secondary fill');
+        assert.equal(toolActionPaint.view.label, 'rgb(114, 183, 134)', 'View config uses Phosphor Dark Forest green');
+        assert.equal(toolActionPaint.view.border, toolActionPaint.view.label, 'View config border matches its label');
         assert.equal(toolActionPaint.view.width, '1px');
-        assert.notEqual(toolActionPaint.view.border, transparent);
         assert.equal(toolActionPaint.duplicate.fill, transparent, 'Duplicate uses a transparent text button');
         assert.equal(toolActionPaint.duplicate.border, transparent, 'Duplicate has no visible outline');
         await captureReplay('settings-button-styles');
