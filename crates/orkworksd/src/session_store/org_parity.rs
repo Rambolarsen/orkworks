@@ -46,10 +46,12 @@ CREATE TABLE sessions (
  state TEXT NOT NULL, harness TEXT NOT NULL, model TEXT NOT NULL,
  repository TEXT, branch TEXT, native_id TEXT, outcome TEXT,
  recency INTEGER NOT NULL, title TEXT NOT NULL, summary TEXT,
+ favorited INTEGER NOT NULL DEFAULT 0 CHECK(favorited IN (0,1)),
  deleted INTEGER NOT NULL DEFAULT 0 CHECK(deleted IN (0,1)), UNIQUE(id,created_at)
 ) STRICT;
 CREATE INDEX history_state ON sessions(deleted,state,recency DESC,id DESC);
 CREATE INDEX history_all ON sessions(deleted,recency DESC,id DESC);
+CREATE INDEX history_favorites ON sessions(deleted,favorited,recency DESC,id DESC);
 CREATE INDEX history_harness ON sessions(deleted,state,harness,recency DESC,id DESC);
 CREATE INDEX session_native ON sessions(harness,native_id);
 CREATE INDEX retention_candidates ON sessions(deleted,state,retention_at,id);
@@ -65,7 +67,6 @@ CREATE TABLE organization (
  managed_worktree TEXT CHECK(managed_worktree IS NULL OR json_valid(managed_worktree)),
  FOREIGN KEY(id,created_at) REFERENCES sessions(id,created_at) ON DELETE CASCADE
 ) STRICT;
-CREATE INDEX organization_favorited ON organization(favorited,id);
 CREATE VIRTUAL TABLE metadata_search USING fts5(id UNINDEXED,title,summary,repository,branch,native_id,tokenize='unicode61');
 CREATE TABLE deletion_jobs (
  id TEXT PRIMARY KEY, created_at TEXT NOT NULL, progress INTEGER NOT NULL CHECK(progress BETWEEN 0 AND 255),
@@ -255,6 +256,27 @@ fn choice_str(state: SessionState) -> Result<&'static str> {
     }
 }
 
+const FAVORITES_FIRST_PAGE_SQL: &str =
+    "SELECT s.id, s.created_at, s.state, s.recency, substr(s.title, 1, 192),
+            o.created_at, o.choice, o.revision, o.changed_at,
+            o.favorited, o.archived_at, o.restored_at, o.managed_worktree
+     FROM sessions s
+     LEFT JOIN organization o ON o.id = s.id
+     WHERE s.deleted = 0 AND s.favorited = 1
+     ORDER BY s.recency DESC, s.id DESC
+     LIMIT ?1";
+
+const FAVORITES_NEXT_PAGE_SQL: &str =
+    "SELECT s.id, s.created_at, s.state, s.recency, substr(s.title, 1, 192),
+            o.created_at, o.choice, o.revision, o.changed_at,
+            o.favorited, o.archived_at, o.restored_at, o.managed_worktree
+     FROM sessions s
+     LEFT JOIN organization o ON o.id = s.id
+     WHERE s.deleted = 0 AND s.favorited = 1
+       AND (s.recency, s.id) < (?1, ?2)
+     ORDER BY s.recency DESC, s.id DESC
+     LIMIT ?3";
+
 fn verify_organization_table_shape(conn: &Connection) -> Result<()> {
     let mut stmt = conn.prepare("PRAGMA table_info(organization)")?;
     let columns: BTreeSet<String> = stmt
@@ -267,11 +289,18 @@ fn verify_organization_table_shape(conn: &Connection) -> Result<()> {
     if columns != expected {
         return Err(StoreError::Unsupported);
     }
-    let mut idx_stmt = conn.prepare("PRAGMA index_list(organization)")?;
+    let mut sess_stmt = conn.prepare("PRAGMA table_info(sessions)")?;
+    let session_columns: BTreeSet<String> = sess_stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<std::result::Result<BTreeSet<_>, _>>()?;
+    if !session_columns.contains("favorited") {
+        return Err(StoreError::Unsupported);
+    }
+    let mut idx_stmt = conn.prepare("PRAGMA index_list(sessions)")?;
     let indexes: BTreeSet<String> = idx_stmt
         .query_map([], |row| row.get::<_, String>(1))?
         .collect::<std::result::Result<BTreeSet<_>, _>>()?;
-    if !indexes.contains("organization_favorited") {
+    if !indexes.contains("history_favorites") {
         return Err(StoreError::Unsupported);
     }
     Ok(())
@@ -623,8 +652,21 @@ impl SchemaV3ParityStore {
         )?;
         if record.state == SessionState::Archived {
             tx.execute(
-                "UPDATE sessions SET state='archived' WHERE id=?1 AND created_at=?2",
-                rusqlite::params![record.session_id, record.created_at],
+                "UPDATE sessions SET state='archived', favorited=?3 WHERE id=?1 AND created_at=?2",
+                rusqlite::params![
+                    record.session_id,
+                    record.created_at,
+                    i64::from(record.favorited)
+                ],
+            )?;
+        } else {
+            tx.execute(
+                "UPDATE sessions SET favorited=?3 WHERE id=?1 AND created_at=?2",
+                rusqlite::params![
+                    record.session_id,
+                    record.created_at,
+                    i64::from(record.favorited)
+                ],
             )?;
         }
         bump_generation(tx)?;
@@ -893,11 +935,12 @@ impl SchemaV3ParityStore {
             recorded_lifecycle
         };
         tx.execute(
-            "UPDATE sessions SET state=?3 WHERE id=?1 AND created_at=?2",
+            "UPDATE sessions SET state=?3, favorited=?4 WHERE id=?1 AND created_at=?2",
             rusqlite::params![
                 next_record.session_id,
                 next_record.created_at,
-                next_session_state
+                next_session_state,
+                i64::from(next_record.favorited),
             ],
         )?;
         bump_generation(&tx)?;
@@ -1005,27 +1048,18 @@ impl SchemaV3ParityStore {
             String,
             i64,
             String,
-            String,
-            String,
-            String,
-            String,
-            i64,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<i64>,
             Option<String>,
             Option<String>,
             Option<String>,
         );
         let raw_rows: Vec<JoinedFavoriteRow> = match after {
             None => {
-                let mut stmt = tx.prepare(
-                    "SELECT s.id, s.created_at, s.state, s.recency, substr(s.title, 1, 192),
-                            o.created_at, o.choice, o.revision, o.changed_at,
-                            o.favorited, o.archived_at, o.restored_at, o.managed_worktree
-                     FROM sessions s
-                     INNER JOIN organization o ON o.id = s.id
-                     WHERE s.deleted = 0 AND o.favorited = 1
-                     ORDER BY s.recency DESC, s.id DESC
-                     LIMIT ?1",
-                )?;
+                let mut stmt = tx.prepare(FAVORITES_FIRST_PAGE_SQL)?;
                 let mapped = stmt.query_map([fetch_limit], |r| {
                     Ok((
                         r.get(0)?,
@@ -1046,17 +1080,7 @@ impl SchemaV3ParityStore {
                 mapped.collect::<std::result::Result<Vec<_>, _>>()?
             }
             Some((after_recency, after_id)) => {
-                let mut stmt = tx.prepare(
-                    "SELECT s.id, s.created_at, s.state, s.recency, substr(s.title, 1, 192),
-                            o.created_at, o.choice, o.revision, o.changed_at,
-                            o.favorited, o.archived_at, o.restored_at, o.managed_worktree
-                     FROM sessions s
-                     INNER JOIN organization o ON o.id = s.id
-                     WHERE s.deleted = 0 AND o.favorited = 1
-                       AND (s.recency < ?1 OR (s.recency = ?1 AND s.id < ?2))
-                     ORDER BY s.recency DESC, s.id DESC
-                     LIMIT ?3",
-                )?;
+                let mut stmt = tx.prepare(FAVORITES_NEXT_PAGE_SQL)?;
                 let mapped = stmt.query_map(
                     rusqlite::params![after_recency, after_id, fetch_limit],
                     |r| {
@@ -1106,6 +1130,22 @@ impl SchemaV3ParityStore {
             ) {
                 return Err(StoreError::Corrupt);
             }
+            let (
+                Some(o_created_at),
+                Some(o_choice),
+                Some(o_revision),
+                Some(o_changed_at),
+                Some(o_favorited),
+            ) = (
+                o_created_at,
+                o_choice,
+                o_revision,
+                o_changed_at,
+                o_favorited,
+            )
+            else {
+                return Err(StoreError::Corrupt);
+            };
             let org = decode_raw_organization_row(
                 &id,
                 &created_at,
@@ -1268,13 +1308,12 @@ mod tests {
             Err(StoreError::Unsupported)
         ));
 
-        // Dropping the required organization_favorited index is refused on open.
+        // Dropping the required history_favorites index is refused on open.
         let no_idx_path = dir.path().join("no-idx.sqlite");
         drop(SchemaV3ParityStore::create(&no_idx_path, WORKSPACE).unwrap());
         {
             let conn = Connection::open(&no_idx_path).unwrap();
-            conn.execute("DROP INDEX organization_favorited", [])
-                .unwrap();
+            conn.execute("DROP INDEX history_favorites", []).unwrap();
         }
         assert!(matches!(
             SchemaV3ParityStore::open(&no_idx_path, WORKSPACE),
@@ -2490,6 +2529,54 @@ mod tests {
         assert_eq!(p2.rows[1].stored_choice, SessionState::Archived);
         assert_eq!(p2.rows[1].indexed_state, "archived");
 
+        // Prove bounded ordered access path for both first-page and cursor-page queries:
+        // must use history_favorites index with zero temp B-tree sorting.
+        for (label, sql, params_count) in [
+            ("first-page", FAVORITES_FIRST_PAGE_SQL, 1usize),
+            ("next-page", FAVORITES_NEXT_PAGE_SQL, 3usize),
+        ] {
+            let plan_sql = format!("EXPLAIN QUERY PLAN {sql}");
+            let mut stmt = store.conn.prepare(&plan_sql).unwrap();
+            let details: Vec<String> = if params_count == 1 {
+                stmt.query_map([10_i64], |r| r.get::<_, String>(3))
+                    .unwrap()
+                    .collect::<std::result::Result<Vec<_>, _>>()
+                    .unwrap()
+            } else {
+                stmt.query_map(rusqlite::params![1_000_i64, "fav-tie-a", 10_i64], |r| {
+                    r.get::<_, String>(3)
+                })
+                .unwrap()
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .unwrap()
+            };
+            let joined_plan = details.join(" | ");
+            assert!(
+                joined_plan.contains("history_favorites"),
+                "{label} plan must use history_favorites index: {joined_plan}"
+            );
+            assert!(
+                !joined_plan.contains("TEMP B-TREE"),
+                "{label} plan must not sort with a temp B-tree: {joined_plan}"
+            );
+            assert!(
+                !joined_plan.contains("SCAN "),
+                "{label} plan must not full-scan any table: {joined_plan}"
+            );
+        }
+
+        // Verify producer metadata upsert preserves sessions.favorited and updates ordering.
+        let mut updated_fav = session_doc("fav-arch", CREATED, "ended");
+        updated_fav["metadataRevision"] = serde_json::json!("2");
+        updated_fav["lastActivity"] = serde_json::json!("2026-01-09T00:00:00Z");
+        store.upsert_session_metadata(updated_fav).unwrap();
+        let after_upsert = store.list_favorites(2, None).unwrap();
+        assert_eq!(after_upsert.rows[0].id, "fav-arch");
+        let mut restore_order = session_doc("fav-arch", CREATED, "ended");
+        restore_order["metadataRevision"] = serde_json::json!("3");
+        restore_order["lastActivity"] = serde_json::json!("2026-01-03T00:00:00Z");
+        store.upsert_session_metadata(restore_order).unwrap();
+
         // Serialized FavoriteSummaryRow must encode revision as String and never expose raw custody fields.
         let serialized_wt_row = serde_json::to_string(&p2.rows[0]).unwrap();
         assert!(serialized_wt_row.contains("\"organizationRevision\":\"2\""));
@@ -2527,7 +2614,8 @@ mod tests {
         );
 
         // Tampering with a favorited row fails closed with Corrupt (never silently omitted),
-        // including both invalid revision and mismatched creation association.
+        // including invalid revision, mismatched creation association, sessions/org favorite drift,
+        // and missing organization row while sessions.favorited=1.
         store
             .conn
             .execute(
@@ -2547,6 +2635,41 @@ mod tests {
             )
             .unwrap();
         assert_eq!(store.list_favorites(10, None).unwrap().rows.len(), 4);
+
+        // Drift: sessions.favorited=1 while organization.favorited=0 must fail closed.
+        store
+            .conn
+            .execute(
+                "UPDATE organization SET favorited=0 WHERE id='fav-arch'",
+                [],
+            )
+            .unwrap();
+        assert!(matches!(
+            store.list_favorites(10, None),
+            Err(StoreError::Corrupt)
+        ));
+        store
+            .conn
+            .execute(
+                "UPDATE organization SET favorited=1 WHERE id='fav-arch'",
+                [],
+            )
+            .unwrap();
+
+        // Drift: sessions.favorited=1 while organization row is missing must fail closed.
+        store
+            .conn
+            .execute("UPDATE sessions SET favorited=1 WHERE id='unorg'", [])
+            .unwrap();
+        assert!(matches!(
+            store.list_favorites(10, None),
+            Err(StoreError::Corrupt)
+        ));
+        store
+            .conn
+            .execute("UPDATE sessions SET favorited=0 WHERE id='unorg'", [])
+            .unwrap();
+
         let raw = Connection::open(&db_path).unwrap();
         raw.execute_batch(
             "PRAGMA foreign_keys = OFF;
