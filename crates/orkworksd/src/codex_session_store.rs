@@ -295,7 +295,11 @@ pub(crate) fn probe_saved_session_at(path: &Path, native_session_id: &str) -> Sa
         Ok(meta) if meta.is_file() => {}
         Ok(_) => return SavedSessionProbe::Unavailable,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return SavedSessionProbe::Missing;
+            return if std::fs::symlink_metadata(path).is_ok() {
+                SavedSessionProbe::Unavailable
+            } else {
+                SavedSessionProbe::Missing
+            };
         }
         Err(_) => return SavedSessionProbe::Unavailable,
     }
@@ -684,6 +688,17 @@ mod tests {
             probe_saved_session_at(dir.path(), "native-saved"),
             SavedSessionProbe::Unavailable
         );
+
+        #[cfg(unix)]
+        {
+            let dangling = dir.path().join("dangling.sqlite");
+            std::os::unix::fs::symlink(dir.path().join("missing-target.sqlite"), &dangling)
+                .unwrap();
+            assert_eq!(
+                probe_saved_session_at(&dangling, "native-saved"),
+                SavedSessionProbe::Unavailable
+            );
+        }
     }
 
     #[test]

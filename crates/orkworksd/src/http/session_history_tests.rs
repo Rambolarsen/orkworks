@@ -788,6 +788,44 @@ async fn detail_reports_plan_and_replay_availability_without_blocking_missing_re
         "unavailable"
     );
 
+    // Relative worktree_root on a plan reference is unavailable, never missing.
+    let mut relative_anchor = crate::test_support::test_session_metadata(
+        "plan-relative-anchor",
+        "Relative anchor",
+        &repo_str,
+        "ended",
+        CREATED,
+        CREATED,
+    );
+    relative_anchor.harness = "codex".into();
+    relative_anchor.plan_path = Some(crate::metadata::PlanReference {
+        relative_path: "docs/superpowers/plans/missing.md".into(),
+        worktree_root: Some("relative/worktree".into()),
+        source: crate::metadata::PlanSource::HookReported,
+    });
+    relative_anchor.lifecycle = "dead".into();
+    relative_anchor.lifecycle_phase = "ended".into();
+    store
+        .create(serde_json::to_value(&relative_anchor).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        get_detail(&router, "plan-relative-anchor").await["availability"]["plan"],
+        "unavailable"
+    );
+
+    #[cfg(unix)]
+    {
+        let symlink_target = temp.path().join("outside-replay.terminal");
+        std::fs::write(&symlink_target, b"outside").unwrap();
+        let symlink_replay = events_dir.join("plan-replay.terminal");
+        std::os::unix::fs::symlink(&symlink_target, &symlink_replay).unwrap();
+        assert_eq!(
+            get_detail(&router, "plan-replay").await["availability"]["replay"],
+            "unavailable"
+        );
+    }
+
     // Session without a recorded plan reports plan as missing.
     let mut no_plan = crate::test_support::test_session_metadata(
         "plan-none",
@@ -941,6 +979,24 @@ async fn detail_reports_native_resume_availability_matrix() {
     std::fs::write(&codex_db, b"corrupt-db").unwrap();
     let codex_corrupt = get_detail(&router, "codex-closed").await;
     assert_eq!(codex_corrupt["availability"]["nativeResume"], "unavailable");
+
+    // Malformed non-blank native ID and ResumeState::Unavailable with saved ID -> unavailable.
+    let mut malformed_id = make_session("codex-bad-id", "codex", "ended", Some("bad\nid"));
+    malformed_id["resume"]["harnessSessionId"] = serde_json::json!("bad\nid");
+    store.create(malformed_id).await.unwrap();
+    assert_eq!(
+        get_detail(&router, "codex-bad-id").await["availability"]["nativeResume"],
+        "unavailable"
+    );
+
+    let mut unavailable_state =
+        make_session("claude-unavail", "claude-code", "ended", Some("saved-id"));
+    unavailable_state["resume"]["state"] = serde_json::json!("unavailable");
+    store.create(unavailable_state).await.unwrap();
+    assert_eq!(
+        get_detail(&router, "claude-unavail").await["availability"]["nativeResume"],
+        "unavailable"
+    );
 
     store.close().await.unwrap();
 }

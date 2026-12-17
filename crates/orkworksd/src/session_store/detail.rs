@@ -230,12 +230,19 @@ impl LocalDetailAvailabilityResolver {
         let Some(resume) = meta.resume.as_ref() else {
             return ResourceAvailability::Missing;
         };
-        if resume.state != ResumeState::Available {
-            return ResourceAvailability::Missing;
-        }
-        let Some(native_id) = valid_native_session_id(resume.harness_session_id.as_deref()) else {
+        let Some(raw_id) = resume
+            .harness_session_id
+            .as_deref()
+            .filter(|id| !id.trim().is_empty())
+        else {
             return ResourceAvailability::Missing;
         };
+        let Some(native_id) = valid_native_session_id(Some(raw_id)) else {
+            return ResourceAvailability::Unavailable;
+        };
+        if resume.state != ResumeState::Available {
+            return ResourceAvailability::Unavailable;
+        }
 
         let is_codex = harness.definition.id == "codex";
         if is_codex {
@@ -354,7 +361,11 @@ fn check_plan(workspace_root: &Path, plan_ref: Option<&PlanReference>) -> Resour
         return ResourceAvailability::Unavailable;
     }
     if let Some(worktree_root) = plan_ref.worktree_root.as_deref() {
-        if !crate::plan_handoff::is_supported_plan_path(relative) {
+        if worktree_root.is_empty()
+            || worktree_root.chars().any(char::is_control)
+            || !Path::new(worktree_root).is_absolute()
+            || !crate::plan_handoff::is_supported_plan_path(relative)
+        {
             return ResourceAvailability::Unavailable;
         }
         let anchor = Path::new(worktree_root);

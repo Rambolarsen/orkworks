@@ -352,6 +352,22 @@ test("a missing route, wrong detail, or oversized detail preserves selection as 
     Response.json({ ...detail("selected"), availability: { ...detail("selected").availability, nativeResume: "bogus_state" } }),
     Response.json({ ...detail("selected"), availability: { ...detail("selected").availability, currentBranch: 123 } }),
     Response.json({ ...detail("selected"), recorded: { branch: 42 } }),
+    Response.json({ ...detail("selected"), recorded: null }),
+    Response.json({
+      ...detail("selected"),
+      recorded: {
+        repository: null,
+        branch: null,
+        worktreeRoot: null,
+        harness: "codex",
+        model: "gpt-5",
+        summary: null,
+        outcome: null,
+        createdAt,
+        lastActivityAt: "",
+        nativeId: null,
+      },
+    }),
     Response.json({
       ...detail("selected"),
       document: { ...detail("selected").document, label: "x".repeat(2 * 1024 * 1024) },
