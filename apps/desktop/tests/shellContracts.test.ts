@@ -152,6 +152,30 @@ test("modals and dialogs share overlay tokens, interactive hover/focus states, a
   assert.match(source, /\.new-session-confirm:hover:not\(:disabled\)\s*\{[^}]*background:\s*var\(--accent-bg-hover\)/);
 });
 
+test("Settings content surfaces, shared inputs, and shell header controls maintain consistent polish", () => {
+  const source = readFileSync(new URL("../src/App.css", import.meta.url), "utf8");
+  const sectionCopy = source.match(/\.settings-section-copy\s*\{([^}]*)\}/)?.[1] ?? "";
+  const hotkeyList = source.match(/\.hotkey-list\s*\{([^}]*)\}/)?.[1] ?? "";
+  const retentionList = source.match(/\.retention-list\s*\{([^}]*)\}/)?.[1] ?? "";
+  const updatesDetails = source.match(/\.updates-details\s*\{([^}]*)\}/)?.[1] ?? "";
+  const providerCard = source.match(/\.provider-card\s*\{([^}]*)\}/)?.[1] ?? "";
+  const uiInput = source.match(/\.ui-input\s*\{([^}]*)\}/)?.[1] ?? "";
+  const providerSelect = source.match(/\.provider-model-select\s*\{([^}]*)\}/)?.[1] ?? "";
+
+  assert.match(sectionCopy, /line-height:\s*var\(--leading-normal\)/);
+  assert.match(sectionCopy, /max-width:\s*68ch/);
+  for (const block of [hotkeyList, retentionList, updatesDetails, providerCard]) {
+    assert.match(block, /background:\s*var\(--surface-2\)/);
+  }
+  assert.match(source, /\.settings-config-item-header:hover\s*\{[^}]*background:\s*var\(--surface-2\)/);
+  assert.match(source, /\.settings-config-custom-path-input:focus\s*\{[^}]*border-color:\s*var\(--accent-focus\)/);
+  assert.match(uiInput, /padding:\s*6px 10px/);
+  assert.match(providerSelect, /padding:\s*6px 10px/);
+  assert.match(source, /\.ui-input:hover:not\(:disabled\):not\(:focus\)\s*\{[^}]*border-color:\s*var\(--text-muted\)/);
+  assert.match(source, /\.ui-input:disabled\s*\{[^}]*cursor:\s*not-allowed/);
+  assert.match(source, /\.shell-region-header button:hover:not\(:disabled\):not\(\[aria-disabled="true"\]\)/);
+});
+
 test("SessionDetailPanel groups content into situation/actions/facts/provenance zones", () => {
   const source = readFileSync(new URL("../src/components/SessionDetailPanel.tsx", import.meta.url), "utf8");
 
