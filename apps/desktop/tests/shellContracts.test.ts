@@ -200,6 +200,32 @@ test("Session list, Session detail, and Recommendations panels keep consistent h
   assert.match(source, /\.recommendation-expand:disabled/);
 });
 
+test("Titlebar, Toast, ReviewPanel, and GitChangesPanel maintain consistent tokens and interactive states", () => {
+  const source = readFileSync(new URL("../src/App.css", import.meta.url), "utf8");
+  const titlebarSettings = source.match(/\.titlebar-settings-button\s*\{([^}]*)\}/)?.[1] ?? "";
+  const toastDismiss = source.match(/\.toast-dismiss\s*\{([^}]*)\}/)?.[1] ?? "";
+  const gitDisabled = source.match(/\.git-changes button:disabled\s*\{([^}]*)\}/)?.[1] ?? "";
+  const gitSelectedFile = source.match(/\.git-changes-files button\[aria-pressed=true\],\s*\.git-changes-files button\[aria-pressed=true\]:hover\s*\{([^}]*)\}/)?.[1] ?? "";
+
+  assert.match(titlebarSettings, /border:\s*1px solid var\(--border-default\)/);
+  assert.match(source, /\.titlebar-settings-button:hover:not\(:disabled\)/);
+  assert.match(source, /\.titlebar-open-button:hover:not\(:disabled\)/);
+
+  assert.match(toastDismiss, /display:\s*inline-flex/);
+  assert.match(toastDismiss, /width:\s*24px/);
+  assert.match(toastDismiss, /height:\s*24px/);
+  assert.match(source, /\.toast-dismiss:hover\s*\{[^}]*background:/);
+
+  assert.match(source, /\.git-changes button:hover:not\(:disabled\)/);
+  assert.match(gitDisabled, /cursor:\s*not-allowed/);
+  assert.match(gitSelectedFile, /color:\s*var\(--text-primary\)/);
+  assert.match(source, /\.git-changes :is\(select,\s*input\):focus\s*\{[^}]*border-color:\s*var\(--accent-focus\)/);
+  assert.match(source, /\.git-changes-mode button\[aria-pressed=true\],\s*\.git-changes-mode button\[aria-pressed=true\]:hover/);
+
+  assert.doesNotMatch(source, /\.review-actions button:disabled\s*\{[^}]*cursor:\s*default/);
+  assert.match(source, /\.review-actions \.review-step-switcher button\[aria-pressed="true"\],\s*\.review-actions \.review-step-switcher button\[aria-pressed="true"\]:hover/);
+});
+
 test("SessionDetailPanel groups content into situation/actions/facts/provenance zones", () => {
   const source = readFileSync(new URL("../src/components/SessionDetailPanel.tsx", import.meta.url), "utf8");
 

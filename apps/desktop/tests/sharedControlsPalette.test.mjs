@@ -44,6 +44,10 @@ if (process.versions.electron) {
         [".recommendations-tab--active", "hover"],
         [".recommendation-dismiss:disabled", "hover"],
         [".recommendation-expand:disabled", "hover"],
+        [".git-changes button[data-test='git-btn-disabled']", "hover"],
+        [".git-changes-mode button[aria-pressed='true']", "hover"],
+        [".review-actions .review-step-switcher button[aria-pressed='true']", "hover"],
+        [".review-actions button[data-test='review-btn-disabled']", "hover"],
       ]) {
         const { nodeId } = await win.webContents.debugger.sendCommand("DOM.querySelector", {
           nodeId: root.nodeId, selector,
@@ -88,6 +92,13 @@ if (process.versions.electron) {
             recommendationExpandDisabled: [colors.surface2, colors.textPrimary, colors.border],
             recommendationExpandDisabledState: ["0.5", "not-allowed"],
             recommendationsActiveTabHover: [colors.surfaceActive, colors.textPrimary, colors.accent],
+            titlebarSettings: [colors.surface2, colors.textPrimary, colors.border],
+            gitDisabledHover: [colors.surface2, colors.textSecondary, colors.border],
+            gitDisabledState: ["0.55", "not-allowed"],
+            gitModeActiveHover: [colors.surfaceActive, colors.textPrimary, colors.textPrimary],
+            reviewStepActiveHover: [colors.surfaceActive, colors.textPrimary, colors.textPrimary],
+            reviewDisabledHover: ["rgba(0, 0, 0, 0)", colors.textSecondary, "rgba(0, 0, 0, 0)"],
+            reviewDisabledState: ["0.55", "not-allowed"],
             healthy: colors.ok,
             off: colors.surface3,
             warning: colors.attention,
@@ -102,6 +113,7 @@ if (process.versions.electron) {
           assert.ok(contrasts.settingsCardSecondary >= 4.5, context + " Settings card secondary text contrast");
           assert.ok(contrasts.shellHeaderHover >= 4.5, context + " hovered shell header button contrast");
           assert.ok(contrasts.recommendationFix >= 4.5, context + " Fix with AI button contrast");
+          assert.ok(contrasts.titlebarSettings >= 4.5, context + " titlebar Settings button contrast");
           assert.deepEqual(states, {
             inputLabel: "Retention days",
             ghostName: "Dismiss",
@@ -248,6 +260,19 @@ if (process.versions.electron) {
                     style(".recommendation-expand:disabled").cursor,
                   ],
                   recommendationsActiveTabHover: paint(".recommendations-tab--active"),
+                  titlebarSettings: paint(".titlebar-settings-button"),
+                  gitDisabledHover: paint(".git-changes button[data-test='git-btn-disabled']"),
+                  gitDisabledState: [
+                    style(".git-changes button[data-test='git-btn-disabled']").opacity,
+                    style(".git-changes button[data-test='git-btn-disabled']").cursor,
+                  ],
+                  gitModeActiveHover: paint(".git-changes-mode button[aria-pressed='true']"),
+                  reviewStepActiveHover: paint(".review-actions .review-step-switcher button[aria-pressed='true']"),
+                  reviewDisabledHover: paint(".review-actions button[data-test='review-btn-disabled']"),
+                  reviewDisabledState: [
+                    style(".review-actions button[data-test='review-btn-disabled']").opacity,
+                    style(".review-actions button[data-test='review-btn-disabled']").cursor,
+                  ],
                   healthy: style(".ui-toggle--healthy").backgroundColor,
                   off: style(".ui-toggle--off").backgroundColor,
                   warning: style(".ui-toggle--needs-you").backgroundColor,
@@ -262,6 +287,7 @@ if (process.versions.electron) {
                   settingsCardSecondary: contrast(style(".hotkey-list").backgroundColor, color("text-secondary")),
                   shellHeaderHover: contrast(...paint(".shell-region-header button[data-test='shell-btn-hover']").slice(0, 2)),
                   recommendationFix: contrast(...paint(".recommendation-fix").slice(0, 2)),
+                  titlebarSettings: contrast(...paint(".titlebar-settings-button").slice(0, 2)),
                 },
                 states: {
                   inputLabel: document.querySelector(".ui-input").labels[0].textContent,
@@ -304,6 +330,19 @@ if (process.versions.electron) {
                   <button type="button" className="recommendation-dismiss" disabled>Dismiss</button>
                   <button type="button" className="recommendation-expand" disabled>Details</button>
                 </article>
+              </div>
+              <button type="button" className="titlebar-settings-button">Settings</button>
+              <div className="git-changes">
+                <button type="button" data-test="git-btn-disabled" disabled>Refresh</button>
+                <div className="git-changes-mode">
+                  <button type="button" aria-pressed="true">Unified</button>
+                </div>
+              </div>
+              <div className="review-actions">
+                <div className="review-step-switcher">
+                  <button type="button" aria-pressed="true">Plan</button>
+                </div>
+                <button type="button" data-test="review-btn-disabled" disabled>Copy</button>
               </div>
               <Button variant="ghost" ariaLabel="Dismiss">×</Button>
               <Button disabled>Unavailable</Button>
