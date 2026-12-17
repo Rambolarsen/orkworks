@@ -4512,7 +4512,8 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .git-changes button:disabled { opacity: .55; cursor: not-allowed; }
 .git-changes :is(select, input):hover:not(:disabled):not(:focus) { border-color: var(--text-muted); }
 .git-changes :is(select, input):focus { border-color: var(--accent-focus); }
-.git-changes p { font-size: var(--text-sm); line-height: 1.6; color: var(--text-muted); }
+.git-changes p, .git-changes output { font-size: var(--text-sm); line-height: 1.6; color: var(--text-muted); }
+.git-changes output { display: block; }
 .git-changes-header { padding: 18px 22px 14px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex: 0 0 auto; }
 .git-changes-header h2 { margin: 0 0 7px; font-size: var(--text-2xl); color: var(--text-primary); }
 .git-changes-branch { display: flex; align-items: center; gap: 7px; font-family: var(--font-mono); }
@@ -4529,7 +4530,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .git-changes-details dl { display: grid; grid-template-columns: 80px minmax(0,1fr); gap: 8px 16px; padding-top: 14px; line-height: 1.6; }
 .git-changes-details dd { color: var(--text-secondary); }
 .git-changes-status { flex: 0 0 auto; }
-.git-changes-status p { padding: 8px 22px; background: var(--state-info-bg); color: var(--text-secondary); border-top: 1px solid var(--border-subtle); }
+.git-changes-status p, .git-changes-status output { padding: 8px 22px; background: var(--state-info-bg); color: var(--text-secondary); border-top: 1px solid var(--border-subtle); }
 .git-changes-status p[role=alert] { background: var(--state-error-bg); }
 .git-changes-browser { display: grid; grid-template-columns: clamp(220px, 28%, 320px) minmax(0,1fr); flex: 1 1 300px; min-height: 180px; border-top: 1px solid var(--border-default); overflow: hidden; }
 .git-changes-file-list { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-right: 1px solid var(--border-default); }
@@ -4553,16 +4554,16 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .git-changes-file-header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 18px; border-bottom: 1px solid var(--border-default); flex: 0 0 auto; }
 .git-changes-file-header > div:first-child { flex: 1; min-width: 100px; }
 .git-changes-file-header p { font-size: var(--text-xs); margin-top: 4px; }
-.git-changes-step { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border: 1px solid var(--border-default); border-radius: var(--radius-sm); }
+.git-changes-step { display: inline-flex; align-items: center; gap: 2px; padding: 2px; min-inline-size: 0; border: 1px solid var(--border-default); border-radius: var(--radius-sm); }
 .git-changes-step button { display: inline-flex; align-items: center; justify-content: center; padding: 5px 6px; border: 0; background: transparent; color: var(--text-secondary); cursor: pointer; }
 .git-changes-step button:hover:not(:disabled) { background: var(--surface-3); color: var(--text-primary); }
 .git-changes-step button:disabled, .git-changes-step button:disabled:hover { opacity: 0.4; background: transparent; color: var(--text-secondary); cursor: not-allowed; }
 .git-changes-step-count { padding: 0 6px; font-size: var(--text-xs); color: var(--text-secondary); font-variant-numeric: tabular-nums; }
-.git-changes-mode { display: inline-flex; padding: 2px; border: 1px solid var(--border-default); border-radius: var(--radius-sm); }
+.git-changes-mode { display: inline-flex; padding: 2px; min-inline-size: 0; border: 1px solid var(--border-default); border-radius: var(--radius-sm); }
 .git-changes-mode button { padding: 5px 8px; border: 0; background: transparent; font-size: var(--text-xs); }
 .git-changes-mode button[aria-pressed=true], .git-changes-mode button[aria-pressed=true]:hover { background: var(--surface-active); color: var(--text-primary); }
 .git-changes-file-content { flex: 1; min-height: 0; min-width: 0; overflow: auto; }
-.git-changes-file-content > p, .git-changes-file > p, .git-changes-file-list > p { padding: 14px; }
+.git-changes-file-content > p, .git-changes-file-content > output, .git-changes-file > p, .git-changes-file-list > p, .git-changes-file-list > output { padding: 14px; }
 .git-changes-patch { font: var(--text-sm)/25px var(--font-mono); min-width: 100%; width: max-content; color: var(--text-secondary); tab-size: 4; }
 .git-changes-patch:focus-visible { outline-offset: -2px; }
 .git-diff-line { display: grid; grid-template-columns: 44px 44px 24px minmax(max-content,1fr); }
