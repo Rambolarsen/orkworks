@@ -9,7 +9,7 @@ workflow_status: approved
 
 # Readiness assessment followed by a grounded workflow suggestion
 
-- Status: accepted; owner approved the concrete design and implementation on 2026-10-27
+- Status: accepted; owner approved the concrete design and implementation on 2026-10-27 (active Brain analysis UX superseded on 2026-12-06 by [ADR 0133](0133-simplified-read-only-brain-analysis.md))
 - Tracking: [#1091](https://github.com/Rambolarsen/orkworks/issues/1091)
 - Concrete design/checks: [readiness suggestions plan](../superpowers/plans/2026-10-26-readiness-suggestions.md)
 

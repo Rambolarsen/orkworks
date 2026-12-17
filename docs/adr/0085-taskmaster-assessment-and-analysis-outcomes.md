@@ -8,7 +8,7 @@ status: stable
 
 # Taskmaster assessment reports and explicit analysis outcomes
 
-- Status: accepted; owner approved the written protocol and linked specification on 2026-10-17
+- Status: accepted; owner approved the written protocol and linked specification on 2026-10-17 (active Brain analysis UX superseded on 2026-12-06 by [ADR 0133](0133-simplified-read-only-brain-analysis.md))
 - Deciders: repository owner
 - Date: 2026-10-17
 - Tracking: [#769](https://github.com/Rambolarsen/orkworks/issues/769), [#909](https://github.com/Rambolarsen/orkworks/issues/909)
