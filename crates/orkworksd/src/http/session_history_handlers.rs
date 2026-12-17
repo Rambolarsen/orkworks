@@ -1,18 +1,21 @@
 //! History and detail reads from a store already selected by the workspace owner.
 //! Mounting these routes belongs to the negotiated storage cutover.
 
+use crate::metadata::session_transactions::RevisionedSession;
 use crate::session_archive::is_valid_session_id;
 use crate::session_store::{
-    Cursor, HistoryQuery, SessionStore, StoreError, HISTORY_PAGE_MAX_BYTES,
+    Cursor, DetailAvailability, DetailAvailabilityInput, DetailAvailabilityResolver, HistoryQuery,
+    RecordedFacts, SessionStore, StoreError, HISTORY_PAGE_MAX_BYTES,
 };
 use axum::{
-    extract::{Path, Query, State},
+    extract::{FromRef, Path, Query, State},
     http::{header::CONTENT_TYPE, StatusCode, Uri},
     response::{IntoResponse, Response},
     Json,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 const MAX_QUERY_BYTES: usize = 48 * 1024; // Three 4 KiB filters plus an escaped cursor and search text.
@@ -102,14 +105,27 @@ pub(crate) async fn list_history(State(store): State<Arc<SessionStore>>, uri: Ur
 #[derive(Serialize)]
 struct SessionDetail {
     document: Value,
+    recorded: RecordedFacts,
     organization: DetailOrganization,
-    availability: Value,
+    availability: DetailAvailability,
 }
 
 #[derive(Serialize)]
 struct DetailOrganization {
     state: String,
     revision: String,
+}
+
+#[derive(Clone)]
+pub(crate) struct DetailHandlerState {
+    pub(crate) store: Arc<SessionStore>,
+    pub(crate) resolver: Arc<dyn DetailAvailabilityResolver>,
+}
+
+impl FromRef<DetailHandlerState> for Arc<SessionStore> {
+    fn from_ref(state: &DetailHandlerState) -> Self {
+        Arc::clone(&state.store)
+    }
 }
 
 pub(crate) enum DetailError {
@@ -143,6 +159,14 @@ impl IntoResponse for DetailError {
     }
 }
 
+fn encode_detail(detail: SessionDetail) -> Result<Response, DetailError> {
+    let bytes = serde_json::to_vec(&detail).map_err(|_| DetailError::Unavailable)?;
+    if bytes.len() > MAX_DETAIL_BYTES {
+        return Err(DetailError::TooLarge);
+    }
+    Ok(([(CONTENT_TYPE, "application/json")], bytes).into_response())
+}
+
 pub(crate) async fn get_session_detail(
     State(store): State<Arc<SessionStore>>,
     Path(id): Path<String>,
@@ -154,24 +178,53 @@ pub(crate) async fn get_session_detail(
         .organization_state(id)
         .await?
         .ok_or(DetailError::NotFound)?;
-    let detail = SessionDetail {
+    let parsed: RevisionedSession =
+        serde_json::from_value(record.document.clone()).map_err(|_| DetailError::Unavailable)?;
+    encode_detail(SessionDetail {
         document: record.document,
+        recorded: RecordedFacts::from_metadata(&parsed.metadata),
         organization: DetailOrganization {
             state: record.state,
             revision: record.organization_revision,
         },
-        // Stored references are historical evidence. Resource validation belongs
-        // to the selected-resource owners when the negotiated route is mounted.
-        availability: serde_json::json!({
-            "worktree": "not_checked",
-            "plan": "not_checked",
-            "replay": "not_checked",
-            "nativeResume": "not_checked",
-        }),
-    };
-    let bytes = serde_json::to_vec(&detail).map_err(|_| DetailError::Unavailable)?;
-    if bytes.len() > MAX_DETAIL_BYTES {
-        return Err(DetailError::TooLarge);
+        availability: DetailAvailability::not_checked(),
+    })
+}
+
+pub(crate) async fn get_session_detail_with_availability(
+    State(state): State<DetailHandlerState>,
+    Path(id): Path<String>,
+) -> Result<Response, DetailError> {
+    if !is_valid_session_id(&id) {
+        return Err(DetailError::InvalidId);
     }
-    Ok(([(CONTENT_TYPE, "application/json")], bytes).into_response())
+    let record = state
+        .store
+        .organization_state(id)
+        .await?
+        .ok_or(DetailError::NotFound)?;
+    let parsed: RevisionedSession =
+        serde_json::from_value(record.document.clone()).map_err(|_| DetailError::Unavailable)?;
+    let recorded = RecordedFacts::from_metadata(&parsed.metadata);
+    let (metadata_root, workspace_root) = state.store.location();
+    let input = DetailAvailabilityInput {
+        metadata: parsed.metadata,
+        organization_state: record.state.clone(),
+        metadata_root: metadata_root.to_path_buf(),
+        workspace_root: PathBuf::from(workspace_root),
+        managed_worktree_removed: None,
+    };
+    let resolver = Arc::clone(&state.resolver);
+    let availability = tokio::task::spawn_blocking(move || resolver.resolve(&input))
+        .await
+        .map_err(|_| DetailError::Unavailable)?;
+    encode_detail(SessionDetail {
+        document: record.document,
+        recorded,
+        organization: DetailOrganization {
+            state: record.state,
+            revision: record.organization_revision,
+        },
+        availability,
+    })
 }

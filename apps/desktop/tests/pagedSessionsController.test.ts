@@ -349,7 +349,40 @@ test("a missing route, wrong detail, or oversized detail preserves selection as 
   for (const response of [
     new Response("Page not found", { status: 404 }),
     Response.json(detail("another-id")),
-    Response.json({ ...detail("selected"), availability: { ...detail("selected").availability, nativeResume: "available" } }),
+    Response.json({ ...detail("selected"), availability: { ...detail("selected").availability, nativeResume: "bogus_state" } }),
+    Response.json({ ...detail("selected"), availability: { ...detail("selected").availability, currentBranch: 123 } }),
+    Response.json({ ...detail("selected"), recorded: { branch: 42 } }),
+    Response.json({ ...detail("selected"), recorded: null }),
+    Response.json({
+      ...detail("selected"),
+      recorded: {
+        repository: null,
+        branch: null,
+        worktreeRoot: null,
+        harness: "codex",
+        model: "gpt-5",
+        summary: null,
+        outcome: null,
+        createdAt: "",
+        lastActivityAt: "",
+        nativeId: null,
+      },
+    }),
+    Response.json({
+      ...detail("selected"),
+      recorded: {
+        repository: null,
+        branch: null,
+        worktreeRoot: null,
+        harness: "codex",
+        model: "gpt-5",
+        summary: null,
+        outcome: null,
+        createdAt,
+        lastActivityAt: 123,
+        nativeId: null,
+      },
+    }),
     Response.json({
       ...detail("selected"),
       document: { ...detail("selected").document, label: "x".repeat(2 * 1024 * 1024) },
@@ -1202,4 +1235,69 @@ test("synchronous dispose inside onChange or onTerminalDispose prevents executor
   disposeOnPendingResume = true;
   await controllerC.runResumeSession({ id: "resume-c", createdAt });
   assert.equal(resumeCalls, 0);
+});
+
+test("selected detail preserves recorded historical facts separately from current resource availability", async () => {
+  const f = harness();
+  const controller = f.start()!;
+  const selecting = controller.selectSession({ id: "historical-detail", createdAt });
+  f.reads[0].settle(Response.json({
+    ...detail("historical-detail"),
+    recorded: {
+      repository: "/fixture/repo",
+      branch: "recorded-branch",
+      worktreeRoot: "/fixture/repo",
+      harness: "codex",
+      model: "gpt-5",
+      summary: "Completed summary",
+      outcome: "ended",
+      createdAt,
+      lastActivityAt: "2026-01-01T00:05:00Z",
+      nativeId: "codex-native-123",
+    },
+    availability: {
+      worktree: "available",
+      plan: "missing",
+      replay: "unavailable",
+      nativeResume: "unsupported",
+      currentBranch: "current-branch",
+    },
+  }));
+  await selecting;
+  const selection = f.latest().selection;
+  assert.equal(selection?.status, "ready");
+  if (selection?.status === "ready") {
+    assert.equal(selection.detail.recorded?.branch, "recorded-branch");
+    assert.equal(selection.detail.recorded?.nativeId, "codex-native-123");
+    assert.equal(selection.detail.availability.worktree, "available");
+    assert.equal(selection.detail.availability.plan, "missing");
+    assert.equal(selection.detail.availability.replay, "unavailable");
+    assert.equal(selection.detail.availability.nativeResume, "unsupported");
+    assert.equal(selection.detail.availability.currentBranch, "current-branch");
+  }
+
+  // An empty recorded lastActivityAt string is valid in canonical storage and must remain readable.
+  const emptyActivity = controller.selectSession({ id: "empty-activity", createdAt });
+  f.reads[1].settle(Response.json({
+    ...detail("empty-activity"),
+    recorded: {
+      repository: null,
+      branch: null,
+      worktreeRoot: null,
+      harness: "codex",
+      model: "",
+      summary: null,
+      outcome: null,
+      createdAt,
+      lastActivityAt: "",
+      nativeId: null,
+    },
+  }));
+  await emptyActivity;
+  const emptySelection = f.latest().selection;
+  assert.equal(emptySelection?.status, "ready");
+  if (emptySelection?.status === "ready") {
+    assert.equal(emptySelection.detail.recorded?.lastActivityAt, "");
+  }
+  controller.dispose();
 });

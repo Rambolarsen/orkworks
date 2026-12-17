@@ -134,10 +134,68 @@ export function decodeHistoryPage(input: unknown): HistoryPage {
   return { rows: entries, cursor: page.cursor, hasMore: page.hasMore, generation: page.generation };
 }
 
+export type ResourceAvailability =
+  | "available"
+  | "missing"
+  | "unavailable"
+  | "unsupported"
+  | "not_checked";
+
+export interface RecordedFacts {
+  repository: string | null;
+  branch: string | null;
+  worktreeRoot: string | null;
+  harness: string;
+  model: string;
+  summary: string | null;
+  outcome: string | null;
+  createdAt: string;
+  lastActivityAt: string;
+  nativeId: string | null;
+}
+
+export interface DetailAvailability {
+  worktree: ResourceAvailability;
+  plan: ResourceAvailability;
+  replay: ResourceAvailability;
+  nativeResume: ResourceAvailability;
+  currentBranch?: string | null;
+}
+
 export interface SessionDetail {
   document: Readonly<Record<string, unknown>> & { id: string; createdAt: string; metadataRevision: string };
+  recorded?: RecordedFacts;
   organization: { state: SessionSummary["state"]; revision: string };
-  availability: { worktree: "not_checked"; plan: "not_checked"; replay: "not_checked"; nativeResume: "not_checked" };
+  availability: DetailAvailability;
+}
+
+const resourceAvailability = (value: unknown): value is ResourceAvailability =>
+  value === "available"
+  || value === "missing"
+  || value === "unavailable"
+  || value === "unsupported"
+  || value === "not_checked";
+
+function decodeRecordedFacts(input: unknown): RecordedFacts {
+  const facts = record(input);
+  if (!nullableString(facts.repository) || !nullableString(facts.branch)
+    || !nullableString(facts.worktreeRoot) || typeof facts.harness !== "string"
+    || typeof facts.model !== "string" || !nullableString(facts.summary)
+    || !nullableString(facts.outcome) || typeof facts.createdAt !== "string" || !facts.createdAt
+    || typeof facts.lastActivityAt !== "string"
+    || !nullableString(facts.nativeId)) return invalid();
+  return {
+    repository: facts.repository as string | null,
+    branch: facts.branch as string | null,
+    worktreeRoot: facts.worktreeRoot as string | null,
+    harness: facts.harness,
+    model: facts.model,
+    summary: facts.summary as string | null,
+    outcome: facts.outcome as string | null,
+    createdAt: facts.createdAt,
+    lastActivityAt: facts.lastActivityAt,
+    nativeId: facts.nativeId as string | null,
+  };
 }
 
 export function decodeSessionDetail(input: unknown): SessionDetail {
@@ -148,12 +206,23 @@ export function decodeSessionDetail(input: unknown): SessionDetail {
   if (!sessionId(document.id) || typeof document.createdAt !== "string" || !document.createdAt
     || !decimal(document.metadataRevision, MAX_REVISION)
     || !sessionState(organization.state) || !decimal(organization.revision, MAX_REVISION)
-    || availability.worktree !== "not_checked" || availability.plan !== "not_checked"
-    || availability.replay !== "not_checked" || availability.nativeResume !== "not_checked") return invalid();
+    || !resourceAvailability(availability.worktree) || !resourceAvailability(availability.plan)
+    || !resourceAvailability(availability.replay) || !resourceAvailability(availability.nativeResume)
+    || (availability.currentBranch !== undefined && !nullableString(availability.currentBranch))) return invalid();
+  const decodedAvailability: DetailAvailability = {
+    worktree: availability.worktree,
+    plan: availability.plan,
+    replay: availability.replay,
+    nativeResume: availability.nativeResume,
+    ...(availability.currentBranch !== undefined
+      ? { currentBranch: availability.currentBranch as string | null }
+      : {}),
+  };
   return {
     document: { ...document, id: document.id, createdAt: document.createdAt, metadataRevision: document.metadataRevision },
+    ...(detail.recorded !== undefined ? { recorded: decodeRecordedFacts(detail.recorded) } : {}),
     organization: { state: organization.state, revision: organization.revision },
-    availability: { worktree: availability.worktree, plan: availability.plan, replay: availability.replay, nativeResume: availability.nativeResume },
+    availability: decodedAvailability,
   };
 }
 
