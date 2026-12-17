@@ -828,6 +828,12 @@ not automatically require root-guide additions. Treat stale claims as bugs.
 Keep [`domain-entities.md`](domain-entities.md) current when `SessionMetadata`,
 status/lifecycle vocabulary, or session/API terminology changes.
 
+When the task owns a retained implementation plan under `docs/superpowers/plans/`,
+check its `workflow_status` before close-out: mark it `completed` (or record its
+final disposition), link the landing PR in the plan and `docs/superpowers/plans/index.md`,
+and distinguish the plan's historical execution record from the current authoritative
+spec. Do not sweep unrelated plans owned by other tasks.
+
 ## Related context
 
 - [Product boundaries](product-boundaries.md) defines product non-goals and UX

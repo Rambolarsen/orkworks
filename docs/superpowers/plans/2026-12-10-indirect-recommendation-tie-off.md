@@ -4,12 +4,12 @@ title: Complete verified indirect workflow improvements without PTY delivery
 description: Owner-approved bounded reporting exception for issue 3167.
 tags: [orkworks, taskmaster, workflow, verification]
 status: draft
-workflow_status: active
+workflow_status: completed
 ---
 
 # Complete verified indirect workflow improvements without PTY delivery
 
-Issue [#3167](https://github.com/Rambolarsen/orkworks/issues/3167); [claim](https://github.com/Rambolarsen/orkworks/issues/3167#issuecomment-7580672424). Owner approved the concrete direction on 2026-12-10. The [Taskmaster spec](../../../specs/taskmaster.md) and [ADR 0048](../../adr/0048-improve-workflow-accept-sends-fix-prompt-to-active-session.md) retain the user-initiated Fix with AI delivery contract.
+Issue [#3167](https://github.com/Rambolarsen/orkworks/issues/3167); [claim](https://github.com/Rambolarsen/orkworks/issues/3167#issuecomment-7580672424). **Completed:** implemented and merged in [PR #3170](https://github.com/Rambolarsen/orkworks/pull/3170) on 2026-12-10. This retained plan records historical execution scope; consult the [Taskmaster spec](../../../specs/taskmaster.md), [ADR 0048](../../adr/0048-improve-workflow-accept-sends-fix-prompt-to-active-session.md), and [ADR 0050](../../adr/0050-taskmaster-recommendation-aware-agent-handoff.md) for the current authoritative Taskmaster contract. Owner approved the concrete direction on 2026-12-10. The [Taskmaster spec](../../../specs/taskmaster.md) and [ADR 0048](../../adr/0048-improve-workflow-accept-sends-fix-prompt-to-active-session.md) retain the user-initiated Fix with AI delivery contract.
 
 ## Decision and boundaries
 
