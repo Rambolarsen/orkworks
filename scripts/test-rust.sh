@@ -8,16 +8,16 @@ publisher_test=runtime::codex_hook_report_relay::completion::tests::completion_q
 case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*)
     # The completion publisher is POSIX-only.
-    exec cargo test --manifest-path "$manifest"
+    exec cargo test --locked --manifest-path "$manifest"
     ;;
 esac
 
 # Keep the 12 real publishers together, away from the bulk suite's disk
 # contention. The production lock budget and fsync calls still apply.
-listed="$(cargo test --manifest-path "$manifest" --bin orkworksd -- --list --exact "$publisher_test")"
+listed="$(cargo test --locked --manifest-path "$manifest" --bin orkworksd -- --list --exact "$publisher_test")"
 if ! grep -Fqx "$publisher_test: test" <<<"$listed"; then
   printf 'Required Rust test was not discovered: %s\n' "$publisher_test" >&2
   exit 1
 fi
-cargo test --manifest-path "$manifest" --bin orkworksd -- --exact "$publisher_test"
-exec cargo test --manifest-path "$manifest" -- --skip "$publisher_test"
+cargo test --locked --manifest-path "$manifest" --bin orkworksd -- --exact "$publisher_test"
+exec cargo test --locked --manifest-path "$manifest" -- --skip "$publisher_test"

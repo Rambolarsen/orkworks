@@ -173,7 +173,7 @@ if [ "$run_rust" -eq 1 ]; then
   run_step 'Ollama route policy dependency graph' \
     bash "$repo_root/scripts/check-ollama-route-policy.sh"
   run_step 'Rust build' \
-    cargo build --manifest-path "$repo_root/crates/orkworksd/Cargo.toml"
+    cargo build --locked --manifest-path "$repo_root/crates/orkworksd/Cargo.toml"
   run_step 'Rust tests' \
     bash "$repo_root/scripts/test-rust.sh"
   run_step 'OpenCode reporter tests' \
