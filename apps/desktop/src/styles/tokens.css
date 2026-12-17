@@ -82,7 +82,10 @@
   --accent-bg-hover: var(--ork-lime-bright);
   --accent-subtle: var(--ork-lime-dim);  /* tinted background wash */
   --accent-focus: var(--ork-lime);
-  --secondary-button-foreground: light-dark(#245737, #72b786);
+  --secondary-button-foreground: light-dark(
+    color-mix(in srgb, var(--accent) 50%, var(--text-primary)),
+    color-mix(in srgb, var(--accent) 62%, var(--text-primary))
+  );
 
   /* Attention — what each session needs from you */
   --attention-needs-you: var(--state-info);   /* your turn — calm, not an alarm */
@@ -236,13 +239,6 @@
   --shadow-toast: 0 8px 24px rgba(15, 23, 42, 0.16);
   --shadow-modal: 0 20px 52px rgba(15, 23, 42, 0.22);
   --scrim: rgba(15, 23, 42, 0.36);
-}
-
-:root[data-palette]:not([data-palette="phosphor"]) {
-  --secondary-button-foreground: light-dark(
-    color-mix(in srgb, var(--state-ok) 50%, var(--text-primary)),
-    color-mix(in srgb, var(--state-ok) 62%, var(--text-primary))
-  );
 }
 
 /* ====================================================================

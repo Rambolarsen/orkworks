@@ -69,9 +69,7 @@ if (process.versions.electron) {
             error: colors.error,
             selected: [colors.surfaceActive, colors.textPrimary, colors.border],
           }, context);
-          if (palette === "phosphor") {
-            assert.equal(colors.secondaryLabel, mode === "dark" ? "rgb(114, 183, 134)" : "rgb(36, 87, 55)", context);
-          }
+          assert.equal(colors.secondaryLabel, colors.secondaryAccentExpected, context + " secondary button follows palette accent");
           assert.ok(contrasts.secondaryLabel >= 4.5, context + " secondary label contrast");
           assert.ok(contrasts.secondaryHoverLabel >= 4.5, context + " hovered secondary label contrast");
           assert.ok(contrasts.secondaryBoundary >= 3, context + " secondary border on raised surfaces");
@@ -164,6 +162,9 @@ if (process.versions.electron) {
                 appearance: [document.documentElement.dataset.palette, document.documentElement.dataset.theme],
                 colors: {
                   secondaryLabel: color("secondary-button-foreground"),
+                  secondaryAccentExpected: probeColor(
+                    "light-dark(color-mix(in srgb, var(--accent) 50%, var(--text-primary)), color-mix(in srgb, var(--accent) 62%, var(--text-primary)))",
+                  ),
                   secondaryHover: probeColor("color-mix(in srgb, var(--text-primary) 5%, var(--surface-3))"),
                   ...Object.fromEntries(Object.entries({
                     focus: "accent-focus", accentBg: "accent-bg", onAccent: "text-on-accent",
