@@ -629,7 +629,13 @@ if (process.versions.electron) {
         await waitFor('document.querySelector("#nsd-prompt")');
         const draftPrompt = await evaluate('document.querySelector("#nsd-prompt").value');
         assert.match(draftPrompt, /GET \/taskmaster\/recommendations\/recommendation-ordinary/);
+        assert.match(draftPrompt, /\{"indirect":true,"summary":"\.\.\."\}/);
         assert.equal(await evaluate('!!document.querySelector("[data-recommendation-draft-summary]")'), true);
+        assert.equal(
+          await evaluate('Array.from(document.querySelectorAll("#nsd-harness option")).some(o=>o.value==="generic-shell")'),
+          false,
+          'Draft in New session… must not offer generic-shell as a target coding tool',
+        );
         assert.deepEqual(await evaluate('fixture.accepted'), [], 'Draft in New session… must never call accept');
         assert.equal(await evaluate('fixture.posts'), 0, 'Draft in New session… must never auto-start a session');
         return;

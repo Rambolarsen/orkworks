@@ -2,7 +2,11 @@ import { adviceIsSupported, isUnverifiedAdvice } from "./advice.ts";
 import type { SessionInfo, WorkflowRecommendation } from "./api.ts";
 import type { HarnessConfig } from "./harnessTypes.ts";
 import { isSessionAlive } from "./sessionRuntimeState.ts";
-import { buildFixPromptDraft, readImprovementIntent } from "./taskmaster.ts";
+import { buildFixPromptDraft } from "./taskmaster.ts";
+
+const DIRECT_COMPLETION_SUMMARY_CLAUSE = "and an optional JSON summary.";
+const INDIRECT_COMPLETION_SUMMARY_CLAUSE =
+  'and JSON body {"indirect":true,"summary":"..."} (indirect completion requires a non-empty summary because this session was drafted without recommendation acceptance).';
 
 export interface RecommendationComposerSeed {
   key: string;
@@ -43,9 +47,8 @@ export function canDraftRecommendationInNewSession(recommendation: WorkflowRecom
   if (recommendation.assessment != null) return false;
   if (recommendation.completionPacket != null) return false;
   if (recommendation.requiresApproval) return false;
-  if (recommendation.targetSessionId) return false;
+  if (recommendation.targetSessionId != null) return false;
   if (!adviceIsSupported(recommendation)) return false;
-  if (readImprovementIntent(recommendation.assessment) === null) return false;
   try {
     buildFixPromptDraft(recommendation);
     return true;
@@ -54,12 +57,20 @@ export function canDraftRecommendationInNewSession(recommendation: WorkflowRecom
   }
 }
 
+export function buildIndirectRecommendationDraftPrompt(recommendation: WorkflowRecommendation): string {
+  const basePrompt = buildFixPromptDraft(recommendation);
+  if (basePrompt.includes(DIRECT_COMPLETION_SUMMARY_CLAUSE)) {
+    return basePrompt.replace(DIRECT_COMPLETION_SUMMARY_CLAUSE, INDIRECT_COMPLETION_SUMMARY_CLAUSE);
+  }
+  return `${basePrompt}\n\nWhen reporting completion through POST /taskmaster/recommendations/${recommendation.id}/complete, send JSON body {"indirect":true,"summary":"..."} with a non-empty verified summary.`;
+}
+
 export function buildRecommendationComposerSeed(
   recommendation: WorkflowRecommendation,
   availableHarnesses: readonly Pick<HarnessConfig, "id" | "retired">[],
   key: string,
 ): RecommendationComposerSeed {
-  const prompt = buildFixPromptDraft(recommendation);
+  const prompt = buildIndirectRecommendationDraftPrompt(recommendation);
   const rawHarnessId = recommendation.suggestedHarnessId?.trim() || "";
   const harnessAvailable = Boolean(rawHarnessId)
     && rawHarnessId !== "generic-shell"

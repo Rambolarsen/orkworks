@@ -140,6 +140,7 @@ test("canDraftRecommendationInNewSession matches sidecar complete_indirect eligi
   assert.equal(canDraftRecommendationInNewSession(makeRecommendation({ type: "cleanup" })), false);
   assert.equal(canDraftRecommendationInNewSession(makeRecommendation({ requiresApproval: true })), false);
   assert.equal(canDraftRecommendationInNewSession(makeRecommendation({ targetSessionId: "sess-bound" })), false);
+  assert.equal(canDraftRecommendationInNewSession(makeRecommendation({ targetSessionId: "" })), false);
   assert.equal(canDraftRecommendationInNewSession(makeRecommendation({ assessment: { accessRedacted: true } })), false);
   assert.equal(
     canDraftRecommendationInNewSession(makeRecommendation({
@@ -189,6 +190,16 @@ test("buildRecommendationComposerSeed prefills prompt and applies suggested tool
   assert.equal(seed.model, "gpt-5.4");
   assert.match(seed.prompt, /GET \/taskmaster\/recommendations\/rec-1/);
   assert.match(seed.prompt, /POSTing to \/taskmaster\/recommendations\/rec-1\/complete/);
+  assert.match(seed.prompt, /\{"indirect":true,"summary":"\.\.\."\}/);
+  assert.doesNotMatch(seed.prompt, /optional JSON summary/);
+
+  const rollupSeed = buildRecommendationComposerSeed(
+    makeRecommendation({ id: "rollup-1", rollupMemberIds: ["m-1", "m-2"] }),
+    HARNESSES,
+    "draft-rollup",
+  );
+  assert.match(rollupSeed.prompt, /\{"indirect":true,"summary":"\.\.\."\}/);
+  assert.doesNotMatch(rollupSeed.prompt, /optional JSON summary/);
 
   // Unavailable or generic-shell suggested harness is ignored so composer falls back to defaults.
   const unavailableSeed = buildRecommendationComposerSeed(

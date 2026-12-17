@@ -81,11 +81,19 @@ function resolveInitialDraft(
   ) {
     return { harnessId: recommendationSeed.harnessId, model: recommendationSeed.model ?? "" };
   }
+  const codingToolRequired = Boolean(continuationSeed || recommendationSeed);
+  const candidateHarnesses = codingToolRequired
+    ? harnesses.filter((harness) => harness.id !== "generic-shell")
+    : harnesses;
   const savedDraft = getSavedDraft();
-  if (savedDraft && harnesses.some((harness) => harness.id === savedDraft.harnessId && !harness.retired)) {
+  if (
+    savedDraft
+    && (!codingToolRequired || savedDraft.harnessId !== "generic-shell")
+    && candidateHarnesses.some((harness) => harness.id === savedDraft.harnessId && !harness.retired)
+  ) {
     return savedDraft;
   }
-  return syncDraftWithHarnesses({ harnessId: "", model: "" }, harnesses);
+  return syncDraftWithHarnesses({ harnessId: "", model: "" }, candidateHarnesses);
 }
 
 function resolveRecoveryFocusTarget(
@@ -250,12 +258,13 @@ function deriveRecoveryState(
 type RecoveryState = ReturnType<typeof deriveRecoveryState>;
 
 function computeConfirmationReadiness({
-  confirmBusy, imageBusy, imageCheckBlocksStart, continuationSeed, initialPrompt, harnessId, recoveryState, selectable, detectedHarnessIds,
+  confirmBusy, imageBusy, imageCheckBlocksStart, continuationSeed, recommendationSeed, initialPrompt, harnessId, recoveryState, selectable, detectedHarnessIds,
 }: {
   confirmBusy: boolean;
   imageBusy: boolean;
   imageCheckBlocksStart: boolean;
   continuationSeed: OrdinaryContinuationDraft | null;
+  recommendationSeed: RecommendationComposerSeed | null;
   initialPrompt: string;
   harnessId: string;
   recoveryState: RecoveryState;
@@ -264,13 +273,15 @@ function computeConfirmationReadiness({
 }) {
   const handoverValidation = continuationSeed ? validateContinuationHandover(initialPrompt) : null;
   const continuationShellBlocked = Boolean(continuationSeed) && (!harnessId || harnessId === "generic-shell");
+  const recommendationShellBlocked = !continuationSeed && Boolean(recommendationSeed) && (!harnessId || harnessId === "generic-shell");
   const canConfirm = !confirmBusy && !imageBusy && !imageCheckBlocksStart
     && !continuationShellBlocked
+    && !recommendationShellBlocked
     && (!handoverValidation || handoverValidation.valid)
     && (!recoveryState.requiresAcknowledgment || recoveryState.acknowledged)
     && !recoveryState.restoredModelUnavailable && !recoveryState.restoredEffortUnavailable
     && canStartNewSession(selectable, harnessId, detectedHarnessIds);
-  return { handoverValidation, continuationShellBlocked, canConfirm };
+  return { handoverValidation, continuationShellBlocked, recommendationShellBlocked, canConfirm };
 }
 
 function hasUnsavedDraftChanges(initialPrompt: string, imageCount: number, selectionEdited: boolean, worktreeMode: "current" | "new"): boolean {
@@ -755,6 +766,7 @@ function renderImageAttachmentSection({
 
 function renderFooterNotices(
   continuationShellBlocked: boolean,
+  recommendationShellBlocked: boolean,
   handoverError: string | null | undefined,
   launchError: string,
   recoveryUnavailable: boolean,
@@ -768,6 +780,7 @@ function renderFooterNotices(
   return (
     <>
       {continuationShellBlocked && <p className="new-session-launch-error" role="alert">Select a coding tool (not Shell) to continue with a handover.</p>}
+      {recommendationShellBlocked && <p className="new-session-launch-error" role="alert">Select a coding tool (not Shell) to draft a recommendation session.</p>}
       {handoverError && <p className="new-session-launch-error" role="alert" data-continuation-handover-error>{handoverError}</p>}
       {launchError && <p className="new-session-launch-error" role="alert">{launchError}</p>}
       {recoveryUnavailable && <div className="new-session-draft-recovery">
@@ -808,8 +821,8 @@ export default function NewSessionDialog({
   ]), [detectionStatuses]);
   const selectable = useMemo(
     () => detectedSelectableHarnesses(harnesses, detectedHarnessIds)
-      .filter((harness) => !continuationSeed || harness.id !== "generic-shell"),
-    [detectedHarnessIds, harnessesKey, continuationSeed],
+      .filter((harness) => !(continuationSeed || recommendationSeed) || harness.id !== "generic-shell"),
+    [detectedHarnessIds, harnessesKey, continuationSeed, recommendationSeed],
   );
   const [draft, setDraft] = useState(() => resolveInitialDraft(harnesses, continuationSeed, recommendationSeed));
   const [initialPrompt, setInitialPrompt] = useState(() => continuationSeed?.handoverText ?? recommendationSeed?.prompt ?? "");
@@ -842,9 +855,16 @@ export default function NewSessionDialog({
   const attachButton = useRef<HTMLButtonElement>(null);
   const [modelLookup, setModelLookup] = useState<ModelLookupState>(null);
   const [moreModels, setMoreModels] = useState(false);
-  const [customModelRequested, setCustomModelRequested] = useState(() =>
-    (continuationSeed || recommendationSeed) ? false : localStorage.getItem(LS_MODEL_CUSTOM_KEY) === "1"
-  );
+  const [customModelRequested, setCustomModelRequested] = useState(() => {
+    const usesRecommendationSelection = Boolean(
+      recommendationSeed?.harnessId
+      && recommendationSeed.harnessId !== "generic-shell"
+      && harnesses.some((harness) => harness.id === recommendationSeed.harnessId && !harness.retired),
+    );
+    return (continuationSeed || usesRecommendationSelection)
+      ? false
+      : localStorage.getItem(LS_MODEL_CUSTOM_KEY) === "1";
+  });
   const customModelInput = useRef<HTMLInputElement>(null);
   const [reasoningEffort, setReasoningEffort] = useState("");
   const modelState = deriveModelAndEffortState(modelLookup, draft, moreModels, customModelRequested, reasoningEffort, workspacePath);
@@ -985,8 +1005,8 @@ export default function NewSessionDialog({
   }, [imageCheckBlocksStart, confirmBusy]);
 
   const imageUsage = formatImageUsage(images);
-  const { handoverValidation, continuationShellBlocked, canConfirm } = computeConfirmationReadiness({
-    confirmBusy, imageBusy, imageCheckBlocksStart, continuationSeed, initialPrompt, harnessId: draft.harnessId, recoveryState, selectable, detectedHarnessIds,
+  const { handoverValidation, continuationShellBlocked, recommendationShellBlocked, canConfirm } = computeConfirmationReadiness({
+    confirmBusy, imageBusy, imageCheckBlocksStart, continuationSeed, recommendationSeed, initialPrompt, harnessId: draft.harnessId, recoveryState, selectable, detectedHarnessIds,
   });
 
   useEffect(() => {
@@ -1304,7 +1324,7 @@ export default function NewSessionDialog({
 
           <footer className="new-session-footer">
             {renderFooterNotices(
-              continuationShellBlocked, handoverValidation?.error, launchError, recoveryUnavailable, canConfirm,
+              continuationShellBlocked, recommendationShellBlocked, handoverValidation?.error, launchError, recoveryUnavailable, canConfirm,
               images.length > 0 && !imageCheckBlocksStart,
               (target) => { void handleConfirm(target, undefined, true); },
             )}
