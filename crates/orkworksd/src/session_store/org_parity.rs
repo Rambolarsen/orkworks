@@ -117,15 +117,13 @@ fn validate_managed_worktree(wt: &ManagedWorktreeRecord) -> bool {
     {
         return false;
     }
-    if wt
-        .cleanup_note
-        .as_deref()
-        .is_some_and(|s| s.chars().any(char::is_control))
-        || wt
-            .hook_note
-            .as_deref()
-            .is_some_and(|s| s.chars().any(char::is_control))
-    {
+    if wt.cleanup_note.as_deref().is_some_and(|s| {
+        s.chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    }) || wt.hook_note.as_deref().is_some_and(|s| {
+        s.chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    }) {
         return false;
     }
     !wt.managed_hook_files.iter().any(|hook| {
@@ -206,29 +204,39 @@ pub(crate) struct SchemaV3ParityStore {
 impl SchemaV3ParityStore {
     /// Creates a fresh private unlinked schema-3 store. Never overwrites an existing file.
     pub(crate) fn create(path: &Path, workspace: &str) -> Result<Self> {
-        std::fs::OpenOptions::new()
+        let file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(path)?;
-        let mut conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        Database::configure(&conn)?;
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute_batch(SCHEMA_V3)?;
-        tx.execute(
-            "INSERT INTO store_header VALUES (1, ?1, ?2, ?3, 0, NULL)",
-            rusqlite::params![
-                ORDINARY_ORG_PARITY_SCHEMA_VERSION,
-                workspace,
-                uuid::Uuid::new_v4().to_string()
-            ],
-        )?;
-        tx.pragma_update(None, "application_id", APP_ID)?;
-        tx.pragma_update(None, "user_version", ORDINARY_ORG_PARITY_SCHEMA_VERSION)?;
-        tx.commit()?;
-        Ok(Self {
-            conn,
-            workspace: workspace.to_owned(),
-        })
+        drop(file);
+        let init = (|| -> Result<Connection> {
+            let mut conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+            Database::configure(&conn)?;
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute_batch(SCHEMA_V3)?;
+            tx.execute(
+                "INSERT INTO store_header VALUES (1, ?1, ?2, ?3, 0, NULL)",
+                rusqlite::params![
+                    ORDINARY_ORG_PARITY_SCHEMA_VERSION,
+                    workspace,
+                    uuid::Uuid::new_v4().to_string()
+                ],
+            )?;
+            tx.pragma_update(None, "application_id", APP_ID)?;
+            tx.pragma_update(None, "user_version", ORDINARY_ORG_PARITY_SCHEMA_VERSION)?;
+            tx.commit()?;
+            Ok(conn)
+        })();
+        match init {
+            Ok(conn) => Ok(Self {
+                conn,
+                workspace: workspace.to_owned(),
+            }),
+            Err(err) => {
+                let _ = std::fs::remove_file(path);
+                Err(err)
+            }
+        }
     }
 
     /// Opens an existing schema-3 store. Never recreates missing files, and refuses v1,
@@ -704,6 +712,13 @@ mod tests {
         assert_eq!(imported_v1_arch.restored_at, None);
         assert_eq!(imported_v1_arch.revision, 7);
         assert_eq!(std::fs::read(&v1_file).unwrap(), v1_archived_bytes);
+        let indexed_state: String = store
+            .conn
+            .query_row("SELECT state FROM sessions WHERE id='v1-arch'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(indexed_state, "archived");
 
         // 2. Legacy v1 closed fixture -> unfavorited, null timestamps.
         let v1_closed_bytes = serde_json::to_vec(&serde_json::json!({
@@ -1050,6 +1065,82 @@ mod tests {
             Err(StoreError::TooLarge)
         ));
 
+        // Near-limit legacy v1 archived record (<= 4096 bytes) whose v1->v2 promotion
+        // (adding favorited/archivedAt/restoredAt/managedWorktree) exceeds 4096 bytes.
+        let mut v1_created_len = 3900;
+        let (v1_created, near_limit_v1_bytes) = loop {
+            let created_val = format!("2026-01-01T00:00:00Z-{}", "c".repeat(v1_created_len));
+            let candidate = serde_json::to_vec(&serde_json::json!({
+                "version": 1,
+                "sessionId": "v1-near-limit",
+                "createdAt": created_val,
+                "state": "archived",
+                "revision": 1,
+                "changedAt": CHANGED
+            }))
+            .unwrap();
+            let decoded = decode_organization_record_bytes(&candidate, "v1-near-limit").unwrap();
+            let normalized = encode_normalized_v2_record_bytes(&decoded);
+            if candidate.len() as u64 <= MAX_RECORD_BYTES
+                && matches!(normalized, Err(OrganizationCodecError::TooLarge))
+            {
+                break (created_val, candidate);
+            }
+            v1_created_len += 1;
+            assert!(
+                v1_created_len < 4096,
+                "failed to construct near-limit v1 growth fixture"
+            );
+        };
+        assert!(near_limit_v1_bytes.len() as u64 <= MAX_RECORD_BYTES);
+        store
+            .conn
+            .execute(
+                "INSERT INTO sessions(id,created_at,revision,search_rowid,metadata,state,harness,model,recency,title)
+                 VALUES ('v1-near-limit',?1,'1',999,'{}','closed','codex','gpt-5',0,'Near limit v1')",
+                [&v1_created],
+            )
+            .unwrap();
+        assert!(matches!(
+            store.import_legacy_organization_bytes(
+                "v1-near-limit",
+                &v1_created,
+                &near_limit_v1_bytes
+            ),
+            Err(StoreError::TooLarge)
+        ));
+        assert_eq!(
+            store
+                .read_organization_row("v1-near-limit", &v1_created)
+                .unwrap(),
+            OrganizationLookup::ProvenAbsent
+        );
+
+        // Deleted session row (deleted = 1) is treated as SessionMissing on read and Conflict on import.
+        store
+            .insert_session(session_doc("deleted-sess", CREATED, "ended"))
+            .unwrap();
+        store
+            .conn
+            .execute("UPDATE sessions SET deleted=1 WHERE id='deleted-sess'", [])
+            .unwrap();
+        assert_eq!(
+            store
+                .read_organization_row("deleted-sess", CREATED)
+                .unwrap(),
+            OrganizationLookup::SessionMissing
+        );
+        let del_bytes = serde_json::to_vec(&serde_json::json!({
+            "version": 2, "sessionId": "deleted-sess", "createdAt": CREATED,
+            "state": "closed", "favorited": false, "archivedAt": null,
+            "restoredAt": null, "managedWorktree": null, "revision": 1, "changedAt": CHANGED
+        }))
+        .unwrap();
+        assert!(matches!(
+            store.import_legacy_organization_bytes("deleted-sess", CREATED, &del_bytes),
+            Err(StoreError::Conflict)
+        ));
+
         // Ensure failed imports never inserted a partial row.
         assert_eq!(
             store.read_organization_row("target", CREATED).unwrap(),
@@ -1120,8 +1211,8 @@ mod tests {
                 branch: "feat/hooks".into(),
                 base_ref: "main".into(),
                 cleanup_status: ManagedWorktreeCleanupStatus::RetainedDirty,
-                cleanup_note: Some("uncommitted edits".into()),
-                hook_note: Some("2 hooks installed".into()),
+                cleanup_note: Some("uncommitted edits\n\tM src/main.rs".into()),
+                hook_note: Some("2 hooks installed\r\nverified".into()),
                 managed_hook_files: vec![
                     ManagedHookFileRecord {
                         relative_path: ".claude/settings.local.json".into(),
