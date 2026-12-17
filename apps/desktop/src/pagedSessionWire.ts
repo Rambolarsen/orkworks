@@ -82,12 +82,15 @@ const invalid = (): never => { throw new Error("Invalid paged session response")
 export const sessionId = (value: unknown): value is string =>
   typeof value === "string" && /^[A-Za-z0-9_-]{1,256}$/.test(value);
 export function compareDecimal(left: string, right: string): number {
-  return left.length - right.length || (left < right ? -1 : left > right ? 1 : 0);
+  if (left.length !== right.length) return left.length - right.length;
+  if (left < right) return -1;
+  if (left > right) return 1;
+  return 0;
 }
 
 const decimal = (value: unknown, maximum: string): value is string =>
   typeof value === "string" && value.length <= maximum.length
-  && /^(0|[1-9][0-9]*)$/.test(value) && compareDecimal(value, maximum) <= 0;
+  && /^(0|[1-9]\d*)$/.test(value) && compareDecimal(value, maximum) <= 0;
 const nullableString = (value: unknown) => value === null || typeof value === "string";
 const sessionState = (state: unknown): state is SessionSummary["state"] =>
   state === "active" || state === "closed" || state === "archived" || state === "unknown";
@@ -97,13 +100,19 @@ function record(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
+function utf8CodePointBytes(code: number): number {
+  if (code <= 0x7f) return 1;
+  if (code <= 0x7ff) return 2;
+  if (code <= 0xffff) return 3;
+  return 4;
+}
+
 function fitsUtf8(text: string, limit: number): boolean {
   if (text.length > limit) return false;
   if (text.length * 3 <= limit) return true;
   let bytes = 0;
   for (const symbol of text) {
-    const code = symbol.codePointAt(0)!;
-    bytes += code <= 0x7f ? 1 : code <= 0x7ff ? 2 : code <= 0xffff ? 3 : 4;
+    bytes += utf8CodePointBytes(symbol.codePointAt(0)!);
     if (bytes > limit) return false;
   }
   return true;
@@ -250,51 +259,105 @@ interface StreamUpdate {
   historyGeneration?: string;
 }
 
+interface StreamCursor {
+  instance: string;
+  sequence: number;
+  historyGeneration: string;
+}
+
+interface ParsedStreamFrame {
+  instance: string;
+  sequence: number;
+  reset: boolean;
+  base: unknown;
+  changed: LiveSummary[];
+  removed: string[];
+  history: unknown;
+}
+
+function compareLiveSummaries(a: LiveSummary, b: LiveSummary): number {
+  if (b.recency !== a.recency) return b.recency - a.recency;
+  if (a.id < b.id) return 1;
+  if (a.id > b.id) return -1;
+  return 0;
+}
+
+function parseStreamFrame(text: unknown): ParsedStreamFrame {
+  if (typeof text !== "string" || !fitsUtf8(text, LIVE_BYTES)) return invalid();
+  const frame = record(JSON.parse(text));
+  if (frame.version !== SESSION_READ_PROTOCOL || typeof frame.instance !== "string" || !frame.instance
+    || typeof frame.sequence !== "number" || !Number.isSafeInteger(frame.sequence) || frame.sequence < 0
+    || typeof frame.reset !== "boolean") return invalid();
+
+  const changed = liveRows(frame.changed);
+  const removed = frame.removed;
+  if (!Array.isArray(removed) || removed.length > LIVE_LIMIT || !removed.every(sessionId)
+    || new Set(removed).size !== removed.length) return invalid();
+
+  return {
+    instance: frame.instance,
+    sequence: frame.sequence,
+    reset: frame.reset,
+    base: frame.base,
+    changed,
+    removed,
+    history: frame.history_changed,
+  };
+}
+
+function validateStreamHistoryGeneration(frame: ParsedStreamFrame, cursor: StreamCursor | undefined): string {
+  const { history } = frame;
+  if (history !== undefined) {
+    if (!decimal(history, MAX_GENERATION)) return invalid();
+    if (cursor && compareDecimal(history, cursor.historyGeneration) <= 0) return invalid();
+  }
+  if (frame.reset) {
+    if (cursor || frame.sequence !== 0 || frame.base !== undefined || frame.removed.length || history === undefined) {
+      return invalid();
+    }
+    return history as string;
+  }
+  if (!cursor) return invalid();
+  if (cursor.instance !== frame.instance || frame.base !== cursor.sequence
+    || frame.sequence !== cursor.sequence + 1
+    || (!frame.changed.length && !frame.removed.length && history === undefined)) {
+    return invalid();
+  }
+  return (history as string | undefined) ?? cursor.historyGeneration;
+}
+
+function applyLiveFrameDelta(
+  baseline: Map<string, LiveSummary>,
+  changed: readonly LiveSummary[],
+  removed: readonly string[],
+  liveChanged: boolean,
+): Map<string, LiveSummary> {
+  const next = liveChanged ? new Map(baseline) : baseline;
+  const removedIds = new Set(removed);
+  for (const id of removed) {
+    if (!next.delete(id)) return invalid();
+  }
+  for (const row of changed) {
+    if (removedIds.has(row.id)) return invalid();
+    next.set(row.id, row);
+  }
+  if (next.size > LIVE_LIMIT) return invalid();
+  return next;
+}
+
 export function createPagedSessionStream() {
-  let cursor: { instance: string; sequence: number; historyGeneration: string } | undefined;
+  let cursor: StreamCursor | undefined;
   let baseline = new Map<string, LiveSummary>();
 
   return (text: unknown): StreamUpdate => {
-    if (typeof text !== "string" || !fitsUtf8(text, LIVE_BYTES)) return invalid();
-    const frame = record(JSON.parse(text));
-    if (frame.version !== SESSION_READ_PROTOCOL || typeof frame.instance !== "string" || !frame.instance
-      || typeof frame.sequence !== "number" || !Number.isSafeInteger(frame.sequence) || frame.sequence < 0
-      || typeof frame.reset !== "boolean") return invalid();
-
-    const changed = liveRows(frame.changed);
-    const removed = frame.removed;
-    if (!Array.isArray(removed) || removed.length > LIVE_LIMIT || !removed.every(sessionId)
-      || new Set(removed).size !== removed.length) return invalid();
-
-    const history = frame.history_changed;
-    if (history !== undefined && (!decimal(history, MAX_GENERATION)
-      || (cursor && compareDecimal(history, cursor.historyGeneration) <= 0))) return invalid();
-    const liveChanged = frame.reset || changed.length > 0 || removed.length > 0;
-    if (frame.reset) {
-      if (cursor || frame.sequence !== 0 || frame.base !== undefined || removed.length || history === undefined) return invalid();
-    } else if (!cursor || cursor.instance !== frame.instance || frame.base !== cursor.sequence
-      || frame.sequence !== cursor.sequence + 1 || (!changed.length && !removed.length && history === undefined)) {
-      return invalid();
-    }
-    const historyGeneration = history ?? cursor?.historyGeneration;
-    if (historyGeneration === undefined) return invalid();
-
-    const next = liveChanged ? new Map(baseline) : baseline;
-    const removedIds = new Set(removed);
-    for (const id of removed) if (!next.delete(id)) return invalid();
-    for (const row of changed) {
-      if (removedIds.has(row.id)) return invalid();
-      next.set(row.id, row);
-    }
-    if (next.size > LIVE_LIMIT) return invalid();
-
-    baseline = next;
+    const frame = parseStreamFrame(text);
+    const historyGeneration = validateStreamHistoryGeneration(frame, cursor);
+    const liveChanged = frame.reset || frame.changed.length > 0 || frame.removed.length > 0;
+    baseline = applyLiveFrameDelta(baseline, frame.changed, frame.removed, liveChanged);
     cursor = { instance: frame.instance, sequence: frame.sequence, historyGeneration };
     return {
-      ...(liveChanged ? {
-        live: [...next.values()].sort((a, b) => b.recency - a.recency || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0)),
-      } : {}),
-      ...(history === undefined ? {} : { historyGeneration: history }),
+      ...(liveChanged ? { live: [...baseline.values()].sort(compareLiveSummaries) } : {}),
+      ...(frame.history === undefined ? {} : { historyGeneration: frame.history as string }),
     };
   };
 }
@@ -318,77 +381,92 @@ export function detailErrorForStatus(status: number, reason: unknown): DetailErr
   return undefined;
 }
 
-export function classifyPagedStorageError(input: unknown): PagedStorageNotice {
-  const details = input && typeof input === "object" ? input as Record<string, unknown> : null;
-  const rawReason = details && typeof details.reasonCode === "string" && details.reasonCode.length > 0
+interface StorageErrorRule {
+  reasons: readonly string[];
+  status?: number;
+  category: StorageErrorCategory;
+  retryable: boolean;
+  message: string;
+}
+
+const STORAGE_ERROR_RULES: readonly StorageErrorRule[] = [
+  {
+    reasons: ["storage_corrupt", "database_corrupt", "corrupt"],
+    category: "corrupt",
+    retryable: false,
+    message: "Session storage could not be read cleanly and needs recovery. Active terminals remain usable.",
+  },
+  {
+    reasons: ["disk_full", "storage_disk_full"],
+    status: 507,
+    category: "disk-full",
+    retryable: false,
+    message: "Session storage is out of disk space; the change was not saved. Free disk space and try again.",
+  },
+  {
+    reasons: ["storage_busy", "database_busy", "queue_full"],
+    status: 429,
+    category: "busy",
+    retryable: true,
+    message: "Session storage is busy right now. Try again shortly; active terminals remain usable.",
+  },
+  {
+    reasons: ["conflict", "history_changed", "stale_precondition"],
+    status: 409,
+    category: "conflict",
+    retryable: true,
+    message: "This session changed elsewhere; refresh the list and try again.",
+  },
+  {
+    reasons: ["session_detail_too_large", "history_too_large", "too_large"],
+    status: 413,
+    category: "too-large",
+    retryable: false,
+    message: "The requested session data exceeds the safe read limit.",
+  },
+  {
+    reasons: ["invalid_session_id"],
+    category: "invalid-query",
+    retryable: false,
+    message: "The requested session identifier is not valid.",
+  },
+  {
+    reasons: ["invalid_history_query"],
+    status: 400,
+    category: "invalid-query",
+    retryable: false,
+    message: "The current search query or filter is not supported. Adjust the filter and try again.",
+  },
+];
+
+const DEFAULT_STORAGE_ERROR: Pick<PagedStorageNotice, "category" | "retryable" | "message"> = {
+  category: "unavailable",
+  retryable: true,
+  message: "Session storage is temporarily unavailable; active terminals remain usable. Retry when storage recovers.",
+};
+
+function readStorageErrorMeta(input: unknown): { rawReason: string | undefined; status: number | undefined } {
+  if (!input || typeof input !== "object") return { rawReason: undefined, status: undefined };
+  const details = input as Record<string, unknown>;
+  const rawReason = typeof details.reasonCode === "string" && details.reasonCode.length > 0
     ? details.reasonCode
     : undefined;
-  const status = details && typeof details.status === "number" ? details.status : undefined;
-  const withCode = (
-    category: StorageErrorCategory,
-    retryable: boolean,
-    message: string,
-  ): PagedStorageNotice => ({
-    category,
-    retryable,
-    ...(rawReason !== undefined ? { reasonCode: rawReason } : {}),
-    message,
-  });
+  const status = typeof details.status === "number" ? details.status : undefined;
+  return { rawReason, status };
+}
 
-  if (rawReason === "storage_corrupt" || rawReason === "database_corrupt" || rawReason === "corrupt") {
-    return withCode(
-      "corrupt",
-      false,
-      "Session storage could not be read cleanly and needs recovery. Active terminals remain usable.",
-    );
-  }
-  if (rawReason === "disk_full" || rawReason === "storage_disk_full" || status === 507) {
-    return withCode(
-      "disk-full",
-      false,
-      "Session storage is out of disk space; the change was not saved. Free disk space and try again.",
-    );
-  }
-  if (rawReason === "storage_busy" || rawReason === "database_busy" || rawReason === "queue_full" || status === 429) {
-    return withCode(
-      "busy",
-      true,
-      "Session storage is busy right now. Try again shortly; active terminals remain usable.",
-    );
-  }
-  if (rawReason === "conflict" || rawReason === "history_changed" || rawReason === "stale_precondition" || status === 409) {
-    return withCode(
-      "conflict",
-      true,
-      "This session changed elsewhere; refresh the list and try again.",
-    );
-  }
-  if (rawReason === "session_detail_too_large" || rawReason === "history_too_large" || rawReason === "too_large" || status === 413) {
-    return withCode(
-      "too-large",
-      false,
-      "The requested session data exceeds the safe read limit.",
-    );
-  }
-  if (rawReason === "invalid_session_id") {
-    return withCode(
-      "invalid-query",
-      false,
-      "The requested session identifier is not valid.",
-    );
-  }
-  if (rawReason === "invalid_history_query" || status === 400) {
-    return withCode(
-      "invalid-query",
-      false,
-      "The current search query or filter is not supported. Adjust the filter and try again.",
-    );
-  }
-  return withCode(
-    "unavailable",
-    true,
-    "Session storage is temporarily unavailable; active terminals remain usable. Retry when storage recovers.",
-  );
+export function classifyPagedStorageError(input: unknown): PagedStorageNotice {
+  const { rawReason, status } = readStorageErrorMeta(input);
+  const matched = STORAGE_ERROR_RULES.find((rule) =>
+    (rawReason !== undefined && rule.reasons.includes(rawReason))
+    || (rule.status !== undefined && status === rule.status),
+  ) ?? DEFAULT_STORAGE_ERROR;
+  return {
+    category: matched.category,
+    retryable: matched.retryable,
+    ...(rawReason !== undefined ? { reasonCode: rawReason } : {}),
+    message: matched.message,
+  };
 }
 
 function hasForbiddenSearchChar(text: string): boolean {
