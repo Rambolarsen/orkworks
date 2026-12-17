@@ -325,7 +325,7 @@ function RecommendationsPanel({
           isCurrent,
           refreshSourceList,
         });
-        if (!batch) return;
+        if (!batch || !isCurrent()) return;
 
         let mergedActive = batch.mergedActive;
         let terminalFocusedDetail: WorkflowRecommendation | null = null;
