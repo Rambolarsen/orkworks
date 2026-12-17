@@ -79,3 +79,16 @@ test('Rust child source parity bridge and its inputs trigger Rust validation', (
     'docs/validation/r2-report-components.mjs',
   ]) assert.ok(routed('rust', path), path);
 });
+
+test('ordinary documentation skips SDK controller and workspace reporting jobs while their real inputs trigger them', () => {
+  for (const path of ['docs/home.md', 'docs/agents/project-context.md', 'specs/taskmaster.md']) {
+    assert.equal(routed('sdk_controller_fixture', path), false, path);
+    assert.equal(routed('workspace_reporting', path), false, path);
+  }
+  assert.ok(routed('sdk_controller_fixture', 'scripts/qualification/pair-windows-sdk-inventory.test.mjs'));
+  assert.ok(routed('workspace_reporting', 'crates/orkworksd/scripts/session-metadata.test.py'));
+  assert.ok(routed('workspace_reporting', 'crates/orkworksd/scripts/report-harness-event.ps1'));
+  assert.ok(routed('workspace_reporting', 'docs/validation/antigravity-resume-1518-2026-11-27.json'));
+  assert.ok(routed('workspace_reporting', 'scripts/verify-repo.sh'));
+  assert.ok(routed('workspace_reporting', 'scripts/doc-check.sh'));
+});

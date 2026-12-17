@@ -40,6 +40,10 @@ permissions:
   issues: write
   pull-requests: write # grooming-the-board comments on stranded-branch PRs
 
+concurrency:
+  group: quality-audit-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   audit:
     runs-on: ubuntu-latest
@@ -65,7 +69,7 @@ jobs:
           echo "Running audit skill: $skill" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Run audit
-        uses: anthropics/claude-code-action@v1
+        uses: anthropics/claude-code-action@0a8d3c9443bbff909ab973b6a17a340b913f229f # v1
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
@@ -104,4 +108,5 @@ jobs:
             skill's required summary, written to the job summary via
             $GITHUB_STEP_SUMMARY.
           claude_args: |
+            --max-turns 40
             --allowedTools "Bash,Read,Grep,Glob"

@@ -16,6 +16,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: windows-appx-test-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   appx-test:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository

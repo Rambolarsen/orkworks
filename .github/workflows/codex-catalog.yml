@@ -27,12 +27,32 @@ jobs:
           persist-credentials: false
       - run: node --test scripts/codex-catalog.test.mjs
 
-  measure:
+  check:
     needs: test
     if: >-
       github.repository_id == '1270107877' && github.ref == 'refs/heads/main' &&
       (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
       vars.CODEX_CATALOG_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      needed: ${{ steps.decide.outputs.needed }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - run: bash scripts/codex-catalog.sh read
+        env:
+          BOOTSTRAP: ${{ inputs.bootstrap }}
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api repos/openai/codex/releases/latest > "$RUNNER_TEMP/release.json"
+      - id: decide
+        run: |
+          needed=$(node scripts/codex-catalog.mjs --check-needed "$(cat "$RUNNER_TEMP/source")" "$RUNNER_TEMP/release.json")
+          echo "needed=$needed" >> "$GITHUB_OUTPUT"
+
+  measure:
+    needs: check
+    if: needs.check.outputs.needed == 'true'
     runs-on: macos-15
     timeout-minutes: 12
     outputs:

@@ -16,6 +16,10 @@ name: Compose dev smoke
 permissions:
   contents: read
 
+concurrency:
+  group: compose-dev-smoke-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   dev:
     name: Compose dev service (Linux Docker)
