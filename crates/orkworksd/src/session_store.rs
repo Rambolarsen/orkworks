@@ -8,10 +8,16 @@ pub(crate) use conditional_attention::AttentionProof;
 pub(crate) use internal_mutations::InternalMutationResult;
 mod assessment_sources;
 mod deletion_recovery;
+mod detail;
 mod queries;
 #[allow(unused_imports)] // Source-only recovery interface until qualified cutover.
 pub(crate) use deletion_recovery::{
     DeletionCursor, DeletionPage, DeletionRecord, SqlDeletionIdentity,
+};
+#[allow(unused_imports)] // Detail projection becomes production path at qualified cutover.
+pub(crate) use detail::{
+    DetailAvailability, DetailAvailabilityInput, DetailAvailabilityResolver,
+    LocalDetailAvailabilityResolver, RecordedFacts, ResourceAvailability,
 };
 mod worker;
 #[allow(unused_imports)] // Query DTOs are consumed by the later format-2 adapter.

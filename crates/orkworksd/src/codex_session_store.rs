@@ -273,6 +273,62 @@ pub(crate) fn lookup_label_candidate(
     lookup_label_candidate_at(&path, native_session_id)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SavedSessionProbe {
+    Found,
+    Missing,
+    Unavailable,
+}
+
+pub(crate) fn probe_saved_session(native_session_id: &str) -> SavedSessionProbe {
+    let Some(path) = codex_store_path() else {
+        return SavedSessionProbe::Unavailable;
+    };
+    probe_saved_session_at(&path, native_session_id)
+}
+
+pub(crate) fn probe_saved_session_at(path: &Path, native_session_id: &str) -> SavedSessionProbe {
+    if native_session_id.is_empty() {
+        return SavedSessionProbe::Missing;
+    }
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => return SavedSessionProbe::Unavailable,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return SavedSessionProbe::Missing;
+        }
+        Err(_) => return SavedSessionProbe::Unavailable,
+    }
+    let Ok(connection) =
+        Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+    else {
+        return SavedSessionProbe::Unavailable;
+    };
+    if connection.busy_timeout(Duration::from_millis(100)).is_err() {
+        return SavedSessionProbe::Unavailable;
+    }
+    let rollout_path = match connection
+        .query_row(
+            "SELECT rollout_path FROM threads WHERE id = ?1 LIMIT 1",
+            [native_session_id],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()
+    {
+        Ok(value) => value.flatten(),
+        Err(_) => return SavedSessionProbe::Unavailable,
+    };
+    let Some(rollout_path) = rollout_path.filter(|p| !p.is_empty()) else {
+        return SavedSessionProbe::Missing;
+    };
+    match std::fs::metadata(&rollout_path) {
+        Ok(meta) if meta.is_file() => SavedSessionProbe::Found,
+        Ok(_) => SavedSessionProbe::Missing,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => SavedSessionProbe::Missing,
+        Err(_) => SavedSessionProbe::Unavailable,
+    }
+}
+
 pub(crate) fn has_saved_session(native_session_id: &str) -> bool {
     let Some(path) = codex_store_path() else {
         return false;
@@ -344,28 +400,7 @@ fn saved_sessions_at(
 }
 
 fn is_saved_thread_at(path: &Path, native_session_id: &str) -> bool {
-    if native_session_id.is_empty() {
-        return false;
-    }
-    let Ok(connection) =
-        Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-    else {
-        return false;
-    };
-    if connection.busy_timeout(Duration::from_millis(100)).is_err() {
-        return false;
-    }
-    let rollout_path = connection
-        .query_row(
-            "SELECT rollout_path FROM threads WHERE id = ?1 LIMIT 1",
-            [native_session_id],
-            |row| row.get::<_, Option<String>>(0),
-        )
-        .optional()
-        .ok()
-        .flatten()
-        .flatten();
-    rollout_path.is_some_and(|rollout_path| Path::new(&rollout_path).is_file())
+    probe_saved_session_at(path, native_session_id) == SavedSessionProbe::Found
 }
 
 fn lookup_label_candidate_at(
@@ -558,6 +593,97 @@ mod tests {
 
         std::fs::remove_file(rollout.path()).unwrap();
         assert!(!is_saved_thread_at(file.path(), "native-saved"));
+    }
+
+    #[test]
+    fn probe_saved_session_distinguishes_found_missing_and_unavailable() {
+        let dir = tempfile::tempdir().unwrap();
+        let store_path = dir.path().join("state_5.sqlite");
+        let rollout = tempfile::NamedTempFile::new().unwrap();
+        let connection = Connection::open(&store_path).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE threads (
+                    id TEXT PRIMARY KEY,
+                    rollout_path TEXT
+                );",
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO threads (id, rollout_path) VALUES (?1, ?2)",
+                ("native-saved", rollout.path().to_string_lossy().as_ref()),
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO threads (id, rollout_path) VALUES (?1, ?2)",
+                ("native-no-rollout", "/missing/rollout.jsonl"),
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO threads (id, rollout_path) VALUES (?1, NULL)",
+                ("native-null-rollout",),
+            )
+            .unwrap();
+        drop(connection);
+
+        assert_eq!(
+            probe_saved_session_at(&store_path, "native-saved"),
+            SavedSessionProbe::Found
+        );
+        assert_eq!(
+            probe_saved_session_at(&store_path, "native-missing"),
+            SavedSessionProbe::Missing
+        );
+        assert_eq!(
+            probe_saved_session_at(&store_path, "native-no-rollout"),
+            SavedSessionProbe::Missing
+        );
+        assert_eq!(
+            probe_saved_session_at(&store_path, "native-null-rollout"),
+            SavedSessionProbe::Missing
+        );
+        assert_eq!(
+            probe_saved_session_at(&store_path, ""),
+            SavedSessionProbe::Missing
+        );
+
+        std::fs::remove_file(rollout.path()).unwrap();
+        assert_eq!(
+            probe_saved_session_at(&store_path, "native-saved"),
+            SavedSessionProbe::Missing
+        );
+
+        let absent_store = dir.path().join("does_not_exist.sqlite");
+        assert_eq!(
+            probe_saved_session_at(&absent_store, "native-saved"),
+            SavedSessionProbe::Missing
+        );
+
+        let corrupt_store = dir.path().join("corrupt.sqlite");
+        std::fs::write(&corrupt_store, b"not a sqlite database").unwrap();
+        assert_eq!(
+            probe_saved_session_at(&corrupt_store, "native-saved"),
+            SavedSessionProbe::Unavailable
+        );
+
+        let wrong_schema = dir.path().join("wrong_schema.sqlite");
+        let wrong_conn = Connection::open(&wrong_schema).unwrap();
+        wrong_conn
+            .execute("CREATE TABLE unrelated (id TEXT)", [])
+            .unwrap();
+        drop(wrong_conn);
+        assert_eq!(
+            probe_saved_session_at(&wrong_schema, "native-saved"),
+            SavedSessionProbe::Unavailable
+        );
+
+        assert_eq!(
+            probe_saved_session_at(dir.path(), "native-saved"),
+            SavedSessionProbe::Unavailable
+        );
     }
 
     #[test]

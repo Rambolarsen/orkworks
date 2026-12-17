@@ -28,7 +28,7 @@ fn repository_common_dir(repo: &git2::Repository) -> Result<PathBuf, String> {
     Ok(git_dir)
 }
 
-fn is_supported_plan_path(relative: &Path) -> bool {
+pub(crate) fn is_supported_plan_path(relative: &Path) -> bool {
     relative.starts_with("docs/superpowers/plans")
         || relative.starts_with("docs/superpowers/specs")
         || relative.starts_with("specs")
