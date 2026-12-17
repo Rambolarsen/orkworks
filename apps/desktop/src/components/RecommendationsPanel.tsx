@@ -57,6 +57,100 @@ export interface RecommendationsPanelProps {
 const POLL_RUNNING_MS = 2_500;
 const ELAPSED_TICK_MS = 1_000;
 
+interface LoadedInboxBatch {
+  mergedActive: WorkflowRecommendation[];
+  fetchedHistory: WorkflowRecommendation[] | null;
+  fetchedHistoryWindow: RecommendationInboxResponse["historyWindow"] | undefined;
+  nextHistoryTotal: number | null;
+  nextDiagnostics: ObservationDiagnostic[];
+  usedLegacy: boolean;
+}
+
+function formatErrorMessage(cause: unknown, fallback: string): string {
+  return cause instanceof Error ? cause.message : fallback;
+}
+
+function isMissingInboxRoute(cause: unknown): boolean {
+  return cause instanceof ApiError && (cause.status === 404 || cause.status === 426);
+}
+
+function extractFocusCreatedRecommendationId(status: BrainAnalysisStatus): string | null {
+  return status.run?.focusConceptId
+    ? (status.run.publishedRecommendationIds?.[0] ?? null)
+    : null;
+}
+
+async function fetchAdviceInboxBatch(
+  baseUrl: string,
+  workspacePath: string,
+  fetchHistory: boolean,
+  isCurrent: () => boolean,
+): Promise<LoadedInboxBatch | null> {
+  const toReview = await getAdviceRecommendationInbox(baseUrl, workspacePath, "to-review");
+  if (!isCurrent()) return null;
+
+  const extraCalls: Array<Promise<RecommendationInboxResponse>> = [];
+  const fetchInProgress = toReview.totals.inProgress > 0;
+  if (fetchInProgress) {
+    extraCalls.push(getAdviceRecommendationInbox(baseUrl, workspacePath, "in-progress"));
+  }
+  if (fetchHistory) {
+    extraCalls.push(getAdviceRecommendationInbox(baseUrl, workspacePath, "history"));
+  }
+  const extraResults = extraCalls.length > 0 ? await Promise.all(extraCalls) : [];
+  if (!isCurrent()) return null;
+
+  let idx = 0;
+  const inProgressResp = fetchInProgress ? extraResults[idx++] : null;
+  const historyResp = fetchHistory ? extraResults[idx++] : null;
+
+  return {
+    mergedActive: mergeUniqueById([
+      ...toReview.recommendations,
+      ...(inProgressResp?.recommendations ?? []),
+    ]),
+    fetchedHistory: historyResp ? historyResp.recommendations : null,
+    fetchedHistoryWindow: historyResp?.historyWindow,
+    nextHistoryTotal: historyResp ? historyResp.totals.history : toReview.totals.history,
+    nextDiagnostics: toReview.diagnostics,
+    usedLegacy: false,
+  };
+}
+
+async function loadRecommendationBatch({
+  baseUrl,
+  workspacePath,
+  fetchHistory,
+  afterPending,
+  isCurrent,
+  refreshSourceList,
+}: {
+  baseUrl: string;
+  workspacePath: string;
+  fetchHistory: boolean;
+  afterPending: boolean;
+  isCurrent: () => boolean;
+  refreshSourceList: ActionsRecommendationSnapshot["refresh"];
+}): Promise<LoadedInboxBatch | null> {
+  try {
+    return await fetchAdviceInboxBatch(baseUrl, workspacePath, fetchHistory, isCurrent);
+  } catch (cause) {
+    if (!isMissingInboxRoute(cause)) throw cause;
+    const fallback = await refreshSourceList(afterPending);
+    if (!isCurrent()) return null;
+    return {
+      mergedActive: mergeUniqueById(
+        fallback.recommendations.filter((item) => ACTIVE_STATUSES.has(item.status)),
+      ),
+      fetchedHistory: null,
+      fetchedHistoryWindow: undefined,
+      nextHistoryTotal: null,
+      nextDiagnostics: fallback.diagnostics,
+      usedLegacy: true,
+    };
+  }
+}
+
 function RecommendationsPanel({
   recommendationSource,
   hasWorkspace,
@@ -164,6 +258,45 @@ function RecommendationsPanel({
       && workspaceScopeRef.current === expectedScope;
   }, []);
 
+  function applyFetchedHistory(
+    fetchedHistory: WorkflowRecommendation[] | null,
+    fetchedHistoryWindow: RecommendationInboxResponse["historyWindow"] | undefined,
+    terminalFocusedDetail: WorkflowRecommendation | null,
+  ) {
+    if (fetchedHistory !== null) {
+      const combinedHistory = terminalFocusedDetail
+        ? mergeUniqueById([terminalFocusedDetail, ...fetchedHistory])
+        : fetchedHistory;
+      setHistoryRecommendations(combinedHistory);
+      setHistoryWindow(fetchedHistoryWindow ?? null);
+      setHistoryLoaded(true);
+      return;
+    }
+    setHistoryLoaded(false);
+    if (terminalFocusedDetail) {
+      setHistoryRecommendations((current) => mergeUniqueById([terminalFocusedDetail, ...current]));
+    }
+  }
+
+  function applyRefreshMetadata(
+    batch: LoadedInboxBatch,
+    terminalFocusedDetail: WorkflowRecommendation | null,
+    focusTab: PanelTab | null,
+    generation: number,
+  ) {
+    if (focusTab) setActiveTab(focusTab);
+    applyFetchedHistory(batch.fetchedHistory, batch.fetchedHistoryWindow, terminalFocusedDetail);
+    if (batch.nextHistoryTotal !== null) {
+      setHistoryTotal(batch.nextHistoryTotal);
+    }
+    setDiagnostics(batch.nextDiagnostics);
+    setLegacyInbox(batch.usedLegacy);
+    setListLoaded(true);
+    setListRefreshing(false);
+    setListError(undefined);
+    setEvidenceRevision(generation);
+  }
+
   const refreshRecommendations = useCallback(
     async ({
       afterPending = false,
@@ -184,64 +317,25 @@ function RecommendationsPanel({
         const baseUrl = await window.orkworks.getBackendUrl();
         if (!isCurrent()) return;
 
-        let mergedActive: WorkflowRecommendation[] = [];
-        let fetchedHistory: WorkflowRecommendation[] | null = null;
-        let fetchedHistoryWindow: RecommendationInboxResponse["historyWindow"] | undefined;
-        let nextHistoryTotal: number | null = null;
+        const batch = await loadRecommendationBatch({
+          baseUrl,
+          workspacePath,
+          fetchHistory: includeHistory || activeTabRef.current === "history",
+          afterPending,
+          isCurrent,
+          refreshSourceList,
+        });
+        if (!batch) return;
+
+        let mergedActive = batch.mergedActive;
         let terminalFocusedDetail: WorkflowRecommendation | null = null;
-        let nextDiagnostics: ObservationDiagnostic[] = [];
-        let usedLegacy = false;
-
-        try {
-          const toReview = await getAdviceRecommendationInbox(baseUrl, workspacePath, "to-review");
-          if (!isCurrent()) return;
-          nextHistoryTotal = toReview.totals.history;
-          nextDiagnostics = toReview.diagnostics;
-
-          const extraCalls: Array<Promise<RecommendationInboxResponse>> = [];
-          const fetchInProgress = toReview.totals.inProgress > 0;
-          const fetchHistory = includeHistory || activeTabRef.current === "history";
-          if (fetchInProgress) {
-            extraCalls.push(getAdviceRecommendationInbox(baseUrl, workspacePath, "in-progress"));
-          }
-          if (fetchHistory) {
-            extraCalls.push(getAdviceRecommendationInbox(baseUrl, workspacePath, "history"));
-          }
-          const extraResults = extraCalls.length > 0 ? await Promise.all(extraCalls) : [];
-          if (!isCurrent()) return;
-
-          let idx = 0;
-          const inProgressResp = fetchInProgress ? extraResults[idx++] : null;
-          const historyResp = fetchHistory ? extraResults[idx++] : null;
-
-          mergedActive = mergeUniqueById([
-            ...toReview.recommendations,
-            ...(inProgressResp?.recommendations ?? []),
-          ]);
-          if (historyResp) {
-            fetchedHistory = historyResp.recommendations;
-            nextHistoryTotal = historyResp.totals.history;
-            fetchedHistoryWindow = historyResp.historyWindow;
-          }
-        } catch (cause) {
-          const missingRoute = cause instanceof ApiError && (cause.status === 404 || cause.status === 426);
-          if (!missingRoute) throw cause;
-          usedLegacy = true;
-          const fallback = await refreshSourceList(afterPending);
-          if (!isCurrent()) return;
-          mergedActive = mergeUniqueById(
-            fallback.recommendations.filter((item) => ACTIVE_STATUSES.has(item.status)),
-          );
-          nextDiagnostics = fallback.diagnostics;
-        }
-
         let focusTab: PanelTab | null = null;
         if (focusedRecommendationId) {
           const resolved = await resolveFocusedRecommendation({
             focusedId: focusedRecommendationId,
             focusRequestId: focusRecommendationId,
             mergedActive,
-            fetchedHistory,
+            fetchedHistory: batch.fetchedHistory,
             fetchDetail: (id) => getTaskmasterRecommendation(baseUrl, id, workspacePath),
             originOf: recommendationOrigin,
           });
@@ -251,36 +345,12 @@ function RecommendationsPanel({
           focusTab = resolved.tab;
         }
 
-        if (!isCurrent()) return;
-        if (focusTab) setActiveTab(focusTab);
         setActiveRecommendations(mergedActive);
-        if (fetchedHistory !== null) {
-          const combinedHistory = terminalFocusedDetail
-            ? mergeUniqueById([terminalFocusedDetail, ...fetchedHistory])
-            : fetchedHistory;
-          setHistoryRecommendations(combinedHistory);
-          setHistoryWindow(fetchedHistoryWindow ?? null);
-          setHistoryLoaded(true);
-        } else {
-          setHistoryLoaded(false);
-          if (terminalFocusedDetail) {
-            const focusedItem = terminalFocusedDetail;
-            setHistoryRecommendations((current) => mergeUniqueById([focusedItem, ...current]));
-          }
-        }
-        if (nextHistoryTotal !== null) {
-          setHistoryTotal(nextHistoryTotal);
-        }
-        setDiagnostics(nextDiagnostics);
-        setLegacyInbox(usedLegacy);
-        setListLoaded(true);
-        setListRefreshing(false);
-        setListError(undefined);
-        setEvidenceRevision(generation);
+        applyRefreshMetadata(batch, terminalFocusedDetail, focusTab, generation);
       } catch (cause) {
         if (!isCurrent()) return;
         setListRefreshing(false);
-        setListError(cause instanceof Error ? cause.message : "Couldn't load recommendations.");
+        setListError(formatErrorMessage(cause, "Couldn't load recommendations."));
       }
     },
     [
@@ -298,6 +368,19 @@ function RecommendationsPanel({
   refreshRecommendationsRef.current = refreshRecommendations;
   const onOpenRecommendationRef = useRef(onOpenRecommendation);
   onOpenRecommendationRef.current = onOpenRecommendation;
+
+  function handleCompletedBrainRun(next: BrainAnalysisStatus) {
+    void refreshRecommendationsRef.current({ afterPending: true });
+    const createdId = extractFocusCreatedRecommendationId(next);
+    if (!createdId) return;
+    attemptedFocusFetchRef.current = createdId;
+    setActiveTab("analysis");
+    if (onOpenRecommendationRef.current) {
+      onOpenRecommendationRef.current(createdId);
+    } else {
+      setLocalExpandedId(createdId);
+    }
+  }
 
   const refreshBrainStatus = useCallback(
     async (silent = false) => {
@@ -320,24 +403,12 @@ function RecommendationsPanel({
         setNowMs(Date.now());
 
         if (previousRunState === "running" && nextRunState === "succeeded") {
-          void refreshRecommendationsRef.current({ afterPending: true });
-          const createdId = next.run?.focusConceptId
-            ? (next.run.publishedRecommendationIds?.[0] ?? null)
-            : null;
-          if (createdId) {
-            attemptedFocusFetchRef.current = createdId;
-            setActiveTab("analysis");
-            if (onOpenRecommendationRef.current) {
-              onOpenRecommendationRef.current(createdId);
-            } else {
-              setLocalExpandedId(createdId);
-            }
-          }
+          handleCompletedBrainRun(next);
         }
       } catch (cause) {
         if (!isCurrent()) return;
         setBrainLoading(false);
-        setBrainLoadError(cause instanceof Error ? cause.message : "Couldn't load Brain analysis status.");
+        setBrainLoadError(formatErrorMessage(cause, "Couldn't load Brain analysis status."));
       }
     },
     [hasWorkspace, taskmasterReady, workspacePath, captureWorkspaceGuard],
