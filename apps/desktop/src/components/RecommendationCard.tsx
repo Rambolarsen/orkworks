@@ -22,6 +22,7 @@ import {
   inProgressMessage,
   ORIGIN_BADGE_LABELS,
 } from "../recommendationsPresentation.ts";
+import { canDraftRecommendationInNewSession } from "../taskmasterFixHandoff.ts";
 import RecommendationEvidence, { EvidenceSessionLink } from "./RecommendationEvidence";
 import { RecommendationOutcomeDetails, RecommendationOutcomeSummary } from "./RecommendationOutcome";
 import ResurfacedLineage from "./ResurfacedLineage";
@@ -70,6 +71,7 @@ export default function RecommendationCard({
   onSelectSession,
   knownSessionIds,
   onFixWithAi,
+  onDraftInNewSession,
   canFixWithAi,
   dismissing,
   error,
@@ -87,6 +89,7 @@ export default function RecommendationCard({
   onSelectSession?: (id: string) => void;
   knownSessionIds?: ReadonlySet<string>;
   onFixWithAi?: (recommendation: WorkflowRecommendation) => void;
+  onDraftInNewSession?: (recommendation: WorkflowRecommendation) => void;
   canFixWithAi: boolean;
   dismissing: boolean;
   error?: string;
@@ -140,6 +143,7 @@ export default function RecommendationCard({
     intent,
     readImprovementReference(recommendation.assessment)?.version ?? 0,
   );
+  const canDraftInNewSession = Boolean(onDraftInNewSession) && !unsupportedIntent && canDraftRecommendationInNewSession(recommendation);
 
   return (
     <article
@@ -244,6 +248,16 @@ export default function RecommendationCard({
             >
               {unsupportedIntent ? "Unsupported recommendation" : improvementHandoffLabel(intent ?? undefined)}
             </button>
+            {canDraftInNewSession && (
+              <button
+                className="recommendation-draft-session"
+                type="button"
+                disabled={refreshing || dismissing}
+                onClick={() => onDraftInNewSession?.(recommendation)}
+              >
+                Draft in New session…
+              </button>
+            )}
             <button
               className="recommendation-dismiss"
               type="button"

@@ -232,7 +232,7 @@ export function historyBadgeCount({
 
 export function fixButtonTitle(unsupportedIntent: boolean, canFixWithAi: boolean): string | undefined {
   if (unsupportedIntent) return "This recommendation uses an unsupported improvement intent";
-  return canFixWithAi ? undefined : "Open a session to send this fix to";
+  return canFixWithAi ? undefined : "Open a live coding-tool session to send this fix to";
 }
 
 export function inProgressMessage(status: string): string {

@@ -552,20 +552,20 @@ test("packet-backed Fix with AI binds acceptance to revision and fingerprint wit
   });
 });
 
-test("Fix with AI surfaces an error instead of silently closing when no session is active", () => {
+test("Fix with AI surfaces an error instead of silently closing when no target session is selected", () => {
   const app = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
   const handlerIndex = app.indexOf("const handleConfirmFixWithAi");
   const handlerBlock = app.slice(handlerIndex, app.indexOf("}, [fixRequest", handlerIndex));
 
-  assert.match(handlerBlock, /if \(!fixRequest \|\| !activeSessionId\) \{/);
+  assert.match(handlerBlock, /if \(!fixRequest \|\| !targetSessionId\) \{/);
   const guardBlock = handlerBlock.slice(handlerBlock.indexOf("if (!fixRequest"));
-  assert.match(guardBlock.slice(0, guardBlock.indexOf("return;") + "return;".length), /pushToast\("error", "Couldn't send the fix — no session is active\."\)/);
+  assert.match(guardBlock.slice(0, guardBlock.indexOf("return;") + "return;".length), /pushToast\("error", "Couldn't send the fix — choose a live coding-tool session\."\)/);
 });
 
-test("Fix with AI is gated on the active session actually being alive, not merely selected", () => {
-  // Regression: a dead session stays selected (activeSessionId survives it
-  // exiting), so gating on the id's mere presence left the button enabled
-  // for a session the backend will unconditionally reject.
+test("Fix with AI is gated on at least one live coding-tool session existing in the workspace", () => {
+  // Regression: a dead or generic-shell session cannot receive Fix with AI;
+  // gating on eligibleFixTargetSessions prevents enabling the button when no
+  // live coding-tool session exists in the workspace.
   const panel = readFileSync(
     new URL("../src/components/RecommendationsPanel.tsx", import.meta.url),
     "utf8",
@@ -577,7 +577,7 @@ test("Fix with AI is gated on the active session actually being alive, not merel
 
   assert.match(panel, /canFixWithAi: boolean/);
   assert.doesNotMatch(panel, /activeSessionId/);
-  assert.match(shell, /isSessionAlive\(session\)/);
+  assert.match(shell, /eligibleFixTargetSessions\(sessions\.items\)\.length > 0/);
 });
 
 

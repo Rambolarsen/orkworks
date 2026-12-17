@@ -539,12 +539,16 @@ if (process.versions.electron) {
           assert.deepEqual(await evaluate('fixture.accepted'),[]);
           await evaluate('document.querySelector(".recommendation-fix").click()');
           await waitFor('document.activeElement.id==="fix-with-ai-prompt"');
+          assert.equal(await evaluate('document.querySelector("#fix-with-ai-target-session").value'), 'created');
+          win.webContents.sendInputEvent({type:'keyDown',keyCode:'Tab',modifiers:['shift']});
+          win.webContents.sendInputEvent({type:'keyUp',keyCode:'Tab',modifiers:['shift']});
+          await waitFor('document.activeElement.id==="fix-with-ai-target-session"');
           win.webContents.sendInputEvent({type:'keyDown',keyCode:'Tab',modifiers:['shift']});
           win.webContents.sendInputEvent({type:'keyUp',keyCode:'Tab',modifiers:['shift']});
           await waitFor('document.activeElement.matches(".new-session-confirm")');
           win.webContents.sendInputEvent({type:'keyDown',keyCode:'Tab'});
           win.webContents.sendInputEvent({type:'keyUp',keyCode:'Tab'});
-          await waitFor('document.activeElement.id==="fix-with-ai-prompt"');
+          await waitFor('document.activeElement.id==="fix-with-ai-target-session"');
           assert.equal(await evaluate('document.querySelector("#fix-with-ai-prompt").readOnly'),true);
           const preview=await evaluate('document.querySelector("#fix-with-ai-prompt").value');
           assert.match(preview,/GET \/taskmaster\/recommendations\/recommendation-inert/);
@@ -573,10 +577,51 @@ if (process.versions.electron) {
         assert.equal(await evaluate('document.activeElement.id'), 'fix-with-ai-prompt');
         await evaluate('document.querySelector("[data-session-id=other] .session-row-select").click()');
         await waitFor('document.querySelector("[data-session-id=other]")?.dataset.selected === "true"');
+        assert.equal(
+          await evaluate('document.querySelector("#fix-with-ai-target-session").value'),
+          'created',
+          'background selection change must not redirect the chosen target session',
+        );
+        await evaluate('(() => { const el = document.querySelector("#fix-with-ai-target-session"); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(el, "other"); el.dispatchEvent(new Event("change", { bubbles: true })); })()');
+        await waitFor('document.querySelector("#fix-with-ai-target-session").value === "other"');
         await evaluate('document.querySelector("[role=dialog] .new-session-confirm").click()');
-        await waitFor('document.querySelector(".toast")?.textContent.includes("The session for this fix changed")');
-        assert.deepEqual(await evaluate('fixture.accepted'), [], 'a pending fix cannot be redirected to another session');
+        await waitFor('fixture.accepted.length === 1');
+        assert.deepEqual(
+          await evaluate('fixture.accepted'),
+          [['recommendation-inert', { sessionId: 'other' }]],
+          'explicit target-session selection sends the fix to that exact live session',
+        );
         assert.deepEqual(await evaluate('fixture.input'), []);
+
+        // Workspace Recommendations stay reachable on a generic-shell selection,
+        // Fix with AI requires explicit choice of a live coding-tool session,
+        // and Draft in New session… prefills the ordinary composer without calling accept or starting a session.
+        await fresh();
+        await evaluate('fixture.sessionList=[{...fixture.sessionList[0],harnessId:"generic-shell",harness:"generic-shell"},{...fixture.sessionList[1],harnessId:"codex",harness:"Codex"}];fixture.lifecycle({state:"ready",workspace:{path:"/tmp/test",workspaceIdentity:"/tmp/test",lastActiveSessionId:"created",activeHarnessIds:["codex","generic-shell"]},historyDiagnostic:null})');
+        await waitFor('fixture.runtime()?.terminal.element?.isConnected');
+        await waitFor('!!document.querySelector("[data-shell-command=recommendations]")');
+        await evaluate('document.querySelector("[data-shell-command=recommendations]").click()');
+        await waitFor('document.querySelector(".recommendation-fix")');
+        await evaluate('document.querySelector(".recommendation-fix").click()');
+        await waitFor('document.activeElement.id==="fix-with-ai-target-session"');
+        assert.equal(await evaluate('document.querySelector("#fix-with-ai-target-session").value'), '');
+        assert.equal(await evaluate('document.querySelector("[role=dialog] .new-session-confirm").disabled'), true);
+        assert.deepEqual(
+          await evaluate('Array.from(document.querySelectorAll("#fix-with-ai-target-session option")).map(o=>o.value)'),
+          ['', 'other'],
+          'only live coding-tool sessions are offered as Fix with AI targets',
+        );
+        await evaluate('document.querySelector("[role=dialog] .new-session-cancel").click()');
+        await waitFor('!document.querySelector("[role=dialog]")');
+
+        await waitFor('document.querySelector(".recommendation-draft-session")');
+        await evaluate('document.querySelector(".recommendation-draft-session").click()');
+        await waitFor('document.querySelector("#nsd-prompt")');
+        const draftPrompt = await evaluate('document.querySelector("#nsd-prompt").value');
+        assert.match(draftPrompt, /GET \/taskmaster\/recommendations\/recommendation-inert/);
+        assert.equal(await evaluate('!!document.querySelector("[data-recommendation-draft-summary]")'), true);
+        assert.deepEqual(await evaluate('fixture.accepted'), [], 'Draft in New session… must never call accept');
+        assert.equal(await evaluate('fixture.posts'), 0, 'Draft in New session… must never auto-start a session');
         return;
       } else if (scenario === 'app-review-terminal-fill') {
         await waitFor('fixture.runtime()?.terminal.element?.isConnected');

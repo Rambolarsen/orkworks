@@ -44,7 +44,16 @@ import {
   acceptCleanupRecommendation,
 } from "./api";
 import { buildRecommendationAcceptOptions, buildFixPromptDraft, readImprovementReference } from "./taskmaster";
-import { handleAcceptedFixWithAi } from "./taskmasterFixHandoff";
+import {
+  buildRecommendationComposerSeed,
+  canDraftRecommendationInNewSession,
+  eligibleFixTargetSessions,
+  handleAcceptedFixWithAi,
+  isLiveCodingToolSession,
+  resolveDefaultFixTargetSessionId,
+  type RecommendationComposerSeed,
+} from "./taskmasterFixHandoff";
+import { harnessDisplayName, sessionCodingTool } from "./sessionProviderContext";
 import { applyMainProcessAppearance, normalizeAppearanceSettings, resolveAppearance } from "./theme";
 import { disposeTerminal, getTerminal, pruneTerminals, getLiveTerminalCount, getLiveTerminalIds } from "./terminalStore";
 import { captureRendererHealth, type RendererHealthSample } from "./rendererHealthProbe";
@@ -119,6 +128,7 @@ function App() {
   const [activeHarnessIds, setActiveHarnessIds] = useState<string[]>([]);
   const [newSessionOpen, setNewSessionOpen] = useState(false);
   const [continuationSeed, setContinuationSeed] = useState<OrdinaryContinuationDraft | null>(null);
+  const [recommendationSeed, setRecommendationSeed] = useState<RecommendationComposerSeed | null>(null);
   const [automaticComposerDismissed, setAutomaticComposerDismissed] = useState(false);
   const composerIntent = useRef(0);
   const [, setRecoveryRevision] = useState(0);
@@ -135,6 +145,7 @@ function App() {
     composerIntent.current += 1;
     setNewSessionOpen(false);
     setContinuationSeed(null);
+    setRecommendationSeed(null);
     setAutomaticComposerDismissed(true);
   }, []);
   const cancelNewSession = useCallback(() => {
@@ -344,6 +355,15 @@ function App() {
 
   const filteredHarnesses = activeNewSessionHarnesses(harnesses, activeHarnessIds);
   const activeSession = sessions.find((session) => session.id === activeSessionId);
+  const fixTargetSessions = useMemo(() => eligibleFixTargetSessions(sessions), [sessions]);
+  const fixTargetOptions = useMemo(
+    () => fixTargetSessions.map((session) => ({
+      id: session.id,
+      label: session.label,
+      toolLabel: harnessDisplayName(harnesses, sessionCodingTool(session)) || undefined,
+    })),
+    [fixTargetSessions, harnesses],
+  );
   const reviewEnrichmentPending = activeSession?.enrichment?.state === "pending";
   const visibleReviewDocument = resolveVisibleReviewDocument(
     review.document,
@@ -514,6 +534,7 @@ function App() {
     if (!workspaceSessionController.isAdmissionEnabled()) return;
     composerIntent.current += 1;
     setContinuationSeed(null);
+    setRecommendationSeed(null);
     setNewSessionOpen(true);
     requestShellCommand("new-session");
   }, [workspaceSessionController, requestShellCommand]);
@@ -521,10 +542,29 @@ function App() {
   const handleContinueInFreshSession = useCallback((session: SessionInfo) => {
     if (!workspaceSessionController.isAdmissionEnabled() || ordinaryContinuationBlockReason(session)) return;
     composerIntent.current += 1;
+    setRecommendationSeed(null);
     setContinuationSeed(buildOrdinaryContinuationDraft(session));
     setNewSessionOpen(true);
     requestShellCommand("new-session");
   }, [workspaceSessionController, requestShellCommand]);
+
+  const handleDraftRecommendationInNewSession = useCallback((recommendation: WorkflowRecommendation) => {
+    if (!workspaceSessionController.isAdmissionEnabled()) return;
+    if (!canDraftRecommendationInNewSession(recommendation)) {
+      pushToast("error", "This recommendation cannot be drafted in a new session.");
+      return;
+    }
+    try {
+      const seedKey = `${recommendation.id}:${++composerIntent.current}`;
+      const seed = buildRecommendationComposerSeed(recommendation, filteredHarnesses, seedKey);
+      setContinuationSeed(null);
+      setRecommendationSeed(seed);
+      setNewSessionOpen(true);
+      requestShellCommand("new-session");
+    } catch {
+      pushToast("error", "This recommendation uses an unsupported handoff.");
+    }
+  }, [workspaceSessionController, filteredHarnesses, requestShellCommand]);
 
   const showNewSession = sessionAdmissionEnabled && !isSwitchingWorkspace && !!workspace &&
     (newSessionOpen || (sessionsSourceStatus !== "loading" && activeSessionId === null && !automaticComposerDismissed));
@@ -552,7 +592,7 @@ function App() {
 
   const [fixRequest, setFixRequest] = useState<{
     recommendation: WorkflowRecommendation;
-    sessionId: string;
+    defaultTargetSessionId: string | null;
     generation: number;
   } | null>(null);
   const fixRecommendation = fixRequest?.recommendation ?? null;
@@ -566,13 +606,17 @@ function App() {
 
   const handleFixWithAi = useCallback((recommendation: WorkflowRecommendation) => {
     if (!workspaceSessionController.isAdmissionEnabled()) return;
-    const activeSession = sessions.find((session) => session.id === activeSessionId);
-    if (!isSessionAlive(activeSession)) return;
+    const candidates = eligibleFixTargetSessions(sessions);
+    if (candidates.length === 0) return;
     try { buildFixPromptDraft(recommendation); } catch {
       pushToast("error", "This recommendation uses an unsupported handoff.");
       return;
     }
-    setFixRequest({ recommendation, sessionId: activeSession.id, generation: workspaceLifecycleRef.current.generation });
+    setFixRequest({
+      recommendation,
+      defaultTargetSessionId: resolveDefaultFixTargetSessionId(candidates, activeSessionId),
+      generation: workspaceLifecycleRef.current.generation,
+    });
   }, [activeSessionId, sessions, workspaceSessionController]);
 
   const handleRunCleanup = useCallback(async (recommendation: WorkflowRecommendation) => {
@@ -593,21 +637,20 @@ function App() {
     }
   }, []);
 
-  const handleConfirmFixWithAi = useCallback(async (prompt: string) => {
+  const handleConfirmFixWithAi = useCallback(async (prompt: string, targetSessionId: string) => {
     setFixRequest(null);
-    if (!fixRequest || !activeSessionId) {
-      pushToast("error", "Couldn't send the fix — no session is active.");
+    if (!fixRequest || !targetSessionId) {
+      pushToast("error", "Couldn't send the fix — choose a live coding-tool session.");
       return;
     }
-    if (fixRequest.sessionId !== activeSessionId
-        || fixRequest.generation !== workspaceLifecycleRef.current.generation) {
-      pushToast("error", "The session for this fix changed. Reopen the fix to continue.");
+    if (fixRequest.generation !== workspaceLifecycleRef.current.generation) {
+      pushToast("error", "The workspace for this fix changed. Reopen the fix to continue.");
       return;
     }
-    const { recommendation, sessionId } = fixRequest;
-    const activeSession = sessions.find((session) => session.id === sessionId);
-    if (!isSessionAlive(activeSession) || !workspaceSessionController.isAdmissionEnabled()) {
-      pushToast("error", "Couldn't send the fix — no session is active.");
+    const { recommendation } = fixRequest;
+    const targetSession = sessions.find((session) => session.id === targetSessionId);
+    if (!isLiveCodingToolSession(targetSession) || !workspaceSessionController.isAdmissionEnabled()) {
+      pushToast("error", "Couldn't send the fix — the selected session is no longer active.");
       return;
     }
     const admissionToken = workspaceSessionController.captureAdmission();
@@ -615,10 +658,10 @@ function App() {
     const isCurrentHandoff = () => workspaceSessionController.isAdmissionCurrent(admissionToken ?? -1)
       && workspaceLifecycleRef.current.generation === lifecycleGeneration;
     try {
-      if (!await workspaceSessionController.submitActiveSession(sessionId, admissionToken)) return;
+      if (!await workspaceSessionController.submitActiveSession(targetSessionId, admissionToken)) return;
       if (!isCurrentHandoff()) return;
       const acceptedRecommendation = await acceptTaskmasterRecommendation(recommendation.id,
-        buildRecommendationAcceptOptions(recommendation, sessionId, prompt), recommendation.workspaceId);
+        buildRecommendationAcceptOptions(recommendation, targetSessionId, prompt), recommendation.workspaceId);
       if (!isCurrentHandoff()) return;
       handleAcceptedFixWithAi(
         acceptedRecommendation,
@@ -629,7 +672,7 @@ function App() {
     } catch {
       pushToast("error", "Couldn't send the fix to the session.");
     }
-  }, [fixRequest, activeSessionId, sessions, workspaceSessionController, handleSelectSession]);
+  }, [fixRequest, sessions, workspaceSessionController, handleSelectSession]);
 
   // Unread ("changed since you looked") is derived by diffing attention
   // status between session snapshots; selecting a session marks it read.
@@ -956,10 +999,11 @@ function App() {
           content: showNewSession ? <NewSessionDialog
             workspacePath={workspace?.workspaceIdentity ?? ""}
             workspaceDisplayPath={workspace?.path}
-            key={`${shellNavigation.workspaceGeneration}:${continuationSeed?.predecessorSessionId ?? "new"}`}
+            key={`${shellNavigation.workspaceGeneration}:${continuationSeed?.predecessorSessionId ?? recommendationSeed?.key ?? "new"}`}
             harnesses={filteredHarnesses} providerRuntime={providerRuntime}
             continuationSeed={continuationSeed}
-            recovery={continuationSeed ? undefined : {
+            recommendationSeed={recommendationSeed}
+            recovery={continuationSeed || recommendationSeed ? undefined : {
               ...draftRecovery.view(creationScope),
               begin: (snapshot, withoutRecovery, acknowledgment) => draftRecovery.begin(creationScope, snapshot, withoutRecovery, acknowledgment),
               restore: id => draftRecovery.restore(creationScope, id),
@@ -971,10 +1015,11 @@ function App() {
           onCancel: cancelNewSession,
         }}
         recommendations={{
-          canFixWithAi: sessionAdmissionEnabled && isSessionAlive(activeSession),
+          canFixWithAi: sessionAdmissionEnabled && fixTargetSessions.length > 0,
           taskmasterReady: sessionAdmissionEnabled,
           onOpen: handleOpenRecommendation,
           onFixWithAi: handleFixWithAi,
+          onDraftInNewSession: handleDraftRecommendationInNewSession,
           onRunCleanup: handleRunCleanup,
         }}
         preferences={{
@@ -1002,7 +1047,7 @@ function App() {
           </section>
         </div>
       )}
-      {fixRecommendation && (
+      {fixRequest && fixRecommendation && (
         <FixWithAiDialog
           initialPrompt={[2,3].includes(readImprovementReference(fixRecommendation.assessment)?.version ?? 0) || (fixRecommendation.assessment?.improvementReference?.version === 1 && fixRecommendation.assessment.improvementReference.intent === "investigation")
             ? buildFixPromptDraft(fixRecommendation)
@@ -1011,6 +1056,8 @@ function App() {
           title={fixRecommendation.assessment?.improvementReference?.intent === "investigation" ? "Investigate with AI" : "Fix with AI"}
           confirmLabel={fixRecommendation.assessment?.improvementReference?.intent === "investigation" ? "Start investigation" : "Send to session"}
           unverifiedAdvice={isUnverifiedAdvice(fixRecommendation)}
+          targetSessions={fixTargetOptions}
+          initialTargetSessionId={fixRequest.defaultTargetSessionId}
           onConfirm={handleConfirmFixWithAi}
           onCancel={() => setFixRequest(null)}
         />

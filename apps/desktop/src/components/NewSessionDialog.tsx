@@ -8,7 +8,9 @@ import type { CreationDraftOutcome, CreationDraftRecoveryControls } from "../cre
 import { getWorkspaceGitBranches, type ProviderRuntimeResponse, type WorkspaceGitBranchOption, type WorkspaceGitBranchesResponse } from "../api";
 import { getHarnessDetectionStatus } from "../harnessDetection";
 import { CUSTOM_MODEL_VALUE, canStartNewSession, detectedSelectableHarnesses, resolveModelChoice, syncDraftWithHarnesses, type NewSessionDraft } from "../newSessionDialogState";
+import { unverifiedAdviceWarning } from "../advice.ts";
 import { MAX_CONTINUATION_HANDOVER_BYTES, computeHandoverDigest, frameUntrustedContinuationHandover, validateContinuationHandover, type OrdinaryContinuationDraft } from "../ordinaryContinuation";
+import type { RecommendationComposerSeed } from "../taskmasterFixHandoff";
 
 import { IMAGE_ACCEPT, IMAGE_LIMITS, formatImageBytes, prepareImageBatch, releaseImages, type DraftImage } from "../sessionImages";
 
@@ -19,6 +21,7 @@ interface NewSessionDialogProps {
   providerRuntime: ProviderRuntimeResponse | null;
   recovery?: CreationDraftRecoveryControls;
   continuationSeed?: OrdinaryContinuationDraft | null;
+  recommendationSeed?: RecommendationComposerSeed | null;
   onConfirm: (opts: CreateSessionOptions, attemptId?: number) => Promise<void>;
   onCancel: () => void;
   onOpenUsage?: (trigger: HTMLButtonElement) => void;
@@ -63,9 +66,20 @@ function getSavedDraft(): NewSessionDraft | null {
   return { harnessId: savedHarnessId, model: savedModel ?? "" };
 }
 
-function resolveInitialDraft(harnesses: HarnessConfig[], continuationSeed?: OrdinaryContinuationDraft | null) {
+function resolveInitialDraft(
+  harnesses: HarnessConfig[],
+  continuationSeed?: OrdinaryContinuationDraft | null,
+  recommendationSeed?: RecommendationComposerSeed | null,
+) {
   if (continuationSeed?.harnessId && harnesses.some((harness) => harness.id === continuationSeed.harnessId && !harness.retired)) {
     return { harnessId: continuationSeed.harnessId, model: continuationSeed.model };
+  }
+  if (
+    recommendationSeed?.harnessId
+    && recommendationSeed.harnessId !== "generic-shell"
+    && harnesses.some((harness) => harness.id === recommendationSeed.harnessId && !harness.retired)
+  ) {
+    return { harnessId: recommendationSeed.harnessId, model: recommendationSeed.model ?? "" };
   }
   const savedDraft = getSavedDraft();
   if (savedDraft && harnesses.some((harness) => harness.id === savedDraft.harnessId && !harness.retired)) {
@@ -775,6 +789,7 @@ export default function NewSessionDialog({
   providerRuntime,
   recovery,
   continuationSeed = null,
+  recommendationSeed = null,
   onConfirm,
   onCancel,
   onOpenUsage,
@@ -796,8 +811,8 @@ export default function NewSessionDialog({
       .filter((harness) => !continuationSeed || harness.id !== "generic-shell"),
     [detectedHarnessIds, harnessesKey, continuationSeed],
   );
-  const [draft, setDraft] = useState(() => resolveInitialDraft(harnesses, continuationSeed));
-  const [initialPrompt, setInitialPrompt] = useState(() => continuationSeed?.handoverText ?? "");
+  const [draft, setDraft] = useState(() => resolveInitialDraft(harnesses, continuationSeed, recommendationSeed));
+  const [initialPrompt, setInitialPrompt] = useState(() => continuationSeed?.handoverText ?? recommendationSeed?.prompt ?? "");
   const [worktreeMode, setWorktreeMode] = useState<"current" | "new">("current");
   const [branchLookup, setBranchLookup] = useState<BranchLookupState>(null);
   const retryingBranches = branchLookup === "retrying";
@@ -828,7 +843,7 @@ export default function NewSessionDialog({
   const [modelLookup, setModelLookup] = useState<ModelLookupState>(null);
   const [moreModels, setMoreModels] = useState(false);
   const [customModelRequested, setCustomModelRequested] = useState(() =>
-    continuationSeed ? false : localStorage.getItem(LS_MODEL_CUSTOM_KEY) === "1"
+    (continuationSeed || recommendationSeed) ? false : localStorage.getItem(LS_MODEL_CUSTOM_KEY) === "1"
   );
   const customModelInput = useRef<HTMLInputElement>(null);
   const [reasoningEffort, setReasoningEffort] = useState("");
@@ -1008,6 +1023,14 @@ export default function NewSessionDialog({
   }, [continuationSeed?.harnessId, continuationSeed?.model, selectedCatalog, models, draft.harnessId, draft.model]);
 
   useEffect(() => {
+    if (!recommendationSeed?.model || selectionEdited.current || !selectedCatalog) return;
+    if (draft.harnessId !== recommendationSeed.harnessId) return;
+    if (draft.model === recommendationSeed.model && !models.includes(draft.model)) {
+      setDraft((current) => (current.model === recommendationSeed.model ? { ...current, model: "" } : current));
+    }
+  }, [recommendationSeed?.harnessId, recommendationSeed?.model, selectedCatalog, models, draft.harnessId, draft.model]);
+
+  useEffect(() => {
     const { harnessId } = draft;
     if (!harnessId) { setModelLookup(null); return; }
     let cancelled = false;
@@ -1082,7 +1105,7 @@ export default function NewSessionDialog({
     if (isConfirmBlocked(canConfirm, confirmBusyRef.current, imageBusyRef.current, imagesRef.current.length, imageTools, draft.harnessId)) return;
     keyEvent?.preventDefault();
     const snapshot = buildRecoverySubmissionSnapshot(
-      startInWorktree || imagesRef.current.length > 0 || Boolean(continuationSeed),
+      startInWorktree || imagesRef.current.length > 0 || Boolean(continuationSeed) || Boolean(recommendationSeed),
       initialPrompt, draft.harnessId, modelChoice.model, selectedEffort, modelChoice.custom,
     );
     const reservationOutcome = resolveReservationOutcome(recovery?.begin(snapshot, withoutRecovery, acknowledgedOutcome));
@@ -1121,7 +1144,7 @@ export default function NewSessionDialog({
       confirmBusyRef.current = false;
       if (generation === confirmationGeneration.current) setConfirmBusy(false);
     }
-  }, [selectedEffort, canConfirm, draft.harnessId, modelChoice.model, modelChoice.custom, imageTools, initialPrompt, onConfirm, selectable, workspacePath, startInWorktree, baseRef, recovery, acknowledgedOutcome, continuationSeed]);
+  }, [selectedEffort, canConfirm, draft.harnessId, modelChoice.model, modelChoice.custom, imageTools, initialPrompt, onConfirm, selectable, workspacePath, startInWorktree, baseRef, recovery, acknowledgedOutcome, continuationSeed, recommendationSeed]);
 
   useLayoutEffect(() => {
     if (confirmBusy) return;
@@ -1232,6 +1255,16 @@ export default function NewSessionDialog({
             <p className="new-session-workspace-context" data-continuation-seed-summary>
               Continuing from {continuationSeed.predecessorLabel} · Continuation #{continuationSeed.continuationIndex} · Untrusted work context ({handoverValidation?.bytes.toLocaleString() ?? 0} / {MAX_CONTINUATION_HANDOVER_BYTES.toLocaleString()} bytes)
             </p>
+          )}
+          {recommendationSeed && !continuationSeed && (
+            <>
+              <p className="new-session-workspace-context" data-recommendation-draft-summary>
+                Drafting from recommendation: {recommendationSeed.recommendationTitle}
+              </p>
+              {recommendationSeed.unverifiedAdvice && (
+                <p className="advice-warning" role="note">{unverifiedAdviceWarning}</p>
+              )}
+            </>
           )}
         </header>
 

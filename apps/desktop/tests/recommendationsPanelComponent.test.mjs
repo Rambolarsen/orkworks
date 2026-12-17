@@ -267,6 +267,7 @@ async function mountPanel(t, options = {}) {
     detailReads: [],
     dismissed: [],
     fixed: [],
+    drafted: [],
     settingsOpened: 0,
     privacySettingsOpened: 0,
     selectedSessions: [],
@@ -506,6 +507,7 @@ async function mountPanel(t, options = {}) {
     knownSessionIds: new Set(["sess-1", "sess-live"]),
     onSelectSession: (id) => calls.selectedSessions.push(id),
     onFixWithAi: (rec) => calls.fixed.push(rec),
+    onDraftInNewSession: (rec) => calls.drafted.push(rec),
     onOpenSettings: () => { calls.settingsOpened++; },
     onOpenPrivacySettings: () => { calls.privacySettingsOpened++; },
     focusedRecommendationId: options.focusedRecommendationId ?? null,
@@ -1836,4 +1838,58 @@ test("Breakdown rows show read-only links to active Brain recommendations and ju
     (n) => n.type === "button" && n.props?.className?.includes("brain-breakdown-rec-link"),
   );
   assert.equal(erroredLinks.length, 0, "Breakdown must not render recommendation links when inbox load failed");
+});
+
+test("Draft in New session… renders on eligible ordinary proposals even when Fix with AI is disabled, and is omitted for packet-backed proposals", async (t) => {
+  const ordinary = makeBrainRecommendation({ id: "rec-ordinary", title: "Ordinary unbound proposal" });
+  const packetBacked = makeBrainRecommendation({
+    id: "rec-packet",
+    title: "Packet-backed proposal",
+    completionPacket: {
+      schemaVersion: 1,
+      evidenceVersion: 1,
+      packetId: "pkt-1",
+      sourceSessionId: "sess-1",
+      observedAt: "2026-12-17T10:00:00Z",
+      provenance: { sourceSessionId: "sess-1", workspaceId: "/workspace", workspaceSnapshotId: "snap-1", observedAt: "2026-12-17T10:00:00Z" },
+      subject: { workspaceId: "/workspace", scope: "test", snapshotId: "snap-1", attribution: "unambiguous", changedPaths: ["a.ts"] },
+      verification: null,
+      review: null,
+      missingEvidence: [],
+      conflictingEvidence: [],
+      action: { prompt: "Apply packet", model: null, scope: "test", role: "fix" },
+      readiness: "findings_need_fix",
+      revision: 1,
+      evidenceFingerprint: "a".repeat(64),
+      approval: null,
+      supersedesPacketId: null,
+      lineage: [],
+      completionIdempotencyKey: null,
+    },
+  });
+
+  const view = await mountPanel(t, {
+    toReview: [ordinary, packetBacked],
+    canFixWithAi: false,
+  });
+
+  const tree = view.render();
+  const cards = nodes(tree).filter((n) => n.type === "article" && n.props?.["data-recommendation-id"]);
+  const ordinaryCard = cards.find((n) => n.props["data-recommendation-id"] === "rec-ordinary");
+  const packetCard = cards.find((n) => n.props["data-recommendation-id"] === "rec-packet");
+  assert.ok(ordinaryCard && packetCard);
+
+  const ordinaryFix = nodes(ordinaryCard).find((n) => n.type === "button" && n.props?.className === "recommendation-fix");
+  const ordinaryDraft = nodes(ordinaryCard).find((n) => n.type === "button" && n.props?.className === "recommendation-draft-session");
+  assert.equal(ordinaryFix?.props.disabled, true);
+  assert.ok(ordinaryDraft, "ordinary unbound recommendation must render Draft in New session…");
+  assert.equal(text(ordinaryDraft).trim(), "Draft in New session…");
+  assert.equal(ordinaryDraft.props.disabled, false);
+
+  const packetDraft = nodes(packetCard).find((n) => n.type === "button" && n.props?.className === "recommendation-draft-session");
+  assert.equal(packetDraft, undefined, "packet-backed recommendation must not render Draft in New session…");
+
+  ordinaryDraft.props.onClick();
+  assert.deepEqual(view.calls.drafted.map((r) => r.id), ["rec-ordinary"]);
+  assert.equal(view.calls.fixed.length, 0);
 });
