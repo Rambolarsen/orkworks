@@ -1653,6 +1653,17 @@ test("Breakdown next-step action runs focused Brain analysis, opens new recommen
 
   const createBtn = nodes(contextItem).find((n) => n.type === "button" && text(n).trim() === "Create recommendation");
   assert.ok(createBtn, "area with nextStep must render a Create recommendation button");
+  assert.equal(createBtn.props["aria-label"], "Create recommendation for Context discovery");
+
+  // Re-rendering with a fresh onOpenRecommendation callback must not re-fetch Brain status.
+  const callsBeforeRerender = view.calls.getBrainAnalysis;
+  view.render({ onOpenRecommendation: (id) => { view.calls.openedRecommendations.push(id); } });
+  await view.settle();
+  assert.equal(
+    view.calls.getBrainAnalysis,
+    callsBeforeRerender,
+    "changing onOpenRecommendation identity must not restart Brain status fetches or polling",
+  );
 
   // Trigger focused analysis on the selected historical snapshot.
   await createBtn.props.onClick();

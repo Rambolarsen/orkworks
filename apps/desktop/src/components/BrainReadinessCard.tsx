@@ -231,6 +231,7 @@ export default function BrainReadinessCard({
                         <button
                           type="button"
                           className="brain-breakdown-action"
+                          aria-label={`Create recommendation for ${formatConceptLabel(conceptId)}`}
                           disabled={!canAnalyze || isRunning}
                           onClick={() => onCreateRecommendationFromNextStep(activeSnapshot.id, conceptId)}
                         >

@@ -389,10 +389,14 @@ pub(crate) fn validate_focused_output(
 
     if let Some(rec) = output.recommendation.as_mut() {
         validate_proposed_recommendation(rec, &expected_set)?;
-        if !rec.concept_ids.iter().any(|id| id == focus_concept_id) {
+        let Some(pos) = rec.concept_ids.iter().position(|id| id == focus_concept_id) else {
             return Err(format!(
                 "focused recommendation must include concept ID `{focus_concept_id}`"
             ));
+        };
+        if pos > 0 {
+            let focused = rec.concept_ids.remove(pos);
+            rec.concept_ids.insert(0, focused);
         }
     }
 
@@ -1326,7 +1330,7 @@ mod tests {
                 "expectedBenefit": "Agents and developers run the maintained Compose path on first try.",
                 "targetSurface": "documentation",
                 "priority": "medium",
-                "conceptIds": ["context-discovery"],
+                "conceptIds": ["verification", "context-discovery"],
                 "evidencePaths": ["./README.md:12-20", "AGENTS.md"],
                 "verificationHint": "Run pnpm --dir docs docs:check"
             }
@@ -1339,7 +1343,7 @@ mod tests {
             "README Compose command still diverges from CI."
         );
         let rec = parsed.recommendation.expect("recommendation present");
-        assert_eq!(rec.concept_ids, vec!["context-discovery"]);
+        assert_eq!(rec.concept_ids, vec!["context-discovery", "verification"]);
         assert_eq!(rec.evidence_paths, vec!["README.md", "AGENTS.md"]);
 
         let resolved = serde_json::json!({

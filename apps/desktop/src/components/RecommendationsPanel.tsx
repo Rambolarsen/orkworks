@@ -293,6 +293,8 @@ function RecommendationsPanel({
 
   const refreshRecommendationsRef = useRef(refreshRecommendations);
   refreshRecommendationsRef.current = refreshRecommendations;
+  const onOpenRecommendationRef = useRef(onOpenRecommendation);
+  onOpenRecommendationRef.current = onOpenRecommendation;
 
   const refreshBrainStatus = useCallback(
     async (silent = false) => {
@@ -320,9 +322,10 @@ function RecommendationsPanel({
             ? (next.run.publishedRecommendationIds?.[0] ?? null)
             : null;
           if (createdId) {
+            attemptedFocusFetchRef.current = createdId;
             setActiveTab("analysis");
-            if (onOpenRecommendation) {
-              onOpenRecommendation(createdId);
+            if (onOpenRecommendationRef.current) {
+              onOpenRecommendationRef.current(createdId);
             } else {
               setLocalExpandedId(createdId);
             }
@@ -334,7 +337,7 @@ function RecommendationsPanel({
         setBrainLoadError(cause instanceof Error ? cause.message : "Couldn't load Brain analysis status.");
       }
     },
-    [hasWorkspace, taskmasterReady, workspacePath, captureWorkspaceGuard, onOpenRecommendation],
+    [hasWorkspace, taskmasterReady, workspacePath, captureWorkspaceGuard],
   );
 
   // Reset all workspace-scoped state when workspace changes or disconnects
