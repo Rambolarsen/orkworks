@@ -5,7 +5,7 @@ import { collectDesktopBuildMetadata, prepareStartupBugReportDiagnostics, readSi
 import { discoverSkills, readSkillDetail } from "./skillInventory";
 import type { SkillInventory } from "./skillTypes";
 import { SkillInstaller, findApm, inspectApm, apmExecutablePath } from "./skillInstall";
-import { realpath } from "node:fs/promises";
+import { realpath, stat } from "node:fs/promises";
 import { readGitChanges, validateGitChangesRequest } from "./gitChanges";
 import { requestSessionTitle, validateSessionTitleRequest } from "./sessionTitle";
 import {
@@ -14,8 +14,7 @@ import {
 } from "./sessionAttentionOverride";
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, Notification, shell } from "electron";
 import { installSessionNotificationIpc } from "./sessionNotificationIpc";
-import { spawn, execFile } from "child_process";
-import { stat } from "node:fs/promises";
+import { spawn, execFile } from "node:child_process";
 import { inspectSessionApp, openSessionApp, sessionAppInvocation, type SessionAppDependencies } from "./sessionAppOpener";
 import {
   normalizeImageCreation,
@@ -29,12 +28,12 @@ import {
   submitManagedWorktreeSession,
   submitRemoveManagedWorktree,
 } from "./managedWorktree";
-import { randomBytes } from "crypto";
-import { existsSync, readFileSync } from "fs";
+import { randomBytes } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import { KnowledgeUpdates, synchronizeKnowledge } from "./knowledgeUpdates";
 import { taskmasterRequest } from "./taskmasterSettings";
-import * as path from "path";
-import { pathToFileURL } from "url";
+import * as path from "node:path";
+import { pathToFileURL } from "node:url";
 import { getDevSidecarPath, getDevUserDataPath, getPackagedSidecarPath } from "./paths";
 import { accessibleWorkspaceDirectoryPath, canonicalWorkspacePath, readWorkspaceMemory, rememberWorkspacePath, pinWorkspacePath, unpinWorkspacePath, type WorkspaceMemoryDiagnostic } from "./workspaceMemory";
 import { readLayoutMemory, writeLayoutMemory } from "./layoutMemory";
@@ -350,7 +349,51 @@ function toWorkspaceHistorySnapshot(memory: ReturnType<typeof readWorkspaceMemor
   };
 }
 
-app.whenReady().then(async () => {
+function normalizeDebugAttention(value: unknown): string {
+  if (value === "working" || value === "idle" || value === "needs_you"
+    || value === "blocked" || value === "failed" || value === "capped") return value;
+  throw new Error("Invalid debug attention.");
+}
+
+function effectiveHarnessFromMutationResponse(body: unknown): ElectronHarnessConfig | null {
+  if (!body || typeof body !== "object") return null;
+  const entry = (body as { harness?: unknown }).harness;
+  if (!entry || typeof entry !== "object") return null;
+  const definition = (entry as { definition?: unknown }).definition;
+  return (definition && typeof definition === "object" ? definition : entry) as ElectronHarnessConfig;
+}
+
+function integrationOperationLabel(operation: PlannedIntegrationMutation["operation"]): string {
+  if (operation === "uninstall") return "Remove";
+  if (operation === "repair") return "Repair";
+  return "Install";
+}
+
+function updateConfirmDetail(liveSessionCount: number | null): string {
+  if (liveSessionCount === null) {
+    return "OrkWorks could not confirm whether live terminal sessions are running. Restarting may interrupt them.";
+  }
+  if (liveSessionCount === 0) {
+    return "No live terminal sessions were found.";
+  }
+  const suffix = liveSessionCount === 1 ? "" : "s";
+  return `Restarting will interrupt ${liveSessionCount} live terminal session${suffix}.`;
+}
+
+function runSessionAppCommand(command: string, args: string[], cwd: string, signal: AbortSignal): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    signal.throwIfAborted();
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("ORKWORKS_")));
+    const invocation = sessionAppInvocation(process.platform, command, args, process.env.ComSpec);
+    execFile(invocation.file, invocation.args, { cwd, env: { ...env, ...invocation.env }, signal, timeout: 15_000, maxBuffer: 256 * 1024, windowsHide: true }, (error, stdout) => {
+      if (error) reject(new Error("Couldn't open Claude. Check that Claude Code and Claude Desktop are installed, you are signed in with a subscription, and the session is closed."));
+      else resolve(stdout);
+    });
+  });
+}
+
+async function startDesktopApp(): Promise<void> {
+  await app.whenReady();
   const appMemory = readWorkspaceMemory(app.getPath("userData"));
   if (appMemory.diagnostic) {
     console.warn("[main] workspace history diagnostic", appMemory.diagnostic.message);
@@ -377,12 +420,6 @@ app.whenReady().then(async () => {
     publicKey: existsSync(knowledgeKeyPath) ? readFileSync(knowledgeKeyPath, "utf8") : "",
     feedUrl: "https://rambolarsen.github.io/brain/orkworks-knowledge/manifest.json",
   });
-
-  function normalizeDebugAttention(value: unknown): string {
-    if (value === "working" || value === "idle" || value === "needs_you"
-      || value === "blocked" || value === "failed" || value === "capped") return value;
-    throw new Error("Invalid debug attention.");
-  }
 
   function persistedOllamaBaseUrl(): string | undefined {
     return currentSettings?.providers.peonSelection?.ollamaBaseUrl
@@ -495,7 +532,7 @@ app.whenReady().then(async () => {
   function assertPeonSettingsRestored(): void {
     settingsOwner.assertWritable();
     if (runtime.getProviderSettingsRestorePending()) {
-      throw Error("Peon provider settings have not finished restoring. Retry settings recovery.");
+      throw new Error("Peon provider settings have not finished restoring. Retry settings recovery.");
     }
   }
 
@@ -788,15 +825,7 @@ app.whenReady().then(async () => {
         applicationForProtocol: async url => app.getApplicationNameForProtocol(url),
         checkDirectory: async cwd => { if (!(await stat(cwd)).isDirectory()) throw new Error("The session directory is unavailable."); },
         openExternal: url => shell.openExternal(url),
-        run: (command, args, cwd) => new Promise<string>((resolve, reject) => {
-          signal.throwIfAborted();
-          const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("ORKWORKS_")));
-          const invocation = sessionAppInvocation(process.platform, command, args, process.env.ComSpec);
-          execFile(invocation.file, invocation.args, { cwd, env: { ...env, ...invocation.env }, signal, timeout: 15_000, maxBuffer: 256 * 1024, windowsHide: true }, (error, stdout) => {
-            if (error) reject(new Error("Couldn't open Claude. Check that Claude Code and Claude Desktop are installed, you are signed in with a subscription, and the session is closed."));
-            else resolve(stdout);
-          });
-        }),
+        run: (command, args, cwd) => runSessionAppCommand(command, args, cwd, signal),
       };
       return open ? openSessionApp(id, deps, destination) : inspectSessionApp(id, deps, destination);
     }, { expectedWorkspaceIdentity: expectedWorkspace });
@@ -1101,21 +1130,21 @@ app.whenReady().then(async () => {
   ipcMain.handle("save-peon-selection", async (_event, value: unknown): Promise<PeonSelectionSaveResult> => {
     assertPeonSettingsRestored();
     const selection = normalizePeonSelectionInput(value, persistedOllamaBaseUrl());
-    return runtime.runReady(async context => {
-      const result = await peonTransaction.save(selection, async () => {
-        await enqueueSettingsWrite(async () => {
-          context.assertCurrent();
-          assertPeonSettingsRestored();
-          const baseSettings = currentSettings ?? settingsOwner.read();
-          const nextSettings = settingsWithPeonSelection(baseSettings, selection);
-          if (JSON.stringify(baseSettings.providers.peonSelection ?? null) !== JSON.stringify(nextSettings.providers.peonSelection ?? null)) {
-            await duringPeonAuthorityChange(() => revokePeonBeforePreferenceChange(context));
-          }
-          context.assertCurrent();
-          settingsOwner.write(nextSettings);
-          currentSettings = nextSettings;
-        });
+    const persist = (context: Parameters<typeof revokePeonBeforePreferenceChange>[0] & { assertCurrent(): void }) =>
+      enqueueSettingsWrite(async () => {
+        context.assertCurrent();
+        assertPeonSettingsRestored();
+        const baseSettings = currentSettings ?? settingsOwner.read();
+        const nextSettings = settingsWithPeonSelection(baseSettings, selection);
+        if (JSON.stringify(baseSettings.providers.peonSelection ?? null) !== JSON.stringify(nextSettings.providers.peonSelection ?? null)) {
+          await duringPeonAuthorityChange(() => revokePeonBeforePreferenceChange(context));
+        }
+        context.assertCurrent();
+        settingsOwner.write(nextSettings);
+        currentSettings = nextSettings;
       });
+    return runtime.runReady(async context => {
+      const result = await peonTransaction.save(selection, () => persist(context));
       if (!result.ok) return result;
       return { ok: true, settings: projectSettings(currentSettings ?? settingsOwner.read()) };
     });
@@ -1320,7 +1349,7 @@ app.whenReady().then(async () => {
 
     const hasExecutableCodeWarning = planned.some((entry) => entry.confirmation?.executableCodeWarning);
     const lines = planned.map((entry) => {
-      const label = entry.operation === "uninstall" ? "Remove" : entry.operation === "repair" ? "Repair" : "Install";
+      const label = integrationOperationLabel(entry.operation);
       const consumerNames = entry.consumerHarnessNames.join(", ");
       const toolName = entry.confirmation?.toolName ?? consumerNames;
       const paths = entry.confirmation?.relativePaths.length ? ` (${entry.confirmation.relativePaths.join(", ")})` : "";
@@ -1403,14 +1432,6 @@ app.whenReady().then(async () => {
       ...definition
     } = harness as ElectronHarnessConfig & Record<string, unknown>;
     return definition;
-  }
-
-  function effectiveHarnessFromMutationResponse(body: unknown): ElectronHarnessConfig | null {
-    if (!body || typeof body !== "object") return null;
-    const entry = (body as { harness?: unknown }).harness;
-    if (!entry || typeof entry !== "object") return null;
-    const definition = (entry as { definition?: unknown }).definition;
-    return (definition && typeof definition === "object" ? definition : entry) as ElectronHarnessConfig;
   }
 
   // PUT/DELETE /harnesses/:id (crates/orkworksd/src/http/harness_handlers.rs)
@@ -1499,7 +1520,7 @@ app.whenReady().then(async () => {
       if (selection.canceled || selection.filePaths.length === 0) return null;
       return selection.filePaths[0];
     });
-    if (!result || !result.ok) return null;
+    if (!result?.ok) return null;
     return result.workspace;
   });
 
@@ -1582,11 +1603,7 @@ app.whenReady().then(async () => {
       }),
       verifyCandidate: adapter.verifyCandidate,
       confirmInstall: async ({ liveSessionCount }) => {
-        const detail = liveSessionCount === null
-          ? "OrkWorks could not confirm whether live terminal sessions are running. Restarting may interrupt them."
-          : liveSessionCount === 0
-            ? "No live terminal sessions were found."
-            : `Restarting will interrupt ${liveSessionCount} live terminal session${liveSessionCount === 1 ? "" : "s"}.`;
+        const detail = updateConfirmDetail(liveSessionCount);
         const options = {
           type: "warning" as const,
           title: "Restart and install update?",
@@ -1617,7 +1634,9 @@ app.whenReady().then(async () => {
       createWindow(clearSessionNotifications);
     }
   });
-});
+}
+
+void startDesktopApp();
 
 app.on("window-all-closed", () => {
   if (process.platform !== "darwin") {
