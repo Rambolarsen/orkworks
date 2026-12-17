@@ -100,7 +100,7 @@ function requestOptions(controller: AbortController): RequestInit & { signal: Ab
 
 function detailPath(id: string): string {
   // Escape an unreserved character when the ID also names a literal list route.
-  const segment = id === "history" || id === "live" ? `%${id.charCodeAt(0).toString(16)}${id.slice(1)}` : id;
+  const segment = id === "history" || id === "live" ? `%${id.codePointAt(0)!.toString(16)}${id.slice(1)}` : id;
   return `/sessions/${segment}`;
 }
 
@@ -110,6 +110,79 @@ function discard(response: Response): void {
 
 function statusForQueryError(reason: HistoryErrorReason): PagedHistoryStatus {
   return reason === "invalid_history_query" ? "invalid-query" : "unavailable";
+}
+
+function initialHistoryStatus(queryError: HistoryErrorReason | null, state: PagedHistoryQuery["state"]): PagedHistoryStatus {
+  if (queryError !== null) return statusForQueryError(queryError);
+  return state === "active" ? "ready" : "loading";
+}
+
+function isPagedErrorStatus(status: number): boolean {
+  return status === 400 || status === 413 || status === 503;
+}
+
+function matchesDetailIdentity(detail: SessionDetail, target: SelectedIdentity): boolean {
+  return detail.document.id === target.id
+    && (target.createdAt === undefined || detail.document.createdAt === target.createdAt);
+}
+
+interface PreconditionCandidate {
+  fromLive: boolean;
+  value: PagedSessionActionPrecondition;
+}
+
+function findHistoryRow(pages: readonly HistoryPage[], id: string): SessionSummary | undefined {
+  for (const page of pages) {
+    const match = page.rows.find(row => row.id === id);
+    if (match) return match;
+  }
+  return undefined;
+}
+
+function selectBestPrecondition(candidates: readonly PreconditionCandidate[]): PagedSessionActionPrecondition | null {
+  if (!candidates.length) return null;
+  let best = candidates[0];
+  for (let i = 1; i < candidates.length; i++) {
+    const next = candidates[i];
+    if (next.value.createdAt !== best.value.createdAt) return null;
+    const cmp = compareDecimal(next.value.organizationRevision, best.value.organizationRevision);
+    if (cmp > 0) {
+      best = next;
+    } else if (cmp === 0 && next.value.state !== best.value.state && !best.fromLive) {
+      return null;
+    }
+  }
+  return best.value;
+}
+
+function createPendingResumeEntry(identity: SelectedIdentity): PagedPendingResume & { superseded: boolean } {
+  return {
+    id: identity.id,
+    ...(identity.createdAt !== undefined ? { createdAt: identity.createdAt } : {}),
+    superseded: false,
+  };
+}
+
+function buildResumeRequest(origin: string, identity: SelectedIdentity): PagedSessionResumeRequest {
+  return {
+    origin,
+    id: identity.id,
+    ...(identity.createdAt !== undefined ? { createdAt: identity.createdAt } : {}),
+  };
+}
+
+function buildMutationError(
+  id: string,
+  createdAt: string | undefined,
+  operation: PagedSessionAction | "resume",
+  error: unknown,
+): PagedMutationError {
+  return {
+    id,
+    ...(createdAt !== undefined ? { createdAt } : {}),
+    operation,
+    notice: classifyPagedStorageError(error),
+  };
 }
 
 /** Read-only state for one negotiated workspace opening. Dispose before replacing it. */
@@ -124,11 +197,7 @@ export function createPagedSessionsController(options: Options) {
   let queryError = validateHistoryQuery(query);
   let source: PagedSessionsSnapshot["source"] = "connecting";
   let live: readonly LiveSummary[] = [];
-  let historyStatus: PagedHistoryStatus = queryError !== null
-    ? statusForQueryError(queryError)
-    : query.state === "active"
-      ? "ready"
-      : "loading";
+  let historyStatus: PagedHistoryStatus = initialHistoryStatus(queryError, query.state);
   let historyErrorReason: HistoryErrorReason | undefined = queryError ?? undefined;
   let historyGeneration: string | undefined;
   let historyPages: HistoryPage[] = [];
@@ -217,8 +286,46 @@ export function createPagedSessionsController(options: Options) {
     historyErrorReason = reason;
   }
 
+  function isHistoryReadBlocked(): boolean {
+    return disposed || historyRequest !== null || queryError !== null || query.state === "active";
+  }
+
+  async function handleHistoryConflict(response: Response, signal: AbortSignal, current: () => boolean): Promise<void> {
+    const reason = await sessionReadErrorReason(response);
+    if (!current()) return;
+    signal.throwIfAborted();
+    if (reason !== "history_changed") throw new Error("History read failed");
+    await refreshHistory();
+  }
+
+  async function handleHistoryErrorStatus(
+    response: Response,
+    cursor: string | null,
+    signal: AbortSignal,
+    current: () => boolean,
+  ): Promise<void> {
+    const reason = historyErrorForStatus(response.status, await sessionReadErrorReason(response));
+    if (!current()) return;
+    signal.throwIfAborted();
+    applyQueryFailure(response.status, reason, cursor);
+  }
+
+  async function applyDecodedHistoryPage(page: HistoryPage, cursor: string | null): Promise<void> {
+    if (olderGeneration(page.generation)) throw new Error("History generation is stale");
+    if (cursor === null) {
+      admitHead(page);
+      return;
+    }
+    if (page.generation !== historyGeneration) {
+      historyGeneration = page.generation;
+      await refreshHistory();
+      return;
+    }
+    appendPage(page, cursor);
+  }
+
   async function readHistory(cursor: string | null): Promise<void> {
-    if (disposed || historyRequest || queryError !== null || query.state === "active") return;
+    if (isHistoryReadBlocked()) return;
     const requestKey = currentQueryKey;
     const controller = new AbortController();
     historyRequest = controller;
@@ -234,31 +341,17 @@ export function createPagedSessionsController(options: Options) {
       const response = await fetch(url.href, init);
       if (!current()) { discard(response); return; }
       if (cursor !== null && response.status === 409) {
-        const reason = await sessionReadErrorReason(response);
-        if (!current()) return;
-        init.signal.throwIfAborted();
-        if (reason !== "history_changed") throw new Error("History read failed");
-        await refreshHistory();
+        await handleHistoryConflict(response, init.signal, current);
         return;
       }
-      if (response.status === 400 || response.status === 413 || response.status === 503) {
-        const reason = historyErrorForStatus(response.status, await sessionReadErrorReason(response));
-        if (!current()) return;
-        init.signal.throwIfAborted();
-        applyQueryFailure(response.status, reason, cursor);
+      if (isPagedErrorStatus(response.status)) {
+        await handleHistoryErrorStatus(response, cursor, init.signal, current);
         return;
       }
       const page = decodeHistoryPage(await readSessionJson(response, HISTORY_BYTES));
       if (!current()) return;
       init.signal.throwIfAborted();
-      if (olderGeneration(page.generation)) throw new Error("History generation is stale");
-      if (cursor === null) admitHead(page);
-      else if (page.generation !== historyGeneration) {
-        historyGeneration = page.generation;
-        await refreshHistory();
-      } else {
-        appendPage(page, cursor);
-      }
+      await applyDecodedHistoryPage(page, cursor);
     } catch {
       if (current()) {
         historyStatus = "unavailable";
@@ -330,6 +423,30 @@ export function createPagedSessionsController(options: Options) {
     return readHistory(null);
   }
 
+  function maybeLoadInitialHistory(): boolean {
+    if (windowCurrent || historyRequest || historyStatus === "invalid-query") return false;
+    void readHistory(null);
+    return true;
+  }
+
+  function applyRestHistoryError(error: HistoryErrorReason): void {
+    retireHistory();
+    windowCurrent = false;
+    historyErrorReason = error;
+    if (error === "invalid_history_query") {
+      historyPages = [];
+      earlier = false;
+      historyStatus = "invalid-query";
+    } else {
+      historyStatus = "unavailable";
+    }
+  }
+
+  function shouldAdmitRestHistory(generation: string, previous: PagedSessionsSnapshot["source"]): boolean {
+    if (olderGeneration(generation)) return false;
+    return previous !== "rest" || historyGeneration !== generation || !windowCurrent;
+  }
+
   function acceptRest(event: Extract<SessionReadEvent, { source: "rest" }>, previous: PagedSessionsSnapshot["source"]): boolean {
     if (queryError !== null) {
       historyStatus = statusForQueryError(queryError);
@@ -342,36 +459,54 @@ export function createPagedSessionsController(options: Options) {
       return false;
     }
     if (event.historyQueryKey !== undefined && event.historyQueryKey !== currentQueryKey) {
-      if (!windowCurrent && !historyRequest && historyStatus !== "invalid-query") {
-        void readHistory(null);
-        return true;
-      }
-      return false;
+      return maybeLoadInitialHistory();
     }
     if (event.historyError !== undefined) {
-      retireHistory();
-      windowCurrent = false;
-      historyErrorReason = event.historyError;
-      if (event.historyError === "invalid_history_query") {
-        historyPages = [];
-        earlier = false;
-        historyStatus = "invalid-query";
-      } else {
-        historyStatus = "unavailable";
-      }
+      applyRestHistoryError(event.historyError);
       return false;
     }
     if (event.history !== undefined) {
-      if (!olderGeneration(event.history.generation)
-        && (previous !== "rest" || historyGeneration !== event.history.generation || !windowCurrent)) {
+      if (shouldAdmitRestHistory(event.history.generation, previous)) {
         retireHistory();
         admitHead(event.history);
       }
       return false;
     }
-    if (!windowCurrent && !historyRequest && historyStatus !== "invalid-query") {
-      void readHistory(null);
-      return true;
+    return maybeLoadInitialHistory();
+  }
+
+  function acceptUnavailable(): void {
+    retireHistory();
+    // The displayed rows can remain visible, but their cursor is retired.
+    windowCurrent = false;
+    if (queryError !== null) {
+      historyStatus = statusForQueryError(queryError);
+      historyErrorReason = queryError;
+    } else {
+      historyStatus = "unavailable";
+      historyErrorReason = undefined;
+    }
+  }
+
+  function acceptStream(event: Extract<SessionReadEvent, { source: "stream" }>, previous: PagedSessionsSnapshot["source"]): boolean {
+    if (event.historyGeneration !== undefined) {
+      const advanced = historyGeneration !== event.historyGeneration && !olderGeneration(event.historyGeneration);
+      if (advanced) historyGeneration = event.historyGeneration;
+      if (queryError !== null) {
+        historyStatus = statusForQueryError(queryError);
+        historyErrorReason = queryError;
+      } else if (query.state === "active") {
+        historyStatus = "ready";
+        historyErrorReason = undefined;
+      } else if (advanced || previous !== "stream") {
+        void refreshHistory();
+        return true;
+      }
+      return false;
+    }
+    if (previous !== "stream" && query.state === "active" && queryError === null) {
+      historyStatus = "ready";
+      historyErrorReason = undefined;
     }
     return false;
   }
@@ -381,39 +516,44 @@ export function createPagedSessionsController(options: Options) {
     const previous = source;
     source = event.source;
     if (event.source === "unavailable") {
-      retireHistory();
-      // The displayed rows can remain visible, but their cursor is retired.
-      windowCurrent = false;
-      if (queryError !== null) {
-        historyStatus = statusForQueryError(queryError);
-        historyErrorReason = queryError;
-      } else {
-        historyStatus = "unavailable";
-        historyErrorReason = undefined;
-      }
+      acceptUnavailable();
     } else {
       if (event.live) live = event.live;
-      if (event.source === "rest") {
-        if (acceptRest(event, previous)) return;
-      } else if (event.historyGeneration !== undefined) {
-        const advanced = historyGeneration !== event.historyGeneration && !olderGeneration(event.historyGeneration);
-        if (advanced) historyGeneration = event.historyGeneration;
-        if (queryError !== null) {
-          historyStatus = statusForQueryError(queryError);
-          historyErrorReason = queryError;
-        } else if (query.state === "active") {
-          historyStatus = "ready";
-          historyErrorReason = undefined;
-        } else if (advanced || previous !== "stream") {
-          void refreshHistory();
-          return;
-        }
-      } else if (previous !== "stream" && query.state === "active" && queryError === null) {
-        historyStatus = "ready";
-        historyErrorReason = undefined;
-      }
+      const handled = event.source === "rest"
+        ? acceptRest(event, previous)
+        : acceptStream(event, previous);
+      if (handled) return;
     }
     publish();
+  }
+
+  async function handleSelectNotFound(
+    response: Response,
+    signal: AbortSignal,
+    target: SelectedIdentity,
+    current: () => boolean,
+  ): Promise<void> {
+    const reason = await sessionReadErrorReason(response);
+    if (!current()) return;
+    signal.throwIfAborted();
+    if (reason !== "session_not_found") throw new Error("Selected session read failed");
+    selection = { ...target, status: "not-found" };
+  }
+
+  async function handleSelectErrorStatus(
+    response: Response,
+    signal: AbortSignal,
+    target: SelectedIdentity,
+    current: () => boolean,
+  ): Promise<void> {
+    const reason = detailErrorForStatus(response.status, await sessionReadErrorReason(response));
+    if (!current()) return;
+    signal.throwIfAborted();
+    selection = {
+      ...target,
+      status: "unavailable",
+      ...(reason ? { errorReason: reason } : {}),
+    };
   }
 
   async function selectSession(identity: SelectedIdentity | null): Promise<void> {
@@ -438,30 +578,17 @@ export function createPagedSessionsController(options: Options) {
       const response = await fetch(url.href, init);
       if (!current()) { discard(response); return; }
       if (response.status === 404) {
-        const reason = await sessionReadErrorReason(response);
-        if (!current()) return;
-        init.signal.throwIfAborted();
-        if (reason !== "session_not_found") throw new Error("Selected session read failed");
-        selection = { ...target, status: "not-found" };
+        await handleSelectNotFound(response, init.signal, target, current);
         return;
       }
-      if (response.status === 400 || response.status === 413 || response.status === 503) {
-        const reason = detailErrorForStatus(response.status, await sessionReadErrorReason(response));
-        if (!current()) return;
-        init.signal.throwIfAborted();
-        selection = {
-          ...target,
-          status: "unavailable",
-          ...(reason ? { errorReason: reason } : {}),
-        };
+      if (isPagedErrorStatus(response.status)) {
+        await handleSelectErrorStatus(response, init.signal, target, current);
         return;
       }
       const detail = decodeSessionDetail(await readSessionJson(response, DETAIL_BYTES));
       if (!current()) return;
       init.signal.throwIfAborted();
-      if (detail.document.id !== target.id || (target.createdAt !== undefined && detail.document.createdAt !== target.createdAt)) {
-        throw new Error("Selected session identity changed");
-      }
+      if (!matchesDetailIdentity(detail, target)) throw new Error("Selected session identity changed");
       selection = { id: target.id, createdAt: detail.document.createdAt, status: "ready", detail };
     } catch {
       if (current()) selection = { ...target, status: "unavailable" };
@@ -473,37 +600,22 @@ export function createPagedSessionsController(options: Options) {
     }
   }
 
-  function getActionPrecondition(id: string): PagedSessionActionPrecondition | null {
-    if (disposed || !sessionId(id) || (source !== "stream" && source !== "rest")) return null;
-    if (selection?.id === id && selection.status === "not-found") return null;
-    const candidates: Array<{ fromLive: boolean; value: PagedSessionActionPrecondition }> = [];
+  function collectPreconditionCandidates(id: string): PreconditionCandidate[] {
+    const candidates: PreconditionCandidate[] = [];
     const liveRow = live.find(row => row.id === id);
     if (liveRow) candidates.push({ fromLive: true, value: actionPreconditionFromSummary(liveRow) });
-    if (windowCurrent) {
-      for (const page of historyPages) {
-        const match = page.rows.find(row => row.id === id);
-        if (match) {
-          candidates.push({ fromLive: false, value: actionPreconditionFromSummary(match) });
-          break;
-        }
-      }
-    }
+    const historyRow = windowCurrent ? findHistoryRow(historyPages, id) : undefined;
+    if (historyRow) candidates.push({ fromLive: false, value: actionPreconditionFromSummary(historyRow) });
     if (selection?.id === id && selection.status === "ready") {
       candidates.push({ fromLive: false, value: actionPreconditionFromDetail(selection.detail) });
     }
-    if (!candidates.length) return null;
-    let best = candidates[0];
-    for (let i = 1; i < candidates.length; i++) {
-      const next = candidates[i];
-      if (next.value.createdAt !== best.value.createdAt) return null;
-      const cmp = compareDecimal(next.value.organizationRevision, best.value.organizationRevision);
-      if (cmp > 0) {
-        best = next;
-      } else if (cmp === 0 && next.value.state !== best.value.state && !best.fromLive) {
-        return null;
-      }
-    }
-    return best.value;
+    return candidates;
+  }
+
+  function getActionPrecondition(id: string): PagedSessionActionPrecondition | null {
+    if (disposed || !sessionId(id) || (source !== "stream" && source !== "rest")) return null;
+    if (selection?.id === id && selection.status === "not-found") return null;
+    return selectBestPrecondition(collectPreconditionCandidates(id));
   }
 
   function selectionMatches(id: string, createdAt: string | undefined): boolean {
@@ -549,22 +661,106 @@ export function createPagedSessionsController(options: Options) {
     await Promise.all(tasks);
   }
 
-  async function runSessionAction(
-    precondition: PagedSessionActionPrecondition,
-    action: PagedSessionAction,
-  ): Promise<unknown> {
-    if (disposed) return;
+  function clearMatchingMutationError(id: string, createdAt: string | undefined): void {
+    if (mutationErrorMatches(id, createdAt)) lastMutationError = null;
+  }
+
+  function assertSessionActionAllowed(precondition: PagedSessionActionPrecondition): void {
     if (!options.executeAction) throw new Error("Session actions are not configured.");
     if (!sessionId(precondition.id)) throw new Error("Invalid session action precondition.");
     if (pendingActions.has(precondition.id)) throw new Error("A session action is already running.");
     if (!isActionPreconditionCurrent(precondition)) {
       throw new Error("Session action precondition is stale; refresh and try again.");
     }
-    const resume = pendingResumes.get(precondition.id);
-    if (resume) {
-      resume.superseded = true;
-      pendingResumes.delete(precondition.id);
+  }
+
+  function supersedePendingResume(id: string): void {
+    const resume = pendingResumes.get(id);
+    if (!resume) return;
+    resume.superseded = true;
+    pendingResumes.delete(id);
+  }
+
+  function removeDeletedSessionRows(id: string, createdAt: string): void {
+    live = live.filter(row => !(row.id === id && row.createdAt === createdAt));
+    historyPages = historyPages.map(page => ({
+      ...page,
+      rows: page.rows.filter(row => !(row.id === id && row.createdAt === createdAt)),
+    }));
+    if (selectionMatches(id, createdAt)) {
+      detailRequest?.abort();
+      detailRequest = null;
+      selection = null;
     }
+  }
+
+  async function finalizeDeleteAction(
+    precondition: PagedSessionActionPrecondition,
+    currentAction: () => boolean,
+  ): Promise<boolean> {
+    if (!hasReplacementIdentity(precondition.id, precondition.createdAt)) {
+      options.onTerminalDispose?.(precondition.id);
+      if (!currentAction()) return false;
+    }
+    removeDeletedSessionRows(precondition.id, precondition.createdAt);
+    publish();
+    if (!currentAction()) return false;
+    await refreshAfterMutation(precondition.id, precondition.createdAt, false);
+    return true;
+  }
+
+  async function finalizeSessionAction(
+    precondition: PagedSessionActionPrecondition,
+    action: PagedSessionAction,
+    currentAction: () => boolean,
+  ): Promise<boolean> {
+    if (action === "delete") {
+      return finalizeDeleteAction(precondition, currentAction);
+    }
+    await refreshAfterMutation(precondition.id, precondition.createdAt, true);
+    return true;
+  }
+
+  function clearPendingAction(id: string, entry: PagedPendingAction): void {
+    if (pendingActions.get(id) !== entry) return;
+    pendingActions.delete(id);
+    if (!disposed) publish();
+  }
+
+  function shouldDisposeTerminalAfterFailedDelete(
+    precondition: PagedSessionActionPrecondition,
+    action: PagedSessionAction,
+    hadMatchingSelection: boolean,
+  ): boolean {
+    return action === "delete" && hadMatchingSelection
+      && selectionMatches(precondition.id, precondition.createdAt)
+      && selection?.status === "not-found"
+      && !hasReplacementIdentity(precondition.id, precondition.createdAt);
+  }
+
+  async function handleDispatchedActionError(
+    precondition: PagedSessionActionPrecondition,
+    action: PagedSessionAction,
+    error: unknown,
+    currentAction: () => boolean,
+  ): Promise<boolean> {
+    lastMutationError = buildMutationError(precondition.id, precondition.createdAt, action, error);
+    const hadMatchingSelection = selectionMatches(precondition.id, precondition.createdAt);
+    await refreshAfterMutation(precondition.id, precondition.createdAt, hadMatchingSelection);
+    if (!currentAction()) return false;
+    if (shouldDisposeTerminalAfterFailedDelete(precondition, action, hadMatchingSelection)) {
+      options.onTerminalDispose?.(precondition.id);
+    }
+    return true;
+  }
+
+  async function runSessionAction(
+    precondition: PagedSessionActionPrecondition,
+    action: PagedSessionAction,
+  ): Promise<unknown> {
+    if (disposed) return;
+    assertSessionActionAllowed(precondition);
+    supersedePendingResume(precondition.id);
     const entry: PagedPendingAction = {
       id: precondition.id,
       createdAt: precondition.createdAt,
@@ -578,7 +774,7 @@ export function createPagedSessionsController(options: Options) {
       publish();
       if (!currentAction()) return;
       dispatched = true;
-      const result = await options.executeAction({
+      const result = await options.executeAction!({
         origin,
         id: precondition.id,
         createdAt: precondition.createdAt,
@@ -588,65 +784,35 @@ export function createPagedSessionsController(options: Options) {
         token: precondition.token,
       });
       if (!currentAction()) return;
-      if (mutationErrorMatches(precondition.id, precondition.createdAt)) lastMutationError = null;
-      if (action === "delete") {
-        if (!hasReplacementIdentity(precondition.id, precondition.createdAt)) {
-          options.onTerminalDispose?.(precondition.id);
-          if (!currentAction()) return;
-        }
-        live = live.filter(row => !(row.id === precondition.id && row.createdAt === precondition.createdAt));
-        historyPages = historyPages.map(page => ({
-          ...page,
-          rows: page.rows.filter(row => !(row.id === precondition.id && row.createdAt === precondition.createdAt)),
-        }));
-        if (selectionMatches(precondition.id, precondition.createdAt)) {
-          detailRequest?.abort();
-          detailRequest = null;
-          selection = null;
-        }
-        publish();
-        if (!currentAction()) return;
-        await refreshAfterMutation(precondition.id, precondition.createdAt, false);
-      } else {
-        await refreshAfterMutation(precondition.id, precondition.createdAt, true);
-      }
+      clearMatchingMutationError(precondition.id, precondition.createdAt);
+      if (!(await finalizeSessionAction(precondition, action, currentAction))) return;
       return result;
     } catch (error) {
       if (!currentAction()) return;
       if (!dispatched) throw error;
-      lastMutationError = {
-        id: precondition.id,
-        createdAt: precondition.createdAt,
-        operation: action,
-        notice: classifyPagedStorageError(error),
-      };
-      const hadMatchingSelection = selectionMatches(precondition.id, precondition.createdAt);
-      await refreshAfterMutation(precondition.id, precondition.createdAt, hadMatchingSelection);
-      if (!currentAction()) return;
-      if (action === "delete" && hadMatchingSelection && selectionMatches(precondition.id, precondition.createdAt)
-        && selection?.status === "not-found" && !hasReplacementIdentity(precondition.id, precondition.createdAt)) {
-        options.onTerminalDispose?.(precondition.id);
-      }
-      throw error;
+      if (await handleDispatchedActionError(precondition, action, error, currentAction)) throw error;
     } finally {
-      if (pendingActions.get(precondition.id) === entry) {
-        pendingActions.delete(precondition.id);
-        if (!disposed) publish();
-      }
+      clearPendingAction(precondition.id, entry);
     }
   }
 
-  async function runResumeSession(identity: SelectedIdentity): Promise<unknown> {
-    if (disposed) return;
+  function assertResumeAllowed(identity: SelectedIdentity): boolean {
     if (!options.executeResume) throw new Error("Session resume is not configured.");
     if (!sessionId(identity.id)) throw new Error("Invalid session identity.");
-    if (pendingResumes.has(identity.id)) return;
+    if (pendingResumes.has(identity.id)) return false;
     if (pendingActions.has(identity.id)) throw new Error("A session action is already running.");
-    const operation: PagedPendingResume & { superseded: boolean } = {
-      id: identity.id,
-      ...(identity.createdAt !== undefined ? { createdAt: identity.createdAt } : {}),
-      superseded: false,
-    };
+    return true;
+  }
+
+  function clearPendingResume(id: string, operation: PagedPendingResume & { superseded: boolean }): void {
+    if (pendingResumes.get(id) !== operation) return;
+    pendingResumes.delete(id);
+    if (!disposed) publish();
+  }
+
+  async function runResumeSession(identity: SelectedIdentity): Promise<unknown> {
+    if (disposed || !assertResumeAllowed(identity)) return;
+    const operation = createPendingResumeEntry(identity);
     pendingResumes.set(identity.id, operation);
     const active = () => !disposed && pendingResumes.get(identity.id) === operation && !operation.superseded;
     let dispatched = false;
@@ -656,32 +822,19 @@ export function createPagedSessionsController(options: Options) {
       publish();
       if (!active()) return;
       dispatched = true;
-      const result = await options.executeResume({
-        origin,
-        id: identity.id,
-        ...(identity.createdAt !== undefined ? { createdAt: identity.createdAt } : {}),
-      });
+      const result = await options.executeResume!(buildResumeRequest(origin, identity));
       if (!active()) return;
-      if (mutationErrorMatches(identity.id, identity.createdAt)) lastMutationError = null;
+      clearMatchingMutationError(identity.id, identity.createdAt);
       await refreshAfterMutation(identity.id, identity.createdAt, true);
       return result;
     } catch (error) {
       if (!active()) return;
       if (!dispatched) throw error;
-      lastMutationError = {
-        id: identity.id,
-        ...(identity.createdAt !== undefined ? { createdAt: identity.createdAt } : {}),
-        operation: "resume",
-        notice: classifyPagedStorageError(error),
-      };
+      lastMutationError = buildMutationError(identity.id, identity.createdAt, "resume", error);
       await refreshAfterMutation(identity.id, identity.createdAt, true);
-      if (!active()) return;
-      throw error;
+      if (active()) throw error;
     } finally {
-      if (pendingResumes.get(identity.id) === operation) {
-        pendingResumes.delete(identity.id);
-        if (!disposed) publish();
-      }
+      clearPendingResume(identity.id, operation);
     }
   }
 
