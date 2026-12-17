@@ -33,6 +33,8 @@ if (process.versions.electron) {
       for (const [selector, pseudoClass] of [
         ...outlineSelectors.map(selector => [selector, "focus-visible"]),
         [".ui-input", "focus"],
+        [".settings-modal .ui-button--secondary", "hover"],
+        [".ui-button--secondary:disabled", "hover"],
       ]) {
         const { nodeId } = await win.webContents.debugger.sendCommand("DOM.querySelector", {
           nodeId: root.nodeId, selector,
@@ -47,7 +49,7 @@ if (process.versions.electron) {
         for (const mode of ["dark", "light"]) {
           await evaluate(`fixture.apply(${JSON.stringify(palette)}, ${JSON.stringify(mode)})`);
           const actual = await evaluate(`fixture.sample(${JSON.stringify(outlineSelectors)})`);
-          const { colors, outlines, controls, states, appearance } = actual;
+          const { colors, outlines, controls, contrasts, states, appearance } = actual;
           const context = palette + " " + mode;
           assert.deepEqual(appearance, [palette, mode], context + " applied appearance");
           for (const [selector, outline] of Object.entries(outlines)) {
@@ -55,7 +57,9 @@ if (process.versions.electron) {
           }
           assert.deepEqual(controls, {
             primary: [colors.accentBg, colors.onAccent, colors.accentStrong],
-            secondary: [colors.surface2, colors.textSecondary, colors.border],
+            secondary: [colors.surface3, colors.secondaryLabel, colors.secondaryLabel],
+            settingsSecondary: [colors.secondaryHover, colors.secondaryLabel, colors.secondaryLabel],
+            disabledSecondary: [colors.surface3, colors.secondaryLabel, colors.secondaryLabel],
             ghost: ["rgba(0, 0, 0, 0)", colors.textSecondary, "rgba(0, 0, 0, 0)"],
             input: [colors.surface0, colors.textPrimary, colors.focus],
             inputBorder: ["solid", "1px"],
@@ -65,6 +69,12 @@ if (process.versions.electron) {
             error: colors.error,
             selected: [colors.surfaceActive, colors.textPrimary, colors.border],
           }, context);
+          if (palette === "phosphor") {
+            assert.equal(colors.secondaryLabel, mode === "dark" ? "rgb(114, 183, 134)" : "rgb(36, 87, 55)", context);
+          }
+          assert.ok(contrasts.secondaryLabel >= 4.5, context + " secondary label contrast");
+          assert.ok(contrasts.secondaryHoverLabel >= 4.5, context + " hovered secondary label contrast");
+          assert.ok(contrasts.secondaryBoundary >= 3, context + " secondary border on raised surfaces");
           assert.deepEqual(states, {
             inputLabel: "Retention days",
             ghostName: "Dismiss",
@@ -124,10 +134,26 @@ if (process.versions.electron) {
               const s = style(selector);
               return [s.backgroundColor, s.color, s.borderTopColor];
             };
-            const color = token => {
+            const probeColor = value => {
               const probe = document.querySelector("#palette-probe");
-              probe.style.color = "var(--" + token + ")";
+              probe.style.color = value;
               return getComputedStyle(probe).color;
+            };
+            const color = token => probeColor("var(--" + token + ")");
+            const paintContext = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+            const luminance = color => {
+              paintContext.fillStyle = color;
+              paintContext.fillRect(0, 0, 1, 1);
+              const [r, g, b] = [...paintContext.getImageData(0, 0, 1, 1).data].slice(0, 3).map(channel => {
+                const value = channel / 255;
+                return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+              });
+              return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            };
+            const contrast = (first, second) => {
+              const a = luminance(first);
+              const b = luminance(second);
+              return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
             };
             window.fixture = {
               palettes: APPEARANCE_PALETTE_OPTIONS.map(option => option.id),
@@ -136,13 +162,17 @@ if (process.versions.electron) {
               }),
               sample: selectors => ({
                 appearance: [document.documentElement.dataset.palette, document.documentElement.dataset.theme],
-                colors: Object.fromEntries(Object.entries({
-                  focus: "accent-focus", accentBg: "accent-bg", onAccent: "text-on-accent",
-                  accentStrong: "accent-strong", surface0: "surface-0", surface2: "surface-2",
-                  surface3: "surface-3", surfaceActive: "surface-active", textPrimary: "text-primary",
-                  textSecondary: "text-secondary", border: "border-default", ok: "state-ok",
-                  attention: "attention-needs-you", error: "state-error",
-                }).map(([name, token]) => [name, color(token)])),
+                colors: {
+                  secondaryLabel: color("secondary-button-foreground"),
+                  secondaryHover: probeColor("color-mix(in srgb, var(--text-primary) 5%, var(--surface-3))"),
+                  ...Object.fromEntries(Object.entries({
+                    focus: "accent-focus", accentBg: "accent-bg", onAccent: "text-on-accent",
+                    accentStrong: "accent-strong", surface0: "surface-0",
+                    surface3: "surface-3", surfaceActive: "surface-active", textPrimary: "text-primary",
+                    textSecondary: "text-secondary", border: "border-default", ok: "state-ok",
+                    attention: "attention-needs-you", error: "state-error",
+                  }).map(([name, token]) => [name, color(token)])),
+                },
                 outlines: Object.fromEntries(selectors.map(selector => {
                   const s = style(selector);
                   return [selector, [s.outlineColor, s.outlineStyle, s.outlineWidth, s.outlineOffset]];
@@ -150,6 +180,8 @@ if (process.versions.electron) {
                 controls: {
                   primary: paint(".ui-button--primary"),
                   secondary: paint(".ui-button--secondary"),
+                  settingsSecondary: paint(".settings-modal .ui-button--secondary"),
+                  disabledSecondary: paint(".ui-button--secondary:disabled"),
                   ghost: paint(".ui-button--ghost"),
                   input: paint(".ui-input"),
                   inputBorder: [style(".ui-input").borderTopStyle, style(".ui-input").borderTopWidth],
@@ -158,6 +190,11 @@ if (process.versions.electron) {
                   warning: style(".ui-toggle--needs-you").backgroundColor,
                   error: style(".ui-toggle--error").backgroundColor,
                   selected: paint(".ui-segmented-option--active"),
+                },
+                contrasts: {
+                  secondaryLabel: contrast(...paint(".ui-button--secondary").slice(0, 2)),
+                  secondaryHoverLabel: contrast(...paint(".settings-modal .ui-button--secondary").slice(0, 2)),
+                  secondaryBoundary: contrast(paint(".ui-button--secondary")[2], color("surface-2")),
                 },
                 states: {
                   inputLabel: document.querySelector(".ui-input").labels[0].textContent,
@@ -178,6 +215,9 @@ if (process.versions.electron) {
             createRoot(document.getElementById("root")).render(<>
               <Button variant="primary">Save</Button>
               <Button variant="secondary">Cancel</Button>
+              <div className="settings-modal">
+                <Button variant="secondary">Refresh</Button>
+              </div>
               <Button variant="ghost" ariaLabel="Dismiss">×</Button>
               <Button disabled>Unavailable</Button>
               <Input label="Retention days" value="7" onChange={noop}/>

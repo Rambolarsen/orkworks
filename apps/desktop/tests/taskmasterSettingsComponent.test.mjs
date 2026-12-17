@@ -123,6 +123,7 @@ async function fixture(t, {
 function nodes(tree) {
   if (Array.isArray(tree)) return tree.flatMap(nodes);
   if (!tree || typeof tree !== "object") return [];
+  if (typeof tree.type === "function") return nodes(tree.type(tree.props));
   return [tree, ...nodes(tree.props?.children)];
 }
 function text(tree) {
@@ -140,13 +141,20 @@ function checkboxByLabel(tree, name) {
 
 test("recommendation settings show unsaved changes until the explicit Save", async (t) => {
   const view = await fixture(t, { provider: "codex", model: "saved-model" });
+  const button = (label) => nodes(view.render()).find(node => node.type === "button" && text(node) === label);
+  const save = () => button("Save recommendation settings");
+  assert.match(button("Refresh model suggestions").props.className ?? "", /\bui-button--secondary\b/);
+  assert.match(save().props.className ?? "", /\bui-button--secondary\b/);
+
   const checkbox = checkboxByLabel(view.render(), "Run Brain analysis");
   checkbox.props.onChange({ target: { checked: true } });
   assert.match(text(view.render()), /Unsaved recommendation changes/);
+  assert.match(save().props.className ?? "", /\bui-button--primary\b/);
   assert.deepEqual(view.saves, []);
-  nodes(view.render()).find(node => node.type === "button" && text(node) === "Save recommendation settings").props.onClick();
+  save().props.onClick();
   await view.settle();
   assert.match(text(view.render()), /Recommendation settings saved/);
+  assert.match(save().props.className ?? "", /\bui-button--secondary\b/);
   assert.doesNotMatch(text(view.render()), /Unsaved recommendation changes/);
   assert.equal(view.saves.length, 1);
 });
