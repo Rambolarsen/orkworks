@@ -90,7 +90,189 @@ function sameRecordedLocation(a: SessionInfo, b: SessionInfo): boolean {
     || recordedLocationDescription(a) === recordedLocationDescription(b);
 }
 
-export function areSessionListRowPropsEqual(prev: SessionListRowProps, next: SessionListRowProps): boolean {
+function isContextMenuKey(event: React.KeyboardEvent): boolean {
+  return event.key === "ContextMenu" || (event.shiftKey && event.key === "F10");
+}
+
+function emptySessionsMessage(filter: SessionListFilter, hasSessions: boolean): string {
+  if (filter === "attention") return "No matching sessions in the loaded list.";
+  if (hasSessions) return "No sessions in this state.";
+  return "No sessions yet. Select New session to get started.";
+}
+
+function buildDeleteConfirmationMessage(target: SessionInfo): string {
+  const worktreeNote = target.managedWorktree && target.managedWorktree.cleanupStatus !== "removed"
+    ? `If the managed worktree at ${target.managedWorktree.root} is clean, OrkWorks will remove it while preserving branch ${target.managedWorktree.branch}. Any uncommitted changes in that managed worktree will not be deleted and will remain on disk.`
+    : "The Git worktree is retained.";
+  const favoritePrefix = target.favorited ? "favorited session " : "";
+  const favoriteNote = target.favorited ? "This session is marked as a Favorite. " : "";
+  const activeNote = target.sessionState === "active" ? "The session will be closed first. " : "";
+  return `Permanently delete ${favoritePrefix}“${target.label}”? ${favoriteNote}${activeNote}The session record, events, and saved terminal scrollback cannot be restored. The coding tool's native saved session is retained. ${worktreeNote}`;
+}
+
+function formatSessionActionError(error: unknown): string {
+  return error instanceof Error ? error.message : "Session action failed. Refresh and try again.";
+}
+
+function removePendingAction(
+  current: ReadonlyMap<string, SessionAction>,
+  sessionId: string,
+): Map<string, SessionAction> {
+  const next = new Map(current);
+  next.delete(sessionId);
+  return next;
+}
+
+function findActiveSession(orderedSessions: SessionInfo[], activeSessionId: string | null): SessionInfo | undefined {
+  return orderedSessions.find((session) => session.id === activeSessionId);
+}
+
+function isArrowNavigationKey(key: string): key is "ArrowDown" | "ArrowUp" {
+  return key === "ArrowDown" || key === "ArrowUp";
+}
+
+function openSessionMenuAtRow(
+  e: React.KeyboardEvent<HTMLUListElement>,
+  target: SessionInfo | undefined,
+  itemRefs: Map<string, HTMLLIElement>,
+  listEl: HTMLUListElement | null,
+  openMenu: (sessionId: string, x: number, y: number, invoker: HTMLElement | null) => void,
+) {
+  if (!target) return;
+  e.preventDefault();
+  const row = itemRefs.get(target.id)?.getBoundingClientRect();
+  openMenu(target.id, row?.left ?? 0, row?.bottom ?? 0, listEl);
+}
+
+function nextArrowSessionId(
+  orderedSessions: SessionInfo[],
+  currentId: string | null,
+  key: "ArrowDown" | "ArrowUp",
+): string | null {
+  if (orderedSessions.length === 0) return null;
+  const idx = orderedSessions.findIndex((s) => s.id === currentId);
+  if (idx === -1) return orderedSessions[0].id;
+  const next = key === "ArrowDown"
+    ? Math.min(orderedSessions.length - 1, idx + 1)
+    : Math.max(0, idx - 1);
+  return orderedSessions[next].id;
+}
+
+function formatSessionArchiveCountdown(session: SessionInfo, now: Date): string | null {
+  if (session.sessionState !== "active" || session.favorited || !session.autoArchiveWarning) {
+    return null;
+  }
+  return formatAutoArchiveRemaining(
+    session.autoArchiveWarning.scheduledAt,
+    new Date(Math.max(now.getTime(), Date.now())),
+  );
+}
+
+function renderWorktreeCleanupBadge(session: SessionInfo) {
+  const cleanupStatus = session.managedWorktree?.cleanupStatus;
+  if (cleanupStatus === "retained_dirty") {
+    return (
+      <span
+        className="session-row-worktree-warning"
+        data-managed-worktree-badge="retained_dirty"
+        title={session.managedWorktree?.cleanupNote || `Managed worktree at ${session.managedWorktree?.root} has uncommitted changes`}
+      >
+        Dirty worktree
+      </span>
+    );
+  }
+  if (cleanupStatus === "removal_failed") {
+    return (
+      <span
+        className="session-row-worktree-warning session-row-worktree-warning--error"
+        data-managed-worktree-badge="removal_failed"
+        title={session.managedWorktree?.cleanupNote || `Could not remove managed worktree at ${session.managedWorktree?.root}`}
+      >
+        Worktree cleanup failed
+      </span>
+    );
+  }
+  return null;
+}
+
+function renderRowOptionalBadges(session: SessionInfo, archiveCountdown: string | null) {
+  return (
+    <>
+      {session.capacityCheckPending === true && (
+        <span className="session-row-checking">Checking capacity</span>
+      )}
+      {archiveCountdown && (
+        <span
+          className="session-row-archive-warning"
+          title={`Idle — closes and archives in ${archiveCountdown}`}
+        >
+          <Clock size={11} aria-hidden="true" />
+          {archiveCountdown}
+        </span>
+      )}
+      {renderWorktreeCleanupBadge(session)}
+      {session.continuationLineage && (
+        <span
+          className="session-row-checking"
+          data-continuation-badge
+          title={`Continuation #${session.continuationLineage.continuationIndex} from ${session.continuationLineage.predecessorSessionId}`}
+        >
+          Cont. #{session.continuationLineage.continuationIndex}
+        </span>
+      )}
+    </>
+  );
+}
+
+function renderSessionRowSecondary(params: {
+  session: SessionInfo;
+  attn: ReturnType<typeof sessionAttentionStatus>;
+  waitReason: ReturnType<typeof liveAttentionReason>;
+  tone: ReturnType<typeof attentionTone>;
+  attention: boolean;
+  pendingAction: SessionAction | undefined;
+  resuming: boolean;
+  archiveCountdown: string | null;
+  tool: string | undefined;
+  activityTime: string;
+  activityTimestamp: string | undefined;
+}) {
+  const {
+    session: s, attn, waitReason, tone, attention, pendingAction, resuming,
+    archiveCountdown, tool, activityTime, activityTimestamp,
+  } = params;
+  if (pendingAction || resuming) {
+    return (
+      <span role="status" className="session-row-progress">
+        <LoaderCircle size={12} className="status-indicator-spin" aria-hidden="true" />
+        {resuming ? "Resuming…" : actionProgress[pendingAction!]}
+      </span>
+    );
+  }
+  return (
+    <>
+      {attention && (
+        <span
+          className="session-row-attention"
+          data-attention={tone}
+          title={attentionReasonTitle(waitReason)}
+        >
+          {attentionRowLabel(attn, waitReason)}
+          {attn === "capped" && s.usageLimitInherited === true ? " · inherited" : null}
+        </span>
+      )}
+      {renderRowOptionalBadges(s, archiveCountdown)}
+      <span className="session-row-meta">
+        <span className="session-row-tool" aria-hidden={!tool}>
+          {tool && <HarnessIcon tool={tool} />}
+        </span>
+        <span className="session-row-time" title={activityTimestamp ? new Date(activityTimestamp).toLocaleString() : undefined}>{activityTime}</span>
+      </span>
+    </>
+  );
+}
+
+export function areSessionListRowPropsEqual(prev: Readonly<SessionListRowProps>, next: Readonly<SessionListRowProps>): boolean {
   if (
     prev.selected !== next.selected ||
     prev.isUnread !== next.isUnread ||
@@ -139,7 +321,7 @@ export function areSessionListRowPropsEqual(prev: SessionListRowProps, next: Ses
 const SessionListRow = memo(function SessionListRow({
   session: s, selected, isUnread, acknowledged, pendingAction, resuming,
   menuOpen, harnesses, activityTime, activityTimestamp, archiveCountdown, itemRefs, onSelect, onOpenMenu,
-}: SessionListRowProps) {
+}: Readonly<SessionListRowProps>) {
   const attn = sessionAttentionStatus(s);
   const waitReason = liveAttentionReason(s, attn);
   const tone = attentionTone(attn);
@@ -176,7 +358,7 @@ const SessionListRow = memo(function SessionListRow({
       onClick={() => onSelect(s.id)}
       onContextMenu={event => { event.preventDefault(); onOpenMenu(s.id, event.clientX, event.clientY, event.currentTarget.querySelector<HTMLButtonElement>(".session-row-more")); }}
       onKeyDown={event => {
-        if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+        if (isContextMenuKey(event)) {
           event.preventDefault(); event.stopPropagation();
           const bounds = event.currentTarget.getBoundingClientRect();
           onOpenMenu(s.id, bounds.left, bounds.bottom, event.target as HTMLElement);
@@ -199,70 +381,19 @@ const SessionListRow = memo(function SessionListRow({
         </span>
       </span>
       <span className="session-row-secondary">
-        {!!pendingAction || resuming ? (
-          <span role="status" className="session-row-progress">
-            <LoaderCircle size={12} className="status-indicator-spin" aria-hidden="true" />
-            {resuming ? "Resuming…" : actionProgress[pendingAction!]}
-          </span>
-        ) : <>
-          {attention && (
-            <span
-              className="session-row-attention"
-              data-attention={tone}
-              title={attentionReasonTitle(waitReason)}
-            >
-              {attentionRowLabel(attn, waitReason)}
-              {attn === "capped" && s.usageLimitInherited === true
-                ? " · inherited"
-                : null}
-            </span>
-          )}
-          {s.capacityCheckPending === true && (
-            <span className="session-row-checking">Checking capacity</span>
-          )}
-          {archiveCountdown && (
-            <span
-              className="session-row-archive-warning"
-              title={`Idle — closes and archives in ${archiveCountdown}`}
-            >
-              <Clock size={11} aria-hidden="true" />
-              {archiveCountdown}
-            </span>
-          )}
-          {s.managedWorktree?.cleanupStatus === "retained_dirty" && (
-            <span
-              className="session-row-worktree-warning"
-              data-managed-worktree-badge="retained_dirty"
-              title={s.managedWorktree.cleanupNote || `Managed worktree at ${s.managedWorktree.root} has uncommitted changes`}
-            >
-              Dirty worktree
-            </span>
-          )}
-          {s.managedWorktree?.cleanupStatus === "removal_failed" && (
-            <span
-              className="session-row-worktree-warning session-row-worktree-warning--error"
-              data-managed-worktree-badge="removal_failed"
-              title={s.managedWorktree.cleanupNote || `Could not remove managed worktree at ${s.managedWorktree.root}`}
-            >
-              Worktree cleanup failed
-            </span>
-          )}
-          {s.continuationLineage && (
-            <span
-              className="session-row-checking"
-              data-continuation-badge
-              title={`Continuation #${s.continuationLineage.continuationIndex} from ${s.continuationLineage.predecessorSessionId}`}
-            >
-              Cont. #{s.continuationLineage.continuationIndex}
-            </span>
-          )}
-          <span className="session-row-meta">
-            <span className="session-row-tool" aria-hidden={!tool}>
-              {tool && <HarnessIcon tool={tool} />}
-            </span>
-            <span className="session-row-time" title={activityTimestamp ? new Date(activityTimestamp).toLocaleString() : undefined}>{activityTime}</span>
-          </span>
-        </>}
+        {renderSessionRowSecondary({
+          session: s,
+          attn,
+          waitReason,
+          tone,
+          attention,
+          pendingAction,
+          resuming,
+          archiveCountdown,
+          tool,
+          activityTime,
+          activityTimestamp,
+        })}
       </span>
       </button>
       <div className="session-row-actions">
@@ -296,7 +427,7 @@ function SessionListPanel({
   resumingSessionIds,
   onActivateSession,
   onOpenWorkspace,
-}: SessionListPanelProps) {
+}: Readonly<SessionListPanelProps>) {
   const [localFilter, setLocalFilter] = useState<SessionListFilter>("all");
   const filter = controlledFilter ?? localFilter;
   const filterRef = useRef<HTMLSelectElement>(null);
@@ -360,8 +491,8 @@ function SessionListPanel({
     // The list's fixed CSS scroll insets protect the sticky heading and row margin.
     // Read them once per scrollport, not on every keyboard selection.
     if (revealInsets.current?.list !== list) {
-      const top = parseFloat(getComputedStyle(list).scrollPaddingTop) || 0;
-      const bottom = parseFloat(getComputedStyle(el).scrollMarginBottom) || 0;
+      const top = Number.parseFloat(getComputedStyle(list).scrollPaddingTop) || 0;
+      const bottom = Number.parseFloat(getComputedStyle(el).scrollMarginBottom) || 0;
       revealInsets.current = { list, rootMargin: `${-top}px 0px ${-bottom}px 0px` };
     }
     // Let the browser report visibility after layout rather than forcing a
@@ -425,21 +556,16 @@ function SessionListPanel({
   }, [takePendingArrow]);
   const runAction = async (action: SessionAction | "resume") => {
     const target = menu?.session;
-    if (!target || !target.sessionActionToken || pending.has(target.id) || resumingSessionIds?.has(target.id)) return;
+    if (!target?.sessionActionToken || pending.has(target.id) || resumingSessionIds?.has(target.id)) return;
     actionInvoker.current = menu?.invoker ?? null;
     dismissMenu();
     if (action === "resume") { onResumeSession?.(target.id); return; }
-    if (action === "delete") {
-      const worktreeNote = target.managedWorktree && target.managedWorktree.cleanupStatus !== "removed"
-        ? `If the managed worktree at ${target.managedWorktree.root} is clean, OrkWorks will remove it while preserving branch ${target.managedWorktree.branch}. Any uncommitted changes in that managed worktree will not be deleted and will remain on disk.`
-        : "The Git worktree is retained.";
-      if (!window.confirm(`Permanently delete ${target.favorited ? "favorited session " : ""}“${target.label}”? ${target.favorited ? "This session is marked as a Favorite. " : ""}${target.sessionState === "active" ? "The session will be closed first. " : ""}The session record, events, and saved terminal scrollback cannot be restored. The coding tool's native saved session is retained. ${worktreeNote}`)) return;
-    }
+    if (action === "delete" && !window.confirm(buildDeleteConfirmationMessage(target))) return;
     const generation = workspaceGeneration.current;
     setPending(current => new Map(current).set(target.id, action));
     try { await onSessionAction?.(target.id, action, target.sessionActionToken); }
-    catch (error) { if (generation === workspaceGeneration.current) setError(error instanceof Error ? error.message : "Session action failed. Refresh and try again."); }
-    finally { if (generation === workspaceGeneration.current) setPending(current => { const next = new Map(current); next.delete(target.id); return next; }); }
+    catch (actionError) { if (generation === workspaceGeneration.current) setError(formatSessionActionError(actionError)); }
+    finally { if (generation === workspaceGeneration.current) setPending(current => removePendingAction(current, target.id)); }
   };
 
   const orderedSessions = useMemo(
@@ -511,39 +637,31 @@ function SessionListPanel({
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLUListElement>) => {
     if (e.target !== e.currentTarget) return;
-    const menuKey = e.key === "ContextMenu" || (e.shiftKey && e.key === "F10");
+    const menuKey = isContextMenuKey(e);
     if (menuKey || e.key === "Enter" || e.key === "Tab") commitPendingArrow();
     if (menuKey) {
       const current = arrowContext.current;
-      const target = current.orderedSessions.find(session => session.id === current.activeSessionId);
-      if (target) {
-        e.preventDefault();
-        const row = itemRefs.current.get(target.id)?.getBoundingClientRect();
-        openMenu(target.id, row?.left ?? 0, row?.bottom ?? 0, listRef.current);
-      }
+      openSessionMenuAtRow(
+        e,
+        findActiveSession(current.orderedSessions, current.activeSessionId),
+        itemRefs.current,
+        listRef.current,
+        openMenu,
+      );
       return;
     }
     if (e.key === "Enter") {
       e.preventDefault();
       if (!e.repeat) {
         const current = arrowContext.current;
-        current.onActivateSession(current.orderedSessions.find(session => session.id === current.activeSessionId)?.id);
+        current.onActivateSession(findActiveSession(current.orderedSessions, current.activeSessionId)?.id);
       }
       return;
     }
-    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
-    if (orderedSessions.length === 0) return;
+    if (!isArrowNavigationKey(e.key)) return;
+    const id = nextArrowSessionId(orderedSessions, pendingArrow.current?.id ?? activeSessionId, e.key);
+    if (!id) return;
     e.preventDefault();
-    const idx = orderedSessions.findIndex((s) => s.id === (pendingArrow.current?.id ?? activeSessionId));
-    let next: number;
-    if (idx === -1) {
-      next = 0;
-    } else if (e.key === "ArrowDown") {
-      next = Math.min(orderedSessions.length - 1, idx + 1);
-    } else {
-      next = Math.max(0, idx - 1);
-    }
-    const id = orderedSessions[next].id;
     if (pendingArrow.current) {
       pendingArrow.current.id = id;
     } else if (id !== activeSessionId) {
@@ -566,7 +684,7 @@ function SessionListPanel({
     <div className="panel-content session-list-panel">
       <SessionStatusOverview sessions={sessions} sourceStatus={sourceStatus} attentionSelected={filter === "attention"}
         onToggleAttention={() => changeFilter(filter === "attention" ? "all" : "attention")} />
-      <label className="session-state-filter">State
+      <label className="session-state-filter">State{" "}
         <select ref={filterRef} aria-label="Session state" value={filter} onChange={event => changeFilter(event.target.value as SessionListFilter)}>
           {Object.entries(SESSION_LIST_FILTER_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </select>
@@ -574,8 +692,7 @@ function SessionListPanel({
       {error && <p role="alert" className="session-action-error">{error}</p>}
       {pending.size > 0 && <p role="status" className="session-action-progress">Finishing session action…</p>}
       {filtered.length === 0 ? (
-        <EmptyState message={filter === "attention" ? "No matching sessions in the loaded list."
-            : sessions.length ? "No sessions in this state." : "No sessions yet. Select New session to get started."} />
+        <EmptyState message={emptySessionsMessage(filter, sessions.length > 0)} />
       ) : (
         <ul
           id="sessions-list"
@@ -597,12 +714,7 @@ function SessionListPanel({
                 </h3>
               </li>
               {group.rows.map(({ session: s, historical, element }) => {
-                const archiveCountdown = s.sessionState === "active" && !s.favorited && s.autoArchiveWarning
-                  ? formatAutoArchiveRemaining(
-                    s.autoArchiveWarning.scheduledAt,
-                    new Date(Math.max(now.getTime(), Date.now())),
-                  )
-                  : null;
+                const archiveCountdown = formatSessionArchiveCountdown(s, now);
                 const selected = s.id === activeSessionId;
                 const isUnread = !historical && unreadIds.has(s.id);
                 const acknowledged = !historical && acknowledgedIds.has(s.id);
