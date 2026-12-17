@@ -259,12 +259,15 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   align-items: flex-start;
   justify-content: center;
   padding-top: 48px;
+  padding-inline: 16px;
+  padding-bottom: 24px;
   background: var(--scrim);
 }
 
 .settings-modal {
-  width: min(640px, calc(100vw - 32px));
-  max-height: min(calc(100vh - 48px), 82vh);
+  width: min(clamp(680px, 72vw, 960px), calc(100vw - 32px));
+  height: min(clamp(540px, 76vh, 800px), calc(100vh - 72px));
+  max-height: min(calc(100vh - 72px), 86vh);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -347,7 +350,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 }
 
 .settings-nav {
-  width: 180px;
+  width: clamp(168px, 22%, 220px);
   flex-shrink: 0;
   background: var(--surface-2);
   border-right: 1px solid var(--border-subtle);
@@ -383,9 +386,44 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 
 .settings-content {
   flex: 1;
+  min-width: 0;
   min-height: 0;
   overflow-y: auto;
-  padding: 20px 24px;
+  padding: clamp(16px, 2.5vw, 24px) clamp(18px, 3vw, 28px);
+}
+
+@media (max-width: 640px) {
+  .settings-backdrop {
+    padding-inline: 12px;
+    padding-bottom: 16px;
+  }
+
+  .settings-modal {
+    width: calc(100vw - 24px);
+    height: calc(100vh - 64px);
+    max-height: calc(100vh - 64px);
+  }
+
+  .settings-body {
+    flex-direction: column;
+  }
+
+  .settings-nav {
+    width: 100%;
+    flex-direction: row;
+    overflow-x: auto;
+    overflow-y: hidden;
+    border-right: none;
+    border-bottom: 1px solid var(--border-subtle);
+    padding: 8px 12px;
+    gap: 4px;
+  }
+
+  .settings-nav-button {
+    width: auto;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
 }
 
 .settings-content-fieldset {

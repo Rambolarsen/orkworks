@@ -101,19 +101,25 @@ test("global :focus-visible ring is defined and .session-list does not suppress 
   assert.doesNotMatch(source, /\.session-list[^}]*outline:\s*none/);
 });
 
-test("settings modal layout keeps a stable top anchor and bounded scroll region", () => {
+test("settings modal layout keeps a stable top anchor, scales with the viewport, and bounds scrolling", () => {
   const source = readFileSync(new URL("../src/App.css", import.meta.url), "utf8");
   const backdrop = source.match(/\.settings-backdrop\s*\{([^}]*)\}/)?.[1] ?? "";
   const modal = source.match(/\.settings-modal\s*\{([^}]*)\}/)?.[1] ?? "";
+  const nav = source.match(/\.settings-nav\s*\{([^}]*)\}/)?.[1] ?? "";
   const content = source.match(/\.settings-content\s*\{([^}]*)\}/)?.[1] ?? "";
 
   assert.match(backdrop, /display:\s*flex/);
   assert.match(backdrop, /align-items:\s*flex-start/);
   assert.match(backdrop, /justify-content:\s*center/);
   assert.match(backdrop, /padding-top:\s*48px/);
-  assert.match(modal, /max-height:\s*min\(calc\(100vh - 48px\),\s*82vh\)/);
+  assert.match(modal, /width:\s*min\(clamp\(680px,\s*72vw,\s*960px\),\s*calc\(100vw - 32px\)\)/);
+  assert.match(modal, /height:\s*min\(clamp\(540px,\s*76vh,\s*800px\),\s*calc\(100vh - 72px\)\)/);
+  assert.match(modal, /max-height:\s*min\(calc\(100vh - 72px\),\s*86vh\)/);
   assert.match(modal, /overflow:\s*hidden/);
+  assert.match(nav, /width:\s*clamp\(168px,\s*22%,\s*220px\)/);
+  assert.match(content, /min-width:\s*0/);
   assert.match(content, /overflow-y:\s*auto/);
+  assert.match(source, /@media\s*\(max-width:\s*640px\)\s*\{[\s\S]*?\.settings-body\s*\{[^}]*flex-direction:\s*column/);
 });
 
 test("SessionDetailPanel groups content into situation/actions/facts/provenance zones", () => {
