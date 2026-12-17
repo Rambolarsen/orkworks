@@ -241,3 +241,58 @@ test("invalid history generations leave both the live baseline and the sequence 
     rows: [{ ...live("invalid"), revision: "18446744073709551616" }],
   }), /Invalid paged session response/);
 });
+
+test("fallback respects dynamic historyQuery, skips history when null, and surfaces typed history errors", async () => {
+  const events: SessionReadEvent[] = [];
+  const sockets: Array<{ onclose: (() => void) | null; onerror: (() => void) | null; onmessage: ((e: { data: string }) => void) | null; close(): void }> = [];
+  const reads: Array<{ url: URL; resolve(response: Response): void }> = [];
+  const timers = new Map<number, { callback: () => void; delay: number }>();
+  let timerId = 0;
+  let activeQuery: { key: string; params: URLSearchParams } | null = {
+    key: "archived",
+    params: new URLSearchParams({ limit: "50", state: "archived", q: "fix" }),
+  };
+
+  const subscription = startPagedSessionReads({
+    binding: { backendUrl: origin, workspaceIdentity: "/workspace", sessionReadProtocol: 2 },
+    onEvent: event => events.push(event),
+    historyQuery: () => activeQuery,
+    createSocket: () => {
+      const socket = { onmessage: null, onerror: null, onclose: null, close() {} };
+      sockets.push(socket);
+      return socket as unknown as WebSocket;
+    },
+    fetch: address => {
+      const pending = deferred<Response>();
+      reads.push({ url: new URL(address), resolve: pending.resolve });
+      return pending.promise;
+    },
+    scheduler: {
+      set(callback, delay) { timers.set(++timerId, { callback, delay }); return timerId; },
+      clear(handle) { timers.delete(handle as number); },
+    },
+  })!;
+
+  sockets[0].onclose!();
+  reads[0].resolve(Response.json({ rows: [live("a")] }));
+  await settle();
+  assert.equal(reads[1].url.pathname + reads[1].url.search, "/sessions/history?limit=50&state=archived&q=fix");
+  reads[1].resolve(Response.json({ reasonCode: "invalid_history_query" }, { status: 400 }));
+  await settle();
+  assert.deepEqual(events.at(-1), {
+    source: "rest",
+    live: [live("a")],
+    historyError: "invalid_history_query",
+    historyQueryKey: "archived",
+  });
+
+  activeQuery = null;
+  const pollTimer = [...timers].find(([, t]) => t.delay === 2_000)!;
+  timers.delete(pollTimer[0]);
+  pollTimer[1].callback();
+  reads[2].resolve(Response.json({ rows: [live("b")] }));
+  await settle();
+  assert.equal(reads.length, 3);
+  assert.deepEqual(events.at(-1), { source: "rest", live: [live("b")] });
+  subscription.dispose();
+});

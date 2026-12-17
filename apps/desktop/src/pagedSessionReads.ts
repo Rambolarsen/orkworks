@@ -1,13 +1,25 @@
 import { backendFetch, openBackendSocket } from "./backendAccess.ts";
 import {
   createPagedSessionStream, decodeHistoryPage, decodeLiveResponse, HISTORY_BYTES, HISTORY_LIMIT,
-  LIVE_BYTES, readSessionJson, SESSION_READ_PROTOCOL, type HistoryPage, type LiveSummary,
+  historyErrorForStatus, LIVE_BYTES, readSessionJson, SESSION_READ_PROTOCOL, sessionReadErrorReason,
+  type HistoryErrorReason, type HistoryPage, type LiveSummary,
 } from "./pagedSessionWire.ts";
 import { browserScheduler, startAbortablePolling, type AbortablePoller, type PollScheduler } from "./sessionPolling.ts";
 
+export interface PagedSessionFallbackHistoryQuery {
+  key: string;
+  params: URLSearchParams;
+}
+
 export type SessionReadEvent =
   | { source: "stream"; live?: readonly LiveSummary[]; historyGeneration?: string }
-  | { source: "rest"; live: readonly LiveSummary[]; history: HistoryPage }
+  | {
+    source: "rest";
+    live: readonly LiveSummary[];
+    history?: HistoryPage;
+    historyError?: HistoryErrorReason;
+    historyQueryKey?: string;
+  }
   | { source: "unavailable" };
 
 export interface SessionReadBinding {
@@ -19,6 +31,7 @@ export interface SessionReadBinding {
 export interface PagedSessionReadOptions {
   binding: SessionReadBinding;
   onEvent(event: SessionReadEvent): void;
+  historyQuery?: () => PagedSessionFallbackHistoryQuery | null;
   createSocket?: (url: string) => WebSocket;
   fetch?: typeof backendFetch;
   scheduler?: PollScheduler;
@@ -84,8 +97,36 @@ export function startPagedSessionReads(options: PagedSessionReadOptions): { disp
     try {
       const live = decodeLiveResponse(await readSessionJson(await request(liveUrl, init), LIVE_BYTES));
       if (disposed || signal.aborted) return;
-      const history = decodeHistoryPage(await readSessionJson(await request(historyUrl.href, init), HISTORY_BYTES));
-      if (!disposed && !signal.aborted) options.onEvent({ source: "rest", live, history });
+      if (!options.historyQuery) {
+        const history = decodeHistoryPage(await readSessionJson(await request(historyUrl.href, init), HISTORY_BYTES));
+        if (!disposed && !signal.aborted) options.onEvent({ source: "rest", live, history });
+        return;
+      }
+      const query = options.historyQuery();
+      if (query === null) {
+        if (!disposed && !signal.aborted) options.onEvent({ source: "rest", live });
+        return;
+      }
+      const filteredUrl = new URL("/sessions/history", historyUrl);
+      filteredUrl.search = query.params.toString();
+      const response = await request(filteredUrl.href, init);
+      if (disposed || signal.aborted) {
+        void response.body?.cancel().catch(() => {});
+        return;
+      }
+      if (response.status === 400 || response.status === 413 || response.status === 503) {
+        const reason = historyErrorForStatus(response.status, await sessionReadErrorReason(response));
+        if (!disposed && !signal.aborted) {
+          options.onEvent(reason
+            ? { source: "rest", live, historyError: reason, historyQueryKey: query.key }
+            : { source: "unavailable" });
+        }
+        return;
+      }
+      const history = decodeHistoryPage(await readSessionJson(response, HISTORY_BYTES));
+      if (!disposed && !signal.aborted) {
+        options.onEvent({ source: "rest", live, history, historyQueryKey: query.key });
+      }
     } catch {
       if (!disposed && !signal.aborted) options.onEvent({ source: "unavailable" });
     } finally {

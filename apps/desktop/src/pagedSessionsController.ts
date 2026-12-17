@@ -3,8 +3,11 @@ import {
   negotiatedSessionReadBase, startPagedSessionReads, type PagedSessionReadOptions, type SessionReadEvent,
 } from "./pagedSessionReads.ts";
 import {
-  compareDecimal, decodeHistoryPage, decodeSessionDetail, DETAIL_BYTES, HISTORY_BYTES, HISTORY_LIMIT,
-  readSessionJson, sessionId, sessionReadErrorReason, type HistoryPage, type LiveSummary, type SessionDetail, type SessionSummary,
+  buildHistorySearchParams, compareDecimal, decodeHistoryPage, decodeSessionDetail, DETAIL_BYTES,
+  filterLiveSummaries, HISTORY_BYTES, historyErrorForStatus, historyQueryKey, normalizeHistoryQuery,
+  readSessionJson, sessionId, sessionReadErrorReason, validateHistoryQuery,
+  type HistoryErrorReason, type HistoryPage, type LiveSummary, type PagedHistoryQuery,
+  type PagedHistoryQueryInput, type SessionDetail, type SessionSummary,
 } from "./pagedSessionWire.ts";
 
 const MAX_HISTORY_ROWS = 200;
@@ -20,12 +23,17 @@ type Selection = SelectedIdentity & (
   | { status: "ready"; createdAt: string; detail: SessionDetail }
 );
 
+export type PagedHistoryStatus = "loading" | "ready" | "invalid-query" | "unavailable";
+
 export interface PagedSessionsSnapshot {
   source: "connecting" | SessionReadEvent["source"];
   live: readonly LiveSummary[];
+  visibleLive: readonly LiveSummary[];
+  query: PagedHistoryQuery;
   history: {
     rows: readonly SessionSummary[];
-    status: "loading" | "ready" | "unavailable";
+    status: PagedHistoryStatus;
+    errorReason?: HistoryErrorReason;
     generation?: string;
     hasEarlier: boolean;
     hasMore: boolean;
@@ -33,7 +41,8 @@ export interface PagedSessionsSnapshot {
   selection: Selection | null;
 }
 
-type Options = Omit<PagedSessionReadOptions, "onEvent"> & {
+type Options = Omit<PagedSessionReadOptions, "onEvent" | "historyQuery"> & {
+  initialQuery?: PagedHistoryQueryInput;
   onChange(snapshot: PagedSessionsSnapshot): void;
 };
 
@@ -54,18 +63,28 @@ function discard(response: Response): void {
   void response.body?.cancel().catch(() => {});
 }
 
+function statusForQueryError(reason: HistoryErrorReason): PagedHistoryStatus {
+  return reason === "invalid_history_query" ? "invalid-query" : "unavailable";
+}
+
 /** Read-only state for one negotiated workspace opening. Dispose before replacing it. */
 export function createPagedSessionsController(options: Options) {
   const base = negotiatedSessionReadBase(options.binding);
   if (!base) return null;
   const origin = base.origin;
   const fetch = options.fetch ?? backendFetch;
-  const historyUrl = new URL("/sessions/history", origin);
-  historyUrl.searchParams.set("limit", String(HISTORY_LIMIT));
 
+  let query = normalizeHistoryQuery(options.initialQuery);
+  let currentQueryKey = historyQueryKey(query);
+  let queryError = validateHistoryQuery(query);
   let source: PagedSessionsSnapshot["source"] = "connecting";
   let live: readonly LiveSummary[] = [];
-  let historyStatus: PagedSessionsSnapshot["history"]["status"] = "loading";
+  let historyStatus: PagedHistoryStatus = queryError !== null
+    ? statusForQueryError(queryError)
+    : query.state === "active"
+      ? "ready"
+      : "loading";
+  let historyErrorReason: HistoryErrorReason | undefined = queryError ?? undefined;
   let historyGeneration: string | undefined;
   let historyPages: HistoryPage[] = [];
   let windowCurrent = false;
@@ -78,12 +97,17 @@ export function createPagedSessionsController(options: Options) {
   function publish(): void {
     if (disposed) return;
     const liveIds = new Set(live.map(row => row.id));
+    const visibleLive = historyStatus === "invalid-query" ? [] : filterLiveSummaries(live, query);
     options.onChange({
-      source, live, selection,
+      source, live, visibleLive, query, selection,
       history: {
         rows: historyPages.flatMap(page => page.rows.filter(row => !liveIds.has(row.id))),
-        status: historyStatus, generation: historyGeneration, hasEarlier: earlier,
-        hasMore: windowCurrent && (historyPages.at(-1)?.hasMore ?? false),
+        status: historyStatus,
+        ...(historyErrorReason ? { errorReason: historyErrorReason } : {}),
+        generation: historyGeneration,
+        hasEarlier: earlier,
+        hasMore: query.state !== "active" && queryError === null && windowCurrent
+          && (historyPages.at(-1)?.hasMore ?? false),
       },
     });
   }
@@ -103,6 +127,7 @@ export function createPagedSessionsController(options: Options) {
     historyGeneration = page.generation;
     earlier = false;
     historyStatus = "ready";
+    historyErrorReason = undefined;
   }
 
   function appendPage(page: HistoryPage, cursor: string): void {
@@ -117,18 +142,35 @@ export function createPagedSessionsController(options: Options) {
       earlier = true;
     }
     historyStatus = "ready";
+    historyErrorReason = undefined;
+  }
+
+  function applyQueryFailure(status: number, reason: HistoryErrorReason | undefined, cursor: string | null): void {
+    if (cursor === null && reason === "invalid_history_query") {
+      historyPages = [];
+      windowCurrent = false;
+      earlier = false;
+      historyStatus = "invalid-query";
+      historyErrorReason = reason;
+      return;
+    }
+    if (status === 400) windowCurrent = false;
+    historyStatus = "unavailable";
+    historyErrorReason = reason;
   }
 
   async function readHistory(cursor: string | null): Promise<void> {
-    if (disposed || historyRequest) return;
+    if (disposed || historyRequest || queryError !== null || query.state === "active") return;
+    const requestKey = currentQueryKey;
     const controller = new AbortController();
     historyRequest = controller;
-    const current = () => !disposed && historyRequest === controller;
+    const current = () => !disposed && historyRequest === controller && currentQueryKey === requestKey;
     historyStatus = "loading";
+    historyErrorReason = undefined;
     publish();
     if (!current()) return;
-    const url = new URL(historyUrl);
-    if (cursor !== null) url.searchParams.set("cursor", cursor);
+    const url = new URL("/sessions/history", origin);
+    url.search = buildHistorySearchParams(query, cursor).toString();
     const init = requestOptions(controller);
     try {
       const response = await fetch(url.href, init);
@@ -139,6 +181,13 @@ export function createPagedSessionsController(options: Options) {
         init.signal.throwIfAborted();
         if (reason !== "history_changed") throw new Error("History read failed");
         await refreshHistory();
+        return;
+      }
+      if (response.status === 400 || response.status === 413 || response.status === 503) {
+        const reason = historyErrorForStatus(response.status, await sessionReadErrorReason(response));
+        if (!current()) return;
+        init.signal.throwIfAborted();
+        applyQueryFailure(response.status, reason, cursor);
         return;
       }
       const page = decodeHistoryPage(await readSessionJson(response, HISTORY_BYTES));
@@ -153,7 +202,10 @@ export function createPagedSessionsController(options: Options) {
         appendPage(page, cursor);
       }
     } catch {
-      if (current()) historyStatus = "unavailable";
+      if (current()) {
+        historyStatus = "unavailable";
+        historyErrorReason = undefined;
+      }
     } finally {
       if (current()) {
         historyRequest = null;
@@ -168,7 +220,102 @@ export function createPagedSessionsController(options: Options) {
     historyPages = [];
     windowCurrent = false;
     earlier = false;
+    if (queryError !== null) {
+      historyStatus = statusForQueryError(queryError);
+      historyErrorReason = queryError;
+      publish();
+      return Promise.resolve();
+    }
+    if (query.state === "active") {
+      historyErrorReason = undefined;
+      historyStatus = source === "unavailable" ? "unavailable" : "ready";
+      publish();
+      return Promise.resolve();
+    }
     return readHistory(null);
+  }
+
+  function setQuery(next: PagedHistoryQueryInput): Promise<void> {
+    if (disposed) return Promise.resolve();
+    const normalized = normalizeHistoryQuery(next);
+    const nextKey = historyQueryKey(normalized);
+    if (nextKey === currentQueryKey && (queryError !== null || historyStatus !== "unavailable")) return Promise.resolve();
+    retireHistory();
+    query = normalized;
+    currentQueryKey = nextKey;
+    queryError = validateHistoryQuery(normalized);
+    historyPages = [];
+    windowCurrent = false;
+    earlier = false;
+    if (queryError !== null) {
+      historyStatus = statusForQueryError(queryError);
+      historyErrorReason = queryError;
+      publish();
+      return Promise.resolve();
+    }
+    historyErrorReason = undefined;
+    if (query.state === "active") {
+      historyStatus = source === "unavailable" ? "unavailable" : "ready";
+      publish();
+      return Promise.resolve();
+    }
+    if (source === "connecting") {
+      historyStatus = "loading";
+      publish();
+      return Promise.resolve();
+    }
+    if (source === "unavailable") {
+      historyStatus = "unavailable";
+      publish();
+      return Promise.resolve();
+    }
+    return readHistory(null);
+  }
+
+  function acceptRest(event: Extract<SessionReadEvent, { source: "rest" }>, previous: PagedSessionsSnapshot["source"]): boolean {
+    if (queryError !== null) {
+      historyStatus = statusForQueryError(queryError);
+      historyErrorReason = queryError;
+      return false;
+    }
+    if (query.state === "active") {
+      historyStatus = "ready";
+      historyErrorReason = undefined;
+      return false;
+    }
+    if (event.historyQueryKey !== undefined && event.historyQueryKey !== currentQueryKey) {
+      if (!windowCurrent && !historyRequest && historyStatus !== "invalid-query") {
+        void readHistory(null);
+        return true;
+      }
+      return false;
+    }
+    if (event.historyError !== undefined) {
+      retireHistory();
+      windowCurrent = false;
+      historyErrorReason = event.historyError;
+      if (event.historyError === "invalid_history_query") {
+        historyPages = [];
+        earlier = false;
+        historyStatus = "invalid-query";
+      } else {
+        historyStatus = "unavailable";
+      }
+      return false;
+    }
+    if (event.history !== undefined) {
+      if (!olderGeneration(event.history.generation)
+        && (previous !== "rest" || historyGeneration !== event.history.generation || !windowCurrent)) {
+        retireHistory();
+        admitHead(event.history);
+      }
+      return false;
+    }
+    if (!windowCurrent && !historyRequest && historyStatus !== "invalid-query") {
+      void readHistory(null);
+      return true;
+    }
+    return false;
   }
 
   function accept(event: SessionReadEvent): void {
@@ -179,22 +326,33 @@ export function createPagedSessionsController(options: Options) {
       retireHistory();
       // The displayed rows can remain visible, but their cursor is retired.
       windowCurrent = false;
-      historyStatus = "unavailable";
+      if (queryError !== null) {
+        historyStatus = statusForQueryError(queryError);
+        historyErrorReason = queryError;
+      } else {
+        historyStatus = "unavailable";
+        historyErrorReason = undefined;
+      }
     } else {
       if (event.live) live = event.live;
       if (event.source === "rest") {
-        if (!olderGeneration(event.history.generation)
-          && (previous !== "rest" || historyGeneration !== event.history.generation || !windowCurrent)) {
-          retireHistory();
-          admitHead(event.history);
-        }
+        if (acceptRest(event, previous)) return;
       } else if (event.historyGeneration !== undefined) {
         const advanced = historyGeneration !== event.historyGeneration && !olderGeneration(event.historyGeneration);
         if (advanced) historyGeneration = event.historyGeneration;
-        if (advanced || previous !== "stream") {
+        if (queryError !== null) {
+          historyStatus = statusForQueryError(queryError);
+          historyErrorReason = queryError;
+        } else if (query.state === "active") {
+          historyStatus = "ready";
+          historyErrorReason = undefined;
+        } else if (advanced || previous !== "stream") {
           void refreshHistory();
           return;
         }
+      } else if (previous !== "stream" && query.state === "active" && queryError === null) {
+        historyStatus = "ready";
+        historyErrorReason = undefined;
       }
     }
     publish();
@@ -246,13 +404,22 @@ export function createPagedSessionsController(options: Options) {
     }
   }
 
-  const subscription = startPagedSessionReads({ ...options, onEvent: accept });
+  const subscription = startPagedSessionReads({
+    ...options,
+    onEvent: accept,
+    historyQuery() {
+      if (queryError !== null || query.state === "active" || historyStatus === "invalid-query") return null;
+      return { key: currentQueryKey, params: buildHistorySearchParams(query) };
+    },
+  });
   publish();
 
   return {
+    setQuery,
     refreshHistory,
     loadOlder() {
-      const cursor = windowCurrent ? historyPages.at(-1)?.cursor : null;
+      if (queryError !== null || query.state === "active" || !windowCurrent) return Promise.resolve();
+      const cursor = historyPages.at(-1)?.cursor;
       return cursor == null ? Promise.resolve() : readHistory(cursor);
     },
     selectSession,
