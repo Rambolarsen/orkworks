@@ -3115,7 +3115,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 
 .toast-rack {
   position: fixed;
-  top: var(--space-5);
+  top: calc(var(--titlebar-height) + var(--space-3));
   right: var(--space-5);
   display: flex;
   flex-direction: column;
@@ -3799,9 +3799,11 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .recommendation-card--focused { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .recommendation-updated { color: var(--text-muted); }
 .recommendation-target, .recommendation-impact, .recommendation-evidence-row span { font-size: var(--text-sm); color: var(--text-muted); }
-.recommendation-impact { padding: var(--space-1) var(--space-2); border-radius: var(--radius-pill); background: var(--state-warn-bg); }
-.recommendation-impact--high { color: var(--state-error); } .recommendation-impact--medium { color: var(--state-warn); } .recommendation-impact--low { color: var(--state-ok); }
-.recommendation-origin { padding: var(--space-1) var(--space-2); border-radius: var(--radius-sm); font-size: var(--text-xs); text-transform: uppercase; letter-spacing: var(--tracking-eyebrow); margin-left: var(--space-2); }
+.recommendation-impact { padding: var(--space-1) var(--space-2); border-radius: var(--radius-pill); background: var(--surface-3); }
+.recommendation-impact--high { color: var(--state-error); background: var(--state-error-bg); }
+.recommendation-impact--medium { color: var(--state-warn); background: var(--state-warn-bg); }
+.recommendation-impact--low { color: var(--state-ok); background: var(--state-ok-bg); }
+.recommendation-origin { padding: var(--space-1) var(--space-2); border-radius: var(--radius-sm); font-size: var(--text-xs); text-transform: uppercase; letter-spacing: var(--tracking-eyebrow); }
 .recommendation-origin--analysis { color: var(--state-info); background: var(--state-info-bg); }
 .recommendation-origin--observations { color: var(--source-agent); background: var(--accent-subtle); }
 .recommendation-origin--cleanup { color: var(--state-warn); background: var(--state-warn-bg); }
