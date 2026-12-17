@@ -344,3 +344,351 @@ test("a missing route, wrong detail, or oversized detail preserves selection as 
   }
   controller.dispose();
 });
+
+test("state filters and metadata search query the server while preserving active awareness and selection", async () => {
+  const f = harness();
+  const controller = f.start()!;
+  const liveCodex = {
+    ...summary("live-codex", "active"),
+    lifecyclePhase: "active" as const,
+    title: "Cafe\u{301} typing fix",
+    harness: "codex",
+    repository: "/work/a",
+    branch: "feat/search",
+    previewTruncated: true,
+  };
+  const liveClaude = {
+    ...summary("live-claude", "active"),
+    lifecyclePhase: "active" as const,
+    title: "Other session",
+    harness: "claude",
+    repository: "/work/b",
+    branch: "main",
+  };
+  f.receive(0, {
+    version: 2, instance: "opening", reset: true, sequence: 0, history_changed: "7",
+    changed: [liveCodex, liveClaude], removed: [],
+  });
+  assert.equal(f.reads[0].route, "/sessions/history?limit=50");
+  f.reads[0].settle(Response.json(page(["initial-history"], "initial_cursor")));
+  await settle();
+
+  const selecting = controller.selectSession({ id: "selected-off-page", createdAt });
+  f.reads[1].settle(Response.json(detail("selected-off-page")));
+  await selecting;
+  const exactSelection = f.latest().selection;
+  assert.equal(exactSelection?.status, "ready");
+
+  const filtered = controller.setQuery({
+    state: "archived",
+    harness: "codex",
+    repository: "/work/a",
+    branch: "feat/search",
+    q: "  Cafe\u{301} typ  ",
+  });
+  assert.equal(
+    f.reads[2].route,
+    "/sessions/history?limit=50&state=archived&harness=codex&repository=%2Fwork%2Fa&branch=feat%2Fsearch&q=Cafe%CC%81+typ",
+  );
+  f.reads[2].settle(Response.json(page(["arch-1"], "arch_cursor_1")));
+  await filtered;
+  assert.deepEqual(f.latest().live.map(row => row.id), ["live-codex", "live-claude"]);
+  assert.deepEqual(f.latest().history.rows.map(row => row.id), ["arch-1"]);
+  assert.deepEqual(f.latest().query, {
+    state: "archived",
+    harness: "codex",
+    repository: "/work/a",
+    branch: "feat/search",
+    q: "Cafe\u{301} typ",
+  });
+  assert.equal(f.latest().selection, exactSelection);
+
+  const older = controller.loadOlder();
+  assert.equal(
+    f.reads[3].route,
+    "/sessions/history?limit=50&state=archived&harness=codex&repository=%2Fwork%2Fa&branch=feat%2Fsearch&q=Cafe%CC%81+typ&cursor=arch_cursor_1",
+  );
+  f.reads[3].settle(Response.json({ reasonCode: "history_changed" }, { status: 409 }));
+  await settle();
+  assert.equal(
+    f.reads[4].route,
+    "/sessions/history?limit=50&state=archived&harness=codex&repository=%2Fwork%2Fa&branch=feat%2Fsearch&q=Cafe%CC%81+typ",
+  );
+  f.reads[4].settle(Response.json(page(["arch-2"], null, "8")));
+  await older;
+  assert.deepEqual(f.latest().history.rows.map(row => row.id), ["arch-2"]);
+  assert.equal(f.latest().history.generation, "8");
+  assert.equal(f.latest().selection, exactSelection);
+
+  // Unicode61 tokenization stays server-authoritative (e.g. private-use U+E000 and non-ASCII diacritics like ộ).
+  const unicodeSearch = controller.setQuery({ state: "all", harness: "codex", q: "\uE000" });
+  assert.equal(f.reads[5].route, "/sessions/history?limit=50&harness=codex&q=%EE%80%80");
+  f.reads[5].settle(Response.json(page(["hist-match", "live-codex"], null, "8")));
+  await unicodeSearch;
+  assert.deepEqual(f.latest().live.map(row => row.id), ["live-codex", "live-claude"]);
+  assert.deepEqual(f.latest().history.rows.map(row => row.id), ["hist-match"]);
+  assert.equal(f.latest().selection, exactSelection);
+  assert.equal("visibleLive" in f.latest(), false);
+  controller.dispose();
+});
+
+test("active filter keeps live awareness current without querying history and resumes history on switch back", async () => {
+  const f = harness();
+  const controller = f.start()!;
+  const liveMatch = { ...summary("live-match", "active"), lifecyclePhase: "active" as const, title: "Typing live" };
+  const liveOther = { ...summary("live-other", "active"), lifecyclePhase: "active" as const, title: "Build logs" };
+  f.receive(0, {
+    version: 2, instance: "opening", reset: true, sequence: 0, history_changed: "7",
+    changed: [liveMatch, liveOther], removed: [],
+  });
+  const pendingInitial = f.reads[0];
+  const selecting = controller.selectSession({ id: "selected-id", createdAt });
+  f.reads[1].settle(Response.json(detail("selected-id")));
+  await selecting;
+  const exactSelection = f.latest().selection;
+
+  await controller.setQuery({ state: "active" });
+  assert.equal(pendingInitial.signal.aborted, true);
+  assert.equal(f.reads.length, 2);
+  assert.equal(f.latest().history.status, "ready");
+  assert.deepEqual(f.latest().history.rows, []);
+  assert.equal(f.latest().history.hasMore, false);
+  assert.equal(f.latest().history.hasEarlier, false);
+  assert.deepEqual(f.latest().live.map(row => row.id), ["live-other", "live-match"]);
+  assert.equal(f.latest().selection, exactSelection);
+
+  f.receive(0, {
+    version: 2, instance: "opening", reset: false, base: 0, sequence: 1,
+    history_changed: "8", changed: [], removed: [],
+  });
+  assert.equal(f.reads.length, 2);
+  assert.equal(f.latest().history.generation, "8");
+  await controller.loadOlder();
+  assert.equal(f.reads.length, 2);
+
+  const closed = controller.setQuery({ state: "closed" });
+  assert.equal(f.reads.length, 3);
+  assert.equal(f.reads[2].route, "/sessions/history?limit=50&state=closed");
+  f.reads[2].settle(Response.json(page(["closed-1"], null, "8")));
+  await closed;
+  assert.deepEqual(f.latest().history.rows.map(row => row.id), ["closed-1"]);
+  assert.deepEqual(f.latest().live.map(row => row.id), ["live-other", "live-match"]);
+  assert.equal(f.latest().selection, exactSelection);
+  controller.dispose();
+});
+
+test("changing filters aborts in-flight reads, rejects stale responses, and ignores idempotent queries", async () => {
+  const f = harness();
+  const controller = f.start()!;
+  f.initial();
+  f.reads[0].settle(Response.json(page(["head"])));
+  await settle();
+
+  const first = controller.setQuery({ state: "closed" });
+  const closedRead = f.reads[1];
+  assert.equal(closedRead.route, "/sessions/history?limit=50&state=closed");
+
+  const second = controller.setQuery({ state: "archived" });
+  assert.equal(closedRead.signal.aborted, true);
+  const archivedRead = f.reads[2];
+  assert.equal(archivedRead.route, "/sessions/history?limit=50&state=archived");
+
+  archivedRead.settle(Response.json(page(["archived-1"])));
+  await second;
+  closedRead.settle(Response.json(page(["stale-closed"])));
+  await first;
+
+  assert.deepEqual(f.latest().history.rows.map(row => row.id), ["archived-1"]);
+  assert.equal(f.latest().query.state, "archived");
+
+  await controller.setQuery({ state: "archived", harness: "", q: "   " });
+  assert.equal(f.reads.length, 3);
+  controller.dispose();
+});
+
+test("invalid queries and typed server errors preserve live awareness and selection", async () => {
+  const f = harness();
+  const controller = f.start()!;
+  f.initial(0, "live-one");
+  f.reads[0].settle(Response.json(page(["initial"])));
+  await settle();
+  const selecting = controller.selectSession({ id: "kept", createdAt });
+  f.reads[1].settle(Response.json(detail("kept")));
+  await selecting;
+  const exactSelection = f.latest().selection;
+  const readCountBeforeInvalid = f.reads.length;
+
+  for (const badQuery of [
+    { state: "all" as const, q: "foo OR bar" },
+    { state: "all" as const, q: "foo*" },
+    { state: "all" as const, q: "-negated" },
+    { state: "all" as const, q: "title:foo" },
+    { state: "all" as const, q: "\u0000" },
+    { state: "all" as const, q: "a".repeat(257) },
+  ]) {
+    await controller.setQuery(badQuery);
+    assert.equal(f.reads.length, readCountBeforeInvalid);
+    assert.equal(f.latest().history.status, "invalid-query");
+    assert.equal(f.latest().history.errorReason, "invalid_history_query");
+    assert.deepEqual(f.latest().history.rows, []);
+    assert.deepEqual(f.latest().live.map(row => row.id), ["live-one"]);
+    assert.equal(f.latest().selection, exactSelection);
+  }
+
+  await controller.setQuery({ state: "all", harness: "h".repeat(4097) });
+  assert.equal(f.reads.length, readCountBeforeInvalid);
+  assert.equal(f.latest().history.status, "unavailable");
+  assert.equal(f.latest().history.errorReason, "history_too_large");
+  const updatesAfterOversized = f.updates.length;
+  await controller.setQuery({ state: "all", harness: "h".repeat(4097) });
+  assert.equal(f.updates.length, updatesAfterOversized);
+
+  // Server FTS5 tokenizer rejections (e.g. >8 unicode61 tokens or punctuation-only queries) reach the server and report invalid-query.
+  for (const [serverRejected, expectedRoute] of [
+    ["a-b-c-d-e-f-g-h-i", "/sessions/history?limit=50&state=closed&q=a-b-c-d-e-f-g-h-i"],
+    ["...", "/sessions/history?limit=50&state=closed&q=..."],
+  ]) {
+    const countBefore = f.reads.length;
+    const req = controller.setQuery({ state: "closed", q: serverRejected });
+    assert.equal(f.reads.length, countBefore + 1);
+    assert.equal(f.reads.at(-1)!.route, expectedRoute);
+    f.reads.at(-1)!.settle(Response.json({ reasonCode: "invalid_history_query" }, { status: 400 }));
+    await req;
+    assert.equal(f.latest().history.status, "invalid-query");
+    assert.equal(f.latest().history.errorReason, "invalid_history_query");
+    assert.deepEqual(f.latest().history.rows, []);
+  }
+
+  const serverTooLarge = controller.setQuery({ state: "closed", q: "large" });
+  f.reads.at(-1)!.settle(Response.json({ reasonCode: "history_too_large" }, { status: 413 }));
+  await serverTooLarge;
+  assert.equal(f.latest().history.status, "unavailable");
+  assert.equal(f.latest().history.errorReason, "history_too_large");
+
+  const serverUnavailable = controller.setQuery({ state: "closed", q: "outage" });
+  f.reads.at(-1)!.settle(Response.json({ reasonCode: "history_unavailable" }, { status: 503 }));
+  await serverUnavailable;
+  assert.equal(f.latest().history.status, "unavailable");
+  assert.equal(f.latest().history.errorReason, "history_unavailable");
+
+  const recovered = controller.setQuery({ state: "closed", q: "ok" });
+  f.reads.at(-1)!.settle(Response.json(page(["recovered"])));
+  await recovered;
+  assert.equal(f.latest().history.status, "ready");
+  assert.equal(f.latest().history.errorReason, undefined);
+  assert.deepEqual(f.latest().history.rows.map(row => row.id), ["recovered"]);
+  assert.equal(f.latest().selection, exactSelection);
+  controller.dispose();
+});
+
+test("REST fallback polls the active filter, rejects stale fallback pages, and keeps live active on history 503", async () => {
+  const f = harness();
+  const controller = f.start()!;
+  f.initial();
+  f.reads[0].settle(Response.json(page(["initial"])));
+  await settle();
+
+  const archived = controller.setQuery({ state: "archived", q: "fix" });
+  f.reads[1].settle(Response.json(page(["archived-stream"])));
+  await archived;
+
+  f.sockets[0].onclose?.();
+  assert.equal(f.reads[2].route, "/sessions/live");
+  f.reads[2].settle(Response.json({ rows: [{ ...summary("fallback-live", "active"), lifecyclePhase: "active" }] }));
+  await settle();
+  const fallbackArchivedRead = f.reads[3];
+  assert.equal(fallbackArchivedRead.route, "/sessions/history?limit=50&state=archived&q=fix");
+
+  const switchedToClosed = controller.setQuery({ state: "closed" });
+  // While transport is still unavailable, switching filters records the new query without racing disconnected fetches.
+  assert.equal(f.reads.length, 4);
+  await switchedToClosed;
+
+  fallbackArchivedRead.settle(Response.json(page(["stale-archived-fallback"], "stale_cursor", "8")));
+  await settle();
+  // Live update is admitted, stale archived fallback page is rejected, and a fresh closed read starts.
+  assert.deepEqual(f.latest().live.map(row => row.id), ["fallback-live"]);
+  assert.equal(f.reads[4].route, "/sessions/history?limit=50&state=closed");
+  f.reads[4].settle(Response.json(page(["closed-fallback"], null, "8")));
+  await settle();
+  assert.deepEqual(f.latest().history.rows.map(row => row.id), ["closed-fallback"]);
+  assert.equal(f.latest().source, "rest");
+
+  f.runTimer(2_000);
+  assert.equal(f.reads[5].route, "/sessions/live");
+  f.reads[5].settle(Response.json({ rows: [{ ...summary("live-during-503", "active"), lifecyclePhase: "active" }] }));
+  await settle();
+  assert.equal(f.reads[6].route, "/sessions/history?limit=50&state=closed");
+  f.reads[6].settle(Response.json({ reasonCode: "history_unavailable" }, { status: 503 }));
+  await settle();
+  assert.equal(f.latest().source, "rest");
+  assert.deepEqual(f.latest().live.map(row => row.id), ["live-during-503"]);
+  assert.equal(f.latest().history.status, "unavailable");
+  assert.equal(f.latest().history.errorReason, "history_unavailable");
+
+  await controller.setQuery({ state: "active" });
+  f.runTimer(2_000);
+  const activeLiveRead = f.reads.at(-1)!;
+  assert.equal(activeLiveRead.route, "/sessions/live");
+  const readsBeforeActiveLive = f.reads.length;
+  activeLiveRead.settle(Response.json({ rows: [{ ...summary("live-only-fallback", "active"), lifecyclePhase: "active" }] }));
+  await settle();
+  assert.equal(f.reads.length, readsBeforeActiveLive);
+  assert.equal(f.latest().source, "rest");
+  assert.deepEqual(f.latest().live.map(row => row.id), ["live-only-fallback"]);
+  assert.equal(f.latest().history.status, "ready");
+
+  // Server-rejected 400 invalid_history_query during REST fallback must not re-poll /sessions/history every 2s.
+  const rejectedFallbackQuery = controller.setQuery({ state: "all", q: "edge" });
+  const rejectedHead = f.reads.at(-1)!;
+  assert.equal(rejectedHead.route, "/sessions/history?limit=50&q=edge");
+  rejectedHead.settle(Response.json({ reasonCode: "invalid_history_query" }, { status: 400 }));
+  await rejectedFallbackQuery;
+  assert.equal(f.latest().history.status, "invalid-query");
+
+  f.runTimer(2_000);
+  const nextPollLive = f.reads.at(-1)!;
+  assert.equal(nextPollLive.route, "/sessions/live");
+  const readsAtPollLive = f.reads.length;
+  nextPollLive.settle(Response.json({ rows: [{ ...summary("edge-live", "active"), lifecyclePhase: "active", title: "edge" }] }));
+  await settle();
+  assert.equal(f.reads.length, readsAtPollLive);
+  assert.equal(f.latest().history.status, "invalid-query");
+  assert.deepEqual(f.latest().live.map(row => row.id), ["edge-live"]);
+  controller.dispose();
+});
+
+test("initialQuery applies on startup without flashing default unfiltered history", async () => {
+  const reads: Array<{ route: string; settle(response: Response): void }> = [];
+  const sockets: Array<{ onmessage: ((event: { data: string }) => void) | null; onclose: (() => void) | null; onerror: (() => void) | null; close(): void }> = [];
+  const updates: PagedSessionsSnapshot[] = [];
+  const controller = createPagedSessionsController({
+    binding: { backendUrl: "http://127.0.0.1:1234", workspaceIdentity: "/workspace", sessionReadProtocol: 2 },
+    initialQuery: { state: "archived", branch: "release/v1" },
+    onChange: snapshot => updates.push(snapshot),
+    createSocket() {
+      const socket = { onmessage: null, onclose: null, onerror: null, close() {} };
+      sockets.push(socket);
+      return socket as unknown as WebSocket;
+    },
+    fetch(url) {
+      const path = new URL(url);
+      return new Promise(resolve => reads.push({ route: path.pathname + path.search, settle: resolve }));
+    },
+    scheduler: { set: () => 1, clear: () => {} },
+  })!;
+  assert.deepEqual(updates.at(-1)?.query, { state: "archived", branch: "release/v1" });
+  sockets[0].onmessage?.({
+    data: JSON.stringify({
+      version: 2, instance: "opening", reset: true, sequence: 0, history_changed: "7",
+      changed: [{ ...summary("live-rel", "active"), lifecyclePhase: "active", branch: "release/v1" }], removed: [],
+    }),
+  });
+  assert.equal(reads.length, 1);
+  assert.equal(reads[0].route, "/sessions/history?limit=50&state=archived&branch=release%2Fv1");
+  reads[0].settle(Response.json(page(["arch-rel"])));
+  await settle();
+  assert.deepEqual(updates.at(-1)?.history.rows.map(row => row.id), ["arch-rel"]);
+  assert.deepEqual(updates.at(-1)?.live.map(row => row.id), ["live-rel"]);
+  controller.dispose();
+});

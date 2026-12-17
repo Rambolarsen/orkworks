@@ -4,10 +4,26 @@ export const LIVE_BYTES = 32 * 1024 * 1024;
 export const HISTORY_BYTES = 256 * 1024;
 export const DETAIL_BYTES = 2 * 1024 * 1024;
 export const HISTORY_LIMIT = 50;
+const HISTORY_FILTER_BYTES = 4096;
+const HISTORY_SEARCH_BYTES = 256;
+const HISTORY_QUERY_MAX_BYTES = 48 * 1024;
 const SUMMARY_BYTES = 8 * 1024;
 const LIVE_LIMIT = (LIVE_BYTES - 16 * 1024) / SUMMARY_BYTES;
 const MAX_GENERATION = "9223372036854775807";
 const MAX_REVISION = "18446744073709551615";
+
+export type PagedHistoryStateFilter = "all" | "active" | "closed" | "archived";
+export type HistoryErrorReason = "invalid_history_query" | "history_too_large" | "history_unavailable";
+
+export interface PagedHistoryQuery {
+  state: PagedHistoryStateFilter;
+  harness?: string;
+  repository?: string;
+  branch?: string;
+  q?: string;
+}
+
+export type PagedHistoryQueryInput = Partial<PagedHistoryQuery>;
 
 export interface SessionSummary {
   id: string;
@@ -188,6 +204,77 @@ export function createPagedSessionStream() {
 
 export async function sessionReadErrorReason(response: Response): Promise<unknown> {
   return record(await readSessionJson(response, 1024, response.status)).reasonCode;
+}
+
+export function historyErrorForStatus(status: number, reason: unknown): HistoryErrorReason | undefined {
+  if (status === 400 && reason === "invalid_history_query") return reason;
+  if (status === 413 && reason === "history_too_large") return reason;
+  if (status === 503 && reason === "history_unavailable") return reason;
+  return undefined;
+}
+
+function hasForbiddenSearchChar(text: string): boolean {
+  for (const symbol of text) {
+    if ('"*:()^{}+'.includes(symbol)) return true;
+    const code = symbol.codePointAt(0)!;
+    const isControl = code <= 0x1f || (code >= 0x7f && code <= 0x9f);
+    if (isControl && !/[\s\u0085]/.test(symbol)) return true;
+  }
+  return false;
+}
+
+export function normalizeHistoryQuery(input?: PagedHistoryQueryInput): PagedHistoryQuery {
+  const query: PagedHistoryQuery = { state: (input?.state ?? "all") as PagedHistoryStateFilter };
+  if (typeof input?.harness === "string" && input.harness.length > 0) query.harness = input.harness;
+  if (typeof input?.repository === "string" && input.repository.length > 0) query.repository = input.repository;
+  if (typeof input?.branch === "string" && input.branch.length > 0) query.branch = input.branch;
+  if (typeof input?.q === "string") {
+    if (!fitsUtf8(input.q, HISTORY_SEARCH_BYTES) || hasForbiddenSearchChar(input.q)) {
+      query.q = input.q;
+    } else {
+      const trimmed = input.q.trim();
+      if (trimmed.length > 0) query.q = trimmed;
+    }
+  }
+  return query;
+}
+
+export function buildHistorySearchParams(query: PagedHistoryQuery, cursor?: string | null): URLSearchParams {
+  const params = new URLSearchParams();
+  params.set("limit", String(HISTORY_LIMIT));
+  if (query.state === "closed" || query.state === "archived") params.set("state", query.state);
+  if (query.harness !== undefined) params.set("harness", query.harness);
+  if (query.repository !== undefined) params.set("repository", query.repository);
+  if (query.branch !== undefined) params.set("branch", query.branch);
+  if (query.q !== undefined) params.set("q", query.q);
+  if (cursor != null) params.set("cursor", cursor);
+  return params;
+}
+
+export function validateHistoryQuery(query: PagedHistoryQuery): HistoryErrorReason | null {
+  if (query.state !== "all" && query.state !== "active" && query.state !== "closed" && query.state !== "archived") {
+    return "invalid_history_query";
+  }
+  for (const value of [query.harness, query.repository, query.branch]) {
+    if (value !== undefined && !fitsUtf8(value, HISTORY_FILTER_BYTES)) return "history_too_large";
+  }
+  if (query.q !== undefined) {
+    if (!fitsUtf8(query.q, HISTORY_SEARCH_BYTES) || hasForbiddenSearchChar(query.q)) {
+      return "invalid_history_query";
+    }
+    const words = query.q.split(/[\s\u0085]+/);
+    if (words.some(word => word === "OR" || word === "AND" || word === "NOT" || word === "NEAR" || word.startsWith("-"))) {
+      return "invalid_history_query";
+    }
+  }
+  if (query.state !== "active" && buildHistorySearchParams(query).toString().length > HISTORY_QUERY_MAX_BYTES) {
+    return "invalid_history_query";
+  }
+  return null;
+}
+
+export function historyQueryKey(query: PagedHistoryQuery): string {
+  return JSON.stringify([query.state, query.harness ?? null, query.repository ?? null, query.branch ?? null, query.q ?? null]);
 }
 
 /** Bound bytes before parsing and reject a truncated or invalid UTF-8 document. */
