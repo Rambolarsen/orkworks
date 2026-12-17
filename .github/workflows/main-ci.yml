@@ -61,6 +61,9 @@ jobs:
           cache: pnpm
           cache-dependency-path: apps/desktop/pnpm-lock.yaml
 
+      - name: Record resolved toolchain versions
+        run: bash scripts/toolchain-versions.sh
+
       - name: Install desktop dependencies
         working-directory: apps/desktop
         run: pnpm install --frozen-lockfile
@@ -102,11 +105,14 @@ jobs:
           cache: pnpm
           cache-dependency-path: apps/desktop/pnpm-lock.yaml
 
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Record resolved toolchain versions
+        run: bash scripts/toolchain-versions.sh
+
       - name: Install Electron knowledge test dependencies for host Node
         working-directory: apps/desktop
         run: pnpm install --frozen-lockfile
-
-      - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
         with:
