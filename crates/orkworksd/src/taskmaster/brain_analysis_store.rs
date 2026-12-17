@@ -50,6 +50,14 @@ pub(crate) struct BrainAnalysisOutput {
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct FocusedBrainAnalysisOutput {
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommendation: Option<ProposedBrainRecommendation>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ConceptRating {
     pub concept_id: String,
     pub maturity: Option<u8>,
@@ -127,6 +135,14 @@ pub(crate) struct BrainAnalysisRunRecord {
     pub blocked_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus_concept_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus_snapshot_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub published_recommendation_ids: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -300,6 +316,93 @@ fn validate_evidence_paths(field: &str, paths: Vec<String>) -> Result<Vec<String
     Ok(deduped)
 }
 
+fn validate_proposed_recommendation(
+    rec: &mut ProposedBrainRecommendation,
+    expected_set: &HashSet<&str>,
+) -> Result<(), String> {
+    validate_single_line_text("recommendation.title", &rec.title, MAX_TITLE_CHARS)?;
+    validate_prose_text(
+        "recommendation.summary",
+        &rec.summary,
+        MAX_REC_SUMMARY_CHARS,
+    )?;
+    validate_prose_text(
+        "recommendation.proposedImprovement",
+        &rec.proposed_improvement,
+        MAX_PROPOSED_IMPROVEMENT_CHARS,
+    )?;
+    validate_prose_text(
+        "recommendation.expectedBenefit",
+        &rec.expected_benefit,
+        MAX_EXPECTED_BENEFIT_CHARS,
+    )?;
+    rec.verification_hint = validate_optional_prose_text(
+        "recommendation.verificationHint",
+        rec.verification_hint.take(),
+        MAX_VERIFICATION_HINT_CHARS,
+    )?;
+    if rec.concept_ids.is_empty() || rec.concept_ids.len() > MAX_REC_CONCEPTS {
+        return Err(format!(
+            "recommendation.conceptIds must contain between 1 and {MAX_REC_CONCEPTS} concepts"
+        ));
+    }
+    let mut seen_concepts = HashSet::with_capacity(rec.concept_ids.len());
+    for concept_id in &rec.concept_ids {
+        if !expected_set.contains(concept_id.as_str()) {
+            return Err(format!("unknown recommendation concept ID: {concept_id}"));
+        }
+        if !seen_concepts.insert(concept_id.as_str()) {
+            return Err(format!("duplicate recommendation concept ID: {concept_id}"));
+        }
+    }
+    let paths = std::mem::take(&mut rec.evidence_paths);
+    rec.evidence_paths = validate_evidence_paths("recommendation.evidencePaths", paths)?;
+    Ok(())
+}
+
+pub(crate) fn validate_focused_output(
+    raw_json: &str,
+    rubric: &ReadinessRubric,
+    focus_concept_id: &str,
+) -> Result<FocusedBrainAnalysisOutput, String> {
+    if raw_json.len() > MAX_RAW_OUTPUT_BYTES {
+        return Err("brain analysis output exceeds maximum size".into());
+    }
+    let expected_ids: Vec<&str> = rubric
+        .concepts
+        .iter()
+        .map(|concept| concept.concept_id.as_str())
+        .collect();
+    let expected_set: HashSet<&str> = expected_ids.iter().copied().collect();
+    let canonical_set: HashSet<&str> = CONCEPT_IDS.iter().copied().collect();
+    if expected_ids.len() != CONCEPT_IDS.len() || expected_set != canonical_set {
+        return Err("readiness rubric must contain all 14 canonical concepts".into());
+    }
+    if !expected_set.contains(focus_concept_id) {
+        return Err(format!("unknown focused concept ID: {focus_concept_id}"));
+    }
+
+    let mut output: FocusedBrainAnalysisOutput = serde_json::from_str(raw_json)
+        .map_err(|error| format!("invalid focused brain analysis JSON: {error}"))?;
+
+    validate_prose_text("summary", &output.summary, MAX_SUMMARY_CHARS)?;
+
+    if let Some(rec) = output.recommendation.as_mut() {
+        validate_proposed_recommendation(rec, &expected_set)?;
+        let Some(pos) = rec.concept_ids.iter().position(|id| id == focus_concept_id) else {
+            return Err(format!(
+                "focused recommendation must include concept ID `{focus_concept_id}`"
+            ));
+        };
+        if pos > 0 {
+            let focused = rec.concept_ids.remove(pos);
+            rec.concept_ids.insert(0, focused);
+        }
+    }
+
+    Ok(output)
+}
+
 pub(crate) fn validate_and_score(
     raw_json: &str,
     rubric: &ReadinessRubric,
@@ -377,43 +480,7 @@ pub(crate) fn validate_and_score(
     }
 
     for rec in &mut output.recommendations {
-        validate_single_line_text("recommendation.title", &rec.title, MAX_TITLE_CHARS)?;
-        validate_prose_text(
-            "recommendation.summary",
-            &rec.summary,
-            MAX_REC_SUMMARY_CHARS,
-        )?;
-        validate_prose_text(
-            "recommendation.proposedImprovement",
-            &rec.proposed_improvement,
-            MAX_PROPOSED_IMPROVEMENT_CHARS,
-        )?;
-        validate_prose_text(
-            "recommendation.expectedBenefit",
-            &rec.expected_benefit,
-            MAX_EXPECTED_BENEFIT_CHARS,
-        )?;
-        rec.verification_hint = validate_optional_prose_text(
-            "recommendation.verificationHint",
-            rec.verification_hint.take(),
-            MAX_VERIFICATION_HINT_CHARS,
-        )?;
-        if rec.concept_ids.is_empty() || rec.concept_ids.len() > MAX_REC_CONCEPTS {
-            return Err(format!(
-                "recommendation.conceptIds must contain between 1 and {MAX_REC_CONCEPTS} concepts"
-            ));
-        }
-        let mut seen_concepts = HashSet::with_capacity(rec.concept_ids.len());
-        for concept_id in &rec.concept_ids {
-            if !expected_set.contains(concept_id.as_str()) {
-                return Err(format!("unknown recommendation concept ID: {concept_id}"));
-            }
-            if !seen_concepts.insert(concept_id.as_str()) {
-                return Err(format!("duplicate recommendation concept ID: {concept_id}"));
-            }
-        }
-        let paths = std::mem::take(&mut rec.evidence_paths);
-        rec.evidence_paths = validate_evidence_paths("recommendation.evidencePaths", paths)?;
+        validate_proposed_recommendation(rec, &expected_set)?;
     }
 
     let mut coverage: u8 = 0;
@@ -1142,6 +1209,10 @@ mod tests {
             error: Some("Invalid JSON output".into()),
             blocked_reason: None,
             snapshot_id: None,
+            focus_concept_id: None,
+            focus_snapshot_id: None,
+            outcome_note: None,
+            published_recommendation_ids: Vec::new(),
         };
         store.save_run(failed_run.clone()).unwrap();
 
@@ -1245,5 +1316,117 @@ mod tests {
         );
         waiter.join().unwrap();
         assert_eq!(usage.count_for_day("2026-12-07").unwrap(), 1);
+    }
+
+    #[test]
+    fn validate_focused_output_accepts_single_recommendation_and_null_recommendation() {
+        let rubric = test_rubric();
+        let with_rec = serde_json::json!({
+            "summary": "README Compose command still diverges from CI.",
+            "recommendation": {
+                "title": "Align README Compose quick start with CI",
+                "summary": "Update README Compose instructions to match CI.",
+                "proposedImprovement": "Replace the stale Compose command in README.md with the CI-verified command.",
+                "expectedBenefit": "Agents and developers run the maintained Compose path on first try.",
+                "targetSurface": "documentation",
+                "priority": "medium",
+                "conceptIds": ["verification", "context-discovery"],
+                "evidencePaths": ["./README.md:12-20", "AGENTS.md"],
+                "verificationHint": "Run pnpm --dir docs docs:check"
+            }
+        })
+        .to_string();
+
+        let parsed = validate_focused_output(&with_rec, &rubric, "context-discovery").unwrap();
+        assert_eq!(
+            parsed.summary,
+            "README Compose command still diverges from CI."
+        );
+        let rec = parsed.recommendation.expect("recommendation present");
+        assert_eq!(rec.concept_ids, vec!["context-discovery", "verification"]);
+        assert_eq!(rec.evidence_paths, vec!["README.md", "AGENTS.md"]);
+
+        let resolved = serde_json::json!({
+            "summary": "The README already links directly to the CI Compose command.",
+            "recommendation": null
+        })
+        .to_string();
+        let parsed_none = validate_focused_output(&resolved, &rubric, "context-discovery").unwrap();
+        assert!(parsed_none.recommendation.is_none());
+        assert_eq!(
+            parsed_none.summary,
+            "The README already links directly to the CI Compose command."
+        );
+    }
+
+    #[test]
+    fn validate_focused_output_rejects_unfocused_or_unsafe_recommendation() {
+        let rubric = test_rubric();
+        let wrong_concept = serde_json::json!({
+            "summary": "Unrelated recommendation.",
+            "recommendation": {
+                "title": "Improve observability",
+                "summary": "Add logs.",
+                "proposedImprovement": "Add structured logs.",
+                "expectedBenefit": "Better traces.",
+                "targetSurface": "tooling",
+                "priority": "low",
+                "conceptIds": ["observability"],
+                "evidencePaths": ["AGENTS.md"],
+                "verificationHint": null
+            }
+        })
+        .to_string();
+        let err =
+            validate_focused_output(&wrong_concept, &rubric, "context-discovery").unwrap_err();
+        assert!(err.contains("context-discovery"), "unexpected error: {err}");
+
+        let unsafe_path = serde_json::json!({
+            "summary": "Unsafe path.",
+            "recommendation": {
+                "title": "Fix README",
+                "summary": "Fix it.",
+                "proposedImprovement": "Update README.",
+                "expectedBenefit": "Clear docs.",
+                "targetSurface": "documentation",
+                "priority": "low",
+                "conceptIds": ["context-discovery"],
+                "evidencePaths": ["../secret.txt"],
+                "verificationHint": null
+            }
+        })
+        .to_string();
+        assert!(validate_focused_output(&unsafe_path, &rubric, "context-discovery").is_err());
+    }
+
+    #[test]
+    fn run_record_deserializes_legacy_json_and_round_trips_focused_fields() {
+        let legacy_json = serde_json::json!({
+            "id": "brain-run-legacy",
+            "state": "succeeded",
+            "isManual": true,
+            "provider": "codex",
+            "model": "gpt-5.4",
+            "startedAt": "2026-12-06T08:00:00Z",
+            "completedAt": "2026-12-06T08:01:00Z",
+            "snapshotId": "snap-1"
+        })
+        .to_string();
+        let legacy: BrainAnalysisRunRecord = serde_json::from_str(&legacy_json).unwrap();
+        assert!(legacy.focus_concept_id.is_none());
+        assert!(legacy.focus_snapshot_id.is_none());
+        assert!(legacy.outcome_note.is_none());
+        assert!(legacy.published_recommendation_ids.is_empty());
+
+        let focused = BrainAnalysisRunRecord {
+            focus_concept_id: Some("context-discovery".into()),
+            focus_snapshot_id: Some("snap-1".into()),
+            outcome_note: Some("Already addressed.".into()),
+            published_recommendation_ids: vec!["rec-1".into()],
+            ..legacy
+        };
+        let round_tripped: BrainAnalysisRunRecord =
+            serde_json::from_str(&serde_json::to_string(&focused).unwrap()).unwrap();
+        assert_eq!(round_tripped, focused);
     }
 }

@@ -3558,6 +3558,14 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .brain-breakdown-maturity--unassessed { color: var(--text-muted); }
 .brain-breakdown-rationale, .brain-breakdown-next { margin: var(--space-1) 0 0; font-size: var(--text-sm); color: var(--text-muted); line-height: var(--leading-normal); }
 .brain-breakdown-next strong { color: var(--text-secondary); font-weight: var(--weight-medium); }
+.brain-breakdown-next-row { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-2) var(--space-3); flex-wrap: wrap; margin-top: var(--space-1); }
+.brain-breakdown-next-row .brain-breakdown-next { margin: 0; flex: 1 1 240px; }
+.brain-breakdown-action {
+  flex: 0 0 auto; padding: 2px var(--space-2); border: 1px solid var(--border-default); border-radius: var(--radius-sm);
+  background: var(--surface-2); color: var(--text-primary); font: inherit; font-size: var(--text-xs); cursor: pointer;
+}
+.brain-breakdown-action:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.brain-breakdown-action:disabled { opacity: 0.55; cursor: not-allowed; }
 .brain-breakdown-paths { display: flex; flex-wrap: wrap; gap: var(--space-1); margin: var(--space-1) 0 0; }
 .brain-breakdown-paths code { font-size: var(--text-xs); padding: 1px var(--space-1); border-radius: var(--radius-sm); background: var(--surface-2); color: var(--text-secondary); }
 .brain-history-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-2); }

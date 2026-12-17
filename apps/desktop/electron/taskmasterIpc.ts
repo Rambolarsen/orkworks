@@ -31,6 +31,33 @@ export type TaskmasterIpcDependencies = {
 const HEX_SHA256_PATTERN = /^[0-9a-f]{64}$/i;
 // Reject whitespace and ASCII control characters without duplicating \t\n\v\f\r between \s and \x00-\x1f.
 const INVALID_IDEMPOTENCY_KEY_CHAR_PATTERN = /[\s\x00-\x08\x0e-\x1f\x7f]/;
+const BRAIN_CONCEPT_ID_PATTERN = /^[a-z0-9-]+$/;
+
+function normalizeBrainFocusRequest(value: unknown): { snapshotId: string; conceptId: string } {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('Invalid Brain analysis focus request');
+  }
+  const input = value as Record<string, unknown>;
+  const { snapshotId, conceptId } = input;
+  if (
+    typeof snapshotId !== 'string'
+    || snapshotId.length === 0
+    || snapshotId.length > 128
+    || snapshotId.trim() !== snapshotId
+    || INVALID_IDEMPOTENCY_KEY_CHAR_PATTERN.test(snapshotId)
+  ) {
+    throw new Error('Invalid Brain analysis focus snapshot');
+  }
+  if (
+    typeof conceptId !== 'string'
+    || conceptId.length === 0
+    || conceptId.length > 64
+    || !BRAIN_CONCEPT_ID_PATTERN.test(conceptId)
+  ) {
+    throw new Error('Invalid Brain analysis focus concept');
+  }
+  return { snapshotId, conceptId };
+}
 
 function parseOptionalNonEmptyString(value: unknown, errorMessage: string): string | undefined {
   if (value === undefined) return undefined;
@@ -191,6 +218,22 @@ export function installTaskmasterIpc(deps: TaskmasterIpcDependencies): void {
   ] as const) {
     deps.handle(channel, (_event, workspace) => brainAnalysisRequest(workspace, resource));
   }
+
+  deps.handle('focus-brain-analysis', async (_event, workspace, request) => {
+    const payload = normalizeBrainFocusRequest(request);
+    const current = createWorkspaceGuard(workspace);
+    current();
+    return deps.withReady(async (port, token, signal) => {
+      current();
+      const value = await taskmasterRequest(port, token, 'focus-brain-analysis', payload, {
+        fetcher: deps.fetcher,
+        assertCurrent: current,
+        requestSignal: signal,
+      });
+      current();
+      return value;
+    });
+  });
 
   deps.handle('preview-brain-retention', async (_event, workspace, days) => {
     if (typeof days !== 'number' || !Number.isInteger(days) || days < 0 || days > 999) {

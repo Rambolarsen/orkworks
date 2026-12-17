@@ -27,6 +27,11 @@ export interface BrainAnalysisSnapshot {
   recommendationIds: string[];
 }
 
+export interface BrainAnalysisFocusRequest {
+  snapshotId: string;
+  conceptId: string;
+}
+
 export interface BrainAnalysisRun {
   id: string;
   state: BrainAnalysisRunState;
@@ -39,6 +44,10 @@ export interface BrainAnalysisRun {
   error: string | null;
   blockedReason?: string | null;
   snapshotId: string | null;
+  focusConceptId?: string | null;
+  focusSnapshotId?: string | null;
+  outcomeNote?: string | null;
+  publishedRecommendationIds?: string[];
 }
 
 export interface BrainAnalysisStatus {
@@ -193,6 +202,12 @@ function parseRun(value: unknown): BrainAnalysisRun {
     throw new Error(err);
   }
   const blockedReason = asOptionalString(run.blockedReason, err);
+  const focusConceptId = asOptionalString(run.focusConceptId, err);
+  const focusSnapshotId = asOptionalString(run.focusSnapshotId, err);
+  const outcomeNote = asOptionalString(run.outcomeNote, err);
+  const publishedRecommendationIds = run.publishedRecommendationIds === undefined
+    ? undefined
+    : asStringArray(run.publishedRecommendationIds, err);
   return {
     id: asRequiredString(run.id, err),
     state: run.state as BrainAnalysisRunState,
@@ -205,6 +220,10 @@ function parseRun(value: unknown): BrainAnalysisRun {
     error: asOptionalString(run.error, err),
     ...(blockedReason !== null ? { blockedReason } : {}),
     snapshotId: asOptionalString(run.snapshotId, err),
+    ...(focusConceptId !== null ? { focusConceptId } : {}),
+    ...(focusSnapshotId !== null ? { focusSnapshotId } : {}),
+    ...(outcomeNote !== null ? { outcomeNote } : {}),
+    ...(publishedRecommendationIds !== undefined ? { publishedRecommendationIds } : {}),
   };
 }
 
@@ -295,6 +314,14 @@ export async function getBrainAnalysis(workspacePath: string): Promise<BrainAnal
 export async function runBrainAnalysis(workspacePath: string): Promise<BrainAnalysisAdmission> {
   const invoke = requirePreloadMethod(window.orkworks?.runBrainAnalysis);
   return parseBrainAnalysisAdmission(await invoke(workspacePath));
+}
+
+export async function focusBrainAnalysis(
+  workspacePath: string,
+  request: BrainAnalysisFocusRequest,
+): Promise<BrainAnalysisAdmission> {
+  const invoke = requirePreloadMethod(window.orkworks?.focusBrainAnalysis);
+  return parseBrainAnalysisAdmission(await invoke(workspacePath, request));
 }
 
 export async function cancelBrainAnalysis(workspacePath: string): Promise<BrainAnalysisCancelResult> {

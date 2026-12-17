@@ -1013,6 +1013,7 @@ function ShellUtilityContent(props: Readonly<{
         knownSessionIds={knownSessionIds} onSelectSession={sessions.onSelect} onFixWithAi={recommendations.onFixWithAi} onRunCleanup={recommendations.onRunCleanup}
         onOpenSettings={() => preferences.onOpenSettings("recommendations")} onOpenPrivacySettings={() => preferences.onOpenSettings("providers")}
         focusedRecommendationId={recommendationExpansion.linkedId} expandedRecommendationId={recommendationExpansion.expandedId}
+        onOpenRecommendation={recommendationExpansion.open}
         onToggleRecommendation={recommendationExpansion.toggle}
         focusRecommendationId={recommendationExpansion.focusPending ? recommendationExpansion.expandedId : null}
         onRecommendationFocusHandled={recommendationExpansion.handleFocusHandled} />;

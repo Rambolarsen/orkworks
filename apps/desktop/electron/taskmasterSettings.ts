@@ -29,6 +29,7 @@ type TaskmasterResource =
   | "models"
   | "brain-analysis"
   | "run-brain-analysis"
+  | "focus-brain-analysis"
   | "cancel-brain-analysis"
   | "brain-retention-preview"
   | "recommendations"
@@ -47,6 +48,7 @@ export type AdviceResource = Exclude<
   | "models"
   | "brain-analysis"
   | "run-brain-analysis"
+  | "focus-brain-analysis"
   | "cancel-brain-analysis"
   | "brain-retention-preview"
 >;
@@ -78,6 +80,7 @@ const RECORD_RESOURCES = new Set<TaskmasterResource>([
 ]);
 const POST_ONLY_RESOURCES = new Set<TaskmasterResource>([
   "run-brain-analysis",
+  "focus-brain-analysis",
   "cancel-brain-analysis",
   "dismiss-recommendation",
   "accept-recommendation",
@@ -87,6 +90,7 @@ const FIXED_RESOURCE_PATHS: Partial<Record<TaskmasterResource, string>> = {
   settings: "/settings/taskmaster",
   "brain-analysis": "/taskmaster/brain-analysis",
   "run-brain-analysis": "/taskmaster/brain-analysis",
+  "focus-brain-analysis": "/taskmaster/brain-analysis/focus",
   "cancel-brain-analysis": "/taskmaster/brain-analysis/cancel",
   "brain-retention-preview": "/taskmaster/brain-retention-preview",
 };

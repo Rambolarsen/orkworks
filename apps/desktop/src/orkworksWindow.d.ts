@@ -198,6 +198,7 @@ declare global {
       getBrainAnalysis: (workspacePath: string) => Promise<Record<string, unknown>>;
       previewBrainRetention: (workspacePath: string, days: number) => Promise<Record<string, unknown>>;
       runBrainAnalysis: (workspacePath: string) => Promise<Record<string, unknown>>;
+      focusBrainAnalysis?: (workspacePath: string, request: { snapshotId: string; conceptId: string }) => Promise<Record<string, unknown>>;
       cancelBrainAnalysis: (workspacePath: string) => Promise<Record<string, unknown>>;
       getAdviceRecommendations: (workspacePath: string, expectedBackendUrl: string) => Promise<Record<string, unknown>>;
       getAdviceRecommendationInbox: (workspacePath: string, expectedBackendUrl: string, view: RecommendationInboxView) => Promise<Record<string, unknown>>;

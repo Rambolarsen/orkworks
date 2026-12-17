@@ -1468,6 +1468,12 @@ fn latest_by_chain_and_time<'a>(records: &[&'a Recommendation]) -> Option<&'a Re
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BrainPublishMode {
+    Full,
+    Focused,
+}
+
 pub(crate) fn publish_brain_analysis_recommendations(
     store: &store::RecommendationStore,
     workspace_id: &str,
@@ -1482,17 +1488,39 @@ pub(crate) fn publish_brain_analysis_recommendations(
         snapshot_id,
         git_head,
         is_manual,
+        BrainPublishMode::Full,
         recommendations,
         |_| {},
     )
 }
 
+pub(crate) fn publish_focused_brain_analysis_recommendation(
+    store: &store::RecommendationStore,
+    workspace_id: &str,
+    snapshot_id: &str,
+    git_head: Option<&str>,
+    recommendation: &brain_analysis_store::ProposedBrainRecommendation,
+) -> Result<Vec<String>, String> {
+    publish_brain_analysis_recommendations_with_hook(
+        store,
+        workspace_id,
+        snapshot_id,
+        git_head,
+        true,
+        BrainPublishMode::Focused,
+        std::slice::from_ref(recommendation),
+        |_| {},
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn publish_brain_analysis_recommendations_with_hook(
     store: &store::RecommendationStore,
     workspace_id: &str,
     snapshot_id: &str,
     git_head: Option<&str>,
     is_manual: bool,
+    mode: BrainPublishMode,
     recommendations: &[brain_analysis_store::ProposedBrainRecommendation],
     mut before_write: impl FnMut(usize),
 ) -> Result<Vec<String>, String> {
@@ -1599,15 +1627,17 @@ fn publish_brain_analysis_recommendations_with_hook(
             let (chain_id, chain_depth, supersedes_id) = match latest {
                 Some(prior) if prior.status == RecommendationStatus::Completed => continue,
                 Some(prior) if prior.status == RecommendationStatus::Dismissed => {
-                    if !is_manual {
-                        continue;
-                    }
-                    let prior_head = prior
-                        .brain_analysis
-                        .as_ref()
-                        .and_then(|meta| meta.git_head.as_deref());
-                    if !matches!((prior_head, git_head), (Some(old), Some(new)) if old != new) {
-                        continue;
+                    if mode == BrainPublishMode::Full {
+                        if !is_manual {
+                            continue;
+                        }
+                        let prior_head = prior
+                            .brain_analysis
+                            .as_ref()
+                            .and_then(|meta| meta.git_head.as_deref());
+                        if !matches!((prior_head, git_head), (Some(old), Some(new)) if old != new) {
+                            continue;
+                        }
                     }
                     (
                         prior.chain_id.clone(),
@@ -1677,21 +1707,23 @@ fn publish_brain_analysis_recommendations_with_hook(
             next_by_id.insert(id, candidate);
         }
 
-        for item in &existing {
-            if item.recommendation_type == RecommendationType::ImproveWorkflow
-                && item.dedupe_key.starts_with("brain:v2:")
-                && item.status == RecommendationStatus::Proposed
-                && !incoming_keys.contains(&item.dedupe_key)
-            {
-                let mut superseded = item.clone();
-                superseded.status = RecommendationStatus::Superseded;
-                superseded.updated_at = now.clone();
-                expected.insert(
-                    superseded.id.clone(),
-                    existing_hashes.get(&superseded.id).cloned(),
-                );
-                has_changes = true;
-                next_by_id.insert(superseded.id.clone(), superseded);
+        if mode == BrainPublishMode::Full {
+            for item in &existing {
+                if item.recommendation_type == RecommendationType::ImproveWorkflow
+                    && item.dedupe_key.starts_with("brain:v2:")
+                    && item.status == RecommendationStatus::Proposed
+                    && !incoming_keys.contains(&item.dedupe_key)
+                {
+                    let mut superseded = item.clone();
+                    superseded.status = RecommendationStatus::Superseded;
+                    superseded.updated_at = now.clone();
+                    expected.insert(
+                        superseded.id.clone(),
+                        existing_hashes.get(&superseded.id).cloned(),
+                    );
+                    has_changes = true;
+                    next_by_id.insert(superseded.id.clone(), superseded);
+                }
             }
         }
 
@@ -3617,6 +3649,7 @@ pub(crate) mod tests {
             "snap-002",
             Some("head-1"),
             true,
+            BrainPublishMode::Full,
             &[rec_keep, rec_new],
             |attempt| {
                 attempts += 1;
@@ -3697,6 +3730,7 @@ pub(crate) mod tests {
             "snap-001",
             Some("head-1"),
             true,
+            BrainPublishMode::Full,
             &[rec_brain_1],
             |attempt| {
                 exec_attempts += 1;
@@ -3741,6 +3775,7 @@ pub(crate) mod tests {
             "snap-002",
             Some("head-2"),
             true,
+            BrainPublishMode::Full,
             &[rec_brain_2],
             |attempt| {
                 dismiss_attempts += 1;

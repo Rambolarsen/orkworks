@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import {
   cancelBrainAnalysis,
+  focusBrainAnalysis,
   getBrainAnalysis,
   parseBrainAnalysisAdmission,
   parseBrainAnalysisCancelResult,
@@ -305,4 +306,60 @@ test("parseBrainAnalysisStatus and parseBrainAnalysisAdmission support blocked p
       blockedReason: "privacy_awaiting_acknowledgement",
     },
   );
+});
+
+test("parseBrainAnalysisStatus parses focused run fields and focusBrainAnalysis calls preload bridge", async () => {
+  const focusedStatus = parseBrainAnalysisStatus({
+    workspacePath: "/repo",
+    configured: true,
+    provider: "codex",
+    model: "gpt-5.4",
+    backgroundEnabled: false,
+    bundleVersion: "brain-5",
+    run: {
+      id: "brain-run-focused",
+      state: "succeeded",
+      isManual: true,
+      provider: "codex",
+      model: "gpt-5.4",
+      startedAt: "2026-12-07T10:00:00Z",
+      completedAt: "2026-12-07T10:00:15Z",
+      focusConceptId: "context-discovery",
+      focusSnapshotId: "snap-1",
+      outcomeNote: "Already addressed in README.md.",
+      publishedRecommendationIds: ["rec-focused-1"],
+    },
+    snapshots: [],
+  }, "/repo");
+
+  assert.equal(focusedStatus.run?.focusConceptId, "context-discovery");
+  assert.equal(focusedStatus.run?.focusSnapshotId, "snap-1");
+  assert.equal(focusedStatus.run?.outcomeNote, "Already addressed in README.md.");
+  assert.deepEqual(focusedStatus.run?.publishedRecommendationIds, ["rec-focused-1"]);
+
+  const seen: Array<{ ws: string; req: { snapshotId: string; conceptId: string } }> = [];
+  await withWindowOrkworks(
+    {
+      focusBrainAnalysis: async (ws, req) => {
+        seen.push({ ws, req });
+        return { outcome: "started", runId: "brain-run-focused" };
+      },
+    },
+    async () => {
+      const admission = await focusBrainAnalysis("/repo", {
+        snapshotId: "snap-1",
+        conceptId: "context-discovery",
+      });
+      assert.equal(admission.outcome, "started");
+      assert.equal(admission.runId, "brain-run-focused");
+    },
+  );
+  assert.deepEqual(seen, [{ ws: "/repo", req: { snapshotId: "snap-1", conceptId: "context-discovery" } }]);
+
+  await withWindowOrkworks({}, async () => {
+    await assert.rejects(
+      focusBrainAnalysis("/repo", { snapshotId: "snap-1", conceptId: "context-discovery" }),
+      /Brain analysis IPC is unavailable/,
+    );
+  });
 });

@@ -260,7 +260,9 @@ async function mountPanel(t, options = {}) {
   const calls = {
     getBrainAnalysis: 0,
     runBrainAnalysis: [],
+    focusBrainAnalysis: [],
     cancelBrainAnalysis: [],
+    openedRecommendations: [],
     inboxViews: [],
     detailReads: [],
     dismissed: [],
@@ -312,6 +314,11 @@ async function mountPanel(t, options = {}) {
         calls.runBrainAnalysis.push(ws);
         if (options.onRunBrainAnalysis) return options.onRunBrainAnalysis(ws);
         return { outcome: "started", runId: "brain-run-1", reason: null };
+      },
+      focusBrainAnalysis: async (ws, req) => {
+        calls.focusBrainAnalysis.push({ workspacePath: ws, ...req });
+        if (options.onFocusBrainAnalysis) return options.onFocusBrainAnalysis(ws, req);
+        return { outcome: "started", runId: "brain-run-focused", reason: null };
       },
       cancelBrainAnalysis: async (ws) => {
         calls.cancelBrainAnalysis.push(ws);
@@ -503,6 +510,11 @@ async function mountPanel(t, options = {}) {
     onOpenPrivacySettings: () => { calls.privacySettingsOpened++; },
     focusedRecommendationId: options.focusedRecommendationId ?? null,
     expandedRecommendationId: expandedId,
+    onOpenRecommendation: (id) => {
+      calls.openedRecommendations.push(id);
+      expandedId = id;
+      currentProps = { ...currentProps, expandedRecommendationId: expandedId };
+    },
     onToggleRecommendation: (id) => {
       expandedId = expandedId === id ? null : id;
       currentProps = { ...currentProps, expandedRecommendationId: expandedId };
@@ -1537,4 +1549,177 @@ test("post-send privacy-discarded Brain run renders a non-error status notice in
   assert.equal(alerts.length, 0, "discarded-after-send run must not render as failed error alert");
   const statusNotices = nodes(tree).filter((n) => n.props?.role === "status").map(text).join(" ");
   assert.match(statusNotices, /discarded/i);
+});
+
+test("Breakdown next-step action runs focused Brain analysis, opens new recommendation, and shows no-op notice when resolved", async (t) => {
+  const olderSnap = makeSnapshot({
+    id: "snap-older",
+    completedAt: "2026-12-01T08:01:00Z",
+    overallScore: 70,
+    concepts: sampleConceptRatings({
+      "context-discovery": { maturity: 3, nextStep: "Link README Compose quick start to CI commands." },
+      "progressive-disclosure": { maturity: 4, nextStep: null },
+    }),
+  });
+  const latestSnap = makeSnapshot({
+    id: "snap-latest",
+    completedAt: "2026-12-06T08:01:00Z",
+    overallScore: 95,
+    concepts: sampleConceptRatings({
+      "context-discovery": { maturity: 4, nextStep: "Link README Compose quick start to CI commands." },
+      "progressive-disclosure": { maturity: 4, nextStep: null },
+    }),
+  });
+  const baseStatus = {
+    workspacePath: "/workspace",
+    configured: true,
+    provider: "codex",
+    model: "gpt-5.4",
+    reasoningEffort: "medium",
+    backgroundEnabled: false,
+    unavailableReason: null,
+    bundleVersion: "brain-5",
+    run: null,
+    latestSnapshot: latestSnap,
+    previousSnapshot: olderSnap,
+    snapshots: [olderSnap, latestSnap],
+  };
+  let currentStatus = structuredClone(baseStatus);
+  const focusedRec = makeBrainRecommendation({
+    id: "rec-focused-compose",
+    title: "Align README Compose quick start with CI",
+    dedupeKey: "brain:v2:context-discovery:align-readme-compose",
+    brainAnalysis: {
+      snapshotId: "snap-older",
+      gitHead: "abcdef1234567890",
+      conceptIds: ["context-discovery"],
+      verificationHint: "Run pnpm --dir docs docs:check",
+    },
+  });
+
+  const view = await mountPanel(t, {
+    brainStatus: currentStatus,
+    toReview: [makeBrainRecommendation()],
+    onGetBrainAnalysis: () => structuredClone(currentStatus),
+    onFocusBrainAnalysis: (_ws, req) => {
+      currentStatus = {
+        ...currentStatus,
+        run: {
+          id: "brain-run-focused",
+          state: "running",
+          isManual: true,
+          provider: "codex",
+          model: "gpt-5.4",
+          reasoningEffort: "medium",
+          startedAt: "2026-12-07T10:00:00Z",
+          completedAt: null,
+          error: null,
+          snapshotId: null,
+          focusConceptId: req.conceptId,
+          focusSnapshotId: req.snapshotId,
+          outcomeNote: null,
+          publishedRecommendationIds: [],
+        },
+      };
+      return { outcome: "started", runId: "brain-run-focused", reason: null };
+    },
+  });
+
+  // Switch to Observations tab first so we verify focused completion brings us back to Analysis.
+  const obsTab = nodes(view.render()).find((n) => n.props?.role === "tab" && text(n).startsWith("Observations"));
+  assert.ok(obsTab);
+  obsTab.props.onClick();
+
+  // Open Breakdown and History, then select the older snapshot.
+  const breakdownToggle = nodes(view.render()).find((n) => n.type === "button" && text(n).trim() === "Breakdown");
+  const historyToggle = nodes(view.render()).find((n) => n.type === "button" && text(n).trim() === "History");
+  breakdownToggle.props.onClick();
+  historyToggle.props.onClick();
+
+  const olderOption = nodes(view.render()).find(
+    (n) => n.type === "button" && n.props?.className?.includes("brain-history-option") && text(n).includes("70 / 100"),
+  );
+  assert.ok(olderOption, "expected older snapshot in history");
+  olderOption.props.onClick();
+
+  const breakdownItems = nodes(view.render()).filter((n) => n.props?.className === "brain-breakdown-item");
+  assert.equal(breakdownItems.length, 14);
+  const contextItem = breakdownItems.find((n) => text(n).includes("Context discovery"));
+  const disclosureItem = breakdownItems.find((n) => text(n).includes("Progressive disclosure"));
+  assert.ok(contextItem && disclosureItem);
+
+  const disclosureBtn = nodes(disclosureItem).find((n) => n.type === "button" && text(n).includes("Create recommendation"));
+  assert.equal(disclosureBtn, undefined, "area without nextStep must not render a Create recommendation button");
+
+  const createBtn = nodes(contextItem).find((n) => n.type === "button" && text(n).trim() === "Create recommendation");
+  assert.ok(createBtn, "area with nextStep must render a Create recommendation button");
+  assert.equal(createBtn.props["aria-label"], "Create recommendation for Context discovery");
+
+  // Re-rendering with a fresh onOpenRecommendation callback must not re-fetch Brain status.
+  const callsBeforeRerender = view.calls.getBrainAnalysis;
+  view.render({ onOpenRecommendation: (id) => { view.calls.openedRecommendations.push(id); } });
+  await view.settle();
+  assert.equal(
+    view.calls.getBrainAnalysis,
+    callsBeforeRerender,
+    "changing onOpenRecommendation identity must not restart Brain status fetches or polling",
+  );
+
+  // Trigger focused analysis on the selected historical snapshot.
+  await createBtn.props.onClick();
+  await view.settle();
+
+  assert.deepEqual(view.calls.focusBrainAnalysis, [
+    { workspacePath: "/workspace", snapshotId: "snap-older", conceptId: "context-discovery" },
+  ]);
+  const runningTree = view.render();
+  const runningStatus = nodes(runningTree).filter((n) => n.props?.role === "status").map(text).join(" ");
+  assert.match(runningStatus, /Context discovery/i);
+
+  // Complete the focused run with a published recommendation ID.
+  view.setToReview([makeBrainRecommendation(), focusedRec]);
+  currentStatus = {
+    ...currentStatus,
+    run: {
+      ...currentStatus.run,
+      state: "succeeded",
+      completedAt: "2026-12-07T10:00:12Z",
+      outcomeNote: "README Compose instructions diverge from CI.",
+      publishedRecommendationIds: [focusedRec.id],
+    },
+  };
+  await view.tickIntervals();
+
+  assert.deepEqual(view.calls.openedRecommendations, [focusedRec.id]);
+  const analysisTab = nodes(view.render()).find((n) => n.props?.role === "tab" && text(n).startsWith("Analysis"));
+  assert.equal(analysisTab.props["aria-selected"], true);
+
+  // Now simulate a focused run that concludes with no recommendation (already addressed).
+  currentStatus = {
+    ...currentStatus,
+    run: {
+      id: "brain-run-focused-noop",
+      state: "succeeded",
+      isManual: true,
+      provider: "codex",
+      model: "gpt-5.4",
+      reasoningEffort: "medium",
+      startedAt: "2026-12-07T10:01:00Z",
+      completedAt: "2026-12-07T10:01:05Z",
+      error: null,
+      snapshotId: null,
+      focusConceptId: "context-discovery",
+      focusSnapshotId: "snap-older",
+      outcomeNote: "Already linked in README.md.",
+      publishedRecommendationIds: [],
+    },
+  };
+  view.setBrainStatus(currentStatus);
+  globalThis.window.dispatchEvent(new Event("orkworks:taskmaster-settings-saved"));
+  await view.settle();
+
+  const noopTree = view.render();
+  const noopNotice = nodes(noopTree).filter((n) => n.props?.role === "status").map(text).join(" ");
+  assert.match(noopNotice, /Already linked in README\.md\./);
+  assert.equal(nodes(noopTree).filter((n) => n.props?.role === "alert").length, 0);
 });
