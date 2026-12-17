@@ -172,6 +172,44 @@ if (process.versions.electron) {
             assert.equal(entry.transitionDuration, '0s', `${entry.selector} should have 0s transitionDuration under prefers-reduced-motion`);
             assert.equal(entry.animationName, 'none', `${entry.selector} should disable animations under prefers-reduced-motion`);
           }
+          const overlayMotion = await evaluate(`(() => {
+            const surfaces = [
+              { name: 'dialog.modal-backdrop', tag: 'dialog', className: 'modal-backdrop session-jump-backdrop', open: true },
+              { name: '.new-session-backdrop', tag: 'div', className: 'new-session-backdrop' },
+              { name: 'dialog.resume-warning', tag: 'dialog', className: 'resume-warning', open: true },
+              { name: '.backend-recovery-backdrop', tag: 'div', className: 'backend-recovery-backdrop' },
+              { name: '.session-context-menu', tag: 'div', className: 'session-context-menu' },
+              { name: '.toast-rack', tag: 'div', className: 'toast-rack' },
+            ];
+            return surfaces.map(surface => {
+              const host = document.createElement(surface.tag);
+              host.className = surface.className;
+              if (surface.open) host.setAttribute('open', '');
+              const thumb = document.createElement('span');
+              thumb.className = 'ui-toggle-thumb';
+              const spinner = document.createElement('span');
+              spinner.className = 'provider-verify-spinner';
+              host.append(thumb, spinner);
+              document.body.append(host);
+              try {
+                const thumbStyle = getComputedStyle(thumb);
+                const spinnerStyle = getComputedStyle(spinner);
+                return {
+                  name: surface.name,
+                  transitionProperty: thumbStyle.transitionProperty,
+                  transitionDuration: thumbStyle.transitionDuration,
+                  animationName: spinnerStyle.animationName,
+                };
+              } finally {
+                host.remove();
+              }
+            });
+          })()`);
+          for (const entry of overlayMotion) {
+            assert.equal(entry.transitionProperty, 'none', `${entry.name} should disable transitions under prefers-reduced-motion`);
+            assert.equal(entry.transitionDuration, '0s', `${entry.name} should have 0s transitionDuration under prefers-reduced-motion`);
+            assert.equal(entry.animationName, 'none', `${entry.name} should disable animations under prefers-reduced-motion`);
+          }
         } finally {
           await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', { features: [] }).catch(() => {});
           win.webContents.debugger.detach();
