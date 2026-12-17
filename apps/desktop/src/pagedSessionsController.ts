@@ -4,12 +4,14 @@ import {
 } from "./pagedSessionReads.ts";
 import {
   actionPreconditionFromDetail, actionPreconditionFromSummary, buildHistorySearchParams,
-  compareDecimal, decodeHistoryPage, decodeSessionDetail, DETAIL_BYTES,
-  formatActionPreconditionToken, HISTORY_BYTES, historyErrorForStatus, historyQueryKey,
-  normalizeHistoryQuery, readSessionJson, sessionId, sessionReadErrorReason, validateHistoryQuery,
-  type HistoryErrorReason, type HistoryPage, type LiveSummary, type PagedHistoryQuery,
-  type PagedHistoryQueryInput, type PagedSessionAction, type PagedSessionActionPrecondition,
-  type SessionDetail, type SessionSummary,
+  classifyPagedStorageError, compareDecimal, decodeHistoryPage, decodeSessionDetail,
+  DETAIL_BYTES, detailErrorForStatus, formatActionPreconditionToken, HISTORY_BYTES,
+  historyErrorForStatus, historyQueryKey, normalizeHistoryQuery, readSessionJson, sessionId,
+  sessionReadErrorReason, validateHistoryQuery,
+  type DetailErrorReason, type HistoryErrorReason, type HistoryPage, type LiveSummary,
+  type PagedHistoryQuery, type PagedHistoryQueryInput, type PagedSessionAction,
+  type PagedSessionActionPrecondition, type PagedStorageNotice, type SessionDetail,
+  type SessionSummary,
 } from "./pagedSessionWire.ts";
 
 const MAX_HISTORY_ROWS = 200;
@@ -20,10 +22,11 @@ interface SelectedIdentity {
   createdAt?: string;
 }
 
-type Selection = SelectedIdentity & (
-  | { status: "loading" | "not-found" | "unavailable" }
-  | { status: "ready"; createdAt: string; detail: SessionDetail }
-);
+type Selection =
+  | { id: string; createdAt?: string; status: "loading" }
+  | { id: string; createdAt?: string; status: "not-found" }
+  | { id: string; createdAt?: string; status: "unavailable"; errorReason?: DetailErrorReason }
+  | { id: string; createdAt: string; status: "ready"; detail: SessionDetail };
 
 export type PagedHistoryStatus = "loading" | "ready" | "invalid-query" | "unavailable";
 
@@ -37,6 +40,13 @@ export interface PagedPendingAction {
 export interface PagedPendingResume {
   id: string;
   createdAt?: string;
+}
+
+export interface PagedMutationError {
+  id: string;
+  createdAt?: string;
+  operation: PagedSessionAction | "resume";
+  notice: PagedStorageNotice;
 }
 
 export interface PagedSessionActionRequest {
@@ -70,6 +80,7 @@ export interface PagedSessionsSnapshot {
   selection: Selection | null;
   pendingActions: Readonly<Record<string, PagedPendingAction>>;
   pendingResumes: Readonly<Record<string, PagedPendingResume>>;
+  lastMutationError: PagedMutationError | null;
 }
 
 type Options = Omit<PagedSessionReadOptions, "onEvent" | "historyQuery"> & {
@@ -128,6 +139,7 @@ export function createPagedSessionsController(options: Options) {
   let detailRequest: AbortController | null = null;
   const pendingActions = new Map<string, PagedPendingAction>();
   const pendingResumes = new Map<string, PagedPendingResume & { superseded: boolean }>();
+  let lastMutationError: PagedMutationError | null = null;
   let disposed = false;
 
   function publish(): void {
@@ -145,6 +157,7 @@ export function createPagedSessionsController(options: Options) {
       source, live, query, selection,
       pendingActions: Object.fromEntries(pendingActions),
       pendingResumes: resumesSnapshot,
+      lastMutationError,
       history: {
         rows: historyPages.flatMap(page => page.rows.filter(row => !liveIds.has(row.id))),
         status: historyStatus,
@@ -432,6 +445,17 @@ export function createPagedSessionsController(options: Options) {
         selection = { ...target, status: "not-found" };
         return;
       }
+      if (response.status === 400 || response.status === 413 || response.status === 503) {
+        const reason = detailErrorForStatus(response.status, await sessionReadErrorReason(response));
+        if (!current()) return;
+        init.signal.throwIfAborted();
+        selection = {
+          ...target,
+          status: "unavailable",
+          ...(reason ? { errorReason: reason } : {}),
+        };
+        return;
+      }
       const detail = decodeSessionDetail(await readSessionJson(response, DETAIL_BYTES));
       if (!current()) return;
       init.signal.throwIfAborted();
@@ -485,6 +509,14 @@ export function createPagedSessionsController(options: Options) {
   function selectionMatches(id: string, createdAt: string | undefined): boolean {
     return selection?.id === id
       && (createdAt === undefined || selection.createdAt === undefined || selection.createdAt === createdAt);
+  }
+
+  function mutationErrorMatches(id: string, createdAt: string | undefined): boolean {
+    return lastMutationError !== null
+      && lastMutationError.id === id
+      && (createdAt === undefined
+        || lastMutationError.createdAt === undefined
+        || lastMutationError.createdAt === createdAt);
   }
 
   function hasReplacementIdentity(id: string, createdAt: string): boolean {
@@ -556,6 +588,7 @@ export function createPagedSessionsController(options: Options) {
         token: precondition.token,
       });
       if (!currentAction()) return;
+      if (mutationErrorMatches(precondition.id, precondition.createdAt)) lastMutationError = null;
       if (action === "delete") {
         if (!hasReplacementIdentity(precondition.id, precondition.createdAt)) {
           options.onTerminalDispose?.(precondition.id);
@@ -581,6 +614,12 @@ export function createPagedSessionsController(options: Options) {
     } catch (error) {
       if (!currentAction()) return;
       if (!dispatched) throw error;
+      lastMutationError = {
+        id: precondition.id,
+        createdAt: precondition.createdAt,
+        operation: action,
+        notice: classifyPagedStorageError(error),
+      };
       const hadMatchingSelection = selectionMatches(precondition.id, precondition.createdAt);
       await refreshAfterMutation(precondition.id, precondition.createdAt, hadMatchingSelection);
       if (!currentAction()) return;
@@ -623,11 +662,18 @@ export function createPagedSessionsController(options: Options) {
         ...(identity.createdAt !== undefined ? { createdAt: identity.createdAt } : {}),
       });
       if (!active()) return;
+      if (mutationErrorMatches(identity.id, identity.createdAt)) lastMutationError = null;
       await refreshAfterMutation(identity.id, identity.createdAt, true);
       return result;
     } catch (error) {
       if (!active()) return;
       if (!dispatched) throw error;
+      lastMutationError = {
+        id: identity.id,
+        ...(identity.createdAt !== undefined ? { createdAt: identity.createdAt } : {}),
+        operation: "resume",
+        notice: classifyPagedStorageError(error),
+      };
       await refreshAfterMutation(identity.id, identity.createdAt, true);
       if (!active()) return;
       throw error;
@@ -662,11 +708,17 @@ export function createPagedSessionsController(options: Options) {
     isActionPreconditionCurrent,
     runSessionAction,
     runResumeSession,
+    clearMutationError() {
+      if (disposed || lastMutationError === null) return;
+      lastMutationError = null;
+      publish();
+    },
     dispose() {
       disposed = true;
       for (const resume of pendingResumes.values()) resume.superseded = true;
       pendingActions.clear();
       pendingResumes.clear();
+      lastMutationError = null;
       subscription?.dispose();
       retireHistory();
       detailRequest?.abort();

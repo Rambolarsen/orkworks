@@ -346,14 +346,14 @@ test("valid IDs that match list routes still resolve through exact detail", asyn
 test("a missing route, wrong detail, or oversized detail preserves selection as unavailable", async () => {
   const f = harness();
   const controller = f.start()!;
-  for (const response of [
-    new Response("Page not found", { status: 404 }),
-    Response.json(detail("another-id")),
-    Response.json({ ...detail("selected"), availability: { ...detail("selected").availability, nativeResume: "bogus_state" } }),
-    Response.json({ ...detail("selected"), availability: { ...detail("selected").availability, currentBranch: 123 } }),
-    Response.json({ ...detail("selected"), recorded: { branch: 42 } }),
-    Response.json({ ...detail("selected"), recorded: null }),
-    Response.json({
+  for (const [response, errorReason] of [
+    [new Response("Page not found", { status: 404 }), undefined],
+    [Response.json(detail("another-id")), undefined],
+    [Response.json({ ...detail("selected"), availability: { ...detail("selected").availability, nativeResume: "bogus_state" } }), undefined],
+    [Response.json({ ...detail("selected"), availability: { ...detail("selected").availability, currentBranch: 123 } }), undefined],
+    [Response.json({ ...detail("selected"), recorded: { branch: 42 } }), undefined],
+    [Response.json({ ...detail("selected"), recorded: null }), undefined],
+    [Response.json({
       ...detail("selected"),
       recorded: {
         repository: null,
@@ -367,8 +367,8 @@ test("a missing route, wrong detail, or oversized detail preserves selection as 
         lastActivityAt: "",
         nativeId: null,
       },
-    }),
-    Response.json({
+    }), undefined],
+    [Response.json({
       ...detail("selected"),
       recorded: {
         repository: null,
@@ -382,18 +382,23 @@ test("a missing route, wrong detail, or oversized detail preserves selection as 
         lastActivityAt: 123,
         nativeId: null,
       },
-    }),
-    Response.json({
+    }), undefined],
+    [Response.json({
       ...detail("selected"),
       document: { ...detail("selected").document, label: "x".repeat(2 * 1024 * 1024) },
-    }),
-    Response.json({ reasonCode: "session_detail_too_large" }, { status: 413 }),
-    Response.json({ reasonCode: "session_detail_unavailable" }, { status: 503 }),
-  ]) {
+    }), undefined],
+    [Response.json({ reasonCode: "session_detail_too_large" }, { status: 413 }), "session_detail_too_large"],
+    [Response.json({ reasonCode: "session_detail_unavailable" }, { status: 503 }), "session_detail_unavailable"],
+  ] as const) {
     const selecting = controller.selectSession({ id: "selected", createdAt });
     f.reads.at(-1)!.settle(response);
     await selecting;
-    assert.deepEqual(f.latest().selection, { id: "selected", createdAt, status: "unavailable" });
+    assert.deepEqual(f.latest().selection, {
+      id: "selected",
+      createdAt,
+      status: "unavailable",
+      ...(errorReason ? { errorReason } : {}),
+    });
   }
   controller.dispose();
 });
@@ -1299,5 +1304,127 @@ test("selected detail preserves recorded historical facts separately from curren
   if (emptySelection?.status === "ready") {
     assert.equal(emptySelection.detail.recorded?.lastActivityAt, "");
   }
+  controller.dispose();
+});
+
+test("detail read preserves typed detail error reasons and failed mutations record actionable storage errors without pretending success", async () => {
+  const f = harness();
+  const controller = f.start()!;
+  let settledReadIndex = 0;
+  const settlePendingReads = () => {
+    while (settledReadIndex < f.reads.length) {
+      const pending = f.reads[settledReadIndex++];
+      if (pending.route.startsWith("/sessions/history")) pending.settle(Response.json(page(["closed-1"])));
+      else if (pending.route.startsWith("/sessions/")) pending.settle(Response.json(detail("closed-1")));
+    }
+  };
+  f.receive(0, {
+    version: 2, instance: "opening", reset: true, sequence: 0, history_changed: "7",
+    changed: [{ ...summary("live-1", "active"), lifecyclePhase: "active" }], removed: [],
+  });
+  settlePendingReads();
+  await settle();
+
+  // Typed detail errors: 400, 413, and 503 preserve exact reasonCode; non-JSON error falls back without errorReason.
+  const invalidId = controller.selectSession({ id: "closed-1", createdAt });
+  f.reads[settledReadIndex++].settle(Response.json({ reasonCode: "invalid_session_id" }, { status: 400 }));
+  await invalidId;
+  assert.deepEqual(f.latest().selection, {
+    id: "closed-1",
+    createdAt,
+    status: "unavailable",
+    errorReason: "invalid_session_id",
+  });
+
+  const nonJson503 = controller.selectSession({ id: "closed-1", createdAt });
+  f.reads[settledReadIndex++].settle(new Response("upstream gateway error", { status: 503 }));
+  await nonJson503;
+  assert.deepEqual(f.latest().selection, {
+    id: "closed-1",
+    createdAt,
+    status: "unavailable",
+  });
+
+  const tooLarge = controller.selectSession({ id: "closed-1", createdAt });
+  f.reads[settledReadIndex++].settle(Response.json({ reasonCode: "session_detail_too_large" }, { status: 413 }));
+  await tooLarge;
+  assert.deepEqual(f.latest().selection, {
+    id: "closed-1",
+    createdAt,
+    status: "unavailable",
+    errorReason: "session_detail_too_large",
+  });
+
+  const unavailable = controller.selectSession({ id: "closed-1", createdAt });
+  f.reads[settledReadIndex++].settle(Response.json({ reasonCode: "session_detail_unavailable" }, { status: 503 }));
+  await unavailable;
+  assert.deepEqual(f.latest().selection, {
+    id: "closed-1",
+    createdAt,
+    status: "unavailable",
+    errorReason: "session_detail_unavailable",
+  });
+
+  // Failed mutation records lastMutationError without removing rows or claiming saved.
+  const pre = controller.getActionPrecondition("closed-1")!;
+  const conflictRun = controller.runSessionAction(pre, "archive");
+  f.actions.at(-1)!.reject(Object.assign(new Error("Stale revision"), { status: 409, reasonCode: "conflict" }));
+  await settle();
+  settlePendingReads();
+  await assert.rejects(() => conflictRun);
+  assert.equal(f.latest().lastMutationError?.id, "closed-1");
+  assert.equal(f.latest().lastMutationError?.operation, "archive");
+  assert.equal(f.latest().lastMutationError?.notice.category, "conflict");
+  assert.deepEqual(f.latest().live.map(row => row.id), ["live-1"]);
+  assert.deepEqual(f.latest().history.rows.map(row => row.id), ["closed-1"]);
+
+  // Explicit clear removes the banner.
+  controller.clearMutationError();
+  assert.equal(f.latest().lastMutationError, null);
+
+  // Disk-full failure records non-retryable disk-full notice, then a subsequent successful action clears it.
+  const pre2 = controller.getActionPrecondition("closed-1")!;
+  const failing = controller.runSessionAction(pre2, "archive");
+  f.actions.at(-1)!.reject(Object.assign(new Error("Disk full"), { status: 507, reasonCode: "disk_full" }));
+  await settle();
+  settlePendingReads();
+  await assert.rejects(() => failing);
+  assert.equal(f.latest().lastMutationError?.notice.category, "disk-full");
+  assert.equal(f.latest().lastMutationError?.notice.retryable, false);
+
+  // Cross-session isolation: success on live-1 does not clear closed-1's recorded error.
+  const livePre = controller.getActionPrecondition("live-1")!;
+  const liveOk = controller.runSessionAction(livePre, "favorite");
+  f.actions.at(-1)!.resolve({ ok: true });
+  await settle();
+  settlePendingReads();
+  await liveOk;
+  assert.equal(f.latest().lastMutationError?.id, "closed-1");
+  assert.equal(f.latest().lastMutationError?.notice.category, "disk-full");
+
+  const pre3 = controller.getActionPrecondition("closed-1")!;
+  const succeeding = controller.runSessionAction(pre3, "archive");
+  f.actions.at(-1)!.resolve({ ok: true });
+  await settle();
+  settlePendingReads();
+  await succeeding;
+  assert.equal(f.latest().lastMutationError, null);
+
+  // Failed resume records corrupt storage error without clearing live rows, then clears on success.
+  const failingResume = controller.runResumeSession({ id: "closed-1", createdAt });
+  f.resumes.at(-1)!.reject(Object.assign(new Error("Corrupt"), { status: 503, reasonCode: "storage_corrupt" }));
+  await settle();
+  settlePendingReads();
+  await assert.rejects(() => failingResume);
+  assert.equal(f.latest().lastMutationError?.operation, "resume");
+  assert.equal(f.latest().lastMutationError?.notice.category, "corrupt");
+  assert.equal(f.latest().lastMutationError?.notice.retryable, false);
+
+  const okResume = controller.runResumeSession({ id: "closed-1", createdAt });
+  f.resumes.at(-1)!.resolve({ ok: true });
+  await settle();
+  settlePendingReads();
+  await okResume;
+  assert.equal(f.latest().lastMutationError, null);
   controller.dispose();
 });
