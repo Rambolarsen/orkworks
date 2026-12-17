@@ -4,23 +4,21 @@ import { isAbsolute, join } from "node:path";
 import {
   DEFAULT_APPEARANCE_SETTINGS,
   normalizeAppearanceSettings,
-  type AppearanceMode,
-  type AppearancePaletteId,
   type AppearanceSettings,
-  type ResolvedAppearance,
-  type ResolvedTheme,
 } from "./appearance.ts";
-import { peonSelectionMatchesAppliedState, type PeonAppliedState, type PeonSelection, type ProviderId, type ProviderCapacityState, type ProviderSettings, type ProviderSettingsEntry } from "./providerTypes.ts";
+import { type PeonSelection, type ProviderId, type ProviderCapacityState, type ProviderSettings, type ProviderSettingsEntry } from "./providerTypes.ts";
 
 export {
   DEFAULT_APPEARANCE_SETTINGS,
   normalizeAppearanceSettings,
-  type AppearanceMode,
-  type AppearancePaletteId,
   type AppearanceSettings,
-  type ResolvedAppearance,
-  type ResolvedTheme,
 };
+export type {
+  AppearanceMode,
+  AppearancePaletteId,
+  ResolvedAppearance,
+  ResolvedTheme,
+} from "./appearance.ts";
 
 export interface RetentionSettings {
   version: 2;
@@ -318,6 +316,29 @@ export function normalizeDebugSettings(value: unknown): DebugSettings {
   return { showSessionIds, rendererHealthLogMs };
 }
 
+function buildDefaultProviderEntry(
+  definition: ProviderDefinition,
+  defaultEntry: ProviderSettingsEntry | undefined,
+  fallbackOrder: number,
+): ProviderSettingsEntry {
+  return {
+    id: definition.id,
+    ...(defaultEntry === undefined && definition.harnessId ? { harnessId: definition.harnessId } : {}),
+    ...(defaultEntry === undefined && definition.origin ? { origin: definition.origin } : {}),
+    model: null,
+    enabled: defaultEntry?.enabled ?? true,
+    fallbackOrder: defaultEntry?.fallbackOrder ?? fallbackOrder,
+    defaultState: defaultEntry?.defaultState ?? "unknown",
+    overrideState: null,
+  };
+}
+
+function normalizeProviderRevision(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value)
+    ? Math.max(0, Math.trunc(value))
+    : DEFAULT_PROVIDER_SETTINGS.revision;
+}
+
 export function normalizeProviderSettings(
   value: unknown,
   definitions?: readonly ProviderDefinition[],
@@ -343,16 +364,8 @@ export function normalizeProviderSettings(
   for (const definition of definitionsById.values()) {
     if (normalizedById.has(definition.id)) continue;
     const defaultEntry = defaultEntriesById.get(definition.id);
-    normalizedById.set(definition.id, {
-      id: definition.id,
-      ...(defaultEntry === undefined && definition.harnessId ? { harnessId: definition.harnessId } : {}),
-      ...(defaultEntry === undefined && definition.origin ? { origin: definition.origin } : {}),
-      model: null,
-      enabled: defaultEntry?.enabled ?? true,
-      fallbackOrder: defaultEntry?.fallbackOrder ?? nextFallbackOrder++,
-      defaultState: defaultEntry?.defaultState ?? "unknown",
-      overrideState: null,
-    });
+    const fallbackOrder = defaultEntry?.fallbackOrder ?? nextFallbackOrder++;
+    normalizedById.set(definition.id, buildDefaultProviderEntry(definition, defaultEntry, fallbackOrder));
   }
 
   const providers = Array.from(normalizedById.values())
@@ -361,10 +374,7 @@ export function normalizeProviderSettings(
 
   return {
     version: 2,
-    revision:
-      typeof raw.revision === "number" && Number.isFinite(raw.revision)
-        ? Math.max(0, Math.trunc(raw.revision))
-        : DEFAULT_PROVIDER_SETTINGS.revision,
+    revision: normalizeProviderRevision(raw.revision),
     peonSelection: normalizePeonSelection(raw, normalizedById),
     peonModel: normalizePeonModel(raw),
     ollamaBaseUrl: normalizeOllamaBaseUrl(raw),
@@ -421,10 +431,18 @@ function normalizeOllamaBaseUrlValue(value: unknown): string {
   return parseOllamaBaseUrl(value) ?? DEFAULT_PROVIDER_SETTINGS.ollamaBaseUrl;
 }
 
+function stripTrailingSlashes(text: string): string {
+  let end = text.length;
+  while (end > 0 && text.codePointAt(end - 1) === 47) {
+    end -= 1;
+  }
+  return text.slice(0, end);
+}
+
 function parseOllamaBaseUrl(value: unknown): string | null {
   if (typeof value !== "string") return null;
   try {
-    const parsed = new URL(value.trim().replace(/\/+$/, ""));
+    const parsed = new URL(stripTrailingSlashes(value.trim()));
     if (!(parsed.protocol === "http:" || parsed.protocol === "https:")
       || parsed.username
       || parsed.password
@@ -621,7 +639,7 @@ export function createSettingsRecovery(
     return recoveryPending;
   }
   function assertWritable(): void {
-    if (pending()) throw Error(SETTINGS_RECOVERY_REQUIRED);
+    if (pending()) throw new Error(SETTINGS_RECOVERY_REQUIRED);
   }
   return {
     read: () => inspect().settings,
@@ -639,7 +657,7 @@ export function createSettingsRecovery(
       assertCurrent();
       const current = inspect();
       if (!jsonValuesEqual(observed, current)) {
-        throw Error("Settings changed during recovery. Retry recovery.");
+        throw new Error("Settings changed during recovery. Retry recovery.");
       }
       assertCurrent();
       persist(userDataPath, current.settings);
@@ -695,8 +713,8 @@ export function settingsWithPeonSelection(baseSettings: AppSettings, selection: 
   return { ...baseSettings, version: 1, providers };
 }
 
-export { peonSelectionMatchesAppliedState };
-export type { PeonAppliedState, PeonSelection };
+export { peonSelectionMatchesAppliedState, type PeonAppliedState } from "./providerTypes.ts";
+export type { PeonSelection };
 
 function migrateRawProviderSettings(value: unknown): { value: unknown; migrated: boolean } {
   if (!value || typeof value !== "object" || Array.isArray(value)) return { value, migrated: false };
@@ -761,10 +779,10 @@ function jsonValuesEqual(left: unknown, right: unknown): boolean {
   if (left && typeof left === "object" && right && typeof right === "object") {
     const leftRecord = left as Record<string, unknown>;
     const rightRecord = right as Record<string, unknown>;
-    const leftKeys = Object.keys(leftRecord).sort();
-    const rightKeys = Object.keys(rightRecord).sort();
+    const leftKeys = Object.keys(leftRecord);
+    const rightKeys = Object.keys(rightRecord);
     return leftKeys.length === rightKeys.length
-      && leftKeys.every((key, index) => key === rightKeys[index] && jsonValuesEqual(leftRecord[key], rightRecord[key]));
+      && leftKeys.every((key) => Object.hasOwn(rightRecord, key) && jsonValuesEqual(leftRecord[key], rightRecord[key]));
   }
   return false;
 }
@@ -875,7 +893,7 @@ function acceleratorSyntaxError(accelerator: string): string | null {
   if (hasEmptyMiddleSegment) return "Shortcut has invalid separator syntax.";
   if (
     rawParts.length > 1 &&
-    rawParts[rawParts.length - 1] === "" &&
+    rawParts.at(-1) === "" &&
     rawParts.slice(0, -1).some((part) => !modifierNames.has(part))
   ) {
     return "Shortcut has invalid separator syntax.";
@@ -923,5 +941,5 @@ function isSupportedKey(key: string): boolean {
 }
 
 function isFunctionKey(key: string): boolean {
-  return /^F([1-9]|1[0-9]|2[0-4])$/.test(key);
+  return /^F([1-9]|1\d|2[0-4])$/.test(key);
 }
