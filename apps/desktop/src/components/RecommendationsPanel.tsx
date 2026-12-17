@@ -42,6 +42,7 @@ export interface RecommendationsPanelProps {
   onSelectSession?: (id: string) => void;
   knownSessionIds?: ReadonlySet<string>;
   onFixWithAi?: (recommendation: WorkflowRecommendation) => void;
+  onDraftInNewSession?: (recommendation: WorkflowRecommendation) => void;
   onRunCleanup?: (recommendation: WorkflowRecommendation) => void | PromiseLike<unknown>;
   focusedRecommendationId?: string | null;
   expandedRecommendationId?: string | null;
@@ -65,6 +66,7 @@ function RecommendationsPanel({
   onSelectSession,
   knownSessionIds,
   onFixWithAi,
+  onDraftInNewSession,
   focusedRecommendationId,
   expandedRecommendationId: controlledExpandedId,
   onOpenRecommendation,
@@ -640,6 +642,7 @@ function RecommendationsPanel({
         onSelectSession={onSelectSession}
         knownSessionIds={knownSessionIds}
         onFixWithAi={onFixWithAi}
+        onDraftInNewSession={onDraftInNewSession}
         canFixWithAi={canFixWithAi}
         dismissing={dismissing === recommendation.id}
         error={dismissErrors[recommendation.id] || undefined}

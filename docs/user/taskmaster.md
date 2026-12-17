@@ -11,11 +11,15 @@ Taskmaster looks across recorded workflow observations and suggests
 improvements to the way you work. For example, repeated missing context may
 lead to a suggestion to improve repository instructions.
 
-In current source builds, **Recommendations** opens in the main view at every
-window width. **Back to Terminal** (or **Back to Review**) returns to the previous
-view; Escape within Recommendations does the same. Selecting a session opens
-its terminal. Sessions keeps its normal responsive placement. Published installers
-may still show Recommendations in the inspector.
+In current source builds, **Recommendations** is workspace-scoped and remains
+reachable from the sidebar and its keyboard shortcut whenever a workspace is
+open—even when no session or only a generic shell session is selected—without
+selecting or starting a session. It opens in the main view at every window
+width. **Back to Terminal** (or **Back to Review** / **Back to New session**)
+returns to the previous view; Escape within Recommendations does the same.
+Selecting a session opens its terminal. Sessions keeps its normal responsive
+placement. Published installers may still show Recommendations in the inspector
+or hide it when no coding-tool session is selected.
 
 Current source builds use a single Brain analysis flow on the **Recommendations**
 page: choose **Analyze repo** to inspect the workspace read-only with Codex or
@@ -265,8 +269,21 @@ suggestion is useful. Observations can come from coding agents or Peon;
 their confidence is evidence to weigh, not a guarantee.
 
 - **Dismiss** declines the suggestion.
-- **Fix with AI** sends a scoped fix prompt into your currently active
-  session. It requires an active session and your explicit action.
+- **Fix with AI** opens a confirmation modal with a **Target session** picker
+  listing the workspace's live coding-tool sessions (defaulting to the currently
+  selected session when it is a live coding-tool session, and requiring an
+  explicit choice when no session, a stopped session, or a generic shell is
+  selected). Confirming sends a scoped fix prompt only to the exact live session
+  you chose. It is disabled when no live coding-tool session exists in the
+  workspace. Older published installers may send only to the currently active
+  session without a picker.
+- **Draft in New session…** (in current source builds, for eligible ordinary
+  unbound recommendations—not packet-backed proposals) opens the ordinary **New
+  session** composer prefilled with the recommendation prompt and optional
+  suggested coding tool/model when available and enabled in the workspace. It
+  keeps the location defaulted to **Current workspace**, never accepts the
+  recommendation or starts a session automatically, and requires your explicit
+  **Start**.
 - **Run discovery** asks the Brain to look for an improvement on demand when a
   supported Taskmaster model and verified signed knowledge are available.
   Current source builds include an eligible offline starter. If an improvement

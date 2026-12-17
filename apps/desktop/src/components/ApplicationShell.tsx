@@ -55,6 +55,7 @@ import DocumentPreview, { type PreviewReadingPosition } from "./DocumentPreview"
 import TerminalPanel from "./TerminalPanel";
 import AttachTerminalImageButton from "./AttachTerminalImageButton";
 import { isSessionStarting } from "../terminalPresentation";
+import { eligibleFixTargetSessions } from "../taskmasterFixHandoff";
 import RecommendationsPanel from "./RecommendationsPanel";
 import SkillsSettings from "./SkillsSettings";
 import ActionsOverview from "./ActionsOverview";
@@ -127,9 +128,8 @@ function CopyContinuationPrompt({ onCopied }: Readonly<{ onCopied: () => void }>
   </>;
 }
 
-export function shouldShowRecommendationsPanel(session: Pick<SessionInfo, "harnessId" | "harness"> | null | undefined): boolean {
-  const harnessId = session?.harnessId?.trim() || session?.harness?.trim();
-  return Boolean(harnessId) && harnessId !== "generic-shell";
+export function shouldShowRecommendationsPanel(hasWorkspace: boolean): boolean {
+  return hasWorkspace;
 }
 
 export interface ShellWorkspaceProps {
@@ -203,6 +203,7 @@ export interface ShellRecommendationsProps {
   taskmasterReady: boolean;
   onOpen: (id: string) => void;
   onFixWithAi: (recommendation: WorkflowRecommendation) => void;
+  onDraftInNewSession?: (recommendation: WorkflowRecommendation) => void;
   onRunCleanup: (recommendation: WorkflowRecommendation) => void;
 }
 
@@ -714,7 +715,7 @@ function prepareChangesNavigation(ctx: ShellCommandContext, directRoundTrip: boo
 
 function runInspectorCommand(ctx: ShellCommandContext, command: ShellDestination, reveal: boolean, directRoundTrip: boolean): void {
   const { workspace, navigation, preview } = ctx.props;
-  if (command === "recommendations" && !reveal && !shouldShowRecommendationsPanel(ctx.session)) return;
+  if (command === "recommendations" && !reveal && !shouldShowRecommendationsPanel(Boolean(workspace.info))) return;
   if (command === "document") {
     if (!preview.state.target) return;
     navigation.onInspect("document");
@@ -1008,8 +1009,8 @@ function ShellUtilityContent(props: Readonly<{
     default:
       return <RecommendationsPanel hasWorkspace={!!workspace.info && !isSwitchingWorkspace}
         workspacePath={workspace.info?.workspaceIdentity ?? null} recommendationSource={recommendationSource}
-        taskmasterReady={recommendations.taskmasterReady} canFixWithAi={recommendations.canFixWithAi && isSessionAlive(session)}
-        knownSessionIds={knownSessionIds} onSelectSession={sessions.onSelect} onFixWithAi={recommendations.onFixWithAi} onRunCleanup={recommendations.onRunCleanup}
+        taskmasterReady={recommendations.taskmasterReady} canFixWithAi={recommendations.canFixWithAi && eligibleFixTargetSessions(sessions.items).length > 0}
+        knownSessionIds={knownSessionIds} onSelectSession={sessions.onSelect} onFixWithAi={recommendations.onFixWithAi} onDraftInNewSession={recommendations.onDraftInNewSession} onRunCleanup={recommendations.onRunCleanup}
         onOpenSettings={() => preferences.onOpenSettings("recommendations")} onOpenPrivacySettings={() => preferences.onOpenSettings("providers")}
         focusedRecommendationId={recommendationExpansion.linkedId} expandedRecommendationId={recommendationExpansion.expandedId}
         onOpenRecommendation={recommendationExpansion.open}
@@ -1302,7 +1303,7 @@ export default function ApplicationShell(props: Readonly<Props>) {
   });
   useShellLifecycleEffects(backendStatus, { showSessions, showTerminal, showInspector, temporaryUtility, inspector, showReview });
 
-  const showRecommendations = shouldShowRecommendationsPanel(session);
+  const showRecommendations = shouldShowRecommendationsPanel(Boolean(workspace.info));
   const workspaceNavigation = <>
     <div className="shell-sidebar-heading">
       <div className="shell-workspace">{workspace.control}</div>

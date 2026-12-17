@@ -78,7 +78,7 @@ test("tab and card decisions", () => {
   assert.equal(historyBadgeCount({ legacyInbox: false, historyLoaded: false, historyTotal: 3, loadedCount: 5 }), 3);
   assert.match(fixButtonTitle(true, true) ?? "", /unsupported/);
   assert.equal(fixButtonTitle(false, true), undefined);
-  assert.match(fixButtonTitle(false, false) ?? "", /Open a session/);
+  assert.match(fixButtonTitle(false, false) ?? "", /Open a live coding-tool session/);
   assert.match(inProgressMessage("accepted"), /awaiting completion/);
   assert.match(inProgressMessage("executing"), /Delivery reserved/);
 });

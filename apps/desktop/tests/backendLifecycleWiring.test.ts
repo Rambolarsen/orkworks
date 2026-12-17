@@ -30,7 +30,7 @@ test("App makes the coordinator lifecycle the renderer admission authority", () 
   assert.match(appSource, /workspaceSessionController\.setAdmissionEnabled\(event\.state === "ready"\)/);
   assert.match(appSource, /workspaceSessionController\.rememberActiveSession\(sid\)/);
   assert.match(appSource, /sessionAdmissionEnabled/);
-  assert.match(appSource, /canFixWithAi:\s*sessionAdmissionEnabled && isSessionAlive\(activeSession\)/);
+  assert.match(appSource, /canFixWithAi:\s*sessionAdmissionEnabled && fixTargetSessions\.length > 0/);
 });
 
 test("App exposes a retry action that resets status and invokes the lifecycle bridge", () => {
