@@ -27,6 +27,36 @@ import type {
   SkillInstallResult,
 } from "./skillTypes.ts";
 
+const REQUIRED_INSTALL_OPTIONS = [
+  "--target",
+  "--only",
+  "--dry-run",
+  "--no-trust-bin",
+  "--global",
+];
+
+const ALLOWED_MANIFEST_KEYS = new Set([
+  "name",
+  "version",
+  "description",
+  "author",
+  "license",
+  "targets",
+  "dependencies",
+  "includes",
+  "scripts",
+]);
+
+const PERSONAL_PRIMITIVE_DIRS = [
+  "skills",
+  "agents",
+  "instructions",
+  "prompts",
+  "hooks",
+  "bin",
+  ".apm",
+];
+
 export function skillProcessEnvironment(
   input: NodeJS.ProcessEnv,
 ): NodeJS.ProcessEnv {
@@ -43,12 +73,14 @@ export function skillProcessEnvironment(
     ),
   );
 }
+
 export function apmExecutablePath(value: unknown): string | null {
   if (value == null || value === "") return null;
   if (typeof value !== "string" || value.length > 4096 || /[\x00-\x1f]/.test(value) || !isAbsolute(value))
     throw new Error("Enter an absolute APM executable path, or leave it empty for automatic detection.");
   return value;
 }
+
 export async function findApm(env: NodeJS.ProcessEnv, override: string | null = null): Promise<string> {
   const explicit = apmExecutablePath(override);
   const executable = async (candidate: string) => {
@@ -67,28 +99,44 @@ export async function findApm(env: NodeJS.ProcessEnv, override: string | null = 
   }
   throw new Error("APM is not installed on the desktop PATH. Install APM separately or configure its path, then Check again.");
 }
+
+function apmProbeMessage(missing: readonly string[]): string {
+  if (process.platform === "win32") {
+    return "Windows APM installation is not yet qualified. Browsing remains available.";
+  }
+  if (missing.length > 0) {
+    return `APM install is missing required options: ${missing.join(", ")}. Browsing remains available.`;
+  }
+  return "APM provides the required install options. Each source and destination is checked during preview.";
+}
+
+function collectDeclaredHelpOptions(help: string): Set<string> {
+  // Only option declaration lines count, not references in descriptive prose.
+  const options = new Set<string>();
+  for (const line of help.split(/\r?\n/)) {
+    if (!/^[ \t]+-/.test(line)) continue;
+    for (const match of line.matchAll(/--[a-z][a-z0-9-]*/g)) {
+      options.add(match[0]);
+    }
+  }
+  return options;
+}
+
 async function probeApm(run: (args: string[]) => Promise<string>) {
   let version: string | null;
   let help: string;
   try {
-    version = (await run(["--version"])).match(/CLI version (\d+\.\d+\.\d+)\b/)?.[1] || null;
+    version = /CLI version (\d+\.\d+\.\d+)\b/.exec(await run(["--version"]))?.[1] || null;
     help = await run(["install", "--help"]);
   } catch {
     throw new Error("APM capabilities could not be checked. Verify the executable and Check again. Browsing remains available.");
   }
-  // Only option declaration lines count, not references in descriptive prose.
-  const options = new Set((help.match(/^\s+-[^\n]+/gm) || [])
-    .flatMap(line => line.match(/--[a-z][a-z0-9-]*/g) || []));
-  const missing = ["--target", "--only", "--dry-run", "--no-trust-bin", "--global"]
-    .filter(option => !options.has(option));
+  const options = collectDeclaredHelpOptions(help);
+  const missing = REQUIRED_INSTALL_OPTIONS.filter(option => !options.has(option));
   const compatible = missing.length === 0 && process.platform !== "win32";
-  const message = process.platform === "win32"
-    ? "Windows APM installation is not yet qualified. Browsing remains available."
-    : missing.length
-      ? `APM install is missing required options: ${missing.join(", ")}. Browsing remains available.`
-      : "APM provides the required install options. Each source and destination is checked during preview.";
-  return { version, compatible, message };
+  return { version, compatible, message: apmProbeMessage(missing) };
 }
+
 export async function inspectApm(env: NodeJS.ProcessEnv, override: string | null = null): Promise<ApmStatus> {
   const result: ApmStatus = { available: false, compatible: false, path: null, version: null, executableOverride: override, message: "" };
   try {
@@ -101,6 +149,7 @@ export async function inspectApm(env: NodeJS.ProcessEnv, override: string | null
   }
   return result;
 }
+
 export function runApm(
   file: string,
   args: string[],
@@ -124,7 +173,9 @@ export function runApm(
     ),
   );
 }
+
 const absent = (error: unknown) => record(error).code === "ENOENT";
+
 async function optionalText(path: string): Promise<string> {
   try {
     return await boundedText(path);
@@ -133,6 +184,16 @@ async function optionalText(path: string): Promise<string> {
     throw error;
   }
 }
+
+async function assertAbsent(path: string, message: string): Promise<void> {
+  try {
+    await lstat(path);
+    throw new Error(message);
+  } catch (error) {
+    if (!absent(error)) throw error;
+  }
+}
+
 // Fingerprint bounded trees without following links, including executable identity
 // (stat), source bytes and existing deployment/configuration bytes.
 async function treeDigest(paths: string[]): Promise<string> {
@@ -176,6 +237,7 @@ async function treeDigest(paths: string[]): Promise<string> {
   for (const path of paths) await visit(path, 0);
   return digest.digest("hex");
 }
+
 async function pureSkill(source: string): Promise<void> {
   if (!isAbsolute(source) || (await realpath(source)) !== source)
     throw new Error("Select a canonical local skill directory.");
@@ -195,6 +257,135 @@ async function pureSkill(source: string): Promise<void> {
         "This package contains metadata or primitives beyond the qualified single-skill profile. Use APM in a terminal.",
       );
 }
+
+async function assertNoDestinationSymlinks(destination: string): Promise<void> {
+  const roots = [
+    join(destination, ".agents"),
+    join(destination, ".agents/skills"),
+    join(destination, ".codex"),
+    join(destination, ".apm"),
+    join(destination, "apm_modules"),
+  ];
+  for (const target of roots) {
+    try {
+      if ((await lstat(target)).isSymbolicLink()) {
+        throw new Error(
+          "A destination root is a symbolic link. Use APM in a terminal.",
+        );
+      }
+    } catch (error) {
+      if (!absent(error)) throw error;
+    }
+  }
+}
+
+async function validateExistingManifest(manifest: string): Promise<string[]> {
+  const config = record(manifest ? yaml.load(manifest) : {});
+  const hasInvalidTopLevel =
+    (config.includes !== undefined && config.includes !== "auto") ||
+    Object.keys(config).some((key) => !ALLOWED_MANIFEST_KEYS.has(key)) ||
+    Object.keys(record(config.scripts)).length > 0 ||
+    (Boolean(config.targets) &&
+      JSON.stringify(config.targets) !== JSON.stringify(["codex"]));
+  if (hasInvalidTopLevel) {
+    throw new Error(
+      "Existing manifest has broader configuration or targets. Review it through APM in a terminal.",
+    );
+  }
+  const deps = record(config.dependencies);
+  const hasInvalidDeps =
+    Object.keys(deps).some((key) => key !== "apm" && key !== "mcp") ||
+    (Boolean(deps.mcp) && JSON.stringify(deps.mcp) !== "[]") ||
+    (Boolean(deps.apm) && !Array.isArray(deps.apm));
+  if (hasInvalidDeps) {
+    throw new Error(
+      "Existing manifest requires unrelated service/configuration changes.",
+    );
+  }
+  const sources: string[] = [];
+  for (const source of deps.apm || []) {
+    if (typeof source !== "string" || !isAbsolute(source)) {
+      throw new Error(
+        "Existing manifest has unresolved or remote dependencies. Use APM in a terminal.",
+      );
+    }
+    await pureSkill(source);
+    sources.push(source);
+  }
+  return sources;
+}
+
+async function assertNoScopePrimitives(
+  scope: SkillAddRequest["scope"],
+  destination: string,
+  metadata: string,
+): Promise<void> {
+  if (scope === "workspace") {
+    await assertAbsent(
+      join(destination, ".apm"),
+      "Project-owned .apm primitives require a broader install review.",
+    );
+    return;
+  }
+  for (const primitive of PERSONAL_PRIMITIVE_DIRS) {
+    await assertAbsent(
+      join(metadata, primitive),
+      "Personal APM primitives require a broader terminal review.",
+    );
+  }
+}
+
+async function assertNoLifecyclePolicies(
+  home: string,
+  env: NodeJS.ProcessEnv,
+): Promise<string> {
+  const userManifest = await optionalText(
+    join(env.APM_HOME || join(home, ".apm"), "apm.yml"),
+  );
+  if (record(userManifest ? yaml.load(userManifest) : {}).lifecycle) {
+    throw new Error(
+      "Personal APM lifecycle commands require a broader terminal review.",
+    );
+  }
+  const policyDirectory =
+    process.platform === "win32"
+      ? join(env.PROGRAMDATA || String.raw`C:\ProgramData`, "APM/policy.d")
+      : "/etc/apm/policy.d";
+  try {
+    if ((await readdir(policyDirectory)).some((name) => name.endsWith(".json"))) {
+      throw new Error(
+        "Administrator APM lifecycle policy requires terminal review.",
+      );
+    }
+  } catch (error) {
+    if (!absent(error)) throw error;
+  }
+  return userManifest;
+}
+
+function assertPreviewEligibility(
+  request: SkillAddRequest,
+  destination: string | null,
+  busy: ReadonlySet<string>,
+): asserts destination is string {
+  if (!destination) throw new Error("Open a workspace first.");
+  if (!isAbsolute(request.source)) {
+    throw new Error(
+      "Remote dependency resolution cannot yet be completely previewed. Select a local single-skill directory or use the terminal command.",
+    );
+  }
+  if (process.platform === "win32") {
+    throw new Error(
+      "Windows APM installation is not yet qualified; use the terminal command.",
+    );
+  }
+  if (busy.has(destination)) {
+    throw new Error(
+      "An installation is already in progress for this destination.",
+    );
+  }
+}
+
 function validateRequest(value: unknown): SkillAddRequest {
   const input = record(value);
   if (
@@ -211,13 +402,14 @@ function validateRequest(value: unknown): SkillAddRequest {
     );
   if (
     !isAbsolute(input.source) &&
-    !/^(?:https:\/\/github\.com\/)?[A-Za-z0-9_.-]+\/[A-Za-z0-9_.\/-]+(?:#[A-Za-z0-9_.\/-]+)?$/.test(
+    !/^(?:https:\/\/github\.com\/)?[A-Za-z0-9_.-]+\/[A-Za-z0-9_./-]+(?:#[A-Za-z0-9_./-]+)?$/.test(
       input.source,
     )
   )
     throw new Error("Invalid GitHub package reference.");
   return input as SkillAddRequest;
 }
+
 const command = (request: SkillAddRequest) =>
   [
     "apm",
@@ -230,8 +422,9 @@ const command = (request: SkillAddRequest) =>
     "--no-trust-bin",
     ...(request.scope === "personal" ? ["--global"] : []),
   ]
-    .map((arg) => "'" + arg.replace(/'/g, "'\"'\"'") + "'")
+    .map((arg) => "'" + arg.replaceAll("'", "'\"'\"'") + "'")
     .join(" ");
+
 interface Dependencies {
   home: string;
   env: NodeJS.ProcessEnv;
@@ -247,6 +440,7 @@ interface Dependencies {
   ): Promise<string>;
   confirm(preview: SkillPreview): Promise<boolean>;
 }
+
 type Review = {
   view: SkillPreview;
   request: SkillAddRequest;
@@ -254,13 +448,16 @@ type Review = {
   fingerprint: string;
   expires: number;
 };
+
 export class SkillInstaller {
-  private deps: Dependencies;
-  private reviews = new Map<string, Review>();
-  private busy = new Set<string>();
+  private readonly deps: Dependencies;
+  private readonly reviews = new Map<string, Review>();
+  private readonly busy = new Set<string>();
+
   constructor(deps: Dependencies) {
     this.deps = deps;
   }
+
   private run(file: string, args: string[], cwd: string) {
     return (this.deps.run || runApm)(
       file,
@@ -269,6 +466,46 @@ export class SkillInstaller {
       skillProcessEnvironment(this.deps.env),
     );
   }
+
+  private async runDryRunPreview(
+    executable: string,
+    source: string,
+    manifest: string,
+  ): Promise<void> {
+    const stage = await mkdtemp(join(tmpdir(), "orkworks-skill-preview-"));
+    try {
+      if (manifest) await writeFile(join(stage, "apm.yml"), manifest);
+      await this.run(
+        executable,
+        [
+          "install",
+          source,
+          "--target",
+          "codex",
+          "--only",
+          "apm",
+          "--no-trust-bin",
+          "--dry-run",
+        ],
+        stage,
+      );
+    } finally {
+      await rm(stage, { recursive: true, force: true });
+    }
+  }
+
+  private storeReview(id: string, review: Review): void {
+    // Only a bounded set of short-lived, single-use reviews is retained.
+    const now = Date.now();
+    for (const [existingId, existing] of this.reviews) {
+      if (existing.expires < now) this.reviews.delete(existingId);
+    }
+    if (this.reviews.size >= 16) {
+      this.reviews.delete(this.reviews.keys().next().value!);
+    }
+    this.reviews.set(id, review);
+  }
+
   private async check(
     request: SkillAddRequest,
     destination: string,
@@ -281,102 +518,16 @@ export class SkillInstaller {
         "Destination changed or is not canonical. Reopen the workspace.",
       );
     await pureSkill(request.source);
-    for (const target of [
-      join(destination, ".agents"),
-      join(destination, ".agents/skills"),
-      join(destination, ".codex"),
-      join(destination, ".apm"),
-      join(destination, "apm_modules"),
-    ]) {
-      try {
-        if ((await lstat(target)).isSymbolicLink())
-          throw new Error(
-            "A destination root is a symbolic link. Use APM in a terminal.",
-          );
-      } catch (error) {
-        if (!absent(error)) throw error;
-      }
-    }
+    await assertNoDestinationSymlinks(destination);
     const metadata =
       request.scope === "personal" ? join(destination, ".apm") : destination;
     const manifest = await optionalText(join(metadata, "apm.yml"));
-    const config = record(manifest ? yaml.load(manifest) : {});
-    const keys = new Set([
-      "name",
-      "version",
-      "description",
-      "author",
-      "license",
-      "targets",
-      "dependencies",
-      "includes",
-      "scripts",
-    ]);
-    if (
-      (config.includes !== undefined && config.includes !== "auto") ||
-      Object.keys(config).some((key) => !keys.has(key)) ||
-      Object.keys(record(config.scripts)).length ||
-      (config.targets &&
-        JSON.stringify(config.targets) !== JSON.stringify(["codex"]))
-    )
-      throw new Error(
-        "Existing manifest has broader configuration or targets. Review it through APM in a terminal.",
-      );
-    const deps = record(config.dependencies);
-    if (
-      Object.keys(deps).some((key) => key !== "apm" && key !== "mcp") ||
-      (deps.mcp && JSON.stringify(deps.mcp) !== "[]") ||
-      (deps.apm && !Array.isArray(deps.apm))
-    )
-      throw new Error(
-        "Existing manifest requires unrelated service/configuration changes.",
-      );
-    const sources: string[] = [];
-    for (const source of deps.apm || []) {
-      if (typeof source !== "string" || !isAbsolute(source))
-        throw new Error(
-          "Existing manifest has unresolved or remote dependencies. Use APM in a terminal.",
-        );
-      await pureSkill(source);
-      sources.push(source);
-    }
-    if (request.scope === "workspace") {
-      try {
-        await lstat(join(destination, ".apm"));
-        throw new Error(
-          "Project-owned .apm primitives require a broader install review.",
-        );
-      } catch (error) {
-        if (!absent(error)) throw error;
-      }
-    }
-    if (request.scope === "personal") {
-      for (const primitive of ["skills", "agents", "instructions", "prompts", "hooks", "bin", ".apm"]) {
-        try { await lstat(join(metadata, primitive)); throw new Error("Personal APM primitives require a broader terminal review."); }
-        catch (error) { if (!absent(error)) throw error; }
-      }
-    }
-    const userManifest = await optionalText(
-      join(this.deps.env.APM_HOME || join(this.deps.home, ".apm"), "apm.yml"),
+    const sources = await validateExistingManifest(manifest);
+    await assertNoScopePrimitives(request.scope, destination, metadata);
+    const userManifest = await assertNoLifecyclePolicies(
+      this.deps.home,
+      this.deps.env,
     );
-    if (record(userManifest ? yaml.load(userManifest) : {}).lifecycle)
-      throw new Error(
-        "Personal APM lifecycle commands require a broader terminal review.",
-      );
-    const policyDirectory =
-      process.platform === "win32"
-        ? join(this.deps.env.PROGRAMDATA || "C:\\ProgramData", "APM/policy.d")
-        : "/etc/apm/policy.d";
-    try {
-      if (
-        (await readdir(policyDirectory)).some((name) => name.endsWith(".json"))
-      )
-        throw new Error(
-          "Administrator APM lifecycle policy requires terminal review.",
-        );
-    } catch (error) {
-      if (!absent(error)) throw error;
-    }
     // Every target ancestor is checked too: a symlinked .agents must not redirect writes.
     const fingerprint = await treeDigest([
       ...new Set([
@@ -409,6 +560,7 @@ export class SkillInstaller {
         .digest("hex"),
     };
   }
+
   async preview(value: unknown): Promise<SkillPreview> {
     const request = validateRequest(value);
     const configurationRevision = this.deps.configurationRevision?.();
@@ -426,46 +578,14 @@ export class SkillInstaller {
       command: command(request),
     };
     try {
-      if (!destination) throw new Error("Open a workspace first.");
-      if (!isAbsolute(request.source))
-        throw new Error(
-          "Remote dependency resolution cannot yet be completely previewed. Select a local single-skill directory or use the terminal command.",
-        );
-      if (process.platform === "win32")
-        throw new Error(
-          "Windows APM installation is not yet qualified; use the terminal command.",
-        );
-      if (this.busy.has(destination))
-        throw new Error(
-          "An installation is already in progress for this destination.",
-        );
+      assertPreviewEligibility(request, destination, this.busy);
       const executable = await (this.deps.executable
         ? this.deps.executable()
         : findApm(this.deps.env));
       const capabilities = await probeApm(args => this.run(executable, args, tmpdir()));
       if (!capabilities.compatible) throw new Error(capabilities.message);
       const before = await this.check(request, destination, executable);
-      const stage = await mkdtemp(join(tmpdir(), "orkworks-skill-preview-"));
-      try {
-        if (before.manifest)
-          await writeFile(join(stage, "apm.yml"), before.manifest);
-        await this.run(
-          executable,
-          [
-            "install",
-            request.source,
-            "--target",
-            "codex",
-            "--only",
-            "apm",
-            "--no-trust-bin",
-            "--dry-run",
-          ],
-          stage,
-        );
-      } finally {
-        await rm(stage, { recursive: true, force: true });
-      }
+      await this.runDryRunPreview(executable, request.source, before.manifest);
       const after = await this.check(request, destination, executable);
       if (after.fingerprint !== before.fingerprint || this.deps.configurationRevision?.() !== configurationRevision)
         throw new Error("Inputs changed during preview. Preview again.");
@@ -482,12 +602,7 @@ export class SkillInstaller {
         "Add this local skill with APM for Codex. Other tools may also discover the shared .agents/skills directory. APM may reconcile existing declared local skills and ownership metadata. This is a bounded operation review, not an exact file diff. No session is restarted.";
       view.available = true;
       view.id = randomUUID();
-      // Only a bounded set of short-lived, single-use reviews is retained.
-      for (const [id, review] of this.reviews)
-        if (review.expires < Date.now()) this.reviews.delete(id);
-      if (this.reviews.size >= 16)
-        this.reviews.delete(this.reviews.keys().next().value!);
-      this.reviews.set(view.id, {
+      this.storeReview(view.id, {
         view,
         request,
         executable,
@@ -500,6 +615,7 @@ export class SkillInstaller {
     }
     return view;
   }
+
   async install(id: unknown): Promise<SkillInstallResult> {
     const review = typeof id === "string" ? this.reviews.get(id) : undefined;
     if (!review)
