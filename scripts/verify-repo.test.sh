@@ -71,11 +71,73 @@ if VERIFY_REPO_TEST_FAIL_STEP='Desktop build' bash "$helper" --dry-run \
     >"$fixture/output" 2>&1; then
   echo 'verify-repo unexpectedly ignored a simulated step failure' >&2
   exit 1
+else
+  sim_status=$?
 fi
+test "$sim_status" -eq 97
 failure_output="$(<"$fixture/output")"
 grep -Fq '[verify] simulated failure at Desktop build' <<<"$failure_output"
+test "$(tail -n 1 "$fixture/output")" = '[verify] failed: Desktop build (exit 97)'
 if grep -Fq '[verify] Docs build' <<<"$failure_output"; then
   echo 'verify-repo continued after a failed step' >&2
+  exit 1
+fi
+
+# A quiet failing step must report the step name and original exit status as the
+# final line, preserve child output when present, and stop before downstream steps.
+quiet_repo="$fixture/quiet-fail-repo"
+quiet_bin="$fixture/quiet-bin"
+mkdir -p "$quiet_repo/scripts" "$quiet_repo/docs/node_modules/yaml" "$quiet_bin"
+cp "$repo_root/scripts/verify-repo.sh" "$quiet_repo/scripts/verify-repo.sh"
+cp "$repo_root/scripts/verify-prerequisites.cjs" "$quiet_repo/scripts/verify-prerequisites.cjs"
+node -p 'process.versions.node.split(".")[0]' | tr -d '\r' >"$quiet_repo/.nvmrc"
+printf '{"devDependencies":{"yaml":"*"}}\n' >"$quiet_repo/docs/package.json"
+printf '{"name":"yaml","main":"index.js"}\n' >"$quiet_repo/docs/node_modules/yaml/package.json"
+printf 'module.exports = {};\n' >"$quiet_repo/docs/node_modules/yaml/index.js"
+cat >"$quiet_repo/scripts/sync-repo-skills.mjs" <<'EOF'
+import { writeFileSync } from 'node:fs';
+writeFileSync(new URL('../downstream-marker', import.meta.url), 'reached\n');
+EOF
+cat >"$quiet_bin/pnpm" <<'EOF'
+#!/usr/bin/env bash
+if [ -n "${QUIET_FAIL_STDOUT:-}" ]; then
+  printf '%s\n' "$QUIET_FAIL_STDOUT"
+fi
+if [ -n "${QUIET_FAIL_STDERR:-}" ]; then
+  printf '%s\n' "$QUIET_FAIL_STDERR" >&2
+fi
+exit "${QUIET_FAIL_EXIT:-43}"
+EOF
+chmod +x "$quiet_bin/pnpm"
+
+if PATH="$quiet_bin:$PATH" QUIET_FAIL_EXIT=43 \
+    bash "$quiet_repo/scripts/verify-repo.sh" --docs >"$fixture/quiet-output" 2>&1; then
+  echo 'verify-repo unexpectedly succeeded on a quiet failing step' >&2
+  exit 1
+else
+  quiet_status=$?
+fi
+test "$quiet_status" -eq 43
+test "$(tail -n 1 "$fixture/quiet-output")" = '[verify] failed: Docs build (exit 43)'
+if grep -Fq '[verify] Repo skill sync' "$fixture/quiet-output" || [ -e "$quiet_repo/downstream-marker" ]; then
+  echo 'verify-repo ran downstream steps after a quiet failure' >&2
+  exit 1
+fi
+
+if PATH="$quiet_bin:$PATH" QUIET_FAIL_EXIT=44 \
+    QUIET_FAIL_STDOUT='child stdout line' QUIET_FAIL_STDERR='child stderr line' \
+    bash "$quiet_repo/scripts/verify-repo.sh" --docs >"$fixture/noisy-output" 2>&1; then
+  echo 'verify-repo unexpectedly succeeded on a failing step with child output' >&2
+  exit 1
+else
+  noisy_status=$?
+fi
+test "$noisy_status" -eq 44
+grep -Fq 'child stdout line' "$fixture/noisy-output"
+grep -Fq 'child stderr line' "$fixture/noisy-output"
+test "$(tail -n 1 "$fixture/noisy-output")" = '[verify] failed: Docs build (exit 44)'
+if [ -e "$quiet_repo/downstream-marker" ]; then
+  echo 'verify-repo ran downstream steps after a failing step with child output' >&2
   exit 1
 fi
 

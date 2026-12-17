@@ -168,10 +168,21 @@ surfaces_list=()
 [ "$run_docs" -eq 1 ] && surfaces_list+=('docs')
 surfaces_csv="$(IFS=,; echo "${surfaces_list[*]}")"
 
+current_step=""
+
+on_exit() {
+  local status=$?
+  if [ "$status" -ne 0 ] && [ -n "$current_step" ]; then
+    printf '[verify] failed: %s (exit %d)\n' "$current_step" "$status" >&2
+  fi
+}
+trap on_exit EXIT
+
 run_step() {
   local label="$1"
   shift
 
+  current_step="$label"
   printf '[verify] %s\n' "$label"
   if [ "$dry_run" -eq 1 ]; then
     if [ "${VERIFY_REPO_TEST_FAIL_STEP:-}" = "$label" ]; then
@@ -181,10 +192,12 @@ run_step() {
     printf '[verify] dry-run:'
     printf ' %q' "$@"
     printf '\n'
+    current_step=""
     return 0
   fi
 
   "$@"
+  current_step=""
 }
 
 run_in_directory() {

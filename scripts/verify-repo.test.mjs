@@ -249,3 +249,20 @@ test('--base without --changed is rejected with usage exit 2', t => {
   assert.equal(res.status, 2, res.stdout + res.stderr);
   assert.match(res.stderr, /--base/);
 });
+
+test('a quiet failing step reports the step name and exit status and stops downstream steps', t => {
+  const f = fixture(t);
+  f.write(
+    'scripts/sync-repo-skills.mjs',
+    "import { writeFileSync } from 'node:fs';\nwriteFileSync(new URL('../downstream-marker', import.meta.url), 'reached');\n",
+  );
+  f.write('bin/pnpm', '#!/bin/sh\nexit 43\n');
+  chmodSync(join(f.root, 'bin/pnpm'), 0o755);
+
+  const res = f.result('--docs');
+  assert.equal(res.status, 43, res.stdout + res.stderr);
+  const stderrLines = res.stderr.trimEnd().split(/\r?\n/);
+  assert.equal(stderrLines[stderrLines.length - 1], '[verify] failed: Docs build (exit 43)');
+  assert.doesNotMatch(res.stdout, /Repo skill sync/);
+  assert.equal(existsSync(join(f.root, 'downstream-marker')), false);
+});

@@ -91,7 +91,11 @@ Electron or another Node ABI (for example after `pnpm dev`), use the pinned
 host Node and run `pnpm --dir apps/desktop rebuild fs-ext` before verification.
 
 The prerequisite check reports failures before Rust/build/test work and does not
-install or rebuild dependencies. `--dry-run` lists the verification sequence
+install or rebuild dependencies. When any verification step fails, the script
+preserves the child's output, emits a final stderr summary line naming the
+failing step and its original exit status (`[verify] failed: <step> (exit <n>)`),
+and stops immediately with that exit status without running downstream steps.
+`--dry-run` lists the verification sequence
 without requiring dependencies. A passing prerequisite check does not
 establish GUI or loopback-socket access: sandbox restrictions remain visible test
 failures and require an authorized execution environment. Desktop verification
