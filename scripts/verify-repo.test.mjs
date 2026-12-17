@@ -173,3 +173,79 @@ test('--changed selects only matching surfaces in a git checkout', t => {
   assert.match(docsAndDesktop.stdout, /Desktop build/);
   assert.doesNotMatch(docsAndDesktop.stdout, /Rust build/);
 });
+
+test('--changed on detached HEAD falls back to all surfaces unless --base supplies the full diff', t => {
+  const f = fixture(t);
+  const git = (...args) => spawnSync('git', ['-C', f.root, ...args], { encoding: 'utf8' });
+  assert.equal(git('init', '-q', '-b', 'main').status, 0);
+  assert.equal(git('config', 'user.name', 'Test User').status, 0);
+  assert.equal(git('config', 'user.email', 'test@example.com').status, 0);
+  f.write('docs/guide.md', '# Guide\n');
+  assert.equal(git('add', '-A').status, 0);
+  assert.equal(git('commit', '-q', '-m', 'init').status, 0);
+  // Detached commit changes Desktop code, while working tree has only a docs edit.
+  assert.equal(git('checkout', '-q', '--detach', 'HEAD').status, 0);
+  f.write('apps/desktop/src/demo.ts', 'export const x = 1;\n');
+  assert.equal(git('add', 'apps/desktop/src/demo.ts').status, 0);
+  assert.equal(git('commit', '-q', '-m', 'desktop change on detached head').status, 0);
+  f.write('docs/guide.md', '# Docs edit in detached worktree\n');
+
+  const detachedNoBase = f.result('--changed', '--dry-run');
+  assert.equal(detachedNoBase.status, 0, detachedNoBase.stdout + detachedNoBase.stderr);
+  assert.match(detachedNoBase.stderr, /detached HEAD/i);
+  assert.match(detachedNoBase.stdout, /Rust build/);
+  assert.match(detachedNoBase.stdout, /Desktop build/);
+  assert.match(detachedNoBase.stdout, /Docs build/);
+
+  const detachedWithBase = f.result('--changed', '--base', 'main', '--dry-run');
+  assert.equal(detachedWithBase.status, 0, detachedWithBase.stdout + detachedWithBase.stderr);
+  assert.match(detachedWithBase.stdout, /Desktop build/);
+  assert.match(detachedWithBase.stdout, /Docs build/);
+  assert.doesNotMatch(detachedWithBase.stdout, /Rust build/);
+
+  const detachedBadBase = f.result('--changed', '--base', 'nonexistent-ref', '--dry-run');
+  assert.equal(detachedBadBase.status, 0, detachedBadBase.stdout + detachedBadBase.stderr);
+  assert.match(detachedBadBase.stderr, /nonexistent-ref/);
+  assert.match(detachedBadBase.stdout, /Rust build/);
+  assert.match(detachedBadBase.stdout, /Desktop build/);
+  assert.match(detachedBadBase.stdout, /Docs build/);
+});
+
+test('--changed falls back to all surfaces when one Git query fails while others return paths', t => {
+  const f = fixture(t);
+  const git = (...args) => spawnSync('git', ['-C', f.root, ...args], { encoding: 'utf8' });
+  assert.equal(git('init', '-q', '-b', 'main').status, 0);
+  assert.equal(git('config', 'user.name', 'Test User').status, 0);
+  assert.equal(git('config', 'user.email', 'test@example.com').status, 0);
+  f.write('docs/guide.md', '# Guide\n');
+  assert.equal(git('add', '-A').status, 0);
+  assert.equal(git('commit', '-q', '-m', 'init').status, 0);
+  assert.equal(git('checkout', '-q', '-b', 'docs-only').status, 0);
+  f.write('docs/guide.md', '# Guide updated\n');
+  assert.equal(git('add', 'docs/guide.md').status, 0);
+  assert.equal(git('commit', '-q', '-m', 'docs commit').status, 0);
+
+  const realGit = spawnSync('bash', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+  assert.ok(realGit, 'expected git on PATH');
+  for (const failOn of ['ls-files', 'diff --cached', '...HEAD']) {
+    f.write(
+      'bin/git',
+      `#!/bin/sh\ncase "$*" in\n  *"${failOn}"*) exit 128 ;;\nesac\nexec "${realGit}" "$@"\n`,
+    );
+    chmodSync(join(f.root, 'bin/git'), 0o755);
+
+    const res = f.result('--changed', '--dry-run');
+    assert.equal(res.status, 0, `${failOn}: ${res.stdout}${res.stderr}`);
+    assert.match(res.stderr, /fallback/i, `${failOn}: expected fallback diagnostic`);
+    assert.match(res.stdout, /Rust build/, `${failOn}: expected Rust build`);
+    assert.match(res.stdout, /Desktop build/, `${failOn}: expected Desktop build`);
+    assert.match(res.stdout, /Docs build/, `${failOn}: expected Docs build`);
+  }
+});
+
+test('--base without --changed is rejected with usage exit 2', t => {
+  const f = fixture(t);
+  const res = f.result('--base', 'main', '--dry-run');
+  assert.equal(res.status, 2, res.stdout + res.stderr);
+  assert.match(res.stderr, /--base/);
+});
