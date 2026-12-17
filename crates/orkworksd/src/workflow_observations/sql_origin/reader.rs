@@ -1,10 +1,7 @@
 //! Descriptor-relative copied data only; a future checked owner must serialize access.
 use super::{decode_line, hex_digest, valid_id, RecordData, Result, StoreError, MAX_LINE_BYTES};
 use crate::session_application::sql_writes::{reserve_observation_read, ObservationReadCapacity};
-use std::{
-    fs::File,
-    time::{Duration, Instant},
-};
+use std::{fs::File, time::Instant};
 const MAX_ENTRIES: usize = 4097;
 const MAX_SEGMENTS: usize = 4096;
 pub(super) const MAX_TOTAL_BYTES: usize = 64 * 1024 * 1024;
@@ -54,7 +51,7 @@ impl ScanRequest {
     /// conflating them with scheduling speed. Production capture still caps at2s.
     #[cfg(test)]
     pub(super) fn for_numeric_test(mut self) -> Self {
-        self.deadline = Instant::now() + Duration::from_secs(120);
+        self.deadline = Instant::now() + std::time::Duration::from_secs(120);
         self
     }
     pub(in crate::workflow_observations) fn limit_deadline(mut self, original: Instant) -> Self {
@@ -86,7 +83,8 @@ impl ScanRequest {
     }
     /// Capture before any queue/permit wait. This is accounting, not file authority.
     pub(crate) fn capture(original_deadline: Instant) -> Result<Self> {
-        let deadline = original_deadline.min(Instant::now() + Duration::from_secs(2));
+        let deadline =
+            original_deadline.min(Instant::now() + crate::workflow_observations::OPERATION_BOUND);
         check(deadline)?;
         let capacity = std::sync::Arc::new(reserve_observation_read()?);
         check(deadline)?;

@@ -2,7 +2,7 @@ use super::tests::{candidate, fixture, now, seed, seed_file};
 use super::*;
 use std::time::Duration;
 fn request() -> ScanRequest {
-    ScanRequest::capture(Instant::now() + Duration::from_secs(2)).unwrap()
+    ScanRequest::capture(Instant::now() + crate::workflow_observations::OPERATION_BOUND).unwrap()
 }
 fn inputs(n: usize) -> Vec<(usize, ObservationCandidate)> {
     (0..n).map(|i| (i, candidate())).collect()

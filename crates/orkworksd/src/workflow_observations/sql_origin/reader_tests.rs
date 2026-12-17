@@ -6,9 +6,10 @@ mod supported {
     use super::*;
     use crate::workflow_observations::sql_origin::{tests::line, value_digest};
     use serde_json::{json, Value};
-    use std::{collections::BTreeMap, io::Write};
+    use std::{collections::BTreeMap, io::Write, time::Duration};
     fn request() -> ScanRequest {
-        ScanRequest::capture(Instant::now() + Duration::from_secs(2)).unwrap()
+        ScanRequest::capture(Instant::now() + crate::workflow_observations::OPERATION_BOUND)
+            .unwrap()
     }
     // Isolate numeric/streaming bounds from timing; production capture still caps at two seconds.
     fn count_request() -> ScanRequest {
@@ -437,7 +438,7 @@ mod supported {
             .map(|_| request().read_at(&directory, EPOCH, HASH).unwrap())
             .collect();
         assert!(matches!(
-            ScanRequest::capture(Instant::now() + Duration::from_secs(2)),
+            ScanRequest::capture(Instant::now() + crate::workflow_observations::OPERATION_BOUND),
             Err(StoreError::QueueFull)
         ));
         held.pop();
@@ -454,7 +455,9 @@ mod supported {
 #[test]
 fn unqualified_platform_refuses_without_fallback() {
     let file = tempfile::tempfile().unwrap();
-    let request = ScanRequest::capture(Instant::now() + Duration::from_secs(2)).unwrap();
+    let request =
+        ScanRequest::capture(Instant::now() + crate::workflow_observations::OPERATION_BOUND)
+            .unwrap();
     assert!(matches!(
         request.read_at(&file, EPOCH, HASH),
         Err(StoreError::Unsupported)
