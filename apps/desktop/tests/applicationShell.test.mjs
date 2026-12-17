@@ -6396,6 +6396,11 @@ if (process.versions.electron) {
           assert.equal(await evaluate('document.querySelector("[data-terminal-menu-action=copy]").disabled'), true);
           assert.equal(await evaluate('document.querySelector("[data-terminal-menu-action=paste]").disabled'), false);
 
+          // A no-op resize event (unchanged viewport dimensions) must not dismiss the terminal context menu.
+          await evaluate('window.dispatchEvent(new Event("resize"))');
+          await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+          assert.equal(await evaluate('Boolean(document.querySelector(".terminal-context-menu"))'), true, 'no-op resize must not dismiss terminal context menu');
+
           // Select All selects buffer text, dismisses menu, and returns focus to terminal.
           await evaluate('document.querySelector("[data-terminal-menu-action=select-all]").click()');
           await waitFor('!document.querySelector(".terminal-context-menu")');

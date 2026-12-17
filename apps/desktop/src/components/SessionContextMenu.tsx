@@ -63,7 +63,12 @@ export default function SessionContextMenu({ anchor, disabled, onDismiss, onActi
     setPosition({ left: Math.max(8, Math.min(anchor.x, window.innerWidth - bounds.width - 8)), top: Math.max(8, Math.min(anchor.y, window.innerHeight - bounds.height - 8)) });
     (element.querySelector<HTMLButtonElement>("button:not(:disabled)") ?? element).focus();
     const outside = (event: PointerEvent) => { if (!element.contains(event.target as Node)) onDismiss(); };
-    const dismiss = () => onDismiss();
+    const initialWidth = window.innerWidth;
+    const initialHeight = window.innerHeight;
+    const dismiss = () => {
+      if (window.innerWidth === initialWidth && window.innerHeight === initialHeight) return;
+      onDismiss();
+    };
     document.addEventListener("pointerdown", outside, true);
     window.addEventListener("resize", dismiss);
     return () => { document.removeEventListener("pointerdown", outside, true); window.removeEventListener("resize", dismiss); };
