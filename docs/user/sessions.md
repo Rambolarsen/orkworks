@@ -184,26 +184,27 @@ improvements yet.
 ## Jump between sessions
 
 In current source builds, choose **Jump to Session** in the Sessions header or
-**View** menu to search the sessions in the current **State** filter. A new
-installation also assigns **Ctrl+P** on Windows/Linux or **Cmd+P** on macOS;
-change it under **Settings > Hotkeys**. An upgrade leaves that shortcut unset
-if another saved action already uses it. The picker shows the saved shortcut
-(or that none is set) and the current State filter. It searches only the
-loaded sessions in that workspace and view, not unloaded history:
-**All unarchived** excludes archived sessions. Change State in Sessions to
-search a different view. Search by title, branch, or worktree folder name.
-You can combine words from different fields. Each word must match the same
-session. Results show the coding tool, status, available branch and worktree
-names; recently selected sessions are marked **Recent** and appear first.
-Historical results show Closed or Archived, plus the known terminal outcome.
-Branch and worktree names each use one preview line. If a name is clipped, use
-**Full names** beside **State** to expand the names in place or collapse them.
-Search matches the full names either way. While the picker is open, Tab moves
-between **Close**, **Full names** when available, and the search field. Press
-Space or Enter on **Full names** to toggle it. In the search field, arrow keys
-move the highlight and Enter opens the highlighted session. Escape returns to
-where you were. Opening a Closed session shows its saved terminal history
-without resuming it. Older published installers may not include this picker.
+**View** menu to search **All loaded sessions** in the current workspace across
+Active, Closed, and Archived states, regardless of the sidebar **State** filter.
+A new installation also assigns **Ctrl+P** on Windows/Linux or **Cmd+P** on
+macOS; change it under **Settings > Hotkeys**. An upgrade leaves that shortcut
+unset if another saved action already uses it. The picker shows the saved
+shortcut (or that none is set) and searches only loaded sessions in the active
+workspace, not unloaded history. Search by title, branch, worktree folder name,
+coding tool, lifecycle or attention status, or dirty worktree status. You can
+combine words from different fields. Each word must match the same session.
+Results show the coding tool, status (including Closed or Archived, known
+terminal outcomes, and dirty worktree status when applicable), and available
+branch and worktree names; recently selected sessions are marked **Recent** and
+appear first. Branch and worktree names each use one preview line. If a name is
+clipped, use **Full names** beside **All loaded sessions** to expand the names
+in place or collapse them. Search matches the full names either way. While the
+picker is open, Tab moves between **Close**, **Full names** when available, and
+the search field. Press Space or Enter on **Full names** to toggle it. In the
+search field, arrow keys move the highlight and Enter opens the highlighted
+session. Escape returns to where you were. Opening a Closed or Archived session
+shows its saved terminal history without resuming it. Older published installers
+may not include these picker improvements yet.
 
 ## Name a session
 
