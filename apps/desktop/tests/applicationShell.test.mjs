@@ -3208,6 +3208,105 @@ if (process.versions.electron) {
         assert.equal(await evaluate('fixture.prompts'),0);
         assert.deepEqual(await evaluate('fixture.errors'),[]);
         return;
+      } else if (scenario === 'recommendation-breakdown-actions') {
+        const resizeTo = async (width, mode) => {
+          await win.setContentSize(width, 700);
+          await waitFor(`window.innerWidth===${width} && document.querySelector(".shell-layout")?.dataset.mode===${javascriptLiteral(mode)}`);
+        };
+        const tab = prefix => `[...document.querySelectorAll("[role=tab]")].find(b=>b.textContent.startsWith(${javascriptLiteral(prefix)}))`;
+        await evaluate('fixture.command("recommendations",true)');
+        await waitFor('document.querySelector(".brain-readiness-score strong")?.textContent === "74 / 100" && ' + tab('Analysis') + '?.textContent === "Analysis (2)"');
+        assert.equal(await evaluate(tab('Observations') + '?.textContent'), 'Observations (1)');
+        assert.deepEqual(await evaluate('fixture.brainCalls'), [], 'opening Recommendations does not run full Brain analysis');
+        assert.deepEqual(await evaluate('fixture.focusCalls'), [], 'opening Recommendations does not run focused Brain analysis');
+
+        // Open Breakdown and verify next-step actions + Active links
+        await evaluate('[...document.querySelectorAll(".brain-readiness-toggle")].find(b=>b.textContent==="Breakdown").click()');
+        await waitFor('document.querySelectorAll(".brain-breakdown-item").length === 14');
+        const breakdownSummary = await evaluate(`(() => {
+          const itemFor = label => [...document.querySelectorAll(".brain-breakdown-item")]
+            .find(li => li.querySelector(".brain-breakdown-concept")?.textContent === label);
+          const progressive = itemFor("Progressive disclosure");
+          const discovery = itemFor("Context discovery");
+          const verification = itemFor("Verification");
+          const changeSafety = itemFor("Change safety");
+          return {
+            progressiveHasAction: !!progressive?.querySelector(".brain-breakdown-action"),
+            discoveryActionLabel: discovery?.querySelector(".brain-breakdown-action")?.getAttribute("aria-label") ?? null,
+            discoveryHasLinks: !!discovery?.querySelector(".brain-breakdown-links"),
+            verificationGroupRole: verification?.querySelector(".brain-breakdown-links")?.getAttribute("role") ?? null,
+            verificationGroupLabel: verification?.querySelector(".brain-breakdown-links")?.getAttribute("aria-label") ?? null,
+            verificationLinks: [...(verification?.querySelectorAll(".brain-breakdown-rec-link") ?? [])].map(b => ({
+              title: b.querySelector(".brain-breakdown-rec-title")?.textContent ?? null,
+              status: b.querySelector(".brain-breakdown-rec-status")?.textContent ?? null,
+              ariaLabel: b.getAttribute("aria-label"),
+            })),
+            changeSafetyLinkCount: changeSafety?.querySelectorAll(".brain-breakdown-rec-link").length ?? 0,
+          };
+        })()`);
+        assert.equal(breakdownSummary.progressiveHasAction, false, 'concepts without a nextStep do not render Create recommendation');
+        assert.equal(breakdownSummary.discoveryActionLabel, 'Create recommendation for Context discovery');
+        assert.equal(breakdownSummary.discoveryHasLinks, false, 'concepts without active linked cards omit the Active group');
+        assert.equal(breakdownSummary.verificationGroupRole, 'group');
+        assert.equal(breakdownSummary.verificationGroupLabel, 'Active recommendations for Verification');
+        assert.deepEqual(breakdownSummary.verificationLinks, [
+          {
+            title: 'Add deterministic verification script',
+            status: null,
+            ariaLabel: 'Open recommendation: Add deterministic verification script',
+          },
+          {
+            title: 'Wire CI verification check into pre-push workflow',
+            status: 'In progress',
+            ariaLabel: 'Open recommendation: Wire CI verification check into pre-push workflow (in progress)',
+          },
+        ]);
+        assert.equal(breakdownSummary.changeSafetyLinkCount, 1);
+
+        // Verify wide + compact layout fit for Breakdown rows, Active badges, and Create recommendation actions
+        for (const [width, mode] of [[1280, 'wide'], [360, 'compact']]) {
+          await resizeTo(width, mode);
+          const overflow = await evaluate(`(() => {
+            const card = document.querySelector(".brain-readiness-card");
+            const items = [...document.querySelectorAll(".brain-breakdown-item")];
+            return {
+              cardOverflow: card.scrollWidth - card.clientWidth,
+              maxItemOverflow: Math.max(...items.map(el => el.scrollWidth - el.clientWidth)),
+            };
+          })()`);
+          assert.ok(overflow.cardOverflow <= 1, 'readiness card does not overflow at width ' + width + ' (delta ' + overflow.cardOverflow + ')');
+          assert.ok(overflow.maxItemOverflow <= 1, 'breakdown items do not overflow at width ' + width + ' (delta ' + overflow.maxItemOverflow + ')');
+        }
+        await resizeTo(1280, 'wide');
+
+        // Clicking an Active badge switches from Observations -> Analysis and expands the card read-only
+        await evaluate(tab('Observations') + '.click()');
+        await waitFor('document.querySelectorAll(".recommendation-card[data-recommendation-id=\\"obs-1\\"]").length === 1');
+        await evaluate('document.querySelector(\'button[aria-label="Open recommendation: Wire CI verification check into pre-push workflow (in progress)"]\').click()');
+        await waitFor('document.querySelector(\'[role="tab"][aria-selected="true"]\')?.textContent?.startsWith("Analysis") && document.querySelector(\'[data-recommendation-id="brain-executing"] .recommendation-expand\')?.getAttribute("aria-expanded") === "true"');
+        assert.equal(await evaluate('document.querySelector(\'[data-recommendation-id="brain-executing"]\')?.classList.contains("recommendation-card--focused")'), true);
+        assert.deepEqual(await evaluate('fixture.brainCalls'), [], 'Active badge jump never starts full Brain analysis');
+        assert.deepEqual(await evaluate('fixture.focusCalls'), [], 'Active badge jump never starts focused Brain analysis');
+        assert.deepEqual(await evaluate('fixture.openedRecommendations'), ['brain-executing']);
+
+        // Clicking Create recommendation runs focused analysis and jumps to the newly created card on completion
+        await evaluate(tab('Observations') + '.click()');
+        await waitFor('document.querySelectorAll(".recommendation-card[data-recommendation-id=\\"obs-1\\"]").length === 1');
+        await evaluate('document.querySelector(\'button[aria-label="Create recommendation for Context discovery"]\').click()');
+        await waitFor('document.querySelector(".brain-readiness-activity")?.textContent?.includes("Creating recommendation for Context discovery") && document.querySelector(\'button[aria-label="Create recommendation for Context discovery"]\')?.textContent === "Analyzing…"');
+        assert.equal(await evaluate('[...document.querySelectorAll(".brain-breakdown-action")].every(b => b.disabled)'), true, 'all Create recommendation buttons disable while a focused run is active');
+        assert.deepEqual(await evaluate('fixture.focusCalls'), [{ workspacePath: '/real/test', request: { snapshotId: 'snap-new', conceptId: 'context-discovery' } }]);
+        assert.deepEqual(await evaluate('fixture.brainCalls'), [], 'focused action does not call full runBrainAnalysis');
+
+        await evaluate('fixture.completeFocusedRun()');
+        await waitFor('document.querySelector(\'[role="tab"][aria-selected="true"]\')?.textContent === "Analysis (3)" && document.querySelector(\'[data-recommendation-id="brain-focused-1"] .recommendation-expand\')?.getAttribute("aria-expanded") === "true" && !!document.querySelector(\'.brain-breakdown-links[aria-label="Active recommendations for Context discovery"] .brain-breakdown-rec-link\')');
+        assert.equal(await evaluate('document.querySelector(\'[data-recommendation-id="brain-focused-1"]\')?.classList.contains("recommendation-card--focused")'), true);
+        assert.equal(await evaluate('document.querySelector(\'.brain-breakdown-links[aria-label="Active recommendations for Context discovery"] .brain-breakdown-rec-title\')?.textContent'), 'Add repo map to AGENTS.md');
+        assert.equal(await evaluate('[...document.querySelectorAll(".brain-breakdown-action")].every(b => !b.disabled)'), true, 'Create recommendation buttons re-enable after completion');
+        assert.equal(await evaluate('fixture.recommendationMutations'), 0);
+        assert.equal(await evaluate('fixture.prompts'), 0);
+        assert.deepEqual(await evaluate('fixture.errors'), []);
+        return;
       } else if (scenario === 'recommendations-inbox') {
         await evaluate('fixture.command("recommendations",true)');
         await waitFor('document.querySelector(".brain-readiness-score strong")?.textContent === "74 / 100"');
@@ -6967,7 +7066,7 @@ if (process.versions.electron) {
   const { tmpdir } = await import('node:os');
   const { join, resolve } = await import('node:path');
   const { build } = await import('esbuild');
-  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-card-inbox','recommendation-evidence-detail','recommendation-outcome-history','recommendation-action-dismiss','recommendation-action-dismiss-failed','app-review-branch-documents','app-review-round-trip','jump-to-session','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','peon-capture-inspector','app-skills-picker','app-workspace-picker-connecting','app-workspace-hook-notice','app-session-attention-alerts','app-session-auto-archive-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-active-save-queue','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-short-chrome','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-replay-cancel','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','app-creation-draft-recovery','app-creation-draft-late','app-creation-draft-budget','app-creation-draft-selection','app-creation-draft-predispatch','app-creation-draft-invalid','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-queued-arrows','sessions-browse','session-attention-filter','session-group-context','terminal-copy-context-menu','terminal-launch-color','terminal-warm-browse-fit','terminal-renderer-lifecycle','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','document-offline-switch','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
+  for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-breakdown-actions','recommendation-card-inbox','recommendation-evidence-detail','recommendation-outcome-history','recommendation-action-dismiss','recommendation-action-dismiss-failed','app-review-branch-documents','app-review-round-trip','jump-to-session','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','peon-capture-inspector','app-skills-picker','app-workspace-picker-connecting','app-workspace-hook-notice','app-session-attention-alerts','app-session-auto-archive-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-active-save-queue','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-short-chrome','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-replay-cancel','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','app-creation-draft-recovery','app-creation-draft-late','app-creation-draft-budget','app-creation-draft-selection','app-creation-draft-predispatch','app-creation-draft-invalid','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-queued-arrows','sessions-browse','session-attention-filter','session-group-context','terminal-copy-context-menu','terminal-launch-color','terminal-warm-browse-fit','terminal-renderer-lifecycle','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','document-offline-switch','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
     const require = createRequire(import.meta.url);
     const root = fileURLToPath(new URL('../', import.meta.url));
     const directory = mkdtempSync(join(tmpdir(), 'orkworks-shell-'));
@@ -7566,6 +7665,55 @@ if (process.versions.electron) {
               recommendations:view==='to-review'?[linked]:[],diagnostics:[],totals:{toReview:1,inProgress:0,needsAttention:0,history:0},
               historyWindow:view==='history'?{limit:50,hasOlder:false}:null});
           }
+          if (${javascriptLiteral(scenario)}==='recommendation-breakdown-actions') {
+            fixture.brainCalls=[];fixture.focusCalls=[];fixture.openedRecommendations=[];fixture.recommendationMutations=0;
+            const ids=['context-discovery','progressive-disclosure','instruction-scoping','architecture-awareness','domain-knowledge','environment-reproducibility','tool-accessibility','task-decomposition','verification','observability','change-safety','feedback-loops','durable-memory','human-oversight'];
+            const latestSnap={id:'snap-new',startedAt:'2026-12-06T10:00:00Z',completedAt:'2026-12-06T10:01:00Z',provider:'codex',model:'gpt-5.4',reasoningEffort:'medium',gitHead:'abcdef1234567890',bundleVersion:'brain-5',summary:'Improved verification and docs.',concepts:ids.map((conceptId,i)=>({conceptId,maturity:i<12?3:null,rationale:'Updated evidence',nextStep:conceptId==='progressive-disclosure'?null:(i<12?'Polish '+conceptId:'Add telemetry'),evidencePaths:['AGENTS.md']})),coverage:12,overallScore:74,recommendationIds:['brain-linked','brain-executing']};
+            const makeBrainRec=(id,status,title,dedupeKey,conceptIds)=>({workspaceId:'/real/test',id,type:'improve_workflow',status,priority:'high',
+              title,summary:title+' summary.',reason:['Improves '+conceptIds.join(', ')+'.'],evidence:[],repositoryEvidence:[{path:'scripts/verify-repo.sh',sha256:'',excerpt:'',observedAt:'2026-12-06T10:01:00Z'}],knowledgeEvidence:[],
+              sourceSessionIds:[],targetSessionId:null,confidence:'high',requiresApproval:true,dedupeKey,
+              chainId:id,chainDepth:0,createdAt:'2026-12-06T10:01:00Z',updatedAt:'2026-12-06T10:01:00Z',
+              expiresAt:null,suggestedPrompt:null,brainAnalysis:{snapshotId:latestSnap.id,gitHead:latestSnap.gitHead,conceptIds,verificationHint:'Run bash scripts/verify-repo.sh'},
+              workflowImprovement:{proposedImprovement:title,targetSurface:'test',observationIds:[],recurrenceCount:0,affectedSessionIds:[],
+                impact:'high',expectedBenefit:'Reliable workflow',supersedesRecommendationId:null,dismissalWatermark:null},
+              completionPacket:null,audit:null,rollupMemberIds:[],rollupMemberDedupeKeys:[],rollupGeneration:null,rolledUpBy:null,proposedChange:null});
+            const linked=makeBrainRec('brain-linked','proposed','Add deterministic verification script','brain:v2:verification:add-verify-script',['verification','change-safety']);
+            const executing=makeBrainRec('brain-executing','executing','Wire CI verification check into pre-push workflow','brain:v2:verification:wire-ci-prepush',['verification']);
+            const observation={workspaceId:'/real/test',id:'obs-1',type:'improve_workflow',status:'proposed',priority:'medium',
+              title:'Reuse test harness helper',summary:'Observed duplicate setup across sessions.',reason:['Seen in two sessions.'],evidence:[],repositoryEvidence:[],knowledgeEvidence:[],
+              sourceSessionIds:[],targetSessionId:null,confidence:'medium',requiresApproval:true,dedupeKey:'improve_workflow:v1:test:reuse-test-harness',
+              chainId:'obs-1',chainDepth:0,createdAt:'2026-12-06T10:00:00Z',updatedAt:'2026-12-06T10:00:00Z',
+              expiresAt:null,suggestedPrompt:null,brainAnalysis:null,
+              workflowImprovement:{proposedImprovement:'Extract helper',targetSurface:'test',observationIds:['o1'],recurrenceCount:2,affectedSessionIds:[],
+                impact:'medium',expectedBenefit:'Less boilerplate',supersedesRecommendationId:null,dismissalWatermark:null},
+              completionPacket:null,audit:null,rollupMemberIds:[],rollupMemberDedupeKeys:[],rollupGeneration:null,rolledUpBy:null,proposedChange:null};
+            const toReview=[linked,observation];
+            const inProgress=[executing];
+            let currentRun=null;
+            window.orkworks.getBrainAnalysis=async()=>({workspacePath:'/real/test',configured:true,provider:'codex',model:'gpt-5.4',reasoningEffort:'medium',backgroundEnabled:false,unavailableReason:null,bundleVersion:'brain-5',run:currentRun,latestSnapshot:latestSnap,previousSnapshot:null,snapshots:[latestSnap]});
+            window.orkworks.runBrainAnalysis=async()=>{fixture.brainCalls.push('run');return {outcome:'started',runId:'run-full',reason:null};};
+            window.orkworks.focusBrainAnalysis=async(workspacePath,request)=>{
+              fixture.focusCalls.push({workspacePath,request});
+              currentRun={id:'run-focus-1',state:'running',isManual:true,provider:'codex',model:'gpt-5.4',reasoningEffort:'medium',startedAt:new Date().toISOString(),completedAt:null,error:null,snapshotId:null,focusConceptId:request.conceptId,focusSnapshotId:request.snapshotId,outcomeNote:null,publishedRecommendationIds:[]};
+              return {outcome:'started',runId:'run-focus-1',reason:null};
+            };
+            window.orkworks.cancelBrainAnalysis=async()=>{fixture.brainCalls.push('cancel');return {cancelled:true,runId:currentRun?.id??null};};
+            window.orkworks.getAdviceRecommendations=async()=>({protocolVersion:3,recommendations:[...toReview,...inProgress],diagnostics:[]});
+            window.orkworks.getAdviceRecommendationInbox=async(_workspace,_base,view)=>({protocolVersion:3,workspaceId:'/real/test',view,
+              recommendations:view==='to-review'?[...toReview]:view==='in-progress'?[...inProgress]:[],diagnostics:[],
+              totals:{toReview:toReview.length,inProgress:inProgress.length,needsAttention:0,history:0},
+              historyWindow:view==='history'?{limit:50,hasOlder:false}:null});
+            window.orkworks.getAdviceRecommendation=async(_workspace,_base,id)=>[...toReview,...inProgress].find(item=>item.id===id);
+            for(const method of ['acceptAdviceRecommendation','dismissAdviceRecommendation']){
+              window.orkworks[method]=async()=>{fixture.recommendationMutations++;throw Error('Unexpected recommendation mutation');};
+            }
+            fixture.completeFocusedRun=()=>{
+              const created=makeBrainRec('brain-focused-1','proposed','Add repo map to AGENTS.md','brain:v2:context-discovery:add-repo-map',['context-discovery']);
+              toReview.unshift(created);
+              currentRun={...currentRun,state:'succeeded',completedAt:new Date().toISOString(),publishedRecommendationIds:['brain-focused-1']};
+              window.dispatchEvent(new Event('orkworks:taskmaster-settings-saved'));
+            };
+          }
           if (${javascriptLiteral(scenario)}==='recommendation-status-error') {
             fixture.statusReads=0;
             window.orkworks.getBrainAnalysis=async ws=>{fixture.statusReads++;return {workspacePath:ws,configured:true,provider:'codex',model:'gpt-5.4',reasoningEffort:null,backgroundEnabled:false,unavailableReason:null,bundleVersion:'brain-5',run:null,latestSnapshot:null,previousSnapshot:null,snapshots:[]};};
@@ -7694,7 +7842,7 @@ if (process.versions.electron) {
             }, [empty, extraActionCount, sessionState, sessionOverrides, keepOtherLive]);
             return <ApplicationShell
               workspace={{
-                info:{path:${javascriptLiteral(scenario)}==='utility-scope'?'/tmp/test/'+'LongWorkspaceDirectory'.repeat(12):'/tmp/test',workspaceIdentity:['open-session-app','skills-main','recommendations-inbox','actions-sources'].includes(${javascriptLiteral(scenario)})?'/real/test':'/tmp/test'},
+                info:{path:${javascriptLiteral(scenario)}==='utility-scope'?'/tmp/test/'+'LongWorkspaceDirectory'.repeat(12):'/tmp/test',workspaceIdentity:['open-session-app','skills-main','recommendations-inbox','recommendation-breakdown-actions','actions-sources'].includes(${javascriptLiteral(scenario)})?'/real/test':'/tmp/test'},
                 control:<div className="shell-workspace-control"><span className="titlebar-text">test</span><WorkspaceHistoryDropdown triggerLabel="⇄" triggerClassName="titlebar-switch-button" triggerAriaLabel="Switch workspace" currentWorkspacePath="/tmp/test" isSwitching={false} onOpenPath={path=>{fixture.workspaceOpens++;fixture.openedWorkspacePath=path;setGeneration(n=>n+1)}} onOpenOtherFolder={()=>{fixture.workspaceFolderOpens=(fixture.workspaceFolderOpens??0)+1}} onError={message=>{fixture.workspaceHistoryError=message}}/></div>,
                 generation,
                 isSwitching:false,
@@ -7744,7 +7892,7 @@ if (process.versions.electron) {
               }}
               recommendations={{
                 canFixWithAi:true,
-                taskmasterReady:${javascriptLiteral(scenario)}.startsWith('recommendation-action-') || ['actions-sources','recommendation-status-error','recommendations-inbox','recommendation-card-inbox','recommendation-evidence-detail','recommendation-outcome-history'].includes(${javascriptLiteral(scenario)}),
+                taskmasterReady:${javascriptLiteral(scenario)}.startsWith('recommendation-action-') || ['actions-sources','recommendation-status-error','recommendations-inbox','recommendation-breakdown-actions','recommendation-card-inbox','recommendation-evidence-detail','recommendation-outcome-history'].includes(${javascriptLiteral(scenario)}),
                 onOpen:id=>{
                   fixture.openedRecommendations.push(id);
                   if (${javascriptLiteral(scenario)}==='recommendation-card-inbox') {
@@ -7775,7 +7923,7 @@ if (process.versions.electron) {
           builder.onLoad({filter:/.*/,namespace:'no-gpu'},()=>({contents:'export class WebglAddon { constructor(){throw new Error("GPU unavailable in headless fixture")} }',loader:'js'}));
           // Panel bodies connect to the backend/PTY; retain real React shell and terminal ownership.
           builder.onResolve({ filter: /^\.\/(SessionDetailPanel|RecommendationsPanel)$/ },
-            args => ((scenario.startsWith('app-review') || ['resume-session','session-title','session-menu','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','peon-capture-inspector'].includes(scenario)) && args.path === './SessionDetailPanel') || ((scenario.startsWith('recommendation-action-') || ['app-review-inert-improvement','inspector-overlay','recommendation-status-error','recommendations-inbox','recommendation-card-inbox','recommendation-evidence-detail','recommendation-outcome-history'].includes(scenario)) && args.path === './RecommendationsPanel') ? undefined : ({ path: args.path, namespace: 'empty-panel' }));
+            args => ((scenario.startsWith('app-review') || ['resume-session','session-title','session-menu','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','peon-capture-inspector'].includes(scenario)) && args.path === './SessionDetailPanel') || ((scenario.startsWith('recommendation-action-') || ['app-review-inert-improvement','inspector-overlay','recommendation-status-error','recommendations-inbox','recommendation-breakdown-actions','recommendation-card-inbox','recommendation-evidence-detail','recommendation-outcome-history'].includes(scenario)) && args.path === './RecommendationsPanel') ? undefined : ({ path: args.path, namespace: 'empty-panel' }));
           builder.onLoad({ filter: /.*/, namespace: 'empty-panel' },
             () => ({ contents: 'export default function Panel(){return null}', loader: 'tsx', resolveDir: root }));
 
