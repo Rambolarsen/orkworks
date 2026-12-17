@@ -3,16 +3,113 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 dry_run=0
+run_rust=0
+run_desktop=0
+run_docs=0
+use_changed=0
+explicit_surface=0
 
-if [ "${1:-}" = '--dry-run' ]; then
-  dry_run=1
-  shift
-fi
-
-if [ "$#" -ne 0 ]; then
-  echo "usage: $0 [--dry-run]" >&2
+usage() {
+  echo "usage: $0 [--dry-run] [--changed] [--rust] [--desktop] [--docs]" >&2
   exit 2
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --dry-run)
+      dry_run=1
+      ;;
+    --rust)
+      run_rust=1
+      explicit_surface=1
+      ;;
+    --desktop)
+      run_desktop=1
+      explicit_surface=1
+      ;;
+    --docs)
+      run_docs=1
+      explicit_surface=1
+      ;;
+    --changed)
+      use_changed=1
+      explicit_surface=1
+      ;;
+    *)
+      usage
+      ;;
+  esac
+  shift
+done
+
+detect_changed_surfaces() {
+  local branch base_ref="" changed="" file
+  branch="$(git -C "$repo_root" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+  if [ -n "$branch" ] && [ "$branch" != "main" ] && [ "$branch" != "HEAD" ]; then
+    if git -C "$repo_root" rev-parse --verify --quiet origin/main >/dev/null 2>&1; then
+      base_ref="origin/main"
+    elif git -C "$repo_root" rev-parse --verify --quiet main >/dev/null 2>&1; then
+      base_ref="main"
+    fi
+  fi
+
+  changed="$(
+    {
+      if [ -n "$base_ref" ]; then
+        git -C "$repo_root" diff --name-only "${base_ref}...HEAD" 2>/dev/null || true
+      fi
+      git -C "$repo_root" diff --name-only HEAD 2>/dev/null || true
+      git -C "$repo_root" diff --cached --name-only 2>/dev/null || true
+      git -C "$repo_root" ls-files --others --exclude-standard 2>/dev/null || true
+    } | sed '/^$/d' | sort -u
+  )"
+
+  if [ -z "$changed" ]; then
+    run_rust=1
+    run_desktop=1
+    run_docs=1
+    return
+  fi
+
+  while IFS= read -r file; do
+    case "$file" in
+      crates/*)
+        run_rust=1
+        ;;
+      apps/desktop/*)
+        run_desktop=1
+        ;;
+      docs/validation/*)
+        run_docs=1
+        run_rust=1
+        ;;
+      docs/*|specs/*|skills/*|*.md)
+        run_docs=1
+        ;;
+      *)
+        run_rust=1
+        run_desktop=1
+        run_docs=1
+        ;;
+    esac
+  done <<<"$changed"
+}
+
+if [ "$use_changed" -eq 1 ]; then
+  detect_changed_surfaces
 fi
+
+if [ "$explicit_surface" -eq 0 ]; then
+  run_rust=1
+  run_desktop=1
+  run_docs=1
+fi
+
+surfaces_list=()
+[ "$run_rust" -eq 1 ] && surfaces_list+=('rust')
+[ "$run_desktop" -eq 1 ] && surfaces_list+=('desktop')
+[ "$run_docs" -eq 1 ] && surfaces_list+=('docs')
+surfaces_csv="$(IFS=,; echo "${surfaces_list[*]}")"
 
 run_step() {
   local label="$1"
@@ -40,9 +137,12 @@ run_in_directory() {
   "$@"
 }
 
+run_desktop_typecheck() {
+  run_in_directory "$repo_root/apps/desktop" pnpm typecheck
+}
+
 run_desktop_tests() {
-  run_in_directory "$repo_root/apps/desktop" \
-    node --experimental-strip-types --test tests/*.test.ts tests/*.test.mjs
+  run_in_directory "$repo_root/apps/desktop" pnpm test
 }
 
 run_desktop_build() {
@@ -58,8 +158,8 @@ run_prerequisites() {
     echo '[verify] Node is missing. Install/select the Node version in .nvmrc before verification.' >&2
     return 1
   fi
-  node "$repo_root/scripts/verify-prerequisites.cjs" || return
-  if ! python3 -c 'import sys; sys.exit(sys.version_info.major != 3)' >/dev/null 2>&1; then
+  node "$repo_root/scripts/verify-prerequisites.cjs" --surfaces "$surfaces_csv" || return
+  if [ "$run_rust" -eq 1 ] && ! python3 -c 'import sys; sys.exit(sys.version_info.major != 3)' >/dev/null 2>&1; then
     echo '[verify] A working python3 command is required on this Bash PATH for reporter tests.' >&2
     echo '[verify] Add a Python 3 interpreter as python3, then confirm python3 --version in the same shell.' >&2
     return 1
@@ -67,25 +167,34 @@ run_prerequisites() {
 }
 
 run_step 'Verification prerequisites' run_prerequisites
-run_step 'Rust formatting' \
-  cargo fmt --manifest-path "$repo_root/crates/orkworksd/Cargo.toml" --check
-run_step 'Ollama route policy dependency graph' \
-  bash "$repo_root/scripts/check-ollama-route-policy.sh"
-run_step 'Rust build' \
-  cargo build --manifest-path "$repo_root/crates/orkworksd/Cargo.toml"
-run_step 'Rust tests' \
-  bash "$repo_root/scripts/test-rust.sh"
-run_step 'OpenCode reporter tests' \
-  run_in_directory "$repo_root" node --test crates/orkworksd/scripts/opencode-session-reporter.test.mjs
-run_step 'Desktop type-check' \
-  run_in_directory "$repo_root/apps/desktop" pnpm exec tsc --noEmit
-run_step 'Native Electron ABI repair' \
-  run_in_directory "$repo_root/apps/desktop" pnpm test:native
-run_step 'Desktop tests' run_desktop_tests
-run_step 'Desktop build' run_desktop_build
-run_step 'Docs build' run_docs_build
+if [ "$run_rust" -eq 1 ]; then
+  run_step 'Rust formatting' \
+    cargo fmt --manifest-path "$repo_root/crates/orkworksd/Cargo.toml" --check
+  run_step 'Ollama route policy dependency graph' \
+    bash "$repo_root/scripts/check-ollama-route-policy.sh"
+  run_step 'Rust build' \
+    cargo build --manifest-path "$repo_root/crates/orkworksd/Cargo.toml"
+  run_step 'Rust tests' \
+    bash "$repo_root/scripts/test-rust.sh"
+  run_step 'OpenCode reporter tests' \
+    run_in_directory "$repo_root" node --test crates/orkworksd/scripts/opencode-session-reporter.test.mjs
+fi
+if [ "$run_desktop" -eq 1 ]; then
+  run_step 'Desktop type-check' run_desktop_typecheck
+  run_step 'Desktop tests' run_desktop_tests
+  run_step 'Desktop build' run_desktop_build
+  # Run native ABI repair last so its cleanup restores fs-ext for host Node,
+  # keeping repeat verify-repo.sh runs and cargo test working out of the box.
+  run_step 'Native Electron ABI repair' \
+    run_in_directory "$repo_root/apps/desktop" pnpm test:native
+fi
+if [ "$run_docs" -eq 1 ]; then
+  run_step 'Docs build' run_docs_build
+fi
+run_step 'Repo skill sync' \
+  node "$repo_root/scripts/sync-repo-skills.mjs" --check --root "$repo_root"
 run_step 'Git diff check' git -C "$repo_root" diff --check
 run_step 'Documentation currency' bash "$repo_root/scripts/doc-check.sh"
-run_step 'Worktree currency' bash "$repo_root/.claude/hooks/worktree-check.sh"
+run_step 'Worktree currency' bash "$repo_root/.claude/hooks/worktree-check.sh" --local-only
 
 echo '[verify] all repository checks passed'

@@ -75,20 +75,27 @@ The reporter tests invoke that command. On Windows, confirm that
 `python3` elsewhere.
 
 The verifier's read-only first step checks the Node major from `.nvmrc`, the
-installed direct dependencies of both `apps/desktop/` and `docs/`, whether
-`fs-ext` loads in host Node, and whether Bash can execute Python 3. Select
-the pinned Node version, then prepare both surfaces with
+installed direct dependencies of the selected surfaces (`apps/desktop/` for
+`--rust`/`--desktop`, `docs/` for `--docs`, or both for a full run), whether
+`fs-ext` loads in host Node when `apps/desktop/` is checked, and whether Bash
+can execute Python 3 when Rust reporter tests are selected. Pass `--rust`,
+`--desktop`, `--docs`, or `--changed` to scope local runs (default: all
+surfaces). Select the pinned Node version, then prepare the needed surfaces with
 `pnpm --dir apps/desktop install --frozen-lockfile` and
 `pnpm --dir docs install --frozen-lockfile`. If dependencies were last built for
-Electron or another Node ABI, use the pinned host Node and run
-`pnpm --dir apps/desktop rebuild fs-ext` before verification.
+Electron or another Node ABI (for example after `pnpm dev`), use the pinned
+host Node and run `pnpm --dir apps/desktop rebuild fs-ext` before verification.
 
 The prerequisite check reports failures before Rust/build/test work and does not
-install or rebuild dependencies. `--dry-run` lists the existing verification
-sequence without requiring dependencies. A passing prerequisite check does not
+install or rebuild dependencies. `--dry-run` lists the verification sequence
+without requiring dependencies. A passing prerequisite check does not
 establish GUI or loopback-socket access: sandbox restrictions remain visible test
-failures and require an authorized execution environment. The later native ABI
-repair, builds and tests retain their existing behavior.
+failures and require an authorized execution environment. Desktop verification
+runs `pnpm typecheck`, `pnpm test`, and `pnpm build` before `pnpm test:native`
+so the native ABI repair cleanup leaves `fs-ext` loadable in host Node for
+repeat runs and `cargo test`. Close-out steps also verify repo-skill sync
+(`node scripts/sync-repo-skills.mjs --check`) and run worktree checks locally
+(`--local-only`).
 
 Because `.nvmrc` pins Node by major and `rust-toolchain.toml` tracks the moving
 `stable` channel, record the resolved Node, pnpm, Rust, and Cargo versions
