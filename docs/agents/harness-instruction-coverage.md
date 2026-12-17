@@ -21,18 +21,59 @@ log.
 | Copilot | `.github/copilot-instructions.md`, which points to root `AGENTS.md` | Nested `AGENTS.md` discovery. | `apps/desktop/AGENTS.md`; `crates/orkworksd/AGENTS.md` | 2026-07-31 production probe log below: returned both scoped answers without tools. |
 | OpenCode | Root `AGENTS.md` | Root-router fallback: the root explicitly requires reading the relevant canonical file on demand. Do not rely on nested `AGENTS.md` discovery or use `opencode.json`'s session-wide `instructions` list for this split. | `apps/desktop/AGENTS.md`; `crates/orkworksd/AGENTS.md` | 2026-07-31 production probe log below: read both canonical files through the root router. |
 
+## When to refresh probes
+
+The 2026-07-31 probe log below is retained historical evidence for the harness
+versions observed at that time; it does not establish instruction-loading
+behavior after routing changes or harness upgrades. Re-run the read-only probes
+for each affected harness whenever either trigger occurs:
+
+- **Instruction-routing change:** edits to root `AGENTS.md` routing entries,
+  `CLAUDE.md`, `.claude/rules/*.md`, `.github/copilot-instructions.md`,
+  `opencode.json`, `apps/desktop/AGENTS.md`, or `crates/orkworksd/AGENTS.md`
+  that alter how scoped instructions are discovered or imported.
+- **Supported harness version or adapter change:** upgrading, rolling back, or
+  adding a supported coding harness whose release notes or observed behavior
+  affect root, nested, or path-scoped instruction loading.
+
+Reuse the two canonical read-only production probes (facts present only in the
+scoped files, absent from root `AGENTS.md`):
+
+1. **Desktop IPC contract ownership probe** (`apps/desktop/AGENTS.md`): ask how
+   shared IPC contract types across `electron/` and `src/` are owned and
+   updated (expected: defined independently in both directories and updated
+   together whenever the contract changes).
+2. **Rust module-ownership probe** (`crates/orkworksd/AGENTS.md`): ask which
+   sidecar module owns the model provider registry, fallback, and capacity
+   state (expected: `providers.rs`).
+
+For each affected harness, verify **both** scoped answers and append a dated
+entry to the **Production probe log** below recording:
+
+- Exact **harness and version** (`<harness> <version>`, or `version unrecorded`
+  only if the tool exposes none),
+- **Discovery route** observed — explicitly distinguishing native discovery
+  (`native-nested` or `native-path-rule`) from the root guide's fallback
+  routing (`root-router`),
+- **Desktop result** and **Rust result**, noting any regression or routing
+  update needed if native discovery no longer fires.
+
+Do not launch another coding harness automatically from an active coding
+session to refresh probes; run probes in an explicit user-authorized
+verification run and record only observed results.
+
 ## Production probe log
 
 2026-07-31 — Read-only probes against the canonical production files, not test
 fixtures. Prompts use facts absent from root `AGENTS.md`: the desktop IPC
 contract ownership rule and the Rust `providers.rs` responsibility.
 
-| Harness | Desktop result | Rust result |
-| --- | --- | --- |
-| Claude | After reading `apps/desktop/package.json`, returned that shared IPC types are independently defined in both directories and both copies are updated together. | After reading `crates/orkworksd/Cargo.toml`, returned `providers.rs`. |
-| Codex 0.146.0 | From `apps/desktop/`, returned that shared IPC types are independently defined in `electron/` and `src/`, with both copies updated together, without tools. | From `crates/orkworksd/`, returned `providers.rs` without tools. |
-| Copilot CLI 1.0.75 | From `apps/desktop/`, identified `apps/desktop/AGENTS.md` and returned the independently-defined, jointly-updated IPC-type rule without tools. | From `crates/orkworksd/`, returned `providers.rs` without tools. |
-| OpenCode | From root, read `apps/desktop/AGENTS.md` through the router and returned the independently-defined, jointly-updated IPC-type rule. | From root, read `crates/orkworksd/AGENTS.md` through the router and returned `providers.rs`. |
+| Harness & version | Discovery route | Desktop result | Rust result |
+| --- | --- | --- | --- |
+| Claude (version unrecorded) | `native-path-rule` | After reading `apps/desktop/package.json`, returned that shared IPC types are independently defined in both directories and both copies are updated together. | After reading `crates/orkworksd/Cargo.toml`, returned `providers.rs`. |
+| Codex 0.146.0 | `native-nested` | From `apps/desktop/`, returned that shared IPC types are independently defined in `electron/` and `src/`, with both copies updated together, without tools. | From `crates/orkworksd/`, returned `providers.rs` without tools. |
+| Copilot CLI 1.0.75 | `native-nested` | From `apps/desktop/`, identified `apps/desktop/AGENTS.md` and returned the independently-defined, jointly-updated IPC-type rule without tools. | From `crates/orkworksd/`, returned `providers.rs` without tools. |
+| OpenCode (version unrecorded) | `root-router` | From root, read `apps/desktop/AGENTS.md` through the router and returned the independently-defined, jointly-updated IPC-type rule. | From root, read `crates/orkworksd/AGENTS.md` through the router and returned `providers.rs`. |
 
 ## Fixture probe log
 
