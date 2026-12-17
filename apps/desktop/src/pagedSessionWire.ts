@@ -14,6 +14,25 @@ const MAX_REVISION = "18446744073709551615";
 
 export type PagedHistoryStateFilter = "all" | "active" | "closed" | "archived";
 export type HistoryErrorReason = "invalid_history_query" | "history_too_large" | "history_unavailable";
+export type DetailErrorReason =
+  | "invalid_session_id"
+  | "session_not_found"
+  | "session_detail_too_large"
+  | "session_detail_unavailable";
+export type StorageErrorCategory =
+  | "conflict"
+  | "busy"
+  | "disk-full"
+  | "corrupt"
+  | "too-large"
+  | "invalid-query"
+  | "unavailable";
+export interface PagedStorageNotice {
+  category: StorageErrorCategory;
+  retryable: boolean;
+  reasonCode?: string;
+  message: string;
+}
 export type PagedSessionAction = "close" | "archive" | "restore" | "delete" | "favorite" | "unfavorite";
 
 export interface PagedSessionActionPrecondition {
@@ -289,6 +308,80 @@ export function historyErrorForStatus(status: number, reason: unknown): HistoryE
   if (status === 413 && reason === "history_too_large") return reason;
   if (status === 503 && reason === "history_unavailable") return reason;
   return undefined;
+}
+
+export function detailErrorForStatus(status: number, reason: unknown): DetailErrorReason | undefined {
+  if (status === 400 && reason === "invalid_session_id") return reason;
+  if (status === 404 && reason === "session_not_found") return reason;
+  if (status === 413 && reason === "session_detail_too_large") return reason;
+  if (status === 503 && reason === "session_detail_unavailable") return reason;
+  return undefined;
+}
+
+export function classifyPagedStorageError(input: unknown): PagedStorageNotice {
+  const details = input && typeof input === "object" ? input as Record<string, unknown> : null;
+  const rawReason = details && typeof details.reasonCode === "string" && details.reasonCode.length > 0
+    ? details.reasonCode
+    : undefined;
+  const status = details && typeof details.status === "number" ? details.status : undefined;
+  const withCode = (
+    category: StorageErrorCategory,
+    retryable: boolean,
+    message: string,
+  ): PagedStorageNotice => ({
+    category,
+    retryable,
+    ...(rawReason !== undefined ? { reasonCode: rawReason } : {}),
+    message,
+  });
+
+  if (rawReason === "storage_corrupt" || rawReason === "database_corrupt" || rawReason === "corrupt") {
+    return withCode(
+      "corrupt",
+      false,
+      "Session storage could not be read cleanly and needs recovery. Active terminals remain usable.",
+    );
+  }
+  if (rawReason === "disk_full" || rawReason === "storage_disk_full" || status === 507) {
+    return withCode(
+      "disk-full",
+      false,
+      "Session storage is out of disk space; the change was not saved. Free disk space and try again.",
+    );
+  }
+  if (rawReason === "storage_busy" || rawReason === "database_busy" || rawReason === "queue_full" || status === 429) {
+    return withCode(
+      "busy",
+      true,
+      "Session storage is busy right now. Try again shortly; active terminals remain usable.",
+    );
+  }
+  if (rawReason === "conflict" || rawReason === "history_changed" || rawReason === "stale_precondition" || status === 409) {
+    return withCode(
+      "conflict",
+      true,
+      "This session changed elsewhere; refresh the list and try again.",
+    );
+  }
+  if (rawReason === "session_detail_too_large" || rawReason === "history_too_large" || rawReason === "too_large" || status === 413) {
+    return withCode(
+      "too-large",
+      false,
+      "The requested session data exceeds the safe read limit.",
+    );
+  }
+  if (rawReason === "invalid_history_query" || rawReason === "invalid_session_id" || status === 400) {
+    return withCode(
+      "invalid-query",
+      false,
+      "The current search query or filter is not supported. Adjust the filter and try again.",
+    );
+  }
+  return withCode(
+    "unavailable",
+    true,
+    "Session storage is temporarily unavailable; active terminals remain usable. Retry when storage recovers.",
+  );
 }
 
 function hasForbiddenSearchChar(text: string): boolean {
