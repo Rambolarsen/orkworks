@@ -319,7 +319,8 @@ Podman to use `docker-compose`.
 
 **CI-tested smoke sequence (hosted Linux Docker):** The [Compose dev smoke workflow](https://github.com/Rambolarsen/orkworks/blob/main/.github/workflows/compose-dev-smoke.yml)
 runs on hosted Linux Docker once a week, on manual dispatch, and when a pull
-request changes the Compose setup. Each run creates its own Compose project
+request changes the Compose setup, toolchain/dependency manifests, lockfiles,
+patches, or smoke test entry files. Each run creates its own Compose project
 with fresh named volumes. Run the same sequence from the repository root with
 Podman and set `COMPOSE_PROJECT_NAME` to an unused name to start with empty volumes.
 
