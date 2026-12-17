@@ -374,6 +374,57 @@ fn decode_record_from_reader(
     parse_record_bytes(&bytes, expected_id)
 }
 
+#[allow(dead_code)] // Consumed by private schema-3 organization parity slice (#1244).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OrganizationCodecError {
+    Invalid,
+    TooLarge,
+}
+
+#[allow(dead_code)] // Consumed by private schema-3 organization parity slice (#1244).
+pub(crate) fn decode_organization_record_bytes(
+    bytes: &[u8],
+    expected_id: &str,
+) -> std::result::Result<OrganizationRecord, OrganizationCodecError> {
+    if bytes.len() as u64 > MAX_RECORD_BYTES {
+        return Err(OrganizationCodecError::TooLarge);
+    }
+    if !is_valid_session_id(expected_id) {
+        return Err(OrganizationCodecError::Invalid);
+    }
+    parse_record_bytes(bytes, expected_id).map_err(|_| OrganizationCodecError::Invalid)
+}
+
+#[allow(dead_code)] // Consumed by private schema-3 organization parity slice (#1244).
+pub(crate) fn encode_normalized_v2_record_bytes(
+    record: &OrganizationRecord,
+) -> std::result::Result<Vec<u8>, OrganizationCodecError> {
+    if !is_valid_session_id(&record.session_id)
+        || record.created_at.is_empty()
+        || record.revision == 0
+        || record.state == SessionState::Active
+    {
+        return Err(OrganizationCodecError::Invalid);
+    }
+    let normalized = RecordV2 {
+        version: RECORD_VERSION_V2,
+        session_id: record.session_id.clone(),
+        created_at: record.created_at.clone(),
+        state: record.state,
+        favorited: record.favorited,
+        archived_at: record.archived_at.clone(),
+        restored_at: record.restored_at.clone(),
+        managed_worktree: record.managed_worktree.clone(),
+        revision: record.revision,
+        changed_at: record.changed_at.clone(),
+    };
+    let bytes = serde_json::to_vec(&normalized).map_err(|_| OrganizationCodecError::Invalid)?;
+    if bytes.len() as u64 > MAX_RECORD_BYTES {
+        return Err(OrganizationCodecError::TooLarge);
+    }
+    Ok(bytes)
+}
+
 fn parse_record_bytes(bytes: &[u8], expected_id: &str) -> io::Result<OrganizationRecord> {
     let value: serde_json::Value =
         serde_json::from_slice(bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;

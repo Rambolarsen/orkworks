@@ -426,3 +426,26 @@ The existing single-authority, preservation-first storage decision and off
 retention default stand. Format-2 organization parity, exact schema/native
 recovery, complete backup/restore and later owner activation gates remain;
 no runtime or data change follows from a passing synthetic fixture.
+
+## Amendment — 2026-12-17: private ordinary schema 3 organization parity
+
+After [#3303](https://github.com/Rambolarsen/orkworks/pull/3303), the owner
+approved the [ordinary organization parity proposal](../superpowers/specs/2026-11-01-sqlite-session-storage-design.md#ordinary-organization-parity--accepted-2026-12-17)
+for private qualification under [#1244](https://github.com/Rambolarsen/orkworks/issues/1244)
+and [ADR 0124](0124-staged-session-retention-and-favorites.md). Ordinary
+unlinked private staging reserves database schema version **3** (keeping schema
+version 2 reserved for [ADR 0106](0106-joint-child-preparation.md)'s linked
+profile) and extends the single identity-bound `organization` table with
+explicit `favorited`, nullable `archived_at` and `restored_at`, and bounded
+nullable `managed_worktree` JSON, validated through the shared legacy v1/v2
+organization codec and 4 KiB normalized record limit.
+
+Delivery Slice 1 implements the fresh private schema-3 staging format, pure
+legacy codec parity, explicit version/shape refusal across old and new openers,
+exact `u64` revision/overflow handling, proven absence versus missing
+association (`revision 0 -> 1`), near-limit normalized growth rejection, and
+present-timestamp/tampering checks with offline tests only. Existing private v1
+SQL databases are not upgraded in place; no production consumer, migration of
+existing SQL/JSON, automatic retention wiring, backup/restore activation, or
+live rollout is authorized by Slice 1. Slices 2 and 3, producer/backup/recovery
+gates, and explicit owner rollout approval remain prerequisites.

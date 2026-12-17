@@ -101,7 +101,11 @@ assigns explicit retention protection to a dedicated `favorited` flag.
   and fail closed, protecting those records from automatic deletion on
   downgrade.
 - Dormant SQLite `session_store.rs` schema updates are deferred to `#1244`,
-  while existing compiled SQLite tests remain passing.
+  while existing compiled SQLite tests remain passing. On 2026-12-17 the owner
+  accepted [ADR 0103](0103-sqlite-session-storage.md#amendment--2026-12-17-private-ordinary-schema-3-organization-parity)'s
+  private ordinary schema 3 organization parity proposal for staged
+  qualification under `#1244`; production storage remains format-1 JSON until
+  all cutover gates pass.
 - The companion
   [opt-in worktree launch design](../superpowers/specs/2026-11-28-new-session-worktree-design.md)
   builds directly on `OrganizationStore` v2 and the Stage 1 archive hook without

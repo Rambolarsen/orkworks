@@ -470,12 +470,17 @@ startup merge, overwrite, post-activation adoption or live recovery. The dated
 the [qualification plan](../plans/2026-11-07-legacy-source-adoption-qualification.md)
 and unchanged #1244/#1250 dependencies gate dependent implementation.
 
-## Pending ordinary organization parity proposal — 2026-12-11
+## Ordinary organization parity — accepted 2026-12-17
 
 Tracking [#1244](https://github.com/Rambolarsen/orkworks/issues/1244), with
 [#1243](https://github.com/Rambolarsen/orkworks/issues/1243) and the
 [#1249 replay retention qualification](2026-11-30-terminal-replay-retention-design.md).
-**For owner review, not a schema or migration approval.** The existing accepted
+**Accepted by the owner on 2026-12-17 for private qualification under
+[ADR 0103](../../adr/0103-sqlite-session-storage.md#amendment--2026-12-17-private-ordinary-schema-3-organization-parity)
+and [ADR 0124](../../adr/0124-staged-session-retention-and-favorites.md).**
+Delivery Slice 1 (private schema 3 and codec parity, no consumers) is
+authorized for offline implementation and review; Slices 2–3, migration,
+backup/restore, and live activation remain gated. The existing accepted
 storage architecture is unchanged. [ADR 0124](../../adr/0124-staged-session-retention-and-favorites.md)
 expressly defers dormant SQLite organization updates to #1244. Its later,
 accepted staged whole-session retention and Favorite decisions take precedence
@@ -680,11 +685,12 @@ Review checkpoint: dependencies 5 (multiple owners and schema/linked/backup
 contracts), blast radius 3 (private storage/read boundary), state changes 4
 (new private incompatible schema; no live conversion), reversibility 3 (fresh
 synthetic staging, production rollback expressly deferred), uncertainty 5
-(exact native/import/backup and application evidence absent). Ready only for
-review of the proposed version/row/compatibility boundary; not for dependent
-code. Record owner decision in ADR 0103/0124 and update the accepted storage
-contract/plan before implementation; no duplicate approval of the unchanged
-Favorite and preservation-first product policy is needed.
+(exact native/import/backup and application evidence absent). Owner decision
+recorded on 2026-12-17 in [ADR 0103](../../adr/0103-sqlite-session-storage.md#amendment--2026-12-17-private-ordinary-schema-3-organization-parity)
+and [ADR 0124](../../adr/0124-staged-session-retention-and-favorites.md) for
+private Slice 1 schema and codec parity; no duplicate approval of the unchanged
+Favorite and preservation-first product policy is needed. Slices 2–3, migration,
+and live activation remain separately gated.
 
 Independent correctness/completeness review disposition: clarified legacy
 known-null restoration versus missing archive age, distinguished typed decoding

@@ -1,0 +1,1150 @@
+//! Private ordinary schema 3 organization parity (ADR 0103 / ADR 0124 Slice 1).
+//!
+//! Fresh private unlinked staging format reserving schema 2 for ADR 0106's
+//! linked profile. No production consumers, in-place v1 SQL upgrades, live
+//! migration, or automatic retention wiring belong in Slice 1.
+
+use super::{
+    bump_generation, canonical, persist, Database, OpeningIdentity, Result, StoreError, APP_ID,
+};
+use crate::session_archive::{
+    decode_organization_record_bytes, encode_normalized_v2_record_bytes, is_valid_session_id,
+    ManagedWorktreeRecord, OrganizationCodecError, OrganizationRecord, SessionState,
+};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::time::Duration;
+
+pub(crate) const ORDINARY_ORG_PARITY_SCHEMA_VERSION: i64 = 3;
+
+const REQUIRED_ORGANIZATION_COLUMNS: [&str; 9] = [
+    "archived_at",
+    "changed_at",
+    "choice",
+    "created_at",
+    "favorited",
+    "id",
+    "managed_worktree",
+    "restored_at",
+    "revision",
+];
+
+const SCHEMA_V3: &str = r#"
+CREATE TABLE store_header (
+ singleton INTEGER PRIMARY KEY CHECK(singleton=1), schema_version INTEGER NOT NULL,
+ workspace TEXT NOT NULL, epoch TEXT NOT NULL, generation INTEGER NOT NULL CHECK(generation>=0),
+ import_digest TEXT
+) STRICT;
+CREATE TABLE sessions (
+ id TEXT PRIMARY KEY, created_at TEXT NOT NULL, revision TEXT NOT NULL,
+ search_rowid INTEGER NOT NULL UNIQUE CHECK(search_rowid>0), retention_at INTEGER,
+ metadata TEXT NOT NULL CHECK(length(CAST(metadata AS BLOB))<=1048576 AND json_valid(metadata)),
+ state TEXT NOT NULL, harness TEXT NOT NULL, model TEXT NOT NULL,
+ repository TEXT, branch TEXT, native_id TEXT, outcome TEXT,
+ recency INTEGER NOT NULL, title TEXT NOT NULL, summary TEXT,
+ deleted INTEGER NOT NULL DEFAULT 0 CHECK(deleted IN (0,1)), UNIQUE(id,created_at)
+) STRICT;
+CREATE INDEX history_state ON sessions(deleted,state,recency DESC,id DESC);
+CREATE INDEX history_all ON sessions(deleted,recency DESC,id DESC);
+CREATE INDEX history_harness ON sessions(deleted,state,harness,recency DESC,id DESC);
+CREATE INDEX session_native ON sessions(harness,native_id);
+CREATE INDEX retention_candidates ON sessions(deleted,state,retention_at,id);
+CREATE TABLE organization (
+ id TEXT PRIMARY KEY,
+ created_at TEXT NOT NULL,
+ choice TEXT NOT NULL CHECK(choice IN ('closed','archived')),
+ revision TEXT NOT NULL,
+ changed_at TEXT NOT NULL,
+ favorited INTEGER NOT NULL CHECK(favorited IN (0,1)),
+ archived_at TEXT,
+ restored_at TEXT,
+ managed_worktree TEXT CHECK(managed_worktree IS NULL OR json_valid(managed_worktree)),
+ FOREIGN KEY(id,created_at) REFERENCES sessions(id,created_at) ON DELETE CASCADE
+) STRICT;
+CREATE VIRTUAL TABLE metadata_search USING fts5(id UNINDEXED,title,summary,repository,branch,native_id,tokenize='unicode61');
+CREATE TABLE deletion_jobs (
+ id TEXT PRIMARY KEY, created_at TEXT NOT NULL, progress INTEGER NOT NULL CHECK(progress BETWEEN 0 AND 255),
+ FOREIGN KEY(id,created_at) REFERENCES sessions(id,created_at) ON DELETE CASCADE
+) STRICT;
+"#;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum OrganizationLookup {
+    Present(OrganizationRecord),
+    ProvenAbsent,
+    SessionMissing,
+}
+
+pub(crate) fn checked_next_revision(current: u64) -> Result<u64> {
+    current
+        .checked_add(1)
+        .ok_or_else(|| StoreError::Invalid("organization revision exhausted".into()))
+}
+
+fn map_codec_error(err: OrganizationCodecError) -> StoreError {
+    match err {
+        OrganizationCodecError::Invalid => {
+            StoreError::Invalid("invalid organization record".into())
+        }
+        OrganizationCodecError::TooLarge => StoreError::TooLarge,
+    }
+}
+
+fn parse_canonical_revision(text: &str) -> Option<u64> {
+    if text.is_empty() || text.starts_with('0') || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse::<u64>().ok().filter(|&rev| rev > 0)
+}
+
+fn is_valid_rfc3339_timestamp(value: &str) -> bool {
+    !value.is_empty()
+        && !value.chars().any(char::is_control)
+        && chrono::DateTime::parse_from_rfc3339(value).is_ok()
+}
+
+fn validate_managed_worktree(wt: &ManagedWorktreeRecord) -> bool {
+    let required_non_empty = [
+        wt.root.as_str(),
+        wt.common_dir.as_str(),
+        wt.branch.as_str(),
+        wt.base_ref.as_str(),
+    ];
+    if required_non_empty
+        .iter()
+        .any(|s| s.is_empty() || s.chars().any(char::is_control))
+    {
+        return false;
+    }
+    if wt
+        .cleanup_note
+        .as_deref()
+        .is_some_and(|s| s.chars().any(char::is_control))
+        || wt
+            .hook_note
+            .as_deref()
+            .is_some_and(|s| s.chars().any(char::is_control))
+    {
+        return false;
+    }
+    !wt.managed_hook_files.iter().any(|hook| {
+        hook.relative_path.is_empty()
+            || hook.relative_path.chars().any(char::is_control)
+            || hook.sha256.is_empty()
+            || hook.sha256.chars().any(char::is_control)
+    })
+}
+
+fn validate_record_for_schema_v3(record: &OrganizationRecord) -> Result<Option<String>> {
+    if !is_valid_session_id(&record.session_id)
+        || record.created_at.is_empty()
+        || record.revision == 0
+        || record.state == SessionState::Active
+    {
+        return Err(StoreError::Invalid("invalid organization record".into()));
+    }
+    if !is_valid_rfc3339_timestamp(&record.changed_at)
+        || record
+            .archived_at
+            .as_deref()
+            .is_some_and(|ts| !is_valid_rfc3339_timestamp(ts))
+        || record
+            .restored_at
+            .as_deref()
+            .is_some_and(|ts| !is_valid_rfc3339_timestamp(ts))
+    {
+        return Err(StoreError::Invalid(
+            "invalid organization timestamp evidence".into(),
+        ));
+    }
+    let worktree_json = match record.managed_worktree.as_ref() {
+        Some(wt) => {
+            if !validate_managed_worktree(wt) {
+                return Err(StoreError::Invalid(
+                    "invalid managed worktree record".into(),
+                ));
+            }
+            Some(serde_json::to_string(wt)?)
+        }
+        None => None,
+    };
+    let _normalized_bytes = encode_normalized_v2_record_bytes(record).map_err(map_codec_error)?;
+    Ok(worktree_json)
+}
+
+fn choice_str(state: SessionState) -> Result<&'static str> {
+    match state {
+        SessionState::Closed => Ok("closed"),
+        SessionState::Archived => Ok("archived"),
+        SessionState::Active => Err(StoreError::Invalid(
+            "active is not a stored organization choice".into(),
+        )),
+    }
+}
+
+fn verify_organization_table_shape(conn: &Connection) -> Result<()> {
+    let mut stmt = conn.prepare("PRAGMA table_info(organization)")?;
+    let columns: BTreeSet<String> = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<std::result::Result<BTreeSet<_>, _>>()?;
+    let expected: BTreeSet<String> = REQUIRED_ORGANIZATION_COLUMNS
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect();
+    if columns != expected {
+        return Err(StoreError::Unsupported);
+    }
+    Ok(())
+}
+
+pub(crate) struct SchemaV3ParityStore {
+    conn: Connection,
+    workspace: String,
+}
+
+impl SchemaV3ParityStore {
+    /// Creates a fresh private unlinked schema-3 store. Never overwrites an existing file.
+    pub(crate) fn create(path: &Path, workspace: &str) -> Result<Self> {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)?;
+        let mut conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        Database::configure(&conn)?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch(SCHEMA_V3)?;
+        tx.execute(
+            "INSERT INTO store_header VALUES (1, ?1, ?2, ?3, 0, NULL)",
+            rusqlite::params![
+                ORDINARY_ORG_PARITY_SCHEMA_VERSION,
+                workspace,
+                uuid::Uuid::new_v4().to_string()
+            ],
+        )?;
+        tx.pragma_update(None, "application_id", APP_ID)?;
+        tx.pragma_update(None, "user_version", ORDINARY_ORG_PARITY_SCHEMA_VERSION)?;
+        tx.commit()?;
+        Ok(Self {
+            conn,
+            workspace: workspace.to_owned(),
+        })
+    }
+
+    /// Opens an existing schema-3 store. Never recreates missing files, and refuses v1,
+    /// reserved linked schema 2, unknown versions, mismatched headers, or missing parity columns.
+    pub(crate) fn open(path: &Path, workspace: &str) -> Result<Self> {
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        conn.busy_timeout(Duration::from_millis(100))?;
+        let app: i64 = conn.pragma_query_value(None, "application_id", |r| r.get(0))?;
+        let user_version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        if app != APP_ID || user_version != ORDINARY_ORG_PARITY_SCHEMA_VERSION {
+            return Err(StoreError::Unsupported);
+        }
+        let (schema_version, stored_workspace, epoch, generation): (i64, String, String, i64) =
+            conn.query_row(
+                "SELECT schema_version,workspace,epoch,generation FROM store_header WHERE singleton=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )?;
+        if schema_version != ORDINARY_ORG_PARITY_SCHEMA_VERSION {
+            return Err(StoreError::Unsupported);
+        }
+        if stored_workspace != workspace {
+            return Err(StoreError::Conflict);
+        }
+        if generation < 0
+            || uuid::Uuid::parse_str(&epoch)
+                .map_err(|_| StoreError::Corrupt)?
+                .to_string()
+                != epoch
+        {
+            return Err(StoreError::Corrupt);
+        }
+        let integrity: String = conn.pragma_query_value(None, "quick_check", |r| r.get(0))?;
+        if integrity != "ok" {
+            return Err(StoreError::Corrupt);
+        }
+        verify_organization_table_shape(&conn)?;
+        Database::configure(&conn)?;
+        conn.prepare("SELECT id FROM metadata_search WHERE metadata_search MATCH ?1 LIMIT 1")?;
+        Ok(Self {
+            conn,
+            workspace: workspace.to_owned(),
+        })
+    }
+
+    pub(crate) fn opening_identity(&self) -> Result<OpeningIdentity> {
+        let (schema, workspace, epoch, generation): (i64, String, String, i64) = self
+            .conn
+            .query_row(
+            "SELECT schema_version,workspace,epoch,generation FROM store_header WHERE singleton=1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+        if schema != ORDINARY_ORG_PARITY_SCHEMA_VERSION {
+            return Err(StoreError::Unsupported);
+        }
+        if workspace != self.workspace {
+            return Err(StoreError::Conflict);
+        }
+        if generation < 0
+            || uuid::Uuid::parse_str(&epoch)
+                .map_err(|_| StoreError::Corrupt)?
+                .to_string()
+                != epoch
+        {
+            return Err(StoreError::Corrupt);
+        }
+        Ok(OpeningIdentity { epoch })
+    }
+
+    pub(crate) fn insert_session(&mut self, document: serde_json::Value) -> Result<()> {
+        let (document, record) = canonical(document)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if tx
+            .query_row(
+                "SELECT 1 FROM sessions WHERE id=?1",
+                [&record.metadata.id],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?
+            .is_some()
+        {
+            return Err(StoreError::Conflict);
+        }
+        persist(&tx, &document, &record)?;
+        bump_generation(&tx)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Imports raw legacy v1 or v2 organization JSON bytes into schema 3 without mutating the
+    /// source bytes. Validates creation association, RFC 3339 timestamps, and normalized 4 KiB
+    /// v2 size bounds before inserting.
+    pub(crate) fn import_legacy_organization_bytes(
+        &mut self,
+        expected_id: &str,
+        expected_created_at: &str,
+        raw_bytes: &[u8],
+    ) -> Result<OrganizationRecord> {
+        let record =
+            decode_organization_record_bytes(raw_bytes, expected_id).map_err(map_codec_error)?;
+        if record.created_at != expected_created_at {
+            return Err(StoreError::Conflict);
+        }
+        let worktree_json = validate_record_for_schema_v3(&record)?;
+        let choice = choice_str(record.state)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Self::insert_organization_row_tx(&tx, &record, choice, worktree_json.as_deref())?;
+        tx.commit()?;
+        Ok(record)
+    }
+
+    /// Creates the first organization row from proven absence (`revision 0 -> 1`).
+    /// Fails with `StoreError::Conflict` if `revision != 1`, if the session creation does not
+    /// exist, or if an organization row already exists (stale absent expectation).
+    pub(crate) fn insert_initial_organization_from_absence(
+        &mut self,
+        record: &OrganizationRecord,
+    ) -> Result<()> {
+        if record.revision != 1 {
+            return Err(StoreError::Conflict);
+        }
+        let worktree_json = validate_record_for_schema_v3(record)?;
+        let choice = choice_str(record.state)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Self::insert_organization_row_tx(&tx, record, choice, worktree_json.as_deref())?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn insert_organization_row_tx(
+        tx: &rusqlite::Transaction<'_>,
+        record: &OrganizationRecord,
+        choice: &str,
+        worktree_json: Option<&str>,
+    ) -> Result<()> {
+        let session_exists = tx
+            .query_row(
+                "SELECT 1 FROM sessions WHERE id=?1 AND created_at=?2 AND deleted=0",
+                rusqlite::params![record.session_id, record.created_at],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?
+            .is_some();
+        if !session_exists {
+            return Err(StoreError::Conflict);
+        }
+        let org_exists = tx
+            .query_row(
+                "SELECT 1 FROM organization WHERE id=?1",
+                [&record.session_id],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?
+            .is_some();
+        if org_exists {
+            return Err(StoreError::Conflict);
+        }
+        tx.execute(
+            "INSERT INTO organization (id, created_at, choice, revision, changed_at, favorited, archived_at, restored_at, managed_worktree)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            rusqlite::params![
+                record.session_id,
+                record.created_at,
+                choice,
+                record.revision.to_string(),
+                record.changed_at,
+                i64::from(record.favorited),
+                record.archived_at,
+                record.restored_at,
+                worktree_json,
+            ],
+        )?;
+        if record.state == SessionState::Archived {
+            tx.execute(
+                "UPDATE sessions SET state='archived' WHERE id=?1 AND created_at=?2",
+                rusqlite::params![record.session_id, record.created_at],
+            )?;
+        }
+        bump_generation(tx)?;
+        Ok(())
+    }
+
+    /// Reads and validates the exact organization row for `(id, created_at)`.
+    /// Distinguishes `Present`, `ProvenAbsent` (existing session with no row), and
+    /// `SessionMissing`; tampered or invalid stored rows always return `StoreError::Corrupt`.
+    pub(crate) fn read_organization_row(
+        &self,
+        id: &str,
+        created_at: &str,
+    ) -> Result<OrganizationLookup> {
+        if !is_valid_session_id(id) || created_at.is_empty() {
+            return Err(StoreError::Invalid("invalid session identity".into()));
+        }
+        let session_exists = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM sessions WHERE id=?1 AND created_at=?2 AND deleted=0",
+                rusqlite::params![id, created_at],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?
+            .is_some();
+        if !session_exists {
+            return Ok(OrganizationLookup::SessionMissing);
+        }
+        type RawOrgRow = (
+            String,
+            String,
+            String,
+            String,
+            i64,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        );
+        let row: Option<RawOrgRow> = self
+            .conn
+            .query_row(
+                "SELECT created_at, choice, revision, changed_at, favorited, archived_at, restored_at, managed_worktree
+                 FROM organization WHERE id=?1",
+                [id],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((
+            stored_created_at,
+            choice,
+            revision_text,
+            changed_at,
+            favorited_raw,
+            archived_at,
+            restored_at,
+            managed_worktree_raw,
+        )) = row
+        else {
+            return Ok(OrganizationLookup::ProvenAbsent);
+        };
+        if stored_created_at != created_at {
+            return Err(StoreError::Corrupt);
+        }
+        let state = match choice.as_str() {
+            "closed" => SessionState::Closed,
+            "archived" => SessionState::Archived,
+            _ => return Err(StoreError::Corrupt),
+        };
+        let revision = parse_canonical_revision(&revision_text).ok_or(StoreError::Corrupt)?;
+        let favorited = match favorited_raw {
+            0 => false,
+            1 => true,
+            _ => return Err(StoreError::Corrupt),
+        };
+        if !is_valid_rfc3339_timestamp(&changed_at)
+            || archived_at
+                .as_deref()
+                .is_some_and(|ts| !is_valid_rfc3339_timestamp(ts))
+            || restored_at
+                .as_deref()
+                .is_some_and(|ts| !is_valid_rfc3339_timestamp(ts))
+        {
+            return Err(StoreError::Corrupt);
+        }
+        let managed_worktree = match managed_worktree_raw {
+            Some(json_text) => {
+                let wt: ManagedWorktreeRecord =
+                    serde_json::from_str(&json_text).map_err(|_| StoreError::Corrupt)?;
+                if !validate_managed_worktree(&wt) {
+                    return Err(StoreError::Corrupt);
+                }
+                Some(wt)
+            }
+            None => None,
+        };
+        let reconstructed = OrganizationRecord {
+            version: 2,
+            session_id: id.to_owned(),
+            created_at: stored_created_at,
+            state,
+            favorited,
+            archived_at,
+            restored_at,
+            managed_worktree,
+            revision,
+            changed_at,
+        };
+        let normalized_bytes =
+            encode_normalized_v2_record_bytes(&reconstructed).map_err(|_| StoreError::Corrupt)?;
+        let round_tripped = decode_organization_record_bytes(&normalized_bytes, id)
+            .map_err(|_| StoreError::Corrupt)?;
+        if round_tripped != reconstructed {
+            return Err(StoreError::Corrupt);
+        }
+        Ok(OrganizationLookup::Present(round_tripped))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session_archive::{
+        decode_organization_record_bytes, ManagedHookFileRecord, ManagedWorktreeCleanupStatus,
+        ManagedWorktreeRecord, OrganizationStore, SessionState, MAX_RECORD_BYTES,
+    };
+    use rusqlite::Connection;
+    use std::sync::Arc;
+
+    const WORKSPACE: &str = "/workspace/org-parity";
+    const CREATED: &str = "2026-01-01T00:00:00Z";
+    const CHANGED: &str = "2026-01-02T00:00:00Z";
+    const ARCHIVED: &str = "2026-01-03T00:00:00Z";
+    const RESTORED: &str = "2026-01-04T00:00:00Z";
+
+    fn session_doc(id: &str, created_at: &str, status: &str) -> serde_json::Value {
+        let mut meta = crate::test_support::test_session_metadata(
+            id,
+            "Parity session",
+            WORKSPACE,
+            status,
+            created_at,
+            CHANGED,
+        );
+        meta.harness = "codex".into();
+        if status == "ended" {
+            meta.lifecycle = "dead".into();
+            meta.lifecycle_phase = "ended".into();
+        } else {
+            meta.lifecycle = "alive".into();
+            meta.lifecycle_phase = "active".into();
+        }
+        let mut doc = serde_json::to_value(meta).unwrap();
+        doc["metadataRevision"] = serde_json::json!("1");
+        doc
+    }
+
+    #[test]
+    fn schema_3_and_schema_1_refuse_each_other_and_reserved_or_mismatched_versions() {
+        let dir = tempfile::tempdir().unwrap();
+        let v3_path = dir.path().join("v3.sqlite");
+        let missing_path = dir.path().join("missing.sqlite");
+
+        // Open never recreates a missing store.
+        assert!(SchemaV3ParityStore::open(&missing_path, WORKSPACE).is_err());
+        assert!(!missing_path.exists());
+
+        // Fresh schema 3 store opens and reports a valid opening identity.
+        let store = SchemaV3ParityStore::create(&v3_path, WORKSPACE).unwrap();
+        let epoch = store.opening_identity().unwrap().epoch().to_owned();
+        drop(store);
+
+        // Old schema 1 opener refuses schema 3.
+        assert!(matches!(
+            Database::open(&v3_path, WORKSPACE),
+            Err(StoreError::Unsupported)
+        ));
+
+        // Reopen succeeds with same epoch, rejects foreign workspace.
+        let reopened = SchemaV3ParityStore::open(&v3_path, WORKSPACE).unwrap();
+        assert_eq!(reopened.opening_identity().unwrap().epoch(), epoch);
+        drop(reopened);
+        assert!(matches!(
+            SchemaV3ParityStore::open(&v3_path, "/foreign/workspace"),
+            Err(StoreError::Conflict)
+        ));
+
+        // Schema 3 opener refuses genuine schema 1 DB.
+        let v1_path = dir.path().join("v1.sqlite");
+        drop(Database::create(&v1_path, WORKSPACE).unwrap());
+        assert!(matches!(
+            SchemaV3ParityStore::open(&v1_path, WORKSPACE),
+            Err(StoreError::Unsupported)
+        ));
+
+        // Even if someone manually bumps user_version + store_header on a v1 DB,
+        // missing parity columns in `organization` are refused.
+        {
+            let conn = Connection::open(&v1_path).unwrap();
+            conn.pragma_update(None, "user_version", ORDINARY_ORG_PARITY_SCHEMA_VERSION)
+                .unwrap();
+            conn.execute(
+                "UPDATE store_header SET schema_version=?1",
+                [ORDINARY_ORG_PARITY_SCHEMA_VERSION],
+            )
+            .unwrap();
+        }
+        assert!(matches!(
+            SchemaV3ParityStore::open(&v1_path, WORKSPACE),
+            Err(StoreError::Unsupported)
+        ));
+
+        // Reserved linked schema 2 and unknown schema 99 are refused.
+        for bad_version in [2_i64, 99_i64] {
+            let bad_path = dir.path().join(format!("bad-{bad_version}.sqlite"));
+            drop(SchemaV3ParityStore::create(&bad_path, WORKSPACE).unwrap());
+            let conn = Connection::open(&bad_path).unwrap();
+            conn.pragma_update(None, "user_version", bad_version)
+                .unwrap();
+            conn.execute("UPDATE store_header SET schema_version=?1", [bad_version])
+                .unwrap();
+            drop(conn);
+            assert!(
+                matches!(
+                    SchemaV3ParityStore::open(&bad_path, WORKSPACE),
+                    Err(StoreError::Unsupported)
+                ),
+                "expected Unsupported for schema version {bad_version}"
+            );
+        }
+
+        // Mismatched user_version vs store_header.schema_version is refused.
+        let mismatch_path = dir.path().join("mismatch.sqlite");
+        drop(SchemaV3ParityStore::create(&mismatch_path, WORKSPACE).unwrap());
+        {
+            let conn = Connection::open(&mismatch_path).unwrap();
+            conn.execute("UPDATE store_header SET schema_version=2", [])
+                .unwrap();
+        }
+        assert!(matches!(
+            SchemaV3ParityStore::open(&mismatch_path, WORKSPACE),
+            Err(StoreError::Unsupported)
+        ));
+    }
+
+    #[test]
+    fn round_trips_legacy_v1_and_v2_records_and_all_managed_worktree_variants_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy_root = dir.path().join("legacy-root");
+        let legacy_state_dir = legacy_root.join("session-state");
+        std::fs::create_dir_all(&legacy_state_dir).unwrap();
+        let legacy_store = Arc::new(OrganizationStore::new(&legacy_root));
+
+        let db_path = dir.path().join("v3.sqlite");
+        let mut store = SchemaV3ParityStore::create(&db_path, WORKSPACE).unwrap();
+
+        // 1. Legacy v1 archived fixture -> promoted to favorited=true, archivedAt=changedAt;
+        //    original file bytes must remain completely untouched.
+        let v1_archived_bytes = serde_json::to_vec(&serde_json::json!({
+            "version": 1,
+            "sessionId": "v1-arch",
+            "createdAt": CREATED,
+            "state": "archived",
+            "revision": 7,
+            "changedAt": CHANGED
+        }))
+        .unwrap();
+        let v1_file = legacy_state_dir.join("v1-arch.json");
+        std::fs::write(&v1_file, &v1_archived_bytes).unwrap();
+        let expected_v1_arch = legacy_store.read("v1-arch", CREATED).unwrap().unwrap();
+        store
+            .insert_session(session_doc("v1-arch", CREATED, "ended"))
+            .unwrap();
+        let imported_v1_arch = store
+            .import_legacy_organization_bytes("v1-arch", CREATED, &v1_archived_bytes)
+            .unwrap();
+        assert_eq!(imported_v1_arch.favorited, true);
+        assert_eq!(imported_v1_arch.archived_at.as_deref(), Some(CHANGED));
+        assert_eq!(imported_v1_arch.restored_at, None);
+        assert_eq!(imported_v1_arch.revision, 7);
+        assert_eq!(std::fs::read(&v1_file).unwrap(), v1_archived_bytes);
+
+        // 2. Legacy v1 closed fixture -> unfavorited, null timestamps.
+        let v1_closed_bytes = serde_json::to_vec(&serde_json::json!({
+            "version": 1,
+            "sessionId": "v1-closed",
+            "createdAt": CREATED,
+            "state": "closed",
+            "revision": 2,
+            "changedAt": CHANGED
+        }))
+        .unwrap();
+        store
+            .insert_session(session_doc("v1-closed", CREATED, "ended"))
+            .unwrap();
+        let imported_v1_closed = store
+            .import_legacy_organization_bytes("v1-closed", CREATED, &v1_closed_bytes)
+            .unwrap();
+        assert_eq!(imported_v1_closed.favorited, false);
+        assert_eq!(imported_v1_closed.archived_at, None);
+        assert_eq!(imported_v1_closed.restored_at, None);
+
+        // 3. Legacy v2 with u64::MAX revision, restoredAt, and complete managed worktree details
+        //    across all 4 ManagedWorktreeCleanupStatus variants.
+        assert_eq!(checked_next_revision(0).unwrap(), 1);
+        assert_eq!(checked_next_revision(u64::MAX - 1).unwrap(), u64::MAX);
+        assert!(matches!(
+            checked_next_revision(u64::MAX),
+            Err(StoreError::Invalid(_))
+        ));
+
+        let variants = [
+            (
+                "wt-active",
+                ManagedWorktreeCleanupStatus::Active,
+                u64::MAX,
+                true,
+                None,
+                Some(RESTORED),
+            ),
+            (
+                "wt-removed",
+                ManagedWorktreeCleanupStatus::Removed,
+                42,
+                false,
+                Some(ARCHIVED),
+                None,
+            ),
+            (
+                "wt-dirty",
+                ManagedWorktreeCleanupStatus::RetainedDirty,
+                99,
+                true,
+                Some(ARCHIVED),
+                None,
+            ),
+            (
+                "wt-failed",
+                ManagedWorktreeCleanupStatus::RemovalFailed,
+                100,
+                false,
+                Some(ARCHIVED),
+                None,
+            ),
+        ];
+        let mut expected_records = Vec::new();
+        for (id, cleanup_status, revision, favorited, archived_at, restored_at) in variants {
+            let state = if archived_at.is_some() {
+                "archived"
+            } else {
+                "closed"
+            };
+            let bytes = serde_json::to_vec(&serde_json::json!({
+                "version": 2,
+                "sessionId": id,
+                "createdAt": CREATED,
+                "state": state,
+                "favorited": favorited,
+                "archivedAt": archived_at,
+                "restoredAt": restored_at,
+                "managedWorktree": {
+                    "root": format!("/work/trees/{id}"),
+                    "commonDir": "/work/repo/.git",
+                    "branch": format!("feat/{id}"),
+                    "baseRef": "main",
+                    "cleanupStatus": cleanup_status,
+                    "cleanupNote": format!("note-{id}"),
+                    "hookNote": "hook-ok",
+                    "managedHookFiles": [
+                        { "relativePath": ".claude/settings.local.json", "sha256": "deadbeef" }
+                    ]
+                },
+                "revision": revision,
+                "changedAt": CHANGED
+            }))
+            .unwrap();
+            let expected = decode_organization_record_bytes(&bytes, id).unwrap();
+            store
+                .insert_session(session_doc(id, CREATED, "ended"))
+                .unwrap();
+            store
+                .import_legacy_organization_bytes(id, CREATED, &bytes)
+                .unwrap();
+            expected_records.push((id, expected));
+        }
+
+        // Reopen database from disk and verify exact round-trip parity with legacy codec.
+        drop(store);
+        let reopened = SchemaV3ParityStore::open(&db_path, WORKSPACE).unwrap();
+        let reread_v1_arch = reopened.read_organization_row("v1-arch", CREATED).unwrap();
+        assert_eq!(
+            reread_v1_arch,
+            OrganizationLookup::Present(OrganizationRecord {
+                version: 2,
+                ..expected_v1_arch
+            })
+        );
+        let reread_v1_closed = reopened
+            .read_organization_row("v1-closed", CREATED)
+            .unwrap();
+        assert_eq!(
+            reread_v1_closed,
+            OrganizationLookup::Present(OrganizationRecord {
+                version: 2,
+                ..imported_v1_closed
+            })
+        );
+        for (id, expected) in expected_records {
+            assert_eq!(
+                reopened.read_organization_row(id, CREATED).unwrap(),
+                OrganizationLookup::Present(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn distinguishes_proven_absence_from_missing_session_and_enforces_revision_0_to_1() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("v3.sqlite");
+        let mut store = SchemaV3ParityStore::create(&db_path, WORKSPACE).unwrap();
+
+        // Missing session -> SessionMissing (not ProvenAbsent).
+        assert_eq!(
+            store.read_organization_row("absent", CREATED).unwrap(),
+            OrganizationLookup::SessionMissing
+        );
+
+        // Existing session without org row -> ProvenAbsent; wrong createdAt -> SessionMissing.
+        store
+            .insert_session(session_doc("fresh", CREATED, "ended"))
+            .unwrap();
+        assert_eq!(
+            store.read_organization_row("fresh", CREATED).unwrap(),
+            OrganizationLookup::ProvenAbsent
+        );
+        assert_eq!(
+            store
+                .read_organization_row("fresh", "2026-01-01T00:00:01Z")
+                .unwrap(),
+            OrganizationLookup::SessionMissing
+        );
+
+        // First creation from proven absence must have revision 1.
+        let bad_rev = OrganizationRecord {
+            version: 2,
+            session_id: "fresh".into(),
+            created_at: CREATED.into(),
+            state: SessionState::Closed,
+            favorited: true,
+            archived_at: None,
+            restored_at: None,
+            managed_worktree: None,
+            revision: 2,
+            changed_at: CHANGED.into(),
+        };
+        assert!(matches!(
+            store.insert_initial_organization_from_absence(&bad_rev),
+            Err(StoreError::Conflict)
+        ));
+
+        let initial = OrganizationRecord {
+            revision: 1,
+            ..bad_rev
+        };
+        store
+            .insert_initial_organization_from_absence(&initial)
+            .unwrap();
+        assert_eq!(
+            store.read_organization_row("fresh", CREATED).unwrap(),
+            OrganizationLookup::Present(initial.clone())
+        );
+
+        // Stale absent expectation fails once the row exists.
+        assert!(matches!(
+            store.insert_initial_organization_from_absence(&initial),
+            Err(StoreError::Conflict)
+        ));
+    }
+
+    #[test]
+    fn rejects_invalid_versions_associations_near_limit_growth_bad_timestamps_and_tampered_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("v3.sqlite");
+        let mut store = SchemaV3ParityStore::create(&db_path, WORKSPACE).unwrap();
+        store
+            .insert_session(session_doc("target", CREATED, "ended"))
+            .unwrap();
+
+        // Unknown JSON version (3), revision 0, state=active, unknown extra field.
+        for bad in [
+            serde_json::json!({
+                "version": 3, "sessionId": "target", "createdAt": CREATED,
+                "state": "closed", "revision": 1, "changedAt": CHANGED
+            }),
+            serde_json::json!({
+                "version": 2, "sessionId": "target", "createdAt": CREATED,
+                "state": "closed", "favorited": false, "archivedAt": null,
+                "restoredAt": null, "managedWorktree": null, "revision": 0, "changedAt": CHANGED
+            }),
+            serde_json::json!({
+                "version": 2, "sessionId": "target", "createdAt": CREATED,
+                "state": "active", "favorited": false, "archivedAt": null,
+                "restoredAt": null, "managedWorktree": null, "revision": 1, "changedAt": CHANGED
+            }),
+            serde_json::json!({
+                "version": 2, "sessionId": "target", "createdAt": CREATED,
+                "state": "closed", "favorited": false, "archivedAt": null,
+                "restoredAt": null, "managedWorktree": null, "revision": 1, "changedAt": CHANGED,
+                "unexpected": true
+            }),
+        ] {
+            let bytes = serde_json::to_vec(&bad).unwrap();
+            assert!(
+                matches!(
+                    store.import_legacy_organization_bytes("target", CREATED, &bytes),
+                    Err(StoreError::Invalid(_))
+                ),
+                "expected Invalid for {bad}"
+            );
+        }
+
+        // Mismatched creation identity (reused session ID) is rejected without attachment.
+        let wrong_creation = serde_json::to_vec(&serde_json::json!({
+            "version": 2, "sessionId": "target", "createdAt": "2025-12-31T00:00:00Z",
+            "state": "archived", "favorited": true, "archivedAt": ARCHIVED,
+            "restoredAt": null, "managedWorktree": null, "revision": 1, "changedAt": CHANGED
+        }))
+        .unwrap();
+        assert!(matches!(
+            store.import_legacy_organization_bytes("target", CREATED, &wrong_creation),
+            Err(StoreError::Conflict)
+        ));
+
+        // Missing session association is rejected.
+        let orphan = serde_json::to_vec(&serde_json::json!({
+            "version": 1, "sessionId": "orphan", "createdAt": CREATED,
+            "state": "closed", "revision": 1, "changedAt": CHANGED
+        }))
+        .unwrap();
+        assert!(matches!(
+            store.import_legacy_organization_bytes("orphan", CREATED, &orphan),
+            Err(StoreError::Conflict)
+        ));
+
+        // Malformed present timestamps (changedAt, archivedAt, restoredAt) are rejected.
+        for bad_ts in [
+            serde_json::json!({
+                "version": 2, "sessionId": "target", "createdAt": CREATED,
+                "state": "closed", "favorited": false, "archivedAt": null,
+                "restoredAt": null, "managedWorktree": null, "revision": 1, "changedAt": "not-a-date"
+            }),
+            serde_json::json!({
+                "version": 2, "sessionId": "target", "createdAt": CREATED,
+                "state": "archived", "favorited": false, "archivedAt": "bad-archive-time",
+                "restoredAt": null, "managedWorktree": null, "revision": 1, "changedAt": CHANGED
+            }),
+            serde_json::json!({
+                "version": 2, "sessionId": "target", "createdAt": CREATED,
+                "state": "closed", "favorited": false, "archivedAt": null,
+                "restoredAt": "bad-restore-time", "managedWorktree": null, "revision": 1, "changedAt": CHANGED
+            }),
+        ] {
+            let bytes = serde_json::to_vec(&bad_ts).unwrap();
+            assert!(
+                matches!(
+                    store.import_legacy_organization_bytes("target", CREATED, &bytes),
+                    Err(StoreError::Invalid(_))
+                ),
+                "expected Invalid timestamp for {bad_ts}"
+            );
+        }
+
+        // Near-limit legacy v2 record (<= 4096 bytes) whose normalized serialization with explicit
+        // default fields (`cleanupNote: null`, `hookNote: null`, `managedHookFiles: []`) exceeds 4096 bytes.
+        let mut pad_len = 3600;
+        let near_limit_bytes = loop {
+            let candidate = serde_json::to_vec(&serde_json::json!({
+                "version": 2,
+                "sessionId": "target",
+                "createdAt": CREATED,
+                "state": "closed",
+                "favorited": false,
+                "archivedAt": null,
+                "restoredAt": null,
+                "managedWorktree": {
+                    "root": format!("/{}", "r".repeat(pad_len)),
+                    "commonDir": "/repo/.git",
+                    "branch": "main",
+                    "baseRef": "main",
+                    "cleanupStatus": "active"
+                },
+                "revision": 1,
+                "changedAt": CHANGED
+            }))
+            .unwrap();
+            let decoded = decode_organization_record_bytes(&candidate, "target").unwrap();
+            let normalized_len = serde_json::to_vec(&serde_json::json!({
+                "version": 2,
+                "sessionId": decoded.session_id,
+                "createdAt": decoded.created_at,
+                "state": decoded.state,
+                "favorited": decoded.favorited,
+                "archivedAt": decoded.archived_at,
+                "restoredAt": decoded.restored_at,
+                "managedWorktree": decoded.managed_worktree,
+                "revision": decoded.revision,
+                "changedAt": decoded.changed_at,
+            }))
+            .unwrap()
+            .len();
+            if candidate.len() as u64 <= MAX_RECORD_BYTES
+                && normalized_len as u64 > MAX_RECORD_BYTES
+            {
+                break candidate;
+            }
+            pad_len += 1;
+            assert!(
+                pad_len < 4096,
+                "failed to construct near-limit growth fixture"
+            );
+        };
+        assert!(near_limit_bytes.len() as u64 <= MAX_RECORD_BYTES);
+        assert!(matches!(
+            store.import_legacy_organization_bytes("target", CREATED, &near_limit_bytes),
+            Err(StoreError::TooLarge)
+        ));
+
+        // Ensure failed imports never inserted a partial row.
+        assert_eq!(
+            store.read_organization_row("target", CREATED).unwrap(),
+            OrganizationLookup::ProvenAbsent
+        );
+
+        // Import one valid row, then tamper with DB directly to prove Corrupt (never ProvenAbsent).
+        let valid = serde_json::to_vec(&serde_json::json!({
+            "version": 2, "sessionId": "target", "createdAt": CREATED,
+            "state": "closed", "favorited": true, "archivedAt": null,
+            "restoredAt": null, "managedWorktree": null, "revision": 1, "changedAt": CHANGED
+        }))
+        .unwrap();
+        store
+            .import_legacy_organization_bytes("target", CREATED, &valid)
+            .unwrap();
+        drop(store);
+
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute(
+                "UPDATE organization SET revision='01' WHERE id='target'",
+                [],
+            )
+            .unwrap();
+        }
+        let reopened = SchemaV3ParityStore::open(&db_path, WORKSPACE).unwrap();
+        assert!(matches!(
+            reopened.read_organization_row("target", CREATED),
+            Err(StoreError::Corrupt)
+        ));
+        drop(reopened);
+
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute(
+                "UPDATE organization SET revision='1', managed_worktree='{\"unknown\":1}' WHERE id='target'",
+                [],
+            )
+            .unwrap();
+        }
+        let reopened = SchemaV3ParityStore::open(&db_path, WORKSPACE).unwrap();
+        assert!(matches!(
+            reopened.read_organization_row("target", CREATED),
+            Err(StoreError::Corrupt)
+        ));
+    }
+
+    #[test]
+    fn managed_worktree_hook_record_fields_are_preserved_losslessly() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("v3-hooks.sqlite");
+        let mut store = SchemaV3ParityStore::create(&db_path, WORKSPACE).unwrap();
+        store
+            .insert_session(session_doc("hooks", CREATED, "ended"))
+            .unwrap();
+        let record = OrganizationRecord {
+            version: 2,
+            session_id: "hooks".into(),
+            created_at: CREATED.into(),
+            state: SessionState::Archived,
+            favorited: true,
+            archived_at: Some(ARCHIVED.into()),
+            restored_at: None,
+            managed_worktree: Some(ManagedWorktreeRecord {
+                root: "/work/trees/hooks".into(),
+                common_dir: "/work/repo/.git".into(),
+                branch: "feat/hooks".into(),
+                base_ref: "main".into(),
+                cleanup_status: ManagedWorktreeCleanupStatus::RetainedDirty,
+                cleanup_note: Some("uncommitted edits".into()),
+                hook_note: Some("2 hooks installed".into()),
+                managed_hook_files: vec![
+                    ManagedHookFileRecord {
+                        relative_path: ".claude/settings.local.json".into(),
+                        sha256: "abc123".into(),
+                    },
+                    ManagedHookFileRecord {
+                        relative_path: ".codex/hooks.json".into(),
+                        sha256: "def456".into(),
+                    },
+                ],
+            }),
+            revision: 1,
+            changed_at: CHANGED.into(),
+        };
+        store
+            .insert_initial_organization_from_absence(&record)
+            .unwrap();
+        drop(store);
+
+        let reopened = SchemaV3ParityStore::open(&db_path, WORKSPACE).unwrap();
+        assert_eq!(
+            reopened.read_organization_row("hooks", CREATED).unwrap(),
+            OrganizationLookup::Present(record)
+        );
+    }
+}
