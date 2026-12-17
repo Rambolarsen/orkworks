@@ -140,9 +140,12 @@ export function projectPagedSessionsList(snapshot: PagedSessionsSnapshot): Paged
   const historyNotice = historyNoticeForSnapshot(snapshot);
   const isLoading = snapshot.source === "connecting" || snapshot.history.status === "loading";
   const isReconnecting = snapshot.source !== "stream";
-  const isPartial = (includeHistory && (snapshot.history.hasEarlier || snapshot.history.hasMore))
+  const isPartial = includeHistory && (
+    snapshot.history.hasEarlier
+    || snapshot.history.hasMore
     || (snapshot.history.status === "unavailable" && visibleRows.length > 0)
-    || (snapshot.source === "rest" && includeHistory && snapshot.history.status !== "ready" && visibleRows.length > 0);
+    || (snapshot.source === "rest" && snapshot.history.status !== "ready" && visibleRows.length > 0)
+  );
   // Never portray loading, invalid-query, or unavailable storage as empty history.
   const isEmpty = !isLoading
     && snapshot.source !== "unavailable"

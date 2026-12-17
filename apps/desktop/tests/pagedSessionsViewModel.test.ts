@@ -205,10 +205,11 @@ test("list view never portrays loading, invalid-query, or unavailable storage as
   assert.equal(restEmpty.isPartial, false);
   assert.equal(restEmpty.isReconnecting, true);
 
-  // Under query.state === "active" with unavailable source, retry-history is false and isReconnecting stays true at 0 rows.
+  // Under query.state === "active" with unavailable source (with or without cached live rows),
+  // isPartial and canRetryHistory stay false while isReconnecting and historyNotice remain active.
   const activeDisconnected = projectPagedSessionsList(baseSnapshot({
     source: "unavailable",
-    live: [],
+    live: [liveRow("live-cached")],
     query: { state: "active" },
     history: {
       rows: [],
@@ -221,6 +222,7 @@ test("list view never portrays loading, invalid-query, or unavailable storage as
   assert.equal(activeDisconnected.isPartial, false);
   assert.equal(activeDisconnected.canRetryHistory, false);
   assert.equal(activeDisconnected.isReconnecting, true);
+  assert.equal(activeDisconnected.historyNotice?.category, "unavailable");
 });
 
 test("selected detail separates recorded facts from current availability and maps all five resume states", () => {
