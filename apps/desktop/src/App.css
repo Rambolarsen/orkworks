@@ -4301,7 +4301,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .new-session-workspace-context { min-width: 0; margin: 0; color: var(--text-muted); font-size: var(--text-xs); overflow-wrap: anywhere; }
 .new-session-tool-usage { flex-shrink: 0; }
 .new-session-tool-usage .ui-button { padding: 0 2px; text-decoration: underline; text-underline-offset: 2px; }
-.new-session-lookup-status { margin: 0; color: var(--text-secondary); font-size: var(--text-sm); }
+.new-session-lookup-status { display: block; margin: 0; color: var(--text-secondary); font-size: var(--text-sm); }
 .new-session-lookup-status:not(:empty) { margin-bottom: var(--space-3); }
 .new-session-phrase { display: inline-block; max-width: 100%; }
 .new-session-choice { position: relative; display: inline-flex; min-width: 0; max-width: 100%; vertical-align: baseline; }
@@ -4343,7 +4343,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .new-session-composer .new-session-footer { padding: 14px 16px; border-top: 1px solid var(--border-subtle); flex-wrap: wrap; justify-content: space-between; gap: 12px; }
 .new-session-launch-error { width: 100%; margin: 0; color: var(--state-error); overflow-wrap: anywhere; }
 .new-session-draft-recovery { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; min-width: 0; padding: 12px 16px; color: var(--text-secondary); border-bottom: 1px solid var(--border-subtle); overflow-wrap: anywhere; }
-.new-session-draft-recovery p { margin: 0; }
+.new-session-draft-recovery p, .new-session-draft-recovery output { margin: 0; }
 .new-session-draft-recovery label { display: flex; align-items: flex-start; gap: 8px; }
 .new-session-recovery-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .new-session-footer .new-session-draft-recovery { width: 100%; padding: 0; border: 0; }
@@ -4488,9 +4488,9 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .new-session-image-list button { justify-self: start; border: 0; color: inherit; background: transparent; text-decoration: underline; cursor: pointer; }
 .new-session-image-list button:is(:disabled, [aria-disabled="true"]) { opacity: .5; cursor: default; }
 .new-session-image-error { color: var(--state-error); width: 100%; overflow-wrap: anywhere; }
-.new-session-image-status { width: 100%; margin: 0; color: var(--text-muted); font-size: var(--text-xs); }
+.new-session-image-status { display: block; width: 100%; margin: 0; color: var(--text-muted); font-size: var(--text-xs); }
 .new-session-image-recovery { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; width: 100%; }
-.new-session-image-recovery p { margin: 0; }
+.new-session-image-recovery p, .new-session-image-recovery output { margin: 0; }
 
 .session-app-menu { position: relative; flex-shrink: 0; }
 .session-app-popover {

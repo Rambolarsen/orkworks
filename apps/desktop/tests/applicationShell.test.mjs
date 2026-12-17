@@ -4354,7 +4354,7 @@ if (process.versions.electron) {
         }
         if (scenario === 'app-creation-draft-selection') {
           const choose = (selector, value) => evaluate(`(() => {const el=document.querySelector(${javascriptLiteral(selector)});el.value=${javascriptLiteral(value)};el.dispatchEvent(new Event('change',{bubbles:true}));})()`);
-          const selectionWarning = '[...document.querySelectorAll("button")].find(button=>["Use tool defaults","Use default effort"].includes(button.textContent))?.closest("[role=status]")';
+          const selectionWarning = '[...document.querySelectorAll("button")].find(button=>["Use tool defaults","Use default effort"].includes(button.textContent))?.closest(".new-session-draft-recovery")';
           const resetButton = selectionWarning + '?.querySelector("button")';
           await waitFor('[...document.querySelector("#nsd-harness").options].some(option=>option.value==="codex")');
           await choose('#nsd-harness','codex');
@@ -4438,7 +4438,7 @@ if (process.versions.electron) {
           assert.equal(await evaluate('document.querySelector(".new-session-confirm").disabled'),true);
           assert.equal(await evaluate('fixture.posts'),1,'unavailable model or effort does not silently launch');
           assert.equal(await evaluate('!!(' + resetButton + ')'),false,'pending lookup must not offer a reset');
-          assert.equal(await evaluate('[...document.querySelectorAll("[role=status]")].some(status=>status.textContent.includes("The recovered model")||status.textContent.includes("The recovered reasoning effort"))'),false);
+          assert.equal(await evaluate('[...document.querySelectorAll("output, [role=status]")].some(status=>status.textContent.includes("The recovered model")||status.textContent.includes("The recovered reasoning effort"))'),false);
           await evaluate('fixture.deferModels=false;fixture.modelResolvers.splice(0).forEach(resolve=>resolve())');
           await waitFor(selectionWarning);
           assert.match(await evaluate(selectionWarning + '.textContent'), /The recovered model “fixture-model” is unavailable/);

@@ -72,8 +72,8 @@ if (process.versions.electron) {
       assert.deepEqual(await evaluate(`(() => {
         const model = document.querySelector("#nsd-model");
         return [model.selectedOptions[0].textContent, model.disabled, !!model.parentElement.querySelector("svg"),
-          document.querySelector("#nsd-model-status").getAttribute("role")];
-      })()`), ['my default model', true, false, 'status']);
+          document.querySelector("#nsd-model-status").tagName];
+      })()`), ['my default model', true, false, 'OUTPUT']);
       await evaluate('document.querySelector(".new-session-confirm").click()');
       await wait('fixture.submitted.length===1');
       assert.equal(await evaluate('fixture.submitted.pop().model'),undefined,'Pending discovery must not submit a stale default');
@@ -345,7 +345,7 @@ if (process.versions.electron) {
       await drag("dragenter", ".new-session-composer");
       const attachmentUsage = 'document.querySelector("#nsd-attachment-usage")';
       assert.equal(await evaluate(attachmentUsage + '?.textContent'), "Up to 8 images · 20 MiB total");
-      assert.equal(await evaluate(attachmentUsage + '.getAttribute("role")'), "status");
+      assert.equal(await evaluate(attachmentUsage + '.tagName'), "OUTPUT");
       assert.match(await evaluate(promptHint), /^A prompt is optional\./);
       const imageBytes = await evaluate('atob(fixture.png).length');
       await evaluate('fixture.drop([fixture.file("drop.png")])');
@@ -411,7 +411,7 @@ if (process.versions.electron) {
       const attach = 'document.querySelector(".new-session-attach")';
       const remove = 'document.querySelector(\'[aria-label="Remove picker.png"]\')';
       await evaluate(attach + '.focus();fixture.delayedDrop()');
-      await wait('typeof fixture.finishRead==="function" && document.querySelector(".new-session-images [role=status]")?.textContent === "Preparing images…"');
+      await wait('typeof fixture.finishRead==="function" && document.querySelector(".new-session-images output")?.textContent === "Preparing images…"');
       assert.equal(await evaluate(attach + '===document.activeElement'), true, "busy preparation retains attachment focus");
       assert.equal(await evaluate(attach + '.getAttribute("aria-disabled")'), "true");
       assert.equal(await evaluate(remove + '.getAttribute("aria-disabled")'), "true");
@@ -481,7 +481,7 @@ if (process.versions.electron) {
       await evaluate('fixture.show();');
       await wait('!!document.querySelector(".new-session-composer")');
       await evaluate('fixture.delayedDrop()');
-      await wait('document.querySelector(".new-session-images [role=status]")?.textContent === "Preparing images…"');
+      await wait('document.querySelector(".new-session-images output")?.textContent === "Preparing images…"');
       await drag("dragenter", ".new-session-composer");
       assert.equal(await evaluate(dropActive), false, "busy ingestion does not advertise a drop target");
       await drag("dragleave", ".new-session-composer");
@@ -514,7 +514,7 @@ if (process.versions.electron) {
       await wait('document.querySelector(".new-session-image-recovery button")?.textContent === "Retry image check"');
       assert.equal(await evaluate('document.querySelector(".new-session-confirm").disabled'), true, 'failed image check disables Start');
       await evaluate('fixture.capabilityMode="hold";const btn=document.querySelector(".new-session-image-recovery button");btn.focus();btn.click()');
-      await wait('document.querySelector(".new-session-image-recovery p")?.textContent === "Checking image support…"');
+      await wait('document.querySelector(".new-session-image-recovery output")?.textContent === "Checking image support…"');
       assert.equal(await evaluate('document.activeElement === document.querySelector(".new-session-image-recovery button")'), true, 'retrying keeps focus on the retry button');
       assert.equal(await evaluate('getComputedStyle(document.querySelector(".new-session-image-recovery button")).opacity'), '0.6', 'aria-disabled retry button dims visually while retrying');
       const retryBgBeforeHover = await evaluate('getComputedStyle(document.querySelector(".new-session-image-recovery button")).backgroundColor');
@@ -546,7 +546,7 @@ if (process.versions.electron) {
       await wait('document.querySelectorAll(".new-session-image-list li").length===1');
       await wait('document.querySelector(".new-session-image-recovery button")?.textContent === "Recheck"');
       assert.equal(await evaluate('document.querySelector(".new-session-confirm").disabled'), true, 'unverified tool disables Start');
-      assert.equal(await evaluate('document.querySelector(".new-session-image-recovery p")?.textContent.includes("Image context is not verified")'), true);
+      assert.equal(await evaluate('document.querySelector(".new-session-image-recovery output")?.textContent.includes("Image context is not verified")'), true);
       await evaluate('fixture.capabilityMode="ok";document.querySelector(".new-session-image-recovery button").click()');
       await wait('!document.querySelector(".new-session-confirm").disabled');
       assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'), 'keep across recheck');

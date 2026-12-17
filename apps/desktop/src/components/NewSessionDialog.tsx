@@ -602,7 +602,7 @@ function renderInterruptedDraftSection({
   return (
     <section data-draft-recovery className="new-session-draft-recovery" aria-label="Recover interrupted draft">
       <p>Recover an interrupted draft for {workspacePath}</p>
-      <p role="status">{recoveryOutcomeMessage[entry.outcome]}</p>
+      <output>{recoveryOutcomeMessage[entry.outcome]}</output>
       <div className="new-session-recovery-actions">
         {replaceRecoveryId === entry.id ? <>
           <span>Replace the current text and selections?</span>
@@ -629,7 +629,7 @@ function renderRestoredOutcomeSection(
     : "I have checked Sessions and want to start again";
   return (
     <section data-draft-outcome className="new-session-draft-recovery" aria-label="Previous start outcome">
-      <p role="status">{recoveryOutcomeMessage[restored.outcome]}</p>
+      <output>{recoveryOutcomeMessage[restored.outcome]}</output>
       {requiresAcknowledgment && <label>
         <input type="checkbox" data-draft-acknowledge checked={acknowledged} disabled={confirmBusy}
           onChange={(event) => onToggleAcknowledge(event.target.checked ? { id: restored.id, outcome: restored.outcome } : null)} />
@@ -650,13 +650,13 @@ function renderRestoredSelectionUnavailableSection(
   const { restoredModelUnavailable, restoredEffortUnavailable } = recoveryState;
   if (selectedCatalog == null || (!restoredModelUnavailable && !restoredEffortUnavailable)) return null;
   return (
-    <section className="new-session-draft-recovery" role="status">
-      <p>{restoredModelUnavailable
+    <section className="new-session-draft-recovery" aria-label="Recovered selection unavailable">
+      <output>{restoredModelUnavailable
         ? <>The recovered model “{draftModel}” is unavailable.{reasoningEffort && <>{" "}Saved reasoning effort: {reasoningEffort}.</>}</>
         : <>The recovered reasoning effort “{reasoningEffort}” is unavailable for “{draftModel}”.</>}
         {" "}{restoredModelUnavailable
           ? "Choose an available model and effort, or use the tool defaults."
-          : "Choose another model or effort, or use the default effort."}</p>
+          : "Choose another model or effort, or use the default effort."}</output>
       <button type="button" className="ui-button ui-button--secondary" disabled={confirmBusy} onClick={onResetDefaults}>
         {restoredModelUnavailable ? "Use tool defaults" : "Use default effort"}
       </button>
@@ -676,10 +676,10 @@ function renderWorktreeRecoveryNotices(
     <>
       {(branchLookup === "failed" || retryingBranches) && (
         <div className="new-session-worktree-recovery">
-          <p className="new-session-worktree-hint" role="status">
+          <output className="new-session-worktree-hint">
             {retryingBranches ? "Checking which branches are available…" : "Couldn’t check which branches are available."}
             {" You can still start in the current workspace."}
-          </p>
+          </output>
           <button
             type="button"
             ref={retryBranchButton}
@@ -739,15 +739,15 @@ function renderImageAttachmentSection({
         <Paperclip size={16} aria-hidden="true" /> Attach images
       </button>
       <span className="new-session-image-hint">Or paste or drop · PNG, JPEG, WebP · {IMAGE_LIMITS.fileMiB} MiB each</span>
-      {imageBusy && <span role="status">Preparing images…</span>}
-      <span id="nsd-attachment-usage" className="new-session-image-hint" role="status">{imageUsage}</span>
+      {imageBusy && <output>Preparing images…</output>}
+      <output id="nsd-attachment-usage" className="new-session-image-hint">{imageUsage}</output>
       {images.length > 0 && <ul className="new-session-image-list" aria-label="Attached images">{images.map((image) => <li key={image.id}>
         <img src={image.previewUrl} alt={image.name} /><span title={image.name}>{image.name}</span>
         <button type="button" aria-label={`Remove ${image.name}`} disabled={confirmBusy} aria-disabled={imageBusy || undefined} onClick={(event) => onRemoveImage(image, event.currentTarget)}>Remove</button>
       </li>)}</ul>}
-      {imageCheckLoading && <p className="new-session-image-status" role="status">Checking image support…</p>}
+      {imageCheckLoading && <output className="new-session-image-status">Checking image support…</output>}
       {showImageRecovery && <div className="new-session-image-recovery">
-        <p role="status">{resolveImageRecoveryMessage(imageCheckRetrying, imageCheckFailed)}</p>
+        <output>{resolveImageRecoveryMessage(imageCheckRetrying, imageCheckFailed)}</output>
         <button
           type="button"
           ref={retryImageButton}
@@ -763,16 +763,25 @@ function renderImageAttachmentSection({
   );
 }
 
-function renderFooterNotices(
-  continuationShellBlocked: boolean,
-  recommendationShellBlocked: boolean,
-  handoverError: string | null | undefined,
-  launchError: string,
-  recoveryUnavailable: boolean,
-  canConfirm: boolean,
-  hasReadyImages: boolean,
-  onConfirmWithoutRecovery: (invoker: HTMLButtonElement) => void,
-) {
+function renderFooterNotices({
+  continuationShellBlocked,
+  recommendationShellBlocked,
+  handoverError,
+  launchError,
+  recoveryUnavailable,
+  canConfirm,
+  hasReadyImages,
+  onConfirmWithoutRecovery,
+}: {
+  continuationShellBlocked: boolean;
+  recommendationShellBlocked: boolean;
+  handoverError: string | null | undefined;
+  launchError: string;
+  recoveryUnavailable: boolean;
+  canConfirm: boolean;
+  hasReadyImages: boolean;
+  onConfirmWithoutRecovery: (invoker: HTMLButtonElement) => void;
+}) {
   const promptHint = hasReadyImages
     ? "Leave the prompt blank to ask the tool to describe the images."
     : "A prompt is optional.";
@@ -783,7 +792,7 @@ function renderFooterNotices(
       {handoverError && <p className="new-session-launch-error" role="alert" data-continuation-handover-error>{handoverError}</p>}
       {launchError && <p className="new-session-launch-error" role="alert">{launchError}</p>}
       {recoveryUnavailable && <div className="new-session-draft-recovery">
-        <p role="status">Draft recovery is unavailable for this attempt. Copy your text before starting, or proceed without recovery.</p>
+        <output>Draft recovery is unavailable for this attempt. Copy your text before starting, or proceed without recovery.</output>
         <button type="button" className="ui-button ui-button--secondary" disabled={!canConfirm} onClick={(event) => onConfirmWithoutRecovery(event.currentTarget)}>Start without recovery</button>
       </div>}
       <span id="nsd-prompt-hint" className="new-session-prompt-hint">
@@ -880,6 +889,7 @@ export default function NewSessionDialog({
   const [recoveryUnavailable, setRecoveryUnavailable] = useState(false);
   const [acknowledgedOutcome, setAcknowledgedOutcome] = useState<AcknowledgedOutcomeState>(null);
   const recoveryState = deriveRecoveryState(recovery, acknowledgedOutcome, reviewRecoveredSelection, draft.model, modelChoice.model, reasoningEffort, selectedEffort);
+  const composerRef = useRef<HTMLElement>(null);
   const promptRef = useRef<HTMLTextAreaElement>(null);
   const cancelButton = useRef<HTMLButtonElement>(null);
   const confirmationGeneration = useRef(0);
@@ -1174,13 +1184,23 @@ export default function NewSessionDialog({
     if (document.activeElement === document.body) promptRef.current?.focus();
   }, [confirmBusy]);
 
-  function handleKeyDown(e: React.KeyboardEvent) {
-    const prompt = promptRef.current;
-    if (isPlainPromptSubmitKey(e, prompt)) { void handleConfirm(prompt!, e); return; }
-    if (e.key === "Escape") {
-      e.preventDefault();
-      e.stopPropagation();
-      handleCancel();
+  useEffect(() => {
+    const composer = composerRef.current;
+    if (!composer) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        handleCancel();
+      }
+    };
+    composer.addEventListener("keydown", onKeyDown);
+    return () => composer.removeEventListener("keydown", onKeyDown);
+  }, [handleCancel]);
+
+  function handlePromptKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
+    if (isPlainPromptSubmitKey(e, e.currentTarget)) {
+      void handleConfirm(e.currentTarget, e);
     }
   }
 
@@ -1226,7 +1246,7 @@ export default function NewSessionDialog({
     && !canStartNewSession(selectable, draft.harnessId, detectedHarnessIds);
 
   return (
-    <section className="new-session-composer" aria-labelledby="new-session-title" onKeyDown={handleKeyDown}
+    <section ref={composerRef} className="new-session-composer" aria-labelledby="new-session-title"
       data-image-drop-active={fileDragDepth > 0 && !confirmBusy && !imageBusy || undefined}
       onDragEnter={(event) => { if (event.dataTransfer.types.includes("Files")) setFileDragDepth((depth) => depth + 1); }}
       onDragLeave={() => setFileDragDepth((depth) => Math.max(0, depth - 1))}
@@ -1263,12 +1283,12 @@ export default function NewSessionDialog({
             })}
           </p>
           {renderWorkspaceContextRow(workspacePath, workspaceDisplayPath, startInWorktree, harnesses, confirmBusy, onOpenUsage)}
-          <p id="nsd-model-status" className="new-session-lookup-status" role="status">
+          <output id="nsd-model-status" className="new-session-lookup-status">
             {modelLookupPending ? "Checking available models…" : ""}
-          </p>
-          <p id="nsd-branch-status" className="new-session-lookup-status" role="status">
+          </output>
+          <output id="nsd-branch-status" className="new-session-lookup-status">
             {branchLookup === "loading" ? "Checking which branches are available… You can still start in the current workspace." : ""}
-          </p>
+          </output>
           <h2 id="new-session-title"><label htmlFor="nsd-prompt">{continuationSeed ? "Continue in fresh session" : "What can I do for you today?"}</label></h2>
           {continuationSeed && (
             <p className="new-session-workspace-context" data-continuation-seed-summary>
@@ -1295,7 +1315,7 @@ export default function NewSessionDialog({
           })}
           {renderRestoredOutcomeSection(recoveryState, confirmBusy, setAcknowledgedOutcome)}
           {showRecoveredToolUnavailable && (
-            <p role="status" className="new-session-draft-recovery">The recovered coding tool is unavailable. Choose an available coding tool before starting.</p>
+            <output className="new-session-draft-recovery">The recovered coding tool is unavailable. Choose an available coding tool before starting.</output>
           )}
           {renderRestoredSelectionUnavailableSection(selectedCatalog, recoveryState, draft.model, reasoningEffort, confirmBusy, handleResetRecoveredDefaults)}
           {renderWorktreeRecoveryNotices(branchLookup, retryingBranches, branchCatalog, confirmBusy, retryBranchButton, handleRetryBranchLookup)}
@@ -1309,6 +1329,7 @@ export default function NewSessionDialog({
               aria-describedby="nsd-prompt-hint"
               value={initialPrompt}
               onChange={(e) => setInitialPrompt(e.target.value)}
+              onKeyDown={handlePromptKeyDown}
               placeholder="Tell me what you’re working on…"
               rows={7}
               disabled={confirmBusy}
@@ -1322,11 +1343,16 @@ export default function NewSessionDialog({
           })}
 
           <footer className="new-session-footer">
-            {renderFooterNotices(
-              continuationShellBlocked, recommendationShellBlocked, handoverValidation?.error, launchError, recoveryUnavailable, canConfirm,
-              images.length > 0 && !imageCheckBlocksStart,
-              (target) => { void handleConfirm(target, undefined, true); },
-            )}
+            {renderFooterNotices({
+              continuationShellBlocked,
+              recommendationShellBlocked,
+              handoverError: handoverValidation?.error,
+              launchError,
+              recoveryUnavailable,
+              canConfirm,
+              hasReadyImages: images.length > 0 && !imageCheckBlocksStart,
+              onConfirmWithoutRecovery: (target) => { void handleConfirm(target, undefined, true); },
+            })}
             <div className="new-session-actions">
               <button type="button" ref={cancelButton} className="new-session-cancel" onClick={handleCancel}>Cancel</button>
               <button
