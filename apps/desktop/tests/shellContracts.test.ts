@@ -176,6 +176,30 @@ test("Settings content surfaces, shared inputs, and shell header controls mainta
   assert.match(source, /\.shell-region-header button:hover:not\(:disabled\):not\(\[aria-disabled="true"\]\)/);
 });
 
+test("Session list, Session detail, and Recommendations panels keep consistent hover, disabled, and token polish", () => {
+  const source = readFileSync(new URL("../src/App.css", import.meta.url), "utf8");
+  const detailButton = source.match(/\.detail-button\s*\{([^}]*)\}/)?.[1] ?? "";
+  const recCard = source.match(/\n\.recommendation-card\s*\{([^}]*)\}/)?.[1] ?? "";
+  const recFix = source.match(/\n\.recommendation-fix\s*\{([^}]*)\}/)?.[1] ?? "";
+
+  assert.match(source, /\.session-row-kill:hover\s*\{[^}]*background:\s*var\(--state-error-bg\)/);
+  assert.match(source, /\.session-row-forget:hover\s*\{[^}]*background:\s*var\(--state-error-bg\)/);
+  assert.ok(
+    detailButton.indexOf("font: inherit;") !== -1
+      && detailButton.indexOf("font-size: var(--text-md);") > detailButton.indexOf("font: inherit;"),
+    ".detail-button must declare font-size after font: inherit shorthand",
+  );
+  assert.match(source, /\.detail-button--primary:hover:not\(:disabled\)/);
+  assert.match(source, /\.detail-button:disabled\s*\{[^}]*cursor:\s*not-allowed/);
+
+  assert.match(recCard, /border-radius:\s*var\(--radius-lg\)/);
+  assert.match(recFix, /color:\s*var\(--secondary-button-foreground\)/);
+  assert.match(source, /\.recommendations-tab--active,\s*\n\.recommendations-tab--active:hover\s*\{/);
+  assert.match(source, /\.recommendations-filter-empty button:hover:not\(:disabled\)/);
+  assert.match(source, /\.recommendations-list-error button:hover:not\(:disabled\)/);
+  assert.match(source, /\.recommendation-expand:disabled/);
+});
+
 test("SessionDetailPanel groups content into situation/actions/facts/provenance zones", () => {
   const source = readFileSync(new URL("../src/components/SessionDetailPanel.tsx", import.meta.url), "utf8");
 
