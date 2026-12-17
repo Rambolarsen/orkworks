@@ -9,6 +9,7 @@ pub(crate) use internal_mutations::InternalMutationResult;
 mod assessment_sources;
 mod deletion_recovery;
 mod detail;
+mod org_parity;
 mod queries;
 #[allow(unused_imports)] // Source-only recovery interface until qualified cutover.
 pub(crate) use deletion_recovery::{
