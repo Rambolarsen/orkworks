@@ -41,6 +41,9 @@ if (process.versions.electron) {
         [".shell-region-header button[data-test='shell-btn-hover']", "hover"],
         [".shell-region-header button[data-test='shell-btn-disabled']", "hover"],
         [".shell-region-header button[data-test='shell-btn-aria-disabled']", "hover"],
+        [".recommendations-tab--active", "hover"],
+        [".recommendation-dismiss:disabled", "hover"],
+        [".recommendation-expand:disabled", "hover"],
       ]) {
         const { nodeId } = await win.webContents.debugger.sendCommand("DOM.querySelector", {
           nodeId: root.nodeId, selector,
@@ -79,6 +82,12 @@ if (process.versions.electron) {
             shellHeaderDisabledState: ["0.55", "not-allowed"],
             shellHeaderAriaDisabledHover: ["rgba(0, 0, 0, 0)", colors.textSecondary, "rgba(0, 0, 0, 0)"],
             shellHeaderAriaDisabledState: ["0.55", "not-allowed"],
+            recommendationFix: [colors.surface2, colors.secondaryLabel, colors.secondaryLabel],
+            recommendationDismissDisabled: [colors.surface2, colors.textPrimary, colors.border],
+            recommendationDismissDisabledState: ["0.65", "wait"],
+            recommendationExpandDisabled: [colors.surface2, colors.textPrimary, colors.border],
+            recommendationExpandDisabledState: ["0.5", "not-allowed"],
+            recommendationsActiveTabHover: [colors.surfaceActive, colors.textPrimary, colors.accent],
             healthy: colors.ok,
             off: colors.surface3,
             warning: colors.attention,
@@ -92,6 +101,7 @@ if (process.versions.electron) {
           assert.ok(contrasts.settingsCardText >= 4.5, context + " Settings card primary text contrast");
           assert.ok(contrasts.settingsCardSecondary >= 4.5, context + " Settings card secondary text contrast");
           assert.ok(contrasts.shellHeaderHover >= 4.5, context + " hovered shell header button contrast");
+          assert.ok(contrasts.recommendationFix >= 4.5, context + " Fix with AI button contrast");
           assert.deepEqual(states, {
             inputLabel: "Retention days",
             ghostName: "Dismiss",
@@ -186,7 +196,7 @@ if (process.versions.electron) {
                   ),
                   secondaryHover: probeColor("color-mix(in srgb, var(--text-primary) 5%, var(--surface-3))"),
                   ...Object.fromEntries(Object.entries({
-                    focus: "accent-focus", accentBg: "accent-bg", onAccent: "text-on-accent",
+                    focus: "accent-focus", accent: "accent", accentBg: "accent-bg", onAccent: "text-on-accent",
                     accentStrong: "accent-strong", surface0: "surface-0", surface2: "surface-2",
                     surface3: "surface-3", surfaceActive: "surface-active", textPrimary: "text-primary",
                     textSecondary: "text-secondary", textMuted: "text-muted", border: "border-default", ok: "state-ok",
@@ -226,6 +236,18 @@ if (process.versions.electron) {
                     style(".shell-region-header button[data-test='shell-btn-aria-disabled']").opacity,
                     style(".shell-region-header button[data-test='shell-btn-aria-disabled']").cursor,
                   ],
+                  recommendationFix: paint(".recommendation-fix"),
+                  recommendationDismissDisabled: paint(".recommendation-dismiss:disabled"),
+                  recommendationDismissDisabledState: [
+                    style(".recommendation-dismiss:disabled").opacity,
+                    style(".recommendation-dismiss:disabled").cursor,
+                  ],
+                  recommendationExpandDisabled: paint(".recommendation-expand:disabled"),
+                  recommendationExpandDisabledState: [
+                    style(".recommendation-expand:disabled").opacity,
+                    style(".recommendation-expand:disabled").cursor,
+                  ],
+                  recommendationsActiveTabHover: paint(".recommendations-tab--active"),
                   healthy: style(".ui-toggle--healthy").backgroundColor,
                   off: style(".ui-toggle--off").backgroundColor,
                   warning: style(".ui-toggle--needs-you").backgroundColor,
@@ -239,6 +261,7 @@ if (process.versions.electron) {
                   settingsCardText: contrast(style(".provider-card").backgroundColor, color("text-primary")),
                   settingsCardSecondary: contrast(style(".hotkey-list").backgroundColor, color("text-secondary")),
                   shellHeaderHover: contrast(...paint(".shell-region-header button[data-test='shell-btn-hover']").slice(0, 2)),
+                  recommendationFix: contrast(...paint(".recommendation-fix").slice(0, 2)),
                 },
                 states: {
                   inputLabel: document.querySelector(".ui-input").labels[0].textContent,
@@ -271,6 +294,16 @@ if (process.versions.electron) {
                 <button type="button" data-test="shell-btn-hover">Refresh</button>
                 <button type="button" data-test="shell-btn-disabled" disabled>Disabled</button>
                 <button type="button" data-test="shell-btn-aria-disabled" aria-disabled="true">Aria disabled</button>
+              </div>
+              <div className="recommendations-panel">
+                <div className="recommendations-tabs">
+                  <button type="button" className="recommendations-tab recommendations-tab--active">Analysis</button>
+                </div>
+                <article className="recommendation-card">
+                  <button type="button" className="recommendation-fix">Fix with AI</button>
+                  <button type="button" className="recommendation-dismiss" disabled>Dismiss</button>
+                  <button type="button" className="recommendation-expand" disabled>Details</button>
+                </article>
               </div>
               <Button variant="ghost" ariaLabel="Dismiss">×</Button>
               <Button disabled>Unavailable</Button>

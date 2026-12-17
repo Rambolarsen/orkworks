@@ -2226,28 +2226,44 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 
 .session-row-kill {
   border: none;
+  border-radius: var(--radius-sm);
   background: none;
   color: var(--text-faint);
   font-size: var(--text-xl);
   line-height: 1;
   cursor: pointer;
   padding: 0 2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
 }
 
-.session-row-kill:hover { color: var(--state-error); }
+.session-row-kill:hover {
+  color: var(--state-error);
+  background: var(--state-error-bg);
+}
 
 .session-row-forget {
   border: none;
+  border-radius: var(--radius-sm);
   background: none;
   color: var(--text-faint);
   line-height: 1;
   cursor: pointer;
   padding: 0 2px;
-  display: flex;
+  display: inline-flex;
   align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
 }
 
-.session-row-forget:hover { color: var(--state-error); }
+.session-row-forget:hover {
+  color: var(--state-error);
+  background: var(--state-error-bg);
+}
 
 /* Destructive controls surface on intent only — hover or keyboard focus —
    so the resting list stays calm. opacity (not visibility/display) keeps
@@ -2662,11 +2678,17 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   flex: 1;
   border-radius: var(--radius-md);
   padding: var(--space-3) var(--space-4);
-  font-size: var(--text-md);
   font: inherit;
+  font-size: var(--text-md);
+  font-weight: var(--weight-medium);
   cursor: pointer;
   transition: var(--transition-control);
   text-align: center;
+}
+
+.detail-button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .detail-button--primary {
@@ -2675,7 +2697,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   color: var(--text-on-accent);
 }
 
-.detail-button--primary:hover { background: var(--accent-bg-hover); }
+.detail-button--primary:hover:not(:disabled) { background: var(--accent-bg-hover); }
 
 .detail-resume-note {
   font-size: var(--text-xs);
@@ -3591,6 +3613,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   border: 0; padding: 0; background: transparent; color: var(--accent-strong); font: inherit;
   text-decoration: underline; cursor: pointer;
 }
+.brain-readiness-link:hover { color: var(--accent); }
 .brain-readiness-delta { margin: var(--space-1) 0 0; font-size: var(--text-sm); font-weight: var(--weight-medium); color: var(--text-secondary); }
 .brain-readiness-summary { margin: var(--space-1) 0 0; font-size: var(--text-sm); color: var(--text-muted); line-height: var(--leading-normal); }
 .brain-readiness-toggles { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
@@ -3665,7 +3688,8 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   background: var(--surface-2); color: var(--text-muted); font: inherit; font-size: var(--text-sm); cursor: pointer;
 }
 .recommendations-tab:hover { background: var(--surface-3); color: var(--text-primary); }
-.recommendations-tab--active {
+.recommendations-tab--active,
+.recommendations-tab--active:hover {
   background: var(--surface-active); border-color: var(--accent); color: var(--text-primary); font-weight: var(--weight-medium);
 }
 .recommendations-list-error {
@@ -3676,6 +3700,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   border: 1px solid var(--border-default); border-radius: var(--radius-sm); padding: var(--space-1) var(--space-3);
   color: var(--text-primary); background: var(--surface-2); font: inherit; cursor: pointer;
 }
+.recommendations-list-error button:hover:not(:disabled) { background: var(--surface-active); }
 .recommendation-menu { position: relative; font-size: var(--text-md); }
 .recommendation-menu > summary {
   display: flex; align-items: center; justify-content: center; min-height: 36px; padding: var(--space-2) var(--space-3);
@@ -3720,11 +3745,12 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   border: 1px solid var(--border-default); border-radius: var(--radius-sm); padding: var(--space-1) var(--space-3);
   color: var(--text-primary); background: var(--surface-2); font: inherit; cursor: pointer;
 }
-.recommendations-panel-header button:hover:not(:disabled), .recommendation-sessions button:hover:not(:disabled), .recommendation-evidence-row button:hover:not(:disabled), .recommendation-dismiss:hover:not(:disabled), .recommendation-fix:hover:not(:disabled) { background: var(--surface-active); }
+.recommendations-panel-header button:hover:not(:disabled), .recommendations-filter-empty button:hover:not(:disabled), .recommendation-sessions button:hover:not(:disabled), .recommendation-evidence-row button:hover:not(:disabled), .recommendation-dismiss:hover:not(:disabled), .recommendation-fix:hover:not(:disabled) { background: var(--surface-active); }
 .recommendation-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
-.recommendation-fix { border-color: var(--accent-strong); color: var(--accent-strong); }
-.recommendation-fix:disabled { cursor: not-allowed; opacity: .5; }
-.recommendation-card { margin-bottom: var(--space-3); padding: var(--space-3) var(--space-4); border: 1px solid var(--border-default); border-radius: var(--radius-md); background: var(--surface-2); overflow-wrap: anywhere; }
+.recommendation-fix { border-color: var(--secondary-button-foreground); color: var(--secondary-button-foreground); }
+.recommendation-fix:disabled, .recommendation-expand:disabled, .recommendation-sessions button:disabled, .recommendation-evidence-row button:disabled { cursor: not-allowed; opacity: .5; }
+.recommendation-card { margin-bottom: var(--space-3); padding: var(--space-3) var(--space-4); border: 1px solid var(--border-default); border-radius: var(--radius-lg); background: var(--surface-2); overflow-wrap: anywhere; }
+.recommendation-card:hover { border-color: color-mix(in srgb, var(--text-muted) 45%, var(--border-default)); }
 .recommendation-card-heading { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; flex: 1 1 200px; }
 .recommendation-card-badges { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); }
 .recommendation-card-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); margin-top: var(--space-1); font-size: var(--text-xs); color: var(--text-muted); }
@@ -3742,7 +3768,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .recommendation-card .recommendation-benefit--expanded { display: block; }
 .recommendation-card .recommendation-card-warning { margin-top: var(--space-2); color: var(--state-warn); }
 .recommendation-expand { border: 1px solid var(--border-default); border-radius: var(--radius-sm); padding: var(--space-1) var(--space-3); color: var(--text-primary); background: var(--surface-2); font: inherit; font-size: var(--text-sm); cursor: pointer; }
-.recommendation-expand:hover { background: var(--surface-active); }
+.recommendation-expand:hover:not(:disabled) { background: var(--surface-active); }
 
 .recommendation-status-row { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; margin-top: var(--space-2); font-size: 0.75rem; }
 .recommendation-status { padding: 0.15rem 0.4rem; border-radius: var(--radius-sm); background: var(--surface-3); color: var(--text-muted); text-transform: capitalize; }
