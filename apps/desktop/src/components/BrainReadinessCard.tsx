@@ -10,6 +10,7 @@ import {
   formatRelativeTime,
   formatScoreDelta,
   orderSnapshotsNewestFirst,
+  type BreakdownLinkedRecommendation,
 } from "../recommendationsPresentation.ts";
 
 export default function BrainReadinessCard({
@@ -24,6 +25,8 @@ export default function BrainReadinessCard({
   nowMs,
   selectedSnapshotId,
   onSelectSnapshot,
+  linkedRecommendationsByConcept,
+  onOpenRecommendation,
   onCreateRecommendationFromNextStep,
   onRetry,
 }: Readonly<{
@@ -38,6 +41,8 @@ export default function BrainReadinessCard({
   nowMs: number;
   selectedSnapshotId: string | null;
   onSelectSnapshot: (id: string | null) => void;
+  linkedRecommendationsByConcept?: ReadonlyMap<string, readonly BreakdownLinkedRecommendation[]>;
+  onOpenRecommendation?: (id: string) => void;
   onCreateRecommendationFromNextStep?: (snapshotId: string, conceptId: string) => void;
   onRetry: () => void;
 }>) {
@@ -211,6 +216,7 @@ export default function BrainReadinessCard({
               const maturityLabel = rating && rating.maturity !== null
                 ? `${rating.maturity} / 4`
                 : "Unassessed";
+              const linkedRecs = linkedRecommendationsByConcept?.get(conceptId) ?? [];
               return (
                 <li key={conceptId} className="brain-breakdown-item">
                   <div className="brain-breakdown-row">
@@ -242,6 +248,30 @@ export default function BrainReadinessCard({
                             : "Create recommendation"}
                         </button>
                       )}
+                    </div>
+                  )}
+                  {linkedRecs.length > 0 && onOpenRecommendation && (
+                    <div
+                      className="brain-breakdown-links"
+                      aria-label={`Active recommendations for ${formatConceptLabel(conceptId)}`}
+                    >
+                      <span className="brain-breakdown-links-label">Active:</span>
+                      {linkedRecs.map((rec) => {
+                        const inProgress = rec.status !== "proposed";
+                        return (
+                          <button
+                            key={rec.id}
+                            type="button"
+                            className={`brain-breakdown-rec-link${inProgress ? " brain-breakdown-rec-link--in-progress" : ""}`}
+                            aria-label={`Open recommendation: ${rec.title}${inProgress ? " (in progress)" : ""}`}
+                            title={`Open in Analysis: ${rec.title}`}
+                            onClick={() => onOpenRecommendation(rec.id)}
+                          >
+                            <span className="brain-breakdown-rec-title">{rec.title}</span>
+                            {inProgress && <span className="brain-breakdown-rec-status">In progress</span>}
+                          </button>
+                        );
+                      })}
                     </div>
                   )}
                   {rating && rating.evidencePaths.length > 0 && (

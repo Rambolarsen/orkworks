@@ -1723,3 +1723,105 @@ test("Breakdown next-step action runs focused Brain analysis, opens new recommen
   assert.match(noopNotice, /Already linked in README\.md\./);
   assert.equal(nodes(noopTree).filter((n) => n.props?.role === "alert").length, 0);
 });
+
+test("Breakdown rows show read-only links to active Brain recommendations and jump to them in Analysis", async (t) => {
+  const proposedRec = makeBrainRecommendation({
+    id: "rec-verify-1",
+    title: "Add deterministic verification script",
+    status: "proposed",
+    brainAnalysis: {
+      snapshotId: "snap-latest",
+      gitHead: "abcdef1234567890",
+      conceptIds: ["verification", "change-safety"],
+      verificationHint: "Run bash scripts/verify-repo.sh",
+    },
+  });
+  const inProgressRec = makeBrainRecommendation({
+    id: "rec-safety-2",
+    title: "Enforce branch protection checks",
+    status: "executing",
+    dedupeKey: "brain:v2:change-safety:enforce-branch-protection",
+    brainAnalysis: {
+      snapshotId: "snap-older",
+      gitHead: "abcdef1234567890",
+      conceptIds: ["change-safety"],
+      verificationHint: null,
+    },
+  });
+  const historyRec = makeBrainRecommendation({
+    id: "rec-done-observability",
+    title: "Completed observability card",
+    status: "completed",
+    dedupeKey: "brain:v2:observability:completed",
+    brainAnalysis: {
+      snapshotId: "snap-latest",
+      gitHead: "abcdef1234567890",
+      conceptIds: ["observability"],
+      verificationHint: null,
+    },
+  });
+
+  const view = await mountPanel(t, {
+    toReview: [proposedRec, makeObservationRecommendation()],
+    inProgress: [inProgressRec],
+    history: [historyRec],
+  });
+
+  // Switch to Observations tab first to confirm clicking a Breakdown link brings us back to Analysis.
+  const obsTab = nodes(view.render()).find((n) => n.props?.role === "tab" && text(n).startsWith("Observations"));
+  assert.ok(obsTab);
+  obsTab.props.onClick();
+
+  const breakdownToggle = nodes(view.render()).find((n) => n.type === "button" && text(n).trim() === "Breakdown");
+  assert.ok(breakdownToggle);
+  breakdownToggle.props.onClick();
+
+  const items = nodes(view.render()).filter((n) => n.props?.className === "brain-breakdown-item");
+  const verificationItem = items.find((n) => text(n).includes("Verification"));
+  const safetyItem = items.find((n) => text(n).includes("Change safety"));
+  const observabilityItem = items.find((n) => text(n).includes("Observability"));
+  assert.ok(verificationItem && safetyItem && observabilityItem);
+
+  const verificationLinks = nodes(verificationItem).filter(
+    (n) => n.type === "button" && n.props?.className?.includes("brain-breakdown-rec-link"),
+  );
+  assert.equal(verificationLinks.length, 1);
+  assert.match(text(verificationLinks[0]), /Add deterministic verification script/);
+  assert.equal(
+    verificationLinks[0].props["aria-label"],
+    "Open recommendation: Add deterministic verification script",
+  );
+
+  // Create recommendation action still coexists alongside active links.
+  assert.ok(
+    nodes(verificationItem).find((n) => n.type === "button" && text(n).trim() === "Create recommendation"),
+    "Create recommendation button must remain available alongside active recommendation links",
+  );
+
+  const safetyLinks = nodes(safetyItem).filter(
+    (n) => n.type === "button" && n.props?.className?.includes("brain-breakdown-rec-link"),
+  );
+  assert.equal(safetyLinks.length, 2, "multi-concept and in-progress cards should both appear under Change safety");
+  const inProgressLink = safetyLinks.find((n) => text(n).includes("Enforce branch protection checks"));
+  assert.ok(inProgressLink);
+  assert.match(text(inProgressLink), /In progress/);
+  assert.equal(
+    inProgressLink.props["aria-label"],
+    "Open recommendation: Enforce branch protection checks (in progress)",
+  );
+
+  const observabilityLinks = nodes(observabilityItem).filter(
+    (n) => n.type === "button" && n.props?.className?.includes("brain-breakdown-rec-link"),
+  );
+  assert.equal(observabilityLinks.length, 0, "terminal history cards must not appear as active Breakdown links");
+
+  // Clicking a linked recommendation opens it in Analysis without triggering inference.
+  inProgressLink.props.onClick();
+  await view.settle();
+
+  assert.deepEqual(view.calls.openedRecommendations, ["rec-safety-2"]);
+  assert.equal(view.calls.runBrainAnalysis.length, 0);
+  assert.equal(view.calls.focusBrainAnalysis.length, 0);
+  const analysisTab = nodes(view.render()).find((n) => n.props?.role === "tab" && text(n).startsWith("Analysis"));
+  assert.equal(analysisTab.props["aria-selected"], true);
+});

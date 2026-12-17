@@ -12,6 +12,7 @@ import {
   formatScoreDelta,
   historyBadgeCount,
   inProgressMessage,
+  indexActiveRecommendationsByConcept,
   mergeUniqueById,
   orderSnapshotsNewestFirst,
   resolveFocusedRecommendation,
@@ -132,4 +133,57 @@ test("card flags flag unsupported intents and rich evidence", () => {
   assert.equal(cardFlags({ ...base, rollupMemberIds: ["x"] } as never, "fix", 1).hasRichEvidence, true);
   assert.equal(cardFlags({ ...base, repositoryEvidence: [{ path: "p" }] } as never, "fix", 1).hasRichEvidence, false);
   assert.equal(cardFlags({ ...base, repositoryEvidence: [{ excerpt: "e" }] } as never, "fix", 1).hasRichEvidence, true);
+});
+
+test("indexActiveRecommendationsByConcept indexes only active recommendations with canonical structured conceptIds", () => {
+  const indexed = indexActiveRecommendationsByConcept([
+    {
+      id: "rec-1",
+      title: "Add verify script",
+      status: "proposed",
+      brainAnalysis: { conceptIds: ["verification", "change-safety", "verification", "not-canonical"] },
+    },
+    {
+      id: "rec-2",
+      title: "Tighten branch checks",
+      status: "executing",
+      brainAnalysis: { conceptIds: ["change-safety"] },
+    },
+    {
+      id: "rec-accepted",
+      title: "Fix README Compose link",
+      status: "accepted",
+      brainAnalysis: { conceptIds: ["context-discovery"] },
+    },
+    {
+      id: "rec-done",
+      title: "Completed verification item",
+      status: "completed",
+      brainAnalysis: { conceptIds: ["verification"] },
+    },
+    {
+      id: "rec-dismissed",
+      title: "Dismissed observability item",
+      status: "dismissed",
+      brainAnalysis: { conceptIds: ["observability"] },
+    },
+    {
+      id: "rec-obs",
+      title: "Verification friction from Peon",
+      status: "proposed",
+    },
+  ] as never);
+
+  assert.deepEqual(indexed.get("verification"), [
+    { id: "rec-1", title: "Add verify script", status: "proposed" },
+  ]);
+  assert.deepEqual(indexed.get("change-safety"), [
+    { id: "rec-1", title: "Add verify script", status: "proposed" },
+    { id: "rec-2", title: "Tighten branch checks", status: "executing" },
+  ]);
+  assert.deepEqual(indexed.get("context-discovery"), [
+    { id: "rec-accepted", title: "Fix README Compose link", status: "accepted" },
+  ]);
+  assert.equal(indexed.has("observability"), false);
+  assert.equal(indexed.has("not-canonical"), false);
 });

@@ -21,6 +21,7 @@ import {
   ACTIVE_STATUSES,
   emptyTabMessage,
   historyBadgeCount as computeHistoryBadgeCount,
+  indexActiveRecommendationsByConcept,
   mergeUniqueById,
   resolveFocusedRecommendation,
   tabForOrigin,
@@ -599,6 +600,20 @@ function RecommendationsPanel({
     [activeRecommendations, focusedRecommendationId],
   );
 
+  const linkedRecommendationsByConcept = useMemo(
+    () => (listLoaded && !listError ? indexActiveRecommendationsByConcept(analysisItems) : new Map()),
+    [listLoaded, listError, analysisItems],
+  );
+
+  const handleOpenLinkedRecommendation = useCallback((id: string) => {
+    setActiveTab("analysis");
+    if (onOpenRecommendationRef.current) {
+      onOpenRecommendationRef.current(id);
+    } else {
+      setLocalExpandedId(id);
+    }
+  }, []);
+
   const observationItems = useMemo(
     () => activeRecommendations.filter((item) => recommendationOrigin(item.dedupeKey) === "observations"),
     [activeRecommendations],
@@ -730,6 +745,8 @@ function RecommendationsPanel({
             nowMs={nowMs}
             selectedSnapshotId={selectedSnapshotId}
             onSelectSnapshot={setSelectedSnapshotId}
+            linkedRecommendationsByConcept={linkedRecommendationsByConcept}
+            onOpenRecommendation={handleOpenLinkedRecommendation}
             onCreateRecommendationFromNextStep={(snapshotId, conceptId) =>
               void handleCreateRecommendationFromNextStep(snapshotId, conceptId)}
             onRetry={() => void refreshBrainStatus(false)}
