@@ -19,7 +19,8 @@ if (process.versions.electron) {
     let exitCode = 0;
     try {
       await win.loadFile(process.env.ORKWORKS_ARCHIVE_FIXTURE);
-      await wait('window.fixture?.ready');
+      await wait('window.fixture?.ready && innerWidth > 0 && innerHeight > 0');
+      await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
       const filter = async value => {
         await evaluate(`(()=>{const s=document.querySelector('select');s.value=${javascriptLiteral(value)};s.dispatchEvent(new Event('change',{bubbles:true}))})()`);
       };
@@ -67,6 +68,16 @@ if (process.versions.electron) {
           assert.equal(await tab(false), 'Session state', 'Tab lands on the state filter when the invoker and list are gone');
           await wait('!document.querySelector("[role=menu]")');
           assert.deepEqual(await evaluate('fixture.calls'), [], 'Tab never activates the highlighted menu item');
+        } else if (scenario === 'menu-resize') {
+          await more('closed');
+          assert.equal(await evaluate('document.activeElement.textContent'), 'Archive');
+          await evaluate('window.dispatchEvent(new Event("resize"))');
+          await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+          assert.equal(await evaluate('Boolean(document.querySelector("[role=menu]"))'), true, 'no-op resize must not dismiss the menu');
+          assert.equal(await evaluate('document.activeElement.textContent'), 'Archive', 'no-op resize must preserve menu focus');
+          win.setContentSize(520, 680);
+          await wait('!document.querySelector("[role=menu]")');
+          assert.equal(await evaluate('document.activeElement.classList.contains("session-row-more")'), true, 'real resize dismisses menu and restores invoker focus');
         } else if (scenario === 'row-clock') {
           const age = id => `document.querySelector('[data-session-id="${id}"] .session-row-time').textContent`;
           await wait('document.querySelector("[data-session-id=live] .session-row-time")');
@@ -244,7 +255,11 @@ if (process.versions.electron) {
       await evaluate('fixture.selectLive()');
       await more('closed');
       assert.equal(await evaluate('fixture.selections.length'),0,'More does not select or acknowledge');
-      assert.equal(await evaluate('document.activeElement.textContent'),'Archive');
+      assert.equal(
+        await evaluate('document.activeElement.textContent'),
+        'Archive',
+        JSON.stringify(await evaluate('({ tag: document.activeElement?.tagName, className: document.activeElement?.className, menuOpen: Boolean(document.querySelector("[role=menu]")), innerWidth, innerHeight })')),
+      );
       assert.deepEqual(await menuLabels(), ['Archive', 'Favorite', 'Delete…']);
       for (const [key, label] of [
         ['ArrowUp', 'Delete…'],
@@ -325,7 +340,7 @@ if (process.versions.electron) {
   const { join } = await import('node:path');
   const { spawnSync } = await import('node:child_process');
   const require = createRequire(import.meta.url);
-  for (const scenario of ['', 'menu-tab', 'row-rendering', 'row-clock', 'row-selection', 'close-feedback', 'close-feedback-error', 'close-feedback-generation', 'delete-copy', 'delete-favorited-copy', 'restore-warning', 'archived-attention', 'favorites-filter', 'auto-archive-warning', 'generation-menu', 'generation-pending']) test('archive UI '+(scenario || 'workflow'), async () => {
+  for (const scenario of ['', 'menu-tab', 'menu-resize', 'row-rendering', 'row-clock', 'row-selection', 'close-feedback', 'close-feedback-error', 'close-feedback-generation', 'delete-copy', 'delete-favorited-copy', 'restore-warning', 'archived-attention', 'favorites-filter', 'auto-archive-warning', 'generation-menu', 'generation-pending']) test('archive UI '+(scenario || 'workflow'), async () => {
     const directory = mkdtempSync(join(tmpdir(), 'orkworks-archive-'));
     try {
       const { build } = await import('esbuild');

@@ -39,7 +39,12 @@ export default function TerminalContextMenu({
     const outside = (event: PointerEvent) => {
       if (!element.contains(event.target as Node)) onDismiss();
     };
-    const dismiss = () => onDismiss();
+    const initialWidth = window.innerWidth;
+    const initialHeight = window.innerHeight;
+    const dismiss = () => {
+      if (window.innerWidth === initialWidth && window.innerHeight === initialHeight) return;
+      onDismiss();
+    };
     document.addEventListener("pointerdown", outside, true);
     window.addEventListener("resize", dismiss);
     return () => {
