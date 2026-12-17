@@ -62,7 +62,7 @@ if (process.versions.electron) {
         for (const mode of ["dark", "light"]) {
           await evaluate(`fixture.apply(${JSON.stringify(palette)}, ${JSON.stringify(mode)})`);
           const actual = await evaluate(`fixture.sample(${JSON.stringify(outlineSelectors)})`);
-          const { colors, outlines, controls, contrasts, states, appearance } = actual;
+          const { colors, outlines, controls, contrasts, states, appearance, toastRackTop } = actual;
           const context = palette + " " + mode;
           assert.deepEqual(appearance, [palette, mode], context + " applied appearance");
           for (const [selector, outline] of Object.entries(outlines)) {
@@ -99,6 +99,12 @@ if (process.versions.electron) {
             reviewStepActiveHover: [colors.surfaceActive, colors.textPrimary, colors.textPrimary],
             reviewDisabledHover: ["rgba(0, 0, 0, 0)", colors.textSecondary, "rgba(0, 0, 0, 0)"],
             reviewDisabledState: ["0.55", "not-allowed"],
+            recommendationImpact: [
+              [colors.errorBg, colors.error],
+              [colors.warnBg, colors.warn],
+              [colors.okBg, colors.ok],
+            ],
+            recommendationOriginMarginLeft: "0px",
             healthy: colors.ok,
             off: colors.surface3,
             warning: colors.attention,
@@ -114,6 +120,7 @@ if (process.versions.electron) {
           assert.ok(contrasts.shellHeaderHover >= 4.5, context + " hovered shell header button contrast");
           assert.ok(contrasts.recommendationFix >= 4.5, context + " Fix with AI button contrast");
           assert.ok(contrasts.titlebarSettings >= 4.5, context + " titlebar Settings button contrast");
+          assert.ok(toastRackTop >= 50, context + " toast rack clears the 38px titlebar");
           assert.deepEqual(states, {
             inputLabel: "Retention days",
             ghostName: "Dismiss",
@@ -212,7 +219,8 @@ if (process.versions.electron) {
                     accentStrong: "accent-strong", surface0: "surface-0", surface2: "surface-2",
                     surface3: "surface-3", surfaceActive: "surface-active", textPrimary: "text-primary",
                     textSecondary: "text-secondary", textMuted: "text-muted", border: "border-default", ok: "state-ok",
-                    attention: "attention-needs-you", error: "state-error",
+                    okBg: "state-ok-bg", warn: "state-warn", warnBg: "state-warn-bg",
+                    attention: "attention-needs-you", error: "state-error", errorBg: "state-error-bg",
                   }).map(([name, token]) => [name, color(token)])),
                 },
                 outlines: Object.fromEntries(selectors.map(selector => {
@@ -273,6 +281,12 @@ if (process.versions.electron) {
                     style(".review-actions button[data-test='review-btn-disabled']").opacity,
                     style(".review-actions button[data-test='review-btn-disabled']").cursor,
                   ],
+                  recommendationImpact: [
+                    paint(".recommendation-impact--high").slice(0, 2),
+                    paint(".recommendation-impact--medium").slice(0, 2),
+                    paint(".recommendation-impact--low").slice(0, 2),
+                  ],
+                  recommendationOriginMarginLeft: style(".recommendation-origin").marginLeft,
                   healthy: style(".ui-toggle--healthy").backgroundColor,
                   off: style(".ui-toggle--off").backgroundColor,
                   warning: style(".ui-toggle--needs-you").backgroundColor,
@@ -303,6 +317,7 @@ if (process.versions.electron) {
                   unselectedTabIndex: document.querySelector(".ui-segmented-option:not(.ui-segmented-option--active)").tabIndex,
                   radioGroupName: document.querySelector("[role=radiogroup]").getAttribute("aria-label"),
                 },
+                toastRackTop: Number.parseFloat(style(".toast-rack").top),
               }),
             };
             createRoot(document.getElementById("root")).render(<>
@@ -326,11 +341,16 @@ if (process.versions.electron) {
                   <button type="button" className="recommendations-tab recommendations-tab--active">Analysis</button>
                 </div>
                 <article className="recommendation-card">
+                  <span className="recommendation-origin recommendation-origin--analysis">Analysis</span>
+                  <span className="recommendation-impact recommendation-impact--high">High impact</span>
+                  <span className="recommendation-impact recommendation-impact--medium">Medium impact</span>
+                  <span className="recommendation-impact recommendation-impact--low">Low impact</span>
                   <button type="button" className="recommendation-fix">Fix with AI</button>
                   <button type="button" className="recommendation-dismiss" disabled>Dismiss</button>
                   <button type="button" className="recommendation-expand" disabled>Details</button>
                 </article>
               </div>
+              <div className="toast-rack" />
               <button type="button" className="titlebar-settings-button">Settings</button>
               <div className="git-changes">
                 <button type="button" data-test="git-btn-disabled" disabled>Refresh</button>

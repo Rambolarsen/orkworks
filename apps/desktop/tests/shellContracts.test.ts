@@ -226,6 +226,24 @@ test("Titlebar, Toast, ReviewPanel, and GitChangesPanel maintain consistent toke
   assert.match(source, /\.review-actions \.review-step-switcher button\[aria-pressed="true"\],\s*\.review-actions \.review-step-switcher button\[aria-pressed="true"\]:hover/);
 });
 
+test("recommendation badges match semantic tones without hanging margins and toast rack clears titlebar", () => {
+  const source = readFileSync(new URL("../src/App.css", import.meta.url), "utf8");
+  const impactHigh = source.match(/\.recommendation-impact--high\s*\{([^}]*)\}/)?.[1] ?? "";
+  const impactMedium = source.match(/\.recommendation-impact--medium\s*\{([^}]*)\}/)?.[1] ?? "";
+  const impactLow = source.match(/\.recommendation-impact--low\s*\{([^}]*)\}/)?.[1] ?? "";
+  const origin = source.match(/\.recommendation-origin\s*\{([^}]*)\}/)?.[1] ?? "";
+  const toastRack = source.match(/\.toast-rack\s*\{([^}]*)\}/)?.[1] ?? "";
+
+  assert.match(impactHigh, /color:\s*var\(--state-error\)/);
+  assert.match(impactHigh, /background:\s*var\(--state-error-bg\)/);
+  assert.match(impactMedium, /color:\s*var\(--state-warn\)/);
+  assert.match(impactMedium, /background:\s*var\(--state-warn-bg\)/);
+  assert.match(impactLow, /color:\s*var\(--state-ok\)/);
+  assert.match(impactLow, /background:\s*var\(--state-ok-bg\)/);
+  assert.doesNotMatch(origin, /margin-left:/);
+  assert.match(toastRack, /top:\s*calc\(var\(--titlebar-height\) \+ var\(--space-3\)\)/);
+});
+
 test("SessionDetailPanel groups content into situation/actions/facts/provenance zones", () => {
   const source = readFileSync(new URL("../src/components/SessionDetailPanel.tsx", import.meta.url), "utf8");
 
