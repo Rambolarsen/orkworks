@@ -23,6 +23,47 @@ export const CANONICAL_CONCEPT_IDS = [
 
 export const TERMINAL_STATUSES = new Set(["completed", "dismissed", "superseded", "expired"]);
 export const ACTIVE_STATUSES = new Set(["proposed", "accepted", "executing"]);
+const CANONICAL_CONCEPT_SET = new Set<string>(CANONICAL_CONCEPT_IDS);
+
+export interface BreakdownLinkedRecommendation {
+  id: string;
+  title: string;
+  status: "proposed" | "accepted" | "executing";
+}
+
+export function indexActiveRecommendationsByConcept(
+  recommendations: readonly WorkflowRecommendation[],
+): ReadonlyMap<string, BreakdownLinkedRecommendation[]> {
+  const indexed = new Map<string, BreakdownLinkedRecommendation[]>();
+  const seenPerConcept = new Map<string, Set<string>>();
+  for (const recommendation of recommendations) {
+    if (!ACTIVE_STATUSES.has(recommendation.status)) continue;
+    const conceptIds = recommendation.brainAnalysis?.conceptIds;
+    if (!conceptIds || conceptIds.length === 0) continue;
+    const entry: BreakdownLinkedRecommendation = {
+      id: recommendation.id,
+      title: recommendation.title,
+      status: recommendation.status as BreakdownLinkedRecommendation["status"],
+    };
+    for (const conceptId of conceptIds) {
+      if (!CANONICAL_CONCEPT_SET.has(conceptId)) continue;
+      let seen = seenPerConcept.get(conceptId);
+      if (!seen) {
+        seen = new Set<string>();
+        seenPerConcept.set(conceptId, seen);
+      }
+      if (seen.has(recommendation.id)) continue;
+      seen.add(recommendation.id);
+      let list = indexed.get(conceptId);
+      if (!list) {
+        list = [];
+        indexed.set(conceptId, list);
+      }
+      list.push(entry);
+    }
+  }
+  return indexed;
+}
 
 export const ORIGIN_BADGE_LABELS: Record<RecommendationOrigin, string> = {
   analysis: "Analysis",
