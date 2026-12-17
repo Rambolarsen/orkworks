@@ -1,6 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { filterSessionsForList, jumpCandidates, rememberJumpSelection, SESSION_LIST_FILTER_LABELS } from "../src/sessionJump.ts";
+import {
+  filterSessionsForList,
+  jumpCandidates,
+  orderedAllLoadedSessions,
+  rememberJumpSelection,
+  SESSION_LIST_FILTER_LABELS,
+} from "../src/sessionJump.ts";
 import { buildActionsOverview } from "../src/actionsOverview.ts";
 import type { SessionInfo } from "../src/api.ts";
 
@@ -85,4 +91,49 @@ test("Dirty worktrees filter isolates retained_dirty and removal_failed managed 
   ];
   assert.equal(SESSION_LIST_FILTER_LABELS.dirty_worktrees, "Dirty worktrees");
   assert.deepEqual(filterSessionsForList(mixed, "dirty_worktrees").map(s => s.id), ["dirty-closed", "failed-archived"]);
+});
+
+test("orderedAllLoadedSessions includes active, closed, and archived sessions without sidebar filter lock", () => {
+  const ordered = orderedAllLoadedSessions(sessions);
+  assert.deepEqual(new Set(ordered.map(s => s.id)), new Set(["a", "b", "c"]));
+  assert.equal(ordered.length, 3);
+});
+
+test("jumpCandidates matches coding tool display name, attention, lifecycle, and dirty-worktree status without inventing missing fields", () => {
+  const harnesses = [
+    { id: "claude", name: "Claude Code" },
+    { id: "codex", name: "Codex" },
+  ];
+  const row = (id: string, fields: Partial<SessionInfo> = {}): SessionInfo => ({
+    id, label: id, status: "running", lifecycle: "alive", sessionState: "active",
+    cwd: "/repo", created_at: "2026-12-11T00:00:00Z", ...fields,
+  });
+  const baseWorktree = { root: "/wt", branch: "feat", baseBranch: "main", workspaceId: "ws" };
+  const mixed = [
+    row("waiting-claude", { harness: "claude", attention: "needs_you", attentionReason: "approval" }),
+    row("dirty-codex", {
+      harness: "codex",
+      lifecycle: "dead",
+      sessionState: "closed",
+      terminalOutcome: "neutral",
+      managedWorktree: { ...baseWorktree, cleanupStatus: "retained_dirty" },
+    }),
+    row("archived-failed", {
+      harness: "codex",
+      lifecycle: "dead",
+      sessionState: "archived",
+      terminalOutcome: "error",
+      managedWorktree: { ...baseWorktree, cleanupStatus: "removal_failed" },
+    }),
+    { id: "bare", label: "Bare session", cwd: "/repo", created_at: "2026-12-11T00:00:00Z" } as SessionInfo,
+  ];
+
+  const ids = (q: string) => jumpCandidates(mixed, q, [], harnesses).map(s => s.id);
+  assert.deepEqual(ids("claude code"), ["waiting-claude"]);
+  assert.deepEqual(ids("approval"), ["waiting-claude"]);
+  assert.deepEqual(ids("codex dirty"), ["dirty-codex"]);
+  assert.deepEqual(ids("closed"), ["dirty-codex"]);
+  assert.deepEqual(ids("archived"), ["archived-failed"]);
+  assert.deepEqual(ids("cleanup failed"), ["archived-failed"]);
+  assert.deepEqual(ids("unknown"), []);
 });

@@ -1,5 +1,7 @@
 import type { SessionInfo } from "./api.ts";
+import { attentionRowLabel, liveAttentionReason } from "./labels.ts";
 import { groupSessionList } from "./sessionGroups.ts";
+import { harnessDisplayName, sessionCodingTool } from "./sessionProviderContext.ts";
 import { isHistoricalSession } from "./sessionRuntimeState.ts";
 import { needsAttention, sessionAttentionStatus } from "./sessionSort.ts";
 
@@ -32,6 +34,10 @@ export function orderedSessionsForList(sessions: SessionInfo[], filter: SessionL
   return groupSessionList(filterSessionsForList(sessions, filter), now).flatMap(group => group.items);
 }
 
+export function orderedAllLoadedSessions(sessions: SessionInfo[], now = new Date()): SessionInfo[] {
+  return groupSessionList(sessions, now).flatMap(group => group.items);
+}
+
 export function sessionJumpLocation(session: SessionInfo) {
   const roots = [session.managedWorktree?.root, session.worktreeBinding?.root];
   const names = roots.map(root => root?.split(/[\\/]/).pop());
@@ -41,7 +47,49 @@ export function sessionJumpLocation(session: SessionInfo) {
   };
 }
 
-export function jumpCandidates(visible: SessionInfo[], query: string, recentIds: string[]): SessionInfo[] {
+export interface SessionJumpStatusMetadata {
+  codingTool: string | undefined;
+  lifecycleBadge: "Archived" | "Closed" | null;
+  attentionLabel: string;
+  searchableAttention: string | undefined;
+  worktreeBadge: "Dirty worktree" | "Worktree cleanup failed" | null;
+}
+
+export function sessionJumpStatusMetadata(
+  session: SessionInfo,
+  harnesses: readonly { id: string; name: string }[] = [],
+): SessionJumpStatusMetadata {
+  const codingTool = harnessDisplayName(harnesses, sessionCodingTool(session));
+  const historical = isHistoricalSession(session) || session.sessionState === "closed";
+  const lifecycleBadge = session.sessionState === "archived"
+    ? "Archived"
+    : historical
+      ? "Closed"
+      : null;
+  const rawStatus = historical ? session.terminalOutcome ?? "neutral" : sessionAttentionStatus(session);
+  const hasKnownStatus = rawStatus !== "unknown" && rawStatus !== "neutral";
+  const attentionLabel = attentionRowLabel(
+    rawStatus,
+    historical ? undefined : liveAttentionReason(session, rawStatus),
+  );
+  const searchableAttention = hasKnownStatus && attentionLabel && attentionLabel !== "Unknown"
+    ? attentionLabel
+    : undefined;
+  const cleanupStatus = session.managedWorktree?.cleanupStatus;
+  const worktreeBadge = cleanupStatus === "retained_dirty"
+    ? "Dirty worktree"
+    : cleanupStatus === "removal_failed"
+      ? "Worktree cleanup failed"
+      : null;
+  return { codingTool, lifecycleBadge, attentionLabel, searchableAttention, worktreeBadge };
+}
+
+export function jumpCandidates(
+  visible: SessionInfo[],
+  query: string,
+  recentIds: string[],
+  harnesses: readonly { id: string; name: string }[] = [],
+): SessionInfo[] {
   const byId = new Map(visible.map(session => [session.id, session]));
   const ordered = [...recentIds.map(id => byId.get(id)).filter((session): session is SessionInfo => !!session),
     ...visible.filter(session => !recentIds.includes(session.id))];
@@ -50,7 +98,16 @@ export function jumpCandidates(visible: SessionInfo[], query: string, recentIds:
   const terms = normalizedQuery.split(/\s+/);
   return ordered.filter(session => {
     const { branch, worktrees } = sessionJumpLocation(session);
-    const fields = [session.label, branch, ...worktrees].map(value => value?.toLocaleLowerCase());
+    const { codingTool, lifecycleBadge, searchableAttention, worktreeBadge } = sessionJumpStatusMetadata(session, harnesses);
+    const fields = [
+      session.label,
+      branch,
+      ...worktrees,
+      codingTool,
+      lifecycleBadge,
+      searchableAttention,
+      worktreeBadge,
+    ].map(value => value?.toLocaleLowerCase());
     return terms.every(term => fields.some(field => field?.includes(term)));
   });
 }

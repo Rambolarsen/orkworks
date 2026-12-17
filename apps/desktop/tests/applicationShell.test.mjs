@@ -1096,7 +1096,7 @@ if (process.versions.electron) {
         await evaluate('window.orkworks.platform = "darwin"');
         await evaluate(`document.querySelector(${JSON.stringify(opener)}).focus();document.querySelector(${JSON.stringify(opener)}).click()`);
         await waitFor('document.activeElement?.getAttribute("aria-label")==="Search sessions"');
-        assert.match(await evaluate('document.querySelector(".session-jump-scope")?.textContent ?? ""'), /All unarchived/);
+        assert.match(await evaluate('document.querySelector(".session-jump-scope")?.textContent ?? ""'), /All loaded sessions/);
         const shortcutLabel = 'document.querySelector(".session-jump-shortcut kbd [aria-hidden=true]")?.textContent';
         const shortcutSpoken = 'document.querySelector(".session-jump-shortcut kbd .sr-only")?.textContent';
         const openerTitle = 'document.querySelector(' + JSON.stringify(opener) + ').title';
@@ -1118,8 +1118,8 @@ if (process.versions.electron) {
         assert.ok(await evaluate('(() => { const hint = document.querySelector("#session-jump-scope > span"); return hint.getBoundingClientRect().height <= parseFloat(getComputedStyle(hint).lineHeight) + 1; })()'),
           'the search scope hint fits on one line at 200% zoom');
         const searchScope = await evaluate('document.getElementById(document.activeElement.getAttribute("aria-describedby"))?.textContent');
-        assert.match(searchScope, /Loaded sessions in this view/);
-        assert.match(searchScope, /Change State in Sessions to search archives/);
+        assert.match(searchScope, /All loaded sessions/);
+        assert.match(searchScope, /All workspace states/);
         const headerBounds = () => evaluate(`(() => {
           const dialog = document.querySelector(".session-jump-dialog");
           const title = dialog.querySelector("#session-jump-title").getBoundingClientRect();
@@ -1154,7 +1154,7 @@ if (process.versions.electron) {
         })()`);
         assert.ok(narrowPlaceholder.width <= narrowPlaceholder.available,
           'the complete search placeholder fits inside the narrow field at 200% zoom');
-        assert.equal(narrowPlaceholder.text, 'Title, branch, or worktree');
+        assert.equal(narrowPlaceholder.text, 'Title, branch, tool, or status');
         await captureReplay('jump-picker-narrow');
         await evaluate(`fixture.setSessionOverrides({ coding: {
           branch: "feature/refresh-workspace-history-after-identity-change",
@@ -1228,7 +1228,7 @@ if (process.versions.electron) {
           input.dispatchEvent(new Event("input", {bubbles:true})); })()`);
         await query("no-such-session");
         await waitFor('document.querySelector(".session-jump-empty")?.textContent.includes("No matching sessions")');
-        assert.match(await evaluate('document.querySelector(".session-jump-empty").textContent'), /All unarchived/);
+        assert.match(await evaluate('document.querySelector(".session-jump-empty").textContent'), /in this workspace/);
         assert.equal(await evaluate('document.activeElement.hasAttribute("aria-activedescendant")'), false);
         await key('Enter');
         assert.equal(await evaluate('fixture.selections'), 0);
@@ -1275,14 +1275,17 @@ if (process.versions.electron) {
         await waitFor('!document.querySelector(".session-jump-dialog")');
         await evaluate('document.querySelector("[data-session-id=coding]").click()');
         await waitFor('fixture.activeSessionId==="coding"');
-        await evaluate('fixture.setSessionOverrides({other:{lifecycle:"dead",sessionState:"closed"}})');
+        await evaluate('fixture.setSessionOverrides({other:{lifecycle:"dead",sessionState:"archived",harness:"codex",managedWorktree:{root:"/tmp/dirty-wt",branch:"feat",baseBranch:"main",workspaceId:"ws",cleanupStatus:"retained_dirty"}}})');
         await evaluate(`document.querySelector(${JSON.stringify(opener)}).click()`);
         await waitFor('document.querySelector(".session-jump-dialog")');
-        await key('ArrowDown');
+        assert.match(await evaluate('document.querySelector("#session-jump-other")?.textContent ?? ""'), /Archived/);
+        assert.match(await evaluate('document.querySelector("#session-jump-other")?.textContent ?? ""'), /Dirty worktree/);
+        await query("archived codex dirty");
+        await waitFor('document.querySelectorAll("#session-jump-results [role=option]").length===1 && document.querySelector("#session-jump-other")?.getAttribute("aria-selected")==="true"');
         await key('Enter');
         await waitFor('fixture.activeSessionId==="other" && !document.querySelector(".session-jump-dialog")');
         assert.equal(await evaluate('fixture.selections'), 3);
-        assert.deepEqual(await evaluate('fixture.resumed'), [], 'jumping to a closed session does not resume it');
+        assert.deepEqual(await evaluate('fixture.resumed'), [], 'jumping to an archived session does not resume it');
         await evaluate(`document.querySelector(${JSON.stringify(opener)}).click()`);
         await waitFor('document.querySelector(".session-jump-dialog")');
         assert.equal(await evaluate('document.querySelector("#session-jump-other")?.getAttribute("aria-selected")'), 'true', 'recent selection is first');
@@ -1321,14 +1324,15 @@ if (process.versions.electron) {
         await evaluate('(()=>{const select=document.querySelector(".session-state-filter select");select.value="archived";select.dispatchEvent(new Event("change",{bubbles:true}))})()');
         await evaluate(`document.querySelector(${JSON.stringify(opener)}).click()`);
         await waitFor('document.querySelector(".session-jump-dialog")');
-        assert.match(await evaluate('document.querySelector(".session-jump-scope")?.textContent ?? ""'), /Archived/);
+        assert.match(await evaluate('document.querySelector(".session-jump-scope")?.textContent ?? ""'), /All loaded sessions/);
         assert.match(await evaluate('document.querySelector(".session-jump-shortcut")?.textContent ?? ""'), /Shortcut not set/);
-        assert.match(await evaluate('document.querySelector(".session-jump-empty")?.textContent ?? ""'), /No sessions.*Archived/);
+        assert.equal(await evaluate('document.querySelectorAll("#session-jump-results [role=option]").length'), 2, 'sidebar filter does not hide sessions from Jump to Session');
+        assert.match(await evaluate('document.querySelector("#session-jump-other")?.textContent ?? ""'), /Closed/);
         await evaluate('fixture.setSessionOverrides({other:{lifecycle:"alive",sessionState:"archived",terminalOutcome:"error",attention:"needs_you",attentionReason:"approval"}})');
-        await waitFor('!!document.querySelector("#session-jump-other")');
+        await waitFor('document.querySelector("#session-jump-other")?.textContent.includes("Archived")');
         assert.match(await evaluate('document.querySelector("#session-jump-other").textContent'), /Archived.*Error/);
         assert.doesNotMatch(await evaluate('document.querySelector("#session-jump-other").textContent'), /Needs approval/);
-        assert.equal(await evaluate('document.querySelectorAll("#session-jump-results [role=option]").length'), 1);
+        assert.equal(await evaluate('document.querySelectorAll("#session-jump-results [role=option]").length'), 2);
         await evaluate('fixture.advanceWorkspace()');
         await waitFor('!document.querySelector(".session-jump-dialog")');
         assert.deepEqual(await evaluate('fixture.errors'), []);
@@ -5721,8 +5725,8 @@ if (process.versions.electron) {
           assert.deepEqual(await counts(), allCounts.slice(1), 'counts describe shown rows, never missing history');
           assert.equal(await evaluate('fixture.activeSessionId'), 'coding');
           await click('jump-to-session');
-          await waitFor('document.querySelectorAll("#session-jump-results [role=option]").length===4');
-          assert.equal(await evaluate('!!document.querySelector("#session-jump-coding")'), false);
+          await waitFor('document.querySelectorAll("#session-jump-results [role=option]").length===6');
+          assert.equal(await evaluate('!!document.querySelector("#session-jump-coding")'), true, 'Jump to Session searches all loaded sessions regardless of sidebar filter');
           await evaluate('fixture.command("terminal")');
           await waitFor('!document.querySelector(".session-jump-dialog")');
           await evaluate('fixture.setSessionSourceStatus("ready");fixture.setPreferences(old=>({...old,sessionsWidth:200}))');
@@ -5782,9 +5786,9 @@ if (process.versions.electron) {
           assert.equal(await evaluate('document.activeElement.getAttribute("aria-label")'), 'Session state');
           assert.equal(await evaluate('!!document.querySelector("[data-shell-region=terminal]")'), true);
           await click('jump-to-session');
-          await waitFor('document.querySelectorAll("#session-jump-results [role=option]").length===3');
-          assert.match(await evaluate('document.querySelector(".session-jump-scope").textContent'), /Needs attention/);
-          assert.deepEqual(await evaluate('[...document.querySelectorAll("#session-jump-results [role=option]")].map(row=>row.id)'), ['session-jump-other','session-jump-extra-0','session-jump-extra-1']);
+          await waitFor('document.querySelectorAll("#session-jump-results [role=option]").length>=4');
+          assert.match(await evaluate('document.querySelector(".session-jump-scope").textContent'), /All loaded sessions/);
+          assert.equal(await evaluate('!!document.querySelector("#session-jump-coding") && !!document.querySelector("#session-jump-other") && !!document.querySelector("#session-jump-extra-0") && !!document.querySelector("#session-jump-extra-1")'), true);
           await evaluate('fixture.command("terminal")');
           await waitFor('!document.querySelector(".session-jump-dialog") && fixture.runtime()?.terminal.textarea===document.activeElement');
           await evaluate('document.getElementById("sessions-list").focus()');
