@@ -269,20 +269,7 @@ A Podman/OCI toolchain container lets you build, type-check, and test OrkWorks w
 
 Requires only Podman (or Docker) — no host Node/Rust install. Substitute `docker compose` for `podman compose` if you use Docker.
 
-```bash
-# Build the toolchain image
-podman compose build
-
-# Install deps, type-check, and run the frontend test suite
-podman compose run --rm dev bash -lc "cd apps/desktop && pnpm install"
-podman compose run --rm dev bash -lc "cd apps/desktop && npx tsc --noEmit"
-podman compose run --rm dev bash -lc "cd apps/desktop && node --experimental-strip-types --test tests/*.test.ts tests/*.test.mjs"
-
-# Build, lint, and test the Rust sidecar
-podman compose run --rm dev cargo build   --manifest-path crates/orkworksd/Cargo.toml
-podman compose run --rm dev cargo clippy  --manifest-path crates/orkworksd/Cargo.toml
-podman compose run --rm dev cargo test    --manifest-path crates/orkworksd/Cargo.toml
-```
+Follow the maintained, CI-tested Compose setup and smoke sequence in [Containerized development environment](docs/agents/project-context.md#containerized-development-environment-optional) (validated on hosted Linux Docker by `.github/workflows/compose-dev-smoke.yml`, alongside broader optional Rust checks).
 
 `apps/desktop/node_modules` and `crates/orkworksd/target` live in **named volumes**, never bind-mounted from the host — Electron and native deps are platform-specific, so host and container caches must stay separate. Removing the volumes (`podman compose down -v`) forces a clean reinstall/rebuild.
 

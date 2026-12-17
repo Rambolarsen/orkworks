@@ -317,7 +317,7 @@ provider it fails with `looking up compose provider failed`. Install
 `podman-compose` (for example, with `brew install podman-compose`) or configure
 Podman to use `docker-compose`.
 
-The [Compose dev smoke workflow](https://github.com/Rambolarsen/orkworks/blob/main/.github/workflows/compose-dev-smoke.yml)
+**CI-tested smoke sequence (hosted Linux Docker):** The [Compose dev smoke workflow](https://github.com/Rambolarsen/orkworks/blob/main/.github/workflows/compose-dev-smoke.yml)
 runs on hosted Linux Docker once a week, on manual dispatch, and when a pull
 request changes the Compose setup. Each run creates its own Compose project
 with fresh named volumes. Run the same sequence from the repository root with
@@ -337,7 +337,7 @@ Run the full desktop suite in the native development environment. The rendered
 Electron replay fixture uses a dedicated image with Xvfb.
 [Headless replay instructions](headless-replay.md)
 
-For broader Rust checks, reuse the project volumes after installation.
+**Broader optional checks (not run by the Linux Docker smoke job):** For broader Rust checks, reuse the project volumes after installation.
 
 ```bash
 podman compose run --rm dev cargo build  --manifest-path crates/orkworksd/Cargo.toml
