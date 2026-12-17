@@ -632,7 +632,7 @@ export function readSettingsWithMigration(userDataPath: string): SettingsLoad {
       );
       return {
         settings,
-        migrated: migrated.migrated || !jsonValuesEqual(settings, record),
+        migrated: migrated.migrated || !jsonValuesEqual(settings, recordWithAdditiveOptionalHotkeys(record)),
         source,
       };
     } catch {
@@ -794,6 +794,30 @@ function migrateRawProviderSettings(value: unknown): { value: unknown; migrated:
     value: { ...root, providers: { ...nextProviderSettings, providers } },
     migrated: true,
   };
+}
+
+const ADDITIVE_OPTIONAL_HOTKEY_KEYS = [
+  "openReview",
+  "openChanges",
+  "toggleActionsPanel",
+  "nextAction",
+  "jumpToNextAttentionSession",
+] as const;
+
+function recordWithAdditiveOptionalHotkeys(record: Record<string, unknown>): Record<string, unknown> {
+  const rawHotkeys = record.hotkeys;
+  if (!rawHotkeys || typeof rawHotkeys !== "object" || Array.isArray(rawHotkeys)) {
+    return record;
+  }
+  const hotkeysRecord = rawHotkeys as Record<string, unknown>;
+  let patchedHotkeys: Record<string, unknown> | null = null;
+  for (const key of ADDITIVE_OPTIONAL_HOTKEY_KEYS) {
+    if (!Object.hasOwn(hotkeysRecord, key)) {
+      patchedHotkeys ??= { ...hotkeysRecord };
+      patchedHotkeys[key] = null;
+    }
+  }
+  return patchedHotkeys ? { ...record, hotkeys: patchedHotkeys } : record;
 }
 
 function jsonValuesEqual(left: unknown, right: unknown): boolean {

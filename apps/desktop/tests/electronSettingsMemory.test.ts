@@ -1277,12 +1277,14 @@ test("new optional triage and view shortcuts default to unset, preserve existing
     assert.equal(DEFAULT_HOTKEYS[action], null);
   }
 
-  // Upgrade from a settings file lacking the 5 new keys preserves all existing chords intact.
+  // Upgrade from a canonical pre-PR settings.json lacking the 5 new keys preserves all existing chords
+  // intact WITHOUT marking the file migrated or triggering Peon settings recovery.
   const dir = mkdtempSync(join(tmpdir(), "orkworks-settings-upgrade-"));
   try {
-    writeFileSync(settingsPath(dir), JSON.stringify({
-      version: 1,
+    writeSettings(dir, {
+      ...DEFAULT_SETTINGS,
       hotkeys: {
+        ...DEFAULT_HOTKEYS,
         newSession: "CmdOrCtrl+Alt+N",
         toggleSessionsPanel: "CmdOrCtrl+Alt+S",
         toggleDetailPanel: "CmdOrCtrl+Alt+D",
@@ -1291,13 +1293,28 @@ test("new optional triage and view shortcuts default to unset, preserve existing
         resetLayout: null,
         jumpToSession: "CmdOrCtrl+P",
       },
-    }));
-    const loaded = readSettings(dir);
-    assert.equal(loaded.hotkeys.newSession, "CmdOrCtrl+Alt+N");
-    assert.equal(loaded.hotkeys.jumpToSession, "CmdOrCtrl+P");
+    });
+    const preUpgrade = JSON.parse(readFileSync(settingsPath(dir), "utf8"));
     for (const action of addedOptional) {
-      assert.equal(loaded.hotkeys[action], null);
+      delete preUpgrade.hotkeys[action];
     }
+    writeFileSync(settingsPath(dir), `${JSON.stringify(preUpgrade, null, 2)}\n`);
+
+    const load = readSettingsWithMigration(dir);
+    assert.equal(load.source, "primary");
+    assert.equal(load.migrated, false, "absent default-null optional shortcuts must not trigger settings migration");
+    assert.equal(createSettingsRecovery(dir).pending(), false, "absent default-null optional shortcuts must not trigger Peon recovery");
+    assert.equal(load.settings.hotkeys.newSession, "CmdOrCtrl+Alt+N");
+    assert.equal(load.settings.hotkeys.jumpToSession, "CmdOrCtrl+P");
+    for (const action of addedOptional) {
+      assert.equal(load.settings.hotkeys[action], null);
+    }
+
+    // Conversely, a malformed value present on one of the new keys still triggers migration/recovery.
+    preUpgrade.hotkeys.openReview = "NotValidKey";
+    writeFileSync(settingsPath(dir), `${JSON.stringify(preUpgrade, null, 2)}\n`);
+    assert.equal(readSettingsWithMigration(dir).migrated, true);
+    assert.equal(createSettingsRecovery(dir).pending(), true);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

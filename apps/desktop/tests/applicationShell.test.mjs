@@ -558,17 +558,42 @@ if (process.versions.electron) {
         await evaluate('fixture.menu({ action: "jump-to-next-attention-session" })');
         await waitFor(selected('needs-sess'));
 
+        // 5b. Pressing Jump to next attention session while Jump to Session picker is open closes the picker and jumps.
+        await evaluate('fixture.menu({ action: "jump-to-session" })');
+        await waitFor('document.querySelector(".session-jump-dialog")');
+        await evaluate('fixture.menu({ action: "jump-to-next-attention-session" })');
+        await waitFor('!document.querySelector(".session-jump-dialog")');
+        await waitFor(selected('blocked-sess'));
+
+        // 5c. Blocking modals (e.g. Settings) suppress all 5 navigation/triage shortcuts.
+        await evaluate('document.querySelector("[data-shell-settings]").click()');
+        await waitFor('document.querySelector(".settings-nav")');
+        await evaluate('fixture.menu({ action: "jump-to-next-attention-session" }); fixture.menu({ action: "focus", panelId: "actions" }); fixture.menu({ action: "focus", panelId: "changes" }); fixture.menu({ action: "focus", panelId: "review" }); fixture.menu({ action: "focus", panelId: "next-action" });');
+        await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+        assert.equal(await evaluate(selected('blocked-sess')), true, 'blocking modal suppresses jump-to-next-attention-session');
+        assert.equal(await evaluate('!!document.querySelector(".actions-overview")'), false, 'blocking modal suppresses Actions/Next action');
+        assert.equal(await evaluate('!!document.querySelector("[data-shell-region=review]")'), false, 'blocking modal suppresses Review');
+        await evaluate('document.querySelector("[aria-label=\\"Close settings\\"]").click()');
+        await waitFor('!document.querySelector(".settings-nav")');
+
         // 6. When no live session needs attention, emit brief status notice without switching sessions;
-        //    and Changes shortcut is a no-op when the selected session has no repoRoot/branch.
-        await evaluate('fixture.sessionList=fixture.sessionList.map(s=>({...s,attention:"working",repoRoot:null,branch:null}));fixture.lifecycle({state:"ready",workspace:{path:"/tmp/test",workspaceIdentity:"/tmp/test",lastActiveSessionId:"created",activeHarnessIds:["generic-shell"]},historyDiagnostic:null})');
+        //    Changes is a no-op without repoRoot/branch or when worktree is removed; Review is a no-op without an openable plan.
+        await evaluate('fixture.sessionList=fixture.sessionList.map(s=>({...s,attention:"working",hasOpenablePlan:false,repoRoot:null,branch:null}));fixture.lifecycle({state:"ready",workspace:{path:"/tmp/test",workspaceIdentity:"/tmp/test",lastActiveSessionId:"created",activeHarnessIds:["generic-shell"]},historyDiagnostic:null})');
         await waitFor(selected('created'));
         await evaluate('fixture.menu({ action: "jump-to-next-attention-session" })');
         await waitFor('document.querySelector(".toast")?.textContent.includes("No live sessions need attention.")');
         assert.equal(await evaluate(selected('created')), true);
 
-        await evaluate('fixture.menu({ action: "focus", panelId: "changes" })');
+        await evaluate('fixture.menu({ action: "focus", panelId: "changes" }); fixture.menu({ action: "focus", panelId: "review" })');
         await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
         assert.equal(await evaluate('!!document.querySelector("main [data-shell-region=utility]")'), false, 'Changes shortcut must stay unavailable without a Git repo/branch');
+        assert.equal(await evaluate('!!document.querySelector("[data-shell-region=review]")'), false, 'Review shortcut must stay a no-op without an openable plan');
+
+        await evaluate('fixture.sessionList=fixture.sessionList.map(s=>({...s,repoRoot:"/tmp/test",branch:"feature",managedWorktree:{path:"/tmp/wt",branch:"feature",cleanupStatus:"removed"}}));fixture.lifecycle({state:"ready",workspace:{path:"/tmp/test",workspaceIdentity:"/tmp/test",lastActiveSessionId:"created",activeHarnessIds:["generic-shell"]},historyDiagnostic:null})');
+        await waitFor(selected('created'));
+        await evaluate('fixture.menu({ action: "focus", panelId: "changes" })');
+        await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+        assert.equal(await evaluate('!!document.querySelector("main [data-shell-region=utility]")'), false, 'Changes shortcut must stay unavailable when managed worktree is removed');
         return;
       } else if (scenario === 'app-review-inert-improvement') {
         let firstAdviceCase=true;
@@ -7486,7 +7511,7 @@ if (process.versions.electron) {
               window.orkworks.showSessionAttentionNotification=(id,kind)=>new Promise(complete=>fixture.desktopAlerts.push({id,kind,complete}));
               window.orkworks.closeSessionAttentionNotification=async id=>{fixture.closedAlerts.push(id)};
             }
-            if (${['app-workspace-hook-notice','app-session-attention-alerts','app-session-auto-archive-alerts','app-settings-keyboard','app-coding-tools-keyboard','app-creation-draft-selection'].includes(scenario)}) {
+            if (${['app-workspace-hook-notice','app-session-attention-alerts','app-session-auto-archive-alerts','app-settings-keyboard','app-coding-tools-keyboard','app-creation-draft-selection','app-review-nav-shortcuts'].includes(scenario)}) {
               window.orkworks.getSettings=async()=>({
                 hotkeys:${scenario === 'app-settings-keyboard' ? '{newSession:"CmdOrCtrl+Shift+S"}' : '{}'},defaultHotkeys:{},retention:{version:2,autoArchiveAfterDays:7,autoArchiveActiveSessions:${scenario !== 'app-creation-draft-selection'},deleteArchivedAfterDays:30},desktopSessionNotifications:fixture.desktopEnabled,
                 debug:{showSessionIds:false,rendererHealthLogMs:0},

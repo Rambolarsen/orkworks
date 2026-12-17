@@ -739,10 +739,17 @@ function runInspectorCommand(ctx: ShellCommandContext, command: ShellDestination
   ctx.requestFocus("page");
 }
 
+function hasBlockingModalDialog(ignoreJumpPicker = false): boolean {
+  const selector = ignoreJumpPicker
+    ? 'dialog:modal:not(.session-jump-backdrop), [role="dialog"][aria-modal="true"]:not(.session-jump-backdrop)'
+    : 'dialog:modal, [role="dialog"][aria-modal="true"]';
+  return Boolean(document.querySelector(selector));
+}
+
 function runJumpToNextAttentionCommand(ctx: ShellCommandContext): void {
   const { workspace, sessions } = ctx.props;
   if (!workspace.info || workspace.isSwitching || !ctx.sourcesReady) return;
-  if (document.querySelector('dialog:modal, [role="dialog"][aria-modal="true"]')) return;
+  if (hasBlockingModalDialog(true)) return;
   const sourceStatus = sessions.sourceStatus ?? "loading";
   if (sourceStatus !== "ready" && sourceStatus !== "partial") {
     pushToast("info", sourceStatus === "loading" ? "Session list is still loading." : "Session list is unavailable.");
@@ -760,8 +767,12 @@ function runJumpToNextAttentionCommand(ctx: ShellCommandContext): void {
 function dispatchShellCommand(ctx: ShellCommandContext, command: ShellCommand, reveal = false, toggleSessions = false, directRoundTrip = true): void {
   if (command === "jump-to-session") { ctx.openJump(); return; }
   if (command === "jump-to-next-attention-session") {
+    if (hasBlockingModalDialog(true)) return;
     if (ctx.jumpOpen) ctx.clearJump();
     runJumpToNextAttentionCommand(ctx);
+    return;
+  }
+  if ((command === "review" || command === "changes" || command === "actions" || command === "next-action") && hasBlockingModalDialog(true)) {
     return;
   }
   if (ctx.jumpOpen) ctx.clearJump();
