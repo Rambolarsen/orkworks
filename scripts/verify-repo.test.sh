@@ -37,6 +37,7 @@ for step in "${expected_steps[@]}"; do
   previous_line="$line"
 done
 
+grep -Fq 'cargo build --locked --manifest-path' <<<"$output"
 grep -Fq 'node --test crates/orkworksd/scripts/opencode-session-reporter.test.mjs' <<<"$output"
 grep -Fq 'sync-repo-skills.mjs --check' <<<"$output"
 grep -Fq 'worktree-check.sh --local-only' <<<"$output"
@@ -196,9 +197,9 @@ read_calls() {
 run_rust_fixture Linux
 read_calls
 test "${#calls[@]}" -eq 3
-[[ "${calls[0]}" == *"--list --exact $publisher_test" ]]
-[[ "${calls[1]}" == *"--exact $publisher_test" ]]
-[[ "${calls[2]}" == *"--skip $publisher_test" ]]
+[[ "${calls[0]}" == *"test --locked --manifest-path"*"--list --exact $publisher_test" ]]
+[[ "${calls[1]}" == *"test --locked --manifest-path"*"--exact $publisher_test" ]]
+[[ "${calls[2]}" == *"test --locked --manifest-path"*"--skip $publisher_test" ]]
 
 if run_rust_fixture Linux 51; then
   echo 'Rust test runner ignored the isolated test failure' >&2
@@ -218,6 +219,7 @@ grep -Fq "$publisher_test" "$fixture/output"
 run_rust_fixture MINGW64_NT-10.0
 read_calls
 test "${#calls[@]}" -eq 1
+[[ "${calls[0]}" == *"test --locked --manifest-path"* ]]
 [[ "${calls[0]}" != *"--skip"* && "${calls[0]}" != *"--exact"* ]]
 
 echo 'Repository verification helper fixtures passed'
