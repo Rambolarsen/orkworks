@@ -253,6 +253,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 
 @media (prefers-reduced-motion: reduce) {
   :is(
+    .shell-layout,
     dialog.modal-backdrop,
     .new-session-backdrop,
     dialog.resume-warning,
@@ -261,6 +262,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
     .toast-rack
   ),
   :is(
+    .shell-layout,
     dialog.modal-backdrop,
     .new-session-backdrop,
     dialog.resume-warning,
@@ -269,6 +271,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
     .toast-rack
   ) *,
   :is(
+    .shell-layout,
     dialog.modal-backdrop,
     .new-session-backdrop,
     dialog.resume-warning,
@@ -277,6 +280,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
     .toast-rack
   ) *::before,
   :is(
+    .shell-layout,
     dialog.modal-backdrop,
     .new-session-backdrop,
     dialog.resume-warning,
@@ -3306,7 +3310,6 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   [data-shell-region="utility"] > .actions-overview { flex-shrink: 0; overflow: visible; }
 }
 @media (pointer: coarse) { .shell-toolbar button, .shell-region-header button, .shell-sidebar-heading > button, .shell-sidebar-navigation button, .shell-sidebar-footer button, .shell-navigation-menu summary { min-height: 44px; } }
-@media (prefers-reduced-motion: reduce) { .shell-layout *, .shell-layout *::before, .shell-layout *::after { scroll-behavior: auto !important; transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; } }
 
 /* --- New Session Dialog --- */
 

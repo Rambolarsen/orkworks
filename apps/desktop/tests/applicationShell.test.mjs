@@ -172,8 +172,9 @@ if (process.versions.electron) {
             assert.equal(entry.transitionDuration, '0s', `${entry.selector} should have 0s transitionDuration under prefers-reduced-motion`);
             assert.equal(entry.animationName, 'none', `${entry.selector} should disable animations under prefers-reduced-motion`);
           }
-          const overlayMotion = await evaluate(`(() => {
+          const surfaceMotion = await evaluate(`(() => {
             const surfaces = [
+              { name: '.shell-layout', existingSelector: '.shell-layout' },
               { name: 'dialog.modal-backdrop', tag: 'dialog', className: 'modal-backdrop session-jump-backdrop', open: true },
               { name: '.new-session-backdrop', tag: 'div', className: 'new-session-backdrop' },
               { name: 'dialog.resume-warning', tag: 'dialog', className: 'resume-warning', open: true },
@@ -182,30 +183,40 @@ if (process.versions.electron) {
               { name: '.toast-rack', tag: 'div', className: 'toast-rack' },
             ];
             return surfaces.map(surface => {
-              const host = document.createElement(surface.tag);
-              host.className = surface.className;
-              if (surface.open) host.setAttribute('open', '');
+              const host = surface.existingSelector ? document.querySelector(surface.existingSelector) : document.createElement(surface.tag);
+              if (!host) return { name: surface.name, present: false };
+              if (!surface.existingSelector) {
+                host.className = surface.className;
+                if (surface.open) host.setAttribute('open', '');
+              }
               const thumb = document.createElement('span');
               thumb.className = 'ui-toggle-thumb';
               const spinner = document.createElement('span');
               spinner.className = 'provider-verify-spinner';
               host.append(thumb, spinner);
-              document.body.append(host);
+              if (!surface.existingSelector) document.body.append(host);
               try {
                 const thumbStyle = getComputedStyle(thumb);
                 const spinnerStyle = getComputedStyle(spinner);
                 return {
                   name: surface.name,
+                  present: true,
                   transitionProperty: thumbStyle.transitionProperty,
                   transitionDuration: thumbStyle.transitionDuration,
                   animationName: spinnerStyle.animationName,
                 };
               } finally {
-                host.remove();
+                if (surface.existingSelector) {
+                  thumb.remove();
+                  spinner.remove();
+                } else {
+                  host.remove();
+                }
               }
             });
           })()`);
-          for (const entry of overlayMotion) {
+          for (const entry of surfaceMotion) {
+            assert.equal(entry.present, true, `expected ${entry.name} to be mounted`);
             assert.equal(entry.transitionProperty, 'none', `${entry.name} should disable transitions under prefers-reduced-motion`);
             assert.equal(entry.transitionDuration, '0s', `${entry.name} should have 0s transitionDuration under prefers-reduced-motion`);
             assert.equal(entry.animationName, 'none', `${entry.name} should disable animations under prefers-reduced-motion`);
