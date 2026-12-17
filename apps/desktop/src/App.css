@@ -251,6 +251,45 @@ html, body, #root {
 dialog.modal-backdrop:not([open]) { display: none; }
 dialog.modal-backdrop::backdrop { background: transparent; }
 
+@media (prefers-reduced-motion: reduce) {
+  :is(
+    dialog.modal-backdrop,
+    .new-session-backdrop,
+    dialog.resume-warning,
+    .backend-recovery-backdrop,
+    .session-context-menu,
+    .toast-rack
+  ),
+  :is(
+    dialog.modal-backdrop,
+    .new-session-backdrop,
+    dialog.resume-warning,
+    .backend-recovery-backdrop,
+    .session-context-menu,
+    .toast-rack
+  ) *,
+  :is(
+    dialog.modal-backdrop,
+    .new-session-backdrop,
+    dialog.resume-warning,
+    .backend-recovery-backdrop,
+    .session-context-menu,
+    .toast-rack
+  ) *::before,
+  :is(
+    dialog.modal-backdrop,
+    .new-session-backdrop,
+    dialog.resume-warning,
+    .backend-recovery-backdrop,
+    .session-context-menu,
+    .toast-rack
+  ) *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
+
 .settings-backdrop {
   position: fixed;
   inset: 0;
@@ -272,16 +311,6 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   border-radius: var(--radius-modal);
   background: var(--surface-1);
   box-shadow: var(--shadow-modal);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .settings-modal *,
-  .settings-modal *::before,
-  .settings-modal *::after {
-    animation: none !important;
-    transition: none !important;
-    scroll-behavior: auto !important;
-  }
 }
 
 .settings-modal-header {
