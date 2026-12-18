@@ -3,6 +3,7 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 dry_run=0
+prerequisites_only=0
 run_rust=0
 run_desktop=0
 run_docs=0
@@ -11,7 +12,7 @@ explicit_surface=0
 explicit_base=""
 
 usage() {
-  echo "usage: $0 [--dry-run] [--changed [--base <ref>]] [--rust] [--desktop] [--docs]" >&2
+  echo "usage: $0 [--dry-run] [--prerequisites-only] [--changed [--base <ref>]] [--rust] [--desktop] [--docs]" >&2
   exit 2
 }
 
@@ -19,6 +20,9 @@ while [ "$#" -gt 0 ]; do
   case "$1" in
     --dry-run)
       dry_run=1
+      ;;
+    --prerequisites-only)
+      prerequisites_only=1
       ;;
     --rust)
       run_rust=1
@@ -57,6 +61,10 @@ while [ "$#" -gt 0 ]; do
 done
 
 if [ -n "$explicit_base" ] && [ "$use_changed" -eq 0 ]; then
+  usage
+fi
+
+if [ "$dry_run" -eq 1 ] && [ "$prerequisites_only" -eq 1 ]; then
   usage
 fi
 
@@ -223,12 +231,35 @@ run_docs_build() {
   run_in_directory "$repo_root/docs" pnpm docs:build
 }
 
+probe_pnpm_version() {
+  local directory="$1"
+  local version=""
+  if [ ! -d "$directory" ]; then
+    return 0
+  fi
+  if version="$(cd "$directory" && pnpm --version 2>/dev/null)"; then
+    printf '%s\n' "$version" | tr -d '\r' | awk 'NF { line = $0 } END { print line }'
+  fi
+}
+
 run_prerequisites() {
   if ! command -v node >/dev/null 2>&1; then
     echo '[verify] Node is missing. Install/select the Node version in .nvmrc before verification.' >&2
     return 1
   fi
-  node "$repo_root/scripts/verify-prerequisites.cjs" --surfaces "$surfaces_csv" || return
+  set -- --surfaces "$surfaces_csv"
+  if [ "$run_desktop" -eq 1 ]; then
+    set -- "$@" --desktop-pnpm-version "$(probe_pnpm_version "$repo_root/apps/desktop")"
+  fi
+  if [ "$run_docs" -eq 1 ]; then
+    set -- "$@" --docs-pnpm-version "$(probe_pnpm_version "$repo_root/docs")"
+  fi
+  node "$repo_root/scripts/verify-prerequisites.cjs" "$@" || return
+  if [ "$run_rust" -eq 1 ] && ! cargo --version >/dev/null 2>&1; then
+    echo '[verify] A working cargo command is required on PATH for Rust verification.' >&2
+    echo '[verify] Install the Rust toolchain from rust-toolchain.toml, then confirm cargo --version in the same shell.' >&2
+    return 1
+  fi
   if [ "$run_rust" -eq 1 ] && ! python3 -c 'import sys; sys.exit(sys.version_info.major != 3)' >/dev/null 2>&1; then
     echo '[verify] A working python3 command is required on this Bash PATH for reporter tests.' >&2
     echo '[verify] Add a Python 3 interpreter as python3, then confirm python3 --version in the same shell.' >&2
@@ -237,6 +268,10 @@ run_prerequisites() {
 }
 
 run_step 'Verification prerequisites' run_prerequisites
+if [ "$prerequisites_only" -eq 1 ]; then
+  printf '[verify] prerequisites passed (%s)\n' "$surfaces_csv"
+  exit 0
+fi
 if [ "$run_rust" -eq 1 ]; then
   run_step 'Rust formatting' \
     cargo fmt --manifest-path "$repo_root/crates/orkworksd/Cargo.toml" --check
