@@ -56,6 +56,13 @@ enum Command {
         response_bound: usize,
     },
     Exists(Vec<String>),
+    UnresolvedLifecycleCandidates(Option<InternalCursor>, usize),
+    WorkspaceInventoryCounts,
+    MembershipBatch {
+        ids: Vec<String>,
+        expected_scope: Option<InventorySnapshotScope>,
+    },
+    InternalInventoryPage(InternalInventoryQuery),
     Retention(i64, usize),
     Patch {
         id: String,
@@ -122,6 +129,10 @@ impl Command {
             | Self::History(_)
             | Self::Live { .. }
             | Self::Exists(_)
+            | Self::UnresolvedLifecycleCandidates(..)
+            | Self::WorkspaceInventoryCounts
+            | Self::MembershipBatch { .. }
+            | Self::InternalInventoryPage(_)
             | Self::Retention(..) => true,
             #[cfg(test)]
             Self::Pause(..) => true,
@@ -184,6 +195,16 @@ impl Command {
                 response_bound,
             } => live_response_byte_bound(ids.len()).saturating_add(*response_bound),
             Self::Exists(ids) => ids.iter().map(|id| id.len() + 4).sum(),
+            Self::UnresolvedLifecycleCandidates(..) | Self::InternalInventoryPage(_) => {
+                INTERNAL_PAGE_MAX_BYTES
+            }
+            Self::WorkspaceInventoryCounts => 1024,
+            Self::MembershipBatch { ids, .. } => ids
+                .iter()
+                .fold(0usize, |acc, id| {
+                    acc.saturating_add(id.len().saturating_add(4))
+                })
+                .saturating_add(512),
             Self::Retention(..) => 256 * 1024,
             Self::Organization { .. } => 32,
             _ => 0,
@@ -248,6 +269,21 @@ impl Command {
             Self::History(query) => Ok(Reply::Page(db.history(query)?)),
             Self::Live { ids, .. } => Ok(Reply::LiveRows(db.live(&ids)?)),
             Self::Exists(ids) => Ok(Reply::Ids(db.exists(&ids)?)),
+            Self::UnresolvedLifecycleCandidates(after, limit) => Ok(
+                Reply::UnresolvedLifecyclePage(db.unresolved_lifecycle_candidates(after, limit)?),
+            ),
+            Self::WorkspaceInventoryCounts => Ok(Reply::WorkspaceInventoryCounts(
+                db.workspace_inventory_counts()?,
+            )),
+            Self::MembershipBatch {
+                ids,
+                expected_scope,
+            } => Ok(Reply::MembershipBatch(
+                db.membership_batch(&ids, expected_scope.as_ref())?,
+            )),
+            Self::InternalInventoryPage(query) => Ok(Reply::InternalInventoryPage(
+                db.internal_inventory_page(query)?,
+            )),
             Self::Retention(before, limit) => Ok(Reply::Candidates(db.retention(before, limit)?)),
             Self::Patch { id, envelope } => Ok(Reply::Detail(Some(db.patch(&id, envelope)?))),
             Self::Organization {
@@ -320,6 +356,10 @@ enum Reply {
     Page(Page),
     LiveRows(LiveRows),
     Ids(Vec<String>),
+    UnresolvedLifecyclePage(UnresolvedLifecyclePage),
+    WorkspaceInventoryCounts(WorkspaceInventoryCounts),
+    MembershipBatch(MembershipBatch),
+    InternalInventoryPage(InternalInventoryPage),
     Candidates(Vec<(String, String)>),
     Revision(String),
 }
@@ -1068,6 +1108,61 @@ impl SessionStore {
             Reply::Ids(value) => Ok(value),
             _ => Err(StoreError::Unavailable),
         }
+    }
+    pub(crate) async fn unresolved_lifecycle_candidates(
+        &self,
+        after: Option<InternalCursor>,
+        limit: usize,
+    ) -> Result<UnresolvedLifecyclePage> {
+        match self
+            .request(Command::UnresolvedLifecycleCandidates(after, limit))
+            .await?
+        {
+            Reply::UnresolvedLifecyclePage(value) => Ok(value),
+            _ => Err(StoreError::Unavailable),
+        }
+    }
+    pub(crate) async fn workspace_inventory_counts(&self) -> Result<WorkspaceInventoryCounts> {
+        match self.request(Command::WorkspaceInventoryCounts).await? {
+            Reply::WorkspaceInventoryCounts(value) => Ok(value),
+            _ => Err(StoreError::Unavailable),
+        }
+    }
+    pub(crate) async fn membership_batch(
+        &self,
+        ids: Vec<String>,
+        expected_scope: Option<InventorySnapshotScope>,
+    ) -> Result<MembershipBatch> {
+        match self
+            .request(Command::MembershipBatch {
+                ids,
+                expected_scope,
+            })
+            .await?
+        {
+            Reply::MembershipBatch(value) => Ok(value),
+            _ => Err(StoreError::Unavailable),
+        }
+    }
+    pub(crate) async fn retained_membership(&self, ids: Vec<String>) -> Result<RetainedMembership> {
+        internal_inventory::collect_retained_membership(self, ids).await
+    }
+    pub(crate) async fn internal_inventory_page(
+        &self,
+        query: InternalInventoryQuery,
+    ) -> Result<InternalInventoryPage> {
+        match self.request(Command::InternalInventoryPage(query)).await? {
+            Reply::InternalInventoryPage(value) => Ok(value),
+            _ => Err(StoreError::Unavailable),
+        }
+    }
+    pub(crate) async fn collect_internal_inventory(
+        &self,
+        filter: InternalInventoryFilter,
+        chunk_limit: usize,
+        max_rows: usize,
+    ) -> Result<InternalInventorySnapshot> {
+        internal_inventory::collect_internal_inventory(self, filter, chunk_limit, max_rows).await
     }
     pub(crate) async fn retention(
         &self,
