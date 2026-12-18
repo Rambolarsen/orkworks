@@ -1,11 +1,11 @@
 import type { PlanDocumentKind, SessionInfo } from "./api";
-import type { CentralSurface, PreviewState, ShellDestination } from "./shellNavigation";
+import type { CentralSurface, InspectorDestination, PreviewState } from "./shellNavigation";
 import type { ShellPreferences } from "./orkworksWindow";
 import type { ActionsSourceStatus } from "./actionsOverview";
 import { computeShellLayout } from "./fixedShellLayout";
 import { resumeChoices } from "./labels";
 
-export const SHELL_DESTINATION_TITLES: Record<ShellDestination, string> = {
+export const SHELL_DESTINATION_TITLES: Record<InspectorDestination, string> = {
   changes: "Changes",
   actions: "Actions",
   details: "Details",
@@ -33,7 +33,7 @@ const TERMINAL_HEADING_SELECTORS = [
 ] as const;
 
 export function resolveUtilityHeading(
-  inspector: ShellDestination | null,
+  inspector: InspectorDestination | null,
   previewTarget: PreviewState["target"],
 ): string {
   if (inspector === "document" && previewTarget) {
@@ -67,7 +67,7 @@ export function resolveToolbarTitle(
 
 export function resolveToolbarSurface(
   temporaryUtility: boolean,
-  inspector: ShellDestination | null,
+  inspector: InspectorDestination | null,
   showReview: boolean,
 ): string {
   if (temporaryUtility && inspector) return SHELL_DESTINATION_TITLES[inspector];
@@ -93,7 +93,7 @@ export function resolveInvokerSelector(invoker: HTMLElement | null): string | nu
 }
 
 export function resolveClosePageFocusIntent(
-  inspector: ShellDestination | null,
+  inspector: InspectorDestination | null,
   changesPage: boolean,
   matchesDocumentInvoker: boolean,
 ): "document-return" | "terminal-heading" | "terminal" | "return" {
@@ -220,7 +220,7 @@ export function canResumeSession(
 export function deriveShellVisibility(input: {
   width: number;
   preferences: ShellPreferences;
-  inspector: ShellDestination | null;
+  inspector: InspectorDestination | null;
   sessionsPage: boolean;
   hasComposer: boolean;
   centralSurface: CentralSurface | undefined;

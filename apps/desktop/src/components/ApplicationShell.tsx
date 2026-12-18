@@ -19,7 +19,7 @@ import type {
   FocusTarget,
   ShellCommand,
   ShellCommandHandler,
-  ShellDestination,
+  InspectorDestination,
   ShellNavigationController,
   PreviewState,
 } from "../shellNavigation";
@@ -86,7 +86,7 @@ import {
   resolveUtilityReturnLabel,
 } from "../applicationShellHelpers";
 
-export type { ShellCommand, ShellDestination };
+export type { InspectorDestination, ShellCommand };
 
 type TerminalFocusIntent = "terminal" | { resumeSessionId: string; workspaceGeneration: number };
 type ShellFocusIntent = "composer" | "page" | "return" | "review-return" | "document-return" | "terminal-heading" | "sessions" | TerminalFocusIntent;
@@ -167,10 +167,10 @@ export interface ShellSessionsProps {
 export interface ShellNavigationProps {
   controller?: ShellNavigationController;
   centralSurface?: CentralSurface;
-  inspector: ShellDestination | null;
+  inspector: InspectorDestination | null;
   visibleSubjectId: string | null;
   focusTarget?: FocusTarget;
-  onInspect: (destination: ShellDestination | null) => void;
+  onInspect: (destination: InspectorDestination | null) => void;
   onRegisterCommand?: (handler: ShellCommandHandler) => () => void;
 }
 
@@ -438,11 +438,11 @@ function useRecommendationExpansion(actionsScope: string, recommendationsPage: b
 
 function useUnpinnedInspectorDismiss(options: {
   showInspector: boolean;
-  inspector: ShellDestination | null;
+  inspector: InspectorDestination | null;
   inspectorPinned: boolean | undefined;
   rootRef: RefObject<HTMLDivElement | null>;
   beginNavigation: () => number;
-  onInspect: (destination: ShellDestination | null) => void;
+  onInspect: (destination: InspectorDestination | null) => void;
   controller: ShellNavigationController | undefined;
 }): void {
   const { showInspector, inspector, inspectorPinned, rootRef, beginNavigation, onInspect, controller } = options;
@@ -489,7 +489,7 @@ function useShellFocusEffects(options: {
   showInspector: boolean;
   reviewing: boolean;
   reviewError: boolean | undefined;
-  inspector: ShellDestination | null;
+  inspector: InspectorDestination | null;
   previewActivation: number;
   workspaceGeneration: number;
   activeSessionId: string | undefined;
@@ -560,7 +560,7 @@ interface ShellCommandContext {
   reviewInvoker: RefObject<{ element: HTMLElement | null; selector: string | null } | null>;
   documentInvokerSessionId: RefObject<string | null>;
   previewReadingPosition: RefObject<PreviewReadingPosition | null>;
-  creationReturn: RefObject<{ inspector: ShellDestination | null; sessionsPage: boolean } | null>;
+  creationReturn: RefObject<{ inspector: InspectorDestination | null; sessionsPage: boolean } | null>;
   session: SessionInfo | null;
   actionsScope: string;
   layout: ReturnType<typeof computeShellLayout>;
@@ -714,7 +714,7 @@ function prepareChangesNavigation(ctx: ShellCommandContext, directRoundTrip: boo
   ctx.creationReturn.current = null;
 }
 
-function runInspectorCommand(ctx: ShellCommandContext, command: ShellDestination, reveal: boolean, directRoundTrip: boolean): void {
+function runInspectorCommand(ctx: ShellCommandContext, command: InspectorDestination, reveal: boolean, directRoundTrip: boolean): void {
   const { workspace, navigation, preview } = ctx.props;
   if (command === "recommendations" && !reveal && !shouldShowRecommendationsPanel(Boolean(workspace.info))) return;
   if (command === "actions" && !reveal && !workspace.info) return;
@@ -828,7 +828,7 @@ function openActionSession(ctx: ShellCommandContext, id: string): void {
 
 function ShellUtilityHeader(props: Readonly<{
   temporary: boolean;
-  inspector: ShellDestination | null;
+  inspector: InspectorDestination | null;
   previewTarget: PreviewState["target"];
   workspaceInfo: WorkspaceInfo | null;
   hasComposer: boolean;
@@ -864,7 +864,7 @@ function ShellUtilityHeader(props: Readonly<{
 function ShellNavigationButtons(props: Readonly<{
   hasWorkspace: boolean;
   showRecommendations: boolean;
-  inspector: ShellDestination | null;
+  inspector: InspectorDestination | null;
   skillsPage: boolean;
   iconOnly?: boolean;
   onCreate: () => void;
@@ -925,7 +925,7 @@ function ShellToolbarContext(props: Readonly<{
   skillsPage: boolean;
   recommendationsPage: boolean;
   temporaryUtility: boolean;
-  inspector: ShellDestination | null;
+  inspector: InspectorDestination | null;
   showReview: boolean;
   session: SessionInfo | null;
   harnesses: HarnessConfig[];
@@ -1094,7 +1094,7 @@ function useShellLifecycleEffects(
     showTerminal: boolean;
     showInspector: boolean;
     temporaryUtility: boolean;
-    inspector: ShellDestination | null;
+    inspector: InspectorDestination | null;
     showReview: boolean;
   },
 ): void {
@@ -1198,7 +1198,7 @@ function ShellTerminalRegion(props: Readonly<{
 
 function ShellInspectorHost(props: Readonly<{
   layout: ReturnType<typeof computeShellLayout>;
-  inspector: ShellDestination | null;
+  inspector: InspectorDestination | null;
   previewTarget: PreviewState["target"];
   workspaceInfo: WorkspaceInfo | null;
   hasComposer: boolean;
@@ -1242,7 +1242,7 @@ export default function ApplicationShell(props: Readonly<Props>) {
   const documentInvokerSessionId = useRef<string | null>(null);
   const previewReadingPosition = useRef<PreviewReadingPosition | null>(null);
   useEffect(() => { previewReadingPosition.current = null; }, [workspaceGeneration, sessions.activeId]);
-  const creationReturn = useRef<{ inspector: ShellDestination | null; sessionsPage: boolean } | null>(null);
+  const creationReturn = useRef<{ inspector: InspectorDestination | null; sessionsPage: boolean } | null>(null);
   const workspaceGenerationRef = useRef(workspaceGeneration);
   workspaceGenerationRef.current = workspaceGeneration;
   const focusIntent = useRef<ShellFocusIntent | null>(null);

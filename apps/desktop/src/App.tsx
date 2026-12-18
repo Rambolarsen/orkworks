@@ -2,7 +2,7 @@ import { isUnverifiedAdvice } from './advice.ts';
 import { isSessionAlive } from "./sessionRuntimeState";
 import orkworksIcon from "../build/icon-dark.svg?no-inline";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
-import ApplicationShell, { type ShellCommand, type ShellDestination } from "./components/ApplicationShell";
+import ApplicationShell, { type InspectorDestination, type ShellCommand } from "./components/ApplicationShell";
 import ShellPreferencesNotice from "./components/ShellPreferencesNotice";
 import WorkspaceHookNotice from "./components/WorkspaceHookNotice";
 import { useShellPreferences } from "./useShellPreferences";
@@ -702,7 +702,7 @@ function App() {
     requestShellCommand("recommendations", true);
   }, [requestShellCommand]);
 
-  const handleInspect = useCallback((destination: ShellDestination | null) => {
+  const handleInspect = useCallback((destination: InspectorDestination | null) => {
     shellNavigationController.inspect(destination);
   }, [shellNavigationController]);
 

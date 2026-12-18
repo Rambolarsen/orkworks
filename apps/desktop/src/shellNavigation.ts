@@ -23,7 +23,6 @@ export type TemporaryUtilityDestination =
   | "skills";
 
 export type InspectorDestination = Exclude<TemporaryUtilityDestination, "sessions">;
-export type ShellDestination = InspectorDestination;
 
 export type ShellCommand =
   | "sessions"
@@ -35,7 +34,7 @@ export type ShellCommand =
   | "reset-layout"
   | "review"
   | "next-action"
-  | ShellDestination;
+  | InspectorDestination;
 
 export type ShellCommandHandler = (command: ShellCommand, reveal?: boolean) => void;
 
@@ -136,6 +135,33 @@ function terminalFocus(sessionId: string | null): FocusTarget {
   return sessionId ? { kind: "terminal", sessionId } : { kind: "sessions" };
 }
 
+function centralSurfaceFocus(surface: CentralSurface): FocusTarget {
+  if (surface.kind === "terminal") return terminalFocus(surface.sessionId);
+  return { kind: "review", sessionId: surface.sessionId, artifactId: surface.artifactId };
+}
+
+function resetToTerminalState(
+  state: ShellNavigationState,
+  activeSessionId: string | null,
+  overrides: Partial<Pick<
+    ShellNavigationState,
+    "workspaceGeneration" | "centralSurface" | "focusTarget" | "visibleFallbackReason"
+  >> = {},
+): ShellNavigationState {
+  return {
+    ...state,
+    activeSessionId,
+    centralSurface: { kind: "terminal", sessionId: activeSessionId },
+    inspector: null,
+    inspectedSubject: null,
+    focusTarget: terminalFocus(activeSessionId),
+    returnTarget: null,
+    inspectorReturnFocus: null,
+    visibleFallbackReason: null,
+    ...overrides,
+  };
+}
+
 function subjectMatchesTarget(
   subject: InspectedSubject | null,
   target: Extract<ShellNavigationEvent, { type: "target-missing" }>["target"],
@@ -151,101 +177,144 @@ function subjectMatchesTarget(
   return false;
 }
 
+function reduceReviewOpened(
+  state: ShellNavigationState,
+  event: Extract<ShellNavigationEvent, { type: "review-opened" }>,
+): ShellNavigationState {
+  if (
+    !event.sessionId
+    || !event.artifactId
+    || event.sessionId !== state.activeSessionId
+    || (state.centralSurface.kind !== "terminal" && state.centralSurface.sessionId !== event.sessionId)
+  ) {
+    return state;
+  }
+  const refreshing = state.centralSurface.kind === "review";
+  const focusTarget: FocusTarget = {
+    kind: "review",
+    sessionId: event.sessionId,
+    artifactId: event.artifactId,
+  };
+  return {
+    ...state,
+    centralSurface: { kind: "review", sessionId: event.sessionId, artifactId: event.artifactId },
+    inspector: refreshing ? state.inspector : null,
+    inspectedSubject: refreshing ? state.inspectedSubject : null,
+    focusTarget: refreshing ? state.focusTarget : focusTarget,
+    returnTarget: state.returnTarget ?? {
+      surface: "terminal",
+      sessionId: event.sessionId,
+      focusTarget: { kind: "terminal", sessionId: event.sessionId },
+    },
+    inspectorReturnFocus: refreshing ? state.inspectorReturnFocus : null,
+    visibleFallbackReason: null,
+  };
+}
+
+function reduceTargetMissing(
+  state: ShellNavigationState,
+  event: Extract<ShellNavigationEvent, { type: "target-missing" }>,
+): ShellNavigationState {
+  const reviewMatches = state.centralSurface.kind === "review"
+    && state.centralSurface.sessionId === event.target.sessionId
+    && (event.target.kind === "session" || state.centralSurface.artifactId === event.target.artifactId);
+  const inspectedMatches = subjectMatchesTarget(state.inspectedSubject, event.target);
+  const activeTerminalMatches = event.target.kind === "session"
+    && state.centralSurface.kind === "terminal"
+    && state.centralSurface.sessionId === event.target.sessionId;
+  const activeSelectionMatches = event.target.kind === "session" && state.activeSessionId === event.target.sessionId;
+  const returnMatches = event.target.kind === "session" && state.returnTarget?.sessionId === event.target.sessionId;
+  if (!reviewMatches && !inspectedMatches && !activeTerminalMatches && !activeSelectionMatches && !returnMatches) {
+    return state;
+  }
+
+  const activeSessionId = activeSelectionMatches ? null : state.activeSessionId;
+  const mustLeaveCentral = reviewMatches || activeTerminalMatches;
+  let focusTarget = state.focusTarget;
+  let inspectorReturnFocus = state.inspectorReturnFocus;
+  if (mustLeaveCentral) {
+    focusTarget = terminalFocus(activeSessionId);
+    inspectorReturnFocus = terminalFocus(activeSessionId);
+  } else if (inspectedMatches) {
+    focusTarget = state.inspectorReturnFocus ?? terminalFocus(activeSessionId);
+    inspectorReturnFocus = null;
+  }
+
+  return {
+    ...state,
+    activeSessionId,
+    centralSurface: mustLeaveCentral
+      ? { kind: "terminal", sessionId: activeSessionId }
+      : state.centralSurface,
+    inspector: inspectedMatches ? null : state.inspector,
+    inspectedSubject: inspectedMatches ? null : state.inspectedSubject,
+    focusTarget,
+    returnTarget: returnMatches || mustLeaveCentral ? null : state.returnTarget,
+    inspectorReturnFocus,
+    visibleFallbackReason: event.reason,
+  };
+}
+
+function reducePreferencesRestored(
+  state: ShellNavigationState,
+  event: Extract<ShellNavigationEvent, { type: "preferences-restored" }>,
+): ShellNavigationState {
+  if (event.surface === "terminal") {
+    return resetToTerminalState(state, state.activeSessionId);
+  }
+  if (!state.activeSessionId || !event.artifactId) {
+    return resetToTerminalState(state, state.activeSessionId, {
+      visibleFallbackReason: "Review could not be restored because there is no current readable artifact for the selected session.",
+    });
+  }
+  const sessionId = state.activeSessionId;
+  return {
+    ...state,
+    centralSurface: { kind: "review", sessionId, artifactId: event.artifactId },
+    inspector: null,
+    inspectedSubject: null,
+    focusTarget: { kind: "review", sessionId, artifactId: event.artifactId },
+    returnTarget: {
+      surface: "terminal",
+      sessionId,
+      focusTarget: { kind: "terminal", sessionId },
+    },
+    inspectorReturnFocus: null,
+    visibleFallbackReason: null,
+  };
+}
+
 export function reduceShellNavigation(
   state: ShellNavigationState,
   event: ShellNavigationEvent,
 ): ShellNavigationState {
   if (event.type === "workspace-generation-changed") {
     if (event.generation <= state.workspaceGeneration) return state;
-    return {
-      ...state,
-      workspaceGeneration: event.generation,
-      activeSessionId: null,
-      centralSurface: { kind: "terminal", sessionId: null },
-      inspector: null,
-      inspectedSubject: null,
-      focusTarget: { kind: "sessions" },
-      returnTarget: null,
-      inspectorReturnFocus: null,
-      visibleFallbackReason: null,
-    };
+    return resetToTerminalState(state, null, { workspaceGeneration: event.generation });
   }
 
   if (!isCurrentGeneration(state, event.generation)) return state;
 
   switch (event.type) {
-    case "session-selected": {
-      return {
-        ...state,
-        activeSessionId: event.sessionId,
-        centralSurface: { kind: "terminal", sessionId: event.sessionId },
-        inspector: null,
-        inspectedSubject: null,
+    case "session-selected":
+      return resetToTerminalState(state, event.sessionId, {
         focusTarget: { kind: "terminal", sessionId: event.sessionId },
-        returnTarget: null,
-        inspectorReturnFocus: null,
-        visibleFallbackReason: null,
-      };
-    }
-    case "session-restored": {
-      if (state.activeSessionId === event.sessionId) return state;
-      return {
-        ...state,
-        activeSessionId: event.sessionId,
-        centralSurface: { kind: "terminal", sessionId: event.sessionId },
-        inspector: null,
-        inspectedSubject: null,
-        focusTarget: terminalFocus(event.sessionId),
-        returnTarget: null,
-        inspectorReturnFocus: null,
-        visibleFallbackReason: null,
-      };
-    }
-    case "review-opened": {
-      if (
-        !event.sessionId
-        || !event.artifactId
-        || event.sessionId !== state.activeSessionId
-        || (state.centralSurface.kind !== "terminal" && state.centralSurface.sessionId !== event.sessionId)
-      ) {
-        return state;
-      }
-      const refreshing = state.centralSurface.kind === "review";
-      const focusTarget: FocusTarget = {
-        kind: "review",
-        sessionId: event.sessionId,
-        artifactId: event.artifactId,
-      };
-      return {
-        ...state,
-        centralSurface: { kind: "review", sessionId: event.sessionId, artifactId: event.artifactId },
-        inspector: refreshing ? state.inspector : null,
-        inspectedSubject: refreshing ? state.inspectedSubject : null,
-        focusTarget: refreshing ? state.focusTarget : focusTarget,
-        returnTarget: state.returnTarget ?? {
-          surface: "terminal",
-          sessionId: event.sessionId,
-          focusTarget: { kind: "terminal", sessionId: event.sessionId },
-        },
-        inspectorReturnFocus: refreshing ? state.inspectorReturnFocus : null,
-        visibleFallbackReason: null,
-      };
-    }
+      });
+    case "session-restored":
+      return state.activeSessionId === event.sessionId
+        ? state
+        : resetToTerminalState(state, event.sessionId);
+    case "review-opened":
+      return reduceReviewOpened(state, event);
     case "review-closed": {
       if (state.centralSurface.kind !== "review") return state;
       const returnSessionId = state.returnTarget?.sessionId ?? state.centralSurface.sessionId;
-      return {
-        ...state,
+      return resetToTerminalState(state, state.activeSessionId, {
         centralSurface: { kind: "terminal", sessionId: returnSessionId },
-        inspector: null,
-        inspectedSubject: null,
         focusTarget: state.returnTarget?.focusTarget ?? terminalFocus(returnSessionId),
-        returnTarget: null,
-        inspectorReturnFocus: null,
-        visibleFallbackReason: null,
-      };
+      });
     }
-    case "inspector-opened": {
+    case "inspector-opened":
       return {
         ...state,
         inspector: event.destination,
@@ -253,110 +322,19 @@ export function reduceShellNavigation(
         focusTarget: { kind: "inspector", destination: event.destination },
         inspectorReturnFocus: state.inspectorReturnFocus ?? state.focusTarget,
       };
-    }
-    case "inspector-closed": {
+    case "inspector-closed":
       if (state.inspector === null) return state;
       return {
         ...state,
         inspector: null,
         inspectedSubject: null,
-        focusTarget: state.inspectorReturnFocus ?? (
-          state.centralSurface.kind === "terminal"
-            ? terminalFocus(state.centralSurface.sessionId)
-            : {
-                kind: "review",
-                sessionId: state.centralSurface.sessionId,
-                artifactId: state.centralSurface.artifactId,
-              }
-        ),
+        focusTarget: state.inspectorReturnFocus ?? centralSurfaceFocus(state.centralSurface),
         inspectorReturnFocus: null,
       };
-    }
-    case "target-missing": {
-      const reviewMatches = state.centralSurface.kind === "review"
-        && state.centralSurface.sessionId === event.target.sessionId
-        && (event.target.kind === "session" || state.centralSurface.artifactId === event.target.artifactId);
-      const inspectedMatches = subjectMatchesTarget(state.inspectedSubject, event.target);
-      const activeTerminalMatches = event.target.kind === "session"
-        && state.centralSurface.kind === "terminal"
-        && state.centralSurface.sessionId === event.target.sessionId;
-      const activeSelectionMatches = event.target.kind === "session"
-        && state.activeSessionId === event.target.sessionId;
-      const returnMatches = event.target.kind === "session"
-        && state.returnTarget?.sessionId === event.target.sessionId;
-      if (!reviewMatches && !inspectedMatches && !activeTerminalMatches && !activeSelectionMatches && !returnMatches) {
-        return state;
-      }
-
-      const sessionIsMissing = event.target.kind === "session";
-      const activeSessionId = sessionIsMissing && state.activeSessionId === event.target.sessionId
-        ? null
-        : state.activeSessionId;
-      const fallbackSessionId = sessionIsMissing
-        ? activeSessionId
-        : (state.activeSessionId === event.target.sessionId ? event.target.sessionId : activeSessionId);
-      const mustLeaveCentral = reviewMatches || activeTerminalMatches;
-      return {
-        ...state,
-        activeSessionId,
-        centralSurface: mustLeaveCentral
-          ? { kind: "terminal", sessionId: fallbackSessionId }
-          : state.centralSurface,
-        inspector: inspectedMatches ? null : state.inspector,
-        inspectedSubject: inspectedMatches ? null : state.inspectedSubject,
-        focusTarget: mustLeaveCentral
-          ? terminalFocus(fallbackSessionId)
-          : inspectedMatches
-            ? state.inspectorReturnFocus ?? terminalFocus(activeSessionId)
-            : state.focusTarget,
-        returnTarget: returnMatches || mustLeaveCentral ? null : state.returnTarget,
-        inspectorReturnFocus: mustLeaveCentral
-          ? terminalFocus(fallbackSessionId)
-          : inspectedMatches ? null : state.inspectorReturnFocus,
-        visibleFallbackReason: event.reason,
-      };
-    }
-    case "preferences-restored": {
-      if (event.surface === "terminal") {
-        return {
-          ...state,
-          centralSurface: { kind: "terminal", sessionId: state.activeSessionId },
-          inspector: null,
-          inspectedSubject: null,
-          focusTarget: terminalFocus(state.activeSessionId),
-          returnTarget: null,
-          inspectorReturnFocus: null,
-          visibleFallbackReason: null,
-        };
-      }
-      if (!state.activeSessionId || !event.artifactId) {
-        return {
-          ...state,
-          centralSurface: { kind: "terminal", sessionId: state.activeSessionId },
-          inspector: null,
-          inspectedSubject: null,
-          focusTarget: terminalFocus(state.activeSessionId),
-          returnTarget: null,
-          inspectorReturnFocus: null,
-          visibleFallbackReason: "Review could not be restored because there is no current readable artifact for the selected session.",
-        };
-      }
-      const sessionId = state.activeSessionId;
-      return {
-        ...state,
-        centralSurface: { kind: "review", sessionId, artifactId: event.artifactId },
-        inspector: null,
-        inspectedSubject: null,
-        focusTarget: { kind: "review", sessionId, artifactId: event.artifactId },
-        returnTarget: {
-          surface: "terminal",
-          sessionId,
-          focusTarget: { kind: "terminal", sessionId },
-        },
-        inspectorReturnFocus: null,
-        visibleFallbackReason: null,
-      };
-    }
+    case "target-missing":
+      return reduceTargetMissing(state, event);
+    case "preferences-restored":
+      return reducePreferencesRestored(state, event);
   }
 }
 
@@ -402,6 +380,10 @@ export interface PreviewState {
   activation: number;
 }
 
+function sessionOwnerBranch(session: SessionInfo | undefined): string | null {
+  return session?.planDocuments?.branch ?? session?.branch ?? null;
+}
+
 export function resolveVisiblePreview(
   preview: PreviewState,
   session: SessionInfo | undefined,
@@ -410,7 +392,7 @@ export function resolveVisiblePreview(
 ): PreviewState {
   const target = preview.target;
   if (!target || !session || target.sessionId !== session.id || target.generation !== generation
-    || (target.ownerBranch ?? null) !== (session.planDocuments?.branch ?? session.branch ?? null)) {
+    || (target.ownerBranch ?? null) !== sessionOwnerBranch(session)) {
     return { target: null, document: null, loading: false, error: null, disconnected: false, activation: preview.activation };
   }
   if (!backendConnected) {
@@ -578,6 +560,41 @@ type ScopeTuple = {
   locationKey: string;
 };
 
+function compareScopeTuples(previous: ScopeTuple, next: ScopeTuple) {
+  const scopeChanged = previous.scopeKey !== next.scopeKey;
+  const locationUnchanged = previous.locationKey === next.locationKey;
+  const coreMatches =
+    previous.sessionId === next.sessionId
+    && previous.generation === next.generation
+    && previous.enabled === next.enabled;
+  return {
+    scopeChanged,
+    locationUnchanged,
+    tupleChanged: !coreMatches || scopeChanged,
+    sameLocation: coreMatches && locationUnchanged,
+  };
+}
+
+function classifyPreviewError(error: unknown): "unavailable" | "unexpected" {
+  const isUnavailable = error instanceof Error
+    && /may have moved or is no longer available|Missing plan/i.test(error.message);
+  return isUnavailable ? "unavailable" : "unexpected";
+}
+
+function resolveLifecycleWorkspace(
+  state: BackendLifecycleEvent["state"],
+  nextWorkspace: WorkspaceInfo | null | undefined,
+  currentWorkspace: WorkspaceInfo | null,
+): WorkspaceInfo | null {
+  if (state === "ready") {
+    return nextWorkspace === undefined ? currentWorkspace : nextWorkspace;
+  }
+  if (state === "picker" || state === "closing" || state === "unresolved") {
+    return null;
+  }
+  return currentWorkspace;
+}
+
 /**
  * Single renderer-side owner of shell navigation, workspace-generation / intent
  * fencing, Review document loading and invalidation, persisted navigation
@@ -666,6 +683,10 @@ export function createShellNavigationController(
 
   function activeSession(): SessionInfo | undefined {
     return runtime.sessions.find((session) => session.id === navigation.activeSessionId);
+  }
+
+  function currentWorkspaceKey(): string | null {
+    return runtime.workspace?.workspaceIdentity || runtime.workspace?.path || null;
   }
 
   function isReviewEnabled(): boolean {
@@ -764,42 +785,54 @@ export function createShellNavigationController(
     return step?.title?.trim() || (kind === "design" ? "Design / specification" : "Implementation plan");
   }
 
+  function isPreviewContextCurrent(target: PreviewTarget): boolean {
+    return !disposed
+      && runtime.backendConnected
+      && navigation.activeSessionId === target.sessionId
+      && navigation.workspaceGeneration === target.generation;
+  }
+
+  function isPreviewRequestActive(token: number, activate: boolean): boolean {
+    return !disposed
+      && previewRequest === token
+      && (!activate || navigation.inspector === "document");
+  }
+
+  function beginPreviewActivation(target: PreviewTarget): void {
+    ++navigationIntent;
+    ++previewActivation;
+    resetReviewState();
+    if (navigation.centralSurface.kind === "review") {
+      dispatch({ type: "review-closed", generation: target.generation });
+      void saveNavigation("terminal");
+    }
+    const subject = resolveInspectorSubject("document", target.sessionId, currentWorkspaceKey());
+    if (subject) {
+      dispatch({ type: "inspector-opened", destination: "document", subject, generation: target.generation });
+    }
+  }
+
   async function loadPreview(target: PreviewTarget, activate = true): Promise<void> {
-    if (disposed || !runtime.backendConnected || navigation.activeSessionId !== target.sessionId
-      || navigation.workspaceGeneration !== target.generation) return;
+    if (!isPreviewContextCurrent(target)) return;
     const token = ++previewRequest;
-    if (activate) ++navigationIntent;
-    if (activate) ++previewActivation;
     previewNeedsRevalidation = false;
     previewTarget = target;
     previewDocument = null;
     previewLoading = true;
     previewError = null;
-    if (activate) {
-      resetReviewState();
-      if (navigation.centralSurface.kind === "review") {
-        dispatch({ type: "review-closed", generation: target.generation });
-        void saveNavigation("terminal");
-      }
-    }
-    const workspaceKey = runtime.workspace?.workspaceIdentity || runtime.workspace?.path || null;
-    const subject = resolveInspectorSubject("document", target.sessionId, workspaceKey);
-    if (activate && subject) dispatch({ type: "inspector-opened", destination: "document", subject, generation: target.generation });
+    if (activate) beginPreviewActivation(target);
     emit();
     try {
       const content = await port.getPlanContent(target.sessionId, target.kind, target.selectionId);
       const artifactId = await digestFn(`${target.kind}\0${content}`);
-      if (disposed || previewRequest !== token || (activate && navigation.inspector !== "document")
-        || navigation.activeSessionId !== target.sessionId
-        || navigation.workspaceGeneration !== target.generation || !runtime.backendConnected) return;
+      if (!isPreviewRequestActive(token, activate) || !isPreviewContextCurrent(target)) return;
       previewDocument = { ...target, content, artifactId };
       previewError = null;
       options.onPlanObserved?.(target.sessionId);
     } catch (error) {
-      if (disposed || previewRequest !== token || (activate && navigation.inspector !== "document")) return;
+      if (!isPreviewRequestActive(token, activate)) return;
       previewDocument = null;
-      previewError = error instanceof Error && /may have moved or is no longer available|Missing plan/i.test(error.message)
-        ? "unavailable" : "unexpected";
+      previewError = classifyPreviewError(error);
     } finally {
       if (!disposed && previewRequest === token) {
         previewLoading = false;
@@ -823,17 +856,8 @@ export function createShellNavigationController(
 
   function applySynchronousScopeFence(): void {
     const next = captureScopeTuple();
-    const tupleChanged =
-      fencedScope.sessionId !== next.sessionId
-      || fencedScope.generation !== next.generation
-      || fencedScope.enabled !== next.enabled
-      || fencedScope.scopeKey !== next.scopeKey;
+    const { tupleChanged, sameLocation } = compareScopeTuples(fencedScope, next);
     if (tupleChanged) {
-      const sameLocation =
-        fencedScope.sessionId === next.sessionId
-        && fencedScope.generation === next.generation
-        && fencedScope.enabled === next.enabled
-        && fencedScope.locationKey === next.locationKey;
       fencedScope = next;
       if (explicitSelection === null || !sameLocation) {
         ++reviewRequest;
@@ -864,6 +888,71 @@ export function createShellNavigationController(
     }
   }
 
+  function resolveReviewSelection(
+    printedPath: string | undefined,
+    kind: PlanDocumentKind | undefined,
+    selectionId: string | undefined,
+    branch: string | null | undefined,
+  ): {
+    kind: PlanDocumentKind | undefined;
+    selectionId: string | undefined;
+    branch: string | null | undefined;
+  } {
+    if (printedPath !== undefined) {
+      return { kind: undefined, selectionId: undefined, branch: undefined };
+    }
+    const requestedKind = kind ?? selectedKind;
+    const keepExistingId = kind === undefined || kind === selectedKind;
+    const requestedId = selectionId ?? (keepExistingId ? selectedId : undefined);
+    let requestedBranch: string | null | undefined;
+    if (branch !== undefined) {
+      requestedBranch = branch;
+    } else if (kind === undefined) {
+      requestedBranch = selectedBranch;
+    }
+    return { kind: requestedKind, selectionId: requestedId, branch: requestedBranch };
+  }
+
+  function applyLoadedReviewDocument(next: ReviewDocument, persist: boolean): void {
+    lastReviewKind = next.kind;
+    lastReviewDocument = next;
+    // A clicked artifact may be selected before polling reports availability.
+    // The successful validated read is current evidence for this exact session.
+    options.onPlanObserved?.(next.sessionId);
+    dispatch({
+      type: "review-opened",
+      sessionId: next.sessionId,
+      artifactId: next.artifactId,
+      generation: next.generation,
+    });
+    if (persist) void saveNavigation("review");
+    reviewChanged = previousDigest !== null && previousDigest !== next.artifactId;
+    previousDigest = next.artifactId;
+    reviewDocument = next;
+    reviewError = false;
+    emit();
+  }
+
+  function handleReviewLoadFailure(
+    error: unknown,
+    generation: number,
+    token: number,
+    persist: boolean,
+    restoring: boolean,
+    printedPath: string | undefined,
+  ): void {
+    if (disposed || reviewRequest !== token) return;
+    // A rejected click stays in Terminal and reports the sidecar's explanation.
+    if (printedPath !== undefined) throw error;
+    if (!acceptReviewResult(generation, persist)) return;
+    if (restoring) {
+      dispatch({ type: "preferences-restored", surface: "review", artifactId: null, generation });
+    } else {
+      reviewError = true;
+    }
+    emit();
+  }
+
   async function loadReview(
     persist = true,
     restoring = false,
@@ -877,18 +966,11 @@ export function createShellNavigationController(
     if (!sessionId || !isReviewEnabled() || disposed) return;
 
     const token = ++reviewRequest;
-    let requestedKind = printedPath !== undefined ? undefined : kind ?? selectedKind;
-    let requestedId = printedPath !== undefined
-      ? undefined
-      : selectionId ?? (kind === undefined || kind === selectedKind ? selectedId : undefined);
-    let requestedBranch = printedPath !== undefined
-      ? undefined
-      : branch !== undefined ? branch : kind === undefined ? selectedBranch : undefined;
-
+    let selection = resolveReviewSelection(printedPath, kind, selectionId, branch);
     if (printedPath !== undefined) explicitSelection = token;
-    selectedKind = requestedKind;
-    selectedId = requestedId;
-    selectedBranch = requestedBranch;
+    selectedKind = selection.kind;
+    selectedId = selection.selectionId;
+    selectedBranch = selection.branch;
     reviewLoading = true;
     // Never retain old document bytes across a refresh that may fail validation.
     reviewDocument = null;
@@ -896,63 +978,32 @@ export function createShellNavigationController(
 
     try {
       if (printedPath !== undefined) {
-        const selection = await port.selectTerminalPlan(sessionId, printedPath);
+        const picked = await port.selectTerminalPlan(sessionId, printedPath);
         if (disposed || reviewRequest !== token) return;
-        requestedKind = selection?.kind;
-        requestedId = selection?.selectionId;
-        requestedBranch = selection?.branch;
-        selectedKind = requestedKind;
-        selectedId = requestedId;
-        selectedBranch = requestedBranch;
+        selection = { kind: picked?.kind, selectionId: picked?.selectionId, branch: picked?.branch };
+        selectedKind = selection.kind;
+        selectedId = selection.selectionId;
+        selectedBranch = selection.branch;
       }
-      const content = requestedKind === undefined
+      const content = selection.kind === undefined
         ? await port.getPlanContent(sessionId)
-        : await port.getPlanContent(sessionId, requestedKind, requestedId);
-      const artifactId = await digestFn(`${requestedKind ?? "legacy"}\0${content}`);
+        : await port.getPlanContent(sessionId, selection.kind, selection.selectionId);
+      const artifactId = await digestFn(`${selection.kind ?? "legacy"}\0${content}`);
       if (disposed || reviewRequest !== token) return;
       const next: ReviewDocument = {
         sessionId,
         generation,
         artifactId,
         content,
-        kind: requestedKind,
+        kind: selection.kind,
         scopeKey: reviewScopeKey(activeSession()),
-        selectionId: requestedId,
-        branch: requestedBranch,
+        selectionId: selection.selectionId,
+        branch: selection.branch,
       };
       if (!acceptReviewResult(next.generation, persist)) return;
-      lastReviewKind = next.kind;
-      lastReviewDocument = next;
-      // A clicked artifact may be selected before polling reports availability.
-      // The successful validated read is current evidence for this exact session.
-      options.onPlanObserved?.(next.sessionId);
-      dispatch({
-        type: "review-opened",
-        sessionId: next.sessionId,
-        artifactId: next.artifactId,
-        generation: next.generation,
-      });
-      if (persist) void saveNavigation("review");
-      reviewChanged = previousDigest !== null && previousDigest !== artifactId;
-      previousDigest = artifactId;
-      reviewDocument = next;
-      reviewError = false;
-      emit();
+      applyLoadedReviewDocument(next, persist);
     } catch (error) {
-      // A rejected click stays in Terminal and reports the sidecar's explanation.
-      if (printedPath !== undefined) {
-        if (!disposed && reviewRequest === token) throw error;
-        return;
-      }
-      if (!disposed && reviewRequest === token && acceptReviewResult(generation, persist)) {
-        if (restoring) {
-          dispatch({ type: "preferences-restored", surface: "review", artifactId: null, generation });
-          emit();
-        } else {
-          reviewError = true;
-          emit();
-        }
-      }
+      handleReviewLoadFailure(error, generation, token, persist, restoring, printedPath);
     } finally {
       if (explicitSelection === token) explicitSelection = null;
       if (!disposed && reviewRequest === token) {
@@ -1003,7 +1054,7 @@ export function createShellNavigationController(
       if (saved.lastCentralSurface === "review") {
         const current = activeSession();
         const scope = reviewScopeKey(current);
-        if (!current || current.id !== sessionId) return;
+        if (current?.id !== sessionId) return;
         if (isReviewEnrichmentPending(current)) {
           restoredNavigationGeneration = null;
           lastHydrationKey = null;
@@ -1031,6 +1082,80 @@ export function createShellNavigationController(
         emit();
       }
     });
+  }
+
+  function syncPreviewWithRuntime(): void {
+    if (!previewTarget) return;
+    const targetMismatched = navigation.activeSessionId !== previewTarget.sessionId
+      || navigation.workspaceGeneration !== previewTarget.generation
+      || (previewTarget.ownerBranch ?? null) !== sessionOwnerBranch(activeSession());
+    if (targetMismatched) {
+      resetPreviewState();
+      if (navigation.inspector === "document") {
+        const subject = resolveInspectorSubject("details", navigation.activeSessionId, currentWorkspaceKey());
+        if (subject) dispatch({ type: "inspector-opened", destination: "details", subject, generation: navigation.workspaceGeneration });
+        else dispatch({ type: "inspector-closed", generation: navigation.workspaceGeneration });
+      }
+      emit();
+      return;
+    }
+    if (!runtime.backendConnected && invalidatePreviewForDisconnect()) {
+      emit();
+    } else if (previewNeedsRevalidation && runtime.backendConnected && runtime.admissionEnabled) {
+      void loadPreview(previewTarget, false);
+    }
+  }
+
+  function syncScopeTupleWithRuntime(): {
+    scopeChanged: boolean;
+    locationUnchanged: boolean;
+    stateMutated: boolean;
+  } {
+    const next = captureScopeTuple();
+    const { scopeChanged, locationUnchanged, tupleChanged, sameLocation } = compareScopeTuples(syncedScope, next);
+    let stateMutated = false;
+    if (tupleChanged) {
+      syncedScope = next;
+      fencedScope = { ...next };
+      if ((explicitSelection === null || !sameLocation) && resetReviewState()) {
+        stateMutated = true;
+      }
+    } else {
+      syncedScope.locationKey = next.locationKey;
+      fencedScope.locationKey = next.locationKey;
+    }
+    return { scopeChanged, locationUnchanged, stateMutated };
+  }
+
+  function reloadReviewForScopeChange(
+    session: SessionInfo | undefined,
+    sessionId: string | null,
+    generation: number,
+    locationUnchanged: boolean,
+  ): boolean {
+    const previous = lastReviewDocument;
+    if (
+      locationUnchanged
+      && previous?.sessionId === sessionId
+      && previous.generation === generation
+      && previous.branch !== undefined
+      && previous.branch !== session?.planDocuments?.branch
+    ) {
+      reviewLoadIntent = ++navigationIntent;
+      void loadReview(false, false, undefined, previous.kind, previous.selectionId, previous.branch);
+      return false;
+    }
+    const steps = session?.planDocuments?.steps;
+    const priorStep = steps?.find((step) => step.kind === lastReviewKind);
+    if (!session?.hasOpenablePlan || (priorStep && !priorStep.available)) {
+      markReviewUnavailable(priorStep?.kind ?? lastReviewKind, priorStep?.selectionId ?? undefined);
+      return true;
+    }
+    const availableLastKind = steps?.find((step) => step.kind === lastReviewKind && step.available)?.kind;
+    const preferred = selectPreferredStep(session, availableLastKind);
+    reviewLoadIntent = ++navigationIntent;
+    void loadReview(false, false, undefined, preferred.kind, preferred.selectionId);
+    return false;
   }
 
   function beginNavigationIntent(): number {
@@ -1082,13 +1207,10 @@ export function createShellNavigationController(
       if (!restorationInProgress) restorationIntent = navigationIntent;
       restorationInProgress = ["opening", "closing", "starting", "retrying"].includes(state);
       const isReady = state === "ready";
-      const clearWorkspace = state === "picker" || state === "closing" || state === "unresolved";
       runtime = {
         backendConnected: isReady,
         admissionEnabled: isReady,
-        workspace: isReady
-          ? (nextWorkspace !== undefined ? nextWorkspace : runtime.workspace)
-          : (clearWorkspace ? null : runtime.workspace),
+        workspace: resolveLifecycleWorkspace(state, nextWorkspace, runtime.workspace),
         sessions: [],
       };
       navigationDiagnostic = null;
@@ -1113,94 +1235,26 @@ export function createShellNavigationController(
     syncRuntime(nextRuntime) {
       if (disposed) return;
       runtime = nextRuntime;
-      if (previewTarget && (navigation.activeSessionId !== previewTarget.sessionId
-        || navigation.workspaceGeneration !== previewTarget.generation
-        || (previewTarget.ownerBranch ?? null)
-          !== (activeSession()?.planDocuments?.branch ?? activeSession()?.branch ?? null))) {
-        resetPreviewState();
-        if (navigation.inspector === "document") {
-          const workspaceKey = runtime.workspace?.workspaceIdentity || runtime.workspace?.path || null;
-          const subject = resolveInspectorSubject("details", navigation.activeSessionId, workspaceKey);
-          if (subject) dispatch({ type: "inspector-opened", destination: "details", subject, generation: navigation.workspaceGeneration });
-          else dispatch({ type: "inspector-closed", generation: navigation.workspaceGeneration });
-        }
-        emit();
-      }
-      if (previewTarget && !runtime.backendConnected && invalidatePreviewForDisconnect()) {
-        emit();
-      } else if (previewTarget && previewNeedsRevalidation && runtime.backendConnected && runtime.admissionEnabled) {
-        void loadPreview(previewTarget, false);
-      }
+      syncPreviewWithRuntime();
       if (!runtime.backendConnected) {
         lastHydrationKey = null;
       }
+
       const session = activeSession();
       const sessionId = navigation.activeSessionId;
       const generation = navigation.workspaceGeneration;
-      const next = captureScopeTuple();
-
-      const scopeChanged = syncedScope.scopeKey !== next.scopeKey;
-      const locationUnchanged = syncedScope.locationKey === next.locationKey;
-      const tupleChanged =
-        syncedScope.sessionId !== next.sessionId
-        || syncedScope.generation !== next.generation
-        || syncedScope.enabled !== next.enabled
-        || scopeChanged;
-
-      let stateMutated = false;
-      if (tupleChanged) {
-        const sameLocation =
-          syncedScope.sessionId === next.sessionId
-          && syncedScope.generation === next.generation
-          && syncedScope.enabled === next.enabled
-          && locationUnchanged;
-        syncedScope = next;
-        fencedScope = { ...next };
-        if (explicitSelection === null || !sameLocation) {
-          if (resetReviewState()) stateMutated = true;
-        }
-      } else {
-        syncedScope.locationKey = next.locationKey;
-        fencedScope.locationKey = next.locationKey;
-      }
+      const { scopeChanged, locationUnchanged, stateMutated: scopeResetMutated } = syncScopeTupleWithRuntime();
+      let stateMutated = scopeResetMutated;
 
       const enrichmentPending = isReviewEnrichmentPending(session);
       if (scopeChanged && !enrichmentPending && navigation.centralSurface.kind === "review") {
-        const previous = lastReviewDocument;
-        if (
-          locationUnchanged
-          && previous?.sessionId === sessionId
-          && previous.generation === generation
-          && previous.branch !== undefined
-          && previous.branch !== session?.planDocuments?.branch
-        ) {
-          reviewLoadIntent = ++navigationIntent;
-          void loadReview(false, false, undefined, previous.kind, previous.selectionId, previous.branch);
-        } else {
-          const steps = session?.planDocuments?.steps;
-          const priorStep = steps?.find((step) => step.kind === lastReviewKind);
-          if (!session?.hasOpenablePlan || (priorStep && !priorStep.available)) {
-            markReviewUnavailable(priorStep?.kind ?? lastReviewKind, priorStep?.selectionId ?? undefined);
-            stateMutated = true;
-          } else {
-            const preferredKind =
-              steps?.find((step) => step.kind === lastReviewKind && step.available)?.kind
-              ?? steps?.find((step) => step.kind === "implementation" && step.available)?.kind
-              ?? steps?.find((step) => step.kind === "design" && step.available)?.kind;
-            reviewLoadIntent = ++navigationIntent;
-            void loadReview(
-              false,
-              false,
-              undefined,
-              preferredKind,
-              steps?.find((step) => step.kind === preferredKind)?.selectionId ?? undefined,
-            );
-          }
+        if (reloadReviewForScopeChange(session, sessionId, generation, locationUnchanged)) {
+          stateMutated = true;
         }
       }
 
       if (navigation.centralSurface.kind === "review" && !enrichmentPending && !session?.hasOpenablePlan) {
-        if (dispatch({
+        const dismissed = dispatch({
           type: "target-missing",
           target: {
             kind: "artifact",
@@ -1209,9 +1263,8 @@ export function createShellNavigationController(
           },
           reason: "The reviewed plan is no longer available.",
           generation,
-        })) {
-          stateMutated = true;
-        }
+        });
+        if (dismissed) stateMutated = true;
       }
 
       if (stateMutated || snapshot.review.document !== visibleReviewDocument()) {
@@ -1265,10 +1318,7 @@ export function createShellNavigationController(
       if (destination === "document" && !previewTarget) return;
       ++navigationIntent;
       if (destination) {
-        const workspaceKey = runtime.workspace
-          ? runtime.workspace.workspaceIdentity || runtime.workspace.path
-          : null;
-        const subject = resolveInspectorSubject(destination, navigation.activeSessionId, workspaceKey);
+        const subject = resolveInspectorSubject(destination, navigation.activeSessionId, currentWorkspaceKey());
         if (!subject) return;
         if (dispatch({
           type: "inspector-opened",
@@ -1298,12 +1348,12 @@ export function createShellNavigationController(
       }
       const generation = navigation.workspaceGeneration;
       const intent = navigationIntent;
-      const ownerBranch = activeSession()?.planDocuments?.branch ?? activeSession()?.branch ?? null;
+      const ownerBranch = sessionOwnerBranch(activeSession());
       const token = ++previewSelectionRequest;
       const selection = previewSelectionQueue.then(async () => {
         if (disposed || navigationIntent !== intent || previewSelectionRequest !== token || navigation.workspaceGeneration !== generation
           || navigation.activeSessionId !== sessionId || !runtime.admissionEnabled
-          || (activeSession()?.planDocuments?.branch ?? activeSession()?.branch ?? null) !== ownerBranch) {
+          || sessionOwnerBranch(activeSession()) !== ownerBranch) {
           return { current: false } as const;
         }
         return { current: true, value: await port.selectTerminalPlan(sessionId, printedPath) } as const;
@@ -1312,7 +1362,7 @@ export function createShellNavigationController(
       return selection.then(async result => {
         if (!result.current || disposed || navigationIntent !== intent || previewSelectionRequest !== token || navigation.workspaceGeneration !== generation
           || navigation.activeSessionId !== sessionId || !runtime.admissionEnabled
-          || (activeSession()?.planDocuments?.branch ?? activeSession()?.branch ?? null) !== ownerBranch) return;
+          || sessionOwnerBranch(activeSession()) !== ownerBranch) return;
         const selected = result.value;
         if (!selected) {
           resetPreviewState();
@@ -1330,8 +1380,7 @@ export function createShellNavigationController(
         if (previewTarget?.sessionId === target.sessionId && previewTarget.kind === target.kind
           && previewTarget.selectionId === target.selectionId && previewDocument && !previewError
           && !reviewLoading && !reviewError && navigation.centralSurface.kind !== "review") {
-          const workspaceKey = runtime.workspace?.workspaceIdentity || runtime.workspace?.path || null;
-          const subject = resolveInspectorSubject("document", sessionId, workspaceKey);
+          const subject = resolveInspectorSubject("document", sessionId, currentWorkspaceKey());
           ++navigationIntent;
           ++previewActivation;
           if (subject) dispatch({ type: "inspector-opened", destination: "document", subject, generation });
