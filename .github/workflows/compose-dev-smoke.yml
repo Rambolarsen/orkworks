@@ -9,6 +9,7 @@ name: Compose dev smoke
     paths:
       - .github/workflows/compose-dev-smoke.yml
       - .dockerignore
+      - .nvmrc
       - Containerfile
       - compose.yaml
       - rust-toolchain.toml
@@ -43,8 +44,8 @@ jobs:
           persist-credentials: false
       - name: Build the Compose dev image
         run: docker compose build --pull dev
-      - name: Record resolved toolchain versions
-        run: docker compose run --rm -T dev bash scripts/toolchain-versions.sh
+      - name: Record and validate resolved toolchain versions
+        run: docker compose run --rm -T dev bash scripts/toolchain-versions.sh --check-node
       - name: Install desktop dependencies from the lockfile
         run: docker compose run --rm -T dev pnpm --dir apps/desktop install --frozen-lockfile
       - name: Type-check the desktop

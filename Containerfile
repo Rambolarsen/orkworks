@@ -4,7 +4,7 @@
 # The dev target copies no source; compose.yaml bind-mounts /workspace.
 # The explicit headless-replay target snapshots only its allowlisted fixture.
 #
-# Matches release.yml: Node 22, pnpm 12 (corepack), Rust stable.
+# Matches .nvmrc (Node 22), apps/desktop/package.json (pnpm 12), and rust-toolchain.toml (Rust stable).
 
 FROM node:22-bookworm-slim AS dev
 
