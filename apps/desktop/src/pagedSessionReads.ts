@@ -186,3 +186,114 @@ export function startPagedSessionReads(options: PagedSessionReadOptions): { disp
     },
   };
 }
+
+export type FencedPagedSessionFenceReason =
+  | "workspace-closing"
+  | "workspace-switched"
+  | "backend-unavailable"
+  | "protocol-disabled";
+
+export interface FencedPagedSessionBinding {
+  fenceToken: string;
+  generation: number;
+  backendUrl: string;
+  workspaceIdentity: string;
+  sessionReadProtocol: 2;
+}
+
+export type FencedPagedSessionReadEvent =
+  | { kind: "ready"; binding: FencedPagedSessionBinding }
+  | { kind: "fenced"; fenceToken: string | null; reason: FencedPagedSessionFenceReason };
+
+export interface PagedSessionReadBridge {
+  getBinding?: () => Promise<FencedPagedSessionBinding | null>;
+  onFenceEvent: (callback: (event: FencedPagedSessionReadEvent) => void) => () => void;
+}
+
+export interface FencedPagedSessionReaderOptions {
+  bridge: PagedSessionReadBridge;
+  onEvent(event: SessionReadEvent, binding: FencedPagedSessionBinding): void;
+  onBindingChange?: (binding: FencedPagedSessionBinding | null, reason?: FencedPagedSessionFenceReason) => void;
+  historyQuery?: () => PagedSessionFallbackHistoryQuery | null;
+  createSocket?: (url: string) => WebSocket;
+  fetch?: typeof backendFetch;
+  scheduler?: PollScheduler;
+}
+
+/**
+ * Binds version-2 session reads to Electron main's per-opening fence events.
+ * Synchronously tears down and fences the active WebSocket and REST fallback
+ * across workspace switches, closes, and same-path reopens so buffered frames
+ * or late REST responses from a retired opening cannot publish.
+ */
+export function createFencedPagedSessionReader(
+  options: FencedPagedSessionReaderOptions,
+): { dispose(): void; getActiveBinding(): FencedPagedSessionBinding | null } {
+  let disposed = false;
+  let activeBinding: FencedPagedSessionBinding | null = null;
+  let activeSubscription: { dispose(): void } | null = null;
+
+  function retireActive(reason?: FencedPagedSessionFenceReason, notify = true): void {
+    const hadActive = activeBinding !== null || activeSubscription !== null;
+    activeBinding = null;
+    const retired = activeSubscription;
+    activeSubscription = null;
+    retired?.dispose();
+    if (notify && hadActive) options.onBindingChange?.(null, reason);
+  }
+
+  const unsubscribe = options.bridge.onFenceEvent((ipcEvent) => {
+    if (disposed) return;
+    if (ipcEvent.kind === "fenced") {
+      if (ipcEvent.fenceToken !== null && activeBinding && ipcEvent.fenceToken !== activeBinding.fenceToken) return;
+      retireActive(ipcEvent.reason, true);
+      return;
+    }
+    const nextBinding = ipcEvent.binding;
+    if (activeBinding && activeBinding.fenceToken === nextBinding.fenceToken) return;
+    if (!negotiatedSessionReadBase(nextBinding)) {
+      retireActive("protocol-disabled", true);
+      return;
+    }
+    retireActive("workspace-switched", false);
+    const capturedFenceToken = nextBinding.fenceToken;
+    activeBinding = nextBinding;
+    options.onBindingChange?.(nextBinding);
+    if (disposed || activeBinding?.fenceToken !== capturedFenceToken) return;
+    const subscription = startPagedSessionReads({
+      binding: nextBinding,
+      historyQuery: options.historyQuery,
+      createSocket: options.createSocket,
+      fetch: options.fetch,
+      scheduler: options.scheduler,
+      onEvent(event) {
+        if (disposed || activeBinding?.fenceToken !== capturedFenceToken) return;
+        options.onEvent(event, nextBinding);
+      },
+    });
+    if (!subscription) {
+      if (activeBinding?.fenceToken === capturedFenceToken) {
+        activeBinding = null;
+        options.onBindingChange?.(null, "protocol-disabled");
+      }
+      return;
+    }
+    if (disposed || activeBinding?.fenceToken !== capturedFenceToken) {
+      subscription.dispose();
+      return;
+    }
+    activeSubscription = subscription;
+  });
+
+  return {
+    getActiveBinding() {
+      return activeBinding ? { ...activeBinding } : null;
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      unsubscribe();
+      retireActive(undefined, false);
+    },
+  };
+}

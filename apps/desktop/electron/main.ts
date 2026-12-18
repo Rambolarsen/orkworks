@@ -48,6 +48,7 @@ import { buildMenuTemplate } from "./menuTemplate";
 import { getSessionPlanContent, requestSessionPlanReview, selectTerminalPlan, useLatestPlanDocument, resetSavedPlanDocuments, validatePlanRecoveryId, validatePlanDocumentKind, validatePlanSelectionId } from "./planOpener";
 import { configureExternalLinks, openExternalLink } from "./externalLinks";
 import { installPeonCaptureIpc } from "./peonCaptureIpc";
+import { installPagedSessionReadIpc } from "./pagedSessionReadIpc";
 import { choosePeonCaptureSavePath } from "./peonCaptureSaveDialog";
 import { preparePrivateCaptureExport } from "./privateCaptureExport";
 import type { SidecarProcess } from "./sidecarLifecycle";
@@ -434,6 +435,7 @@ async function startDesktopApp(): Promise<void> {
   );
 
   let peonAuthorityChanges = 0;
+  let notifyPagedSessionReadLifecycle: (event: import("./backendLifecycleEvent").BackendLifecycleEvent) => void = () => {};
   async function duringPeonAuthorityChange<T>(operation: () => Promise<T>): Promise<T> {
     peonAuthorityChanges++;
     invalidatePeonCapture();
@@ -503,6 +505,7 @@ async function startDesktopApp(): Promise<void> {
     initialHistoryDiagnostic,
     onLifecycleChange: (event) => {
       invalidatePeonCapture();
+      notifyPagedSessionReadLifecycle(event);
       clearSessionNotifications();
       mainWindow?.webContents.send("orkworks:backend-lifecycle", event);
     },
@@ -528,6 +531,13 @@ async function startDesktopApp(): Promise<void> {
         && frame === mainWindow.webContents.mainFrame) frame.send("peon-capture:invalidated");
     },
   }).invalidate;
+  // #1245/#1244: keep protocol-2 session-read capability gated until SQLite storage cutover activates.
+  notifyPagedSessionReadLifecycle = installPagedSessionReadIpc({
+    ipc: ipcMain,
+    runtime,
+    getWindow: () => mainWindow,
+    isProtocolEnabled: () => false,
+  }).onLifecycleChange;
 
   function assertPeonSettingsRestored(): void {
     settingsOwner.assertWritable();

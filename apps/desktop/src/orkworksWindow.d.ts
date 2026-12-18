@@ -168,6 +168,7 @@ declare global {
       requestUpdateInstall: () => Promise<UpdateStatus>;
       onUpdateStatus: (callback: (status: UpdateStatus) => void) => () => void;
       onBackendLifecycle: (callback: (event: BackendLifecycleEvent) => void) => () => void;
+      pagedSessionRead?: import("./pagedSessionReads").PagedSessionReadBridge;
       getInitialWorkspace: () => Promise<InitialWorkspaceSnapshot>;
       openWorkspace: () => Promise<WorkspaceInfo | null>;
       getWorkspaceHistory: () => Promise<WorkspaceHistorySnapshot>;
