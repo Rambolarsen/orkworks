@@ -344,14 +344,25 @@ with fresh named volumes. Run the same sequence from the repository root with
 Podman and set `COMPOSE_PROJECT_NAME` to an unused name to start with empty volumes.
 
 ```bash
-podman compose build --pull dev
+podman compose build --pull=always dev
 podman compose run --rm -T dev bash scripts/toolchain-versions.sh --check-node
 podman compose run --rm -T dev pnpm --dir apps/desktop install --frozen-lockfile
 podman compose run --rm -T dev pnpm --dir apps/desktop exec tsc --noEmit
 podman compose run --rm -T dev node --experimental-strip-types --test apps/desktop/tests/api.test.ts
 podman compose run --rm -T -e CARGO_INCREMENTAL=0 -e CARGO_PROFILE_TEST_DEBUG=0 \
   dev cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --test live_paste_transport
+podman compose down --volumes
 ```
+
+With `podman-compose`, pass `--pull=always` before `dev` (`podman compose build --pull dev` fails under `podman-compose 1.6.0` with `invalid choice: 'dev'` because `--pull` parses an optional choice `always|missing|never|newer`). With Docker Compose, use `docker compose build --pull dev`. After one-shot `--rm` runs, `podman compose down --volumes` may print benign `no container ... found` messages while still removing the project's named volumes and network cleanly; `pnpm` inside `/workspace` writes its gitignored cache to `.pnpm-store/` and leaves tracked files unchanged (`git diff --exit-code`).
+
+#### Podman Compose qualification log
+
+Hosted CI validates the Docker path continuously, while the Podman path is qualified on a supported Podman host from empty volumes and re-run whenever `Containerfile`, `compose.yaml`, `.nvmrc`, `rust-toolchain.toml`, the documented smoke sequence, or the `podman` / `podman-compose` provider version changes.
+
+| Date | Commit | Host / VM | Podman & provider | Resolved container toolchain | Outcome |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-18 | `f50c46cd` | macOS 27.2.1 (`arm64`), `applehv` Linux `arm64` VM | `podman 6.2.1` (server `5.8.2`), `podman-compose 1.6.0` | `node v22.24.0`, `pnpm 12.18.0`, `rustc 1.100.1`, `cargo 1.100.1` | Passed from empty volumes (`build --pull=always dev`, `--check-node`, `pnpm install --frozen-lockfile`, `tsc --noEmit`, `api.test.ts` 37/37, locked `live_paste_transport` 1 passed / 1 ignored, `down --volumes`, `git diff --exit-code` clean). Uncovered the `podman-compose 1.6.0` `--pull=always` build flag requirement documented above. |
 
 Run the full desktop suite in the native development environment. The rendered
 Electron replay fixture uses a dedicated image with Xvfb.
