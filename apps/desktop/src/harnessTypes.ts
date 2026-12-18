@@ -120,6 +120,53 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
+function jsonParseErrorDiagnostic(text: string, error: unknown): HarnessValidationDiagnostic {
+  const message = error instanceof Error ? error.message : "Invalid JSON.";
+  const lineColumn = /line\s+(\d+)\s+column\s+(\d+)/i.exec(message);
+  if (lineColumn) {
+    return {
+      code: "invalid_json",
+      message,
+      line: Number(lineColumn[1]),
+      column: Number(lineColumn[2]),
+    };
+  }
+  const position = /position\s+(\d+)/i.exec(message)?.[1];
+  const offset = position === undefined ? text.length : Number(position);
+  const location = lineAndColumn(text, Number.isFinite(offset) ? offset : text.length);
+  return {
+    code: "invalid_json",
+    message,
+    line: location.line,
+    column: location.column,
+  };
+}
+
+function validateTopLevelFields(
+  object: Record<string, unknown>,
+  mode: HarnessEditorMode,
+  diagnostics: HarnessValidationDiagnostic[],
+) {
+  const isOverride = mode === "override";
+  const allowedFields = isOverride ? PATCH_FIELDS : COMPLETE_FIELDS;
+  const fieldKind = isOverride ? "override" : "custom definition";
+  for (const field of Object.keys(object)) {
+    if (DERIVED_HARNESS_FIELDS.has(field)) {
+      diagnostics.push({
+        code: "custom_authority_binding",
+        message: `${field} is derived by OrkWorks and cannot be edited here.`,
+        path: `$.${field}`,
+      });
+    } else if (!allowedFields.has(field)) {
+      diagnostics.push({
+        code: "unknown_field",
+        message: `Unknown ${fieldKind} field ${field}.`,
+        path: `$.${field}`,
+      });
+    }
+  }
+}
+
 export function parseHarnessDraft(text: string, mode: HarnessEditorMode): HarnessDraftParseResult {
   if (new TextEncoder().encode(text).byteLength > MAX_HARNESS_DEFINITION_BYTES) {
     return {
@@ -135,19 +182,9 @@ export function parseHarnessDraft(text: string, mode: HarnessEditorMode): Harnes
   try {
     value = JSON.parse(text);
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Invalid JSON.";
-    const position = message.match(/position\s+(\d+)/i)?.[1];
-    const lineColumn = message.match(/line\s+(\d+)\s+column\s+(\d+)/i);
-    const offset = position === undefined ? text.length : Number(position);
-    const before = text.slice(0, Number.isFinite(offset) ? offset : text.length);
     return {
       value: null,
-      diagnostics: [{
-        code: "invalid_json",
-        message,
-        line: lineColumn ? Number(lineColumn[1]) : before.split("\n").length,
-        column: lineColumn ? Number(lineColumn[2]) : before.length - before.lastIndexOf("\n"),
-      }],
+      diagnostics: [jsonParseErrorDiagnostic(text, error)],
     };
   }
   if (!isRecord(value)) {
@@ -170,22 +207,7 @@ export function parseHarnessDraft(text: string, mode: HarnessEditorMode): Harnes
       column: location.column,
     });
   }
-  const allowedFields = mode === "override" ? PATCH_FIELDS : COMPLETE_FIELDS;
-  for (const field of Object.keys(object)) {
-    if (DERIVED_HARNESS_FIELDS.has(field)) {
-      diagnostics.push({
-        code: "custom_authority_binding",
-        message: `${field} is derived by OrkWorks and cannot be edited here.`,
-        path: `$.${field}`,
-      });
-    } else if (!allowedFields.has(field)) {
-      diagnostics.push({
-        code: "unknown_field",
-        message: `Unknown ${mode === "override" ? "override" : "custom definition"} field ${field}.`,
-        path: `$.${field}`,
-      });
-    }
-  }
+  validateTopLevelFields(object, mode, diagnostics);
 
   if (mode === "override") validatePatch(object, diagnostics);
   else validateCompleteDefinition(object, diagnostics);
@@ -518,51 +540,80 @@ function lineAndColumn(text: string, offset: number): { line: number; column: nu
   return { line: before.split("\n").length, column: before.length - before.lastIndexOf("\n") };
 }
 
+interface JsonDuplicateScanState {
+  readonly text: string;
+  cursor: number;
+}
+
+function skipJsonWhitespace(state: JsonDuplicateScanState) {
+  while (/\s/.test(state.text[state.cursor] ?? "")) state.cursor += 1;
+}
+
+function scanJsonStringEnd(state: JsonDuplicateScanState): number {
+  state.cursor += 1;
+  while (state.cursor < state.text.length) {
+    const ch = state.text[state.cursor];
+    if (ch === '"') return ++state.cursor;
+    state.cursor += ch === "\\" ? 2 : 1;
+  }
+  return state.cursor;
+}
+
+function skipJsonComma(state: JsonDuplicateScanState) {
+  skipJsonWhitespace(state);
+  if (state.text[state.cursor] === ",") state.cursor += 1;
+  skipJsonWhitespace(state);
+}
+
+function scanJsonObjectForDuplicateKey(state: JsonDuplicateScanState): { key: string; offset: number } | null {
+  const keys = new Set<string>();
+  state.cursor += 1;
+  skipJsonWhitespace(state);
+  while (state.cursor < state.text.length && state.text[state.cursor] !== "}") {
+    const offset = state.cursor;
+    const end = scanJsonStringEnd(state);
+    const key: string = JSON.parse(state.text.slice(offset, end));
+    if (keys.has(key)) return { key, offset };
+    keys.add(key);
+    skipJsonWhitespace(state);
+    state.cursor += 1;
+    const nested = scanJsonValueForDuplicateKey(state);
+    if (nested) return nested;
+    skipJsonComma(state);
+  }
+  state.cursor += 1;
+  return null;
+}
+
+function scanJsonArrayForDuplicateKey(state: JsonDuplicateScanState): { key: string; offset: number } | null {
+  state.cursor += 1;
+  skipJsonWhitespace(state);
+  while (state.cursor < state.text.length && state.text[state.cursor] !== "]") {
+    const nested = scanJsonValueForDuplicateKey(state);
+    if (nested) return nested;
+    skipJsonComma(state);
+  }
+  state.cursor += 1;
+  return null;
+}
+
+function scanJsonValueForDuplicateKey(state: JsonDuplicateScanState): { key: string; offset: number } | null {
+  skipJsonWhitespace(state);
+  const ch = state.text[state.cursor];
+  if (ch === "{") return scanJsonObjectForDuplicateKey(state);
+  if (ch === "[") return scanJsonArrayForDuplicateKey(state);
+  if (ch === '"') {
+    scanJsonStringEnd(state);
+    return null;
+  }
+  while (state.cursor < state.text.length && !/[\s,\]}]/.test(state.text[state.cursor] ?? "")) state.cursor += 1;
+  return null;
+}
+
 // JSON.parse has already validated the document. This walk finds duplicate keys
 // that parsing loses, retaining the second key's source location.
 function findDuplicateJsonKey(text: string): { key: string; offset: number } | null {
-  let cursor = 0;
-  const whitespace = () => { while (/\s/.test(text[cursor] ?? "")) cursor += 1; };
-  const stringEnd = (): number => {
-    cursor += 1;
-    while (cursor < text.length) {
-      const code = text.charCodeAt(cursor);
-      if (code === 34) return ++cursor;
-      cursor += code === 92 ? 2 : 1;
-    }
-    return cursor;
-  };
-  const value = (): { key: string; offset: number } | null => {
-    whitespace();
-    if (text[cursor] === "{" || text[cursor] === "[") {
-      const keys = text[cursor] === "{" ? new Set<string>() : null;
-      const closing = keys ? "}" : "]";
-      cursor += 1;
-      whitespace();
-      while (cursor < text.length && text[cursor] !== closing) {
-        if (keys) {
-          const offset = cursor;
-          const end = stringEnd();
-          const key: string = JSON.parse(text.slice(offset, end));
-          if (keys.has(key)) return { key, offset };
-          keys.add(key);
-          whitespace();
-          cursor += 1;
-        }
-        const nested = value();
-        if (nested) return nested;
-        whitespace();
-        if (text[cursor] === ",") cursor += 1;
-        whitespace();
-      }
-      cursor += 1;
-      return null;
-    }
-    if (text[cursor] === '"') { stringEnd(); return null; }
-    while (cursor < text.length && !/[\s,\]}]/.test(text[cursor] ?? "")) cursor += 1;
-    return null;
-  };
-  return value();
+  return scanJsonValueForDuplicateKey({ text, cursor: 0 });
 }
 
 export interface TerminalColorLaunchOptions {
