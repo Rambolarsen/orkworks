@@ -248,21 +248,15 @@ mod tests {
     impl ProviderRunner for NativeRunner {
         fn run_with_connection(
             &self,
-            id: &str,
-            command: &str,
-            args: &[String],
-            prompt: &str,
-            timeout: u64,
-            model: Option<&str>,
-            connection: Option<&str>,
+            request: crate::providers::ProviderRunRequest<'_>,
         ) -> InvocationResult {
-            assert_eq!(id, "ollama");
-            assert!(command.is_empty());
-            assert!(args.is_empty());
-            assert_eq!(prompt, "fixture context");
-            assert_eq!(timeout, 90);
-            assert_eq!(model, Some("chosen-model"));
-            assert_eq!(connection, Some("http://127.0.0.1:11436"));
+            assert_eq!(request.id, "ollama");
+            assert!(request.command.is_empty());
+            assert!(request.args.is_empty());
+            assert_eq!(request.prompt, "fixture context");
+            assert_eq!(request.timeout_secs, 90);
+            assert_eq!(request.model, Some("chosen-model"));
+            assert_eq!(request.connection, Some("http://127.0.0.1:11436"));
             InvocationResult {
                 launch_failure: false,
                 success: true,

@@ -204,13 +204,15 @@ impl PreparedCustomInference {
             });
         }
         let outcome = super::ProcessRunner.run_prepared_with_spawn(
-            "custom-inference",
             &mut self.command,
-            &self.stdin,
-            self.timeout_secs,
-            true,
-            control,
-            None,
+            super::PreparedProcessOptions {
+                id: "custom-inference",
+                prompt: &self.stdin,
+                timeout_secs: self.timeout_secs,
+                strict_stdout: true,
+                control,
+                verify_child: None,
+            },
             spawn,
         )?;
         let result = match outcome {

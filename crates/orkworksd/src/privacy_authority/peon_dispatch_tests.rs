@@ -2741,13 +2741,15 @@ fn peon_cli_default_model_fingerprint_isolation_and_final_scan_admission() {
 #[test]
 fn peon_cli_argument_transport_places_effort_before_prompt_flag_even_without_model() {
     let (args, stdin) = crate::providers::build_peon_cli_args_and_stdin(
-        &["-p".into()],
-        Some("--model={model}"),
-        false,
-        &crate::harness::definition::PromptTransport::Argument,
-        &["--effort={effort}".into()],
-        None,
-        Some("low"),
+        crate::providers::PeonCliInvocation {
+            default_args: &["-p".into()],
+            model_arg_template: Some("--model={model}"),
+            supports_model: false,
+            prompt_transport: &crate::harness::definition::PromptTransport::Argument,
+            reasoning_effort_args: &["--effort={effort}".into()],
+            explicit_model: None,
+            reasoning_effort: Some("low"),
+        },
         "prompt text".into(),
     );
     assert_eq!(args, vec!["--effort=low", "-p", "prompt text"]);
