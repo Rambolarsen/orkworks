@@ -1,13 +1,20 @@
 import importlib.util
 import io
 import json
+import os
+import shutil
+import stat
 import subprocess
+import sys
+import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
 SCRIPT = Path(__file__).with_name("maintainer-override-preflight.py")
+POLICY_CHECK_SCRIPT = Path(__file__).with_name("branch-protection-policy-check.sh")
+REPO_ROOT = SCRIPT.parent.parent
 
 
 def load_module():
@@ -367,6 +374,110 @@ class MaintainerOverridePreflightTests(unittest.TestCase):
                 redirect_stdout(io.StringIO()), redirect_stderr(stderr):
             self.assertEqual(self.module.main(), 1)
         self.assertIn("head changed", stderr.getvalue())
+
+    def test_non_full_head_sha_rejected_by_preflight(self):
+        for bad_sha in ("b31a9f3", "not-a-full-sha", "z" * 40, HEAD_SHA.upper()):
+            bad_pr = {**PR_BASE, "head": {"sha": bad_sha}}
+            with self.subTest(bad_sha=bad_sha), \
+                    patch.object(self.module.pr_check_evidence, "collect", return_value=make_snapshot(pr_meta=bad_pr)), \
+                    patch.object(self.module.pr_check_evidence, "pr_metadata", side_effect=[bad_pr, bad_pr]), \
+                    patch.object(self.module, "fetch_required_contexts", return_value={"state": "ok", "contexts": REQUIRED_CONTEXTS}), \
+                    patch.object(self.module, "fetch_pr_files", return_value={"state": "ok", "files": ["apps/desktop/src/App.tsx"]}):
+                with self.assertRaisesRegex(ValueError, "full 40-character"):
+                    self.module.run_preflight("owner/repo", 42)
+
+    def test_post_preflight_head_advance_refuses_prior_sha(self):
+        with patch.object(self.module.pr_check_evidence, "collect", return_value=make_snapshot()), \
+                patch.object(self.module.pr_check_evidence, "pr_metadata", side_effect=[PR_BASE, PR_BASE]), \
+                patch.object(self.module, "fetch_required_contexts", return_value={"state": "ok", "contexts": REQUIRED_CONTEXTS}), \
+                patch.object(self.module, "fetch_pr_files", return_value={"state": "ok", "files": ["apps/desktop/src/App.tsx"]}):
+            report = self.module.run_preflight("owner/repo", 42)
+
+        self.assertTrue(report["preflightSatisfied"])
+        preflight_sha = report["pr"]["headSha"]
+        self.assertEqual(preflight_sha, HEAD_SHA)
+        self.assertEqual(report["mergeDecision"], "maintainer-required")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            state_file = tmp / "pr_head.txt"
+            merged_file = tmp / "merged.txt"
+            fake_gh = tmp / "gh"
+            fake_gh.write_text(
+                f"#!{sys.executable}\n"
+                "import sys\n"
+                "from pathlib import Path\n"
+                "args = sys.argv[1:]\n"
+                "if args[:3] != ['pr', 'merge', '42'] or '--squash' not in args or '--admin' not in args:\n"
+                "    sys.stderr.write(f'unexpected invocation: {args}\\n')\n"
+                "    sys.exit(2)\n"
+                "if '--match-head-commit' not in args:\n"
+                "    sys.stderr.write('missing --match-head-commit\\n')\n"
+                "    sys.exit(2)\n"
+                "expected = args[args.index('--match-head-commit') + 1]\n"
+                f"actual = Path({str(state_file)!r}).read_text().strip()\n"
+                "if expected != actual:\n"
+                "    sys.stderr.write(f'Head branch was modified (expected {expected}, actual {actual}). Review and try the merge again.\\n')\n"
+                "    sys.exit(1)\n"
+                f"Path({str(merged_file)!r}).write_text(actual)\n",
+                encoding="utf-8",
+            )
+            fake_gh.chmod(fake_gh.stat().st_mode | stat.S_IXUSR)
+
+            env = {**os.environ, "PATH": f"{tmp}{os.pathsep}{os.environ.get('PATH', '')}"}
+            merge_cmd = [
+                str(fake_gh), "pr", "merge", "42",
+                "--squash", "--admin", "--match-head-commit", preflight_sha,
+            ]
+
+            # Advance PR head after preflight returns: prior preflight SHA must be refused.
+            state_file.write_text(NEW_SHA, encoding="utf-8")
+            refused = subprocess.run(merge_cmd, capture_output=True, text=True, env=env, timeout=15)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn("Head branch was modified", refused.stderr)
+            self.assertFalse(merged_file.exists())
+
+            # When PR head still matches the preflight SHA, the bound merge succeeds.
+            state_file.write_text(HEAD_SHA, encoding="utf-8")
+            accepted = subprocess.run(merge_cmd, capture_output=True, text=True, env=env, timeout=15)
+            self.assertEqual(accepted.returncode, 0, accepted.stderr)
+            self.assertEqual(merged_file.read_text(encoding="utf-8"), HEAD_SHA)
+
+    def test_branch_protection_policy_check_requires_match_head_commit_guidance(self):
+        bash = shutil.which("bash")
+        self.assertIsNotNone(bash, "bash is required for branch-protection-policy-check.sh")
+
+        passing = subprocess.run(
+            [bash, str(POLICY_CHECK_SCRIPT)],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(passing.returncode, 0, passing.stderr)
+
+        for target_rel in ("AGENTS.md", "docs/agents/development-workflow.md"):
+            with self.subTest(stripped=target_rel), tempfile.TemporaryDirectory() as tmpdir:
+                tmp_root = Path(tmpdir)
+                (tmp_root / "docs" / "agents").mkdir(parents=True)
+                shutil.copy2(REPO_ROOT / "AGENTS.md", tmp_root / "AGENTS.md")
+                shutil.copy2(
+                    REPO_ROOT / "docs" / "agents" / "development-workflow.md",
+                    tmp_root / "docs" / "agents" / "development-workflow.md",
+                )
+                target_path = tmp_root / target_rel
+                original = target_path.read_text(encoding="utf-8")
+                target_path.write_text(
+                    original.replace(" --match-head-commit <HEAD_SHA>", ""),
+                    encoding="utf-8",
+                )
+                failing = subprocess.run(
+                    [bash, str(POLICY_CHECK_SCRIPT), str(tmp_root)],
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                )
+                self.assertNotEqual(failing.returncode, 0)
+                self.assertIn("--match-head-commit <HEAD_SHA>", failing.stderr)
 
 
 if __name__ == "__main__":
