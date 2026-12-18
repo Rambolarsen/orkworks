@@ -1,0 +1,1848 @@
+//! Private schema-3 staging import manifest and backup/restore shape verification
+//! (ADR 0103 / ADR 0124 / #1244 Slice 3A, #1250 consistency boundary).
+//!
+//! Strictly offline/private staging qualification. No production consumers, live
+//! activation, format-2 marker publication, or automatic retention wiring belong here.
+
+use super::org_parity::{
+    OrganizationLookup, SchemaV3ParityStore, ORDINARY_ORG_PARITY_SCHEMA_VERSION,
+};
+use super::{StoreError, MAX_RECORD};
+use crate::session_archive::{
+    decode_organization_record_bytes, encode_normalized_v2_record_bytes, is_valid_session_id,
+    OrganizationRecord,
+};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Component, Path, PathBuf};
+
+pub(crate) const STAGING_MANIFEST_VERSION: u32 = 1;
+pub(crate) const BACKUP_MANIFEST_VERSION: u32 = 1;
+
+pub(crate) const BACKUP_EXCLUDED_CATEGORIES: [&str; 8] = [
+    "locks",
+    "runtime_credentials",
+    "transient_native_relay_mailboxes",
+    "process_handles",
+    "action_grants",
+    "global_tool_settings",
+    "native_conversations",
+    "repository_and_worktree_content",
+];
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct InventoryFileEntry {
+    pub(crate) relative_path: String,
+    pub(crate) byte_len: u64,
+    pub(crate) sha256: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct OrphanOrganizationEntry {
+    pub(crate) relative_path: String,
+    pub(crate) session_id: String,
+    pub(crate) created_at: String,
+    pub(crate) byte_len: u64,
+    pub(crate) sha256: String,
+    pub(crate) reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct StagingImportIssue {
+    pub(crate) relative_path: String,
+    pub(crate) reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct StagingImportManifest {
+    pub(crate) manifest_version: u32,
+    pub(crate) schema_version: i64,
+    pub(crate) workspace: String,
+    pub(crate) epoch: String,
+    pub(crate) import_digest: String,
+    pub(crate) imported_sessions: usize,
+    pub(crate) imported_organization_rows: usize,
+    pub(crate) proven_absent_sessions: usize,
+    pub(crate) source_files: Vec<InventoryFileEntry>,
+    pub(crate) external_files: Vec<InventoryFileEntry>,
+    pub(crate) orphan_organization_records: Vec<OrphanOrganizationEntry>,
+}
+
+#[derive(Debug)]
+pub(crate) enum StagingImportError {
+    Rejected { issues: Vec<StagingImportIssue> },
+    SourceDrift { changed_paths: Vec<String> },
+    Store(StoreError),
+    Io(std::io::Error),
+}
+
+impl From<StoreError> for StagingImportError {
+    fn from(err: StoreError) -> Self {
+        Self::Store(err)
+    }
+}
+
+impl From<std::io::Error> for StagingImportError {
+    fn from(err: std::io::Error) -> Self {
+        Self::Io(err)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SchemaV3BackupManifest {
+    pub(crate) manifest_version: u32,
+    pub(crate) schema_version: i64,
+    pub(crate) workspace: String,
+    pub(crate) epoch: String,
+    pub(crate) generation: i64,
+    pub(crate) import_digest: Option<String>,
+    pub(crate) database_relative_path: String,
+    pub(crate) database_bytes: u64,
+    pub(crate) database_sha256: String,
+    pub(crate) session_count: usize,
+    pub(crate) organization_count: usize,
+    pub(crate) organization_digest: String,
+    pub(crate) external_files: Vec<InventoryFileEntry>,
+    pub(crate) missing_optional_payloads: Vec<String>,
+    pub(crate) excluded_categories: Vec<String>,
+    pub(crate) action_grants_restorable: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ValidatedSchemaV3Backup {
+    pub(crate) manifest: SchemaV3BackupManifest,
+    pub(crate) database_path: PathBuf,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RestoredSchemaV3Backup {
+    pub(crate) manifest: SchemaV3BackupManifest,
+    pub(crate) restored_db_path: PathBuf,
+    pub(crate) restored_external_files: usize,
+    pub(crate) action_grants_restored: bool,
+    pub(crate) live_runtime_authority_granted: bool,
+}
+
+#[derive(Debug)]
+pub(crate) enum BackupError {
+    UnsupportedSchema(String),
+    InvalidManifest(String),
+    CorruptBackup(String),
+    Conflict(String),
+    Store(StoreError),
+    Io(std::io::Error),
+}
+
+impl From<StoreError> for BackupError {
+    fn from(err: StoreError) -> Self {
+        match err {
+            StoreError::Unsupported => Self::UnsupportedSchema("unsupported schema version".into()),
+            StoreError::Corrupt => Self::CorruptBackup("corrupt schema-3 store".into()),
+            StoreError::Conflict => Self::Conflict("store workspace or state conflict".into()),
+            other => Self::Store(other),
+        }
+    }
+}
+
+impl From<std::io::Error> for BackupError {
+    fn from(err: std::io::Error) -> Self {
+        Self::Io(err)
+    }
+}
+
+pub(crate) fn stage_import_from_legacy(
+    legacy_root: &Path,
+    staging_db_path: &Path,
+    workspace: &str,
+) -> std::result::Result<StagingImportManifest, StagingImportError> {
+    stage_import_from_legacy_with_hook(legacy_root, staging_db_path, workspace, || {})
+}
+
+struct RemovePathOnDrop(Option<PathBuf>, bool);
+
+impl RemovePathOnDrop {
+    fn file(path: PathBuf) -> Self {
+        Self(Some(path), false)
+    }
+
+    fn dir(path: PathBuf) -> Self {
+        Self(Some(path), true)
+    }
+
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for RemovePathOnDrop {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            if self.1 {
+                let _ = std::fs::remove_dir_all(&path);
+            } else {
+                let _ = std::fs::remove_file(&path);
+                for suffix in ["-wal", "-shm"] {
+                    let mut sidecar = path.as_os_str().to_os_string();
+                    sidecar.push(suffix);
+                    let _ = std::fs::remove_file(PathBuf::from(sidecar));
+                }
+            }
+        }
+    }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+
+fn is_safe_relative_path(rel: &str) -> bool {
+    if rel.is_empty()
+        || rel.starts_with('/')
+        || rel.contains('\\')
+        || rel.chars().any(char::is_control)
+    {
+        return false;
+    }
+    let path = Path::new(rel);
+    let mut saw_normal = false;
+    for comp in path.components() {
+        match comp {
+            Component::Normal(_) => saw_normal = true,
+            _ => return false,
+        }
+    }
+    saw_normal
+}
+
+fn is_excluded_external_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".lock")
+        || lower.ends_with(".pid")
+        || lower.ends_with(".sock")
+        || lower.contains("token")
+        || lower.contains("secret")
+        || lower.contains("credential")
+        || lower.contains("relay")
+        || lower.contains("mailbox")
+        || lower.contains("action-grant")
+        || lower.contains("action_grant")
+}
+
+fn ensure_regular_non_symlink(path: &Path) -> std::io::Result<std::fs::Metadata> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "path must be a regular non-symlink file",
+        ));
+    }
+    Ok(meta)
+}
+
+fn read_regular_file_entry(
+    base_dir: &Path,
+    relative_path: &str,
+) -> std::io::Result<(InventoryFileEntry, Vec<u8>)> {
+    let full = base_dir.join(relative_path);
+    let meta = ensure_regular_non_symlink(&full)?;
+    let bytes = std::fs::read(&full)?;
+    if bytes.len() as u64 != meta.len() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Other,
+            "file length changed while reading",
+        ));
+    }
+    Ok((
+        InventoryFileEntry {
+            relative_path: relative_path.to_owned(),
+            byte_len: bytes.len() as u64,
+            sha256: sha256_hex(&bytes),
+        },
+        bytes,
+    ))
+}
+
+fn collect_sorted_dir_files(
+    root: &Path,
+    subdir: &str,
+    skip_excluded: bool,
+) -> std::io::Result<Option<Vec<(String, PathBuf)>>> {
+    let dir = root.join(subdir);
+    match std::fs::symlink_metadata(&dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("{subdir} must be a regular directory"),
+                ));
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err),
+    }
+
+    let mut out = Vec::new();
+    collect_recursive(&dir, subdir, skip_excluded, &mut out)?;
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(Some(out))
+}
+
+fn collect_recursive(
+    dir: &Path,
+    rel_prefix: &str,
+    skip_excluded: bool,
+    out: &mut Vec<(String, PathBuf)>,
+) -> std::io::Result<()> {
+    let mut entries: Vec<_> =
+        std::fs::read_dir(dir)?.collect::<std::result::Result<Vec<_>, _>>()?;
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let file_name = entry.file_name();
+        let Some(name_str) = file_name.to_str() else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "non-UTF-8 file name in inventory",
+            ));
+        };
+        if skip_excluded && is_excluded_external_name(name_str) {
+            continue;
+        }
+        let path = entry.path();
+        let meta = std::fs::symlink_metadata(&path)?;
+        if meta.file_type().is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("symlink not permitted in inventory: {rel_prefix}/{name_str}"),
+            ));
+        }
+        let rel = if rel_prefix.is_empty() {
+            name_str.to_owned()
+        } else {
+            format!("{rel_prefix}/{name_str}")
+        };
+        if meta.is_dir() {
+            collect_recursive(&path, &rel, skip_excluded, out)?;
+        } else if meta.is_file() {
+            out.push((rel, path));
+        } else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("unsupported file type in inventory: {rel}"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn compute_staging_import_digest(
+    workspace: &str,
+    source_files: &[InventoryFileEntry],
+    external_files: &[InventoryFileEntry],
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"orkworks-schema-3-staging-import-v1\n");
+    hasher.update(workspace.as_bytes());
+    hasher.update(b"\n--sources--\n");
+    for entry in source_files {
+        hasher.update(entry.relative_path.as_bytes());
+        hasher.update(b"\t");
+        hasher.update(entry.byte_len.to_string().as_bytes());
+        hasher.update(b"\t");
+        hasher.update(entry.sha256.as_bytes());
+        hasher.update(b"\n");
+    }
+    hasher.update(b"--externals--\n");
+    for entry in external_files {
+        hasher.update(entry.relative_path.as_bytes());
+        hasher.update(b"\t");
+        hasher.update(entry.byte_len.to_string().as_bytes());
+        hasher.update(b"\t");
+        hasher.update(entry.sha256.as_bytes());
+        hasher.update(b"\n");
+    }
+    hex::encode(hasher.finalize())
+}
+
+fn compute_organization_digest(
+    records: &[OrganizationRecord],
+) -> std::result::Result<String, BackupError> {
+    let mut hasher = Sha256::new();
+    hasher.update(b"orkworks-schema-3-org-digest-v1\n");
+    for record in records {
+        let normalized = encode_normalized_v2_record_bytes(record).map_err(|_| {
+            BackupError::CorruptBackup("failed to encode organization record".into())
+        })?;
+        hasher.update(&normalized);
+        hasher.update(b"\n");
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
+fn snapshot_legacy_inventory(
+    legacy_root: &Path,
+) -> std::io::Result<(
+    Vec<(InventoryFileEntry, Vec<u8>)>,
+    Vec<(InventoryFileEntry, Vec<u8>)>,
+    Vec<InventoryFileEntry>,
+)> {
+    let mut session_entries = Vec::new();
+    if let Some(files) = collect_sorted_dir_files(legacy_root, "sessions", false)? {
+        for (rel, _) in files {
+            session_entries.push(read_regular_file_entry(legacy_root, &rel)?);
+        }
+    }
+
+    let mut org_entries = Vec::new();
+    if let Some(files) = collect_sorted_dir_files(legacy_root, "session-state", false)? {
+        for (rel, _) in files {
+            org_entries.push(read_regular_file_entry(legacy_root, &rel)?);
+        }
+    }
+
+    let mut external_entries = Vec::new();
+    for subdir in ["events", "session-images"] {
+        if let Some(files) = collect_sorted_dir_files(legacy_root, subdir, true)? {
+            for (rel, _) in files {
+                let (entry, _) = read_regular_file_entry(legacy_root, &rel)?;
+                external_entries.push(entry);
+            }
+        }
+    }
+    external_entries.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+    Ok((session_entries, org_entries, external_entries))
+}
+
+fn json_file_stem<'a>(relative_path: &'a str, expected_prefix: &str) -> Option<&'a str> {
+    let rest = relative_path.strip_prefix(expected_prefix)?;
+    if rest.contains('/') {
+        return None;
+    }
+    rest.strip_suffix(".json")
+}
+
+fn stage_import_from_legacy_with_hook<F>(
+    legacy_root: &Path,
+    staging_db_path: &Path,
+    workspace: &str,
+    before_source_recheck: F,
+) -> std::result::Result<StagingImportManifest, StagingImportError>
+where
+    F: FnOnce(),
+{
+    if staging_db_path.exists() {
+        return Err(StagingImportError::Store(StoreError::Conflict));
+    }
+
+    let (session_entries, org_entries, external_files) = snapshot_legacy_inventory(legacy_root)?;
+
+    let mut issues: Vec<StagingImportIssue> = Vec::new();
+    let mut parsed_sessions: Vec<(String, String, serde_json::Value)> = Vec::new();
+    let mut sessions_by_id: BTreeMap<String, String> = BTreeMap::new();
+
+    for (entry, bytes) in &session_entries {
+        let Some(stem) = json_file_stem(&entry.relative_path, "sessions/") else {
+            issues.push(StagingImportIssue {
+                relative_path: entry.relative_path.clone(),
+                reason: "unexpected non-json or nested file in sessions/".into(),
+            });
+            continue;
+        };
+        if !is_valid_session_id(stem) {
+            issues.push(StagingImportIssue {
+                relative_path: entry.relative_path.clone(),
+                reason: "invalid session filename identity".into(),
+            });
+            continue;
+        }
+        if bytes.len() > MAX_RECORD {
+            issues.push(StagingImportIssue {
+                relative_path: entry.relative_path.clone(),
+                reason: "session metadata exceeds 1 MiB limit".into(),
+            });
+            continue;
+        }
+        let doc: serde_json::Value = match serde_json::from_slice(bytes) {
+            Ok(v) => v,
+            Err(_) => {
+                issues.push(StagingImportIssue {
+                    relative_path: entry.relative_path.clone(),
+                    reason: "invalid session JSON".into(),
+                });
+                continue;
+            }
+        };
+        let (canonical_doc, record) = match super::canonical(doc) {
+            Ok(pair) => pair,
+            Err(err) => {
+                issues.push(StagingImportIssue {
+                    relative_path: entry.relative_path.clone(),
+                    reason: format!("invalid canonical session metadata: {err:?}"),
+                });
+                continue;
+            }
+        };
+        if record.metadata.id != stem {
+            issues.push(StagingImportIssue {
+                relative_path: entry.relative_path.clone(),
+                reason: "session filename does not match metadata.id".into(),
+            });
+            continue;
+        }
+        if record.metadata.workspace != workspace {
+            issues.push(StagingImportIssue {
+                relative_path: entry.relative_path.clone(),
+                reason: "session workspace does not match target workspace".into(),
+            });
+            continue;
+        }
+        if sessions_by_id
+            .insert(
+                record.metadata.id.clone(),
+                record.metadata.created_at.clone(),
+            )
+            .is_some()
+        {
+            issues.push(StagingImportIssue {
+                relative_path: entry.relative_path.clone(),
+                reason: "duplicate session id".into(),
+            });
+            continue;
+        }
+        parsed_sessions.push((
+            record.metadata.id,
+            record.metadata.created_at,
+            canonical_doc,
+        ));
+    }
+
+    let mut associated_orgs: Vec<(String, String, String, Vec<u8>)> = Vec::new();
+    let mut orphan_organization_records: Vec<OrphanOrganizationEntry> = Vec::new();
+
+    for (entry, bytes) in &org_entries {
+        let Some(stem) = json_file_stem(&entry.relative_path, "session-state/") else {
+            issues.push(StagingImportIssue {
+                relative_path: entry.relative_path.clone(),
+                reason: "unexpected non-json or nested file in session-state/".into(),
+            });
+            continue;
+        };
+        if !is_valid_session_id(stem) {
+            issues.push(StagingImportIssue {
+                relative_path: entry.relative_path.clone(),
+                reason: "invalid organization filename identity".into(),
+            });
+            continue;
+        }
+        let decoded = match decode_organization_record_bytes(bytes, stem) {
+            Ok(rec) => rec,
+            Err(err) => {
+                issues.push(StagingImportIssue {
+                    relative_path: entry.relative_path.clone(),
+                    reason: format!("invalid organization record: {err:?}"),
+                });
+                continue;
+            }
+        };
+        if let Err(err) = encode_normalized_v2_record_bytes(&decoded) {
+            issues.push(StagingImportIssue {
+                relative_path: entry.relative_path.clone(),
+                reason: format!("normalized v2 organization record exceeds bounds: {err:?}"),
+            });
+            continue;
+        }
+        match sessions_by_id.get(&decoded.session_id) {
+            Some(expected_created_at) => {
+                if decoded.created_at != *expected_created_at {
+                    issues.push(StagingImportIssue {
+                        relative_path: entry.relative_path.clone(),
+                        reason: "creation_identity_mismatch: organization createdAt does not match session createdAt".into(),
+                    });
+                    continue;
+                }
+                associated_orgs.push((
+                    entry.relative_path.clone(),
+                    decoded.session_id,
+                    decoded.created_at,
+                    bytes.clone(),
+                ));
+            }
+            None => {
+                orphan_organization_records.push(OrphanOrganizationEntry {
+                    relative_path: entry.relative_path.clone(),
+                    session_id: decoded.session_id,
+                    created_at: decoded.created_at,
+                    byte_len: entry.byte_len,
+                    sha256: entry.sha256.clone(),
+                    reason: "orphan_no_session".into(),
+                });
+            }
+        }
+    }
+
+    if !issues.is_empty() {
+        return Err(StagingImportError::Rejected { issues });
+    }
+
+    let mut source_files: Vec<InventoryFileEntry> = session_entries
+        .into_iter()
+        .map(|(entry, _)| entry)
+        .chain(org_entries.into_iter().map(|(entry, _)| entry))
+        .collect();
+    source_files.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+    let import_digest = compute_staging_import_digest(workspace, &source_files, &external_files);
+
+    let mut guard = RemovePathOnDrop::file(staging_db_path.to_path_buf());
+    let mut store = SchemaV3ParityStore::create(staging_db_path, workspace)?;
+
+    for (_, _, doc) in &parsed_sessions {
+        store.insert_session(doc.clone())?;
+    }
+
+    let mut org_insert_issues: Vec<StagingImportIssue> = Vec::new();
+    for (relative_path, id, created_at, raw_bytes) in &associated_orgs {
+        if let Err(err) = store.import_legacy_organization_bytes(id, created_at, raw_bytes) {
+            org_insert_issues.push(StagingImportIssue {
+                relative_path: relative_path.clone(),
+                reason: format!("organization row failed schema-3 validation: {err:?}"),
+            });
+        }
+    }
+    if !org_insert_issues.is_empty() {
+        drop(store);
+        return Err(StagingImportError::Rejected {
+            issues: org_insert_issues,
+        });
+    }
+
+    store.set_import_digest(&import_digest)?;
+
+    // Post-import verification: verify session identities, complete organization rows, and proven absence.
+    let stored_identities = store.session_identities()?;
+    let expected_identities: Vec<(String, String)> = sessions_by_id
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    if stored_identities != expected_identities {
+        drop(store);
+        return Err(StagingImportError::Store(StoreError::Corrupt));
+    }
+    let exported_orgs = store.export_all_organization_rows()?;
+    if exported_orgs.len() != associated_orgs.len() {
+        drop(store);
+        return Err(StagingImportError::Store(StoreError::Corrupt));
+    }
+    let associated_ids: BTreeSet<&str> = associated_orgs
+        .iter()
+        .map(|(_, id, _, _)| id.as_str())
+        .collect();
+    let mut proven_absent_sessions = 0usize;
+    for (id, created_at) in &stored_identities {
+        match store.read_organization_row(id, created_at)? {
+            OrganizationLookup::Present(_) if associated_ids.contains(id.as_str()) => {}
+            OrganizationLookup::ProvenAbsent if !associated_ids.contains(id.as_str()) => {
+                proven_absent_sessions += 1;
+            }
+            _ => {
+                drop(store);
+                return Err(StagingImportError::Store(StoreError::Corrupt));
+            }
+        }
+    }
+
+    let epoch = store.header_snapshot()?.epoch;
+    drop(store);
+
+    // Reopen verification ensures persisted file integrity and schema-3 shape after close.
+    let reopened = SchemaV3ParityStore::open(staging_db_path, workspace)?;
+    let reopened_header = reopened.header_snapshot()?;
+    if reopened_header.epoch != epoch
+        || reopened_header.import_digest.as_deref() != Some(import_digest.as_str())
+    {
+        drop(reopened);
+        return Err(StagingImportError::Store(StoreError::Corrupt));
+    }
+    drop(reopened);
+
+    // Recheck source inventory before declaring success; any change aborts and removes staging DB.
+    before_source_recheck();
+    let (re_sessions, re_orgs, re_externals) = snapshot_legacy_inventory(legacy_root)?;
+    let mut re_sources: Vec<InventoryFileEntry> = re_sessions
+        .into_iter()
+        .map(|(entry, _)| entry)
+        .chain(re_orgs.into_iter().map(|(entry, _)| entry))
+        .collect();
+    re_sources.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+
+    let changed_paths =
+        diff_inventories(&source_files, &re_sources, &external_files, &re_externals);
+    if !changed_paths.is_empty() {
+        return Err(StagingImportError::SourceDrift { changed_paths });
+    }
+
+    guard.disarm();
+    Ok(StagingImportManifest {
+        manifest_version: STAGING_MANIFEST_VERSION,
+        schema_version: ORDINARY_ORG_PARITY_SCHEMA_VERSION,
+        workspace: workspace.to_owned(),
+        epoch,
+        import_digest,
+        imported_sessions: parsed_sessions.len(),
+        imported_organization_rows: associated_orgs.len(),
+        proven_absent_sessions,
+        source_files,
+        external_files,
+        orphan_organization_records,
+    })
+}
+
+fn diff_inventories(
+    before_sources: &[InventoryFileEntry],
+    after_sources: &[InventoryFileEntry],
+    before_externals: &[InventoryFileEntry],
+    after_externals: &[InventoryFileEntry],
+) -> Vec<String> {
+    let mut before_map: BTreeMap<&str, (&str, u64)> = BTreeMap::new();
+    for e in before_sources.iter().chain(before_externals.iter()) {
+        before_map.insert(&e.relative_path, (&e.sha256, e.byte_len));
+    }
+    let mut after_map: BTreeMap<&str, (&str, u64)> = BTreeMap::new();
+    for e in after_sources.iter().chain(after_externals.iter()) {
+        after_map.insert(&e.relative_path, (&e.sha256, e.byte_len));
+    }
+    let mut changed = BTreeSet::new();
+    for (path, val) in &before_map {
+        if after_map.get(path) != Some(val) {
+            changed.insert((*path).to_owned());
+        }
+    }
+    for (path, val) in &after_map {
+        if before_map.get(path) != Some(val) {
+            changed.insert((*path).to_owned());
+        }
+    }
+    changed.into_iter().collect()
+}
+
+pub(crate) fn capture_schema_v3_backup(
+    store: &SchemaV3ParityStore,
+    external_root: Option<&Path>,
+    backup_dir: &Path,
+) -> std::result::Result<SchemaV3BackupManifest, BackupError> {
+    if backup_dir.exists() {
+        return Err(BackupError::Conflict(
+            "backup destination directory already exists".into(),
+        ));
+    }
+
+    let header = store.header_snapshot()?;
+    let sessions = store.session_identities()?;
+    let org_rows = store.export_all_organization_rows()?;
+    let organization_digest = compute_organization_digest(&org_rows)?;
+
+    std::fs::create_dir_all(backup_dir)?;
+    let mut guard = RemovePathOnDrop::dir(backup_dir.to_path_buf());
+
+    let db_rel = "session-store.sqlite";
+    let db_dest = backup_dir.join(db_rel);
+    store.vacuum_snapshot_into(&db_dest)?;
+    let db_bytes_vec = std::fs::read(&db_dest)?;
+    let database_bytes = db_bytes_vec.len() as u64;
+    let database_sha256 = sha256_hex(&db_bytes_vec);
+
+    let mut external_files = Vec::new();
+    let mut missing_optional_payloads = Vec::new();
+    match external_root {
+        Some(ext_root) => {
+            for subdir in ["events", "session-images"] {
+                match collect_sorted_dir_files(ext_root, subdir, true)? {
+                    Some(files) => {
+                        for (rel, src_path) in files {
+                            let bytes = std::fs::read(&src_path)?;
+                            let dst = backup_dir.join("external").join(&rel);
+                            if let Some(parent) = dst.parent() {
+                                std::fs::create_dir_all(parent)?;
+                            }
+                            std::fs::write(&dst, &bytes)?;
+                            external_files.push(InventoryFileEntry {
+                                relative_path: rel,
+                                byte_len: bytes.len() as u64,
+                                sha256: sha256_hex(&bytes),
+                            });
+                        }
+                    }
+                    None => missing_optional_payloads.push(subdir.to_owned()),
+                }
+            }
+        }
+        None => {
+            missing_optional_payloads.push("events".into());
+            missing_optional_payloads.push("session-images".into());
+        }
+    }
+    external_files.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+
+    let manifest = SchemaV3BackupManifest {
+        manifest_version: BACKUP_MANIFEST_VERSION,
+        schema_version: ORDINARY_ORG_PARITY_SCHEMA_VERSION,
+        workspace: header.workspace.clone(),
+        epoch: header.epoch,
+        generation: header.generation,
+        import_digest: header.import_digest,
+        database_relative_path: db_rel.to_owned(),
+        database_bytes,
+        database_sha256,
+        session_count: sessions.len(),
+        organization_count: org_rows.len(),
+        organization_digest,
+        external_files,
+        missing_optional_payloads,
+        excluded_categories: BACKUP_EXCLUDED_CATEGORIES
+            .iter()
+            .map(|c| (*c).to_owned())
+            .collect(),
+        action_grants_restorable: false,
+    };
+
+    let manifest_bytes = serde_json::to_vec_pretty(&manifest)
+        .map_err(|err| BackupError::InvalidManifest(err.to_string()))?;
+    std::fs::write(backup_dir.join("backup-manifest.json"), manifest_bytes)?;
+
+    // Self-validate before acknowledging capture success.
+    validate_schema_v3_backup(backup_dir, &header.workspace)?;
+    guard.disarm();
+    Ok(manifest)
+}
+
+pub(crate) fn validate_schema_v3_backup(
+    backup_dir: &Path,
+    expected_workspace: &str,
+) -> std::result::Result<ValidatedSchemaV3Backup, BackupError> {
+    let manifest_path = backup_dir.join("backup-manifest.json");
+    ensure_regular_non_symlink(&manifest_path).map_err(|err| {
+        BackupError::InvalidManifest(format!("invalid backup manifest file: {err}"))
+    })?;
+    let manifest_bytes = std::fs::read(&manifest_path).map_err(|err| {
+        BackupError::InvalidManifest(format!("unreadable backup manifest: {err}"))
+    })?;
+    let manifest: SchemaV3BackupManifest = serde_json::from_slice(&manifest_bytes)
+        .map_err(|err| BackupError::InvalidManifest(format!("invalid backup manifest: {err}")))?;
+
+    if manifest.manifest_version != BACKUP_MANIFEST_VERSION {
+        return Err(BackupError::InvalidManifest(
+            "unsupported backup manifest version".into(),
+        ));
+    }
+    if manifest.schema_version != ORDINARY_ORG_PARITY_SCHEMA_VERSION {
+        return Err(BackupError::UnsupportedSchema(format!(
+            "manifest schema version {} is not supported schema 3",
+            manifest.schema_version
+        )));
+    }
+    if manifest.workspace != expected_workspace {
+        return Err(BackupError::Conflict(
+            "backup workspace does not match expected workspace".into(),
+        ));
+    }
+    if manifest.action_grants_restorable {
+        return Err(BackupError::InvalidManifest(
+            "past action grants must never be restorable".into(),
+        ));
+    }
+    if manifest.database_relative_path != "session-store.sqlite" {
+        return Err(BackupError::InvalidManifest(
+            "unexpected database relative path in backup manifest".into(),
+        ));
+    }
+    if manifest.generation < 0
+        || uuid::Uuid::parse_str(&manifest.epoch)
+            .map(|u| u.to_string() != manifest.epoch)
+            .unwrap_or(true)
+    {
+        return Err(BackupError::InvalidManifest(
+            "invalid epoch or generation in backup manifest".into(),
+        ));
+    }
+    for required_exclusion in BACKUP_EXCLUDED_CATEGORIES {
+        if !manifest
+            .excluded_categories
+            .iter()
+            .any(|c| c == required_exclusion)
+        {
+            return Err(BackupError::InvalidManifest(format!(
+                "backup manifest missing required exclusion category {required_exclusion}"
+            )));
+        }
+    }
+
+    let db_path = backup_dir.join(&manifest.database_relative_path);
+    ensure_regular_non_symlink(&db_path).map_err(|err| {
+        BackupError::CorruptBackup(format!("invalid backup database file: {err}"))
+    })?;
+    let db_bytes = std::fs::read(&db_path)
+        .map_err(|err| BackupError::CorruptBackup(format!("unreadable backup database: {err}")))?;
+    if db_bytes.len() as u64 != manifest.database_bytes
+        || sha256_hex(&db_bytes) != manifest.database_sha256
+    {
+        return Err(BackupError::CorruptBackup(
+            "backup database size or sha256 mismatch".into(),
+        ));
+    }
+
+    // Open strictly read-only through SchemaV3ParityStore::open_read_only so old schema 1,
+    // reserved schema 2, unknown versions, bad quick_check, and missing parity columns/indexes
+    // are refused without mutating backup bytes or creating WAL sidecars.
+    let store = SchemaV3ParityStore::open_read_only(&db_path, expected_workspace)?;
+    let header = store.header_snapshot()?;
+    if header.epoch != manifest.epoch
+        || header.generation != manifest.generation
+        || header.import_digest != manifest.import_digest
+    {
+        return Err(BackupError::CorruptBackup(
+            "backup database header does not match manifest".into(),
+        ));
+    }
+    let sessions = store.session_identities()?;
+    if sessions.len() != manifest.session_count {
+        return Err(BackupError::CorruptBackup(
+            "backup session count does not match manifest".into(),
+        ));
+    }
+    let org_rows = store.export_all_organization_rows()?;
+    if org_rows.len() != manifest.organization_count {
+        return Err(BackupError::CorruptBackup(
+            "backup organization count does not match manifest".into(),
+        ));
+    }
+    let actual_org_digest = compute_organization_digest(&org_rows)?;
+    if actual_org_digest != manifest.organization_digest {
+        return Err(BackupError::CorruptBackup(
+            "backup organization digest does not match manifest".into(),
+        ));
+    }
+    drop(store);
+
+    // Validate all listed external files and verify no unlisted/excluded files exist under external/.
+    let external_root = backup_dir.join("external");
+    let mut expected_external_paths = BTreeSet::new();
+    for entry in &manifest.external_files {
+        if !is_safe_relative_path(&entry.relative_path)
+            || !(entry.relative_path.starts_with("events/")
+                || entry.relative_path.starts_with("session-images/"))
+        {
+            return Err(BackupError::InvalidManifest(format!(
+                "unsafe or disallowed external path: {}",
+                entry.relative_path
+            )));
+        }
+        if entry
+            .relative_path
+            .split('/')
+            .any(is_excluded_external_name)
+        {
+            return Err(BackupError::InvalidManifest(format!(
+                "excluded file category present in manifest: {}",
+                entry.relative_path
+            )));
+        }
+        if !expected_external_paths.insert(entry.relative_path.clone()) {
+            return Err(BackupError::InvalidManifest(format!(
+                "duplicate external file entry: {}",
+                entry.relative_path
+            )));
+        }
+        let file_path = external_root.join(&entry.relative_path);
+        ensure_regular_non_symlink(&file_path).map_err(|err| {
+            BackupError::CorruptBackup(format!(
+                "missing or invalid external payload {}: {err}",
+                entry.relative_path
+            ))
+        })?;
+        let bytes = std::fs::read(&file_path).map_err(|err| {
+            BackupError::CorruptBackup(format!(
+                "unreadable external payload {}: {err}",
+                entry.relative_path
+            ))
+        })?;
+        if bytes.len() as u64 != entry.byte_len || sha256_hex(&bytes) != entry.sha256 {
+            return Err(BackupError::CorruptBackup(format!(
+                "external payload hash/size mismatch: {}",
+                entry.relative_path
+            )));
+        }
+    }
+
+    // Verify backup_dir itself contains no unexpected files (e.g. smuggled action grants or stray WAL).
+    let backup_entries = std::fs::read_dir(backup_dir)
+        .map_err(|err| BackupError::CorruptBackup(format!("unreadable backup dir: {err}")))?;
+    for entry in backup_entries {
+        let entry = entry.map_err(|err| {
+            BackupError::CorruptBackup(format!("unreadable backup dir entry: {err}"))
+        })?;
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            return Err(BackupError::CorruptBackup(
+                "non-UTF-8 entry in backup directory".into(),
+            ));
+        };
+        if !matches!(
+            name_str,
+            "backup-manifest.json" | "session-store.sqlite" | "external"
+        ) {
+            return Err(BackupError::CorruptBackup(format!(
+                "unexpected entry in backup directory: {name_str}"
+            )));
+        }
+    }
+
+    if external_root.exists() {
+        let ext_meta = std::fs::symlink_metadata(&external_root)
+            .map_err(|err| BackupError::CorruptBackup(format!("invalid external dir: {err}")))?;
+        if ext_meta.file_type().is_symlink() || !ext_meta.is_dir() {
+            return Err(BackupError::CorruptBackup(
+                "backup external path must be a regular directory".into(),
+            ));
+        }
+        let mut actual_files = Vec::new();
+        collect_recursive(&external_root, "", false, &mut actual_files)
+            .map_err(|err| BackupError::CorruptBackup(format!("invalid external tree: {err}")))?;
+        let actual_set: BTreeSet<String> = actual_files
+            .into_iter()
+            .map(|(rel, _)| rel.trim_start_matches('/').to_owned())
+            .collect();
+        if actual_set != expected_external_paths {
+            return Err(BackupError::CorruptBackup(
+                "unexpected or unlisted external files present in backup".into(),
+            ));
+        }
+    }
+
+    Ok(ValidatedSchemaV3Backup {
+        manifest,
+        database_path: db_path,
+    })
+}
+
+pub(crate) fn restore_schema_v3_backup(
+    backup_dir: &Path,
+    expected_workspace: &str,
+    dest_dir: &Path,
+) -> std::result::Result<RestoredSchemaV3Backup, BackupError> {
+    let validated = validate_schema_v3_backup(backup_dir, expected_workspace)?;
+    if dest_dir.exists() {
+        return Err(BackupError::Conflict(
+            "restore destination already exists; quiescent empty destination required".into(),
+        ));
+    }
+
+    std::fs::create_dir_all(dest_dir)?;
+    let mut guard = RemovePathOnDrop::dir(dest_dir.to_path_buf());
+
+    let restored_db_path = dest_dir.join(&validated.manifest.database_relative_path);
+    std::fs::copy(&validated.database_path, &restored_db_path)?;
+    let restored_db_bytes = std::fs::read(&restored_db_path)?;
+    if restored_db_bytes.len() as u64 != validated.manifest.database_bytes
+        || sha256_hex(&restored_db_bytes) != validated.manifest.database_sha256
+    {
+        return Err(BackupError::CorruptBackup(
+            "restored database verification failed".into(),
+        ));
+    }
+
+    for entry in &validated.manifest.external_files {
+        let src = backup_dir.join("external").join(&entry.relative_path);
+        let dst = dest_dir.join("external").join(&entry.relative_path);
+        if let Some(parent) = dst.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::copy(&src, &dst)?;
+        let bytes = std::fs::read(&dst)?;
+        if bytes.len() as u64 != entry.byte_len || sha256_hex(&bytes) != entry.sha256 {
+            return Err(BackupError::CorruptBackup(format!(
+                "restored external payload verification failed: {}",
+                entry.relative_path
+            )));
+        }
+    }
+
+    // Reopen restored DB and confirm full schema-3 parity + organization digest.
+    let reopened = SchemaV3ParityStore::open(&restored_db_path, expected_workspace)?;
+    let header = reopened.header_snapshot()?;
+    let org_rows = reopened.export_all_organization_rows()?;
+    let org_digest = compute_organization_digest(&org_rows)?;
+    if header.epoch != validated.manifest.epoch
+        || header.generation != validated.manifest.generation
+        || header.import_digest != validated.manifest.import_digest
+        || org_digest != validated.manifest.organization_digest
+    {
+        return Err(BackupError::CorruptBackup(
+            "restored database header or organization digest mismatch".into(),
+        ));
+    }
+    drop(reopened);
+
+    guard.disarm();
+    Ok(RestoredSchemaV3Backup {
+        restored_external_files: validated.manifest.external_files.len(),
+        manifest: validated.manifest,
+        restored_db_path,
+        action_grants_restored: false,
+        live_runtime_authority_granted: false,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session_archive::{
+        ManagedHookFileRecord, ManagedWorktreeCleanupStatus, SessionState,
+    };
+    use crate::session_store::Database;
+    use rusqlite::Connection;
+
+    const WORKSPACE: &str = "/workspace/org-parity-staging";
+    const CREATED: &str = "2026-01-01T00:00:00Z";
+    const CHANGED: &str = "2026-01-02T00:00:00Z";
+    const ARCHIVED: &str = "2026-01-03T00:00:00Z";
+
+    fn legacy_session_json(id: &str, created_at: &str, status: &str) -> Vec<u8> {
+        let mut meta = crate::test_support::test_session_metadata(
+            id,
+            &format!("Session {id}"),
+            WORKSPACE,
+            status,
+            created_at,
+            CHANGED,
+        );
+        meta.harness = "codex".into();
+        if status == "ended" {
+            meta.lifecycle = "dead".into();
+            meta.lifecycle_phase = "ended".into();
+        } else {
+            meta.lifecycle = "alive".into();
+            meta.lifecycle_phase = "active".into();
+        }
+        let mut doc = serde_json::to_value(meta).unwrap();
+        doc["metadataRevision"] = serde_json::json!("1");
+        serde_json::to_vec_pretty(&doc).unwrap()
+    }
+
+    fn sha256_file(path: &Path) -> String {
+        let bytes = std::fs::read(path).unwrap();
+        hex::encode(Sha256::digest(&bytes))
+    }
+
+    fn seed_valid_legacy_root(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+        std::fs::create_dir_all(root.join("sessions")).unwrap();
+        std::fs::create_dir_all(root.join("session-state")).unwrap();
+        std::fs::create_dir_all(root.join("events")).unwrap();
+        std::fs::create_dir_all(root.join("session-images")).unwrap();
+
+        let mut snapshots = BTreeMap::new();
+        let files: Vec<(PathBuf, Vec<u8>)> = vec![
+            (
+                root.join("sessions/v1-arch.json"),
+                legacy_session_json("v1-arch", CREATED, "ended"),
+            ),
+            (
+                root.join("sessions/v1-closed.json"),
+                legacy_session_json("v1-closed", CREATED, "ended"),
+            ),
+            (
+                root.join("sessions/v2-wt.json"),
+                legacy_session_json("v2-wt", CREATED, "ended"),
+            ),
+            (
+                root.join("sessions/unorg.json"),
+                legacy_session_json("unorg", CREATED, "running"),
+            ),
+            (
+                root.join("session-state/v1-arch.json"),
+                serde_json::to_vec(&serde_json::json!({
+                    "version": 1,
+                    "sessionId": "v1-arch",
+                    "createdAt": CREATED,
+                    "state": "archived",
+                    "revision": 3,
+                    "changedAt": CHANGED
+                }))
+                .unwrap(),
+            ),
+            (
+                root.join("session-state/v1-closed.json"),
+                serde_json::to_vec(&serde_json::json!({
+                    "version": 1,
+                    "sessionId": "v1-closed",
+                    "createdAt": CREATED,
+                    "state": "closed",
+                    "revision": 2,
+                    "changedAt": CHANGED
+                }))
+                .unwrap(),
+            ),
+            (
+                root.join("session-state/v2-wt.json"),
+                serde_json::to_vec(&serde_json::json!({
+                    "version": 2,
+                    "sessionId": "v2-wt",
+                    "createdAt": CREATED,
+                    "state": "archived",
+                    "favorited": true,
+                    "archivedAt": ARCHIVED,
+                    "restoredAt": null,
+                    "managedWorktree": {
+                        "root": "/work/trees/v2-wt",
+                        "commonDir": "/work/repo/.git",
+                        "branch": "feat/v2",
+                        "baseRef": "main",
+                        "cleanupStatus": "retained_dirty",
+                        "cleanupNote": "dirty files",
+                        "hookNote": "installed",
+                        "managedHookFiles": [
+                            {"relativePath": ".claude/settings.local.json", "sha256": "deadbeef"}
+                        ]
+                    },
+                    "revision": 5,
+                    "changedAt": ARCHIVED
+                }))
+                .unwrap(),
+            ),
+            (
+                root.join("session-state/orphan-1.json"),
+                serde_json::to_vec(&serde_json::json!({
+                    "version": 2,
+                    "sessionId": "orphan-1",
+                    "createdAt": CREATED,
+                    "state": "archived",
+                    "favorited": true,
+                    "archivedAt": ARCHIVED,
+                    "restoredAt": null,
+                    "managedWorktree": null,
+                    "revision": 1,
+                    "changedAt": ARCHIVED
+                }))
+                .unwrap(),
+            ),
+            (
+                root.join("events/v2-wt.ndjson"),
+                b"{\"event\":\"summary\"}\n".to_vec(),
+            ),
+            (
+                root.join("session-images/v2-wt.png"),
+                b"fake-png-bytes".to_vec(),
+            ),
+        ];
+        for (path, bytes) in files {
+            std::fs::write(&path, &bytes).unwrap();
+            snapshots.insert(path, bytes);
+        }
+        snapshots
+    }
+
+    #[test]
+    fn staging_import_captures_complete_manifest_promotes_v1_preserves_sources_and_inventories_orphans(
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy_root = dir.path().join("legacy");
+        let original_bytes = seed_valid_legacy_root(&legacy_root);
+        let staging_db = dir.path().join("staging-v3.sqlite");
+
+        let manifest = stage_import_from_legacy(&legacy_root, &staging_db, WORKSPACE).unwrap();
+        assert_eq!(manifest.manifest_version, STAGING_MANIFEST_VERSION);
+        assert_eq!(manifest.schema_version, ORDINARY_ORG_PARITY_SCHEMA_VERSION);
+        assert_eq!(manifest.workspace, WORKSPACE);
+        assert_eq!(manifest.imported_sessions, 4);
+        assert_eq!(manifest.imported_organization_rows, 3);
+        assert_eq!(manifest.proven_absent_sessions, 1);
+        assert_eq!(manifest.orphan_organization_records.len(), 1);
+        assert_eq!(
+            manifest.orphan_organization_records[0].session_id,
+            "orphan-1"
+        );
+        assert_eq!(
+            manifest.orphan_organization_records[0].reason,
+            "orphan_no_session"
+        );
+        assert_eq!(manifest.external_files.len(), 2);
+
+        // Source payloads must remain byte-for-byte unchanged (never mutated/promoted on disk).
+        for (path, before) in &original_bytes {
+            assert_eq!(
+                std::fs::read(path).unwrap(),
+                *before,
+                "source file must remain untouched: {}",
+                path.display()
+            );
+        }
+
+        // Reopen staged schema-3 DB and verify import_digest, v1 promotion, v2 worktree, proven absence, and orphan exclusion.
+        let store = SchemaV3ParityStore::open(&staging_db, WORKSPACE).unwrap();
+        let header = store.header_snapshot().unwrap();
+        assert_eq!(header.epoch, manifest.epoch);
+        assert_eq!(
+            header.import_digest.as_deref(),
+            Some(manifest.import_digest.as_str())
+        );
+
+        let OrganizationLookup::Present(v1_arch) =
+            store.read_organization_row("v1-arch", CREATED).unwrap()
+        else {
+            panic!("expected v1-arch");
+        };
+        assert_eq!(v1_arch.state, SessionState::Archived);
+        assert!(v1_arch.favorited);
+        assert_eq!(v1_arch.archived_at.as_deref(), Some(CHANGED));
+        assert_eq!(v1_arch.revision, 3);
+
+        let OrganizationLookup::Present(v1_closed) =
+            store.read_organization_row("v1-closed", CREATED).unwrap()
+        else {
+            panic!("expected v1-closed");
+        };
+        assert_eq!(v1_closed.state, SessionState::Closed);
+        assert!(!v1_closed.favorited);
+        assert_eq!(v1_closed.archived_at, None);
+
+        let OrganizationLookup::Present(v2_wt) =
+            store.read_organization_row("v2-wt", CREATED).unwrap()
+        else {
+            panic!("expected v2-wt");
+        };
+        assert_eq!(
+            v2_wt.managed_worktree.as_ref().unwrap().cleanup_status,
+            ManagedWorktreeCleanupStatus::RetainedDirty
+        );
+        assert_eq!(
+            v2_wt.managed_worktree.as_ref().unwrap().managed_hook_files,
+            vec![ManagedHookFileRecord {
+                relative_path: ".claude/settings.local.json".into(),
+                sha256: "deadbeef".into(),
+            }]
+        );
+
+        assert_eq!(
+            store.read_organization_row("unorg", CREATED).unwrap(),
+            OrganizationLookup::ProvenAbsent
+        );
+        assert_eq!(
+            store.read_organization_row("orphan-1", CREATED).unwrap(),
+            OrganizationLookup::SessionMissing
+        );
+        // Favorites query returns promoted v1-arch and v2-wt.
+        let favs = store.list_favorites(10, None).unwrap();
+        assert_eq!(favs.rows.len(), 2);
+    }
+
+    #[test]
+    fn staging_import_fails_closed_on_mismatched_creation_corrupt_unknown_version_and_near_limit_overflow(
+    ) {
+        // 1. Mismatched creation identity (reused session ID).
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join("legacy-mismatch");
+            std::fs::create_dir_all(root.join("sessions")).unwrap();
+            std::fs::create_dir_all(root.join("session-state")).unwrap();
+            std::fs::write(
+                root.join("sessions/reused.json"),
+                legacy_session_json("reused", "2026-02-01T00:00:00Z", "ended"),
+            )
+            .unwrap();
+            let org_bytes = serde_json::to_vec(&serde_json::json!({
+                "version": 2, "sessionId": "reused", "createdAt": CREATED,
+                "state": "archived", "favorited": true, "archivedAt": ARCHIVED,
+                "restoredAt": null, "managedWorktree": null, "revision": 1, "changedAt": ARCHIVED
+            }))
+            .unwrap();
+            std::fs::write(root.join("session-state/reused.json"), &org_bytes).unwrap();
+            let staging_db = dir.path().join("out.sqlite");
+            let err = stage_import_from_legacy(&root, &staging_db, WORKSPACE).unwrap_err();
+            let StagingImportError::Rejected { issues } = err else {
+                panic!("expected Rejected, got {err:?}");
+            };
+            assert!(issues
+                .iter()
+                .any(|i| i.relative_path == "session-state/reused.json"
+                    && i.reason.contains("creation")));
+            assert!(!staging_db.exists());
+            assert_eq!(
+                std::fs::read(root.join("session-state/reused.json")).unwrap(),
+                org_bytes
+            );
+        }
+
+        // 2. Corrupt JSON, unknown org version, bad timestamp, and near-limit normalized v2 growth.
+        for (case_name, org_payload) in [
+            ("corrupt-json", b"{not-valid-json".to_vec()),
+            (
+                "unknown-version",
+                serde_json::to_vec(&serde_json::json!({
+                    "version": 99, "sessionId": "bad-org", "createdAt": CREATED,
+                    "state": "archived", "revision": 1, "changedAt": CHANGED
+                }))
+                .unwrap(),
+            ),
+            (
+                "bad-timestamp",
+                serde_json::to_vec(&serde_json::json!({
+                    "version": 2, "sessionId": "bad-org", "createdAt": CREATED,
+                    "state": "archived", "favorited": true, "archivedAt": "not-rfc3339",
+                    "restoredAt": null, "managedWorktree": null, "revision": 1, "changedAt": CHANGED
+                }))
+                .unwrap(),
+            ),
+            (
+                "near-limit-v1-growth",
+                serde_json::to_vec(&serde_json::json!({
+                    "version": 1,
+                    "sessionId": "bad-org",
+                    "createdAt": "a".repeat(3995),
+                    "state": "archived",
+                    "revision": 1,
+                    "changedAt": CHANGED
+                }))
+                .unwrap(),
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join(case_name);
+            std::fs::create_dir_all(root.join("sessions")).unwrap();
+            std::fs::create_dir_all(root.join("session-state")).unwrap();
+            let created_for_session = if case_name == "near-limit-v1-growth" {
+                "a".repeat(3995)
+            } else {
+                CREATED.to_owned()
+            };
+            std::fs::write(
+                root.join("sessions/bad-org.json"),
+                legacy_session_json("bad-org", &created_for_session, "ended"),
+            )
+            .unwrap();
+            std::fs::write(root.join("session-state/bad-org.json"), &org_payload).unwrap();
+            let staging_db = dir.path().join("out.sqlite");
+
+            let err = stage_import_from_legacy(&root, &staging_db, WORKSPACE).unwrap_err();
+            assert!(
+                matches!(err, StagingImportError::Rejected { ref issues } if !issues.is_empty()),
+                "case {case_name} should reject with issues, got {err:?}"
+            );
+            assert!(
+                !staging_db.exists(),
+                "case {case_name} must clean up partial staging DB"
+            );
+            assert_eq!(
+                std::fs::read(root.join("session-state/bad-org.json")).unwrap(),
+                org_payload
+            );
+        }
+    }
+
+    #[test]
+    fn staging_import_aborts_on_source_drift_during_import_and_refuses_existing_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy_root = dir.path().join("legacy");
+        seed_valid_legacy_root(&legacy_root);
+
+        // Existing target staging DB is refused without modifying it.
+        let existing_db = dir.path().join("existing.sqlite");
+        std::fs::write(&existing_db, b"keep-existing").unwrap();
+        assert!(matches!(
+            stage_import_from_legacy(&legacy_root, &existing_db, WORKSPACE),
+            Err(StagingImportError::Store(StoreError::Conflict))
+        ));
+        assert_eq!(std::fs::read(&existing_db).unwrap(), b"keep-existing");
+
+        // Source file mutation before post-import recheck aborts with SourceDrift and removes staging DB.
+        let staging_db = dir.path().join("drift.sqlite");
+        let mutated_path = legacy_root.join("session-state/v1-closed.json");
+        let err = stage_import_from_legacy_with_hook(&legacy_root, &staging_db, WORKSPACE, || {
+            let mut bytes = std::fs::read(&mutated_path).unwrap();
+            bytes.push(b'\n');
+            std::fs::write(&mutated_path, bytes).unwrap();
+        })
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            StagingImportError::SourceDrift { ref changed_paths }
+                if changed_paths.iter().any(|p| p == "session-state/v1-closed.json")
+        ));
+        assert!(!staging_db.exists());
+    }
+
+    #[test]
+    fn schema_v3_backup_capture_validate_and_restore_bind_epoch_org_digest_externals_and_exclusions(
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy_root = dir.path().join("legacy");
+        seed_valid_legacy_root(&legacy_root);
+        // Place excluded transient/sensitive files in external root to prove they are never captured.
+        std::fs::write(legacy_root.join("events/session.lock"), b"lock").unwrap();
+        std::fs::write(legacy_root.join("events/daemon.pid"), b"12345").unwrap();
+        std::fs::write(legacy_root.join("events/runtime-token.json"), b"secret").unwrap();
+        std::fs::write(legacy_root.join("events/relay-mailbox.json"), b"transient").unwrap();
+        std::fs::write(legacy_root.join("events/action-grants.json"), b"old-grant").unwrap();
+
+        let staging_db = dir.path().join("v3.sqlite");
+        let import_manifest =
+            stage_import_from_legacy(&legacy_root, &staging_db, WORKSPACE).unwrap();
+        let store = SchemaV3ParityStore::open(&staging_db, WORKSPACE).unwrap();
+
+        let backup_dir = dir.path().join("backup-v3");
+        let backup_manifest =
+            capture_schema_v3_backup(&store, Some(&legacy_root), &backup_dir).unwrap();
+        assert_eq!(backup_manifest.manifest_version, BACKUP_MANIFEST_VERSION);
+        assert_eq!(
+            backup_manifest.schema_version,
+            ORDINARY_ORG_PARITY_SCHEMA_VERSION
+        );
+        assert_eq!(backup_manifest.workspace, WORKSPACE);
+        assert_eq!(backup_manifest.epoch, import_manifest.epoch);
+        assert_eq!(
+            backup_manifest.import_digest.as_deref(),
+            Some(import_manifest.import_digest.as_str())
+        );
+        assert_eq!(backup_manifest.session_count, 4);
+        assert_eq!(backup_manifest.organization_count, 3);
+        assert!(!backup_manifest.action_grants_restorable);
+        assert_eq!(backup_manifest.external_files.len(), 2);
+        for excluded in BACKUP_EXCLUDED_CATEGORIES {
+            assert!(
+                backup_manifest
+                    .excluded_categories
+                    .iter()
+                    .any(|c| c == excluded),
+                "missing excluded category {excluded}"
+            );
+        }
+        // Confirm excluded files were NOT copied into backup_dir/external.
+        for excluded_rel in [
+            "events/session.lock",
+            "events/daemon.pid",
+            "events/runtime-token.json",
+            "events/relay-mailbox.json",
+            "events/action-grants.json",
+        ] {
+            assert!(!backup_dir.join("external").join(excluded_rel).exists());
+        }
+
+        // Validate succeeds repeatedly without mutating backup DB bytes (strict read-only open).
+        let db_hash_before = sha256_file(&backup_dir.join("session-store.sqlite"));
+        let validated = validate_schema_v3_backup(&backup_dir, WORKSPACE).unwrap();
+        assert_eq!(validated.manifest, backup_manifest);
+        assert_eq!(
+            sha256_file(&backup_dir.join("session-store.sqlite")),
+            db_hash_before
+        );
+        assert!(!backup_dir.join("session-store.sqlite-wal").exists());
+        assert!(!backup_dir.join("session-store.sqlite-shm").exists());
+
+        // Restore into quiescent destination succeeds without restoring past action grants or live runtime authority.
+        let restore_dest = dir.path().join("restored");
+        let restored = restore_schema_v3_backup(&backup_dir, WORKSPACE, &restore_dest).unwrap();
+        assert!(!restored.action_grants_restored);
+        assert!(!restored.live_runtime_authority_granted);
+        assert_eq!(restored.restored_external_files, 2);
+        assert_eq!(
+            std::fs::read(restore_dest.join("external/events/v2-wt.ndjson")).unwrap(),
+            b"{\"event\":\"summary\"}\n"
+        );
+        let reopened = SchemaV3ParityStore::open(&restored.restored_db_path, WORKSPACE).unwrap();
+        assert_eq!(
+            reopened.header_snapshot().unwrap().epoch,
+            backup_manifest.epoch
+        );
+        assert_eq!(reopened.export_all_organization_rows().unwrap().len(), 3);
+
+        // Restoring into an existing destination is refused without clobbering.
+        assert!(matches!(
+            restore_schema_v3_backup(&backup_dir, WORKSPACE, &restore_dest),
+            Err(BackupError::Conflict(_))
+        ));
+    }
+
+    #[test]
+    fn backup_validator_and_restore_refuse_old_schema_1_reserved_schema_2_and_broken_shape() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy_root = dir.path().join("legacy");
+        seed_valid_legacy_root(&legacy_root);
+        let staging_db = dir.path().join("v3.sqlite");
+        stage_import_from_legacy(&legacy_root, &staging_db, WORKSPACE).unwrap();
+        let store = SchemaV3ParityStore::open(&staging_db, WORKSPACE).unwrap();
+
+        let valid_backup = dir.path().join("valid-backup");
+        let manifest = capture_schema_v3_backup(&store, None, &valid_backup).unwrap();
+
+        // 1. Old schema-1 SQLite DB swapped into backup (even with updated manifest hash/size) is refused.
+        {
+            let b = dir.path().join("b-schema1");
+            std::fs::create_dir_all(&b).unwrap();
+            let v1_db = b.join("session-store.sqlite");
+            drop(Database::create(&v1_db, WORKSPACE).unwrap());
+            let mut m = manifest.clone();
+            m.database_bytes = std::fs::metadata(&v1_db).unwrap().len();
+            m.database_sha256 = sha256_file(&v1_db);
+            std::fs::write(
+                b.join("backup-manifest.json"),
+                serde_json::to_vec(&m).unwrap(),
+            )
+            .unwrap();
+            assert!(matches!(
+                validate_schema_v3_backup(&b, WORKSPACE),
+                Err(BackupError::UnsupportedSchema(_))
+            ));
+            let dest = dir.path().join("dest-schema1");
+            assert!(matches!(
+                restore_schema_v3_backup(&b, WORKSPACE, &dest),
+                Err(BackupError::UnsupportedSchema(_))
+            ));
+            assert!(!dest.exists());
+        }
+
+        // 2. Reserved linked schema-2 SQLite DB and manifest schema_version != 3 are refused.
+        {
+            let b = dir.path().join("b-db-schema2");
+            std::fs::create_dir_all(&b).unwrap();
+            let db = b.join("session-store.sqlite");
+            std::fs::copy(valid_backup.join("session-store.sqlite"), &db).unwrap();
+            {
+                let conn = Connection::open(&db).unwrap();
+                conn.pragma_update(None, "user_version", 2_i64).unwrap();
+                conn.execute("UPDATE store_header SET schema_version=2", [])
+                    .unwrap();
+            }
+            let mut m = manifest.clone();
+            m.database_bytes = std::fs::metadata(&db).unwrap().len();
+            m.database_sha256 = sha256_file(&db);
+            std::fs::write(
+                b.join("backup-manifest.json"),
+                serde_json::to_vec(&m).unwrap(),
+            )
+            .unwrap();
+            assert!(matches!(
+                validate_schema_v3_backup(&b, WORKSPACE),
+                Err(BackupError::UnsupportedSchema(_))
+            ));
+        }
+        for bad_ver in [1_i64, 2_i64] {
+            let b = dir.path().join(format!("b-manifest-v{bad_ver}"));
+            std::fs::create_dir_all(&b).unwrap();
+            std::fs::copy(
+                valid_backup.join("session-store.sqlite"),
+                b.join("session-store.sqlite"),
+            )
+            .unwrap();
+            let mut m = manifest.clone();
+            m.schema_version = bad_ver;
+            std::fs::write(
+                b.join("backup-manifest.json"),
+                serde_json::to_vec(&m).unwrap(),
+            )
+            .unwrap();
+            assert!(matches!(
+                validate_schema_v3_backup(&b, WORKSPACE),
+                Err(BackupError::UnsupportedSchema(_))
+            ));
+        }
+
+        // 3. Broken schema-3 shape (dropped history_favorites index) is refused even if hash matches.
+        {
+            let b = dir.path().join("b-no-index");
+            std::fs::create_dir_all(&b).unwrap();
+            let db = b.join("session-store.sqlite");
+            std::fs::copy(valid_backup.join("session-store.sqlite"), &db).unwrap();
+            {
+                let conn = Connection::open(&db).unwrap();
+                conn.execute("DROP INDEX history_favorites", []).unwrap();
+            }
+            let mut m = manifest.clone();
+            m.database_bytes = std::fs::metadata(&db).unwrap().len();
+            m.database_sha256 = sha256_file(&db);
+            std::fs::write(
+                b.join("backup-manifest.json"),
+                serde_json::to_vec(&m).unwrap(),
+            )
+            .unwrap();
+            assert!(matches!(
+                validate_schema_v3_backup(&b, WORKSPACE),
+                Err(BackupError::UnsupportedSchema(_))
+            ));
+        }
+
+        // 4. Manifest claiming action_grants_restorable=true is refused.
+        {
+            let b = dir.path().join("b-grants");
+            std::fs::create_dir_all(&b).unwrap();
+            std::fs::copy(
+                valid_backup.join("session-store.sqlite"),
+                b.join("session-store.sqlite"),
+            )
+            .unwrap();
+            let mut m = manifest.clone();
+            m.action_grants_restorable = true;
+            std::fs::write(
+                b.join("backup-manifest.json"),
+                serde_json::to_vec(&m).unwrap(),
+            )
+            .unwrap();
+            assert!(matches!(
+                validate_schema_v3_backup(&b, WORKSPACE),
+                Err(BackupError::InvalidManifest(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn backup_validator_fails_closed_on_tampered_db_epoch_org_row_external_hash_and_path_traversal()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy_root = dir.path().join("legacy");
+        seed_valid_legacy_root(&legacy_root);
+        let staging_db = dir.path().join("v3.sqlite");
+        stage_import_from_legacy(&legacy_root, &staging_db, WORKSPACE).unwrap();
+        let store = SchemaV3ParityStore::open(&staging_db, WORKSPACE).unwrap();
+
+        let backup_dir = dir.path().join("backup-src");
+        let manifest = capture_schema_v3_backup(&store, Some(&legacy_root), &backup_dir).unwrap();
+
+        // Foreign workspace refused.
+        assert!(matches!(
+            validate_schema_v3_backup(&backup_dir, "/foreign/workspace"),
+            Err(BackupError::Conflict(_))
+        ));
+
+        // Tampered external file hash refused.
+        {
+            let b = dir.path().join("b-ext-tamper");
+            copy_dir_all(&backup_dir, &b);
+            std::fs::write(b.join("external/events/v2-wt.ndjson"), b"tampered").unwrap();
+            assert!(matches!(
+                validate_schema_v3_backup(&b, WORKSPACE),
+                Err(BackupError::CorruptBackup(_))
+            ));
+        }
+
+        // Missing external file refused.
+        {
+            let b = dir.path().join("b-ext-missing");
+            copy_dir_all(&backup_dir, &b);
+            std::fs::remove_file(b.join("external/events/v2-wt.ndjson")).unwrap();
+            assert!(matches!(
+                validate_schema_v3_backup(&b, WORKSPACE),
+                Err(BackupError::CorruptBackup(_))
+            ));
+        }
+
+        // Path traversal in manifest external_files refused.
+        {
+            let b = dir.path().join("b-traversal");
+            copy_dir_all(&backup_dir, &b);
+            let mut m = manifest.clone();
+            m.external_files[0].relative_path = "../escape.txt".into();
+            std::fs::write(
+                b.join("backup-manifest.json"),
+                serde_json::to_vec(&m).unwrap(),
+            )
+            .unwrap();
+            assert!(matches!(
+                validate_schema_v3_backup(&b, WORKSPACE),
+                Err(BackupError::InvalidManifest(_))
+            ));
+        }
+
+        // Mismatched epoch in manifest refused.
+        {
+            let b = dir.path().join("b-epoch");
+            copy_dir_all(&backup_dir, &b);
+            let mut m = manifest.clone();
+            m.epoch = uuid::Uuid::new_v4().to_string();
+            std::fs::write(
+                b.join("backup-manifest.json"),
+                serde_json::to_vec(&m).unwrap(),
+            )
+            .unwrap();
+            assert!(matches!(
+                validate_schema_v3_backup(&b, WORKSPACE),
+                Err(BackupError::CorruptBackup(_))
+            ));
+        }
+
+        // Tampered organization row with recomputed DB hash still caught by organization_digest / decode check.
+        {
+            let b = dir.path().join("b-org-tamper");
+            copy_dir_all(&backup_dir, &b);
+            let db = b.join("session-store.sqlite");
+            {
+                let conn = Connection::open(&db).unwrap();
+                conn.execute("UPDATE organization SET favorited=0 WHERE id='v1-arch'", [])
+                    .unwrap();
+            }
+            let mut m = manifest.clone();
+            m.database_bytes = std::fs::metadata(&db).unwrap().len();
+            m.database_sha256 = sha256_file(&db);
+            std::fs::write(
+                b.join("backup-manifest.json"),
+                serde_json::to_vec(&m).unwrap(),
+            )
+            .unwrap();
+            assert!(matches!(
+                validate_schema_v3_backup(&b, WORKSPACE),
+                Err(BackupError::CorruptBackup(_))
+            ));
+        }
+
+        // Smuggled unlisted file in backup root or external/ tree is refused.
+        for smuggled_rel in ["action-grants.json", "external/action-grants.json"] {
+            let b = dir
+                .path()
+                .join(format!("b-smuggled-{}", smuggled_rel.replace('/', "-")));
+            copy_dir_all(&backup_dir, &b);
+            std::fs::write(b.join(smuggled_rel), b"smuggled").unwrap();
+            assert!(matches!(
+                validate_schema_v3_backup(&b, WORKSPACE),
+                Err(BackupError::CorruptBackup(_))
+            ));
+        }
+
+        // Drift: sessions.favorited=1 with no organization row is refused even if DB hash is updated.
+        {
+            let b = dir.path().join("b-fav-drift");
+            copy_dir_all(&backup_dir, &b);
+            let db = b.join("session-store.sqlite");
+            {
+                let conn = Connection::open(&db).unwrap();
+                conn.execute("UPDATE sessions SET favorited=1 WHERE id='unorg'", [])
+                    .unwrap();
+            }
+            let mut m = manifest.clone();
+            m.database_bytes = std::fs::metadata(&db).unwrap().len();
+            m.database_sha256 = sha256_file(&db);
+            std::fs::write(
+                b.join("backup-manifest.json"),
+                serde_json::to_vec(&m).unwrap(),
+            )
+            .unwrap();
+            assert!(matches!(
+                validate_schema_v3_backup(&b, WORKSPACE),
+                Err(BackupError::CorruptBackup(_))
+            ));
+        }
+    }
+
+    fn copy_dir_all(src: &Path, dst: &Path) {
+        std::fs::create_dir_all(dst).unwrap();
+        for entry in std::fs::read_dir(src).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            let target = dst.join(entry.file_name());
+            if path.is_dir() {
+                copy_dir_all(&path, &target);
+            } else {
+                std::fs::copy(&path, &target).unwrap();
+            }
+        }
+    }
+}
