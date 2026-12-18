@@ -33,6 +33,27 @@ const REQUIRED_ORGANIZATION_COLUMNS: [&str; 9] = [
     "revision",
 ];
 
+const REQUIRED_SESSIONS_COLUMNS: [&str; 18] = [
+    "branch",
+    "created_at",
+    "deleted",
+    "favorited",
+    "harness",
+    "id",
+    "metadata",
+    "model",
+    "native_id",
+    "outcome",
+    "recency",
+    "repository",
+    "retention_at",
+    "revision",
+    "search_rowid",
+    "state",
+    "summary",
+    "title",
+];
+
 const SCHEMA_V3: &str = r#"
 CREATE TABLE store_header (
  singleton INTEGER PRIMARY KEY CHECK(singleton=1), schema_version INTEGER NOT NULL,
@@ -73,6 +94,15 @@ CREATE TABLE deletion_jobs (
  FOREIGN KEY(id,created_at) REFERENCES sessions(id,created_at) ON DELETE CASCADE
 ) STRICT;
 "#;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct SchemaV3HeaderSnapshot {
+    pub(super) schema_version: i64,
+    pub(super) workspace: String,
+    pub(super) epoch: String,
+    pub(super) generation: i64,
+    pub(super) import_digest: Option<String>,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum OrganizationLookup {
@@ -293,7 +323,11 @@ fn verify_organization_table_shape(conn: &Connection) -> Result<()> {
     let session_columns: BTreeSet<String> = sess_stmt
         .query_map([], |row| row.get::<_, String>(1))?
         .collect::<std::result::Result<BTreeSet<_>, _>>()?;
-    if !session_columns.contains("favorited") {
+    let expected_sessions: BTreeSet<String> = REQUIRED_SESSIONS_COLUMNS
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect();
+    if session_columns != expected_sessions {
         return Err(StoreError::Unsupported);
     }
     let mut idx_stmt = conn.prepare("PRAGMA index_list(sessions)")?;
@@ -477,6 +511,29 @@ impl SchemaV3ParityStore {
     /// reserved linked schema 2, unknown versions, mismatched headers, or missing parity columns.
     pub(crate) fn open(path: &Path, workspace: &str) -> Result<Self> {
         let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        Self::validate_opened_connection(&conn, workspace)?;
+        Database::configure(&conn)?;
+        conn.prepare("SELECT id FROM metadata_search WHERE metadata_search MATCH ?1 LIMIT 1")?;
+        Ok(Self {
+            conn,
+            workspace: workspace.to_owned(),
+        })
+    }
+
+    /// Opens an existing schema-3 store strictly read-only (for backup validation) without
+    /// modifying journal mode, file bytes, or creating WAL/SHM sidecars.
+    pub(super) fn open_read_only(path: &Path, workspace: &str) -> Result<Self> {
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        conn.pragma_update(None, "query_only", "ON")?;
+        Self::validate_opened_connection(&conn, workspace)?;
+        conn.prepare("SELECT id FROM metadata_search WHERE metadata_search MATCH ?1 LIMIT 1")?;
+        Ok(Self {
+            conn,
+            workspace: workspace.to_owned(),
+        })
+    }
+
+    fn validate_opened_connection(conn: &Connection, workspace: &str) -> Result<()> {
         conn.busy_timeout(Duration::from_millis(100))?;
         let app: i64 = conn.pragma_query_value(None, "application_id", |r| r.get(0))?;
         let user_version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
@@ -507,13 +564,181 @@ impl SchemaV3ParityStore {
         if integrity != "ok" {
             return Err(StoreError::Corrupt);
         }
-        verify_organization_table_shape(&conn)?;
-        Database::configure(&conn)?;
-        conn.prepare("SELECT id FROM metadata_search WHERE metadata_search MATCH ?1 LIMIT 1")?;
-        Ok(Self {
-            conn,
-            workspace: workspace.to_owned(),
+        verify_organization_table_shape(conn)?;
+        Ok(())
+    }
+
+    pub(super) fn header_snapshot(&self) -> Result<SchemaV3HeaderSnapshot> {
+        let (schema_version, workspace, epoch, generation, import_digest): (
+            i64,
+            String,
+            String,
+            i64,
+            Option<String>,
+        ) = self.conn.query_row(
+            "SELECT schema_version,workspace,epoch,generation,import_digest FROM store_header WHERE singleton=1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )?;
+        if schema_version != ORDINARY_ORG_PARITY_SCHEMA_VERSION {
+            return Err(StoreError::Unsupported);
+        }
+        if workspace != self.workspace {
+            return Err(StoreError::Conflict);
+        }
+        if generation < 0
+            || uuid::Uuid::parse_str(&epoch)
+                .map_err(|_| StoreError::Corrupt)?
+                .to_string()
+                != epoch
+        {
+            return Err(StoreError::Corrupt);
+        }
+        Ok(SchemaV3HeaderSnapshot {
+            schema_version,
+            workspace,
+            epoch,
+            generation,
+            import_digest,
         })
+    }
+
+    pub(super) fn set_import_digest(&mut self, digest: &str) -> Result<()> {
+        if digest.is_empty() || digest.chars().any(char::is_control) {
+            return Err(StoreError::Invalid("invalid import digest".into()));
+        }
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let updated = tx.execute(
+            "UPDATE store_header SET import_digest=?1 WHERE singleton=1 AND import_digest IS NULL",
+            [digest],
+        )?;
+        if updated != 1 {
+            return Err(StoreError::Conflict);
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(super) fn session_identities(&self) -> Result<Vec<(String, String)>> {
+        let _budget = super::queries::ReadBudget::new(&self.conn);
+        let tx = self.conn.unchecked_transaction()?;
+        let mut stmt =
+            tx.prepare("SELECT id, created_at FROM sessions WHERE deleted=0 ORDER BY id ASC")?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(stmt);
+        tx.commit()?;
+        Ok(rows)
+    }
+
+    pub(super) fn export_all_organization_rows(&self) -> Result<Vec<OrganizationRecord>> {
+        let _budget = super::queries::ReadBudget::new(&self.conn);
+        let tx = self.conn.unchecked_transaction()?;
+        let drifted_favs: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM sessions s
+             LEFT JOIN organization o ON o.id = s.id
+             WHERE s.favorited = 1 AND (o.id IS NULL OR o.favorited != 1)",
+            [],
+            |r| r.get(0),
+        )?;
+        if drifted_favs > 0 {
+            return Err(StoreError::Corrupt);
+        }
+        let mut stmt = tx.prepare(
+            "SELECT o.id, s.created_at, s.favorited,
+                    o.created_at, o.choice, o.revision, o.changed_at,
+                    o.favorited, o.archived_at, o.restored_at, o.managed_worktree
+             FROM organization o
+             LEFT JOIN sessions s ON s.id = o.id
+             ORDER BY o.id ASC",
+        )?;
+        type ExportRow = (
+            String,
+            Option<String>,
+            Option<i64>,
+            String,
+            String,
+            String,
+            String,
+            i64,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        );
+        let raw_rows: Vec<ExportRow> = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
+                    r.get(9)?,
+                    r.get(10)?,
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(stmt);
+        tx.commit()?;
+
+        let mut records = Vec::with_capacity(raw_rows.len());
+        for (
+            id,
+            session_created_at,
+            session_favorited,
+            o_created_at,
+            o_choice,
+            o_revision,
+            o_changed_at,
+            o_favorited,
+            o_archived_at,
+            o_restored_at,
+            o_managed_worktree,
+        ) in raw_rows
+        {
+            let (Some(session_created_at), Some(session_favorited)) =
+                (session_created_at, session_favorited)
+            else {
+                return Err(StoreError::Corrupt);
+            };
+            if session_favorited != o_favorited {
+                return Err(StoreError::Corrupt);
+            }
+            let record = decode_raw_organization_row(
+                &id,
+                &session_created_at,
+                (
+                    o_created_at,
+                    o_choice,
+                    o_revision,
+                    o_changed_at,
+                    o_favorited,
+                    o_archived_at,
+                    o_restored_at,
+                    o_managed_worktree,
+                ),
+            )?;
+            records.push(record);
+        }
+        Ok(records)
+    }
+
+    pub(super) fn vacuum_snapshot_into(&self, dest: &Path) -> Result<()> {
+        if dest.exists() {
+            return Err(StoreError::Conflict);
+        }
+        let dest_str = dest.to_str().ok_or_else(|| {
+            StoreError::Invalid("backup snapshot path must be valid UTF-8".into())
+        })?;
+        self.conn.execute("VACUUM INTO ?1", [dest_str])?;
+        Ok(())
     }
 
     pub(crate) fn opening_identity(&self) -> Result<OpeningIdentity> {
