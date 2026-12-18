@@ -231,22 +231,30 @@ run_docs_build() {
   run_in_directory "$repo_root/docs" pnpm docs:build
 }
 
+probe_pnpm_version() {
+  local directory="$1"
+  local version=""
+  if [ ! -d "$directory" ]; then
+    return 0
+  fi
+  if version="$(cd "$directory" && pnpm --version 2>/dev/null)"; then
+    printf '%s\n' "$version" | tr -d '\r' | awk 'NF { line = $0 } END { print line }'
+  fi
+}
+
 run_prerequisites() {
   if ! command -v node >/dev/null 2>&1; then
     echo '[verify] Node is missing. Install/select the Node version in .nvmrc before verification.' >&2
     return 1
   fi
-  if [ "$run_desktop" -eq 1 ] || [ "$run_docs" -eq 1 ]; then
-    local pnpm_version=""
-    if pnpm_version="$(pnpm --version 2>/dev/null)"; then
-      pnpm_version="$(printf '%s\n' "$pnpm_version" | tr -d '\r' | awk 'NF { line = $0 } END { print line }')"
-    else
-      pnpm_version=""
-    fi
-    node "$repo_root/scripts/verify-prerequisites.cjs" --surfaces "$surfaces_csv" --pnpm-version "$pnpm_version" || return
-  else
-    node "$repo_root/scripts/verify-prerequisites.cjs" --surfaces "$surfaces_csv" || return
+  set -- --surfaces "$surfaces_csv"
+  if [ "$run_desktop" -eq 1 ]; then
+    set -- "$@" --desktop-pnpm-version "$(probe_pnpm_version "$repo_root/apps/desktop")"
   fi
+  if [ "$run_docs" -eq 1 ]; then
+    set -- "$@" --docs-pnpm-version "$(probe_pnpm_version "$repo_root/docs")"
+  fi
+  node "$repo_root/scripts/verify-prerequisites.cjs" "$@" || return
   if [ "$run_rust" -eq 1 ] && ! cargo --version >/dev/null 2>&1; then
     echo '[verify] A working cargo command is required on PATH for Rust verification.' >&2
     echo '[verify] Install the Rust toolchain from rust-toolchain.toml, then confirm cargo --version in the same shell.' >&2

@@ -390,3 +390,35 @@ test('--dry-run combined with --prerequisites-only is rejected with usage exit 2
   assert.equal(res.status, 2, res.stdout + res.stderr);
   assert.match(res.stderr, /--prerequisites-only/);
 });
+
+test('pnpm version probe runs inside each selected package directory for Corepack compatibility', t => {
+  const f = fixture(t);
+  // Simulate Corepack: repo root resolves global default 10.0.0, while each package directory resolves its pinned 12.18.0.
+  f.write(
+    'bin/pnpm',
+    '#!/bin/sh\nif [ "${1:-}" = "--version" ]; then\n  case "$PWD" in\n    */apps/desktop|*/docs) printf "12.18.0\\n" ;;\n    *) printf "10.0.0\\n" ;;\n  esac\n  exit 0\nfi\nprintf reached > "$VERIFIER_PNPM_MARKER"\nexit 78\n',
+  );
+  chmodSync(join(f.root, 'bin/pnpm'), 0o755);
+
+  const ok = f.result('--prerequisites-only');
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.match(ok.stdout, /prerequisites passed \(rust,desktop,docs\)/);
+  assert.equal(f.pnpmReached(), false);
+
+  // If docs resolves a mismatched version while apps/desktop resolves the pinned version,
+  // --desktop passes and --docs fails naming docs/package.json.
+  f.write(
+    'bin/pnpm',
+    '#!/bin/sh\nif [ "${1:-}" = "--version" ]; then\n  case "$PWD" in\n    */apps/desktop) printf "12.18.0\\n" ;;\n    *) printf "10.0.0\\n" ;;\n  esac\n  exit 0\nfi\nprintf reached > "$VERIFIER_PNPM_MARKER"\nexit 78\n',
+  );
+  chmodSync(join(f.root, 'bin/pnpm'), 0o755);
+
+  const desktopOk = f.result('--prerequisites-only', '--desktop');
+  assert.equal(desktopOk.status, 0, desktopOk.stdout + desktopOk.stderr);
+
+  const docsFail = f.result('--prerequisites-only', '--docs');
+  assert.equal(docsFail.status, 1, docsFail.stdout + docsFail.stderr);
+  assert.match(docsFail.stderr, /docs\/package\.json/);
+  assert.match(docsFail.stderr, /10\.0\.0/);
+  assert.equal(f.pnpmReached(), false);
+});

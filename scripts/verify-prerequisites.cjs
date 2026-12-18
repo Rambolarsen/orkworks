@@ -10,8 +10,7 @@ const fail = message => {
 
 function parseArgs(argv) {
   let raw = 'rust,desktop,docs';
-  let hasPnpmVersion = false;
-  let pnpmVersion = '';
+  const pnpmVersions = new Map();
   for (let i = 0; i < argv.length; i += 1) {
     if (argv[i] === '--surfaces') {
       const value = argv[i + 1];
@@ -20,12 +19,17 @@ function parseArgs(argv) {
       }
       raw = value;
       i += 1;
-    } else if (argv[i] === '--pnpm-version') {
+    } else if (argv[i] === '--desktop-pnpm-version') {
       if (i + 1 >= argv.length) {
-        fail('Expected a version value after --pnpm-version.');
+        fail('Expected a version value after --desktop-pnpm-version.');
       }
-      hasPnpmVersion = true;
-      pnpmVersion = argv[i + 1].trim();
+      pnpmVersions.set('apps/desktop', argv[i + 1].trim());
+      i += 1;
+    } else if (argv[i] === '--docs-pnpm-version') {
+      if (i + 1 >= argv.length) {
+        fail('Expected a version value after --docs-pnpm-version.');
+      }
+      pnpmVersions.set('docs', argv[i + 1].trim());
       i += 1;
     } else {
       fail(`Unexpected argument: ${argv[i]}`);
@@ -37,10 +41,10 @@ function parseArgs(argv) {
   for (const surface of surfaces) {
     if (!allowed.has(surface)) fail(`Unknown verification surface: ${surface}`);
   }
-  return { surfaces, hasPnpmVersion, pnpmVersion };
+  return { surfaces, pnpmVersions };
 }
 
-const { surfaces, hasPnpmVersion, pnpmVersion } = parseArgs(process.argv.slice(2));
+const { surfaces, pnpmVersions } = parseArgs(process.argv.slice(2));
 
 const expected = readFileSync(join(root, '.nvmrc'), 'utf8').trim();
 if (!/^\d+$/.test(expected)) fail('Expected a Node major version in .nvmrc.');
@@ -51,25 +55,24 @@ if (process.versions.node.split('.')[0] !== expected) {
 const needDesktop = surfaces.has('desktop') || surfaces.has('rust');
 const needDocs = surfaces.has('docs');
 const pnpmDirs = [];
-if (surfaces.has('desktop')) pnpmDirs.push('apps/desktop');
-if (surfaces.has('docs')) pnpmDirs.push('docs');
+if (surfaces.has('desktop') && pnpmVersions.has('apps/desktop')) pnpmDirs.push('apps/desktop');
+if (surfaces.has('docs') && pnpmVersions.has('docs')) pnpmDirs.push('docs');
 
-if (hasPnpmVersion && pnpmDirs.length > 0) {
-  for (const surface of pnpmDirs) {
-    const manifest = JSON.parse(readFileSync(join(root, surface, 'package.json'), 'utf8'));
-    const match = typeof manifest.packageManager === 'string'
-      ? manifest.packageManager.trim().match(/^pnpm@([^+\s]+)(?:\+[^\s]+)?$/)
-      : null;
-    if (!match) {
-      fail(`Expected a pnpm@<version> packageManager pin in ${surface}/package.json.`);
-    }
-    const expectedPnpm = match[1];
-    if (!pnpmVersion) {
-      fail(`A working pnpm command (${expectedPnpm}, pinned in ${surface}/package.json packageManager) is required on PATH for ${surface} verification.`);
-    }
-    if (pnpmVersion !== expectedPnpm) {
-      fail(`pnpm ${expectedPnpm} is required by ${surface}/package.json (packageManager); current pnpm is ${pnpmVersion}. Activate or install the pinned pnpm version before verification.`);
-    }
+for (const surface of pnpmDirs) {
+  const pnpmVersion = pnpmVersions.get(surface);
+  const manifest = JSON.parse(readFileSync(join(root, surface, 'package.json'), 'utf8'));
+  const match = typeof manifest.packageManager === 'string'
+    ? manifest.packageManager.trim().match(/^pnpm@([^+\s]+)(?:\+[^\s]+)?$/)
+    : null;
+  if (!match) {
+    fail(`Expected a pnpm@<version> packageManager pin in ${surface}/package.json.`);
+  }
+  const expectedPnpm = match[1];
+  if (!pnpmVersion) {
+    fail(`A working pnpm command (${expectedPnpm}, pinned in ${surface}/package.json packageManager) is required on PATH for ${surface} verification.`);
+  }
+  if (pnpmVersion !== expectedPnpm) {
+    fail(`pnpm ${expectedPnpm} is required by ${surface}/package.json (packageManager); current pnpm is ${pnpmVersion}. Activate or install the pinned pnpm version before verification.`);
   }
 }
 
