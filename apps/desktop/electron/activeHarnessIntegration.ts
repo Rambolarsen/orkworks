@@ -319,6 +319,138 @@ export function isStale(initial: WorkspaceGuardSnapshot, current: WorkspaceGuard
   return initial.workspacePath !== current.workspacePath || initial.generation !== current.generation;
 }
 
+type IntegrationExecutionDeps = Omit<ActiveHarnessIntegrationDeps, "persistActiveHarnesses">;
+
+interface GroupMutationPlan {
+  group: IntegrationGroup;
+  operation: ActiveHarnessIntegrationResult["operation"];
+}
+
+function formatError(error: unknown, fallback: string): string {
+  return error instanceof Error ? error.message : fallback;
+}
+
+function skippedErrorResult(key: IntegrationKey, message: string): ActiveHarnessIntegrationResult {
+  return {
+    key,
+    consumerHarnessIds: [],
+    operation: "skipped",
+    outcome: "failed",
+    registration: "error",
+    activation: "unknown",
+    coverage: "none",
+    diagnosticCode: MUTATION_FAILED_CODE,
+    message,
+  };
+}
+
+async function readGroupedStatusSafe(
+  key: IntegrationKey,
+  deps: Pick<ActiveHarnessIntegrationDeps, "getGroupedIntegrationStatus">,
+): Promise<GroupedIntegrationStatusResult> {
+  try {
+    return await deps.getGroupedIntegrationStatus(key);
+  } catch (error) {
+    return {
+      ok: false,
+      error: formatError(error, "Couldn't read integration status."),
+    };
+  }
+}
+
+function buildPlannedMutation(
+  group: IntegrationGroup,
+  operation: ActiveHarnessIntegrationResult["operation"],
+  statusResult: GroupedIntegrationStatusResult | undefined,
+): PlannedIntegrationMutation {
+  return {
+    key: group.key,
+    consumerHarnessIds: group.consumers.map((consumer) => consumer.harnessId),
+    consumerHarnessNames: group.consumers.map((consumer) => consumer.harnessName),
+    operation,
+    confirmation: statusResult?.ok ? statusResult.group.status.confirmation : null,
+  };
+}
+
+async function executeGroupedMutationSafe(
+  key: IntegrationKey,
+  operation: ActiveHarnessIntegrationResult["operation"],
+  expected: IntegrationRevisionExpectation,
+  deps: Pick<
+    ActiveHarnessIntegrationDeps,
+    "installGroupedIntegration" | "repairGroupedIntegration" | "uninstallGroupedIntegration"
+  >,
+): Promise<GroupedIntegrationStatusResult> {
+  try {
+    if (operation === "uninstall") return await deps.uninstallGroupedIntegration(key, expected);
+    if (operation === "repair") return await deps.repairGroupedIntegration(key, expected);
+    return await deps.installGroupedIntegration(key, expected);
+  } catch (error) {
+    return {
+      ok: false,
+      error: formatError(error, "Couldn't update the integration."),
+    };
+  }
+}
+
+function resolveMutationOutcome(
+  group: IntegrationGroup,
+  operation: ActiveHarnessIntegrationResult["operation"],
+  priorStatus: GroupedIntegrationStatusResult,
+  mutationResult: GroupedIntegrationStatusResult,
+): { stale: true } | { stale: false; result: ActiveHarnessIntegrationResult; updatedStatus?: IntegrationStatus } {
+  if (!mutationResult.ok) {
+    if (mutationResult.code === "integration_revision_changed") return { stale: true };
+    return {
+      stale: false,
+      result: failedMutationResult(group, operation, priorStatus, mutationResult.error),
+    };
+  }
+  const nextStatus = mutationResult.group.status;
+  return {
+    stale: false,
+    updatedStatus: nextStatus,
+    result: resultForGroup(
+      group,
+      operation,
+      nextStatus.registration === "unsupported" ? "unsupported" : "succeeded",
+      nextStatus,
+    ),
+  };
+}
+
+async function persistActiveSelectionGuarded(
+  ids: string[],
+  initialGuard: WorkspaceGuardSnapshot,
+  deps: Pick<ActiveHarnessIntegrationDeps, "captureWorkspaceGuard" | "persistActiveHarnesses">,
+): Promise<
+  | { ok: true; activeHarnessRevision: number }
+  | { ok: false; response: ActiveHarnessSaveResult }
+> {
+  const persisted = await deps.persistActiveHarnesses(ids, initialGuard.activeHarnessRevision);
+  if (isStale(initialGuard, deps.captureWorkspaceGuard())) {
+    return {
+      ok: false,
+      response: {
+        activeHarnesses: { outcome: "stale_workspace", message: STALE_WORKSPACE_MESSAGE },
+        integrations: {},
+      },
+    };
+  }
+  if (!persisted.ok) {
+    return {
+      ok: false,
+      response: persisted.code === "active_harness_revision_changed"
+        ? activeSelectionStaleResult()
+        : {
+          activeHarnesses: { outcome: "failed", message: persisted.error },
+          integrations: {},
+        },
+    };
+  }
+  return { ok: true, activeHarnessRevision: persisted.activeHarnessRevision };
+}
+
 /**
  * Reconciles a single integration group without touching the persisted
  * active-selection: the same planMutation/confirm/mutate pipeline as
@@ -330,7 +462,7 @@ export function isStale(initial: WorkspaceGuardSnapshot, current: WorkspaceGuard
 export async function reconcileGroupedIntegration(
   key: IntegrationKey,
   activeHarnessIds: ReadonlySet<string>,
-  deps: Omit<ActiveHarnessIntegrationDeps, "persistActiveHarnesses">,
+  deps: IntegrationExecutionDeps,
 ): Promise<ActiveHarnessIntegrationResult> {
   const initialGuard = deps.captureWorkspaceGuard();
 
@@ -338,115 +470,43 @@ export async function reconcileGroupedIntegration(
   try {
     snapshot = await deps.listHarnesses();
   } catch (error) {
-    return {
-      key,
-      consumerHarnessIds: [],
-      operation: "skipped",
-      outcome: "failed",
-      registration: "error",
-      activation: "unknown",
-      coverage: "none",
-      diagnosticCode: MUTATION_FAILED_CODE,
-      message: error instanceof Error ? error.message : "Couldn't load coding tool definitions.",
-    };
+    return skippedErrorResult(key, formatError(error, "Couldn't load coding tool definitions."));
   }
 
   const group = groupHarnesses(snapshot.harnesses)
     .find((candidate) => candidate.key.adapterId === key.adapterId && candidate.key.targetId === key.targetId);
   if (!group) {
-    return {
-      key,
-      consumerHarnessIds: [],
-      operation: "skipped",
-      outcome: "failed",
-      registration: "error",
-      activation: "unknown",
-      coverage: "none",
-      diagnosticCode: MUTATION_FAILED_CODE,
-      message: "The integration is no longer configured for this workspace.",
-    };
+    return skippedErrorResult(key, "The integration is no longer configured for this workspace.");
   }
 
-  const stale = (latestStatus: ReadonlyMap<string, IntegrationStatus>, planned: ReadonlyMap<string, ActiveHarnessIntegrationResult["operation"]>): ActiveHarnessIntegrationResult =>
-    staleWorkspaceResult([group], {}, planned, latestStatus).integrations[integrationKeyId(group.key)];
-
-  let statusResult: GroupedIntegrationStatusResult;
-  try {
-    statusResult = await deps.getGroupedIntegrationStatus(group.key);
-  } catch (error) {
-    statusResult = {
-      ok: false,
-      error: error instanceof Error ? error.message : "Couldn't read integration status.",
-    };
-  }
+  const id = integrationKeyId(group.key);
+  const statusResult = await readGroupedStatusSafe(group.key, deps);
   const latestStatus = new Map<string, IntegrationStatus>();
-  if (statusResult.ok) latestStatus.set(integrationKeyId(group.key), statusResult.group.status);
-  const plannedOperations = new Map<string, ActiveHarnessIntegrationResult["operation"]>();
+  if (statusResult.ok) latestStatus.set(id, statusResult.group.status);
 
   const enabled = group.consumers.some((consumer) => activeHarnessIds.has(consumer.harnessId));
   const plan = planMutation(enabled, statusResult);
-  plannedOperations.set(integrationKeyId(group.key), plan.operation);
+  const plannedOperations = new Map<string, ActiveHarnessIntegrationResult["operation"]>([[id, plan.operation]]);
+  const stale = () => staleWorkspaceResult([group], {}, plannedOperations, latestStatus).integrations[id];
 
   if (!plan.mutate) return noMutationResult(group, statusResult);
+  if (isStale(initialGuard, deps.captureWorkspaceGuard())) return stale();
 
-  if (isStale(initialGuard, deps.captureWorkspaceGuard())) return stale(latestStatus, plannedOperations);
-
-  const confirmed = await deps.confirmMutations([
-    {
-      key: group.key,
-      consumerHarnessIds: group.consumers.map((consumer) => consumer.harnessId),
-      consumerHarnessNames: group.consumers.map((consumer) => consumer.harnessName),
-      operation: plan.operation,
-      confirmation: statusResult.ok ? statusResult.group.status.confirmation : null,
-    },
-  ]);
-
-  if (isStale(initialGuard, deps.captureWorkspaceGuard())) return stale(latestStatus, plannedOperations);
-
+  const confirmed = await deps.confirmMutations([buildPlannedMutation(group, plan.operation, statusResult)]);
+  if (isStale(initialGuard, deps.captureWorkspaceGuard())) return stale();
   if (!confirmed) {
-    return failedMutationResult(
-      group,
-      plan.operation,
-      statusResult,
-      CONFIRMATION_DECLINED_MESSAGE,
-      CONFIRMATION_DECLINED_CODE,
-    );
+    return failedMutationResult(group, plan.operation, statusResult, CONFIRMATION_DECLINED_MESSAGE, CONFIRMATION_DECLINED_CODE);
   }
 
   const expected: IntegrationRevisionExpectation = {
     expectedDocumentRevision: snapshot.documentRevision,
     expectedActiveHarnessRevision: initialGuard.activeHarnessRevision,
   };
+  const mutationResult = await executeGroupedMutationSafe(group.key, plan.operation, expected, deps);
+  if (isStale(initialGuard, deps.captureWorkspaceGuard())) return stale();
 
-  let mutationResult: GroupedIntegrationStatusResult;
-  try {
-    mutationResult = plan.operation === "uninstall"
-      ? await deps.uninstallGroupedIntegration(group.key, expected)
-      : plan.operation === "repair"
-        ? await deps.repairGroupedIntegration(group.key, expected)
-        : await deps.installGroupedIntegration(group.key, expected);
-  } catch (error) {
-    mutationResult = {
-      ok: false,
-      error: error instanceof Error ? error.message : "Couldn't update the integration.",
-    };
-  }
-
-  if (isStale(initialGuard, deps.captureWorkspaceGuard())) return stale(latestStatus, plannedOperations);
-
-  if (!mutationResult.ok) {
-    if (mutationResult.code === "integration_revision_changed") {
-      return stale(latestStatus, plannedOperations);
-    }
-    return failedMutationResult(group, plan.operation, statusResult, mutationResult.error);
-  }
-
-  return resultForGroup(
-    group,
-    plan.operation,
-    mutationResult.group.status.registration === "unsupported" ? "unsupported" : "succeeded",
-    mutationResult.group.status,
-  );
+  const outcome = resolveMutationOutcome(group, plan.operation, statusResult, mutationResult);
+  return outcome.stale ? stale() : outcome.result;
 }
 
 /**
@@ -464,23 +524,8 @@ export async function enableHarnessImmediate(
   deps: ActiveHarnessIntegrationDeps,
 ): Promise<ActiveHarnessSaveResult> {
   const initialGuard = deps.captureWorkspaceGuard();
-  const persisted = await deps.persistActiveHarnesses(ids, initialGuard.activeHarnessRevision);
-
-  if (isStale(initialGuard, deps.captureWorkspaceGuard())) {
-    return {
-      activeHarnesses: { outcome: "stale_workspace", message: STALE_WORKSPACE_MESSAGE },
-      integrations: {},
-    };
-  }
-
-  if (!persisted.ok) {
-    return persisted.code === "active_harness_revision_changed"
-      ? activeSelectionStaleResult()
-      : {
-        activeHarnesses: { outcome: "failed", message: persisted.error },
-        integrations: {},
-      };
-  }
+  const persisted = await persistActiveSelectionGuarded(ids, initialGuard, deps);
+  if (!persisted.ok) return persisted.response;
 
   const { persistActiveHarnesses: _persistActiveHarnesses, ...reconcileDeps } = deps;
   const result = await reconcileGroupedIntegration(key, new Set(ids), reconcileDeps);
@@ -549,35 +594,118 @@ function activeSelectionStaleResult(): ActiveHarnessSaveResult {
   };
 }
 
+interface PlannedSaveBatch {
+  results: Record<string, ActiveHarnessIntegrationResult>;
+  latestStatus: Map<string, IntegrationStatus>;
+  plannedOperations: Map<string, ActiveHarnessIntegrationResult["operation"]>;
+  statusByGroup: Map<string, GroupedIntegrationStatusResult>;
+  toMutate: GroupMutationPlan[];
+}
+
+async function planGroupMutations(
+  groups: readonly IntegrationGroup[],
+  activeIds: ReadonlySet<string>,
+  initialGuard: WorkspaceGuardSnapshot,
+  deps: Pick<ActiveHarnessIntegrationDeps, "captureWorkspaceGuard" | "getGroupedIntegrationStatus">,
+): Promise<{ stale: true; response: ActiveHarnessSaveResult } | { stale: false; batch: PlannedSaveBatch }> {
+  const results: Record<string, ActiveHarnessIntegrationResult> = {};
+  const latestStatus = new Map<string, IntegrationStatus>();
+  const plannedOperations = new Map<string, ActiveHarnessIntegrationResult["operation"]>();
+  const statusByGroup = new Map<string, GroupedIntegrationStatusResult>();
+  const toMutate: GroupMutationPlan[] = [];
+
+  for (const group of groups) {
+    const id = integrationKeyId(group.key);
+    const statusResult = await readGroupedStatusSafe(group.key, deps);
+    if (statusResult.ok) latestStatus.set(id, statusResult.group.status);
+    statusByGroup.set(id, statusResult);
+
+    const enabled = group.consumers.some((consumer) => activeIds.has(consumer.harnessId));
+    const plan = planMutation(enabled, statusResult);
+    plannedOperations.set(id, plan.operation);
+
+    if (!plan.mutate) {
+      results[id] = noMutationResult(group, statusResult);
+      continue;
+    }
+
+    if (isStale(initialGuard, deps.captureWorkspaceGuard())) {
+      return { stale: true, response: staleWorkspaceResult(groups, results, plannedOperations, latestStatus) };
+    }
+
+    toMutate.push({ group, operation: plan.operation });
+  }
+
+  return { stale: false, batch: { results, latestStatus, plannedOperations, statusByGroup, toMutate } };
+}
+
+function recordDeclinedMutations(
+  toMutate: readonly GroupMutationPlan[],
+  statusByGroup: ReadonlyMap<string, GroupedIntegrationStatusResult>,
+  results: Record<string, ActiveHarnessIntegrationResult>,
+): ActiveHarnessSaveResult {
+  for (const { group, operation } of toMutate) {
+    const id = integrationKeyId(group.key);
+    results[id] = failedMutationResult(
+      group,
+      operation,
+      statusByGroup.get(id)!,
+      CONFIRMATION_DECLINED_MESSAGE,
+      CONFIRMATION_DECLINED_CODE,
+    );
+  }
+  return {
+    activeHarnesses: { outcome: "persisted" },
+    integrations: results,
+  };
+}
+
+async function executeConfirmedMutations(
+  groups: readonly IntegrationGroup[],
+  batch: PlannedSaveBatch,
+  expected: IntegrationRevisionExpectation,
+  initialGuard: WorkspaceGuardSnapshot,
+  deps: IntegrationExecutionDeps,
+): Promise<ActiveHarnessSaveResult | null> {
+  const { results, latestStatus, plannedOperations, statusByGroup, toMutate } = batch;
+  const confirmed = await deps.confirmMutations(
+    toMutate.map(({ group, operation }) => buildPlannedMutation(group, operation, statusByGroup.get(integrationKeyId(group.key)))),
+  );
+  if (isStale(initialGuard, deps.captureWorkspaceGuard())) {
+    return staleWorkspaceResult(groups, results, plannedOperations, latestStatus);
+  }
+  if (!confirmed) {
+    return recordDeclinedMutations(toMutate, statusByGroup, results);
+  }
+
+  for (const { group, operation } of toMutate) {
+    const id = integrationKeyId(group.key);
+    if (isStale(initialGuard, deps.captureWorkspaceGuard())) {
+      return staleWorkspaceResult(groups, results, plannedOperations, latestStatus);
+    }
+    const mutationResult = await executeGroupedMutationSafe(group.key, operation, expected, deps);
+    if (isStale(initialGuard, deps.captureWorkspaceGuard())) {
+      return staleWorkspaceResult(groups, results, plannedOperations, latestStatus);
+    }
+    const outcome = resolveMutationOutcome(group, operation, statusByGroup.get(id)!, mutationResult);
+    if (outcome.stale) {
+      return staleWorkspaceResult(groups, results, plannedOperations, latestStatus);
+    }
+    if (outcome.updatedStatus) latestStatus.set(id, outcome.updatedStatus);
+    results[id] = outcome.result;
+  }
+
+  return null;
+}
+
 export async function saveActiveHarnessesWithIntegrations(
   ids: string[],
   deps: ActiveHarnessIntegrationDeps,
 ): Promise<ActiveHarnessSaveResult> {
   const initialGuard = deps.captureWorkspaceGuard();
   const activeIds = new Set(ids);
-  const persisted = await deps.persistActiveHarnesses(ids, initialGuard.activeHarnessRevision);
-
-  if (isStale(initialGuard, deps.captureWorkspaceGuard())) {
-    return {
-      activeHarnesses: {
-        outcome: "stale_workspace",
-        message: STALE_WORKSPACE_MESSAGE,
-      },
-      integrations: {},
-    };
-  }
-
-  if (!persisted.ok) {
-    return persisted.code === "active_harness_revision_changed"
-      ? activeSelectionStaleResult()
-      : {
-        activeHarnesses: {
-          outcome: "failed",
-          message: persisted.error,
-        },
-        integrations: {},
-      };
-  }
+  const persisted = await persistActiveSelectionGuarded(ids, initialGuard, deps);
+  if (!persisted.ok) return persisted.response;
 
   let snapshot: HarnessSnapshot;
   try {
@@ -596,132 +724,25 @@ export async function saveActiveHarnessesWithIntegrations(
     return staleWorkspaceResult(groups, {}, new Map(), new Map());
   }
 
-  const results: Record<string, ActiveHarnessIntegrationResult> = {};
-  const latestStatus = new Map<string, IntegrationStatus>();
-  const plannedOperations = new Map<string, ActiveHarnessIntegrationResult["operation"]>();
-  const statusByGroup = new Map<string, GroupedIntegrationStatusResult>();
-  const toMutate: { group: IntegrationGroup; operation: ActiveHarnessIntegrationResult["operation"] }[] = [];
-
-  for (const group of groups) {
-    const id = integrationKeyId(group.key);
-    let statusResult: GroupedIntegrationStatusResult;
-    try {
-      statusResult = await deps.getGroupedIntegrationStatus(group.key);
-    } catch (error) {
-      statusResult = {
-        ok: false,
-        error: error instanceof Error ? error.message : "Couldn't read integration status.",
-      };
-    }
-    if (statusResult.ok) latestStatus.set(id, statusResult.group.status);
-    statusByGroup.set(id, statusResult);
-
-    const enabled = group.consumers.some((consumer) => activeIds.has(consumer.harnessId));
-    const plan = planMutation(enabled, statusResult);
-    plannedOperations.set(id, plan.operation);
-
-    if (!plan.mutate) {
-      results[id] = noMutationResult(group, statusResult);
-      continue;
-    }
-
-    if (isStale(initialGuard, deps.captureWorkspaceGuard())) {
-      return staleWorkspaceResult(groups, results, plannedOperations, latestStatus);
-    }
-
-    toMutate.push({ group, operation: plan.operation });
-  }
+  const planned = await planGroupMutations(groups, activeIds, initialGuard, deps);
+  if (planned.stale) return planned.response;
 
   const expected: IntegrationRevisionExpectation = {
     expectedDocumentRevision: snapshot.documentRevision,
     expectedActiveHarnessRevision: persisted.activeHarnessRevision,
   };
 
-  if (toMutate.length > 0) {
-    const confirmed = await deps.confirmMutations(
-      toMutate.map(({ group, operation }) => {
-        const statusResult = statusByGroup.get(integrationKeyId(group.key));
-        return {
-          key: group.key,
-          consumerHarnessIds: group.consumers.map((consumer) => consumer.harnessId),
-          consumerHarnessNames: group.consumers.map((consumer) => consumer.harnessName),
-          operation,
-          confirmation: statusResult?.ok ? statusResult.group.status.confirmation : null,
-        };
-      }),
-    );
-
-    if (isStale(initialGuard, deps.captureWorkspaceGuard())) {
-      return staleWorkspaceResult(groups, results, plannedOperations, latestStatus);
-    }
-
-    if (!confirmed) {
-      for (const { group, operation } of toMutate) {
-        const id = integrationKeyId(group.key);
-        results[id] = failedMutationResult(
-          group,
-          operation,
-          statusByGroup.get(id)!,
-          CONFIRMATION_DECLINED_MESSAGE,
-          CONFIRMATION_DECLINED_CODE,
-        );
-      }
-      return {
-        activeHarnesses: { outcome: "persisted" },
-        integrations: results,
-      };
-    }
-
-    for (const { group, operation } of toMutate) {
-      const id = integrationKeyId(group.key);
-      if (isStale(initialGuard, deps.captureWorkspaceGuard())) {
-        return staleWorkspaceResult(groups, results, plannedOperations, latestStatus);
-      }
-
-      let mutationResult: GroupedIntegrationStatusResult;
-      try {
-        mutationResult = operation === "uninstall"
-          ? await deps.uninstallGroupedIntegration(group.key, expected)
-          : operation === "repair"
-            ? await deps.repairGroupedIntegration(group.key, expected)
-            : await deps.installGroupedIntegration(group.key, expected);
-      } catch (error) {
-        mutationResult = {
-          ok: false,
-          error: error instanceof Error ? error.message : "Couldn't update the integration.",
-        };
-      }
-
-      if (isStale(initialGuard, deps.captureWorkspaceGuard())) {
-        return staleWorkspaceResult(groups, results, plannedOperations, latestStatus);
-      }
-
-      if (!mutationResult.ok) {
-        if (mutationResult.code === "integration_revision_changed") {
-          return staleWorkspaceResult(groups, results, plannedOperations, latestStatus);
-        }
-        results[id] = failedMutationResult(group, operation, statusByGroup.get(id)!, mutationResult.error);
-        continue;
-      }
-
-      latestStatus.set(id, mutationResult.group.status);
-      results[id] = resultForGroup(
-        group,
-        operation,
-        mutationResult.group.status.registration === "unsupported" ? "unsupported" : "succeeded",
-        mutationResult.group.status,
-      );
-    }
+  if (planned.batch.toMutate.length > 0) {
+    const earlyResult = await executeConfirmedMutations(groups, planned.batch, expected, initialGuard, deps);
+    if (earlyResult) return earlyResult;
   }
 
   if (isStale(initialGuard, deps.captureWorkspaceGuard())) {
-    return staleWorkspaceResult(groups, results, plannedOperations, latestStatus);
+    return staleWorkspaceResult(groups, planned.batch.results, planned.batch.plannedOperations, planned.batch.latestStatus);
   }
 
   return {
-    activeHarnesses: {
-      outcome: "persisted",
-    },
-    integrations: results,
+    activeHarnesses: { outcome: "persisted" },
+    integrations: planned.batch.results,
   };
 }

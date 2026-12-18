@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { closeSync, constants, existsSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readlinkSync, readSync, renameSync, rmSync, symlinkSync, writeSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readlinkSync, readSync, renameSync, rmSync, symlinkSync, writeSync, type Stats } from "node:fs";
 import { join } from "node:path";
 import { TextDecoder } from "node:util";
 import fsExt from "fs-ext";
@@ -85,14 +85,44 @@ const replaceFile: ShellFileReplacer = (temporary, target, targetExists) => {
   } else renameSync(temporary, target);
 };
 
+function specialPriorKind(info: Stats): "fifo" | "symlink" | null {
+  if (info.isFIFO()) return "fifo";
+  if (info.isSymbolicLink()) return "symlink";
+  return null;
+}
+
+function isSpecialPriorPreserved(
+  retained: Stats,
+  info: Stats,
+  kind: "fifo" | "symlink",
+  backup: string,
+  linkTarget: string | null,
+): boolean {
+  if (kind === "fifo") {
+    return retained.isFIFO() && retained.dev === info.dev && retained.ino === info.ino;
+  }
+  return retained.isSymbolicLink() && readlinkSync(backup) === linkTarget;
+}
+
+function looksLikeShellRecordJson(bytes: Buffer): boolean {
+  try {
+    const parsed: unknown = JSON.parse(decoder.decode(bytes));
+    return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
+      && ("version" in parsed || "epoch" in parsed || "revision" in parsed);
+  } catch {
+    // Malformed JSON or UTF-8 may be restored below.
+    return false;
+  }
+}
+
 export class RevisionedShellMemory<P> {
-  private directory: string;
-  private fileName: string;
-  private limit: number;
-  private initial: () => P;
-  private validPayload: (value: unknown) => value is P;
-  private replacer: ShellFileReplacer;
-  private restoreReplacer: ShellFileReplacer;
+  private readonly directory: string;
+  private readonly fileName: string;
+  private readonly limit: number;
+  private readonly initial: () => P;
+  private readonly validPayload: (value: unknown) => value is P;
+  private readonly replacer: ShellFileReplacer;
+  private readonly restoreReplacer: ShellFileReplacer;
   private snapshot: StoredRecord<P> | null = null;
   private pending: Pending<P>[] = [];
   private scheduled = false;
@@ -183,7 +213,10 @@ export class RevisionedShellMemory<P> {
       return { verified: Buffer.isBuffer(observed) && observed.equals(bytes), candidate };
     }
     catch (error) { throw new ShellPublishError(error instanceof Error ? error.message : String(error), candidate); }
-    finally { if (descriptor !== null) closeSync(descriptor); rmSync(temporary, { force: true }); }
+    finally {
+      if (descriptor !== null) closeSync(descriptor);
+      rmSync(temporary, { force: true });
+    }
   }
 
   private retainRegularPrior(target: string, info = lstatSync(target)): RetainedPrior {
@@ -199,6 +232,25 @@ export class RevisionedShellMemory<P> {
     } catch (error) { rmSync(backup, { force: true }); throw error; }
   }
 
+  private retainSpecialPrior(target: string, allowSpecialRebuild: boolean): RetainedPrior {
+    const info = lstatSync(target);
+    const kind = specialPriorKind(info);
+    if (!allowSpecialRebuild || kind === null) throw new Error("Prior shell target is not a rebuildable file");
+    const backup = join(this.directory, `.${this.fileName}.${process.pid}.${randomBytes(8).toString("hex")}.bak`);
+    try {
+      const linkTarget = kind === "symlink" ? readlinkSync(target) : null;
+      if (linkTarget === null) linkSync(target, backup);
+      else symlinkSync(linkTarget, backup);
+      const retained = lstatSync(backup);
+      if (!isSpecialPriorPreserved(retained, info, kind, backup, linkTarget)) {
+        throw new Error("Special-file backup did not preserve the prior object");
+      }
+      return kind === "symlink"
+        ? { backup, size: retained.size, kind, linkTarget: linkTarget! }
+        : { backup, dev: retained.dev, ino: retained.ino, size: retained.size, kind };
+    } catch (error) { rmSync(backup, { force: true }); throw error; }
+  }
+
   private capturePrior(allowSpecialRebuild = false): Prior {
     let previous: Buffer | "oversize" | "non_regular" | null;
     try { previous = this.readTarget(); }
@@ -209,25 +261,7 @@ export class RevisionedShellMemory<P> {
       // still roll back exactly.
       return this.retainRegularPrior(this.path());
     }
-    if (previous === "non_regular") {
-      const target = this.path();
-      const info = lstatSync(target);
-      const kind = info.isFIFO() ? "fifo" : info.isSymbolicLink() ? "symlink" : null;
-      if (!allowSpecialRebuild || kind === null) throw new Error("Prior shell target is not a rebuildable file");
-      const backup = join(this.directory, `.${this.fileName}.${process.pid}.${randomBytes(8).toString("hex")}.bak`);
-      try {
-        const linkTarget = kind === "symlink" ? readlinkSync(target) : null;
-        if (linkTarget === null) linkSync(target, backup);
-        else symlinkSync(linkTarget, backup);
-        const retained = lstatSync(backup);
-        if ((kind === "fifo" && (!retained.isFIFO() || retained.dev !== info.dev || retained.ino !== info.ino))
-          || (kind === "symlink" && (!retained.isSymbolicLink() || readlinkSync(backup) !== linkTarget)))
-          throw new Error("Special-file backup did not preserve the prior object");
-        return kind === "symlink"
-          ? { backup, size: retained.size, kind, linkTarget: linkTarget! }
-          : { backup, dev: retained.dev, ino: retained.ino, size: retained.size, kind };
-      } catch (error) { rmSync(backup, { force: true }); throw error; }
-    }
+    if (previous === "non_regular") return this.retainSpecialPrior(this.path(), allowSpecialRebuild);
     if (previous !== "oversize") return previous;
     // A hardlink preserves an oversized prior inode for rollback without
     // buffering it or copying attacker-sized bytes. If unsupported, decline
@@ -254,6 +288,44 @@ export class RevisionedShellMemory<P> {
     } catch { return false; }
   }
 
+  private readTargetForFailure(): Buffer | "oversize" | "non_regular" | "unreadable" | null {
+    try { return this.readTarget(); }
+    catch { return "unreadable"; }
+  }
+
+  private hasCompetingRecord(currentBytes: Buffer, attempted: Buffer): boolean {
+    if (currentBytes.equals(attempted)) return false;
+    return this.load().record !== null || looksLikeShellRecordJson(currentBytes);
+  }
+
+  private restoreAbsentPrior(): ShellMemoryResult {
+    // Initialization had no prior record. After excluding a recognizable
+    // competing record above, restore the prior absence under the same lock.
+    try {
+      rmSync(this.path(), { force: true });
+      if (!existsSync(this.path())) return { ok: false, diagnostic: "write_failed" };
+    } catch { /* Absence could not be confirmed. */ }
+    return { ok: false, diagnostic: "restore_failed" };
+  }
+
+  private restoreRetainedPrior(previous: RetainedPrior): ShellMemoryResult {
+    try {
+      this.restoreReplacer(previous.backup, this.path(), existsNoFollow(this.path()));
+      if (this.priorInPlace(previous)) return { ok: false, diagnostic: "write_failed" };
+    } catch { /* The prior inode could not be confirmed at the target. */ }
+    return { ok: false, diagnostic: "restore_failed" };
+  }
+
+  private restoreBufferedPrior(previous: Buffer, currentBytes: Buffer | string | null): ShellMemoryResult {
+    try {
+      if (Buffer.isBuffer(currentBytes) && currentBytes.equals(previous)) {
+        return { ok: false, diagnostic: "write_failed" };
+      }
+      if (this.publish(previous, this.restoreReplacer).verified) return { ok: false, diagnostic: "write_failed" };
+    } catch { /* The caller must know preservation could not be verified. */ }
+    return { ok: false, diagnostic: "restore_failed" };
+  }
+
   private failedWrite(previous: Prior, attempted: Buffer, candidate: FileIdentity | null): ShellMemoryResult {
     // A compliant peer cannot write while our retained lock is held. Still,
     // never roll back a valid but unexpected record: it may be a newer write
@@ -262,46 +334,16 @@ export class RevisionedShellMemory<P> {
     if (previous !== null && !Buffer.isBuffer(previous) && this.priorInPlace(previous)) {
       return { ok: false, diagnostic: "write_failed" };
     }
-    let currentBytes: Buffer | "oversize" | "non_regular" | "unreadable" | null;
-    try { currentBytes = this.readTarget(); }
-    catch { currentBytes = "unreadable"; }
-    if (typeof currentBytes === "string") {
-      if (!candidate || !this.candidateInPlace(candidate)) return { ok: false, diagnostic: "restore_failed" };
-    }
-    if (Buffer.isBuffer(currentBytes) && !currentBytes.equals(attempted)) {
-      const observed = this.load();
-      if (observed.record) return { ok: false, diagnostic: "write_failed" };
-      try {
-        const parsed: unknown = JSON.parse(decoder.decode(currentBytes));
-        if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
-          && ("version" in parsed || "epoch" in parsed || "revision" in parsed)) {
-          return { ok: false, diagnostic: "write_failed" };
-        }
-      } catch { /* Malformed JSON or UTF-8 may be restored below. */ }
-    }
-    if (previous === null) {
-      // Initialization had no prior record. After excluding a recognizable
-      // competing record above, restore the prior absence under the same lock.
-      try {
-        rmSync(this.path(), { force: true });
-        if (!existsSync(this.path())) return { ok: false, diagnostic: "write_failed" };
-      } catch { /* Absence could not be confirmed. */ }
+    const currentBytes = this.readTargetForFailure();
+    if (typeof currentBytes === "string" && (!candidate || !this.candidateInPlace(candidate))) {
       return { ok: false, diagnostic: "restore_failed" };
     }
-    if (!Buffer.isBuffer(previous)) {
-      try {
-        this.restoreReplacer(previous.backup, this.path(), existsNoFollow(this.path()));
-        if (this.priorInPlace(previous)) return { ok: false, diagnostic: "write_failed" };
-      } catch { /* The prior inode could not be confirmed at the target. */ }
-      return { ok: false, diagnostic: "restore_failed" };
+    if (Buffer.isBuffer(currentBytes) && this.hasCompetingRecord(currentBytes, attempted)) {
+      return { ok: false, diagnostic: "write_failed" };
     }
-    try {
-      if (Buffer.isBuffer(currentBytes) && currentBytes.equals(previous)) {
-        return { ok: false, diagnostic: "write_failed" };
-      }
-      if (this.publish(previous, this.restoreReplacer).verified) return { ok: false, diagnostic: "write_failed" };
-    } catch { /* The caller must know preservation could not be verified. */ }
-    return { ok: false, diagnostic: "restore_failed" };
+    if (previous === null) return this.restoreAbsentPrior();
+    if (!Buffer.isBuffer(previous)) return this.restoreRetainedPrior(previous);
+    return this.restoreBufferedPrior(previous, currentBytes);
   }
 
   private write(record: StoredRecord<P>, allowFifoRebuild = false): ShellMemoryResult {
