@@ -222,16 +222,53 @@ fn is_safe_relative_path(rel: &str) -> bool {
 
 fn is_excluded_external_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    lower.ends_with(".lock")
-        || lower.ends_with(".pid")
-        || lower.ends_with(".sock")
-        || lower.contains("token")
+    if lower.ends_with(".lock") || lower.ends_with(".pid") || lower.ends_with(".sock") {
+        return true;
+    }
+    // Preserve legitimate session payloads (events/*.ndjson, *.terminal, *.size, session-images/*)
+    // even when a valid session ID happens to contain words like "token" or "relay".
+    if lower.ends_with(".ndjson")
+        || lower.ends_with(".terminal")
+        || lower.ends_with(".size")
+        || lower.ends_with(".png")
+        || lower.ends_with(".jpg")
+        || lower.ends_with(".jpeg")
+        || lower.ends_with(".webp")
+    {
+        return false;
+    }
+    lower.contains("token")
         || lower.contains("secret")
         || lower.contains("credential")
         || lower.contains("relay")
         || lower.contains("mailbox")
         || lower.contains("action-grant")
         || lower.contains("action_grant")
+}
+
+fn inspect_sqlite_backup_header(db_bytes: &[u8]) -> std::result::Result<(), BackupError> {
+    if db_bytes.len() < 100 || &db_bytes[0..16] != b"SQLite format 3\0" {
+        return Err(BackupError::CorruptBackup(
+            "backup database is not a valid SQLite 3 file".into(),
+        ));
+    }
+    let user_version = i32::from_be_bytes([db_bytes[60], db_bytes[61], db_bytes[62], db_bytes[63]]);
+    let app_id = i32::from_be_bytes([db_bytes[68], db_bytes[69], db_bytes[70], db_bytes[71]]);
+    if i64::from(app_id) != super::APP_ID
+        || i64::from(user_version) != ORDINARY_ORG_PARITY_SCHEMA_VERSION
+    {
+        return Err(BackupError::UnsupportedSchema(format!(
+            "backup database application_id/user_version ({app_id}/{user_version}) is not schema 3"
+        )));
+    }
+    // Self-contained VACUUM INTO snapshots use rollback journal format (1, 1); reject WAL (2, 2)
+    // before opening so validation never triggers SQLite -shm sidecar creation in backup_dir.
+    if db_bytes[18] != 1 || db_bytes[19] != 1 {
+        return Err(BackupError::CorruptBackup(
+            "backup database must be a self-contained non-WAL snapshot".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn ensure_regular_non_symlink(path: &Path) -> std::io::Result<std::fs::Metadata> {
@@ -880,6 +917,30 @@ pub(crate) fn validate_schema_v3_backup(
         }
     }
 
+    // Scan top-level backup_dir entries before opening SQLite so unexpected files (e.g. smuggled
+    // action grants or stray WAL/SHM sidecars) are rejected prior to any SQLite file access.
+    let backup_entries = std::fs::read_dir(backup_dir)
+        .map_err(|err| BackupError::CorruptBackup(format!("unreadable backup dir: {err}")))?;
+    for entry in backup_entries {
+        let entry = entry.map_err(|err| {
+            BackupError::CorruptBackup(format!("unreadable backup dir entry: {err}"))
+        })?;
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            return Err(BackupError::CorruptBackup(
+                "non-UTF-8 entry in backup directory".into(),
+            ));
+        };
+        if !matches!(
+            name_str,
+            "backup-manifest.json" | "session-store.sqlite" | "external"
+        ) {
+            return Err(BackupError::CorruptBackup(format!(
+                "unexpected entry in backup directory: {name_str}"
+            )));
+        }
+    }
+
     let db_path = backup_dir.join(&manifest.database_relative_path);
     ensure_regular_non_symlink(&db_path).map_err(|err| {
         BackupError::CorruptBackup(format!("invalid backup database file: {err}"))
@@ -893,6 +954,7 @@ pub(crate) fn validate_schema_v3_backup(
             "backup database size or sha256 mismatch".into(),
         ));
     }
+    inspect_sqlite_backup_header(&db_bytes)?;
 
     // Open strictly read-only through SchemaV3ParityStore::open_read_only so old schema 1,
     // reserved schema 2, unknown versions, bad quick_check, and missing parity columns/indexes
@@ -977,48 +1039,38 @@ pub(crate) fn validate_schema_v3_backup(
         }
     }
 
-    // Verify backup_dir itself contains no unexpected files (e.g. smuggled action grants or stray WAL).
-    let backup_entries = std::fs::read_dir(backup_dir)
-        .map_err(|err| BackupError::CorruptBackup(format!("unreadable backup dir: {err}")))?;
-    for entry in backup_entries {
-        let entry = entry.map_err(|err| {
-            BackupError::CorruptBackup(format!("unreadable backup dir entry: {err}"))
-        })?;
-        let name = entry.file_name();
-        let Some(name_str) = name.to_str() else {
-            return Err(BackupError::CorruptBackup(
-                "non-UTF-8 entry in backup directory".into(),
-            ));
-        };
-        if !matches!(
-            name_str,
-            "backup-manifest.json" | "session-store.sqlite" | "external"
-        ) {
+    match std::fs::symlink_metadata(&external_root) {
+        Ok(ext_meta) => {
+            if ext_meta.file_type().is_symlink() || !ext_meta.is_dir() {
+                return Err(BackupError::CorruptBackup(
+                    "backup external path must be a regular directory".into(),
+                ));
+            }
+            let mut actual_files = Vec::new();
+            collect_recursive(&external_root, "", false, &mut actual_files).map_err(|err| {
+                BackupError::CorruptBackup(format!("invalid external tree: {err}"))
+            })?;
+            let actual_set: BTreeSet<String> = actual_files
+                .into_iter()
+                .map(|(rel, _)| rel.trim_start_matches('/').to_owned())
+                .collect();
+            if actual_set != expected_external_paths {
+                return Err(BackupError::CorruptBackup(
+                    "unexpected or unlisted external files present in backup".into(),
+                ));
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            if !expected_external_paths.is_empty() {
+                return Err(BackupError::CorruptBackup(
+                    "backup external directory is missing".into(),
+                ));
+            }
+        }
+        Err(err) => {
             return Err(BackupError::CorruptBackup(format!(
-                "unexpected entry in backup directory: {name_str}"
+                "unreadable backup external directory: {err}"
             )));
-        }
-    }
-
-    if external_root.exists() {
-        let ext_meta = std::fs::symlink_metadata(&external_root)
-            .map_err(|err| BackupError::CorruptBackup(format!("invalid external dir: {err}")))?;
-        if ext_meta.file_type().is_symlink() || !ext_meta.is_dir() {
-            return Err(BackupError::CorruptBackup(
-                "backup external path must be a regular directory".into(),
-            ));
-        }
-        let mut actual_files = Vec::new();
-        collect_recursive(&external_root, "", false, &mut actual_files)
-            .map_err(|err| BackupError::CorruptBackup(format!("invalid external tree: {err}")))?;
-        let actual_set: BTreeSet<String> = actual_files
-            .into_iter()
-            .map(|(rel, _)| rel.trim_start_matches('/').to_owned())
-            .collect();
-        if actual_set != expected_external_paths {
-            return Err(BackupError::CorruptBackup(
-                "unexpected or unlisted external files present in backup".into(),
-            ));
         }
     }
 
@@ -1375,9 +1427,52 @@ mod tests {
             );
         }
 
-        // 2. Corrupt JSON, unknown org version, bad timestamp, and near-limit normalized v2 growth.
-        for (case_name, org_payload) in [
-            ("corrupt-json", b"{not-valid-json".to_vec()),
+        // 2. Corrupt JSON, unknown org version, bad timestamp, and valid <=4 KiB v2 record that
+        // overflows 4 KiB once normalized with defaulted managedWorktree keys.
+        let near_limit_v2_raw = {
+            let base = serde_json::json!({
+                "version": 2,
+                "sessionId": "bad-org",
+                "createdAt": CREATED,
+                "state": "archived",
+                "favorited": true,
+                "archivedAt": ARCHIVED,
+                "restoredAt": null,
+                "managedWorktree": {
+                    "root": "",
+                    "commonDir": "/repo/.git",
+                    "branch": "main",
+                    "baseRef": "main",
+                    "cleanupStatus": "active"
+                },
+                "revision": 1,
+                "changedAt": CHANGED
+            });
+            let base_len = serde_json::to_vec(&base).unwrap().len();
+            let root_pad = "x".repeat(4096 - base_len - 10);
+            let mut val = base;
+            val["managedWorktree"]["root"] = serde_json::json!(format!("/{root_pad}"));
+            let raw = serde_json::to_vec(&val).unwrap();
+            assert!(
+                raw.len() <= 4096,
+                "raw v2 fixture must be <= 4096 bytes, got {}",
+                raw.len()
+            );
+            let decoded = decode_organization_record_bytes(&raw, "bad-org")
+                .expect("near-limit raw v2 fixture must decode cleanly before normalization");
+            assert!(
+                encode_normalized_v2_record_bytes(&decoded).is_err(),
+                "normalized v2 record must exceed 4096 bytes"
+            );
+            raw
+        };
+
+        for (case_name, org_payload, expected_reason_substr) in [
+            (
+                "corrupt-json",
+                b"{not-valid-json".to_vec(),
+                "invalid organization record",
+            ),
             (
                 "unknown-version",
                 serde_json::to_vec(&serde_json::json!({
@@ -1385,6 +1480,7 @@ mod tests {
                     "state": "archived", "revision": 1, "changedAt": CHANGED
                 }))
                 .unwrap(),
+                "invalid organization record",
             ),
             (
                 "bad-timestamp",
@@ -1394,41 +1490,34 @@ mod tests {
                     "restoredAt": null, "managedWorktree": null, "revision": 1, "changedAt": CHANGED
                 }))
                 .unwrap(),
+                "organization row failed schema-3 validation",
             ),
             (
-                "near-limit-v1-growth",
-                serde_json::to_vec(&serde_json::json!({
-                    "version": 1,
-                    "sessionId": "bad-org",
-                    "createdAt": "a".repeat(3995),
-                    "state": "archived",
-                    "revision": 1,
-                    "changedAt": CHANGED
-                }))
-                .unwrap(),
+                "near-limit-v2-normalized-growth",
+                near_limit_v2_raw,
+                "normalized v2 organization record exceeds bounds",
             ),
         ] {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path().join(case_name);
             std::fs::create_dir_all(root.join("sessions")).unwrap();
             std::fs::create_dir_all(root.join("session-state")).unwrap();
-            let created_for_session = if case_name == "near-limit-v1-growth" {
-                "a".repeat(3995)
-            } else {
-                CREATED.to_owned()
-            };
             std::fs::write(
                 root.join("sessions/bad-org.json"),
-                legacy_session_json("bad-org", &created_for_session, "ended"),
+                legacy_session_json("bad-org", CREATED, "ended"),
             )
             .unwrap();
             std::fs::write(root.join("session-state/bad-org.json"), &org_payload).unwrap();
             let staging_db = dir.path().join("out.sqlite");
 
             let err = stage_import_from_legacy(&root, &staging_db, WORKSPACE).unwrap_err();
+            let StagingImportError::Rejected { issues } = err else {
+                panic!("case {case_name} should return Rejected, got {err:?}");
+            };
             assert!(
-                matches!(err, StagingImportError::Rejected { ref issues } if !issues.is_empty()),
-                "case {case_name} should reject with issues, got {err:?}"
+                issues.iter().any(|i| i.relative_path == "session-state/bad-org.json"
+                    && i.reason.contains(expected_reason_substr)),
+                "case {case_name} expected issue for session-state/bad-org.json containing '{expected_reason_substr}', got {issues:?}"
             );
             assert!(
                 !staging_db.exists(),
@@ -1479,7 +1568,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let legacy_root = dir.path().join("legacy");
         seed_valid_legacy_root(&legacy_root);
-        // Place excluded transient/sensitive files in external root to prove they are never captured.
+        // Legitimate session payloads whose session IDs contain "token" or "relay" MUST be kept,
+        // while locks, pids, runtime credentials, relay mailboxes, and action grants are excluded.
+        std::fs::write(
+            legacy_root.join("events/fix-token-refresh.ndjson"),
+            b"{\"event\":\"token-session\"}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            legacy_root.join("session-images/relay-debug.png"),
+            b"png-relay-session",
+        )
+        .unwrap();
         std::fs::write(legacy_root.join("events/session.lock"), b"lock").unwrap();
         std::fs::write(legacy_root.join("events/daemon.pid"), b"12345").unwrap();
         std::fs::write(legacy_root.join("events/runtime-token.json"), b"secret").unwrap();
@@ -1508,7 +1608,15 @@ mod tests {
         assert_eq!(backup_manifest.session_count, 4);
         assert_eq!(backup_manifest.organization_count, 3);
         assert!(!backup_manifest.action_grants_restorable);
-        assert_eq!(backup_manifest.external_files.len(), 2);
+        assert_eq!(backup_manifest.external_files.len(), 4);
+        assert!(backup_manifest
+            .external_files
+            .iter()
+            .any(|e| e.relative_path == "events/fix-token-refresh.ndjson"));
+        assert!(backup_manifest
+            .external_files
+            .iter()
+            .any(|e| e.relative_path == "session-images/relay-debug.png"));
         for excluded in BACKUP_EXCLUDED_CATEGORIES {
             assert!(
                 backup_manifest
@@ -1545,7 +1653,7 @@ mod tests {
         let restored = restore_schema_v3_backup(&backup_dir, WORKSPACE, &restore_dest).unwrap();
         assert!(!restored.action_grants_restored);
         assert!(!restored.live_runtime_authority_granted);
-        assert_eq!(restored.restored_external_files, 2);
+        assert_eq!(restored.restored_external_files, 4);
         assert_eq!(
             std::fs::read(restore_dest.join("external/events/v2-wt.ndjson")).unwrap(),
             b"{\"event\":\"summary\"}\n"
@@ -1801,6 +1909,44 @@ mod tests {
                 .join(format!("b-smuggled-{}", smuggled_rel.replace('/', "-")));
             copy_dir_all(&backup_dir, &b);
             std::fs::write(b.join(smuggled_rel), b"smuggled").unwrap();
+            assert!(matches!(
+                validate_schema_v3_backup(&b, WORKSPACE),
+                Err(BackupError::CorruptBackup(_))
+            ));
+        }
+
+        // WAL-mode schema-3 backup DB is refused before opening without creating -shm sidecars.
+        {
+            let b = dir.path().join("b-wal-mode");
+            copy_dir_all(&backup_dir, &b);
+            let db = b.join("session-store.sqlite");
+            let mut raw = std::fs::read(&db).unwrap();
+            raw[18] = 2;
+            raw[19] = 2;
+            std::fs::write(&db, &raw).unwrap();
+            let mut m = manifest.clone();
+            m.database_bytes = raw.len() as u64;
+            m.database_sha256 = sha256_hex(&raw);
+            std::fs::write(
+                b.join("backup-manifest.json"),
+                serde_json::to_vec(&m).unwrap(),
+            )
+            .unwrap();
+            assert!(matches!(
+                validate_schema_v3_backup(&b, WORKSPACE),
+                Err(BackupError::CorruptBackup(_))
+            ));
+            assert!(!b.join("session-store.sqlite-shm").exists());
+        }
+
+        // Dangling symlink at <backup_dir>/external is rejected even when external_files is empty.
+        #[cfg(unix)]
+        {
+            let b = dir.path().join("b-dangling-external");
+            let empty_manifest = capture_schema_v3_backup(&store, None, &b).unwrap();
+            assert!(empty_manifest.external_files.is_empty());
+            std::os::unix::fs::symlink(dir.path().join("nonexistent-target"), b.join("external"))
+                .unwrap();
             assert!(matches!(
                 validate_schema_v3_backup(&b, WORKSPACE),
                 Err(BackupError::CorruptBackup(_))
