@@ -183,8 +183,8 @@ async function createAppearanceModalFixture(t, { initialAppearance, saveAppearan
     paletteCard: (id) => expand(render()).find((el) => el.props?.["data-palette-option"] === id),
     terminalToggle: () => expand(render()).find((el) => el.props?.role === "switch" && el.props?.["aria-label"] === "Match terminal to Light mode"),
     statusText: () => {
-      const status = expand(render()).find((el) => el.props?.role === "status" || el.props?.role === "alert");
-      return status ? { role: status.props.role, text: text(status).trim() } : null;
+      const status = expand(render()).find((el) => el.type === "output" || el.props?.role === "status" || el.props?.role === "alert");
+      return status ? { role: status.type === "output" ? "status" : status.props.role, text: text(status).trim() } : null;
     },
   };
 }

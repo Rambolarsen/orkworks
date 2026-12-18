@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { SessionInfo } from "../api";
 import type { HarnessConfig } from "../harnessTypes";
 import type { formatHotkeyLabel } from "../hotkeyLabel";
@@ -16,21 +16,133 @@ interface Props {
   onClose: () => void;
 }
 
-export default function SessionJumpPicker({ sessions, recentIds, harnesses, shortcut, sourceStatus, onPick, onClose }: Props) {
+function jumpSourceHint(
+  sourceStatus: ActionsSourceStatus | undefined,
+  candidateCount: number,
+): string {
+  if (sourceStatus === "partial") return "The session list is incomplete.";
+  if (candidateCount === 0) return "";
+  if (sourceStatus === "unavailable") return "Session list is unavailable; showing loaded sessions.";
+  if (sourceStatus === "loading") return "Session list is loading; showing loaded sessions.";
+  return "";
+}
+
+function shortcutFallbackLabel(shortcut: Props["shortcut"]): string {
+  return shortcut === null ? "Shortcut not set (Settings > Hotkeys)" : "Shortcut unavailable";
+}
+
+function emptyJumpMessage(
+  sourceStatus: ActionsSourceStatus | undefined,
+  totalSessionCount: number,
+): string {
+  if (sourceStatus === "loading") return "Session list is loading.";
+  if (sourceStatus === "unavailable") return "Session list is unavailable.";
+  if (sourceStatus === "partial") return "No matching loaded sessions in this workspace.";
+  if (totalSessionCount === 0) return "No sessions in this workspace.";
+  return "No matching sessions in this workspace. Try another search.";
+}
+
+function formatJumpStatusLabel(metadata: ReturnType<typeof sessionJumpStatusMetadata>): string {
+  const parts = metadata.lifecycleBadge
+    ? [metadata.lifecycleBadge, metadata.attentionLabel].filter(Boolean)
+    : [metadata.attentionLabel || "Unknown"];
+  if (metadata.worktreeBadge) parts.push(metadata.worktreeBadge);
+  return parts.join(" | ");
+}
+
+function trapDialogTabKey(event: KeyboardEvent, dialog: HTMLElement): void {
+  const controls = Array.from(dialog.querySelectorAll<HTMLElement>("input, button:not(:disabled)"));
+  const current = controls.indexOf(document.activeElement as HTMLElement);
+  if (!event.shiftKey && current === controls.length - 1) {
+    event.preventDefault();
+    controls[0]?.focus();
+  } else if (event.shiftKey && current === 0) {
+    event.preventDefault();
+    controls.at(-1)?.focus();
+  }
+}
+
+function handleOptionKeyDown(
+  event: ReactKeyboardEvent<HTMLLIElement>,
+  sessionId: string,
+  onPick: (id: string) => void,
+): void {
+  if (event.key === "Enter" || event.key === " ") {
+    event.preventDefault();
+    onPick(sessionId);
+  }
+}
+
+function renderSessionJumpOptionContent(
+  session: SessionInfo,
+  harnesses: HarnessConfig[],
+  isRecent: boolean,
+) {
+  const { branch, worktrees } = sessionJumpLocation(session);
+  const metadata = sessionJumpStatusMetadata(session, harnesses);
+  const statusLabel = formatJumpStatusLabel(metadata);
+
+  return (
+    <>
+      <span className="session-jump-title">{session.label}</span>
+      <span className="session-jump-meta">
+        {metadata.codingTool ? `${metadata.codingTool} | ` : ""}
+        {statusLabel}
+        {isRecent && <> | <span className="session-jump-recent">Recent</span></>}
+      </span>
+      {(branch || worktrees.length > 0) && (
+        <span className="session-jump-meta session-jump-location">
+          {branch && <span>Branch: {branch}</span>}
+          {worktrees.length > 0 && <span>Worktree: {worktrees.join(" · ")}</span>}
+        </span>
+      )}
+    </>
+  );
+}
+
+export default function SessionJumpPicker({
+  sessions,
+  recentIds,
+  harnesses,
+  shortcut,
+  sourceStatus,
+  onPick,
+  onClose,
+}: Readonly<Props>) {
   const [query, setQuery] = useState("");
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const [locationDisplay, setLocationDisplay] = useState<"unavailable" | "preview" | "full">("unavailable");
   const fullNames = locationDisplay === "full";
+  const dialogRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const fullNamesRef = useRef<HTMLButtonElement>(null);
   const resultsRef = useRef<HTMLUListElement>(null);
   const candidates = jumpCandidates(sessions, query, recentIds, harnesses);
-  const sourceHint = sourceStatus === "partial" ? "The session list is incomplete."
-    : candidates.length > 0 && sourceStatus === "unavailable" ? "Session list is unavailable; showing loaded sessions."
-    : candidates.length > 0 && sourceStatus === "loading" ? "Session list is loading; showing loaded sessions." : "";
+  const sourceHint = jumpSourceHint(sourceStatus, candidates.length);
   const recent = new Set(recentIds);
   const highlighted = candidates.find(session => session.id === highlightedId) ?? candidates[0] ?? null;
+
   useEffect(() => inputRef.current?.focus(), []);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+        return;
+      }
+      if (event.key === "Tab") {
+        trapDialogTabKey(event, dialog);
+      }
+    };
+    dialog.addEventListener("keydown", onKeyDown);
+    return () => dialog.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
   useLayoutEffect(() => {
     const results = resultsRef.current;
     if (!results) return;
@@ -50,6 +162,7 @@ export default function SessionJumpPicker({ sessions, recentIds, harnesses, shor
     observer.observe(results);
     return () => observer.disconnect();
   }, [fullNames, query, recentIds, sessions]);
+
   useEffect(() => {
     if (!highlighted) return;
     const row = document.getElementById(`session-jump-${highlighted.id}`);
@@ -59,65 +172,76 @@ export default function SessionJumpPicker({ sessions, recentIds, harnesses, shor
     // Nearest-edge scrolling can hide the title when the whole row cannot fit.
     row.scrollIntoView({ block: row.offsetHeight > results.clientHeight ? "start" : "nearest" });
   }, [fullNames, highlighted?.id]);
-  return <ModalBackdrop className="session-jump-backdrop" labelledBy="session-jump-title" dismissOnBackdrop onCancel={onClose}>
-    <div className="session-jump-dialog"
-      onKeyDown={event => {
-        if (event.nativeEvent.isComposing) return;
-        if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onClose(); return; }
-        if (event.key === "Tab") {
-          const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('input, button:not(:disabled)'));
-          const current = buttons.indexOf(document.activeElement as HTMLElement);
-          if (!event.shiftKey && current === buttons.length - 1) { event.preventDefault(); buttons[0]?.focus(); }
-          else if (event.shiftKey && current === 0) { event.preventDefault(); buttons[buttons.length - 1]?.focus(); }
-        }
-      }}>
-      <div className="session-jump-heading">
-        <div className="session-jump-heading-text">
-          <h2 id="session-jump-title">Jump to Session</h2>
-          <p className="session-jump-shortcut">{shortcut
-            ? <>Shortcut: <kbd>
-                <span aria-hidden="true">{shortcut.visible}</span>
-                <span className="sr-only">{shortcut.spoken}</span>
-              </kbd></>
-            : shortcut === null ? "Shortcut not set (Settings > Hotkeys)" : "Shortcut unavailable"}</p>
+
+  const handleInputKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing) return;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      if (!candidates.length) return;
+      const index = candidates.findIndex(session => session.id === highlighted?.id);
+      const delta = event.key === "ArrowDown" ? 1 : -1;
+      setHighlightedId(candidates[(index + delta + candidates.length) % candidates.length].id);
+    } else if (event.key === "Enter" && highlighted) {
+      event.preventDefault();
+      onPick(highlighted.id);
+    }
+  };
+
+  return (
+    <ModalBackdrop className="session-jump-backdrop" labelledBy="session-jump-title" dismissOnBackdrop onCancel={onClose}>
+      <div ref={dialogRef} className="session-jump-dialog">
+        <div className="session-jump-heading">
+          <div className="session-jump-heading-text">
+            <h2 id="session-jump-title">Jump to Session</h2>
+            <p className="session-jump-shortcut">
+              {shortcut ? (
+                <>
+                  Shortcut: <kbd>
+                    <span aria-hidden="true">{shortcut.visible}</span>
+                    <span className="sr-only">{shortcut.spoken}</span>
+                  </kbd>
+                </>
+              ) : (
+                shortcutFallbackLabel(shortcut)
+              )}
+            </p>
+          </div>
+          <button type="button" onClick={onClose} aria-label="Close Jump to Session">Close</button>
         </div>
-        <button type="button" onClick={onClose} aria-label="Close Jump to Session">Close</button>
-      </div>
-      <div id="session-jump-scope" className="session-jump-scope">
-        <div className="session-jump-scope-heading">
-          <strong>All loaded sessions</strong>
-          {locationDisplay !== "unavailable" && <button ref={fullNamesRef} type="button"
-            aria-controls="session-jump-results" aria-pressed={fullNames}
-            onClick={() => setLocationDisplay(fullNames ? "preview" : "full")}>Full names</button>}
+        <div id="session-jump-scope" className="session-jump-scope">
+          <div className="session-jump-scope-heading">
+            <strong>All loaded sessions</strong>
+            {locationDisplay !== "unavailable" && (
+              <button
+                ref={fullNamesRef}
+                type="button"
+                aria-controls="session-jump-results"
+                aria-pressed={fullNames}
+                onClick={() => setLocationDisplay(fullNames ? "preview" : "full")}
+              >
+                Full names
+              </button>
+            )}
+          </div>
+          <span>All workspace states (active, closed, archived).{sourceHint ? ` ${sourceHint}` : ""}</span>
         </div>
-        <span>All workspace states (active, closed, archived).{sourceHint ? ` ${sourceHint}` : ""}</span>
-      </div>
-      <input ref={inputRef} type="search" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-label="Search sessions" aria-controls="session-jump-results" aria-describedby="session-jump-scope"
-        aria-activedescendant={highlighted ? `session-jump-${highlighted.id}` : undefined}
-        placeholder="Title, branch, tool, or status"
-        value={query} onChange={event => { setQuery(event.target.value); setHighlightedId(null); }}
-        onKeyDown={event => {
-          if (event.nativeEvent.isComposing) return;
-          if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-            event.preventDefault();
-            if (!candidates.length) return;
-            const index = candidates.findIndex(session => session.id === highlighted?.id);
-            const delta = event.key === "ArrowDown" ? 1 : -1;
-            setHighlightedId(candidates[(index + delta + candidates.length) % candidates.length].id);
-          } else if (event.key === "Enter" && highlighted) {
-            event.preventDefault(); onPick(highlighted.id);
-          }
-        }} />
-      <ul ref={resultsRef} id="session-jump-results" role="listbox" aria-label="Sessions" data-full-names={fullNames}>
-        {candidates.map(session => {
-          const { branch, worktrees } = sessionJumpLocation(session);
-          const { codingTool, lifecycleBadge, attentionLabel, worktreeBadge } = sessionJumpStatusMetadata(session, harnesses);
-          const statusParts = lifecycleBadge
-            ? [lifecycleBadge, attentionLabel].filter(Boolean)
-            : [attentionLabel || "Unknown"];
-          if (worktreeBadge) statusParts.push(worktreeBadge);
-          const statusLabel = statusParts.join(" | ");
-          return (
+        <input
+          ref={inputRef}
+          type="search"
+          role="combobox"
+          aria-expanded="true"
+          aria-autocomplete="list"
+          aria-label="Search sessions"
+          aria-controls="session-jump-results"
+          aria-describedby="session-jump-scope"
+          aria-activedescendant={highlighted ? `session-jump-${highlighted.id}` : undefined}
+          placeholder="Title, branch, tool, or status"
+          value={query}
+          onChange={event => { setQuery(event.target.value); setHighlightedId(null); }}
+          onKeyDown={handleInputKeyDown}
+        />
+        <ul ref={resultsRef} id="session-jump-results" role="listbox" aria-label="Sessions" data-full-names={fullNames}>
+          {candidates.map(session => (
             <li
               key={session.id}
               id={`session-jump-${session.id}`}
@@ -125,26 +249,18 @@ export default function SessionJumpPicker({ sessions, recentIds, harnesses, shor
               aria-selected={highlighted?.id === session.id}
               onMouseEnter={() => setHighlightedId(session.id)}
               onClick={() => onPick(session.id)}
+              onKeyDown={(event) => handleOptionKeyDown(event, session.id, onPick)}
             >
-              <span className="session-jump-title">{session.label}</span>
-              <span className="session-jump-meta">{codingTool ? `${codingTool} | ` : ""}{statusLabel}
-                {recent.has(session.id) && <> | <span className="session-jump-recent">Recent</span></>}
-              </span>
-              {(branch || worktrees.length > 0) && <span className="session-jump-meta session-jump-location">
-                {branch && <span>Branch: {branch}</span>}
-                {worktrees.length > 0 && <span>Worktree: {worktrees.join(" · ")}</span>}
-              </span>}
+              {renderSessionJumpOptionContent(session, harnesses, recent.has(session.id))}
             </li>
-          );
-        })}
-      </ul>
-      {candidates.length === 0 && <p className="session-jump-empty" role="status">
-        {sourceStatus === "loading" ? "Session list is loading."
-          : sourceStatus === "unavailable" ? "Session list is unavailable."
-          : sourceStatus === "partial" ? "No matching loaded sessions in this workspace."
-          : sessions.length === 0 ? "No sessions in this workspace."
-          : "No matching sessions in this workspace. Try another search."}
-      </p>}
-    </div>
-  </ModalBackdrop>;
+          ))}
+        </ul>
+        {candidates.length === 0 && (
+          <output className="session-jump-empty">
+            {emptyJumpMessage(sourceStatus, sessions.length)}
+          </output>
+        )}
+      </div>
+    </ModalBackdrop>
+  );
 }

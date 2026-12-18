@@ -304,7 +304,7 @@ if (process.versions.electron) {
         await evaluate('document.querySelector("button[aria-label=\'Collapse details for Codex\']").click()');
         await evaluate('fixture.toolSaves=[];window.orkworks.saveActiveHarnessesWithIntegrations=async (...args)=>{fixture.toolSaves.push(args);return {activeHarnesses:{outcome:"persisted"},integrations:{}}};window.orkworks.enableHarnessIntegrationImmediate=window.orkworks.saveActiveHarnessesWithIntegrations');
         await evaluate('document.querySelector(' + javascriptLiteral(healthySwitch) + ').click()');
-        await waitFor('document.querySelector(".settings-modal .settings-save-feedback[role=status]")?.textContent.includes("Unsaved coding tool selection")');
+        await waitFor('document.querySelector(".settings-modal output.settings-save-feedback")?.textContent.includes("Unsaved coding tool selection")');
         assert.equal(await evaluate('document.querySelector(".settings-modal [role=switch][aria-label=Codex]").getAttribute("aria-checked")'), 'false');
         assert.match(await evaluate('document.querySelector(".settings-config-list .settings-config-status")?.textContent'), /Pending Save/);
         assert.deepEqual(await evaluate('fixture.toolSaves'), []);
