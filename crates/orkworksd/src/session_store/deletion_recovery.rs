@@ -109,6 +109,7 @@ impl Database {
             rusqlite::params![original.session_id(), original.created_at(), progress],
         )?;
         tx.commit()?;
+        self.record_committed_write();
         Ok(progress)
     }
     // Keyset discovery is intentionally not a snapshot. Completion does not

@@ -123,6 +123,7 @@ impl Database {
             return Err(StoreError::Expired);
         }
         tx.commit()?;
+        self.record_committed_write();
         let attention_proof = if scope.attention {
             self.accepted_attention(&record.metadata)
         } else {

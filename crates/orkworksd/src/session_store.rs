@@ -1,9 +1,19 @@
 //! Private ordinary-session persistence. Production selection belongs to #1244.
 #![allow(dead_code)] // Isolated adapter until recoverable format-2 activation.
 mod conditional_attention;
+mod internal_inventory;
 mod internal_mutations;
 #[allow(unused_imports)]
 pub(crate) use conditional_attention::AttentionProof;
+#[allow(unused_imports)]
+// Internal inventory queries become production paths at qualified cutover.
+pub(crate) use internal_inventory::{
+    InternalCursor, InternalInventoryFilter, InternalInventoryPage, InternalInventoryQuery,
+    InternalInventorySnapshot, InternalSessionRecord, InternalSessionState, InventorySnapshotScope,
+    MembershipBatch, RetainedMembership, UnresolvedLifecycleCandidate, UnresolvedLifecyclePage,
+    WorkspaceInventoryCounts, INTERNAL_CHUNK_MAX_ROWS, INTERNAL_INVENTORY_MAX_ROWS,
+    INTERNAL_PAGE_MAX_BYTES, MEMBERSHIP_BATCH_MAX_IDS, RETAINED_MEMBERSHIP_MAX_IDS,
+};
 #[allow(unused_imports)] // Internal API becomes a production path only at qualified cutover.
 pub(crate) use internal_mutations::InternalMutationResult;
 mod assessment_sources;
@@ -122,6 +132,10 @@ struct Database {
     workspace: String,
     // History cursors expire on reopen even when the durable store epoch survives.
     history_cursor_instance: String,
+    // Monotonic per-opening counter incremented on every committed Database write
+    // so internal scans over active rows detect recency/status changes without
+    // bumping `store_header.generation` for unrelated active output.
+    write_sequence: u64,
     attention_owners:
         std::collections::HashMap<String, crate::runtime::observed_status::AttentionOwner>,
 }
@@ -147,6 +161,7 @@ impl Database {
             conn,
             workspace: workspace.to_owned(),
             history_cursor_instance: uuid::Uuid::new_v4().to_string(),
+            write_sequence: 0,
             attention_owners: Default::default(),
         })
     }
@@ -183,8 +198,12 @@ impl Database {
             conn,
             workspace: workspace.to_owned(),
             history_cursor_instance: uuid::Uuid::new_v4().to_string(),
+            write_sequence: 0,
             attention_owners: Default::default(),
         })
+    }
+    pub(super) fn record_committed_write(&mut self) {
+        self.write_sequence = self.write_sequence.wrapping_add(1);
     }
     fn opening_identity(&self) -> Result<OpeningIdentity> {
         let (schema, workspace, epoch, generation): (i64, String, String, i64) = self
@@ -237,6 +256,7 @@ impl Database {
         persist(&tx, &document, &record)?;
         bump_generation(&tx)?;
         tx.commit()?;
+        self.record_committed_write();
         self.accepted_attention(&record.metadata);
         Ok(())
     }
@@ -288,6 +308,7 @@ impl Database {
             bump_generation(&tx)?;
         }
         tx.commit()?;
+        self.record_committed_write();
         if scope.attention {
             self.accepted_attention(&record.metadata);
         }
@@ -363,6 +384,7 @@ impl Database {
         )?;
         bump_generation(&tx)?;
         tx.commit()?;
+        self.record_committed_write();
         Ok(next)
     }
     fn begin_delete(
@@ -406,6 +428,7 @@ impl Database {
         tx.execute("DELETE FROM metadata_search WHERE rowid=(SELECT search_rowid FROM sessions WHERE id=?1)", [id])?;
         bump_generation(&tx)?;
         tx.commit()?;
+        self.record_committed_write();
         Ok(())
     }
     // Progress is an owner-defined monotonic bit set; completion is a separate
@@ -443,6 +466,7 @@ impl Database {
             )?;
         }
         tx.commit()?;
+        self.record_committed_write();
         Ok(())
     }
     fn configure(conn: &Connection) -> Result<()> {
