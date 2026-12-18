@@ -203,7 +203,7 @@ fn parse_canonical_revision(text: &str) -> Option<u64> {
     text.parse::<u64>().ok().filter(|&rev| rev > 0)
 }
 
-fn is_valid_rfc3339_timestamp(value: &str) -> bool {
+pub(super) fn is_valid_rfc3339_timestamp(value: &str) -> bool {
     !value.is_empty()
         && !value.chars().any(char::is_control)
         && chrono::DateTime::parse_from_rfc3339(value).is_ok()
@@ -239,7 +239,7 @@ fn validate_managed_worktree(wt: &ManagedWorktreeRecord) -> bool {
     })
 }
 
-fn validate_record_for_schema_v3(record: &OrganizationRecord) -> Result<Option<String>> {
+pub(super) fn validate_record_for_schema_v3(record: &OrganizationRecord) -> Result<Option<String>> {
     if !is_valid_session_id(&record.session_id)
         || record.created_at.is_empty()
         || record.revision == 0
@@ -276,7 +276,7 @@ fn validate_record_for_schema_v3(record: &OrganizationRecord) -> Result<Option<S
     Ok(worktree_json)
 }
 
-fn choice_str(state: SessionState) -> Result<&'static str> {
+pub(super) fn choice_str(state: SessionState) -> Result<&'static str> {
     match state {
         SessionState::Closed => Ok("closed"),
         SessionState::Archived => Ok("archived"),
@@ -345,7 +345,7 @@ pub(crate) struct SchemaV3ParityStore {
     workspace: String,
 }
 
-type RawOrgRow = (
+pub(super) type RawOrgRow = (
     String,
     String,
     String,
@@ -356,7 +356,7 @@ type RawOrgRow = (
     Option<String>,
 );
 
-fn decode_raw_organization_row(
+pub(super) fn decode_raw_organization_row(
     id: &str,
     expected_created_at: &str,
     row: RawOrgRow,
@@ -428,7 +428,7 @@ fn decode_raw_organization_row(
     Ok(round_tripped)
 }
 
-fn decode_organization_row_on_conn(
+pub(super) fn decode_organization_row_on_conn(
     conn: &Connection,
     id: &str,
     expected_created_at: &str,
@@ -566,6 +566,14 @@ impl SchemaV3ParityStore {
         }
         verify_organization_table_shape(conn)?;
         Ok(())
+    }
+
+    pub(super) fn conn(&self) -> &Connection {
+        &self.conn
+    }
+
+    pub(super) fn conn_mut(&mut self) -> &mut Connection {
+        &mut self.conn
     }
 
     pub(super) fn header_snapshot(&self) -> Result<SchemaV3HeaderSnapshot> {

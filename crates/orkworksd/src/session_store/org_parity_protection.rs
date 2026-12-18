@@ -1,0 +1,2027 @@
+//! Private offline schema-3 retention/GC protection classifiers and manual Delete
+//! custody/tombstone settlement ordering (ADR 0103 / ADR 0124 / #1244 Slice 3B).
+//!
+//! Strictly offline/private qualification. No production consumers, live cutover,
+//! automatic retention scheduling, or #1249 raw-replay expiry belong here.
+
+use super::org_parity::{
+    checked_next_revision, choice_str, decode_organization_row_on_conn,
+    decode_raw_organization_row, is_valid_rfc3339_timestamp, validate_record_for_schema_v3,
+    SchemaV3ParityStore, ORDINARY_ORG_PARITY_SCHEMA_VERSION,
+};
+use super::{bump_generation, queries, recorded_state, Result, StoreError, APP_ID};
+use crate::metadata::session_transactions::RevisionedSession;
+use crate::session_archive::{
+    is_valid_session_id, ManagedWorktreeCleanupStatus, ManagedWorktreeProjection, SessionState,
+};
+use chrono::{DateTime, Duration, Utc};
+use rusqlite::{OptionalExtension, TransactionBehavior};
+use std::collections::BTreeSet;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+pub(crate) const DELETE_PROGRESS_WORKTREE_SETTLED: u8 = 0x01;
+pub(crate) const DELETE_PROGRESS_EXTERNAL_PAYLOADS: u8 = 0x02;
+pub(crate) const DELETE_PROGRESS_RECOMMENDATIONS: u8 = 0x04;
+pub(crate) const DELETE_PROGRESS_ALL_REQUIRED: u8 = DELETE_PROGRESS_WORKTREE_SETTLED
+    | DELETE_PROGRESS_EXTERNAL_PAYLOADS
+    | DELETE_PROGRESS_RECOMMENDATIONS;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SchemaV3RetentionPolicy {
+    pub(crate) applied: bool,
+    pub(crate) auto_archive_after_days: u32,
+    pub(crate) delete_archived_after_days: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Stage1ADirectCandidate {
+    pub(crate) id: String,
+    pub(crate) created_at: String,
+    pub(crate) organization_revision: u64,
+    pub(crate) age_origin: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Stage1ADeferredWorktreeCandidate {
+    pub(crate) id: String,
+    pub(crate) created_at: String,
+    pub(crate) organization_revision: u64,
+    pub(crate) age_origin: String,
+    pub(crate) cleanup_status: ManagedWorktreeCleanupStatus,
+    pub(crate) managed_worktree: ManagedWorktreeProjection,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Stage1AReport {
+    pub(crate) direct_candidates: Vec<Stage1ADirectCandidate>,
+    pub(crate) deferred_worktree_candidates: Vec<Stage1ADeferredWorktreeCandidate>,
+    pub(crate) skipped_favorited: usize,
+    pub(crate) skipped_unavailable_age: usize,
+    pub(crate) skipped_not_expired: usize,
+    pub(crate) skipped_live_runtime: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Stage2DeleteCandidate {
+    pub(crate) id: String,
+    pub(crate) created_at: String,
+    pub(crate) metadata_revision: String,
+    pub(crate) organization_revision: u64,
+    pub(crate) archived_at: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Stage2Report {
+    pub(crate) candidates: Vec<Stage2DeleteCandidate>,
+    pub(crate) skipped_favorited: usize,
+    pub(crate) skipped_worktree: usize,
+    pub(crate) skipped_unavailable_age: usize,
+    pub(crate) skipped_unfinalized: usize,
+    pub(crate) skipped_live_runtime: usize,
+    pub(crate) skipped_not_expired: usize,
+    /// Separate #1249 raw-replay expiry gate remains explicitly disabled here.
+    pub(crate) raw_replay_expiry_enabled: bool,
+    pub(crate) protects_all_archived_replays: bool,
+}
+
+impl Default for Stage2Report {
+    fn default() -> Self {
+        Self {
+            candidates: Vec::new(),
+            skipped_favorited: 0,
+            skipped_worktree: 0,
+            skipped_unavailable_age: 0,
+            skipped_unfinalized: 0,
+            skipped_live_runtime: 0,
+            skipped_not_expired: 0,
+            raw_replay_expiry_enabled: false,
+            protects_all_archived_replays: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum WorkspaceGcProtectionDecision {
+    SafeToCollect {
+        session_count: usize,
+        checked_organization_rows: usize,
+    },
+    Protected {
+        favorited_count: usize,
+        archived_count: usize,
+        protected_worktree_count: usize,
+    },
+    BlockedUnknown {
+        reason: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ManualDeleteWorktreeOutcome {
+    NoManagedWorktree,
+    RemovedClean,
+    PreservedDirty {
+        preserved_root: String,
+        notice: String,
+    },
+    PreservedRemovalFailed {
+        preserved_root: String,
+        notice: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ManualDeleteRequest {
+    pub(crate) id: String,
+    pub(crate) created_at: String,
+    pub(crate) expected_metadata_revision: String,
+    pub(crate) expected_organization_revision: u64,
+    pub(crate) runtime_active: bool,
+    pub(crate) now: String,
+    pub(crate) worktree_outcome: Option<ManualDeleteWorktreeOutcome>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ManualDeleteAdmission {
+    pub(crate) id: String,
+    pub(crate) created_at: String,
+    pub(crate) was_favorited: bool,
+    pub(crate) progress: u8,
+    pub(crate) preserved_worktree_notice: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PendingDeletionJob {
+    pub(crate) id: String,
+    pub(crate) created_at: String,
+    pub(crate) progress: u8,
+}
+
+fn parse_utc_rfc3339(raw: &str) -> Option<DateTime<Utc>> {
+    if raw.is_empty() || raw.chars().any(char::is_control) {
+        return None;
+    }
+    DateTime::parse_from_rfc3339(raw)
+        .ok()
+        .map(|dt| dt.with_timezone(&Utc))
+}
+
+fn decode_canonical_session_row(
+    metadata_json: &str,
+    expected_id: &str,
+    expected_created_at: &str,
+    expected_revision: Option<&str>,
+) -> Result<RevisionedSession> {
+    let record: RevisionedSession =
+        serde_json::from_str(metadata_json).map_err(|_| StoreError::Corrupt)?;
+    if record.metadata.id != expected_id || record.metadata.created_at != expected_created_at {
+        return Err(StoreError::Corrupt);
+    }
+    if let Some(rev) = expected_revision {
+        if String::from(record.revision.clone()) != rev {
+            return Err(StoreError::Corrupt);
+        }
+    }
+    Ok(record)
+}
+
+fn decode_joined_optional_org(
+    row: &rusqlite::Row<'_>,
+    id: &str,
+    created_at: &str,
+    col_offset: usize,
+) -> Result<Option<crate::session_archive::OrganizationRecord>> {
+    let o_created_at: Option<String> = row.get(col_offset)?;
+    let o_choice: Option<String> = row.get(col_offset + 1)?;
+    let o_revision: Option<String> = row.get(col_offset + 2)?;
+    let o_changed_at: Option<String> = row.get(col_offset + 3)?;
+    let o_favorited: Option<i64> = row.get(col_offset + 4)?;
+    let o_archived_at: Option<String> = row.get(col_offset + 5)?;
+    let o_restored_at: Option<String> = row.get(col_offset + 6)?;
+    let o_managed_worktree: Option<String> = row.get(col_offset + 7)?;
+    match (
+        o_created_at,
+        o_choice,
+        o_revision,
+        o_changed_at,
+        o_favorited,
+    ) {
+        (None, None, None, None, None) => Ok(None),
+        (
+            Some(o_created_at),
+            Some(o_choice),
+            Some(o_revision),
+            Some(o_changed_at),
+            Some(o_favorited),
+        ) => Ok(Some(decode_raw_organization_row(
+            id,
+            created_at,
+            (
+                o_created_at,
+                o_choice,
+                o_revision,
+                o_changed_at,
+                o_favorited,
+                o_archived_at,
+                o_restored_at,
+                o_managed_worktree,
+            ),
+        )?)),
+        _ => Err(StoreError::Corrupt),
+    }
+}
+
+pub(crate) fn classify_stage1a_auto_archive(
+    store: &SchemaV3ParityStore,
+    policy: SchemaV3RetentionPolicy,
+    now: DateTime<Utc>,
+    live_runtime_ids: &BTreeSet<String>,
+) -> Result<Stage1AReport> {
+    let mut report = Stage1AReport::default();
+    if !policy.applied || policy.auto_archive_after_days == 0 {
+        return Ok(report);
+    }
+
+    let threshold = Duration::days(i64::from(policy.auto_archive_after_days));
+    let _budget = queries::ReadBudget::new(store.conn());
+    let tx = store.conn().unchecked_transaction()?;
+
+    let mut stmt = tx.prepare(
+        "SELECT s.id, s.created_at, s.revision, s.metadata, s.favorited,
+                o.created_at, o.choice, o.revision, o.changed_at,
+                o.favorited, o.archived_at, o.restored_at, o.managed_worktree
+         FROM sessions s
+         LEFT JOIN organization o ON o.id = s.id
+         WHERE s.deleted = 0 AND s.state = 'closed'
+         ORDER BY s.id ASC",
+    )?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(0)?;
+        let created_at: String = row.get(1)?;
+        let revision: String = row.get(2)?;
+        let metadata_json: String = row.get(3)?;
+        let indexed_favorited: i64 = row.get(4)?;
+
+        let session =
+            decode_canonical_session_row(&metadata_json, &id, &created_at, Some(&revision))?;
+        let existing_org = decode_joined_optional_org(row, &id, &created_at, 5)?;
+        let expected_fav = i64::from(existing_org.as_ref().is_some_and(|r| r.favorited));
+        if indexed_favorited != expected_fav {
+            return Err(StoreError::Corrupt);
+        }
+        if existing_org
+            .as_ref()
+            .is_some_and(|r| r.state == SessionState::Archived)
+        {
+            return Err(StoreError::Corrupt);
+        }
+        if recorded_state(&session.metadata) != "closed" {
+            continue;
+        }
+        if live_runtime_ids.contains(&id) {
+            report.skipped_live_runtime += 1;
+            continue;
+        }
+        if existing_org.as_ref().is_some_and(|r| r.favorited) {
+            report.skipped_favorited += 1;
+            continue;
+        }
+
+        let Some(last_activity) = parse_utc_rfc3339(&session.metadata.last_activity) else {
+            report.skipped_unavailable_age += 1;
+            continue;
+        };
+        if last_activity > now {
+            report.skipped_unavailable_age += 1;
+            continue;
+        }
+        let restored_at = match existing_org.as_ref().and_then(|r| r.restored_at.as_deref()) {
+            Some(raw) => {
+                let Some(parsed) = parse_utc_rfc3339(raw) else {
+                    report.skipped_unavailable_age += 1;
+                    continue;
+                };
+                if parsed > now {
+                    report.skipped_unavailable_age += 1;
+                    continue;
+                }
+                Some((parsed, raw))
+            }
+            None => None,
+        };
+        let (origin_dt, age_origin) = match restored_at {
+            Some((r_dt, r_raw)) if r_dt > last_activity => (r_dt, r_raw.to_owned()),
+            _ => (last_activity, session.metadata.last_activity.clone()),
+        };
+        if now.signed_duration_since(origin_dt) < threshold {
+            report.skipped_not_expired += 1;
+            continue;
+        }
+
+        let org_rev = existing_org.as_ref().map_or(0, |r| r.revision);
+        if let Some(wt) = existing_org
+            .and_then(|r| r.managed_worktree)
+            .filter(|wt| wt.cleanup_status.protects_from_deletion())
+        {
+            let cleanup_status = wt.cleanup_status;
+            report
+                .deferred_worktree_candidates
+                .push(Stage1ADeferredWorktreeCandidate {
+                    id,
+                    created_at,
+                    organization_revision: org_rev,
+                    age_origin,
+                    cleanup_status,
+                    managed_worktree: ManagedWorktreeProjection::from(wt),
+                });
+        } else {
+            report.direct_candidates.push(Stage1ADirectCandidate {
+                id,
+                created_at,
+                organization_revision: org_rev,
+                age_origin,
+            });
+        }
+    }
+    drop(rows);
+    drop(stmt);
+    tx.commit()?;
+    Ok(report)
+}
+
+pub(crate) fn classify_stage2_auto_delete(
+    store: &SchemaV3ParityStore,
+    policy: SchemaV3RetentionPolicy,
+    now: DateTime<Utc>,
+    live_runtime_ids: &BTreeSet<String>,
+) -> Result<Stage2Report> {
+    let mut report = Stage2Report::default();
+    if !policy.applied || policy.delete_archived_after_days == 0 {
+        return Ok(report);
+    }
+
+    let threshold = Duration::days(i64::from(policy.delete_archived_after_days));
+    let _budget = queries::ReadBudget::new(store.conn());
+    let tx = store.conn().unchecked_transaction()?;
+
+    let mut stmt = tx.prepare(
+        "SELECT s.id, s.created_at, s.revision, s.metadata, s.favorited,
+                o.created_at, o.choice, o.revision, o.changed_at,
+                o.favorited, o.archived_at, o.restored_at, o.managed_worktree
+         FROM sessions s
+         LEFT JOIN organization o ON o.id = s.id
+         WHERE s.deleted = 0 AND s.state = 'archived'
+         ORDER BY s.id ASC",
+    )?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(0)?;
+        let created_at: String = row.get(1)?;
+        let revision: String = row.get(2)?;
+        let metadata_json: String = row.get(3)?;
+        let indexed_favorited: i64 = row.get(4)?;
+
+        let session =
+            decode_canonical_session_row(&metadata_json, &id, &created_at, Some(&revision))?;
+        let Some(org) = decode_joined_optional_org(row, &id, &created_at, 5)? else {
+            return Err(StoreError::Corrupt);
+        };
+        if org.state != SessionState::Archived || indexed_favorited != i64::from(org.favorited) {
+            return Err(StoreError::Corrupt);
+        }
+        if live_runtime_ids.contains(&id) {
+            report.skipped_live_runtime += 1;
+            continue;
+        }
+        if recorded_state(&session.metadata) != "closed" {
+            report.skipped_unfinalized += 1;
+            continue;
+        }
+        if org.favorited {
+            report.skipped_favorited += 1;
+            continue;
+        }
+        if org
+            .managed_worktree
+            .as_ref()
+            .is_some_and(|wt| wt.cleanup_status.protects_from_deletion())
+        {
+            report.skipped_worktree += 1;
+            continue;
+        }
+        let Some(archived_at_raw) = org.archived_at.as_deref() else {
+            report.skipped_unavailable_age += 1;
+            continue;
+        };
+        let Some(archived_at_dt) = parse_utc_rfc3339(archived_at_raw) else {
+            report.skipped_unavailable_age += 1;
+            continue;
+        };
+        if archived_at_dt > now {
+            report.skipped_unavailable_age += 1;
+            continue;
+        }
+        if now.signed_duration_since(archived_at_dt) < threshold {
+            report.skipped_not_expired += 1;
+            continue;
+        }
+        report.candidates.push(Stage2DeleteCandidate {
+            id,
+            created_at,
+            metadata_revision: revision,
+            organization_revision: org.revision,
+            archived_at: archived_at_raw.to_owned(),
+        });
+    }
+    drop(rows);
+    drop(stmt);
+    tx.commit()?;
+    Ok(report)
+}
+
+fn precheck_gc_sqlite_file(store_path: &Path) -> std::result::Result<(), String> {
+    let meta = std::fs::symlink_metadata(store_path)
+        .map_err(|err| format!("schema-3 store unavailable: {err}"))?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err("schema-3 store path is not a regular non-symlink file".into());
+    }
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut sidecar = store_path.as_os_str().to_os_string();
+        sidecar.push(suffix);
+        match std::fs::symlink_metadata(PathBuf::from(sidecar)) {
+            Ok(_) => {
+                return Err(format!(
+                    "unsettled SQLite {suffix} sidecar present alongside schema-3 store"
+                ));
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(format!("unable to inspect SQLite {suffix} sidecar: {err}"));
+            }
+        }
+    }
+    let mut header = [0u8; 100];
+    let mut file = std::fs::File::open(store_path)
+        .map_err(|err| format!("unable to read schema-3 store header: {err}"))?;
+    file.read_exact(&mut header)
+        .map_err(|err| format!("truncated SQLite header in schema-3 store: {err}"))?;
+    if &header[0..16] != b"SQLite format 3\0" {
+        return Err("store file is not a valid SQLite 3 database".into());
+    }
+    let user_version = i32::from_be_bytes([header[60], header[61], header[62], header[63]]);
+    let app_id = i32::from_be_bytes([header[68], header[69], header[70], header[71]]);
+    if i64::from(app_id) != APP_ID || i64::from(user_version) != ORDINARY_ORG_PARITY_SCHEMA_VERSION
+    {
+        return Err(format!(
+            "unsupported SQLite application_id/user_version ({app_id}/{user_version})"
+        ));
+    }
+    // Schema-3 stores enforce DELETE rollback journal mode (1, 1); reject WAL (2, 2) before
+    // opening so read-only GC inspection never triggers SQLite -shm sidecar creation.
+    if header[18] != 1 || header[19] != 1 {
+        return Err("schema-3 store must use rollback DELETE journal mode (1, 1)".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn evaluate_workspace_gc_protection(
+    store_path: &Path,
+    workspace: &str,
+) -> WorkspaceGcProtectionDecision {
+    if let Err(reason) = precheck_gc_sqlite_file(store_path) {
+        return WorkspaceGcProtectionDecision::BlockedUnknown { reason };
+    }
+
+    let store = match SchemaV3ParityStore::open_read_only(store_path, workspace) {
+        Ok(s) => s,
+        Err(err) => {
+            return WorkspaceGcProtectionDecision::BlockedUnknown {
+                reason: format!("schema-3 store failed read-only verification: {err:?}"),
+            };
+        }
+    };
+
+    let inspection = (|| -> Result<WorkspaceGcProtectionDecision> {
+        let _budget = queries::ReadBudget::new(store.conn());
+        let tx = store.conn().unchecked_transaction()?;
+
+        let pending_jobs: i64 =
+            tx.query_row("SELECT COUNT(*) FROM deletion_jobs", [], |r| r.get(0))?;
+        if pending_jobs > 0 {
+            tx.commit()?;
+            return Ok(WorkspaceGcProtectionDecision::BlockedUnknown {
+                reason: "pending deletion jobs must settle before workspace GC".into(),
+            });
+        }
+
+        let tombstoned: i64 =
+            tx.query_row("SELECT COUNT(*) FROM sessions WHERE deleted = 1", [], |r| {
+                r.get(0)
+            })?;
+        if tombstoned > 0 {
+            tx.commit()?;
+            return Ok(WorkspaceGcProtectionDecision::BlockedUnknown {
+                reason: "tombstoned sessions must settle before workspace GC".into(),
+            });
+        }
+
+        let orphan_orgs: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM organization o LEFT JOIN sessions s ON s.id = o.id WHERE s.id IS NULL",
+            [],
+            |r| r.get(0),
+        )?;
+        if orphan_orgs > 0 {
+            return Err(StoreError::Corrupt);
+        }
+
+        let mut stmt = tx.prepare(
+            "SELECT s.id, s.created_at, s.revision, s.metadata, s.state, s.favorited,
+                    o.created_at, o.choice, o.revision, o.changed_at,
+                    o.favorited, o.archived_at, o.restored_at, o.managed_worktree
+             FROM sessions s
+             LEFT JOIN organization o ON o.id = s.id
+             WHERE s.deleted = 0
+             ORDER BY s.id ASC",
+        )?;
+        let mut session_count = 0usize;
+        let mut checked_organization_rows = 0usize;
+        let mut favorited_count = 0usize;
+        let mut archived_count = 0usize;
+        let mut protected_worktree_count = 0usize;
+        let mut unknown_state_count = 0usize;
+
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            session_count += 1;
+            let id: String = row.get(0)?;
+            let created_at: String = row.get(1)?;
+            let revision: String = row.get(2)?;
+            let metadata_json: String = row.get(3)?;
+            let indexed_state: String = row.get(4)?;
+            let indexed_favorited: i64 = row.get(5)?;
+
+            let session =
+                decode_canonical_session_row(&metadata_json, &id, &created_at, Some(&revision))?;
+            let org = decode_joined_optional_org(row, &id, &created_at, 6)?;
+            let expected_fav = i64::from(org.as_ref().is_some_and(|r| r.favorited));
+            if indexed_favorited != expected_fav {
+                return Err(StoreError::Corrupt);
+            }
+            let expected_state = if org
+                .as_ref()
+                .is_some_and(|r| r.state == SessionState::Archived)
+            {
+                "archived"
+            } else {
+                recorded_state(&session.metadata)
+            };
+            if indexed_state != expected_state {
+                return Err(StoreError::Corrupt);
+            }
+            if expected_state == "unknown" {
+                unknown_state_count += 1;
+            }
+            if let Some(record) = org {
+                checked_organization_rows += 1;
+                if record.favorited {
+                    favorited_count += 1;
+                }
+                if record.state == SessionState::Archived {
+                    archived_count += 1;
+                }
+                if record
+                    .managed_worktree
+                    .as_ref()
+                    .is_some_and(|wt| wt.cleanup_status.protects_from_deletion())
+                {
+                    protected_worktree_count += 1;
+                }
+            }
+        }
+        drop(rows);
+        drop(stmt);
+        tx.commit()?;
+
+        if unknown_state_count > 0 {
+            Ok(WorkspaceGcProtectionDecision::BlockedUnknown {
+                reason: format!(
+                    "{unknown_state_count} session(s) have unknown recorded lifecycle state"
+                ),
+            })
+        } else if favorited_count > 0 || archived_count > 0 || protected_worktree_count > 0 {
+            Ok(WorkspaceGcProtectionDecision::Protected {
+                favorited_count,
+                archived_count,
+                protected_worktree_count,
+            })
+        } else {
+            Ok(WorkspaceGcProtectionDecision::SafeToCollect {
+                session_count,
+                checked_organization_rows,
+            })
+        }
+    })();
+
+    match inspection {
+        Ok(decision) => decision,
+        Err(err) => WorkspaceGcProtectionDecision::BlockedUnknown {
+            reason: format!("complete protection inspection failed: {err:?}"),
+        },
+    }
+}
+
+pub(crate) fn begin_manual_delete(
+    store: &mut SchemaV3ParityStore,
+    request: ManualDeleteRequest,
+) -> Result<ManualDeleteAdmission> {
+    if !is_valid_session_id(&request.id)
+        || request.created_at.is_empty()
+        || !is_valid_rfc3339_timestamp(&request.now)
+    {
+        return Err(StoreError::Invalid("invalid manual delete request".into()));
+    }
+    if request.runtime_active {
+        return Err(StoreError::Conflict);
+    }
+
+    let tx = store
+        .conn_mut()
+        .transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+    let row: Option<(String, String, String, i64)> = tx
+        .query_row(
+            "SELECT metadata, revision, state, favorited FROM sessions WHERE id=?1 AND created_at=?2 AND deleted=0",
+            rusqlite::params![request.id, request.created_at],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+    let Some((metadata_json, stored_revision, indexed_state, indexed_favorited)) = row else {
+        return Err(StoreError::Conflict);
+    };
+    let session = decode_canonical_session_row(
+        &metadata_json,
+        &request.id,
+        &request.created_at,
+        Some(&stored_revision),
+    )?;
+    let existing_org = decode_organization_row_on_conn(&tx, &request.id, &request.created_at)?;
+    let was_favorited = existing_org.as_ref().is_some_and(|r| r.favorited);
+    let expected_state = if existing_org
+        .as_ref()
+        .is_some_and(|r| r.state == SessionState::Archived)
+    {
+        "archived"
+    } else {
+        recorded_state(&session.metadata)
+    };
+    if indexed_favorited != i64::from(was_favorited) || indexed_state != expected_state {
+        return Err(StoreError::Corrupt);
+    }
+    if stored_revision != request.expected_metadata_revision
+        || !matches!(indexed_state.as_str(), "closed" | "archived")
+        || recorded_state(&session.metadata) != "closed"
+    {
+        return Err(StoreError::Conflict);
+    }
+
+    let existing_job = tx
+        .query_row(
+            "SELECT 1 FROM deletion_jobs WHERE id=?1",
+            [&request.id],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()?
+        .is_some();
+    if existing_job {
+        return Err(StoreError::Conflict);
+    }
+
+    let current_org_rev = existing_org.as_ref().map_or(0, |r| r.revision);
+    if current_org_rev != request.expected_organization_revision {
+        return Err(StoreError::Conflict);
+    }
+
+    let has_protected_worktree = existing_org
+        .as_ref()
+        .and_then(|r| r.managed_worktree.as_ref())
+        .is_some_and(|wt| wt.cleanup_status.protects_from_deletion());
+
+    let preserved_worktree_notice = if has_protected_worktree {
+        let mut org_record = existing_org.ok_or(StoreError::Corrupt)?;
+        let wt = org_record
+            .managed_worktree
+            .as_mut()
+            .ok_or(StoreError::Corrupt)?;
+        let (new_status, new_note, notice_out) = match request.worktree_outcome {
+            None | Some(ManualDeleteWorktreeOutcome::NoManagedWorktree) => {
+                return Err(StoreError::Invalid(
+                    "managed worktree custody outcome required before manual delete".into(),
+                ));
+            }
+            Some(ManualDeleteWorktreeOutcome::RemovedClean) => {
+                (ManagedWorktreeCleanupStatus::Removed, None, None)
+            }
+            Some(ManualDeleteWorktreeOutcome::PreservedDirty {
+                preserved_root,
+                notice,
+            }) => {
+                if preserved_root != wt.root || notice.trim().is_empty() {
+                    return Err(StoreError::Invalid(
+                        "preserved dirty worktree notice must match attached root and be non-empty"
+                            .into(),
+                    ));
+                }
+                (
+                    ManagedWorktreeCleanupStatus::RetainedDirty,
+                    Some(notice.clone()),
+                    Some(notice),
+                )
+            }
+            Some(ManualDeleteWorktreeOutcome::PreservedRemovalFailed {
+                preserved_root,
+                notice,
+            }) => {
+                if preserved_root != wt.root || notice.trim().is_empty() {
+                    return Err(StoreError::Invalid(
+                        "preserved failed worktree notice must match attached root and be non-empty"
+                            .into(),
+                    ));
+                }
+                (
+                    ManagedWorktreeCleanupStatus::RemovalFailed,
+                    Some(notice.clone()),
+                    Some(notice),
+                )
+            }
+        };
+        wt.cleanup_status = new_status;
+        wt.cleanup_note = new_note;
+        org_record.revision = checked_next_revision(current_org_rev)?;
+        org_record.changed_at = request.now.clone();
+        let worktree_json = validate_record_for_schema_v3(&org_record)?;
+        let choice = choice_str(org_record.state)?;
+        let updated = tx.execute(
+            "UPDATE organization
+             SET choice=?3, revision=?4, changed_at=?5, favorited=?6, archived_at=?7, restored_at=?8, managed_worktree=?9
+             WHERE id=?1 AND created_at=?2 AND revision=?10",
+            rusqlite::params![
+                org_record.session_id,
+                org_record.created_at,
+                choice,
+                org_record.revision.to_string(),
+                org_record.changed_at,
+                i64::from(org_record.favorited),
+                org_record.archived_at,
+                org_record.restored_at,
+                worktree_json,
+                current_org_rev.to_string(),
+            ],
+        )?;
+        if updated != 1 {
+            return Err(StoreError::Conflict);
+        }
+        notice_out
+    } else {
+        match request.worktree_outcome {
+            None | Some(ManualDeleteWorktreeOutcome::NoManagedWorktree) => None,
+            Some(ManualDeleteWorktreeOutcome::RemovedClean)
+                if existing_org
+                    .as_ref()
+                    .and_then(|r| r.managed_worktree.as_ref())
+                    .is_some() =>
+            {
+                None
+            }
+            _ => {
+                return Err(StoreError::Invalid(
+                    "unexpected managed worktree outcome when no active worktree is attached"
+                        .into(),
+                ));
+            }
+        }
+    };
+
+    tx.execute(
+        "INSERT INTO deletion_jobs (id, created_at, progress) VALUES (?1, ?2, ?3)",
+        rusqlite::params![
+            request.id,
+            request.created_at,
+            DELETE_PROGRESS_WORKTREE_SETTLED
+        ],
+    )?;
+    tx.execute(
+        "UPDATE sessions SET deleted = 1 WHERE id=?1 AND created_at=?2 AND deleted=0",
+        rusqlite::params![request.id, request.created_at],
+    )?;
+    tx.execute(
+        "DELETE FROM metadata_search WHERE rowid=(SELECT search_rowid FROM sessions WHERE id=?1 AND created_at=?2)",
+        rusqlite::params![request.id, request.created_at],
+    )?;
+    bump_generation(&tx)?;
+    tx.commit()?;
+
+    Ok(ManualDeleteAdmission {
+        id: request.id,
+        created_at: request.created_at,
+        was_favorited,
+        progress: DELETE_PROGRESS_WORKTREE_SETTLED,
+        preserved_worktree_notice,
+    })
+}
+
+pub(crate) fn advance_manual_delete_progress(
+    store: &mut SchemaV3ParityStore,
+    id: &str,
+    created_at: &str,
+    stage_bits: u8,
+) -> Result<u8> {
+    if !is_valid_session_id(id)
+        || created_at.is_empty()
+        || stage_bits == 0
+        || (stage_bits & !DELETE_PROGRESS_ALL_REQUIRED) != 0
+    {
+        return Err(StoreError::Invalid(
+            "invalid manual delete progress update".into(),
+        ));
+    }
+    let tx = store
+        .conn_mut()
+        .transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let current: Option<u8> = tx
+        .query_row(
+            "SELECT j.progress
+             FROM deletion_jobs j
+             INNER JOIN sessions s ON s.id = j.id AND s.created_at = j.created_at
+             WHERE j.id=?1 AND j.created_at=?2 AND s.deleted = 1",
+            rusqlite::params![id, created_at],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(current) = current else {
+        return Err(StoreError::Conflict);
+    };
+    let next = current | stage_bits;
+    if next != current {
+        tx.execute(
+            "UPDATE deletion_jobs SET progress=?3 WHERE id=?1 AND created_at=?2",
+            rusqlite::params![id, created_at, next],
+        )?;
+    }
+    tx.commit()?;
+    Ok(next)
+}
+
+pub(crate) fn complete_manual_delete(
+    store: &mut SchemaV3ParityStore,
+    id: &str,
+    created_at: &str,
+) -> Result<()> {
+    if !is_valid_session_id(id) || created_at.is_empty() {
+        return Err(StoreError::Invalid(
+            "invalid manual delete completion request".into(),
+        ));
+    }
+    let tx = store
+        .conn_mut()
+        .transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let progress: Option<u8> = tx
+        .query_row(
+            "SELECT j.progress
+             FROM deletion_jobs j
+             INNER JOIN sessions s ON s.id = j.id AND s.created_at = j.created_at
+             WHERE j.id=?1 AND j.created_at=?2 AND s.deleted = 1",
+            rusqlite::params![id, created_at],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(progress) = progress else {
+        return Err(StoreError::Conflict);
+    };
+    if (progress & DELETE_PROGRESS_ALL_REQUIRED) != DELETE_PROGRESS_ALL_REQUIRED {
+        return Err(StoreError::Conflict);
+    }
+    let deleted = tx.execute(
+        "DELETE FROM sessions WHERE id=?1 AND created_at=?2 AND deleted=1",
+        rusqlite::params![id, created_at],
+    )?;
+    if deleted != 1 {
+        return Err(StoreError::Conflict);
+    }
+    bump_generation(&tx)?;
+    tx.commit()?;
+    Ok(())
+}
+
+pub(crate) fn list_pending_deletions(
+    store: &SchemaV3ParityStore,
+    limit: usize,
+) -> Result<Vec<PendingDeletionJob>> {
+    if limit == 0 || limit > 100 {
+        return Err(StoreError::Invalid(
+            "pending deletions limit out of range".into(),
+        ));
+    }
+    let _budget = queries::ReadBudget::new(store.conn());
+    let tx = store.conn().unchecked_transaction()?;
+    let mut stmt = tx.prepare(
+        "SELECT j.id, j.created_at, j.progress, s.deleted
+         FROM deletion_jobs j
+         LEFT JOIN sessions s ON s.id = j.id AND s.created_at = j.created_at
+         ORDER BY j.id ASC
+         LIMIT ?1",
+    )?;
+    let rows: Vec<(String, String, u8, Option<i64>)> = stmt
+        .query_map([limit as i64], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    drop(stmt);
+    tx.commit()?;
+
+    let mut jobs = Vec::with_capacity(rows.len());
+    for (id, created_at, progress, deleted) in rows {
+        if deleted != Some(1) || !is_valid_session_id(&id) || created_at.is_empty() {
+            return Err(StoreError::Corrupt);
+        }
+        jobs.push(PendingDeletionJob {
+            id,
+            created_at,
+            progress,
+        });
+    }
+    Ok(jobs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session_archive::{ManagedHookFileRecord, ManagedWorktreeRecord};
+    use crate::session_store::org_parity::{
+        EffectiveOrganizationLookup, OrganizationLookup, OrganizationMutation,
+        OrganizationMutationIntent,
+    };
+    use crate::session_store::Database;
+    use rusqlite::Connection;
+    use sha2::{Digest, Sha256};
+
+    const WORKSPACE: &str = "/workspace/org-parity-protection";
+    const CREATED: &str = "2026-01-01T00:00:00Z";
+    const OLD_ACTIVITY: &str = "2026-01-02T00:00:00Z";
+    const RECENT_ACTIVITY: &str = "2026-02-25T00:00:00Z";
+    const OLD_ARCHIVED: &str = "2026-01-05T00:00:00Z";
+    const FUTURE_TS: &str = "2026-06-01T00:00:00Z";
+    const NOW_ISO: &str = "2026-03-01T00:00:00Z";
+
+    fn now_utc() -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339(NOW_ISO)
+            .unwrap()
+            .with_timezone(&Utc)
+    }
+
+    fn session_doc(
+        id: &str,
+        created_at: &str,
+        status: &str,
+        last_activity: &str,
+    ) -> serde_json::Value {
+        let mut meta = crate::test_support::test_session_metadata(
+            id,
+            &format!("Session {id}"),
+            WORKSPACE,
+            status,
+            created_at,
+            last_activity,
+        );
+        meta.harness = "codex".into();
+        if status == "ended" {
+            meta.lifecycle = "dead".into();
+            meta.lifecycle_phase = "ended".into();
+        } else {
+            meta.lifecycle = "alive".into();
+            meta.lifecycle_phase = "active".into();
+        }
+        let mut doc = serde_json::to_value(meta).unwrap();
+        doc["metadataRevision"] = serde_json::json!("1");
+        doc
+    }
+
+    fn sample_worktree(id: &str, status: ManagedWorktreeCleanupStatus) -> ManagedWorktreeRecord {
+        ManagedWorktreeRecord {
+            root: format!("/work/trees/{id}"),
+            common_dir: "/work/repo/.git".into(),
+            branch: format!("feat/{id}"),
+            base_ref: "main".into(),
+            cleanup_status: status,
+            cleanup_note: None,
+            hook_note: Some("installed".into()),
+            managed_hook_files: vec![ManagedHookFileRecord {
+                relative_path: ".claude/settings.local.json".into(),
+                sha256: "deadbeef".into(),
+            }],
+        }
+    }
+
+    #[test]
+    fn stage1a_classifier_respects_applied_gate_favorites_restored_clock_worktree_deferral_and_unavailable_ages(
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("stage1a.sqlite");
+        let mut store = SchemaV3ParityStore::create(&db_path, WORKSPACE).unwrap();
+
+        // 1. Direct eligible: plain old closed session.
+        store
+            .insert_session(session_doc("plain-old", CREATED, "ended", OLD_ACTIVITY))
+            .unwrap();
+        // 2. Direct eligible: old closed session whose managed worktree is already Removed.
+        store
+            .insert_session(session_doc("wt-removed", CREATED, "ended", OLD_ACTIVITY))
+            .unwrap();
+        store
+            .apply_organization_mutation(OrganizationMutation {
+                id: "wt-removed".into(),
+                created_at: CREATED.into(),
+                expected_revision: 0,
+                now: OLD_ACTIVITY.into(),
+                intent: OrganizationMutationIntent::AttachManagedWorktree {
+                    worktree: sample_worktree("wt-removed", ManagedWorktreeCleanupStatus::Removed),
+                },
+            })
+            .unwrap();
+        // 3. Deferred worktree eligible: old closed session with Active worktree (routed, not excluded!).
+        store
+            .insert_session(session_doc("wt-active", CREATED, "ended", OLD_ACTIVITY))
+            .unwrap();
+        store
+            .apply_organization_mutation(OrganizationMutation {
+                id: "wt-active".into(),
+                created_at: CREATED.into(),
+                expected_revision: 0,
+                now: OLD_ACTIVITY.into(),
+                intent: OrganizationMutationIntent::AttachManagedWorktree {
+                    worktree: sample_worktree("wt-active", ManagedWorktreeCleanupStatus::Active),
+                },
+            })
+            .unwrap();
+        // 4. Protected by Favorite.
+        store
+            .insert_session(session_doc("fav-old", CREATED, "ended", OLD_ACTIVITY))
+            .unwrap();
+        store
+            .apply_organization_mutation(OrganizationMutation {
+                id: "fav-old".into(),
+                created_at: CREATED.into(),
+                expected_revision: 0,
+                now: OLD_ACTIVITY.into(),
+                intent: OrganizationMutationIntent::SetFavorited { favorited: true },
+            })
+            .unwrap();
+        // 5. Protected by recent restoredAt (max(lastActivity, restoredAt) wins over old lastActivity).
+        store
+            .insert_session(session_doc(
+                "restored-fresh",
+                CREATED,
+                "ended",
+                OLD_ACTIVITY,
+            ))
+            .unwrap();
+        store
+            .apply_organization_mutation(OrganizationMutation {
+                id: "restored-fresh".into(),
+                created_at: CREATED.into(),
+                expected_revision: 0,
+                now: OLD_ARCHIVED.into(),
+                intent: OrganizationMutationIntent::Archive { cleanup: None },
+            })
+            .unwrap();
+        store
+            .apply_organization_mutation(OrganizationMutation {
+                id: "restored-fresh".into(),
+                created_at: CREATED.into(),
+                expected_revision: 1,
+                now: RECENT_ACTIVITY.into(),
+                intent: OrganizationMutationIntent::Restore,
+            })
+            .unwrap();
+        // 6. Future lastActivity -> unavailable age (never coerced to age 0).
+        store
+            .insert_session(session_doc("future-act", CREATED, "ended", FUTURE_TS))
+            .unwrap();
+        // 7. Live runtime override -> skipped even when SQL says closed.
+        store
+            .insert_session(session_doc("live-override", CREATED, "ended", OLD_ACTIVITY))
+            .unwrap();
+
+        // 3b. Deferred worktree eligible: RetainedDirty and RemovalFailed are also deferred (not excluded).
+        for (id, status) in [
+            ("wt-dirty", ManagedWorktreeCleanupStatus::RetainedDirty),
+            ("wt-failed", ManagedWorktreeCleanupStatus::RemovalFailed),
+        ] {
+            store
+                .insert_session(session_doc(id, CREATED, "ended", OLD_ACTIVITY))
+                .unwrap();
+            store
+                .apply_organization_mutation(OrganizationMutation {
+                    id: id.into(),
+                    created_at: CREATED.into(),
+                    expected_revision: 0,
+                    now: OLD_ACTIVITY.into(),
+                    intent: OrganizationMutationIntent::AttachManagedWorktree {
+                        worktree: sample_worktree(id, status),
+                    },
+                })
+                .unwrap();
+        }
+        // 6b. Malformed lastActivity and future restoredAt -> both unavailable age.
+        store
+            .insert_session(session_doc("bad-act", CREATED, "ended", "not-rfc3339"))
+            .unwrap();
+        store
+            .insert_session(session_doc(
+                "future-restored",
+                CREATED,
+                "ended",
+                OLD_ACTIVITY,
+            ))
+            .unwrap();
+        store
+            .apply_organization_mutation(OrganizationMutation {
+                id: "future-restored".into(),
+                created_at: CREATED.into(),
+                expected_revision: 0,
+                now: OLD_ARCHIVED.into(),
+                intent: OrganizationMutationIntent::Archive { cleanup: None },
+            })
+            .unwrap();
+        store
+            .apply_organization_mutation(OrganizationMutation {
+                id: "future-restored".into(),
+                created_at: CREATED.into(),
+                expected_revision: 1,
+                now: FUTURE_TS.into(),
+                intent: OrganizationMutationIntent::Restore,
+            })
+            .unwrap();
+
+        let live: BTreeSet<String> = ["live-override".to_owned()].into_iter().collect();
+
+        // Unapplied policy or 0-day threshold never admits any automatic candidates.
+        for disabled in [
+            SchemaV3RetentionPolicy {
+                applied: false,
+                auto_archive_after_days: 14,
+                delete_archived_after_days: 0,
+            },
+            SchemaV3RetentionPolicy {
+                applied: true,
+                auto_archive_after_days: 0,
+                delete_archived_after_days: 0,
+            },
+        ] {
+            let report = classify_stage1a_auto_archive(&store, disabled, now_utc(), &live).unwrap();
+            assert!(report.direct_candidates.is_empty());
+            assert!(report.deferred_worktree_candidates.is_empty());
+        }
+
+        let policy = SchemaV3RetentionPolicy {
+            applied: true,
+            auto_archive_after_days: 14,
+            delete_archived_after_days: 0,
+        };
+        let report = classify_stage1a_auto_archive(&store, policy, now_utc(), &live).unwrap();
+        assert_eq!(
+            report
+                .direct_candidates
+                .iter()
+                .map(|c| c.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["plain-old", "wt-removed"]
+        );
+        assert_eq!(
+            report
+                .deferred_worktree_candidates
+                .iter()
+                .map(|c| (c.id.as_str(), c.cleanup_status))
+                .collect::<Vec<_>>(),
+            vec![
+                ("wt-active", ManagedWorktreeCleanupStatus::Active),
+                ("wt-dirty", ManagedWorktreeCleanupStatus::RetainedDirty),
+                ("wt-failed", ManagedWorktreeCleanupStatus::RemovalFailed),
+            ]
+        );
+        assert_eq!(report.skipped_favorited, 1);
+        assert_eq!(report.skipped_not_expired, 1);
+        assert_eq!(report.skipped_unavailable_age, 3);
+        assert_eq!(report.skipped_live_runtime, 1);
+
+        // Tampered organization row fails closed with Corrupt (never silently treated as eligible).
+        store
+            .conn_mut()
+            .execute(
+                "UPDATE organization SET revision='01' WHERE id='fav-old'",
+                [],
+            )
+            .unwrap();
+        assert!(matches!(
+            classify_stage1a_auto_archive(&store, policy, now_utc(), &live),
+            Err(StoreError::Corrupt)
+        ));
+    }
+
+    #[test]
+    fn stage2_classifier_enforces_archived_at_favorite_worktree_finalization_and_replay_separation()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("stage2.sqlite");
+        let mut store = SchemaV3ParityStore::create(&db_path, WORKSPACE).unwrap();
+
+        let seed_archived = |store: &mut SchemaV3ParityStore, id: &str, archived_at: &str| {
+            store
+                .insert_session(session_doc(id, CREATED, "ended", OLD_ACTIVITY))
+                .unwrap();
+            store
+                .apply_organization_mutation(OrganizationMutation {
+                    id: id.into(),
+                    created_at: CREATED.into(),
+                    expected_revision: 0,
+                    now: archived_at.into(),
+                    intent: OrganizationMutationIntent::Archive { cleanup: None },
+                })
+                .unwrap();
+        };
+
+        // 1. Eligible plain archived past threshold.
+        seed_archived(&mut store, "arch-plain", OLD_ARCHIVED);
+        // 2. Eligible archived with Removed worktree past threshold.
+        store
+            .insert_session(session_doc(
+                "arch-wt-removed",
+                CREATED,
+                "ended",
+                OLD_ACTIVITY,
+            ))
+            .unwrap();
+        store
+            .apply_organization_mutation(OrganizationMutation {
+                id: "arch-wt-removed".into(),
+                created_at: CREATED.into(),
+                expected_revision: 0,
+                now: OLD_ACTIVITY.into(),
+                intent: OrganizationMutationIntent::AttachManagedWorktree {
+                    worktree: sample_worktree(
+                        "arch-wt-removed",
+                        ManagedWorktreeCleanupStatus::Removed,
+                    ),
+                },
+            })
+            .unwrap();
+        store
+            .apply_organization_mutation(OrganizationMutation {
+                id: "arch-wt-removed".into(),
+                created_at: CREATED.into(),
+                expected_revision: 1,
+                now: OLD_ARCHIVED.into(),
+                intent: OrganizationMutationIntent::Archive { cleanup: None },
+            })
+            .unwrap();
+        // 3. Protected by Favorite.
+        seed_archived(&mut store, "arch-fav", OLD_ARCHIVED);
+        store
+            .apply_organization_mutation(OrganizationMutation {
+                id: "arch-fav".into(),
+                created_at: CREATED.into(),
+                expected_revision: 1,
+                now: OLD_ARCHIVED.into(),
+                intent: OrganizationMutationIntent::SetFavorited { favorited: true },
+            })
+            .unwrap();
+        // 4. Protected by non-removed worktree (RetainedDirty).
+        store
+            .insert_session(session_doc("arch-wt-dirty", CREATED, "ended", OLD_ACTIVITY))
+            .unwrap();
+        store
+            .apply_organization_mutation(OrganizationMutation {
+                id: "arch-wt-dirty".into(),
+                created_at: CREATED.into(),
+                expected_revision: 0,
+                now: OLD_ACTIVITY.into(),
+                intent: OrganizationMutationIntent::AttachManagedWorktree {
+                    worktree: sample_worktree(
+                        "arch-wt-dirty",
+                        ManagedWorktreeCleanupStatus::RetainedDirty,
+                    ),
+                },
+            })
+            .unwrap();
+        store
+            .apply_organization_mutation(OrganizationMutation {
+                id: "arch-wt-dirty".into(),
+                created_at: CREATED.into(),
+                expected_revision: 1,
+                now: OLD_ARCHIVED.into(),
+                intent: OrganizationMutationIntent::Archive { cleanup: None },
+            })
+            .unwrap();
+        // 5. Missing archived_at -> unavailable age (never uses lastActivity or scan clock).
+        store
+            .insert_session(session_doc("arch-no-date", CREATED, "ended", OLD_ACTIVITY))
+            .unwrap();
+        let no_date_bytes = serde_json::to_vec(&serde_json::json!({
+            "version": 2, "sessionId": "arch-no-date", "createdAt": CREATED,
+            "state": "archived", "favorited": false, "archivedAt": null,
+            "restoredAt": null, "managedWorktree": null, "revision": 1, "changedAt": OLD_ARCHIVED
+        }))
+        .unwrap();
+        store
+            .import_legacy_organization_bytes("arch-no-date", CREATED, &no_date_bytes)
+            .unwrap();
+        // 6. Future archived_at -> unavailable age.
+        seed_archived(&mut store, "arch-future", FUTURE_TS);
+        // 7. Recent archived_at -> not expired.
+        seed_archived(&mut store, "arch-fresh", RECENT_ACTIVITY);
+        // 8. Producer lifecycle regression -> unfinalized, excluded from Stage 2.
+        seed_archived(&mut store, "arch-regressed", OLD_ARCHIVED);
+        let mut regressed = session_doc("arch-regressed", CREATED, "running", OLD_ACTIVITY);
+        regressed["metadataRevision"] = serde_json::json!("2");
+        store.upsert_session_metadata(regressed).unwrap();
+        // 9. Live runtime override -> excluded from Stage 2.
+        seed_archived(&mut store, "arch-live", OLD_ARCHIVED);
+
+        let live: BTreeSet<String> = ["arch-live".to_owned()].into_iter().collect();
+        let policy = SchemaV3RetentionPolicy {
+            applied: true,
+            auto_archive_after_days: 0,
+            delete_archived_after_days: 30,
+        };
+        // Unapplied policy or 0-day threshold never admits Stage 2 candidates.
+        for disabled in [
+            SchemaV3RetentionPolicy {
+                applied: false,
+                auto_archive_after_days: 0,
+                delete_archived_after_days: 30,
+            },
+            SchemaV3RetentionPolicy {
+                applied: true,
+                auto_archive_after_days: 0,
+                delete_archived_after_days: 0,
+            },
+        ] {
+            let report = classify_stage2_auto_delete(&store, disabled, now_utc(), &live).unwrap();
+            assert!(report.candidates.is_empty());
+            assert!(!report.raw_replay_expiry_enabled);
+            assert!(report.protects_all_archived_replays);
+        }
+
+        let report = classify_stage2_auto_delete(&store, policy, now_utc(), &live).unwrap();
+        assert!(!report.raw_replay_expiry_enabled);
+        assert!(report.protects_all_archived_replays);
+        assert_eq!(
+            report
+                .candidates
+                .iter()
+                .map(|c| c.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["arch-plain", "arch-wt-removed"]
+        );
+        assert_eq!(report.candidates[0].metadata_revision, "1");
+        assert_eq!(report.candidates[0].organization_revision, 1);
+        assert_eq!(report.skipped_favorited, 1);
+        assert_eq!(report.skipped_worktree, 1);
+        assert_eq!(report.skipped_unavailable_age, 2);
+        assert_eq!(report.skipped_not_expired, 1);
+        assert_eq!(report.skipped_unfinalized, 1);
+        assert_eq!(report.skipped_live_runtime, 1);
+    }
+
+    #[test]
+    fn workspace_gc_protection_blocks_on_protected_classes_pending_deletions_and_unknown_or_corrupt_stores(
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+
+        // Missing store -> BlockedUnknown.
+        assert!(matches!(
+            evaluate_workspace_gc_protection(&dir.path().join("missing.sqlite"), WORKSPACE),
+            WorkspaceGcProtectionDecision::BlockedUnknown { .. }
+        ));
+
+        // Schema-1 store -> BlockedUnknown.
+        let v1_path = dir.path().join("v1.sqlite");
+        drop(Database::create(&v1_path, WORKSPACE).unwrap());
+        assert!(matches!(
+            evaluate_workspace_gc_protection(&v1_path, WORKSPACE),
+            WorkspaceGcProtectionDecision::BlockedUnknown { .. }
+        ));
+
+        // Plain closed + Removed worktree store -> SafeToCollect (and read-only: no byte changes).
+        let safe_path = dir.path().join("safe.sqlite");
+        {
+            let mut store = SchemaV3ParityStore::create(&safe_path, WORKSPACE).unwrap();
+            store
+                .insert_session(session_doc("s1", CREATED, "ended", OLD_ACTIVITY))
+                .unwrap();
+            store
+                .insert_session(session_doc("s2", CREATED, "ended", OLD_ACTIVITY))
+                .unwrap();
+            store
+                .apply_organization_mutation(OrganizationMutation {
+                    id: "s2".into(),
+                    created_at: CREATED.into(),
+                    expected_revision: 0,
+                    now: OLD_ACTIVITY.into(),
+                    intent: OrganizationMutationIntent::AttachManagedWorktree {
+                        worktree: sample_worktree("s2", ManagedWorktreeCleanupStatus::Removed),
+                    },
+                })
+                .unwrap();
+        }
+        let hash_before = hex::encode(Sha256::digest(std::fs::read(&safe_path).unwrap()));
+        assert_eq!(
+            evaluate_workspace_gc_protection(&safe_path, WORKSPACE),
+            WorkspaceGcProtectionDecision::SafeToCollect {
+                session_count: 2,
+                checked_organization_rows: 1,
+            }
+        );
+        assert_eq!(
+            hex::encode(Sha256::digest(std::fs::read(&safe_path).unwrap())),
+            hash_before
+        );
+        assert!(!dir.path().join("safe.sqlite-wal").exists());
+        assert!(!dir.path().join("safe.sqlite-shm").exists());
+        // Foreign workspace -> BlockedUnknown.
+        assert!(matches!(
+            evaluate_workspace_gc_protection(&safe_path, "/foreign"),
+            WorkspaceGcProtectionDecision::BlockedUnknown { .. }
+        ));
+
+        // Symlinked store path -> BlockedUnknown.
+        #[cfg(unix)]
+        {
+            let link_path = dir.path().join("safe-link.sqlite");
+            std::os::unix::fs::symlink(&safe_path, &link_path).unwrap();
+            assert!(matches!(
+                evaluate_workspace_gc_protection(&link_path, WORKSPACE),
+                WorkspaceGcProtectionDecision::BlockedUnknown { .. }
+            ));
+        }
+
+        // Reserved linked schema-2 DB -> BlockedUnknown.
+        {
+            let v2_path = dir.path().join("v2.sqlite");
+            std::fs::copy(&safe_path, &v2_path).unwrap();
+            let conn = Connection::open(&v2_path).unwrap();
+            conn.pragma_update(None, "user_version", 2_i64).unwrap();
+            conn.execute("UPDATE store_header SET schema_version=2", [])
+                .unwrap();
+            drop(conn);
+            assert!(matches!(
+                evaluate_workspace_gc_protection(&v2_path, WORKSPACE),
+                WorkspaceGcProtectionDecision::BlockedUnknown { .. }
+            ));
+        }
+
+        // WAL-mode schema-3 DB -> BlockedUnknown before opening, without creating -shm sidecar.
+        {
+            let wal_db = dir.path().join("wal-mode.sqlite");
+            let mut raw = std::fs::read(&safe_path).unwrap();
+            raw[18] = 2;
+            raw[19] = 2;
+            std::fs::write(&wal_db, raw).unwrap();
+            assert!(matches!(
+                evaluate_workspace_gc_protection(&wal_db, WORKSPACE),
+                WorkspaceGcProtectionDecision::BlockedUnknown { .. }
+            ));
+            assert!(!dir.path().join("wal-mode.sqlite-shm").exists());
+        }
+
+        // Pre-existing -wal or -journal sidecar alongside DB -> BlockedUnknown.
+        for suffix in ["-wal", "-journal"] {
+            let sidecar_db = dir.path().join(format!("sidecar{suffix}.sqlite"));
+            std::fs::copy(&safe_path, &sidecar_db).unwrap();
+            let sidecar_file = dir.path().join(format!("sidecar{suffix}.sqlite{suffix}"));
+            std::fs::write(&sidecar_file, b"unsettled").unwrap();
+            assert!(matches!(
+                evaluate_workspace_gc_protection(&sidecar_db, WORKSPACE),
+                WorkspaceGcProtectionDecision::BlockedUnknown { .. }
+            ));
+        }
+
+        // Unresolved/unknown recorded session lifecycle (without organization row) -> BlockedUnknown.
+        {
+            let unknown_lifecycle_path = dir.path().join("unknown-lifecycle.sqlite");
+            {
+                let mut store =
+                    SchemaV3ParityStore::create(&unknown_lifecycle_path, WORKSPACE).unwrap();
+                let mut doc = session_doc("unknown-1", CREATED, "ended", OLD_ACTIVITY);
+                doc["lifecycle"] = serde_json::json!("unknown");
+                doc["lifecyclePhase"] = serde_json::json!("unknown");
+                store.insert_session(doc).unwrap();
+            }
+            match evaluate_workspace_gc_protection(&unknown_lifecycle_path, WORKSPACE) {
+                WorkspaceGcProtectionDecision::BlockedUnknown { reason } => {
+                    assert!(
+                        reason.contains("unknown recorded lifecycle state"),
+                        "unexpected BlockedUnknown reason: {reason}"
+                    );
+                }
+                other => {
+                    panic!("expected BlockedUnknown for unknown recorded lifecycle, got {other:?}")
+                }
+            }
+        }
+
+        // Drifted sessions.state='archived' without organization row -> BlockedUnknown (never SafeToCollect).
+        {
+            let drifted_state = dir.path().join("state-drift.sqlite");
+            std::fs::copy(&safe_path, &drifted_state).unwrap();
+            let conn = Connection::open(&drifted_state).unwrap();
+            conn.execute("UPDATE sessions SET state='archived' WHERE id='s1'", [])
+                .unwrap();
+            drop(conn);
+            assert!(matches!(
+                evaluate_workspace_gc_protection(&drifted_state, WORKSPACE),
+                WorkspaceGcProtectionDecision::BlockedUnknown { .. }
+            ));
+        }
+
+        // Protected classes: Favorite, Archived, non-removed worktree each protect workspace.
+        for (name, mutation) in [
+            (
+                "fav",
+                OrganizationMutationIntent::SetFavorited { favorited: true },
+            ),
+            (
+                "arch",
+                OrganizationMutationIntent::Archive { cleanup: None },
+            ),
+            (
+                "wt",
+                OrganizationMutationIntent::AttachManagedWorktree {
+                    worktree: sample_worktree("s1", ManagedWorktreeCleanupStatus::RetainedDirty),
+                },
+            ),
+        ] {
+            let p = dir.path().join(format!("prot-{name}.sqlite"));
+            {
+                let mut store = SchemaV3ParityStore::create(&p, WORKSPACE).unwrap();
+                store
+                    .insert_session(session_doc("s1", CREATED, "ended", OLD_ACTIVITY))
+                    .unwrap();
+                store
+                    .apply_organization_mutation(OrganizationMutation {
+                        id: "s1".into(),
+                        created_at: CREATED.into(),
+                        expected_revision: 0,
+                        now: OLD_ARCHIVED.into(),
+                        intent: mutation,
+                    })
+                    .unwrap();
+            }
+            assert!(
+                matches!(
+                    evaluate_workspace_gc_protection(&p, WORKSPACE),
+                    WorkspaceGcProtectionDecision::Protected { .. }
+                ),
+                "case {name} must protect workspace"
+            );
+        }
+
+        // Pending deletion job -> BlockedUnknown.
+        let pending_path = dir.path().join("pending.sqlite");
+        {
+            let mut store = SchemaV3ParityStore::create(&pending_path, WORKSPACE).unwrap();
+            store
+                .insert_session(session_doc("s1", CREATED, "ended", OLD_ACTIVITY))
+                .unwrap();
+            begin_manual_delete(
+                &mut store,
+                ManualDeleteRequest {
+                    id: "s1".into(),
+                    created_at: CREATED.into(),
+                    expected_metadata_revision: "1".into(),
+                    expected_organization_revision: 0,
+                    runtime_active: false,
+                    now: NOW_ISO.into(),
+                    worktree_outcome: None,
+                },
+            )
+            .unwrap();
+        }
+        assert!(matches!(
+            evaluate_workspace_gc_protection(&pending_path, WORKSPACE),
+            WorkspaceGcProtectionDecision::BlockedUnknown { .. }
+        ));
+
+        // Tampered sessions.favorited drift -> BlockedUnknown.
+        {
+            let conn = Connection::open(&safe_path).unwrap();
+            conn.execute("UPDATE sessions SET favorited=1 WHERE id='s1'", [])
+                .unwrap();
+        }
+        assert!(matches!(
+            evaluate_workspace_gc_protection(&safe_path, WORKSPACE),
+            WorkspaceGcProtectionDecision::BlockedUnknown { .. }
+        ));
+    }
+
+    #[test]
+    fn manual_delete_allows_favorites_enforces_close_first_and_checked_revisions_and_hides_tombstone(
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("manual-del.sqlite");
+        let mut store = SchemaV3ParityStore::create(&db_path, WORKSPACE).unwrap();
+
+        store
+            .insert_session(session_doc("fav-del", CREATED, "ended", OLD_ACTIVITY))
+            .unwrap();
+        store
+            .apply_organization_mutation(OrganizationMutation {
+                id: "fav-del".into(),
+                created_at: CREATED.into(),
+                expected_revision: 0,
+                now: OLD_ACTIVITY.into(),
+                intent: OrganizationMutationIntent::SetFavorited { favorited: true },
+            })
+            .unwrap();
+        store
+            .insert_session(session_doc(
+                "running-1",
+                CREATED,
+                "running",
+                RECENT_ACTIVITY,
+            ))
+            .unwrap();
+
+        // Close-first gate: live runtime or non-finalized session rejected.
+        assert!(matches!(
+            begin_manual_delete(
+                &mut store,
+                ManualDeleteRequest {
+                    id: "fav-del".into(),
+                    created_at: CREATED.into(),
+                    expected_metadata_revision: "1".into(),
+                    expected_organization_revision: 1,
+                    runtime_active: true,
+                    now: NOW_ISO.into(),
+                    worktree_outcome: None,
+                }
+            ),
+            Err(StoreError::Conflict)
+        ));
+        assert!(matches!(
+            begin_manual_delete(
+                &mut store,
+                ManualDeleteRequest {
+                    id: "running-1".into(),
+                    created_at: CREATED.into(),
+                    expected_metadata_revision: "1".into(),
+                    expected_organization_revision: 0,
+                    runtime_active: false,
+                    now: NOW_ISO.into(),
+                    worktree_outcome: None,
+                }
+            ),
+            Err(StoreError::Conflict)
+        ));
+
+        // Wrong createdAt, stale metadata revision, and stale organization revision rejected.
+        for (created, meta_rev, org_rev) in [
+            ("2025-01-01T00:00:00Z", "1", 1),
+            (CREATED, "0", 1),
+            (CREATED, "1", 0),
+        ] {
+            assert!(matches!(
+                begin_manual_delete(
+                    &mut store,
+                    ManualDeleteRequest {
+                        id: "fav-del".into(),
+                        created_at: created.into(),
+                        expected_metadata_revision: meta_rev.into(),
+                        expected_organization_revision: org_rev,
+                        runtime_active: false,
+                        now: NOW_ISO.into(),
+                        worktree_outcome: None,
+                    }
+                ),
+                Err(StoreError::Conflict)
+            ));
+        }
+
+        // Explicit manual Delete of a finalized Favorite succeeds and tombstones immediately.
+        let admitted = begin_manual_delete(
+            &mut store,
+            ManualDeleteRequest {
+                id: "fav-del".into(),
+                created_at: CREATED.into(),
+                expected_metadata_revision: "1".into(),
+                expected_organization_revision: 1,
+                runtime_active: false,
+                now: NOW_ISO.into(),
+                worktree_outcome: None,
+            },
+        )
+        .unwrap();
+        assert!(admitted.was_favorited);
+        assert_eq!(admitted.progress, DELETE_PROGRESS_WORKTREE_SETTLED);
+        assert_eq!(admitted.preserved_worktree_notice, None);
+
+        // Tombstone is hidden from organization lookups, favorites, and FTS5 search.
+        assert_eq!(
+            store.read_organization_row("fav-del", CREATED).unwrap(),
+            OrganizationLookup::SessionMissing
+        );
+        assert_eq!(
+            store
+                .read_effective_organization("fav-del", CREATED, false)
+                .unwrap(),
+            EffectiveOrganizationLookup::SessionMissing
+        );
+        assert!(store.list_favorites(10, None).unwrap().rows.is_empty());
+        let fts_hits: i64 = store
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM metadata_search WHERE id = 'fav-del'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(fts_hits, 0);
+        let pending = list_pending_deletions(&store, 10).unwrap();
+        assert_eq!(
+            pending,
+            vec![PendingDeletionJob {
+                id: "fav-del".into(),
+                created_at: CREATED.into(),
+                progress: DELETE_PROGRESS_WORKTREE_SETTLED,
+            }]
+        );
+    }
+
+    #[test]
+    fn manual_delete_enforces_managed_worktree_custody_settlement_and_preserves_dirty_or_failed_notices(
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("manual-del-wt.sqlite");
+        let mut store = SchemaV3ParityStore::create(&db_path, WORKSPACE).unwrap();
+
+        for id in ["wt-dirty", "wt-failed", "wt-clean"] {
+            store
+                .insert_session(session_doc(id, CREATED, "ended", OLD_ACTIVITY))
+                .unwrap();
+            store
+                .apply_organization_mutation(OrganizationMutation {
+                    id: id.into(),
+                    created_at: CREATED.into(),
+                    expected_revision: 0,
+                    now: OLD_ACTIVITY.into(),
+                    intent: OrganizationMutationIntent::AttachManagedWorktree {
+                        worktree: sample_worktree(id, ManagedWorktreeCleanupStatus::Active),
+                    },
+                })
+                .unwrap();
+        }
+
+        // Omitting worktree outcome or claiming NoManagedWorktree on an active worktree fails.
+        for bad_outcome in [None, Some(ManualDeleteWorktreeOutcome::NoManagedWorktree)] {
+            assert!(matches!(
+                begin_manual_delete(
+                    &mut store,
+                    ManualDeleteRequest {
+                        id: "wt-dirty".into(),
+                        created_at: CREATED.into(),
+                        expected_metadata_revision: "1".into(),
+                        expected_organization_revision: 1,
+                        runtime_active: false,
+                        now: NOW_ISO.into(),
+                        worktree_outcome: bad_outcome,
+                    }
+                ),
+                Err(StoreError::Invalid(_))
+            ));
+        }
+
+        // PreservedDirty with mismatched root or empty notice is rejected.
+        for (root, notice) in [
+            ("/wrong/path", "uncommitted changes"),
+            ("/work/trees/wt-dirty", ""),
+        ] {
+            assert!(matches!(
+                begin_manual_delete(
+                    &mut store,
+                    ManualDeleteRequest {
+                        id: "wt-dirty".into(),
+                        created_at: CREATED.into(),
+                        expected_metadata_revision: "1".into(),
+                        expected_organization_revision: 1,
+                        runtime_active: false,
+                        now: NOW_ISO.into(),
+                        worktree_outcome: Some(ManualDeleteWorktreeOutcome::PreservedDirty {
+                            preserved_root: root.into(),
+                            notice: notice.into(),
+                        }),
+                    }
+                ),
+                Err(StoreError::Invalid(_))
+            ));
+        }
+
+        // Valid PreservedDirty, PreservedRemovalFailed, and RemovedClean settle properly.
+        let dirty_adm = begin_manual_delete(
+            &mut store,
+            ManualDeleteRequest {
+                id: "wt-dirty".into(),
+                created_at: CREATED.into(),
+                expected_metadata_revision: "1".into(),
+                expected_organization_revision: 1,
+                runtime_active: false,
+                now: NOW_ISO.into(),
+                worktree_outcome: Some(ManualDeleteWorktreeOutcome::PreservedDirty {
+                    preserved_root: "/work/trees/wt-dirty".into(),
+                    notice: "Preserved dirty worktree at /work/trees/wt-dirty".into(),
+                }),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            dirty_adm.preserved_worktree_notice.as_deref(),
+            Some("Preserved dirty worktree at /work/trees/wt-dirty")
+        );
+
+        let failed_adm = begin_manual_delete(
+            &mut store,
+            ManualDeleteRequest {
+                id: "wt-failed".into(),
+                created_at: CREATED.into(),
+                expected_metadata_revision: "1".into(),
+                expected_organization_revision: 1,
+                runtime_active: false,
+                now: NOW_ISO.into(),
+                worktree_outcome: Some(ManualDeleteWorktreeOutcome::PreservedRemovalFailed {
+                    preserved_root: "/work/trees/wt-failed".into(),
+                    notice: "git worktree remove failed; preserved /work/trees/wt-failed".into(),
+                }),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            failed_adm.preserved_worktree_notice.as_deref(),
+            Some("git worktree remove failed; preserved /work/trees/wt-failed")
+        );
+
+        let clean_adm = begin_manual_delete(
+            &mut store,
+            ManualDeleteRequest {
+                id: "wt-clean".into(),
+                created_at: CREATED.into(),
+                expected_metadata_revision: "1".into(),
+                expected_organization_revision: 1,
+                runtime_active: false,
+                now: NOW_ISO.into(),
+                worktree_outcome: Some(ManualDeleteWorktreeOutcome::RemovedClean),
+            },
+        )
+        .unwrap();
+        assert_eq!(clean_adm.preserved_worktree_notice, None);
+
+        // Verify persisted cleanup statuses on tombstoned organization rows before completion.
+        let dirty_org = decode_organization_row_on_conn(store.conn(), "wt-dirty", CREATED)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            dirty_org.managed_worktree.as_ref().unwrap().cleanup_status,
+            ManagedWorktreeCleanupStatus::RetainedDirty
+        );
+        let clean_org = decode_organization_row_on_conn(store.conn(), "wt-clean", CREATED)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            clean_org.managed_worktree.as_ref().unwrap().cleanup_status,
+            ManagedWorktreeCleanupStatus::Removed
+        );
+    }
+
+    #[test]
+    fn manual_delete_tombstone_settlement_retries_idempotently_and_never_touches_reused_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("settle.sqlite");
+        let mut store = SchemaV3ParityStore::create(&db_path, WORKSPACE).unwrap();
+
+        store
+            .insert_session(session_doc("reuse-me", CREATED, "ended", OLD_ACTIVITY))
+            .unwrap();
+        store
+            .apply_organization_mutation(OrganizationMutation {
+                id: "reuse-me".into(),
+                created_at: CREATED.into(),
+                expected_revision: 0,
+                now: OLD_ACTIVITY.into(),
+                intent: OrganizationMutationIntent::SetFavorited { favorited: true },
+            })
+            .unwrap();
+        begin_manual_delete(
+            &mut store,
+            ManualDeleteRequest {
+                id: "reuse-me".into(),
+                created_at: CREATED.into(),
+                expected_metadata_revision: "1".into(),
+                expected_organization_revision: 1,
+                runtime_active: false,
+                now: NOW_ISO.into(),
+                worktree_outcome: None,
+            },
+        )
+        .unwrap();
+
+        // Premature completion before external payloads & recommendations settle fails cleanly.
+        assert!(matches!(
+            complete_manual_delete(&mut store, "reuse-me", CREATED),
+            Err(StoreError::Conflict)
+        ));
+
+        // Idempotent monotonic progress updates succeed across retries.
+        let p1 = advance_manual_delete_progress(
+            &mut store,
+            "reuse-me",
+            CREATED,
+            DELETE_PROGRESS_EXTERNAL_PAYLOADS,
+        )
+        .unwrap();
+        assert_eq!(
+            p1,
+            DELETE_PROGRESS_WORKTREE_SETTLED | DELETE_PROGRESS_EXTERNAL_PAYLOADS
+        );
+        let p1_retry = advance_manual_delete_progress(
+            &mut store,
+            "reuse-me",
+            CREATED,
+            DELETE_PROGRESS_EXTERNAL_PAYLOADS,
+        )
+        .unwrap();
+        assert_eq!(p1_retry, p1);
+
+        // Wrong createdAt cannot advance progress.
+        assert!(matches!(
+            advance_manual_delete_progress(
+                &mut store,
+                "reuse-me",
+                "2026-04-01T00:00:00Z",
+                DELETE_PROGRESS_RECOMMENDATIONS,
+            ),
+            Err(StoreError::Conflict)
+        ));
+
+        // Still cannot complete until recommendations stage settles.
+        assert!(matches!(
+            complete_manual_delete(&mut store, "reuse-me", CREATED),
+            Err(StoreError::Conflict)
+        ));
+
+        let p2 = advance_manual_delete_progress(
+            &mut store,
+            "reuse-me",
+            CREATED,
+            DELETE_PROGRESS_RECOMMENDATIONS,
+        )
+        .unwrap();
+        assert_eq!(p2, DELETE_PROGRESS_ALL_REQUIRED);
+
+        // Now completion deletes the tombstoned session and cascades organization + deletion_jobs.
+        complete_manual_delete(&mut store, "reuse-me", CREATED).unwrap();
+        assert!(list_pending_deletions(&store, 10).unwrap().is_empty());
+        let remaining_orgs: i64 = store
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM organization WHERE id = 'reuse-me'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(remaining_orgs, 0);
+
+        // Reusing the same session ID with a new createdAt cannot be touched by stale retries.
+        let reused_created = "2026-04-01T00:00:00Z";
+        store
+            .insert_session(session_doc("reuse-me", reused_created, "running", NOW_ISO))
+            .unwrap();
+        assert!(matches!(
+            advance_manual_delete_progress(
+                &mut store,
+                "reuse-me",
+                CREATED,
+                DELETE_PROGRESS_RECOMMENDATIONS,
+            ),
+            Err(StoreError::Conflict)
+        ));
+        assert!(matches!(
+            complete_manual_delete(&mut store, "reuse-me", CREATED),
+            Err(StoreError::Conflict)
+        ));
+        assert_eq!(
+            store
+                .read_organization_row("reuse-me", reused_created)
+                .unwrap(),
+            OrganizationLookup::ProvenAbsent
+        );
+    }
+}

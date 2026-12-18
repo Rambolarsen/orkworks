@@ -10,6 +10,7 @@ mod assessment_sources;
 mod deletion_recovery;
 mod detail;
 mod org_parity;
+mod org_parity_protection;
 mod org_parity_staging;
 mod queries;
 #[allow(unused_imports)] // Source-only recovery interface until qualified cutover.
