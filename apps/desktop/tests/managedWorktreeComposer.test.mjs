@@ -50,7 +50,7 @@ if (process.versions.electron) {
       };
       await wait('typeof fixture.finishBranchResponse === "function"');
       await wait(branchStatus + '?.textContent.includes("Checking which branches are available")');
-      assert.equal(await evaluate(branchStatus + '.getAttribute("role")'), "status");
+      assert.equal(await evaluate(branchStatus + '.tagName'), "OUTPUT");
       await assertCurrentWorkspaceText();
       await wait('!' + startButton + '.disabled');
       assert.deepEqual(await evaluate(`(() => {
@@ -256,7 +256,7 @@ if (process.versions.electron) {
       await evaluate('fixture.deferBranchResponse = true; fixture.reopen()');
       await wait('typeof fixture.finishBranchResponse === "function"');
       await evaluate('fixture.setPrompt("Investigate from the current workspace"); fixture.finishBranchResponse(503)');
-      const branchNotice = 'document.querySelector(".new-session-worktree-hint[role=status]")';
+      const branchNotice = 'document.querySelector("output.new-session-worktree-hint")';
       await wait(branchNotice);
       assert.equal(await evaluate(branchStatus + '.textContent'), "");
       assert.match(await evaluate(branchNotice + '.textContent'), /couldn.t check which branches are available/i);
