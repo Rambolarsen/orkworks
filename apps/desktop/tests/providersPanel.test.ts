@@ -133,12 +133,10 @@ test("SettingsModal hidden subsections override the flex layout", () => {
   assert.match(css, /\.settings-config-item-subsection\[hidden\]\s*\{\s*display:\s*none;/);
 });
 
-test("SettingsModal stops both click and keydown propagation from the toggle so activating it cannot also expand or collapse the row", () => {
+test("SettingsModal isolates toggle actions from row disclosure so activating the toggle cannot expand or collapse the row", () => {
   const settingsSource = readFileSync(new URL("../src/components/SettingsModal.tsx", import.meta.url), "utf8");
-  assert.match(
-    settingsSource,
-    /className="settings-config-item-header-actions"\s*\n\s*onClick=\{\(event\) => event\.stopPropagation\(\)\}\s*\n\s*onKeyDown=\{\(event\) => event\.stopPropagation\(\)\}/,
-  );
+  assert.match(settingsSource, /<div className="settings-config-item-header">\s*<button\s+type="button"\s+className="settings-config-item"/);
+  assert.doesNotMatch(settingsSource, /className="settings-config-item-header"\s+onClick=/);
 });
 
 test("SettingsModal surfaces a custom-path tell on collapsed rows via the exported looksAbsolute check", () => {

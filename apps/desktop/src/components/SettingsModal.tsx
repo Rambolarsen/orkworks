@@ -178,9 +178,7 @@ export default function SettingsModal({ initialSection = "tools", focusUsage, re
   const [activeSection, setActiveSection] = useState<SettingsSection>(initialSection);
   const recoveryRequired = initialSettings.settingsRecoveryRequired === true;
   const peonSettingsBlocked = recoveryRequired || initialSettings.providerSettingsRestorePending === true;
-  const desktopPreferenceSection = ["appearance", "notifications", "debug", "hotkeys", "retention", "providers"].includes(activeSection);
-  const preferenceControlsBlocked = (recoveryRequired && desktopPreferenceSection)
-    || (peonSettingsBlocked && activeSection === "providers");
+  const preferenceControlsBlocked = isPreferenceControlsBlocked(recoveryRequired, peonSettingsBlocked, activeSection);
   useEffect(() => {
     setActiveSection(initialSection);
   }, [initialSection]);
@@ -763,24 +761,17 @@ export default function SettingsModal({ initialSection = "tools", focusUsage, re
   const hotkeysDirty = hotkeyRows.some(({ action }) => (draft[action] ?? null) !== (savedHotkeys[action] ?? null));
   const retentionDayDirty = retentionInputs.autoArchiveAfterDays !== savedSettingsRef.current.retention.autoArchiveAfterDays
     || retentionInputs.deleteArchivedAfterDays !== savedSettingsRef.current.retention.deleteArchivedAfterDays;
-  const retentionFeedback = retentionDayDirty && retentionSaveStatus === "Saved" ? null : retentionSaveStatus;
+  const retentionFeedback = effectiveRetentionFeedback(retentionDayDirty, retentionSaveStatus);
 
   const peonProviders = providerDraft.providers.filter((entry) => entry.enabled).map((entry) => entry.id).filter((id, index, all) => all.indexOf(id) === index);
   const providerLabels = new Map<string, string>((providerRuntime?.providers ?? []).map((provider) => [provider.id, provider.label]));
   const selectedProviderIsAvailable = peonProviders.includes(peonSelection.provider);
-  const peonApplyMatches = peonApplied?.provider === peonSelection.provider
-    && (peonApplied.model ?? "") === peonSelection.model
-    && (peonApplied.reasoningEffort ?? null) === (peonSelection.reasoningEffort ?? null)
-    && (peonSelection.provider !== "ollama" || peonApplied.ollamaBaseUrl === peonSelection.ollamaBaseUrl)
-    && peonLocallyApplied;
+  const peonApplyMatches = doesPeonApplyMatch(peonApplied, peonSelection, peonLocallyApplied);
   const savedPeonSelection = canonicalPeonSelection(peonSelectionFromProviders(savedSettingsRef.current.providers));
   const currentPeonSelection = canonicalPeonSelection(peonSelection);
-  const peonDirty = savedPeonSelection.provider !== currentPeonSelection.provider
-    || savedPeonSelection.model !== currentPeonSelection.model
-    || savedPeonSelection.reasoningEffort !== currentPeonSelection.reasoningEffort
-    || (currentPeonSelection.provider === "ollama" && savedPeonSelection.ollamaBaseUrl !== currentPeonSelection.ollamaBaseUrl);
+  const peonDirty = isPeonSelectionDirty(savedPeonSelection, currentPeonSelection);
   const providerFeedback = peonFeedback({ applyMatches: peonApplyMatches, dirty: peonDirty, saveStatus: providerSaveStatus });
-  const peonOperationStatus = providerSaveStatus === "Saved" ? null : providerSaveStatus;
+  const peonOperationStatus = peonPendingOperationStatus(providerSaveStatus);
   const peonModelOptions = peonVerification?.modelOptions
     ?? (peonVerification?.models ?? []).map((id) => ({ id, displayName: id, reasoningEfforts: [], defaultReasoningEffort: null }));
 
@@ -1023,17 +1014,13 @@ export default function SettingsModal({ initialSection = "tools", focusUsage, re
           </button>
         </header>
 
-        {peonSettingsBlocked && (
-          <div className="settings-section" role="status">
-            <p>{recoveryRequired
-              ? "Settings recovery is pending. Desktop preference writes are paused until Peon authority is durably revoked. Open a workspace and inspect Model providers → Workspace permissions if recovery fails."
-              : "Peon provider settings have not finished restoring. Other desktop preferences remain available."}</p>
-            <Button variant="secondary" size="sm" disabled={recoveryBusy || !currentWorkspacePath} onClick={() => void retrySettingsRecovery()}>
-              {recoveryBusy ? "Recovering…" : "Retry settings recovery"}
-            </Button>
-            {recoveryError && <p role="alert">{recoveryError}</p>}
-          </div>
-        )}
+        {peonSettingsBlocked && renderRecoveryBanner({
+          recoveryRequired,
+          recoveryBusy,
+          currentWorkspacePath,
+          recoveryError,
+          onRetry: () => void retrySettingsRecovery(),
+        })}
         <div className="settings-body">
           <nav className="settings-nav" aria-label="Settings sections">
             {NAV_ITEMS.map((item) => (
@@ -1101,16 +1088,13 @@ export default function SettingsModal({ initialSection = "tools", focusUsage, re
 
                       return (
                         <div key={h.id} className="settings-config-item-row">
-                          {/* Not role="button": it contains the Toggle switch, and ARIA
-                              disallows nesting one interactive control inside another.
-                              Mouse users can still click anywhere on the row; the
-                              chevron button below is the keyboard-accessible disclosure
-                              control. */}
-                          <div
-                            className="settings-config-item-header"
-                            onClick={() => toggleToolExpanded(h.id)}
-                          >
-                            <div className="settings-config-item">
+                          <div className="settings-config-item-header">
+                            <button
+                              type="button"
+                              className="settings-config-item"
+                              aria-expanded={expanded}
+                              onClick={() => toggleToolExpanded(h.id)}
+                            >
                               <HarnessIcon tool={h.name} size={16} />
                               <span>{h.name}</span>
                               <span className={`harness-origin-badge harness-origin-badge--${h.origin}`}>{h.origin}</span>
@@ -1127,12 +1111,8 @@ export default function SettingsModal({ initialSection = "tools", focusUsage, re
                                 onResult={handleDetectionResult}
                                 refreshGeneration={detectionGenerations[h.id] ?? 0}
                               />
-                            </div>
-                            <div
-                              className="settings-config-item-header-actions"
-                              onClick={(event) => event.stopPropagation()}
-                              onKeyDown={(event) => event.stopPropagation()}
-                            >
+                            </button>
+                            <div className="settings-config-item-header-actions">
                               <Toggle
                                 checked={activeDraft.includes(h.id)}
                                 onChange={() => handleToolToggle(h)}
@@ -1154,10 +1134,7 @@ export default function SettingsModal({ initialSection = "tools", focusUsage, re
                               className="settings-config-item-chevron"
                               aria-expanded={expanded}
                               aria-label={`${expanded ? "Collapse" : "Expand"} details for ${h.name}`}
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                toggleToolExpanded(h.id);
-                              }}
+                              onClick={() => toggleToolExpanded(h.id)}
                             >
                               <ChevronRight
                                 aria-hidden="true"
@@ -1208,9 +1185,9 @@ export default function SettingsModal({ initialSection = "tools", focusUsage, re
                       Turning off a tool or enabling one without integration creates a draft.
                       Save applies drafts, runs pending cleanup, and retries integrations that need attention.
                     </p>
-                    <p className="settings-save-feedback" role="status">
+                    <output className="settings-save-feedback">
                       {toolSelectionFeedback(toolSave?.kind, toolsDirty)}
-                    </p>
+                    </output>
                     <div className="settings-subsection-actions">
                       <Button
                         variant={toolsDirty ? "primary" : "secondary"}
@@ -1246,20 +1223,12 @@ export default function SettingsModal({ initialSection = "tools", focusUsage, re
               />
             )}
 
-            {activeSection === "notifications" && (
-              <div className="settings-section">
-                <h3>Notifications</h3>
-                <p className="settings-section-copy">Get a desktop alert when a session needs you while OrkWorks is in the background. The toggle saves immediately.</p>
-                <Toggle
-                  checked={initialSettings.desktopSessionNotifications === true}
-                  onChange={() => void saveDesktopSessionNotifications()}
-                  disabled={savingNotifications}
-                  label="Desktop session alerts"
-                />
-                {savingNotifications ? <p role="status" className="settings-save-feedback">Saving notification settings…</p>
-                  : notificationSaveStatus && <p role={notificationSaveStatus === "Notification settings saved." ? "status" : "alert"} className="settings-save-feedback">{notificationSaveStatus}</p>}
-              </div>
-            )}
+            {activeSection === "notifications" && renderNotificationsSection({
+              enabled: initialSettings.desktopSessionNotifications === true,
+              savingNotifications,
+              notificationSaveStatus,
+              onToggle: () => void saveDesktopSessionNotifications(),
+            })}
 
             {activeSection === "updates" && (
               <UpdatesSection
@@ -1271,266 +1240,585 @@ export default function SettingsModal({ initialSection = "tools", focusUsage, re
               />
             )}
 
-            {activeSection === "debug" && (
-              <div className="settings-section">
-                <h3>Debug &amp; diagnostics</h3>
-                <p className="settings-section-copy">
-                  Reveal internal metadata and Peon diagnostics in session details when you need to debug session state. The toggle saves immediately.
-                </p>
+            {activeSection === "debug" && renderDebugSection({
+              debugSettings,
+              debugSaveStatus,
+              onToggleShowSessionIds: () => {
+                const next = { showSessionIds: !debugSettings.showSessionIds, rendererHealthLogMs: debugSettings.rendererHealthLogMs };
+                setDebugSettings(next);
+                saveDebugSettings(next);
+              },
+            })}
 
-                <Toggle
-                  checked={debugSettings.showSessionIds}
-                  onChange={() => {
-                    const next = { showSessionIds: !debugSettings.showSessionIds, rendererHealthLogMs: debugSettings.rendererHealthLogMs };
-                    setDebugSettings(next);
-                    saveDebugSettings(next);
-                  }}
-                  label="Show debug metadata"
-                />
+            {activeSection === "providers" && renderProvidersSection({
+              peonSelection,
+              peonProviders,
+              providerLabels,
+              selectedProviderIsAvailable,
+              unavailablePeonProvider,
+              peonBusy,
+              peonOperationStatus,
+              peonBusyElapsedSeconds,
+              peonVerification,
+              peonError,
+              manualModelOverride,
+              peonModelOptions,
+              peonApplied,
+              peonApplyMatches,
+              providerFeedback,
+              onSelectProvider: (provider) => {
+                const next = { provider, model: "", reasoningEffort: null, ...(provider === "ollama" ? { ollamaBaseUrl: providerDraft.ollamaBaseUrl } : {}) };
+                setPeonSelection(next);
+                setUnavailablePeonProvider(null);
+                setPeonLocallyApplied(false);
+                scheduleVerifyPeonSelection(next, true);
+              },
+              onChangeOllamaBaseUrl: (ollamaBaseUrl) => {
+                const next = { ...peonSelection, ollamaBaseUrl };
+                setPeonSelection(next);
+                setPeonLocallyApplied(false);
+                scheduleVerifyPeonSelection(next);
+              },
+              onRefreshModels: () => scheduleVerifyPeonSelection(peonSelection, true),
+              onSelectModel: (model) => {
+                const option = peonModelOptions.find((candidate) => candidate.id === model);
+                setPeonSelection({ ...peonSelection, model, reasoningEffort: option?.defaultReasoningEffort ?? null });
+                editPeonModel();
+              },
+              onSelectReasoningEffort: (reasoningEffort) => {
+                setPeonSelection({ ...peonSelection, reasoningEffort });
+                editPeonModel();
+              },
+              onToggleManualModelOverride: (checked) => {
+                setManualModelOverride(checked);
+                editPeonModel();
+                if (!checked) setPeonSelection({ ...peonSelection, model: "", reasoningEffort: null });
+              },
+              onChangeManualModel: (model) => {
+                setPeonSelection({ ...peonSelection, model });
+                editPeonModel();
+              },
+              onApply: () => void applyPeonSelection(),
+              onSave: () => void savePeonSelection(),
+            })}
 
-                {debugSaveStatus && (
-                  <div role={debugSaveStatus === "Debug settings could not be saved." ? "alert" : "status"} className={`retention-status ${debugSaveStatus === "Saved" ? "retention-status--ok" : ""}`}>
-                    {debugSaveStatus}
-                  </div>
-                )}
-              </div>
-            )}
+            {activeSection === "hotkeys" && renderHotkeysSection({
+              capturing,
+              draft,
+              errors,
+              hotkeysDirty,
+              hotkeySaveStatus,
+              onStartCapture: setCapturing,
+              onResetRow: (action) => {
+                updateHotkeyDraft((current) => ({ ...current, [action]: defaultHotkeys[action] ?? null }));
+              },
+              onRestoreDefaults: restoreHotkeyDefaults,
+              onCancel: cancelHotkeyChanges,
+              onSave: () => void saveHotkeysHandler(),
+            })}
 
-            {activeSection === "providers" && (
-              <div className="settings-section">
-                <h3>Model providers</h3>
-                <p className="settings-section-copy">
-                  Choose the one provider and model Peon should use. Selecting a provider verifies it before models are shown. Apply tests and changes the running configuration; Save persists the applied selection. Refreshing models requires Apply again. Workspace permission controls above have their own actions.
-                </p>
-
-                <div className="provider-list">
-                  <div className="provider-card">
-                    <label className="provider-label" htmlFor="peon-provider">Peon provider</label>
-                    <select id="peon-provider" className="provider-model-select" value={peonSelection.provider} onChange={(event) => {
-                      const provider = event.target.value as ProviderId;
-                      const next = { provider, model: "", reasoningEffort: null, ...(provider === "ollama" ? { ollamaBaseUrl: providerDraft.ollamaBaseUrl } : {}) };
-                      setPeonSelection(next);
-                      setUnavailablePeonProvider(null);
-                      setPeonLocallyApplied(false);
-                      scheduleVerifyPeonSelection(next, true);
-                    }}>
-                      {!selectedProviderIsAvailable && <option value={peonSelection.provider} disabled>{peonSelection.provider} (unavailable)</option>}
-                      {peonProviders.map((provider) => <option key={provider} value={provider}>{providerLabels.get(provider) ?? provider}</option>)}
-                    </select>
-                    {unavailablePeonProvider && (
-                      <div role="alert" className="provider-verify-status">
-                        The previously selected provider “{unavailablePeonProvider}” is no longer available. Choose another provider; OrkWorks will not switch automatically.
-                      </div>
-                    )}
-                    {peonSelection.provider === "ollama" && <Input aria-label="Peon Ollama base URL" value={peonSelection.ollamaBaseUrl ?? ""} onChange={(event) => {
-                      const next = { ...peonSelection, ollamaBaseUrl: event.target.value };
-                      setPeonSelection(next);
-                      setPeonLocallyApplied(false);
-                      scheduleVerifyPeonSelection(next);
-                    }} placeholder="http://127.0.0.1:11434" />}
-                    <div role="status" aria-live="polite" className="provider-verify-status">{peonBusy ? <><span className="provider-verify-spinner" aria-hidden="true" />{peonOperationStatus ?? "Verifying provider…"}<span aria-hidden="true">{verifyElapsedSuffix(peonBusyElapsedSeconds)}</span></> : providerVerifyIdleLabel({ verified: !!peonVerification?.ok, failed: !!peonError })}</div>
-                    {peonError && <p role="alert" className="provider-verify-status">{peonError}</p>}
-                    <Button variant="secondary" size="sm" disabled={peonBusy} onClick={() => scheduleVerifyPeonSelection(peonSelection, true)}>Refresh models</Button>
-                    <label className="provider-label" htmlFor="peon-model">Peon model</label>
-                    <select id="peon-model" className="provider-model-select" disabled={manualModelOverride || !peonVerification?.ok} value={manualModelOverride ? "" : peonSelection.model} onChange={(event) => { const model = event.target.value; const option = peonModelOptions.find((candidate) => candidate.id === model); setPeonSelection({ ...peonSelection, model, reasoningEffort: option?.defaultReasoningEffort ?? null }); editPeonModel(); }}>
-                      <option value="">Select a verified model</option>
-                      {peonModelOptions.map((model) => <option key={model.id} value={model.id}>{model.displayName}</option>)}
-                    </select>
-                    {(() => {
-                      const selectedModel = peonModelOptions.find((model) => model.id === peonSelection.model);
-                      return selectedModel && selectedModel.reasoningEfforts.length > 0 ? <>
-                        <label className="provider-label" htmlFor="peon-reasoning-effort">Reasoning effort</label>
-                        <select id="peon-reasoning-effort" className="provider-model-select" disabled={manualModelOverride} value={peonSelection.reasoningEffort ?? selectedModel.defaultReasoningEffort ?? ""} onChange={(event) => { setPeonSelection({ ...peonSelection, reasoningEffort: event.target.value || null }); editPeonModel(); }}>
-                          {selectedModel.reasoningEfforts.map((effort) => <option key={effort.id} value={effort.id}>{effort.id}{effort.description ? ` — ${effort.description}` : ""}</option>)}
-                        </select>
-                      </> : null;
-                    })()}
-                    <label><input type="checkbox" checked={manualModelOverride} onChange={(event) => { setManualModelOverride(event.target.checked); editPeonModel(); if (!event.target.checked) setPeonSelection({ ...peonSelection, model: "", reasoningEffort: null }); }} /> Enter model manually</label>
-                    {manualModelOverride && <input className="provider-model-select" type="text" aria-label="Peon model name" value={peonSelection.model} onChange={(event) => { setPeonSelection({ ...peonSelection, model: event.target.value }); editPeonModel(); }} placeholder="Enter model name" />}
-                    <datalist id="peon-selected-models">{peonModelOptions.map((model) => <option key={model.id} value={model.id} />)}</datalist>
-                    <div className="provider-label">Applied Peon configuration</div>
-                    <div role="status">{appliedPeonLabel(peonApplied)}</div>
-                    {peonVerification?.catalogStale && <div className="provider-verify-status">Using the last known model catalog from {peonVerification.catalogObservedAt ? new Date(peonVerification.catalogObservedAt).toLocaleString() : "an earlier check"}; refresh when the coding tool is updated.</div>}
-                    {peonVerification?.ok && peonVerification.capabilities.modelDiscovery && peonVerification.models.length === 0 && <div className="provider-verify-status">Live model discovery is unavailable. You can use the coding tool’s default model or enter one manually.</div>}
-                    <Button variant="secondary" size="sm" disabled={peonBusy || !peonVerification?.ok || ((peonSelection.provider !== "codex" || manualModelOverride) && !peonSelection.model.trim())} onClick={() => void applyPeonSelection()}>Apply</Button>
-                    <Button variant="primary" size="sm" disabled={peonBusy || !peonApplyMatches} onClick={() => void savePeonSelection()}>Save</Button>
-                  </div>
-                </div>
-
-                {!peonBusy && providerFeedback && (
-                  <div role="status" className={`retention-status ${providerFeedback === "Saved" ? "retention-status--ok" : ""}`}>
-                    {providerFeedback}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {activeSection === "hotkeys" && (
-              <div className="settings-section">
-                <h3>Hotkeys</h3>
-                <p className="settings-section-copy">Changes apply after Save and update the native Electron menu.</p>
-
-                <div className="hotkey-list">
-                  {hotkeyRows.map((row) => (
-                    <div className={`hotkey-row ${capturing === row.action ? "hotkey-row--capturing" : ""}`} key={row.action}>
-                      <div className="hotkey-row-label">
-                        <div className="hotkey-label">{row.label}</div>
-                        {errors[row.action]?.map((error) => (
-                          <div role="alert" className="hotkey-error" key={error}>{error}</div>
-                        ))}
-                      </div>
-                      <div className="hotkey-row-controls">
-                        <kbd className="hotkey-value">
-                          {capturing === row.action ? "Press shortcut..." : renderHotkeyValue(draft[row.action] ?? null)}
-                        </kbd>
-                        <Button variant="ghost" size="sm" onClick={() => setCapturing(row.action)}>Edit</Button>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => {
-                            updateHotkeyDraft((current) => ({ ...current, [row.action]: defaultHotkeys[row.action] ?? null }));
-                          }}
-                        >
-                          Reset
-                        </Button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-
-                <div className="settings-subsection-actions">
-                  <Button variant="secondary" size="sm" onClick={restoreHotkeyDefaults}>Restore defaults</Button>
-                  <Button variant="ghost" size="sm" onClick={cancelHotkeyChanges} disabled={!hotkeysDirty}>Cancel</Button>
-                  <Button variant="primary" size="sm" onClick={() => void saveHotkeysHandler()} disabled={!hotkeysDirty || capturing !== null}>
-                    Save
-                  </Button>
-                  <span role={hotkeySaveStatus && (hotkeySaveStatus.includes("not saved") || hotkeySaveStatus.includes("could not")) ? "alert" : "status"}
-                    className={`settings-subsection-status ${hotkeySaveStatus === "Saved" ? "settings-subsection-status--ok" : ""}`}>
-                    {hotkeySaveStatus ?? (hotkeysDirty ? "Unsaved hotkey changes — Save to apply." : "No unsaved changes.")}
-                  </span>
-                </div>
-              </div>
-            )}
-
-            {activeSection === "retention" && (
-              <div className="settings-section">
-                <h3>Session Retention</h3>
-                <p className="settings-section-copy">
-                  Automatically archive inactive sessions and clean up older archived history. Day values save when you leave the field; the toggle saves immediately. Changes take effect within 5 minutes.
-                </p>
-
-                <div className="retention-list">
-                  <div className="retention-row">
-                    <label className="retention-label" htmlFor="retention-auto-archive-days">{retentionDayRows[0].label}</label>
-                    <Input
-                      id="retention-auto-archive-days"
-                      aria-describedby="retention-auto-archive-hint"
-                      type="number"
-                      min={0}
-                      max={999}
-                      style={{ width: 72 }}
-                      value={retentionInputs.autoArchiveAfterDays}
-                      onChange={(e) => {
-                        if (e.target.value.trim() === "") {
-                          setRetentionInputs((current) => ({ ...current, autoArchiveAfterDays: "" }));
-                          return;
-                        }
-                        const v = parseRetentionDays(e.target.value);
-                        if (v !== null) {
-                          const bounded = boundRetentionDays(v);
-                          retentionRef.current = { ...retentionRef.current, version: 2, autoArchiveAfterDays: bounded };
-                          setRetention(retentionRef.current);
-                          setRetentionInputs((current) => ({ ...current, autoArchiveAfterDays: bounded }));
-                        }
-                      }}
-                      onBlur={(e) => {
-                        const bounded = boundRetentionDays(parseRetentionDays(e.target.value));
-                        void saveRetention({
-                          ...retentionRef.current,
-                          version: 2,
-                          autoArchiveAfterDays: bounded,
-                        });
-                      }}
-                    />
-                    <span className="retention-hint" id="retention-auto-archive-hint">{retentionDayRows[0].hint}</span>
-                  </div>
-
-                  <div className="retention-row retention-row--toggle">
-                    <div className="retention-toggle-copy">
-                      <div className="retention-label">Include idle active sessions</div>
-                      <span className="retention-hint">
-                        Shows an advance warning and grace window before closing and archiving an idle active session.
-                      </span>
-                    </div>
-                    <Toggle
-                      checked={retention.autoArchiveActiveSessions}
-                      onChange={() => {
-                        void saveRetention({
-                          ...retentionRef.current,
-                          version: 2,
-                          autoArchiveActiveSessions: !retentionRef.current.autoArchiveActiveSessions,
-                        });
-                      }}
-                      label="Include idle active sessions"
-                    />
-                  </div>
-
-                  <div className="retention-row">
-                    <label className="retention-label" htmlFor="retention-delete-archived-days">{retentionDayRows[1].label}</label>
-                    <Input
-                      id="retention-delete-archived-days"
-                      aria-describedby="retention-delete-archived-hint"
-                      type="number"
-                      min={0}
-                      max={999}
-                      style={{ width: 72 }}
-                      value={retentionInputs.deleteArchivedAfterDays}
-                      onChange={(e) => {
-                        if (e.target.value.trim() === "") {
-                          setRetentionInputs((current) => ({ ...current, deleteArchivedAfterDays: "" }));
-                          return;
-                        }
-                        const v = parseRetentionDays(e.target.value);
-                        if (v !== null) {
-                          const bounded = boundRetentionDays(v);
-                          retentionRef.current = { ...retentionRef.current, version: 2, deleteArchivedAfterDays: bounded };
-                          setRetention(retentionRef.current);
-                          setRetentionInputs((current) => ({ ...current, deleteArchivedAfterDays: bounded }));
-                        }
-                      }}
-                      onBlur={(e) => {
-                        const bounded = boundRetentionDays(parseRetentionDays(e.target.value));
-                        void saveRetention({
-                          ...retentionRef.current,
-                          version: 2,
-                          deleteArchivedAfterDays: bounded,
-                        });
-                      }}
-                    />
-                    <span className="retention-hint" id="retention-delete-archived-hint">{retentionDayRows[1].hint}</span>
-                  </div>
-                </div>
-
-                <p className="retention-note">
-                  Favorited sessions and archived sessions with dirty managed worktrees are protected from automatic archiving and deletion.
-                </p>
-
-                {retentionDayDirty && retentionSaveStatus !== "Saving retention settings…" &&
-                  <p role="status" className="settings-save-feedback">Unsaved day value — saves when you leave the field.</p>}
-                {retentionFeedback && (
-                  <div role={retentionFeedback === "Session retention could not be saved." ? "alert" : "status"}
-                    className={`retention-status ${retentionFeedback === "Saved" ? "retention-status--ok" : ""}`}>
-                    {retentionFeedback}
-                  </div>
-                )}
-              </div>
-            )}
+            {activeSection === "retention" && renderRetentionSection({
+              retention,
+              retentionInputs,
+              retentionDayDirty,
+              retentionSaveStatus,
+              retentionFeedback,
+              onChangeDays: (field, rawValue) => {
+                if (rawValue.trim() === "") {
+                  setRetentionInputs((current) => ({ ...current, [field]: "" }));
+                  return;
+                }
+                const v = parseRetentionDays(rawValue);
+                if (v !== null) {
+                  const bounded = boundRetentionDays(v);
+                  retentionRef.current = { ...retentionRef.current, version: 2, [field]: bounded };
+                  setRetention(retentionRef.current);
+                  setRetentionInputs((current) => ({ ...current, [field]: bounded }));
+                }
+              },
+              onBlurDays: (field, rawValue) => {
+                const bounded = boundRetentionDays(parseRetentionDays(rawValue));
+                void saveRetention({
+                  ...retentionRef.current,
+                  version: 2,
+                  [field]: bounded,
+                });
+              },
+              onToggleIdleActive: () => {
+                void saveRetention({
+                  ...retentionRef.current,
+                  version: 2,
+                  autoArchiveActiveSessions: !retentionRef.current.autoArchiveActiveSessions,
+                });
+              },
+            })}
             </fieldset>
             {activeSection === "retention" && <BrainRetentionPreview key={currentWorkspacePath ?? "no-workspace"} workspacePath={currentWorkspacePath} />}
           </div>
         </div>
       </section>
     </ModalBackdrop>
+  );
+}
+
+function isPreferenceControlsBlocked(
+  recoveryRequired: boolean,
+  peonSettingsBlocked: boolean,
+  activeSection: SettingsSection,
+): boolean {
+  const desktopPreferenceSection = ["appearance", "notifications", "debug", "hotkeys", "retention", "providers"].includes(activeSection);
+  return (recoveryRequired && desktopPreferenceSection)
+    || (peonSettingsBlocked && activeSection === "providers");
+}
+
+function effectiveRetentionFeedback(retentionDayDirty: boolean, retentionSaveStatus: string | null): string | null {
+  return retentionDayDirty && retentionSaveStatus === "Saved" ? null : retentionSaveStatus;
+}
+
+function doesPeonApplyMatch(
+  peonApplied: PeonAppliedState | null,
+  peonSelection: PeonSelection,
+  peonLocallyApplied: boolean,
+): boolean {
+  if (!peonLocallyApplied || !peonApplied) return false;
+  if (peonApplied.provider !== peonSelection.provider) return false;
+  if ((peonApplied.model ?? "") !== peonSelection.model) return false;
+  if ((peonApplied.reasoningEffort ?? null) !== (peonSelection.reasoningEffort ?? null)) return false;
+  return peonSelection.provider !== "ollama" || peonApplied.ollamaBaseUrl === peonSelection.ollamaBaseUrl;
+}
+
+function isPeonSelectionDirty(saved: PeonSelection, current: PeonSelection): boolean {
+  if (saved.provider !== current.provider) return true;
+  if (saved.model !== current.model) return true;
+  if (saved.reasoningEffort !== current.reasoningEffort) return true;
+  return current.provider === "ollama" && saved.ollamaBaseUrl !== current.ollamaBaseUrl;
+}
+
+function peonPendingOperationStatus(
+  providerSaveStatus: "Applying Peon selection…" | "Saving Peon selection…" | "Saved" | null,
+): "Applying Peon selection…" | "Saving Peon selection…" | null {
+  return providerSaveStatus === "Saved" ? null : providerSaveStatus;
+}
+
+function isPeonApplyDisabled({
+  peonBusy,
+  peonVerification,
+  peonSelection,
+  manualModelOverride,
+}: Readonly<{
+  peonBusy: boolean;
+  peonVerification: PeonProviderVerificationResponse | null;
+  peonSelection: PeonSelection;
+  manualModelOverride: boolean;
+}>): boolean {
+  if (peonBusy || !peonVerification?.ok) return true;
+  const requiresModel = peonSelection.provider !== "codex" || manualModelOverride;
+  return requiresModel && !peonSelection.model.trim();
+}
+
+function renderRecoveryBanner({
+  recoveryRequired,
+  recoveryBusy,
+  currentWorkspacePath,
+  recoveryError,
+  onRetry,
+}: Readonly<{
+  recoveryRequired: boolean;
+  recoveryBusy: boolean;
+  currentWorkspacePath: string | null;
+  recoveryError: string | null;
+  onRetry: () => void;
+}>) {
+  return (
+    <div className="settings-section">
+      <output>
+        {recoveryRequired
+          ? "Settings recovery is pending. Desktop preference writes are paused until Peon authority is durably revoked. Open a workspace and inspect Model providers → Workspace permissions if recovery fails."
+          : "Peon provider settings have not finished restoring. Other desktop preferences remain available."}
+      </output>
+      <Button variant="secondary" size="sm" disabled={recoveryBusy || !currentWorkspacePath} onClick={onRetry}>
+        {recoveryBusy ? "Recovering…" : "Retry settings recovery"}
+      </Button>
+      {recoveryError && <p role="alert">{recoveryError}</p>}
+    </div>
+  );
+}
+
+function renderNotificationSaveStatus(status: string | null) {
+  if (!status) return null;
+  if (status === "Notification settings saved.") {
+    return <output className="settings-save-feedback">{status}</output>;
+  }
+  return <p role="alert" className="settings-save-feedback">{status}</p>;
+}
+
+function renderNotificationsSection({
+  enabled,
+  savingNotifications,
+  notificationSaveStatus,
+  onToggle,
+}: Readonly<{
+  enabled: boolean;
+  savingNotifications: boolean;
+  notificationSaveStatus: string | null;
+  onToggle: () => void;
+}>) {
+  return (
+    <div className="settings-section">
+      <h3>Notifications</h3>
+      <p className="settings-section-copy">Get a desktop alert when a session needs you while OrkWorks is in the background. The toggle saves immediately.</p>
+      <Toggle
+        checked={enabled}
+        onChange={onToggle}
+        disabled={savingNotifications}
+        label="Desktop session alerts"
+      />
+      {savingNotifications
+        ? <output className="settings-save-feedback">Saving notification settings…</output>
+        : renderNotificationSaveStatus(notificationSaveStatus)}
+    </div>
+  );
+}
+
+function renderRetentionStyleStatus(status: string | null, errorMessage: string) {
+  if (!status) return null;
+  const className = `retention-status ${status === "Saved" ? "retention-status--ok" : ""}`;
+  if (status === errorMessage) {
+    return <div role="alert" className={className}>{status}</div>;
+  }
+  return <output className={className}>{status}</output>;
+}
+
+function renderDebugSection({
+  debugSettings,
+  debugSaveStatus,
+  onToggleShowSessionIds,
+}: Readonly<{
+  debugSettings: DebugSettings;
+  debugSaveStatus: string | null;
+  onToggleShowSessionIds: () => void;
+}>) {
+  return (
+    <div className="settings-section">
+      <h3>Debug &amp; diagnostics</h3>
+      <p className="settings-section-copy">
+        Reveal internal metadata and Peon diagnostics in session details when you need to debug session state. The toggle saves immediately.
+      </p>
+
+      <Toggle
+        checked={debugSettings.showSessionIds}
+        onChange={onToggleShowSessionIds}
+        label="Show debug metadata"
+      />
+
+      {renderRetentionStyleStatus(debugSaveStatus, "Debug settings could not be saved.")}
+    </div>
+  );
+}
+
+type PeonModelOption = NonNullable<PeonProviderVerificationResponse["modelOptions"]>[number];
+
+function renderPeonReasoningEffort({
+  peonModelOptions,
+  peonSelection,
+  manualModelOverride,
+  onSelectReasoningEffort,
+}: Readonly<{
+  peonModelOptions: PeonModelOption[];
+  peonSelection: PeonSelection;
+  manualModelOverride: boolean;
+  onSelectReasoningEffort: (effort: string | null) => void;
+}>) {
+  const selectedModel = peonModelOptions.find((model) => model.id === peonSelection.model);
+  if (!selectedModel || selectedModel.reasoningEfforts.length === 0) return null;
+  return (
+    <>
+      <label className="provider-label" htmlFor="peon-reasoning-effort">Reasoning effort</label>
+      <select
+        id="peon-reasoning-effort"
+        className="provider-model-select"
+        disabled={manualModelOverride}
+        value={peonSelection.reasoningEffort ?? selectedModel.defaultReasoningEffort ?? ""}
+        onChange={(event) => onSelectReasoningEffort(event.target.value || null)}
+      >
+        {selectedModel.reasoningEfforts.map((effort) => (
+          <option key={effort.id} value={effort.id}>
+            {effort.id}{effort.description ? ` — ${effort.description}` : ""}
+          </option>
+        ))}
+      </select>
+    </>
+  );
+}
+
+function renderProvidersSection({
+  peonSelection,
+  peonProviders,
+  providerLabels,
+  selectedProviderIsAvailable,
+  unavailablePeonProvider,
+  peonBusy,
+  peonOperationStatus,
+  peonBusyElapsedSeconds,
+  peonVerification,
+  peonError,
+  manualModelOverride,
+  peonModelOptions,
+  peonApplied,
+  peonApplyMatches,
+  providerFeedback,
+  onSelectProvider,
+  onChangeOllamaBaseUrl,
+  onRefreshModels,
+  onSelectModel,
+  onSelectReasoningEffort,
+  onToggleManualModelOverride,
+  onChangeManualModel,
+  onApply,
+  onSave,
+}: Readonly<{
+  peonSelection: PeonSelection;
+  peonProviders: ProviderId[];
+  providerLabels: Map<string, string>;
+  selectedProviderIsAvailable: boolean;
+  unavailablePeonProvider: string | null;
+  peonBusy: boolean;
+  peonOperationStatus: string | null;
+  peonBusyElapsedSeconds: number;
+  peonVerification: PeonProviderVerificationResponse | null;
+  peonError: string | null;
+  manualModelOverride: boolean;
+  peonModelOptions: PeonModelOption[];
+  peonApplied: PeonAppliedState | null;
+  peonApplyMatches: boolean;
+  providerFeedback: string | null;
+  onSelectProvider: (provider: ProviderId) => void;
+  onChangeOllamaBaseUrl: (value: string) => void;
+  onRefreshModels: () => void;
+  onSelectModel: (model: string) => void;
+  onSelectReasoningEffort: (effort: string | null) => void;
+  onToggleManualModelOverride: (checked: boolean) => void;
+  onChangeManualModel: (model: string) => void;
+  onApply: () => void;
+  onSave: () => void;
+}>) {
+  const applyDisabled = isPeonApplyDisabled({ peonBusy, peonVerification, peonSelection, manualModelOverride });
+  const catalogObservedLabel = peonVerification?.catalogObservedAt
+    ? new Date(peonVerification.catalogObservedAt).toLocaleString()
+    : "an earlier check";
+
+  return (
+    <div className="settings-section">
+      <h3>Model providers</h3>
+      <p className="settings-section-copy">
+        Choose the one provider and model Peon should use. Selecting a provider verifies it before models are shown. Apply tests and changes the running configuration; Save persists the applied selection. Refreshing models requires Apply again. Workspace permission controls above have their own actions.
+      </p>
+
+      <div className="provider-list">
+        <div className="provider-card">
+          <label className="provider-label" htmlFor="peon-provider">Peon provider</label>
+          <select id="peon-provider" className="provider-model-select" value={peonSelection.provider} onChange={(event) => onSelectProvider(event.target.value as ProviderId)}>
+            {!selectedProviderIsAvailable && <option value={peonSelection.provider} disabled>{peonSelection.provider} (unavailable)</option>}
+            {peonProviders.map((provider) => <option key={provider} value={provider}>{providerLabels.get(provider) ?? provider}</option>)}
+          </select>
+          {unavailablePeonProvider && (
+            <div role="alert" className="provider-verify-status">
+              The previously selected provider “{unavailablePeonProvider}” is no longer available. Choose another provider; OrkWorks will not switch automatically.
+            </div>
+          )}
+          {peonSelection.provider === "ollama" && <Input aria-label="Peon Ollama base URL" value={peonSelection.ollamaBaseUrl ?? ""} onChange={(event) => onChangeOllamaBaseUrl(event.target.value)} placeholder="http://127.0.0.1:11434" />}
+          <div role="status" aria-live="polite" className="provider-verify-status">{peonBusy ? <><span className="provider-verify-spinner" aria-hidden="true" />{peonOperationStatus ?? "Verifying provider…"}<span aria-hidden="true">{verifyElapsedSuffix(peonBusyElapsedSeconds)}</span></> : providerVerifyIdleLabel({ verified: !!peonVerification?.ok, failed: !!peonError })}</div>
+          {peonError && <p role="alert" className="provider-verify-status">{peonError}</p>}
+          <Button variant="secondary" size="sm" disabled={peonBusy} onClick={onRefreshModels}>Refresh models</Button>
+          <label className="provider-label" htmlFor="peon-model">Peon model</label>
+          <select id="peon-model" className="provider-model-select" disabled={manualModelOverride || !peonVerification?.ok} value={manualModelOverride ? "" : peonSelection.model} onChange={(event) => onSelectModel(event.target.value)}>
+            <option value="">Select a verified model</option>
+            {peonModelOptions.map((model) => <option key={model.id} value={model.id}>{model.displayName}</option>)}
+          </select>
+          {renderPeonReasoningEffort({ peonModelOptions, peonSelection, manualModelOverride, onSelectReasoningEffort })}
+          <label><input type="checkbox" checked={manualModelOverride} onChange={(event) => onToggleManualModelOverride(event.target.checked)} /> Enter model manually</label>
+          {manualModelOverride && <input className="provider-model-select" type="text" aria-label="Peon model name" value={peonSelection.model} onChange={(event) => onChangeManualModel(event.target.value)} placeholder="Enter model name" />}
+          <datalist id="peon-selected-models">{peonModelOptions.map((model) => <option key={model.id} value={model.id} />)}</datalist>
+          <div className="provider-label">Applied Peon configuration</div>
+          <output>{appliedPeonLabel(peonApplied)}</output>
+          {peonVerification?.catalogStale && <div className="provider-verify-status">Using the last known model catalog from {catalogObservedLabel}; refresh when the coding tool is updated.</div>}
+          {peonVerification?.ok && peonVerification.capabilities.modelDiscovery && peonVerification.models.length === 0 && <div className="provider-verify-status">Live model discovery is unavailable. You can use the coding tool’s default model or enter one manually.</div>}
+          <Button variant="secondary" size="sm" disabled={applyDisabled} onClick={onApply}>Apply</Button>
+          <Button variant="primary" size="sm" disabled={peonBusy || !peonApplyMatches} onClick={onSave}>Save</Button>
+        </div>
+      </div>
+
+      {!peonBusy && providerFeedback && (
+        <output className={`retention-status ${providerFeedback === "Saved" ? "retention-status--ok" : ""}`}>
+          {providerFeedback}
+        </output>
+      )}
+    </div>
+  );
+}
+
+function hotkeyStatusRole(hotkeySaveStatus: string | null): "alert" | "status" {
+  if (hotkeySaveStatus && (hotkeySaveStatus.includes("not saved") || hotkeySaveStatus.includes("could not"))) {
+    return "alert";
+  }
+  return "status";
+}
+
+function hotkeyStatusText(hotkeySaveStatus: string | null, hotkeysDirty: boolean): string {
+  if (hotkeySaveStatus !== null) return hotkeySaveStatus;
+  return hotkeysDirty ? "Unsaved hotkey changes — Save to apply." : "No unsaved changes.";
+}
+
+function renderHotkeysSection({
+  capturing,
+  draft,
+  errors,
+  hotkeysDirty,
+  hotkeySaveStatus,
+  onStartCapture,
+  onResetRow,
+  onRestoreDefaults,
+  onCancel,
+  onSave,
+}: Readonly<{
+  capturing: HotkeyAction | null;
+  draft: HotkeySettings;
+  errors: Partial<Record<HotkeyAction, string[]>>;
+  hotkeysDirty: boolean;
+  hotkeySaveStatus: string | null;
+  onStartCapture: (action: HotkeyAction) => void;
+  onResetRow: (action: HotkeyAction) => void;
+  onRestoreDefaults: () => void;
+  onCancel: () => void;
+  onSave: () => void;
+}>) {
+  return (
+    <div className="settings-section">
+      <h3>Hotkeys</h3>
+      <p className="settings-section-copy">Changes apply after Save and update the native Electron menu.</p>
+
+      <div className="hotkey-list">
+        {hotkeyRows.map((row) => (
+          <div className={`hotkey-row ${capturing === row.action ? "hotkey-row--capturing" : ""}`} key={row.action}>
+            <div className="hotkey-row-label">
+              <div className="hotkey-label">{row.label}</div>
+              {errors[row.action]?.map((error) => (
+                <div role="alert" className="hotkey-error" key={error}>{error}</div>
+              ))}
+            </div>
+            <div className="hotkey-row-controls">
+              <kbd className="hotkey-value">
+                {capturing === row.action ? "Press shortcut..." : renderHotkeyValue(draft[row.action] ?? null)}
+              </kbd>
+              <Button variant="ghost" size="sm" onClick={() => onStartCapture(row.action)}>Edit</Button>
+              <Button variant="ghost" size="sm" onClick={() => onResetRow(row.action)}>Reset</Button>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      <div className="settings-subsection-actions">
+        <Button variant="secondary" size="sm" onClick={onRestoreDefaults}>Restore defaults</Button>
+        <Button variant="ghost" size="sm" onClick={onCancel} disabled={!hotkeysDirty}>Cancel</Button>
+        <Button variant="primary" size="sm" onClick={onSave} disabled={!hotkeysDirty || capturing !== null}>
+          Save
+        </Button>
+        <span
+          role={hotkeyStatusRole(hotkeySaveStatus)}
+          className={`settings-subsection-status ${hotkeySaveStatus === "Saved" ? "settings-subsection-status--ok" : ""}`}
+        >
+          {hotkeyStatusText(hotkeySaveStatus, hotkeysDirty)}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+type RetentionDayField = "autoArchiveAfterDays" | "deleteArchivedAfterDays";
+
+function renderRetentionSection({
+  retention,
+  retentionInputs,
+  retentionDayDirty,
+  retentionSaveStatus,
+  retentionFeedback,
+  onChangeDays,
+  onBlurDays,
+  onToggleIdleActive,
+}: Readonly<{
+  retention: RetentionSettings;
+  retentionInputs: { autoArchiveAfterDays: number | ""; deleteArchivedAfterDays: number | "" };
+  retentionDayDirty: boolean;
+  retentionSaveStatus: string | null;
+  retentionFeedback: string | null;
+  onChangeDays: (field: RetentionDayField, rawValue: string) => void;
+  onBlurDays: (field: RetentionDayField, rawValue: string) => void;
+  onToggleIdleActive: () => void;
+}>) {
+  return (
+    <div className="settings-section">
+      <h3>Session Retention</h3>
+      <p className="settings-section-copy">
+        Automatically archive inactive sessions and clean up older archived history. Day values save when you leave the field; the toggle saves immediately. Changes take effect within 5 minutes.
+      </p>
+
+      <div className="retention-list">
+        <div className="retention-row">
+          <label className="retention-label" htmlFor="retention-auto-archive-days">{retentionDayRows[0].label}</label>
+          <Input
+            id="retention-auto-archive-days"
+            aria-describedby="retention-auto-archive-hint"
+            type="number"
+            min={0}
+            max={999}
+            style={{ width: 72 }}
+            value={retentionInputs.autoArchiveAfterDays}
+            onChange={(e) => onChangeDays("autoArchiveAfterDays", e.target.value)}
+            onBlur={(e) => onBlurDays("autoArchiveAfterDays", e.target.value)}
+          />
+          <span className="retention-hint" id="retention-auto-archive-hint">{retentionDayRows[0].hint}</span>
+        </div>
+
+        <div className="retention-row retention-row--toggle">
+          <div className="retention-toggle-copy">
+            <div className="retention-label">Include idle active sessions</div>
+            <span className="retention-hint">
+              Shows an advance warning and grace window before closing and archiving an idle active session.
+            </span>
+          </div>
+          <Toggle
+            checked={retention.autoArchiveActiveSessions}
+            onChange={onToggleIdleActive}
+            label="Include idle active sessions"
+          />
+        </div>
+
+        <div className="retention-row">
+          <label className="retention-label" htmlFor="retention-delete-archived-days">{retentionDayRows[1].label}</label>
+          <Input
+            id="retention-delete-archived-days"
+            aria-describedby="retention-delete-archived-hint"
+            type="number"
+            min={0}
+            max={999}
+            style={{ width: 72 }}
+            value={retentionInputs.deleteArchivedAfterDays}
+            onChange={(e) => onChangeDays("deleteArchivedAfterDays", e.target.value)}
+            onBlur={(e) => onBlurDays("deleteArchivedAfterDays", e.target.value)}
+          />
+          <span className="retention-hint" id="retention-delete-archived-hint">{retentionDayRows[1].hint}</span>
+        </div>
+      </div>
+
+      <p className="retention-note">
+        Favorited sessions and archived sessions with dirty managed worktrees are protected from automatic archiving and deletion.
+      </p>
+
+      {retentionDayDirty && retentionSaveStatus !== "Saving retention settings…" && (
+        <output className="settings-save-feedback">Unsaved day value — saves when you leave the field.</output>
+      )}
+      {renderRetentionStyleStatus(retentionFeedback, "Session retention could not be saved.")}
+    </div>
   );
 }
 

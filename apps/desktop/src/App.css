@@ -342,6 +342,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 }
 
 .settings-save-feedback {
+  display: block;
   margin: 0 0 8px;
   color: var(--text-secondary);
   font-size: var(--text-sm);
@@ -475,6 +476,10 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   padding: 0;
 }
 
+.settings-section > output {
+  display: block;
+}
+
 .hotkey-list {
   margin-top: 14px;
   border: 1px solid var(--border-subtle);
@@ -597,6 +602,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 }
 
 .retention-status {
+  display: block;
   margin-top: 8px;
   color: var(--state-warn);
   font-size: var(--text-sm);
@@ -921,7 +927,6 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   gap: 12px;
   flex-wrap: wrap;
   padding: 4px 6px;
-  cursor: pointer;
   border-radius: var(--radius-md);
 }
 
@@ -1049,6 +1054,14 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   font: inherit;
   font-size: var(--text-md);
   color: var(--text-secondary);
+}
+
+button.settings-config-item {
+  border: 0;
+  background: none;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
 }
 
 .settings-config-item-actions {
@@ -1230,7 +1243,9 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   font-size: var(--text-sm);
 }
 
-.provider-card > div {
+.provider-card > div,
+.provider-card > output {
+  display: block;
   color: var(--text-secondary);
   font-size: var(--text-sm);
   margin-bottom: 4px;
@@ -5011,6 +5026,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .session-jump-dialog li:hover { background: var(--surface-2); }
 .session-jump-dialog li[aria-selected="true"] { background: var(--surface-active); box-shadow: inset 2px 0 0 var(--accent); }
 .session-jump-meta, .session-jump-empty { color: var(--text-secondary); font-size: 12px; }
+.session-jump-empty { display: block; }
 .session-jump-title, .session-jump-meta, .session-jump-shortcut { overflow-wrap: anywhere; }
 .session-jump-location { align-self: stretch; }
 .session-jump-location > span { display: block; }
