@@ -9,7 +9,7 @@ use super::brain_analysis_store::{
     MAX_VERIFICATION_HINT_CHARS,
 };
 use super::knowledge::{KnowledgeBundle, KnowledgePage};
-use super::readiness_rubric::{ReadinessRubric, CONCEPT_IDS};
+use super::readiness_rubric::{ReadinessRubric, RubricConcept, CONCEPT_IDS};
 use super::runtime::TaskmasterRuntime;
 use crate::privacy_authority::{
     inspect_brain_privacy_status, prepare_brain_admission, Purpose, TaskmasterAdmissionReceipt,
@@ -643,6 +643,113 @@ impl Drop for RetentionPreviewPermit {
     }
 }
 
+struct AdmittedRunInputs {
+    workspace: WorkspaceCapture,
+    focus_target: Option<FocusTarget>,
+    config: ResolvedConfig,
+    executable: ResolvedCliExecutable,
+    bundle: KnowledgeBundle,
+    rubric: ReadinessRubric,
+    privacy_admission: Option<TaskmasterAdmissionReceipt>,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    preflight_binding: Option<crate::providers::native_inference::RegisteredCodexBinding>,
+}
+
+fn resolve_admitted_config_and_executable(
+    privacy_admission: Option<&TaskmasterAdmissionReceipt>,
+    config: ResolvedConfig,
+    executable: ResolvedCliExecutable,
+    purpose: Purpose,
+) -> Result<(ResolvedConfig, ResolvedCliExecutable), BrainAnalysisAdmission> {
+    let Some(receipt) = privacy_admission else {
+        return Ok((config, executable));
+    };
+    receipt
+        .resolved_cli_config_and_executable()
+        .ok_or_else(|| privacy_blocked(TaskmasterPrivacyBlockReason::ChangedRouteOrScope, purpose))
+}
+
+fn check_registry_admission_available(
+    registry: &RunRegistry,
+    workspace: &WorkspaceCapture,
+) -> Result<(), BrainAnalysisAdmission> {
+    #[cfg(all(
+        windows,
+        target_arch = "x86_64",
+        feature = "windows-brain-qualification"
+    ))]
+    if registry.lifecycle_blocks_run(&workspace.workspace_path, &workspace.metadata_root) {
+        return Err(unavailable("Brain lifecycle admission is unavailable"));
+    }
+    // A reserved lane refuses admission before any report or usage
+    // effect. No production caller can mint a lane in this slice.
+    if registry.retention_lane_matches(&workspace.workspace_path, &workspace.metadata_root) {
+        return Err(unavailable("Brain report custody is temporarily busy"));
+    }
+    if let Some(existing) = registry.active.get(&workspace.workspace_key) {
+        return Err(BrainAnalysisAdmission {
+            outcome: "already_running".into(),
+            run_id: Some(existing.run.id.clone()),
+            reason: Some("Brain analysis is already running for this workspace".into()),
+            blocked_reason: None,
+        });
+    }
+    if let Some(draining) = registry.in_flight.iter().find(|entry| {
+        workspace_key(&entry.workspace_path) == workspace.workspace_key
+            && entry.workspace_instance_id != workspace.workspace_instance_id
+    }) {
+        return Err(BrainAnalysisAdmission {
+            outcome: "already_running".into(),
+            run_id: Some(draining.run.id.clone()),
+            reason: Some("Previous Brain analysis for this workspace is shutting down".into()),
+            blocked_reason: None,
+        });
+    }
+    Ok(())
+}
+
+type AdmissionRejection = Box<(BrainAnalysisAdmission, BackgroundTriggerOutcome)>;
+
+fn reserve_background_run_slot(
+    store: &BrainAnalysisStore,
+    runtime_root: &Path,
+    today_utc: &str,
+    git_head: &Option<String>,
+    bundle_version: &str,
+) -> Result<(), AdmissionRejection> {
+    let stored = store.load().unwrap_or_default();
+    if let Err(rejection) =
+        evaluate_workspace_background_guardrails(&stored, git_head.as_deref(), bundle_version)
+    {
+        return Err(Box::new(match rejection {
+            BackgroundGuardrailRejection::Unchanged(reason) => (
+                unavailable(reason),
+                BackgroundTriggerOutcome::UpToDate {
+                    git_head: git_head.clone(),
+                    bundle_version: bundle_version.to_string(),
+                },
+            ),
+            BackgroundGuardrailRejection::Cooldown(reason) => {
+                (unavailable(reason), BackgroundTriggerOutcome::Blocked)
+            }
+        }));
+    }
+
+    match BackgroundUsageStore::open(runtime_root)
+        .try_reserve_background_run(today_utc, DEFAULT_MAX_BACKGROUND_RUNS_PER_DAY)
+    {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(Box::new((
+            unavailable("Daily background Brain analysis limit reached"),
+            BackgroundTriggerOutcome::Blocked,
+        ))),
+        Err(error) => Err(Box::new((
+            unavailable(format!("Background usage budget unavailable: {error}")),
+            BackgroundTriggerOutcome::Blocked,
+        ))),
+    }
+}
+
 impl BrainAnalysisManager {
     #[cfg(any(
         test,
@@ -1170,6 +1277,198 @@ impl BrainAnalysisManager {
         }
     }
 
+    fn prepare_admitted_run_inputs(
+        &self,
+        state: &AppState,
+        runtime_root: &Path,
+        is_manual: bool,
+        focus_request: Option<(String, String)>,
+    ) -> Result<AdmittedRunInputs, BrainAnalysisAdmission> {
+        let workspace =
+            capture_workspace(state).ok_or_else(|| unavailable("No workspace is selected"))?;
+        let focus_target = focus_request
+            .map(|(snapshot_id, concept_id)| {
+                resolve_focus_target(&workspace, &snapshot_id, &concept_id)
+            })
+            .transpose()
+            .map_err(unavailable)?;
+
+        let runtime = self.open_runtime(runtime_root);
+        if !is_manual && !runtime.is_background_brain_analysis_enabled() {
+            return Err(unavailable(
+                "Automatic background Brain analysis is disabled",
+            ));
+        }
+
+        let settings = runtime.status(None).settings;
+        let config =
+            resolve_brain_config(state, settings.selection.as_ref()).map_err(unavailable)?;
+        let executable = self
+            .resolve_executable(config.profile)
+            .map_err(unavailable)?;
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        let preflight_binding = executable.registered_codex.clone();
+
+        let (bundle, rubric) = load_verified_bundle_and_rubric(&runtime).map_err(unavailable)?;
+        let purpose = if is_manual {
+            Purpose::TaskmasterManual
+        } else {
+            Purpose::TaskmasterBackground
+        };
+        let privacy_admission = prepare_brain_admission(state, &runtime, purpose)
+            .map_err(|reason| privacy_blocked(reason, purpose))?;
+
+        // When privacy admission is active, derive `config` and `executable`
+        // directly from the admitted receipt so a settings or executable change
+        // between preflight and `prepare_brain_admission` cannot launch an
+        // unapproved provider, model, reasoning effort, or binary.
+        let (config, executable) = resolve_admitted_config_and_executable(
+            privacy_admission.as_ref(),
+            config,
+            executable,
+            purpose,
+        )?;
+
+        Ok(AdmittedRunInputs {
+            workspace,
+            focus_target,
+            config,
+            executable,
+            bundle,
+            rubric,
+            privacy_admission,
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            preflight_binding,
+        })
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    fn reserve_windows_candidate(
+        &self,
+        inputs: &AdmittedRunInputs,
+    ) -> Result<Option<windows_candidate::Pending>, BrainAnalysisAdmission> {
+        let mut candidate = None;
+
+        #[cfg(test)]
+        if let Some(fixture) = self.test_candidate_route.lock().unwrap().take() {
+            if inputs.privacy_admission.is_none() || inputs.executable.registered_codex.is_none() {
+                return Err(unavailable(
+                    "Windows candidate requires registered privacy admission",
+                ));
+            }
+            candidate = Some(
+                windows_candidate::Pending::reserve(fixture, self.timeout())
+                    .map_err(|error| unavailable(error.to_string()))?,
+            );
+        }
+
+        #[cfg(feature = "windows-brain-qualification")]
+        if windows_candidate::inherited_fixture_enabled() {
+            if inputs.privacy_admission.is_none() {
+                return Err(unavailable(
+                    "Inherited Windows Brain qualification requires privacy admission",
+                ));
+            }
+            candidate = Some(
+                windows_candidate::inherited_fixture_launch(
+                    &inputs.workspace.workspace_path,
+                    inputs.config.profile,
+                    &inputs.config.model,
+                    inputs.config.reasoning_effort.as_deref(),
+                    &inputs.executable,
+                    self.timeout(),
+                )
+                .map_err(|error| unavailable(error.to_string()))?,
+            );
+        }
+
+        if requires_registered_owner(
+            registered_owner_enabled(),
+            inputs.preflight_binding.is_some(),
+            inputs.executable.registered_codex.is_some(),
+        ) {
+            if inputs.privacy_admission.is_none()
+                || inputs.executable.registered_codex.is_none()
+                || inputs.preflight_binding != inputs.executable.registered_codex
+            {
+                return Err(unavailable(
+                    "Windows native Brain owner requires the unchanged registered privacy admission",
+                ));
+            }
+            candidate = Some(
+                windows_candidate::Pending::reserve_registered(
+                    self.timeout(),
+                    #[cfg(feature = "windows-brain-qualification")]
+                    (
+                        &inputs.workspace.workspace_path,
+                        &inputs.config.model,
+                        inputs.config.reasoning_effort.as_deref(),
+                    ),
+                )
+                .map_err(|error| unavailable(error.to_string()))?,
+            );
+        }
+
+        Ok(candidate)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn register_admitted_run(
+        &self,
+        state: &AppState,
+        runtime_root: &Path,
+        workspace: &WorkspaceCapture,
+        active: &Arc<ActiveRun>,
+        run_record: BrainAnalysisRunRecord,
+        is_manual: bool,
+        git_head: &Option<String>,
+        bundle_version: &str,
+        today_utc: &str,
+    ) -> Result<Option<Arc<WorkspaceLease>>, AdmissionRejection> {
+        let blocked = |admission| Box::new((admission, BackgroundTriggerOutcome::Blocked));
+        let Ok(mut registry) = self.runs.lock() else {
+            return Err(blocked(unavailable(
+                "Brain analysis runner lock unavailable",
+            )));
+        };
+        check_registry_admission_available(&registry, workspace).map_err(blocked)?;
+
+        let Ok(workspace_guard) = state.workspace.lock() else {
+            return Err(blocked(unavailable("Workspace state unavailable")));
+        };
+        let Some(selected) = workspace_guard
+            .as_ref()
+            .filter(|selected| active.matches_workspace(Some(selected)))
+        else {
+            return Err(blocked(unavailable(
+                "Workspace changed before Brain analysis started",
+            )));
+        };
+
+        let store = BrainAnalysisStore::open(&workspace.metadata_root);
+        if !is_manual {
+            reserve_background_run_slot(&store, runtime_root, today_utc, git_head, bundle_version)?;
+        }
+
+        // Even an attempt that completes before a preview's final check
+        // invalidates the captured generation. No preview waits on this lock.
+        registry.preview_generation = registry.preview_generation.saturating_add(1);
+        if let Err(error) = store.save_run(run_record) {
+            if !is_manual {
+                let _ = BackgroundUsageStore::open(runtime_root).release_background_run(today_utc);
+            }
+            return Err(blocked(unavailable(format!(
+                "Failed to persist Brain analysis run: {error}"
+            ))));
+        }
+
+        registry
+            .active
+            .insert(workspace.workspace_key.clone(), active.clone());
+        registry.in_flight.push(active.clone());
+        Ok(selected.lease.clone())
+    }
+
     fn admit_run_internal(
         &self,
         state: Arc<AppState>,
@@ -1178,144 +1477,32 @@ impl BrainAnalysisManager {
         focus_request: Option<(String, String)>,
     ) -> (BrainAnalysisAdmission, BackgroundTriggerOutcome) {
         let blocked = |admission| (admission, BackgroundTriggerOutcome::Blocked);
-        let Some(workspace) = capture_workspace(&state) else {
-            return blocked(unavailable("No workspace is selected"));
-        };
-
-        let focus_target = match focus_request {
-            Some((snapshot_id, concept_id)) => {
-                match resolve_focus_target(&workspace, &snapshot_id, &concept_id) {
-                    Ok(target) => Some(target),
-                    Err(reason) => return blocked(unavailable(reason)),
-                }
-            }
-            None => None,
-        };
-
-        let runtime = self.open_runtime(&runtime_root);
-        if !is_manual && !runtime.is_background_brain_analysis_enabled() {
-            return blocked(unavailable(
-                "Automatic background Brain analysis is disabled",
-            ));
-        }
-
-        let settings = runtime.status(None).settings;
-        let config = match resolve_brain_config(&state, settings.selection.as_ref()) {
-            Ok(config) => config,
-            Err(reason) => return blocked(unavailable(reason)),
-        };
-
-        let executable = match self.resolve_executable(config.profile) {
-            Ok(path) => path,
-            Err(reason) => return blocked(unavailable(reason)),
-        };
-
-        #[cfg(all(windows, target_arch = "x86_64"))]
-        let preflight_binding = executable.registered_codex.clone();
-
-        let (bundle, rubric) = match load_verified_bundle_and_rubric(&runtime) {
-            Ok(pair) => pair,
-            Err(reason) => return blocked(unavailable(reason)),
-        };
-
-        let purpose = if is_manual {
-            Purpose::TaskmasterManual
-        } else {
-            Purpose::TaskmasterBackground
-        };
-        let privacy_admission = match prepare_brain_admission(&state, &runtime, purpose) {
-            Ok(receipt) => receipt,
-            Err(reason) => return blocked(privacy_blocked(reason, purpose)),
-        };
-
-        // When privacy admission is active, derive `config` and `executable`
-        // directly from the admitted receipt so a settings or executable change
-        // between preflight and `prepare_brain_admission` cannot launch an
-        // unapproved provider, model, reasoning effort, or binary.
-        let (config, executable) = if let Some(receipt) = privacy_admission.as_ref() {
-            match receipt.resolved_cli_config_and_executable() {
-                Some(pair) => pair,
-                None => {
-                    return blocked(privacy_blocked(
-                        TaskmasterPrivacyBlockReason::ChangedRouteOrScope,
-                        purpose,
-                    ));
-                }
-            }
-        } else {
-            (config, executable)
-        };
-
-        #[cfg(all(windows, target_arch = "x86_64"))]
-        let mut candidate = None;
-
-        #[cfg(all(test, windows, target_arch = "x86_64"))]
-        if let Some(fixture) = self.test_candidate_route.lock().unwrap().take() {
-            if privacy_admission.is_none() || executable.registered_codex.is_none() {
-                return blocked(unavailable(
-                    "Windows candidate requires registered privacy admission",
-                ));
-            }
-            match windows_candidate::Pending::reserve(fixture, self.timeout()) {
-                Ok(owner) => candidate = Some(owner),
-                Err(error) => return blocked(unavailable(error.to_string())),
-            }
-        }
-
-        #[cfg(all(
-            windows,
-            target_arch = "x86_64",
-            feature = "windows-brain-qualification"
-        ))]
-        if windows_candidate::inherited_fixture_enabled() {
-            if privacy_admission.is_none() {
-                return blocked(unavailable(
-                    "Inherited Windows Brain qualification requires privacy admission",
-                ));
-            }
-            match windows_candidate::inherited_fixture_launch(
-                &workspace.workspace_path,
-                config.profile,
-                &config.model,
-                config.reasoning_effort.as_deref(),
-                &executable,
-                self.timeout(),
-            ) {
-                Ok(owner) => candidate = Some(owner),
-                Err(error) => return blocked(unavailable(error.to_string())),
-            }
-        }
-
-        #[cfg(all(windows, target_arch = "x86_64"))]
-        if requires_registered_owner(
-            registered_owner_enabled(),
-            preflight_binding.is_some(),
-            executable.registered_codex.is_some(),
-        ) {
-            if privacy_admission.is_none()
-                || executable.registered_codex.is_none()
-                || preflight_binding != executable.registered_codex
+        let inputs =
+            match self.prepare_admitted_run_inputs(&state, &runtime_root, is_manual, focus_request)
             {
-                return blocked(unavailable("Windows native Brain owner requires the unchanged registered privacy admission"));
-            }
-            match windows_candidate::Pending::reserve_registered(
-                self.timeout(),
-                #[cfg(feature = "windows-brain-qualification")]
-                (
-                    &workspace.workspace_path,
-                    &config.model,
-                    config.reasoning_effort.as_deref(),
-                ),
-            ) {
-                Ok(owner) => candidate = Some(owner),
-                Err(error) => return blocked(unavailable(error.to_string())),
-            }
-        }
+                Ok(inputs) => inputs,
+                Err(admission) => return blocked(admission),
+            };
+
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        let candidate = match self.reserve_windows_candidate(&inputs) {
+            Ok(candidate) => candidate,
+            Err(admission) => return blocked(admission),
+        };
+
+        let AdmittedRunInputs {
+            workspace,
+            focus_target,
+            config,
+            executable,
+            bundle,
+            rubric,
+            privacy_admission,
+            ..
+        } = inputs;
 
         let git_head = read_git_head(&workspace.workspace_path);
         let today_utc = utc_day_string();
-        let store = BrainAnalysisStore::open(&workspace.metadata_root);
-
         let started_at = now_iso();
         let run_id = format!("brain-run-{}", uuid::Uuid::new_v4());
         let run_record = BrainAnalysisRunRecord {
@@ -1325,7 +1512,7 @@ impl BrainAnalysisManager {
             provider: config.profile.id().to_string(),
             model: config.model.clone(),
             reasoning_effort: config.reasoning_effort.clone(),
-            started_at: started_at.clone(),
+            started_at,
             completed_at: None,
             error: None,
             blocked_reason: None,
@@ -1343,114 +1530,19 @@ impl BrainAnalysisManager {
             workspace.lease.clone(),
         ));
 
-        let lease = {
-            let Ok(mut registry) = self.runs.lock() else {
-                return blocked(unavailable("Brain analysis runner lock unavailable"));
-            };
-            #[cfg(all(
-                windows,
-                target_arch = "x86_64",
-                feature = "windows-brain-qualification"
-            ))]
-            if registry.lifecycle_blocks_run(&workspace.workspace_path, &workspace.metadata_root) {
-                return blocked(unavailable("Brain lifecycle admission is unavailable"));
-            }
-            // A reserved lane refuses admission before any report or usage
-            // effect. No production caller can mint a lane in this slice.
-            if registry.retention_lane_matches(&workspace.workspace_path, &workspace.metadata_root)
-            {
-                return blocked(unavailable("Brain report custody is temporarily busy"));
-            }
-            if let Some(existing) = registry.active.get(&workspace.workspace_key) {
-                return blocked(BrainAnalysisAdmission {
-                    outcome: "already_running".into(),
-                    run_id: Some(existing.run.id.clone()),
-                    reason: Some("Brain analysis is already running for this workspace".into()),
-                    blocked_reason: None,
-                });
-            }
-            if let Some(draining) = registry.in_flight.iter().find(|entry| {
-                workspace_key(&entry.workspace_path) == workspace.workspace_key
-                    && entry.workspace_instance_id != workspace.workspace_instance_id
-            }) {
-                return blocked(BrainAnalysisAdmission {
-                    outcome: "already_running".into(),
-                    run_id: Some(draining.run.id.clone()),
-                    reason: Some(
-                        "Previous Brain analysis for this workspace is shutting down".into(),
-                    ),
-                    blocked_reason: None,
-                });
-            }
-
-            let Ok(workspace_guard) = state.workspace.lock() else {
-                return blocked(unavailable("Workspace state unavailable"));
-            };
-            let Some(selected) = workspace_guard
-                .as_ref()
-                .filter(|selected| active.matches_workspace(Some(selected)))
-            else {
-                return blocked(unavailable(
-                    "Workspace changed before Brain analysis started",
-                ));
-            };
-
-            if !is_manual {
-                let stored = store.load().unwrap_or_default();
-                if let Err(rejection) = evaluate_workspace_background_guardrails(
-                    &stored,
-                    git_head.as_deref(),
-                    &bundle.version,
-                ) {
-                    return match rejection {
-                        BackgroundGuardrailRejection::Unchanged(reason) => (
-                            unavailable(reason),
-                            BackgroundTriggerOutcome::UpToDate {
-                                git_head,
-                                bundle_version: bundle.version,
-                            },
-                        ),
-                        BackgroundGuardrailRejection::Cooldown(reason) => {
-                            blocked(unavailable(reason))
-                        }
-                    };
-                }
-
-                match BackgroundUsageStore::open(&runtime_root)
-                    .try_reserve_background_run(&today_utc, DEFAULT_MAX_BACKGROUND_RUNS_PER_DAY)
-                {
-                    Ok(true) => {}
-                    Ok(false) => {
-                        return blocked(unavailable(
-                            "Daily background Brain analysis limit reached",
-                        ));
-                    }
-                    Err(error) => {
-                        return blocked(unavailable(format!(
-                            "Background usage budget unavailable: {error}"
-                        )));
-                    }
-                }
-            }
-
-            // Even an attempt that completes before a preview's final check
-            // invalidates the captured generation. No preview waits on this lock.
-            registry.preview_generation = registry.preview_generation.saturating_add(1);
-            if let Err(error) = store.save_run(run_record) {
-                if !is_manual {
-                    let _ = BackgroundUsageStore::open(&runtime_root)
-                        .release_background_run(&today_utc);
-                }
-                return blocked(unavailable(format!(
-                    "Failed to persist Brain analysis run: {error}"
-                )));
-            }
-
-            registry
-                .active
-                .insert(workspace.workspace_key.clone(), active.clone());
-            registry.in_flight.push(active.clone());
-            selected.lease.clone()
+        let lease = match self.register_admitted_run(
+            &state,
+            &runtime_root,
+            &workspace,
+            &active,
+            run_record,
+            is_manual,
+            &git_head,
+            &bundle.version,
+            &today_utc,
+        ) {
+            Ok(lease) => lease,
+            Err(rejection) => return *rejection,
         };
         // Construct before submission so dropping an unpolled task unregisters it.
         // Guard drop must run outside the workspace and registry locks.
@@ -1736,6 +1828,142 @@ async fn run_brain_analysis_task(
     .await;
 }
 
+fn extract_profile_output(profile: NativeProfile, raw_stdout: &str) -> Result<String, String> {
+    match profile {
+        NativeProfile::Codex => extract_codex_output(raw_stdout),
+        NativeProfile::Claude => extract_claude_output(raw_stdout),
+        NativeProfile::Ollama => Err(UNSUPPORTED_PROVIDER_REASON.into()),
+    }
+}
+
+fn finalize_locked_publication<F>(state: &AppState, active: &ActiveRun, publish: F) -> bool
+where
+    F: FnOnce() -> Result<(), String>,
+{
+    let mut control = active
+        .control
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if control.cancelled || control.finalized {
+        return false;
+    }
+    let Ok(workspace_guard) = state.workspace.lock() else {
+        control.finalized = true;
+        return false;
+    };
+    if !active.matches_workspace(workspace_guard.as_ref()) {
+        control.finalized = true;
+        return false;
+    }
+    match publish() {
+        Ok(()) => {
+            control.finalized = true;
+            true
+        }
+        Err(error) => {
+            persist_failed_run_locked(active, &mut control, workspace_guard.as_ref(), error);
+            false
+        }
+    }
+}
+
+fn admit_and_notify_publication<F>(
+    state: &AppState,
+    active: &ActiveRun,
+    executable: &ResolvedCliExecutable,
+    privacy_revalidation: Option<(&TaskmasterAdmissionReceipt, &Path)>,
+    publish: F,
+) where
+    F: FnOnce() -> bool,
+{
+    let published = if let Some((receipt, runtime_root)) = privacy_revalidation {
+        let runtime = state.brain_analysis.open_runtime(runtime_root);
+        match receipt.admit_publication(state, &runtime, publish) {
+            Ok(published) => published,
+            Err(reason) => {
+                persist_blocked_run(state, active, reason.code());
+                return;
+            }
+        }
+    } else {
+        if !executable.is_current() {
+            persist_failed_run(
+                state,
+                active,
+                "Registered Codex CLI selection changed during Brain analysis".into(),
+            );
+            return;
+        }
+        publish()
+    };
+
+    if published {
+        state.updates.recommendations_changed();
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finalize_focused_brain_analysis(
+    state: &AppState,
+    active: &ActiveRun,
+    workspace: &WorkspaceCapture,
+    executable: &ResolvedCliExecutable,
+    privacy_revalidation: Option<(&TaskmasterAdmissionReceipt, &Path)>,
+    rubric: &ReadinessRubric,
+    git_head: Option<String>,
+    focus: &FocusTarget,
+    raw_json: &str,
+) {
+    let focused_output = match validate_focused_output(raw_json, rubric, &focus.concept_id) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            persist_failed_run(
+                state,
+                active,
+                format!("Invalid focused Brain analysis output: {error}"),
+            );
+            return;
+        }
+    };
+
+    admit_and_notify_publication(state, active, executable, privacy_revalidation, move || {
+        finalize_locked_publication(state, active, move || {
+            let (published_recommendation_ids, outcome_note) = match focused_output.recommendation {
+                Some(rec) => {
+                    let ids = super::publish_focused_brain_analysis_recommendation(
+                        &workspace.recommendation_store,
+                        &workspace.workspace_id,
+                        &focus.snapshot_id,
+                        git_head.as_deref(),
+                        &rec,
+                    )
+                    .map_err(|error| format!("Failed to publish Brain recommendation: {error}"))?;
+                    let note = if ids.is_empty() {
+                        "An active or completed recommendation already covers this finding.".into()
+                    } else {
+                        focused_output.summary
+                    };
+                    (ids, Some(note))
+                }
+                None => (Vec::new(), Some(focused_output.summary)),
+            };
+            let completed_run = BrainAnalysisRunRecord {
+                state: BrainAnalysisRunState::Succeeded,
+                completed_at: Some(now_iso()),
+                error: None,
+                blocked_reason: None,
+                snapshot_id: None,
+                outcome_note,
+                published_recommendation_ids,
+                ..active.run.clone()
+            };
+            BrainAnalysisStore::open(&active.metadata_root)
+                .save_run(completed_run)
+                .map_err(|error| format!("Failed to save focused Brain run: {error}"))
+        })
+    });
+}
+
 #[allow(clippy::too_many_arguments)]
 fn finalize_completed_brain_analysis(
     state: &AppState,
@@ -1751,12 +1979,7 @@ fn finalize_completed_brain_analysis(
     focus_target: Option<&FocusTarget>,
     raw_stdout: &str,
 ) {
-    let raw_json = match config.profile {
-        NativeProfile::Codex => extract_codex_output(raw_stdout),
-        NativeProfile::Claude => extract_claude_output(raw_stdout),
-        NativeProfile::Ollama => Err(UNSUPPORTED_PROVIDER_REASON.into()),
-    };
-    let raw_json = match raw_json {
+    let raw_json = match extract_profile_output(config.profile, raw_stdout) {
         Ok(json) => json,
         Err(error) => {
             persist_failed_run(state, active, error);
@@ -1765,111 +1988,17 @@ fn finalize_completed_brain_analysis(
     };
 
     if let Some(focus) = focus_target {
-        let focused_output = match validate_focused_output(&raw_json, rubric, &focus.concept_id) {
-            Ok(parsed) => parsed,
-            Err(error) => {
-                persist_failed_run(
-                    state,
-                    active,
-                    format!("Invalid focused Brain analysis output: {error}"),
-                );
-                return;
-            }
-        };
-
-        let publish_focused = move || -> bool {
-            let mut control = active
-                .control
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if control.cancelled || control.finalized {
-                return false;
-            }
-            let Ok(workspace_guard) = state.workspace.lock() else {
-                control.finalized = true;
-                return false;
-            };
-            if !active.matches_workspace(workspace_guard.as_ref()) {
-                control.finalized = true;
-                return false;
-            }
-
-            let publish_result = match focused_output.recommendation {
-                Some(rec) => super::publish_focused_brain_analysis_recommendation(
-                    &workspace.recommendation_store,
-                    &workspace.workspace_id,
-                    &focus.snapshot_id,
-                    git_head.as_deref(),
-                    &rec,
-                )
-                .map(|ids| {
-                    let note = if ids.is_empty() {
-                        Some(
-                            "An active or completed recommendation already covers this finding."
-                                .into(),
-                        )
-                    } else {
-                        Some(focused_output.summary)
-                    };
-                    (ids, note)
-                }),
-                None => Ok((Vec::new(), Some(focused_output.summary))),
-            };
-
-            let completion_error = match publish_result {
-                Ok((published_recommendation_ids, outcome_note)) => {
-                    let completed_run = BrainAnalysisRunRecord {
-                        state: BrainAnalysisRunState::Succeeded,
-                        completed_at: Some(now_iso()),
-                        error: None,
-                        blocked_reason: None,
-                        snapshot_id: None,
-                        outcome_note,
-                        published_recommendation_ids,
-                        ..active.run.clone()
-                    };
-                    match BrainAnalysisStore::open(&active.metadata_root).save_run(completed_run) {
-                        Ok(()) => {
-                            control.finalized = true;
-                            None
-                        }
-                        Err(error) => Some(format!("Failed to save focused Brain run: {error}")),
-                    }
-                }
-                Err(error) => Some(format!("Failed to publish Brain recommendation: {error}")),
-            };
-            if let Some(error) = completion_error {
-                persist_failed_run_locked(active, &mut control, workspace_guard.as_ref(), error);
-                false
-            } else {
-                true
-            }
-        };
-
-        let published = if let Some((receipt, runtime_root)) = privacy_revalidation {
-            let runtime = state.brain_analysis.open_runtime(runtime_root);
-            match receipt.admit_publication(state, &runtime, publish_focused) {
-                Ok(published) => published,
-                Err(reason) => {
-                    persist_blocked_run(state, active, reason.code());
-                    return;
-                }
-            }
-        } else {
-            if !executable.is_current() {
-                persist_failed_run(
-                    state,
-                    active,
-                    "Registered Codex CLI selection changed during Brain analysis".into(),
-                );
-                return;
-            }
-            publish_focused()
-        };
-
-        if published {
-            state.updates.recommendations_changed();
-        }
+        finalize_focused_brain_analysis(
+            state,
+            active,
+            workspace,
+            executable,
+            privacy_revalidation,
+            rubric,
+            git_head,
+            focus,
+            &raw_json,
+        );
         return;
     }
 
@@ -1886,99 +2015,46 @@ fn finalize_completed_brain_analysis(
     };
 
     let snapshot_id = format!("brain-snapshot-{}", uuid::Uuid::new_v4());
-    let publish_snapshot_and_recommendations = move || -> bool {
-        let mut control = active
-            .control
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if control.cancelled || control.finalized {
-            return false;
-        }
-        let Ok(workspace_guard) = state.workspace.lock() else {
-            control.finalized = true;
-            return false;
-        };
-        if !active.matches_workspace(workspace_guard.as_ref()) {
-            control.finalized = true;
-            return false;
-        }
-        let completion_error = match super::publish_brain_analysis_recommendations(
-            &workspace.recommendation_store,
-            &workspace.workspace_id,
-            &snapshot_id,
-            git_head.as_deref(),
-            is_manual,
-            &output.recommendations,
-        ) {
-            Ok(recommendation_ids) => {
-                let completed_at = now_iso();
-                let snapshot = BrainAnalysisSnapshot {
-                    id: snapshot_id.clone(),
-                    started_at: active.run.started_at.clone(),
-                    completed_at: completed_at.clone(),
-                    provider: config.profile.id().to_string(),
-                    model: config.model.clone(),
-                    reasoning_effort: config.reasoning_effort.clone(),
-                    git_head,
-                    bundle_version: bundle.version.clone(),
-                    summary: output.summary,
-                    concepts: output.concepts,
-                    coverage,
-                    overall_score,
-                    recommendation_ids,
-                };
-                let completed_run = BrainAnalysisRunRecord {
-                    state: BrainAnalysisRunState::Succeeded,
-                    completed_at: Some(completed_at),
-                    error: None,
-                    blocked_reason: None,
-                    snapshot_id: Some(snapshot_id),
-                    ..active.run.clone()
-                };
-                match BrainAnalysisStore::open(&active.metadata_root)
-                    .record_completed_run(completed_run, snapshot)
-                {
-                    Ok(()) => {
-                        control.finalized = true;
-                        None
-                    }
-                    Err(error) => Some(format!("Failed to save Brain analysis snapshot: {error}")),
-                }
-            }
-            Err(error) => Some(format!("Failed to publish Brain recommendations: {error}")),
-        };
-        if let Some(error) = completion_error {
-            persist_failed_run_locked(active, &mut control, workspace_guard.as_ref(), error);
-            false
-        } else {
-            true
-        }
-    };
-
-    let published = if let Some((receipt, runtime_root)) = privacy_revalidation {
-        let runtime = state.brain_analysis.open_runtime(runtime_root);
-        match receipt.admit_publication(state, &runtime, publish_snapshot_and_recommendations) {
-            Ok(published) => published,
-            Err(reason) => {
-                persist_blocked_run(state, active, reason.code());
-                return;
-            }
-        }
-    } else {
-        if !executable.is_current() {
-            persist_failed_run(
-                state,
-                active,
-                "Registered Codex CLI selection changed during Brain analysis".into(),
-            );
-            return;
-        }
-        publish_snapshot_and_recommendations()
-    };
-
-    if published {
-        state.updates.recommendations_changed();
-    }
+    admit_and_notify_publication(state, active, executable, privacy_revalidation, move || {
+        finalize_locked_publication(state, active, move || {
+            let recommendation_ids = super::publish_brain_analysis_recommendations(
+                &workspace.recommendation_store,
+                &workspace.workspace_id,
+                &snapshot_id,
+                git_head.as_deref(),
+                is_manual,
+                &output.recommendations,
+            )
+            .map_err(|error| format!("Failed to publish Brain recommendations: {error}"))?;
+            let completed_at = now_iso();
+            let snapshot = BrainAnalysisSnapshot {
+                id: snapshot_id.clone(),
+                started_at: active.run.started_at.clone(),
+                completed_at: completed_at.clone(),
+                provider: config.profile.id().to_string(),
+                model: config.model.clone(),
+                reasoning_effort: config.reasoning_effort.clone(),
+                git_head,
+                bundle_version: bundle.version.clone(),
+                summary: output.summary,
+                concepts: output.concepts,
+                coverage,
+                overall_score,
+                recommendation_ids,
+            };
+            let completed_run = BrainAnalysisRunRecord {
+                state: BrainAnalysisRunState::Succeeded,
+                completed_at: Some(completed_at),
+                error: None,
+                blocked_reason: None,
+                snapshot_id: Some(snapshot_id),
+                ..active.run.clone()
+            };
+            BrainAnalysisStore::open(&active.metadata_root)
+                .record_completed_run(completed_run, snapshot)
+                .map_err(|error| format!("Failed to save Brain analysis snapshot: {error}"))
+        })
+    });
 }
 
 fn persist_blocked_run(state: &AppState, active: &ActiveRun, blocked_reason: &str) {
@@ -2067,6 +2143,380 @@ enum CliOutcome {
     Failed(String),
 }
 
+#[cfg(all(test, unix))]
+fn observe_test_spawn_outcome(
+    handle: &tokio::runtime::Handle,
+    after: TestSpawnPause<Result<Option<u32>, TaskmasterPrivacyBlockReason>>,
+    cleaned: tokio::sync::oneshot::Sender<std::io::Result<()>>,
+    mut outcome: Result<std::io::Result<tokio::process::Child>, TaskmasterPrivacyBlockReason>,
+) -> Result<std::io::Result<tokio::process::Child>, TaskmasterPrivacyBlockReason> {
+    let observed = outcome
+        .as_ref()
+        .map_err(|reason| *reason)
+        .map(|result| result.as_ref().ok().and_then(tokio::process::Child::id));
+    after.pause(observed);
+    // Keep the exact fixture child available for emergency cleanup even
+    // after its real waiter has been aborted.
+    let cleanup = match &mut outcome {
+        Ok(Ok(child)) => handle.block_on(async {
+            if child.try_wait()?.is_some() {
+                return Err(std::io::Error::other(
+                    "fixture child exited before the handoff witness released it",
+                ));
+            }
+            child.start_kill()?;
+            tokio::time::timeout(Duration::from_secs(5), child.wait())
+                .await
+                .map_err(std::io::Error::other)??;
+            Ok(())
+        }),
+        _ => Ok(()),
+    };
+    let _ = cleaned.send(cleanup);
+    outcome
+}
+
+async fn spawn_cli_child_with_privacy(
+    mut command: tokio::process::Command,
+    active: &ActiveRun,
+    ctx: PrivacySpawnContext,
+) -> Result<tokio::process::Child, CliOutcome> {
+    if active.is_cancelled() {
+        return Err(CliOutcome::Cancelled);
+    }
+    let handle = tokio::runtime::Handle::current();
+    #[cfg(all(test, unix))]
+    let spawn_observer = ctx
+        .state
+        .brain_analysis
+        .test_spawn_observer
+        .lock()
+        .unwrap()
+        .take();
+    let spawn_attempt = tokio::task::spawn_blocking(move || {
+        let _enter = handle.enter();
+        #[cfg(all(test, unix))]
+        let spawn_observer = spawn_observer.map(|observer| {
+            observer.before.pause(());
+            (observer.after, observer.cleaned)
+        });
+        let runtime = ctx.state.brain_analysis.open_runtime(&ctx.runtime_root);
+        let outcome = ctx
+            .receipt
+            .check_route_executable_current(&ctx.state, &runtime)
+            .and_then(|()| {
+                ctx.receipt
+                    .admit_process_spawn(&ctx.state, &runtime, || command.spawn())
+            });
+        #[cfg(all(test, unix))]
+        if let Some((after, cleaned)) = spawn_observer {
+            return observe_test_spawn_outcome(&handle, after, cleaned, outcome);
+        }
+        outcome
+    })
+    .await;
+    match spawn_attempt {
+        Ok(Ok(Ok(child))) => Ok(child),
+        Ok(Ok(Err(error))) => Err(CliOutcome::Failed(format!(
+            "Failed to start Brain analysis CLI: {error}"
+        ))),
+        Ok(Err(reason)) => Err(CliOutcome::BlockedPrivacy(reason)),
+        Err(_) => Err(CliOutcome::BlockedPrivacy(
+            TaskmasterPrivacyBlockReason::AuthorityUnavailable,
+        )),
+    }
+}
+
+async fn spawn_cli_child(
+    mut command: tokio::process::Command,
+    active: &ActiveRun,
+    privacy_spawn: Option<PrivacySpawnContext>,
+) -> Result<tokio::process::Child, CliOutcome> {
+    if let Some(ctx) = privacy_spawn {
+        spawn_cli_child_with_privacy(command, active, ctx).await
+    } else {
+        command.spawn().map_err(|error| {
+            CliOutcome::Failed(format!("Failed to start Brain analysis CLI: {error}"))
+        })
+    }
+}
+
+#[cfg(windows)]
+enum WindowsAttachOutcome {
+    Attached,
+    Cancelled,
+    Failed(String),
+}
+
+#[cfg(windows)]
+fn attach_child_to_job_and_resume(
+    raw_handle: std::os::windows::io::RawHandle,
+    process_id: u32,
+    process_job: &Arc<crate::process_job::ProcessJob>,
+    #[cfg(target_arch = "x86_64")] executable: &ResolvedCliExecutable,
+    active: &ActiveRun,
+) -> WindowsAttachOutcome {
+    let mut cancelled_during_spawn = false;
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let mut custody_failure: Option<String> = None;
+    let attach_result = process_job.attach_and_resume_raw(raw_handle, process_id, || {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if let Some(binding) = executable.registered_codex.as_ref() {
+            // SAFETY: `child` owns `raw_handle` and remains alive and suspended
+            // with query access until `attach_and_resume_raw` resumes it.
+            if let Err(error) = unsafe { binding.verify_child_handle(raw_handle) } {
+                custody_failure = Some(format!(
+                    "Registered Codex CLI verification failed before launch: {error}"
+                ));
+                return Err(error);
+            }
+        }
+        let mut control = active
+            .control
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if control.cancelled {
+            cancelled_during_spawn = true;
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "Brain analysis cancelled during launch",
+            ));
+        }
+        control.child_pid = Some(process_id);
+        control.process_job = Some(process_job.clone());
+        Ok(())
+    });
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    let custody_failure: Option<String> = None;
+
+    if cancelled_during_spawn {
+        WindowsAttachOutcome::Cancelled
+    } else if let Some(message) = custody_failure {
+        WindowsAttachOutcome::Failed(message)
+    } else if let Err(error) = attach_result {
+        if let Ok(mut control) = active.control.lock() {
+            control.child_pid = None;
+            control.process_job = None;
+        }
+        WindowsAttachOutcome::Failed(format!(
+            "Failed to attach Brain analysis CLI to Windows process job: {error}"
+        ))
+    } else {
+        WindowsAttachOutcome::Attached
+    }
+}
+
+#[cfg(windows)]
+async fn attach_spawned_child(
+    child: &mut tokio::process::Child,
+    pid: Option<u32>,
+    process_job: &Arc<crate::process_job::ProcessJob>,
+    #[cfg(target_arch = "x86_64")] executable: &ResolvedCliExecutable,
+    active: &ActiveRun,
+) -> Result<(), CliOutcome> {
+    let attach_outcome = match (child.raw_handle(), pid) {
+        (None, _) => WindowsAttachOutcome::Failed(
+            "Brain analysis CLI process handle unavailable before job attachment".into(),
+        ),
+        (_, None) => WindowsAttachOutcome::Failed(
+            "Brain analysis CLI process ID unavailable before job attachment".into(),
+        ),
+        (Some(raw_handle), Some(process_id)) => attach_child_to_job_and_resume(
+            raw_handle,
+            process_id,
+            process_job,
+            #[cfg(target_arch = "x86_64")]
+            executable,
+            active,
+        ),
+    };
+    match attach_outcome {
+        WindowsAttachOutcome::Attached => Ok(()),
+        WindowsAttachOutcome::Cancelled => {
+            kill_and_reap_child(child, pid, Some(process_job.as_ref())).await;
+            Err(CliOutcome::Cancelled)
+        }
+        WindowsAttachOutcome::Failed(message) => {
+            kill_and_reap_child(child, pid, Some(process_job.as_ref())).await;
+            Err(CliOutcome::Failed(message))
+        }
+    }
+}
+
+#[cfg(not(windows))]
+async fn attach_spawned_child(
+    child: &mut tokio::process::Child,
+    pid: Option<u32>,
+    active: &ActiveRun,
+) -> Result<(), CliOutcome> {
+    let cancelled_during_spawn = {
+        let mut control = active
+            .control
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if control.cancelled {
+            true
+        } else {
+            control.child_pid = pid;
+            false
+        }
+    };
+    if cancelled_during_spawn {
+        kill_and_reap_child(child, pid).await;
+        return Err(CliOutcome::Cancelled);
+    }
+    Ok(())
+}
+
+async fn drain_stdout_task(
+    stdout_task: &mut Option<tokio::task::JoinHandle<Result<Vec<u8>, String>>>,
+) -> Result<String, String> {
+    let Some(handle) = stdout_task.as_mut() else {
+        return Ok(String::new());
+    };
+    let result = handle.await;
+    *stdout_task = None;
+    match result {
+        Ok(Ok(bytes)) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
+        Ok(Err(error)) => Err(error),
+        Err(_) => Err("Failed to read CLI stdout".into()),
+    }
+}
+
+async fn drain_stderr_task(
+    stderr_task: &mut Option<tokio::task::JoinHandle<Result<Vec<u8>, String>>>,
+) -> String {
+    let Some(handle) = stderr_task.as_mut() else {
+        return String::new();
+    };
+    let result = handle.await;
+    *stderr_task = None;
+    match result {
+        Ok(Ok(bytes)) => String::from_utf8_lossy(&bytes).into_owned(),
+        Ok(Err(_)) | Err(_) => String::new(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn cleanup_aborted_cli_child(
+    child: &mut tokio::process::Child,
+    pid: Option<u32>,
+    #[cfg(windows)] process_job: Option<&crate::process_job::ProcessJob>,
+    active: &ActiveRun,
+    stdin_task: Option<tokio::task::JoinHandle<()>>,
+    stdout_task: Option<tokio::task::JoinHandle<Result<Vec<u8>, String>>>,
+    stderr_task: Option<tokio::task::JoinHandle<Result<Vec<u8>, String>>>,
+) {
+    kill_and_reap_child(
+        child,
+        pid,
+        #[cfg(windows)]
+        process_job,
+    )
+    .await;
+    clear_active_process_ownership(active);
+    abort_cli_stream_tasks(stdin_task, stdout_task, stderr_task).await;
+}
+
+async fn wait_for_cli_child(
+    mut child: tokio::process::Child,
+    pid: Option<u32>,
+    #[cfg(windows)] process_job: Option<&crate::process_job::ProcessJob>,
+    prompt: String,
+    active: &ActiveRun,
+    timeout: Duration,
+) -> CliOutcome {
+    let mut stdin_task = child.stdin.take().map(|mut stdin| {
+        tokio::spawn(async move {
+            let _ = stdin.write_all(prompt.as_bytes()).await;
+            let _ = stdin.shutdown().await;
+        })
+    });
+    let mut stdout_task = child
+        .stdout
+        .take()
+        .map(|stdout| tokio::spawn(read_bounded_stream(stdout, MAX_CLI_STDOUT_BYTES)));
+    let mut stderr_task = child
+        .stderr
+        .take()
+        .map(|stderr| tokio::spawn(read_bounded_stream(stderr, MAX_CLI_STDERR_BYTES)));
+
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut cancel_rx = active.subscribe_cancel();
+    let outcome = {
+        let wait_and_drain = async {
+            let status = child
+                .wait()
+                .await
+                .map_err(|error| format!("Failed waiting for Brain analysis CLI: {error}"))?;
+            if let Some(handle) = stdin_task.as_mut() {
+                let _ = handle.await;
+                stdin_task = None;
+            }
+            let stdout = drain_stdout_task(&mut stdout_task).await?;
+            let stderr = drain_stderr_task(&mut stderr_task).await;
+            Ok((status, stdout, stderr))
+        };
+
+        tokio::select! {
+            result = wait_and_drain => Ok(result),
+            _ = cancel_rx.wait_for(|&cancelled| cancelled) => Err(true),
+            _ = tokio::time::sleep_until(deadline) => Err(false),
+        }
+    };
+
+    match outcome {
+        Err(is_cancel) => {
+            cleanup_aborted_cli_child(
+                &mut child,
+                pid,
+                #[cfg(windows)]
+                process_job,
+                active,
+                stdin_task,
+                stdout_task,
+                stderr_task,
+            )
+            .await;
+            if is_cancel || active.is_cancelled() {
+                CliOutcome::Cancelled
+            } else {
+                CliOutcome::TimedOut
+            }
+        }
+        Ok(Err(error)) => {
+            cleanup_aborted_cli_child(
+                &mut child,
+                pid,
+                #[cfg(windows)]
+                process_job,
+                active,
+                stdin_task,
+                stdout_task,
+                stderr_task,
+            )
+            .await;
+            if active.is_cancelled() {
+                CliOutcome::Cancelled
+            } else {
+                CliOutcome::Failed(error)
+            }
+        }
+        Ok(Ok((status, stdout, stderr))) => {
+            let cancelled = clear_active_process_ownership(active);
+            if cancelled {
+                CliOutcome::Cancelled
+            } else {
+                CliOutcome::Completed {
+                    exit_code: status.code(),
+                    stdout,
+                    stderr,
+                }
+            }
+        }
+    }
+}
+
 async fn execute_cli_invocation(
     prepared: PreparedCliInvocation,
     executable: &ResolvedCliExecutable,
@@ -2110,293 +2560,40 @@ async fn execute_cli_invocation(
         }
     };
 
-    let mut child = if let Some(ctx) = privacy_spawn {
-        let handle = tokio::runtime::Handle::current();
-        let active_cancelled = active.is_cancelled();
-        if active_cancelled {
-            return CliOutcome::Cancelled;
-        }
-        #[cfg(all(test, unix))]
-        let spawn_observer = ctx
-            .state
-            .brain_analysis
-            .test_spawn_observer
-            .lock()
-            .unwrap()
-            .take();
-        let spawn_attempt = tokio::task::spawn_blocking(move || {
-            let _enter = handle.enter();
-            #[cfg(all(test, unix))]
-            let spawn_observer = spawn_observer.map(|observer| {
-                observer.before.pause(());
-                (observer.after, observer.cleaned)
-            });
-            let runtime = ctx.state.brain_analysis.open_runtime(&ctx.runtime_root);
-            let outcome = ctx
-                .receipt
-                .check_route_executable_current(&ctx.state, &runtime)
-                .and_then(|()| {
-                    ctx.receipt
-                        .admit_process_spawn(&ctx.state, &runtime, || command.spawn())
-                });
-            #[cfg(all(test, unix))]
-            if let Some((after, cleaned)) = spawn_observer {
-                let mut outcome = outcome;
-                let observed = outcome
-                    .as_ref()
-                    .map_err(|reason| *reason)
-                    .map(|result| result.as_ref().ok().and_then(tokio::process::Child::id));
-                after.pause(observed);
-                // Keep the exact fixture child available for emergency cleanup even
-                // after its real waiter has been aborted.
-                let cleanup = match &mut outcome {
-                    Ok(Ok(child)) => handle.block_on(async {
-                        if child.try_wait()?.is_some() {
-                            return Err(std::io::Error::other(
-                                "fixture child exited before the handoff witness released it",
-                            ));
-                        }
-                        child.start_kill()?;
-                        tokio::time::timeout(Duration::from_secs(5), child.wait())
-                            .await
-                            .map_err(std::io::Error::other)??;
-                        Ok(())
-                    }),
-                    _ => Ok(()),
-                };
-                let _ = cleaned.send(cleanup);
-                return outcome;
-            }
-            outcome
-        })
-        .await;
-        match spawn_attempt {
-            Ok(Ok(Ok(child))) => child,
-            Ok(Ok(Err(error))) => {
-                return CliOutcome::Failed(format!("Failed to start Brain analysis CLI: {error}"));
-            }
-            Ok(Err(reason)) => {
-                return CliOutcome::BlockedPrivacy(reason);
-            }
-            Err(_) => {
-                return CliOutcome::BlockedPrivacy(
-                    TaskmasterPrivacyBlockReason::AuthorityUnavailable,
-                );
-            }
-        }
-    } else {
-        match command.spawn() {
-            Ok(child) => child,
-            Err(error) => {
-                return CliOutcome::Failed(format!("Failed to start Brain analysis CLI: {error}"));
-            }
-        }
+    let mut child = match spawn_cli_child(command, active, privacy_spawn).await {
+        Ok(child) => child,
+        Err(outcome) => return outcome,
     };
 
     let pid = child.id();
     #[cfg(windows)]
+    if let Err(outcome) = attach_spawned_child(
+        &mut child,
+        pid,
+        &process_job,
+        #[cfg(target_arch = "x86_64")]
+        executable,
+        active,
+    )
+    .await
     {
-        enum AttachOutcome {
-            Attached,
-            Cancelled,
-            Failed(String),
-        }
-        let attach_outcome = match (child.raw_handle(), pid) {
-            (None, _) => AttachOutcome::Failed(
-                "Brain analysis CLI process handle unavailable before job attachment".into(),
-            ),
-            (_, None) => AttachOutcome::Failed(
-                "Brain analysis CLI process ID unavailable before job attachment".into(),
-            ),
-            (Some(raw_handle), Some(process_id)) => {
-                let mut cancelled_during_spawn = false;
-                #[cfg(all(windows, target_arch = "x86_64"))]
-                let mut custody_failure: Option<String> = None;
-                let attach_result =
-                    process_job.attach_and_resume_raw(raw_handle, process_id, || {
-                        #[cfg(all(windows, target_arch = "x86_64"))]
-                        if let Some(binding) = executable.registered_codex.as_ref() {
-                            // SAFETY: `child` owns `raw_handle` and remains alive and suspended
-                            // with query access until `attach_and_resume_raw` resumes it.
-                            if let Err(error) = unsafe { binding.verify_child_handle(raw_handle) } {
-                                custody_failure = Some(format!(
-                                    "Registered Codex CLI verification failed before launch: {error}"
-                                ));
-                                return Err(error);
-                            }
-                        }
-                        let mut control = active
-                            .control
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner());
-                        if control.cancelled {
-                            cancelled_during_spawn = true;
-                            return Err(std::io::Error::new(
-                                std::io::ErrorKind::Interrupted,
-                                "Brain analysis cancelled during launch",
-                            ));
-                        }
-                        control.child_pid = pid;
-                        control.process_job = Some(process_job.clone());
-                        Ok(())
-                    });
-                #[cfg(not(all(windows, target_arch = "x86_64")))]
-                let custody_failure: Option<String> = None;
-                if cancelled_during_spawn {
-                    AttachOutcome::Cancelled
-                } else if let Some(message) = custody_failure {
-                    AttachOutcome::Failed(message)
-                } else if let Err(error) = attach_result {
-                    if let Ok(mut control) = active.control.lock() {
-                        control.child_pid = None;
-                        control.process_job = None;
-                    }
-                    AttachOutcome::Failed(format!(
-                        "Failed to attach Brain analysis CLI to Windows process job: {error}"
-                    ))
-                } else {
-                    AttachOutcome::Attached
-                }
-            }
-        };
-        match attach_outcome {
-            AttachOutcome::Attached => {}
-            AttachOutcome::Cancelled => {
-                kill_and_reap_child(&mut child, pid, Some(process_job.as_ref())).await;
-                return CliOutcome::Cancelled;
-            }
-            AttachOutcome::Failed(message) => {
-                kill_and_reap_child(&mut child, pid, Some(process_job.as_ref())).await;
-                return CliOutcome::Failed(message);
-            }
-        }
+        return outcome;
     }
     #[cfg(not(windows))]
-    {
-        let cancelled_during_spawn = {
-            let mut control = active
-                .control
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if control.cancelled {
-                true
-            } else {
-                control.child_pid = pid;
-                false
-            }
-        };
-        if cancelled_during_spawn {
-            kill_and_reap_child(&mut child, pid).await;
-            return CliOutcome::Cancelled;
-        }
+    if let Err(outcome) = attach_spawned_child(&mut child, pid, active).await {
+        return outcome;
     }
 
-    let mut stdin_task = child.stdin.take().map(|mut stdin| {
-        tokio::spawn(async move {
-            let _ = stdin.write_all(prompt.as_bytes()).await;
-            let _ = stdin.shutdown().await;
-        })
-    });
-    let mut stdout_task = child
-        .stdout
-        .take()
-        .map(|stdout| tokio::spawn(read_bounded_stream(stdout, MAX_CLI_STDOUT_BYTES)));
-    let mut stderr_task = child
-        .stderr
-        .take()
-        .map(|stderr| tokio::spawn(read_bounded_stream(stderr, MAX_CLI_STDERR_BYTES)));
-
-    let deadline = tokio::time::Instant::now() + timeout;
-    let mut cancel_rx = active.subscribe_cancel();
-    let outcome = {
-        let wait_and_drain = async {
-            let status = child
-                .wait()
-                .await
-                .map_err(|error| format!("Failed waiting for Brain analysis CLI: {error}"))?;
-            if let Some(handle) = stdin_task.as_mut() {
-                let _ = handle.await;
-                stdin_task = None;
-            }
-            let stdout = match stdout_task.as_mut() {
-                Some(handle) => {
-                    let result = handle.await;
-                    stdout_task = None;
-                    match result {
-                        Ok(Ok(bytes)) => String::from_utf8_lossy(&bytes).into_owned(),
-                        Ok(Err(error)) => return Err(error),
-                        Err(_) => return Err("Failed to read CLI stdout".into()),
-                    }
-                }
-                None => String::new(),
-            };
-            let stderr = match stderr_task.as_mut() {
-                Some(handle) => {
-                    let result = handle.await;
-                    stderr_task = None;
-                    match result {
-                        Ok(Ok(bytes)) => String::from_utf8_lossy(&bytes).into_owned(),
-                        Ok(Err(_)) | Err(_) => String::new(),
-                    }
-                }
-                None => String::new(),
-            };
-            Ok((status, stdout, stderr))
-        };
-
-        tokio::select! {
-            result = wait_and_drain => Ok(result),
-            _ = cancel_rx.wait_for(|&cancelled| cancelled) => Err(true),
-            _ = tokio::time::sleep_until(deadline) => Err(false),
-        }
-    };
-
-    match outcome {
-        Err(is_cancel) => {
-            kill_and_reap_child(
-                &mut child,
-                pid,
-                #[cfg(windows)]
-                Some(process_job.as_ref()),
-            )
-            .await;
-            clear_active_process_ownership(active);
-            abort_cli_stream_tasks(stdin_task, stdout_task, stderr_task).await;
-            if is_cancel || active.is_cancelled() {
-                CliOutcome::Cancelled
-            } else {
-                CliOutcome::TimedOut
-            }
-        }
-        Ok(Err(error)) => {
-            kill_and_reap_child(
-                &mut child,
-                pid,
-                #[cfg(windows)]
-                Some(process_job.as_ref()),
-            )
-            .await;
-            clear_active_process_ownership(active);
-            abort_cli_stream_tasks(stdin_task, stdout_task, stderr_task).await;
-            if active.is_cancelled() {
-                CliOutcome::Cancelled
-            } else {
-                CliOutcome::Failed(error)
-            }
-        }
-        Ok(Ok((status, stdout, stderr))) => {
-            let cancelled = clear_active_process_ownership(active);
-            if cancelled {
-                CliOutcome::Cancelled
-            } else {
-                CliOutcome::Completed {
-                    exit_code: status.code(),
-                    stdout,
-                    stderr,
-                }
-            }
-        }
-    }
+    wait_for_cli_child(
+        child,
+        pid,
+        #[cfg(windows)]
+        Some(process_job.as_ref()),
+        prompt,
+        active,
+        timeout,
+    )
+    .await
 }
 
 fn clear_active_process_ownership(active: &ActiveRun) -> bool {
@@ -2869,6 +3066,146 @@ fn page_priority(page: &KnowledgePage, rubric_pages: &HashSet<&str>) -> u8 {
     }
 }
 
+fn append_rubric_concept_line(out: &mut String, concept: &RubricConcept) {
+    use std::fmt::Write;
+    let _ = writeln!(
+        out,
+        "- `{}` (page: `{}`): 0={}, 1={}, 2={}, 3={}, 4={}",
+        concept.concept_id,
+        concept.page_id,
+        concept.levels.first().map(String::as_str).unwrap_or("0"),
+        concept.levels.get(1).map(String::as_str).unwrap_or("1"),
+        concept.levels.get(2).map(String::as_str).unwrap_or("2"),
+        concept.levels.get(3).map(String::as_str).unwrap_or("3"),
+        concept.levels.get(4).map(String::as_str).unwrap_or("4"),
+    );
+}
+
+fn append_knowledge_index(out: &mut String, pages: &[KnowledgePage]) {
+    use std::fmt::Write;
+    out.push_str("\n## Brain Knowledge Index\n");
+    for page in pages {
+        let _ = writeln!(
+            out,
+            "- `{}` | {} | type={}",
+            page.id, page.title, page.page_type
+        );
+    }
+}
+
+fn append_recent_observations(out: &mut String, observations: &[WorkflowObservation]) {
+    use std::fmt::Write;
+    if observations.is_empty() {
+        return;
+    }
+    out.push_str("\n## Recent Peon Workflow Observations (Optional Context)\n");
+    for obs in observations.iter().take(MAX_PROMPT_OBSERVATIONS) {
+        let desc: String = obs
+            .description
+            .chars()
+            .take(MAX_OBSERVATION_DESCRIPTION_CHARS)
+            .collect();
+        let evidence: String = obs
+            .evidence
+            .chars()
+            .take(MAX_OBSERVATION_EVIDENCE_CHARS)
+            .collect();
+        let _ = writeln!(
+            out,
+            "- [{} | {}] {} — {}",
+            obs.observed_at,
+            serde_json::to_string(&obs.kind).unwrap_or_default(),
+            desc.replace('\n', " "),
+            evidence.replace('\n', " ")
+        );
+    }
+}
+
+fn append_embedded_knowledge_pages(out: &mut String, pages: &[KnowledgePage]) {
+    use std::fmt::Write;
+    out.push_str("\n## Verified Brain Knowledge Pages\n");
+    for page in pages {
+        let _ = write!(
+            out,
+            "\n### `{}` — {} ({})\n{}\n",
+            page.id, page.title, page.page_type, page.content
+        );
+    }
+}
+
+fn append_prioritized_knowledge_pages(
+    out: &mut String,
+    bundle: &KnowledgeBundle,
+    rubric: &ReadinessRubric,
+    brain_dir: &Path,
+    focused_page_id: Option<&str>,
+) {
+    use std::fmt::Write;
+    let rubric_pages: HashSet<&str> = rubric.concepts.iter().map(|c| c.page_id.as_str()).collect();
+    let mut prioritized: Vec<&KnowledgePage> = bundle.pages.iter().collect();
+    prioritized.sort_by_key(|page| {
+        let focused_rank = u8::from(focused_page_id != Some(page.id.as_str()));
+        (
+            focused_rank,
+            page_priority(page, &rubric_pages),
+            page.id.as_str(),
+        )
+    });
+
+    let _ = write!(
+        out,
+        "\n## Verified Brain Knowledge Pages (Prioritized Within 150 KiB Budget)\n\
+         Additional Brain reference pages not embedded below are materialized read-only at `{}` as secondary reference.\n",
+        brain_dir.display()
+    );
+    let mut used_bytes = 0usize;
+    for page in prioritized {
+        let entry_bytes = page.content.len();
+        if used_bytes.saturating_add(entry_bytes) > EMBEDDED_BRAIN_PAGE_BUDGET_BYTES {
+            continue;
+        }
+        used_bytes = used_bytes.saturating_add(entry_bytes);
+        let _ = write!(
+            out,
+            "\n### `{}` — {} ({})\n{}\n",
+            page.id, page.title, page.page_type, page.content
+        );
+    }
+}
+
+fn append_knowledge_section(
+    out: &mut String,
+    profile: NativeProfile,
+    bundle: &KnowledgeBundle,
+    rubric: &ReadinessRubric,
+    materialized_brain_dir: Option<&Path>,
+    focused_page_id: Option<&str>,
+    include_index_for_claude: bool,
+) {
+    use std::fmt::Write;
+    let Some(brain_dir) = materialized_brain_dir else {
+        append_embedded_knowledge_pages(out, &bundle.pages);
+        return;
+    };
+    match profile {
+        NativeProfile::Claude => {
+            if include_index_for_claude {
+                append_knowledge_index(out, &bundle.pages);
+            }
+            let _ = write!(
+                out,
+                "\n## Verified Brain Knowledge Directory (Read-Only)\n\
+                 Full verified Brain reference Markdown files are mounted read-only at `{}`.\n\
+                 Use `Read` on any page ID from the Brain Knowledge Index above when you need deeper guidance.\n",
+                brain_dir.display()
+            );
+        }
+        NativeProfile::Codex | NativeProfile::Ollama => {
+            append_prioritized_knowledge_pages(out, bundle, rubric, brain_dir, focused_page_id);
+        }
+    }
+}
+
 fn build_prompt(
     profile: NativeProfile,
     bundle: &KnowledgeBundle,
@@ -2876,6 +3213,7 @@ fn build_prompt(
     observations: &[WorkflowObservation],
     materialized_brain_dir: Option<&Path>,
 ) -> String {
+    use std::fmt::Write;
     let mut out = String::with_capacity(16 * 1024);
     out.push_str(
         "You are performing a read-only agent-readiness Brain analysis of the repository in your current working directory.\n\
@@ -2888,108 +3226,35 @@ fn build_prompt(
          - Return ONLY valid JSON matching the required schema.\n\n",
     );
 
-    out.push_str(&format!(
+    let _ = write!(
+        out,
         "Output limits:\n\
          - Select at most {MAX_EVIDENCE_PATHS} evidencePaths per concept and recommendation, strongest first, with at most {MAX_EVIDENCE_PATH_BYTES} bytes per path.\n\
          - Top-level summary: {MAX_SUMMARY_CHARS} chars.\n\
          - Concept rationale: {MAX_RATIONALE_CHARS} chars; nextStep: {MAX_NEXT_STEP_CHARS} chars.\n\
          - Recommendation title: {MAX_TITLE_CHARS} chars; summary: {MAX_REC_SUMMARY_CHARS} chars; proposedImprovement: {MAX_PROPOSED_IMPROVEMENT_CHARS} chars; expectedBenefit: {MAX_EXPECTED_BENEFIT_CHARS} chars; verificationHint: {MAX_VERIFICATION_HINT_CHARS} chars.\n\n",
-    ));
+    );
 
-    out.push_str(&format!(
-        "## Brain Readiness Rubric (`{}` rev {}, bundle `{}`)\n",
+    let _ = writeln!(
+        out,
+        "## Brain Readiness Rubric (`{}` rev {}, bundle `{}`)",
         rubric.id, rubric.revision, bundle.version
-    ));
+    );
     for concept in &rubric.concepts {
-        out.push_str(&format!(
-            "- `{}` (page: `{}`): 0={}, 1={}, 2={}, 3={}, 4={}\n",
-            concept.concept_id,
-            concept.page_id,
-            concept.levels.first().map(String::as_str).unwrap_or("0"),
-            concept.levels.get(1).map(String::as_str).unwrap_or("1"),
-            concept.levels.get(2).map(String::as_str).unwrap_or("2"),
-            concept.levels.get(3).map(String::as_str).unwrap_or("3"),
-            concept.levels.get(4).map(String::as_str).unwrap_or("4"),
-        ));
+        append_rubric_concept_line(&mut out, concept);
     }
 
-    out.push_str("\n## Brain Knowledge Index\n");
-    for page in &bundle.pages {
-        out.push_str(&format!(
-            "- `{}` | {} | type={}\n",
-            page.id, page.title, page.page_type
-        ));
-    }
-
-    if !observations.is_empty() {
-        out.push_str("\n## Recent Peon Workflow Observations (Optional Context)\n");
-        for obs in observations.iter().take(MAX_PROMPT_OBSERVATIONS) {
-            let desc: String = obs
-                .description
-                .chars()
-                .take(MAX_OBSERVATION_DESCRIPTION_CHARS)
-                .collect();
-            let evidence: String = obs
-                .evidence
-                .chars()
-                .take(MAX_OBSERVATION_EVIDENCE_CHARS)
-                .collect();
-            out.push_str(&format!(
-                "- [{} | {}] {} — {}\n",
-                obs.observed_at,
-                serde_json::to_string(&obs.kind).unwrap_or_default(),
-                desc.replace('\n', " "),
-                evidence.replace('\n', " ")
-            ));
-        }
-    }
-
-    match materialized_brain_dir {
-        None => {
-            out.push_str("\n## Verified Brain Knowledge Pages\n");
-            for page in &bundle.pages {
-                out.push_str(&format!(
-                    "\n### `{}` — {} ({})\n{}\n",
-                    page.id, page.title, page.page_type, page.content
-                ));
-            }
-        }
-        Some(brain_dir) => match profile {
-            NativeProfile::Claude => {
-                out.push_str(&format!(
-                    "\n## Verified Brain Knowledge Directory (Read-Only)\n\
-                     Full verified Brain reference Markdown files are mounted read-only at `{}`.\n\
-                     Use `Read` on any page ID from the Brain Knowledge Index above when you need deeper guidance.\n",
-                    brain_dir.display()
-                ));
-            }
-            NativeProfile::Codex | NativeProfile::Ollama => {
-                let rubric_pages: HashSet<&str> =
-                    rubric.concepts.iter().map(|c| c.page_id.as_str()).collect();
-                let mut prioritized: Vec<&KnowledgePage> = bundle.pages.iter().collect();
-                prioritized
-                    .sort_by_key(|page| (page_priority(page, &rubric_pages), page.id.as_str()));
-
-                out.push_str(&format!(
-                    "\n## Verified Brain Knowledge Pages (Prioritized Within 150 KiB Budget)\n\
-                     Additional Brain reference pages not embedded below are materialized read-only at `{}` as secondary reference.\n",
-                    brain_dir.display()
-                ));
-                let mut used_bytes = 0usize;
-                for page in prioritized {
-                    let entry_bytes = page.content.len();
-                    if used_bytes.saturating_add(entry_bytes) > EMBEDDED_BRAIN_PAGE_BUDGET_BYTES {
-                        continue;
-                    }
-                    used_bytes = used_bytes.saturating_add(entry_bytes);
-                    out.push_str(&format!(
-                        "\n### `{}` — {} ({})\n{}\n",
-                        page.id, page.title, page.page_type, page.content
-                    ));
-                }
-            }
-        },
-    }
+    append_knowledge_index(&mut out, &bundle.pages);
+    append_recent_observations(&mut out, observations);
+    append_knowledge_section(
+        &mut out,
+        profile,
+        bundle,
+        rubric,
+        materialized_brain_dir,
+        None,
+        false,
+    );
 
     out
 }
@@ -3063,6 +3328,58 @@ fn resolve_focus_target(
     })
 }
 
+fn append_focused_finding_section(out: &mut String, focus: &FocusTarget) {
+    use std::fmt::Write;
+    let _ = writeln!(
+        out,
+        "## Focused Breakdown Finding (snapshot `{}`)",
+        focus.snapshot_id
+    );
+    let _ = writeln!(out, "- Concept ID: `{}`", focus.concept_id);
+    match focus.maturity {
+        Some(level) => {
+            let _ = writeln!(out, "- Saved maturity: {level} / 4");
+        }
+        None => out.push_str("- Saved maturity: Unassessed\n"),
+    }
+    let _ = writeln!(
+        out,
+        "- Saved rationale: {}",
+        focus.rationale.replace('\n', " ")
+    );
+    let _ = writeln!(
+        out,
+        "- Saved next step to investigate: {}",
+        focus.next_step.replace('\n', " ")
+    );
+    if !focus.evidence_paths.is_empty() {
+        let _ = writeln!(
+            out,
+            "- Saved evidence paths: {}",
+            focus.evidence_paths.join(", ")
+        );
+    }
+}
+
+fn append_existing_recommendations_section(
+    out: &mut String,
+    existing_recommendations: &[(String, String)],
+) {
+    use std::fmt::Write;
+    if existing_recommendations.is_empty() {
+        return;
+    }
+    out.push_str("\n## Existing Active Recommendations (Avoid Duplicates)\n");
+    for (title, summary) in existing_recommendations {
+        let _ = writeln!(
+            out,
+            "- {} — {}",
+            title.replace('\n', " "),
+            summary.replace('\n', " ")
+        );
+    }
+}
+
 fn build_focused_prompt(
     profile: NativeProfile,
     bundle: &KnowledgeBundle,
@@ -3071,6 +3388,7 @@ fn build_focused_prompt(
     materialized_brain_dir: Option<&Path>,
     focus: &FocusTarget,
 ) -> String {
+    use std::fmt::Write;
     let mut out = String::with_capacity(12 * 1024);
     out.push_str(
         "You are performing a focused read-only agent-readiness Brain analysis on ONE specific breakdown finding in the repository in your current working directory.\n\
@@ -3083,156 +3401,40 @@ fn build_focused_prompt(
          - Return ONLY valid JSON matching the required schema.\n\n",
     );
 
-    out.push_str(&format!(
+    let _ = write!(
+        out,
         "Output limits:\n\
          - Select at most {MAX_EVIDENCE_PATHS} evidencePaths for the recommendation, strongest first, with at most {MAX_EVIDENCE_PATH_BYTES} bytes per path.\n\
          - Top-level summary: {MAX_SUMMARY_CHARS} chars.\n\
          - Recommendation title: {MAX_TITLE_CHARS} chars; summary: {MAX_REC_SUMMARY_CHARS} chars; proposedImprovement: {MAX_PROPOSED_IMPROVEMENT_CHARS} chars; expectedBenefit: {MAX_EXPECTED_BENEFIT_CHARS} chars; verificationHint: {MAX_VERIFICATION_HINT_CHARS} chars.\n\n",
-    ));
+    );
 
-    out.push_str(&format!(
-        "## Focused Breakdown Finding (snapshot `{}`)\n",
-        focus.snapshot_id
-    ));
-    out.push_str(&format!("- Concept ID: `{}`\n", focus.concept_id));
-    match focus.maturity {
-        Some(level) => out.push_str(&format!("- Saved maturity: {level} / 4\n")),
-        None => out.push_str("- Saved maturity: Unassessed\n"),
-    }
-    out.push_str(&format!(
-        "- Saved rationale: {}\n",
-        focus.rationale.replace('\n', " ")
-    ));
-    out.push_str(&format!(
-        "- Saved next step to investigate: {}\n",
-        focus.next_step.replace('\n', " ")
-    ));
-    if !focus.evidence_paths.is_empty() {
-        out.push_str(&format!(
-            "- Saved evidence paths: {}\n",
-            focus.evidence_paths.join(", ")
-        ));
-    }
+    append_focused_finding_section(&mut out, focus);
 
-    if let Some(concept) = rubric
+    let focused_concept = rubric
         .concepts
         .iter()
-        .find(|item| item.concept_id == focus.concept_id)
-    {
-        out.push_str(&format!(
-            "\n## Rubric Entry (`{}` rev {}, bundle `{}`)\n- `{}` (page: `{}`): 0={}, 1={}, 2={}, 3={}, 4={}\n",
-            rubric.id,
-            rubric.revision,
-            bundle.version,
-            concept.concept_id,
-            concept.page_id,
-            concept.levels.first().map(String::as_str).unwrap_or("0"),
-            concept.levels.get(1).map(String::as_str).unwrap_or("1"),
-            concept.levels.get(2).map(String::as_str).unwrap_or("2"),
-            concept.levels.get(3).map(String::as_str).unwrap_or("3"),
-            concept.levels.get(4).map(String::as_str).unwrap_or("4"),
-        ));
+        .find(|item| item.concept_id == focus.concept_id);
+    if let Some(concept) = focused_concept {
+        let _ = writeln!(
+            out,
+            "\n## Rubric Entry (`{}` rev {}, bundle `{}`)",
+            rubric.id, rubric.revision, bundle.version
+        );
+        append_rubric_concept_line(&mut out, concept);
     }
 
-    if !focus.existing_recommendations.is_empty() {
-        out.push_str("\n## Existing Active Recommendations (Avoid Duplicates)\n");
-        for (title, summary) in &focus.existing_recommendations {
-            out.push_str(&format!(
-                "- {} — {}\n",
-                title.replace('\n', " "),
-                summary.replace('\n', " ")
-            ));
-        }
-    }
-
-    if !observations.is_empty() {
-        out.push_str("\n## Recent Peon Workflow Observations (Optional Context)\n");
-        for obs in observations.iter().take(MAX_PROMPT_OBSERVATIONS) {
-            let desc: String = obs
-                .description
-                .chars()
-                .take(MAX_OBSERVATION_DESCRIPTION_CHARS)
-                .collect();
-            let evidence: String = obs
-                .evidence
-                .chars()
-                .take(MAX_OBSERVATION_EVIDENCE_CHARS)
-                .collect();
-            out.push_str(&format!(
-                "- [{} | {}] {} — {}\n",
-                obs.observed_at,
-                serde_json::to_string(&obs.kind).unwrap_or_default(),
-                desc.replace('\n', " "),
-                evidence.replace('\n', " ")
-            ));
-        }
-    }
-
-    let focused_page_id = rubric
-        .concepts
-        .iter()
-        .find(|item| item.concept_id == focus.concept_id)
-        .map(|item| item.page_id.as_str());
-
-    match materialized_brain_dir {
-        None => {
-            out.push_str("\n## Verified Brain Knowledge Pages\n");
-            for page in &bundle.pages {
-                out.push_str(&format!(
-                    "\n### `{}` — {} ({})\n{}\n",
-                    page.id, page.title, page.page_type, page.content
-                ));
-            }
-        }
-        Some(brain_dir) => match profile {
-            NativeProfile::Claude => {
-                out.push_str("\n## Brain Knowledge Index\n");
-                for page in &bundle.pages {
-                    out.push_str(&format!(
-                        "- `{}` | {} | type={}\n",
-                        page.id, page.title, page.page_type
-                    ));
-                }
-                out.push_str(&format!(
-                    "\n## Verified Brain Knowledge Directory (Read-Only)\n\
-                     Full verified Brain reference Markdown files are mounted read-only at `{}`.\n\
-                     Use `Read` on any page ID from the Brain Knowledge Index above when you need deeper guidance.\n",
-                    brain_dir.display()
-                ));
-            }
-            NativeProfile::Codex | NativeProfile::Ollama => {
-                let rubric_pages: HashSet<&str> =
-                    rubric.concepts.iter().map(|c| c.page_id.as_str()).collect();
-                let mut prioritized: Vec<&KnowledgePage> = bundle.pages.iter().collect();
-                prioritized.sort_by_key(|page| {
-                    let is_focused = focused_page_id == Some(page.id.as_str());
-                    (
-                        u8::from(!is_focused),
-                        page_priority(page, &rubric_pages),
-                        page.id.as_str(),
-                    )
-                });
-
-                out.push_str(&format!(
-                    "\n## Verified Brain Knowledge Pages (Prioritized Within 150 KiB Budget)\n\
-                     Additional Brain reference pages not embedded below are materialized read-only at `{}` as secondary reference.\n",
-                    brain_dir.display()
-                ));
-                let mut used_bytes = 0usize;
-                for page in prioritized {
-                    let entry_bytes = page.content.len();
-                    if used_bytes.saturating_add(entry_bytes) > EMBEDDED_BRAIN_PAGE_BUDGET_BYTES {
-                        continue;
-                    }
-                    used_bytes = used_bytes.saturating_add(entry_bytes);
-                    out.push_str(&format!(
-                        "\n### `{}` — {} ({})\n{}\n",
-                        page.id, page.title, page.page_type, page.content
-                    ));
-                }
-            }
-        },
-    }
+    append_existing_recommendations_section(&mut out, &focus.existing_recommendations);
+    append_recent_observations(&mut out, observations);
+    append_knowledge_section(
+        &mut out,
+        profile,
+        bundle,
+        rubric,
+        materialized_brain_dir,
+        focused_concept.map(|item| item.page_id.as_str()),
+        true,
+    );
 
     out
 }
@@ -3391,6 +3593,13 @@ pub(crate) fn fixture_codex_output(stdout: &str) -> Result<String, String> {
     extract_codex_output(stdout)
 }
 
+fn extract_completed_agent_message(event: &Value) -> Option<String> {
+    let item = event.get("item")?;
+    (item.get("type").and_then(Value::as_str) == Some("agent_message"))
+        .then(|| extract_agent_message_text(item))
+        .flatten()
+}
+
 fn extract_codex_output(stdout: &str) -> Result<String, String> {
     let mut last_message: Option<String> = None;
     let mut turn_failed = false;
@@ -3404,12 +3613,8 @@ fn extract_codex_output(stdout: &str) -> Result<String, String> {
                 turn_failed = true;
             }
             Some("item.completed") => {
-                if let Some(item) = event.get("item") {
-                    if item.get("type").and_then(Value::as_str) == Some("agent_message") {
-                        if let Some(text) = extract_agent_message_text(item) {
-                            last_message = Some(text);
-                        }
-                    }
+                if let Some(text) = extract_completed_agent_message(&event) {
+                    last_message = Some(text);
                 }
             }
             _ => {}
