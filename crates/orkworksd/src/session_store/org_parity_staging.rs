@@ -10,11 +10,12 @@ use super::org_parity::{
 use super::{StoreError, MAX_RECORD};
 use crate::session_archive::{
     decode_organization_record_bytes, encode_normalized_v2_record_bytes, is_valid_session_id,
-    OrganizationRecord,
+    OrganizationRecord, MAX_RECORD_BYTES,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 pub(crate) const STAGING_MANIFEST_VERSION: u32 = 1;
@@ -225,11 +226,11 @@ fn is_excluded_external_name(name: &str) -> bool {
     if lower.ends_with(".lock") || lower.ends_with(".pid") || lower.ends_with(".sock") {
         return true;
     }
-    // Preserve legitimate session payloads (events/*.ndjson, *.terminal, *.size, session-images/*)
-    // even when a valid session ID happens to contain words like "token" or "relay".
+    // Preserve legitimate session payloads (events/*.ndjson, *.terminal, *.terminal-size,
+    // session-images/*) even when a valid session ID happens to contain words like "token" or "relay".
     if lower.ends_with(".ndjson")
         || lower.ends_with(".terminal")
-        || lower.ends_with(".size")
+        || lower.ends_with(".terminal-size")
         || lower.ends_with(".png")
         || lower.ends_with(".jpg")
         || lower.ends_with(".jpeg")
@@ -282,20 +283,81 @@ fn ensure_regular_non_symlink(path: &Path) -> std::io::Result<std::fs::Metadata>
     Ok(meta)
 }
 
-fn read_regular_file_entry(
+enum BoundedFileRead {
+    WithinLimit(InventoryFileEntry, Vec<u8>),
+    TooLarge { byte_len: u64 },
+}
+
+fn hash_file_streaming_with_prefix(path: &Path) -> std::io::Result<(u64, String, Vec<u8>)> {
+    let meta = ensure_regular_non_symlink(path)?;
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    let mut total: u64 = 0;
+    let mut prefix = Vec::with_capacity(100);
+    loop {
+        let read = file.read(&mut buf)?;
+        if read == 0 {
+            break;
+        }
+        if prefix.len() < 100 {
+            let need = (100 - prefix.len()).min(read);
+            prefix.extend_from_slice(&buf[..need]);
+        }
+        hasher.update(&buf[..read]);
+        total += read as u64;
+    }
+    if total != meta.len() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Other,
+            "file length changed while hashing",
+        ));
+    }
+    Ok((total, hex::encode(hasher.finalize()), prefix))
+}
+
+fn hash_regular_file_entry(
     base_dir: &Path,
     relative_path: &str,
-) -> std::io::Result<(InventoryFileEntry, Vec<u8>)> {
+) -> std::io::Result<InventoryFileEntry> {
+    let full = base_dir.join(relative_path);
+    let (byte_len, sha256, _) = hash_file_streaming_with_prefix(&full)?;
+    Ok(InventoryFileEntry {
+        relative_path: relative_path.to_owned(),
+        byte_len,
+        sha256,
+    })
+}
+
+fn read_bounded_file(
+    base_dir: &Path,
+    relative_path: &str,
+    max_bytes: u64,
+) -> std::io::Result<BoundedFileRead> {
     let full = base_dir.join(relative_path);
     let meta = ensure_regular_non_symlink(&full)?;
-    let bytes = std::fs::read(&full)?;
+    if meta.len() > max_bytes {
+        return Ok(BoundedFileRead::TooLarge {
+            byte_len: meta.len(),
+        });
+    }
+    let file = std::fs::File::open(&full)?;
+    let cap = usize::try_from(meta.len().min(max_bytes)).unwrap_or(0);
+    let mut bytes = Vec::with_capacity(cap);
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max_bytes {
+        return Ok(BoundedFileRead::TooLarge {
+            byte_len: bytes.len() as u64,
+        });
+    }
     if bytes.len() as u64 != meta.len() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::Other,
             "file length changed while reading",
         ));
     }
-    Ok((
+    Ok(BoundedFileRead::WithinLimit(
         InventoryFileEntry {
             relative_path: relative_path.to_owned(),
             byte_len: bytes.len() as u64,
@@ -421,38 +483,29 @@ fn compute_organization_digest(
     Ok(hex::encode(hasher.finalize()))
 }
 
-fn snapshot_legacy_inventory(
+fn hash_legacy_inventory_streaming(
     legacy_root: &Path,
-) -> std::io::Result<(
-    Vec<(InventoryFileEntry, Vec<u8>)>,
-    Vec<(InventoryFileEntry, Vec<u8>)>,
-    Vec<InventoryFileEntry>,
-)> {
-    let mut session_entries = Vec::new();
-    if let Some(files) = collect_sorted_dir_files(legacy_root, "sessions", false)? {
-        for (rel, _) in files {
-            session_entries.push(read_regular_file_entry(legacy_root, &rel)?);
+) -> std::io::Result<(Vec<InventoryFileEntry>, Vec<InventoryFileEntry>)> {
+    let mut source_entries = Vec::new();
+    for subdir in ["sessions", "session-state"] {
+        if let Some(files) = collect_sorted_dir_files(legacy_root, subdir, false)? {
+            for (rel, _) in files {
+                source_entries.push(hash_regular_file_entry(legacy_root, &rel)?);
+            }
         }
     }
-
-    let mut org_entries = Vec::new();
-    if let Some(files) = collect_sorted_dir_files(legacy_root, "session-state", false)? {
-        for (rel, _) in files {
-            org_entries.push(read_regular_file_entry(legacy_root, &rel)?);
-        }
-    }
+    source_entries.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
 
     let mut external_entries = Vec::new();
     for subdir in ["events", "session-images"] {
         if let Some(files) = collect_sorted_dir_files(legacy_root, subdir, true)? {
             for (rel, _) in files {
-                let (entry, _) = read_regular_file_entry(legacy_root, &rel)?;
-                external_entries.push(entry);
+                external_entries.push(hash_regular_file_entry(legacy_root, &rel)?);
             }
         }
     }
     external_entries.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
-    Ok((session_entries, org_entries, external_entries))
+    Ok((source_entries, external_entries))
 }
 
 fn json_file_stem<'a>(relative_path: &'a str, expected_prefix: &str) -> Option<&'a str> {
@@ -476,49 +529,66 @@ where
         return Err(StagingImportError::Store(StoreError::Conflict));
     }
 
-    let (session_entries, org_entries, external_files) = snapshot_legacy_inventory(legacy_root)?;
+    let session_paths =
+        collect_sorted_dir_files(legacy_root, "sessions", false)?.unwrap_or_default();
+    let org_paths =
+        collect_sorted_dir_files(legacy_root, "session-state", false)?.unwrap_or_default();
+
+    let mut guard = RemovePathOnDrop::file(staging_db_path.to_path_buf());
+    let mut store = SchemaV3ParityStore::create(staging_db_path, workspace)?;
 
     let mut issues: Vec<StagingImportIssue> = Vec::new();
-    let mut parsed_sessions: Vec<(String, String, serde_json::Value)> = Vec::new();
+    let mut source_files: Vec<InventoryFileEntry> =
+        Vec::with_capacity(session_paths.len() + org_paths.len());
     let mut sessions_by_id: BTreeMap<String, String> = BTreeMap::new();
 
-    for (entry, bytes) in &session_entries {
-        let Some(stem) = json_file_stem(&entry.relative_path, "sessions/") else {
+    // Stream sessions one bounded file at a time into staging, retaining only inventory hashes
+    // and (id -> created_at) identities rather than buffering all legacy payloads in memory.
+    for (relative_path, _) in &session_paths {
+        let Some(stem) = json_file_stem(relative_path, "sessions/") else {
             issues.push(StagingImportIssue {
-                relative_path: entry.relative_path.clone(),
+                relative_path: relative_path.clone(),
                 reason: "unexpected non-json or nested file in sessions/".into(),
             });
             continue;
         };
         if !is_valid_session_id(stem) {
             issues.push(StagingImportIssue {
-                relative_path: entry.relative_path.clone(),
+                relative_path: relative_path.clone(),
                 reason: "invalid session filename identity".into(),
             });
             continue;
         }
-        if bytes.len() > MAX_RECORD {
-            issues.push(StagingImportIssue {
-                relative_path: entry.relative_path.clone(),
-                reason: "session metadata exceeds 1 MiB limit".into(),
-            });
-            continue;
-        }
-        let doc: serde_json::Value = match serde_json::from_slice(bytes) {
+        let (entry, bytes) = match read_bounded_file(legacy_root, relative_path, MAX_RECORD as u64)?
+        {
+            BoundedFileRead::WithinLimit(entry, bytes) => (entry, bytes),
+            BoundedFileRead::TooLarge { .. } => {
+                issues.push(StagingImportIssue {
+                    relative_path: relative_path.clone(),
+                    reason: "session metadata exceeds 1 MiB limit".into(),
+                });
+                continue;
+            }
+        };
+        source_files.push(entry);
+
+        let doc: serde_json::Value = match serde_json::from_slice(&bytes) {
             Ok(v) => v,
             Err(_) => {
                 issues.push(StagingImportIssue {
-                    relative_path: entry.relative_path.clone(),
+                    relative_path: relative_path.clone(),
                     reason: "invalid session JSON".into(),
                 });
                 continue;
             }
         };
+        drop(bytes);
+
         let (canonical_doc, record) = match super::canonical(doc) {
             Ok(pair) => pair,
             Err(err) => {
                 issues.push(StagingImportIssue {
-                    relative_path: entry.relative_path.clone(),
+                    relative_path: relative_path.clone(),
                     reason: format!("invalid canonical session metadata: {err:?}"),
                 });
                 continue;
@@ -526,14 +596,14 @@ where
         };
         if record.metadata.id != stem {
             issues.push(StagingImportIssue {
-                relative_path: entry.relative_path.clone(),
+                relative_path: relative_path.clone(),
                 reason: "session filename does not match metadata.id".into(),
             });
             continue;
         }
         if record.metadata.workspace != workspace {
             issues.push(StagingImportIssue {
-                relative_path: entry.relative_path.clone(),
+                relative_path: relative_path.clone(),
                 reason: "session workspace does not match target workspace".into(),
             });
             continue;
@@ -546,41 +616,58 @@ where
             .is_some()
         {
             issues.push(StagingImportIssue {
-                relative_path: entry.relative_path.clone(),
+                relative_path: relative_path.clone(),
                 reason: "duplicate session id".into(),
             });
             continue;
         }
-        parsed_sessions.push((
-            record.metadata.id,
-            record.metadata.created_at,
-            canonical_doc,
-        ));
+        if let Err(err) = store.insert_session(canonical_doc) {
+            issues.push(StagingImportIssue {
+                relative_path: relative_path.clone(),
+                reason: format!("failed to insert session into staging: {err:?}"),
+            });
+        }
     }
 
-    let mut associated_orgs: Vec<(String, String, String, Vec<u8>)> = Vec::new();
+    let mut associated_ids: BTreeSet<String> = BTreeSet::new();
     let mut orphan_organization_records: Vec<OrphanOrganizationEntry> = Vec::new();
 
-    for (entry, bytes) in &org_entries {
-        let Some(stem) = json_file_stem(&entry.relative_path, "session-state/") else {
+    // Stream organization records one bounded 4 KiB file at a time directly into staging.
+    for (relative_path, _) in &org_paths {
+        let Some(stem) = json_file_stem(relative_path, "session-state/") else {
             issues.push(StagingImportIssue {
-                relative_path: entry.relative_path.clone(),
+                relative_path: relative_path.clone(),
                 reason: "unexpected non-json or nested file in session-state/".into(),
             });
             continue;
         };
         if !is_valid_session_id(stem) {
             issues.push(StagingImportIssue {
-                relative_path: entry.relative_path.clone(),
+                relative_path: relative_path.clone(),
                 reason: "invalid organization filename identity".into(),
             });
             continue;
         }
-        let decoded = match decode_organization_record_bytes(bytes, stem) {
+        let (entry, bytes) = match read_bounded_file(legacy_root, relative_path, MAX_RECORD_BYTES)?
+        {
+            BoundedFileRead::WithinLimit(entry, bytes) => (entry, bytes),
+            BoundedFileRead::TooLarge { .. } => {
+                issues.push(StagingImportIssue {
+                    relative_path: relative_path.clone(),
+                    reason: "invalid organization record: TooLarge".into(),
+                });
+                continue;
+            }
+        };
+        let entry_byte_len = entry.byte_len;
+        let entry_sha256 = entry.sha256.clone();
+        source_files.push(entry);
+
+        let decoded = match decode_organization_record_bytes(&bytes, stem) {
             Ok(rec) => rec,
             Err(err) => {
                 issues.push(StagingImportIssue {
-                    relative_path: entry.relative_path.clone(),
+                    relative_path: relative_path.clone(),
                     reason: format!("invalid organization record: {err:?}"),
                 });
                 continue;
@@ -588,7 +675,7 @@ where
         };
         if let Err(err) = encode_normalized_v2_record_bytes(&decoded) {
             issues.push(StagingImportIssue {
-                relative_path: entry.relative_path.clone(),
+                relative_path: relative_path.clone(),
                 reason: format!("normalized v2 organization record exceeds bounds: {err:?}"),
             });
             continue;
@@ -597,25 +684,31 @@ where
             Some(expected_created_at) => {
                 if decoded.created_at != *expected_created_at {
                     issues.push(StagingImportIssue {
-                        relative_path: entry.relative_path.clone(),
+                        relative_path: relative_path.clone(),
                         reason: "creation_identity_mismatch: organization createdAt does not match session createdAt".into(),
                     });
                     continue;
                 }
-                associated_orgs.push((
-                    entry.relative_path.clone(),
-                    decoded.session_id,
-                    decoded.created_at,
-                    bytes.clone(),
-                ));
+                if let Err(err) = store.import_legacy_organization_bytes(
+                    &decoded.session_id,
+                    &decoded.created_at,
+                    &bytes,
+                ) {
+                    issues.push(StagingImportIssue {
+                        relative_path: relative_path.clone(),
+                        reason: format!("organization row failed schema-3 validation: {err:?}"),
+                    });
+                    continue;
+                }
+                associated_ids.insert(decoded.session_id);
             }
             None => {
                 orphan_organization_records.push(OrphanOrganizationEntry {
-                    relative_path: entry.relative_path.clone(),
+                    relative_path: relative_path.clone(),
                     session_id: decoded.session_id,
                     created_at: decoded.created_at,
-                    byte_len: entry.byte_len,
-                    sha256: entry.sha256.clone(),
+                    byte_len: entry_byte_len,
+                    sha256: entry_sha256,
                     reason: "orphan_no_session".into(),
                 });
             }
@@ -623,39 +716,21 @@ where
     }
 
     if !issues.is_empty() {
+        drop(store);
         return Err(StagingImportError::Rejected { issues });
     }
 
-    let mut source_files: Vec<InventoryFileEntry> = session_entries
-        .into_iter()
-        .map(|(entry, _)| entry)
-        .chain(org_entries.into_iter().map(|(entry, _)| entry))
-        .collect();
-    source_files.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
-    let import_digest = compute_staging_import_digest(workspace, &source_files, &external_files);
-
-    let mut guard = RemovePathOnDrop::file(staging_db_path.to_path_buf());
-    let mut store = SchemaV3ParityStore::create(staging_db_path, workspace)?;
-
-    for (_, _, doc) in &parsed_sessions {
-        store.insert_session(doc.clone())?;
-    }
-
-    let mut org_insert_issues: Vec<StagingImportIssue> = Vec::new();
-    for (relative_path, id, created_at, raw_bytes) in &associated_orgs {
-        if let Err(err) = store.import_legacy_organization_bytes(id, created_at, raw_bytes) {
-            org_insert_issues.push(StagingImportIssue {
-                relative_path: relative_path.clone(),
-                reason: format!("organization row failed schema-3 validation: {err:?}"),
-            });
+    let mut external_files = Vec::new();
+    for subdir in ["events", "session-images"] {
+        if let Some(files) = collect_sorted_dir_files(legacy_root, subdir, true)? {
+            for (rel, _) in files {
+                external_files.push(hash_regular_file_entry(legacy_root, &rel)?);
+            }
         }
     }
-    if !org_insert_issues.is_empty() {
-        drop(store);
-        return Err(StagingImportError::Rejected {
-            issues: org_insert_issues,
-        });
-    }
+    external_files.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+    source_files.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+    let import_digest = compute_staging_import_digest(workspace, &source_files, &external_files);
 
     store.set_import_digest(&import_digest)?;
 
@@ -670,14 +745,10 @@ where
         return Err(StagingImportError::Store(StoreError::Corrupt));
     }
     let exported_orgs = store.export_all_organization_rows()?;
-    if exported_orgs.len() != associated_orgs.len() {
+    if exported_orgs.len() != associated_ids.len() {
         drop(store);
         return Err(StagingImportError::Store(StoreError::Corrupt));
     }
-    let associated_ids: BTreeSet<&str> = associated_orgs
-        .iter()
-        .map(|(_, id, _, _)| id.as_str())
-        .collect();
     let mut proven_absent_sessions = 0usize;
     for (id, created_at) in &stored_identities {
         match store.read_organization_row(id, created_at)? {
@@ -706,15 +777,9 @@ where
     }
     drop(reopened);
 
-    // Recheck source inventory before declaring success; any change aborts and removes staging DB.
+    // Recheck source inventory with streaming hashes; any change aborts and removes staging DB.
     before_source_recheck();
-    let (re_sessions, re_orgs, re_externals) = snapshot_legacy_inventory(legacy_root)?;
-    let mut re_sources: Vec<InventoryFileEntry> = re_sessions
-        .into_iter()
-        .map(|(entry, _)| entry)
-        .chain(re_orgs.into_iter().map(|(entry, _)| entry))
-        .collect();
-    re_sources.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+    let (re_sources, re_externals) = hash_legacy_inventory_streaming(legacy_root)?;
 
     let changed_paths =
         diff_inventories(&source_files, &re_sources, &external_files, &re_externals);
@@ -729,8 +794,8 @@ where
         workspace: workspace.to_owned(),
         epoch,
         import_digest,
-        imported_sessions: parsed_sessions.len(),
-        imported_organization_rows: associated_orgs.len(),
+        imported_sessions: sessions_by_id.len(),
+        imported_organization_rows: associated_ids.len(),
         proven_absent_sessions,
         source_files,
         external_files,
@@ -788,9 +853,7 @@ pub(crate) fn capture_schema_v3_backup(
     let db_rel = "session-store.sqlite";
     let db_dest = backup_dir.join(db_rel);
     store.vacuum_snapshot_into(&db_dest)?;
-    let db_bytes_vec = std::fs::read(&db_dest)?;
-    let database_bytes = db_bytes_vec.len() as u64;
-    let database_sha256 = sha256_hex(&db_bytes_vec);
+    let (database_bytes, database_sha256, _) = hash_file_streaming_with_prefix(&db_dest)?;
 
     let mut external_files = Vec::new();
     let mut missing_optional_payloads = Vec::new();
@@ -800,16 +863,16 @@ pub(crate) fn capture_schema_v3_backup(
                 match collect_sorted_dir_files(ext_root, subdir, true)? {
                     Some(files) => {
                         for (rel, src_path) in files {
-                            let bytes = std::fs::read(&src_path)?;
                             let dst = backup_dir.join("external").join(&rel);
                             if let Some(parent) = dst.parent() {
                                 std::fs::create_dir_all(parent)?;
                             }
-                            std::fs::write(&dst, &bytes)?;
+                            std::fs::copy(&src_path, &dst)?;
+                            let (byte_len, sha256, _) = hash_file_streaming_with_prefix(&dst)?;
                             external_files.push(InventoryFileEntry {
                                 relative_path: rel,
-                                byte_len: bytes.len() as u64,
-                                sha256: sha256_hex(&bytes),
+                                byte_len,
+                                sha256,
                             });
                         }
                     }
@@ -942,19 +1005,16 @@ pub(crate) fn validate_schema_v3_backup(
     }
 
     let db_path = backup_dir.join(&manifest.database_relative_path);
-    ensure_regular_non_symlink(&db_path).map_err(|err| {
-        BackupError::CorruptBackup(format!("invalid backup database file: {err}"))
-    })?;
-    let db_bytes = std::fs::read(&db_path)
-        .map_err(|err| BackupError::CorruptBackup(format!("unreadable backup database: {err}")))?;
-    if db_bytes.len() as u64 != manifest.database_bytes
-        || sha256_hex(&db_bytes) != manifest.database_sha256
-    {
+    let (actual_db_bytes, actual_db_sha256, header_prefix) =
+        hash_file_streaming_with_prefix(&db_path).map_err(|err| {
+            BackupError::CorruptBackup(format!("invalid or unreadable backup database: {err}"))
+        })?;
+    if actual_db_bytes != manifest.database_bytes || actual_db_sha256 != manifest.database_sha256 {
         return Err(BackupError::CorruptBackup(
             "backup database size or sha256 mismatch".into(),
         ));
     }
-    inspect_sqlite_backup_header(&db_bytes)?;
+    inspect_sqlite_backup_header(&header_prefix)?;
 
     // Open strictly read-only through SchemaV3ParityStore::open_read_only so old schema 1,
     // reserved schema 2, unknown versions, bad quick_check, and missing parity columns/indexes
@@ -1019,19 +1079,14 @@ pub(crate) fn validate_schema_v3_backup(
             )));
         }
         let file_path = external_root.join(&entry.relative_path);
-        ensure_regular_non_symlink(&file_path).map_err(|err| {
-            BackupError::CorruptBackup(format!(
-                "missing or invalid external payload {}: {err}",
-                entry.relative_path
-            ))
-        })?;
-        let bytes = std::fs::read(&file_path).map_err(|err| {
-            BackupError::CorruptBackup(format!(
-                "unreadable external payload {}: {err}",
-                entry.relative_path
-            ))
-        })?;
-        if bytes.len() as u64 != entry.byte_len || sha256_hex(&bytes) != entry.sha256 {
+        let (actual_bytes, actual_sha256, _) = hash_file_streaming_with_prefix(&file_path)
+            .map_err(|err| {
+                BackupError::CorruptBackup(format!(
+                    "missing or invalid external payload {}: {err}",
+                    entry.relative_path
+                ))
+            })?;
+        if actual_bytes != entry.byte_len || actual_sha256 != entry.sha256 {
             return Err(BackupError::CorruptBackup(format!(
                 "external payload hash/size mismatch: {}",
                 entry.relative_path
@@ -1097,9 +1152,10 @@ pub(crate) fn restore_schema_v3_backup(
 
     let restored_db_path = dest_dir.join(&validated.manifest.database_relative_path);
     std::fs::copy(&validated.database_path, &restored_db_path)?;
-    let restored_db_bytes = std::fs::read(&restored_db_path)?;
-    if restored_db_bytes.len() as u64 != validated.manifest.database_bytes
-        || sha256_hex(&restored_db_bytes) != validated.manifest.database_sha256
+    let (restored_db_bytes, restored_db_sha256, _) =
+        hash_file_streaming_with_prefix(&restored_db_path)?;
+    if restored_db_bytes != validated.manifest.database_bytes
+        || restored_db_sha256 != validated.manifest.database_sha256
     {
         return Err(BackupError::CorruptBackup(
             "restored database verification failed".into(),
@@ -1113,8 +1169,8 @@ pub(crate) fn restore_schema_v3_backup(
             std::fs::create_dir_all(parent)?;
         }
         std::fs::copy(&src, &dst)?;
-        let bytes = std::fs::read(&dst)?;
-        if bytes.len() as u64 != entry.byte_len || sha256_hex(&bytes) != entry.sha256 {
+        let (actual_bytes, actual_sha256, _) = hash_file_streaming_with_prefix(&dst)?;
+        if actual_bytes != entry.byte_len || actual_sha256 != entry.sha256 {
             return Err(BackupError::CorruptBackup(format!(
                 "restored external payload verification failed: {}",
                 entry.relative_path
@@ -1528,6 +1584,28 @@ mod tests {
                 org_payload
             );
         }
+
+        // 3. Oversized session file (> 1 MiB) is rejected via bounded pre-check without creating staging DB.
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join("oversized-session");
+            std::fs::create_dir_all(root.join("sessions")).unwrap();
+            let oversized = vec![b' '; MAX_RECORD + 16];
+            std::fs::write(root.join("sessions/huge.json"), &oversized).unwrap();
+            let staging_db = dir.path().join("out.sqlite");
+            let err = stage_import_from_legacy(&root, &staging_db, WORKSPACE).unwrap_err();
+            let StagingImportError::Rejected { issues } = err else {
+                panic!("expected Rejected for oversized session, got {err:?}");
+            };
+            assert!(
+                issues
+                    .iter()
+                    .any(|i| i.relative_path == "sessions/huge.json"
+                        && i.reason.contains("exceeds 1 MiB limit")),
+                "unexpected oversized session issues: {issues:?}"
+            );
+            assert!(!staging_db.exists());
+        }
     }
 
     #[test]
@@ -1576,6 +1654,11 @@ mod tests {
         )
         .unwrap();
         std::fs::write(
+            legacy_root.join("events/fix-token-refresh.terminal-size"),
+            b"{\"cols\":120,\"rows\":40}\n",
+        )
+        .unwrap();
+        std::fs::write(
             legacy_root.join("session-images/relay-debug.png"),
             b"png-relay-session",
         )
@@ -1608,11 +1691,15 @@ mod tests {
         assert_eq!(backup_manifest.session_count, 4);
         assert_eq!(backup_manifest.organization_count, 3);
         assert!(!backup_manifest.action_grants_restorable);
-        assert_eq!(backup_manifest.external_files.len(), 4);
+        assert_eq!(backup_manifest.external_files.len(), 5);
         assert!(backup_manifest
             .external_files
             .iter()
             .any(|e| e.relative_path == "events/fix-token-refresh.ndjson"));
+        assert!(backup_manifest
+            .external_files
+            .iter()
+            .any(|e| e.relative_path == "events/fix-token-refresh.terminal-size"));
         assert!(backup_manifest
             .external_files
             .iter()
@@ -1653,7 +1740,12 @@ mod tests {
         let restored = restore_schema_v3_backup(&backup_dir, WORKSPACE, &restore_dest).unwrap();
         assert!(!restored.action_grants_restored);
         assert!(!restored.live_runtime_authority_granted);
-        assert_eq!(restored.restored_external_files, 4);
+        assert_eq!(restored.restored_external_files, 5);
+        assert_eq!(
+            std::fs::read(restore_dest.join("external/events/fix-token-refresh.terminal-size"))
+                .unwrap(),
+            b"{\"cols\":120,\"rows\":40}\n"
+        );
         assert_eq!(
             std::fs::read(restore_dest.join("external/events/v2-wt.ndjson")).unwrap(),
             b"{\"event\":\"summary\"}\n"
@@ -1756,15 +1848,22 @@ mod tests {
             ));
         }
 
-        // 3. Broken schema-3 shape (dropped history_favorites index) is refused even if hash matches.
-        {
-            let b = dir.path().join("b-no-index");
+        // 3. Broken schema-3 shape (dropped history_favorites index or missing sessions.metadata)
+        // is refused even if DB hash matches.
+        for (case_name, alter_sql) in [
+            ("b-no-index", "DROP INDEX history_favorites"),
+            (
+                "b-no-metadata-col",
+                "ALTER TABLE sessions DROP COLUMN metadata",
+            ),
+        ] {
+            let b = dir.path().join(case_name);
             std::fs::create_dir_all(&b).unwrap();
             let db = b.join("session-store.sqlite");
             std::fs::copy(valid_backup.join("session-store.sqlite"), &db).unwrap();
             {
                 let conn = Connection::open(&db).unwrap();
-                conn.execute("DROP INDEX history_favorites", []).unwrap();
+                conn.execute(alter_sql, []).unwrap();
             }
             let mut m = manifest.clone();
             m.database_bytes = std::fs::metadata(&db).unwrap().len();
@@ -1774,10 +1873,13 @@ mod tests {
                 serde_json::to_vec(&m).unwrap(),
             )
             .unwrap();
-            assert!(matches!(
-                validate_schema_v3_backup(&b, WORKSPACE),
-                Err(BackupError::UnsupportedSchema(_))
-            ));
+            assert!(
+                matches!(
+                    validate_schema_v3_backup(&b, WORKSPACE),
+                    Err(BackupError::UnsupportedSchema(_))
+                ),
+                "case {case_name} should return UnsupportedSchema"
+            );
         }
 
         // 4. Manifest claiming action_grants_restorable=true is refused.

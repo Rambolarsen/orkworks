@@ -33,6 +33,27 @@ const REQUIRED_ORGANIZATION_COLUMNS: [&str; 9] = [
     "revision",
 ];
 
+const REQUIRED_SESSIONS_COLUMNS: [&str; 18] = [
+    "branch",
+    "created_at",
+    "deleted",
+    "favorited",
+    "harness",
+    "id",
+    "metadata",
+    "model",
+    "native_id",
+    "outcome",
+    "recency",
+    "repository",
+    "retention_at",
+    "revision",
+    "search_rowid",
+    "state",
+    "summary",
+    "title",
+];
+
 const SCHEMA_V3: &str = r#"
 CREATE TABLE store_header (
  singleton INTEGER PRIMARY KEY CHECK(singleton=1), schema_version INTEGER NOT NULL,
@@ -302,7 +323,11 @@ fn verify_organization_table_shape(conn: &Connection) -> Result<()> {
     let session_columns: BTreeSet<String> = sess_stmt
         .query_map([], |row| row.get::<_, String>(1))?
         .collect::<std::result::Result<BTreeSet<_>, _>>()?;
-    if !session_columns.contains("favorited") {
+    let expected_sessions: BTreeSet<String> = REQUIRED_SESSIONS_COLUMNS
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect();
+    if session_columns != expected_sessions {
         return Err(StoreError::Unsupported);
     }
     let mut idx_stmt = conn.prepare("PRAGMA index_list(sessions)")?;
