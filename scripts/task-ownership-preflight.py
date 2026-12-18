@@ -2,8 +2,8 @@
 """Read-only advisory task-ownership preflight for issues and recommendations.
 
 Inspects local non-main git worktrees, open GitHub PRs (including drafts),
-and open GitHub issue advisory claims in one pass. This is an advisory
-discovery helper only — never an atomic lock or authorization grant.
+open GitHub issue advisory claims, and linked terminal PRs in one pass. This is
+an advisory discovery helper only — never an atomic lock or authorization grant.
 """
 from __future__ import annotations
 
@@ -32,6 +32,14 @@ RELEASE_RE = re.compile(
     r"|abandoning (?:the )?claim"
     r"|handed off (?:to|the claim)"
     r")\b"
+)
+EXPLICIT_COMMENT_ID_RE = re.compile(r"(?i)\bissuecomment-(\d+)\b")
+EXPLICIT_TARGET_BRANCH_RE = re.compile(
+    r"(?i)(?:\bfor\s+(?:branch\s+)?|\bbranch\s+)([A-Za-z0-9][A-Za-z0-9._/-]*[-_/][A-Za-z0-9._/-]*)"
+)
+BACKTICK_BRANCH_RE = re.compile(r"`([A-Za-z0-9][A-Za-z0-9._/-]*[-_/][A-Za-z0-9._/-]*)`")
+COMMENT_PR_REF_RE = re.compile(
+    r"(?i)(?:\bPR\s*#|/pull/|\bmerged\s+in\s+(?:\[PR\s*#|#))(\d+)\b"
 )
 
 
@@ -125,6 +133,14 @@ def _is_claim_comment(body: str) -> bool:
     return bool(CLAIM_TASK_RE.search(body) or CLAIM_ISSUE_RE.search(body))
 
 
+def _explicit_release_targets(body: str) -> tuple[set[str], set[str]]:
+    comment_ids = set(EXPLICIT_COMMENT_ID_RE.findall(body))
+    branches = {m.strip("`.,;:()") for m in EXPLICIT_TARGET_BRANCH_RE.findall(body)}
+    branches.update(m.strip("`.,;:()") for m in BACKTICK_BRANCH_RE.findall(body))
+    branches.discard("")
+    return comment_ids, branches
+
+
 def _release_matches_claim(body: str, claim: dict[str, Any], active_count: int) -> bool:
     if claim.get("url") and claim["url"] in body:
         return True
@@ -133,6 +149,13 @@ def _release_matches_claim(body: str, claim: dict[str, Any], active_count: int) 
     branch = claim.get("branch")
     if branch and branch_matches_text(branch, body):
         return True
+
+    # Reject the untargeted single-claim fallback whenever the comment names
+    # an explicit claim comment ID or branch target that did not match.
+    explicit_comment_ids, explicit_branches = _explicit_release_targets(body)
+    if explicit_comment_ids or explicit_branches:
+        return False
+
     if active_count == 1 and re.search(
         r"(?i)\b(releasing the linked task claim|advisory (?:implementation )?claim released|closing the scoped advisory claim)\b",
         body,
@@ -141,11 +164,20 @@ def _release_matches_claim(body: str, claim: dict[str, Any], active_count: int) 
     return False
 
 
+def _extract_comment_pr_numbers(body: str) -> list[int]:
+    numbers: list[int] = []
+    for raw in COMMENT_PR_REF_RE.findall(body):
+        num = int(raw)
+        if num > 0 and num not in numbers:
+            numbers.append(num)
+    return numbers
+
+
 def extract_claims(comments: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     active: list[dict[str, Any]] = []
     released: list[dict[str, Any]] = []
 
-    for comment in comments:
+    for index, comment in enumerate(comments):
         body = comment.get("body") or ""
         if not isinstance(body, str) or not body.strip():
             continue
@@ -176,10 +208,105 @@ def extract_claims(comments: list[dict[str, Any]]) -> tuple[list[dict[str, Any]]
                     "author": (comment.get("user") or {}).get("login"),
                     "createdAt": comment.get("created_at"),
                     "branch": _extract_claim_branch(body),
+                    "_commentIndex": index,
                 }
             )
 
     return active, released
+
+
+def _pr_matches_claim(pr: dict[str, Any], claim: dict[str, Any]) -> bool:
+    body = pr.get("body") or ""
+    title = pr.get("title") or ""
+    combined = f"{title}\n{body}"
+    if claim.get("url") and claim["url"] in combined:
+        return True
+    if claim.get("id") is not None and f"issuecomment-{claim['id']}" in combined:
+        return True
+    branch = claim.get("branch")
+    if branch:
+        head_ref = pr.get("headRefName") or ""
+        if head_ref and head_ref.lower() == branch.lower():
+            return True
+        if branch_matches_text(branch, combined):
+            return True
+    return False
+
+
+def _strip_internal_claim_fields(claims: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [{k: v for k, v in claim.items() if not k.startswith("_")} for claim in claims]
+
+
+def _resolve_claims_against_terminal_prs(
+    repo: str,
+    number: int,
+    active: list[dict[str, Any]],
+    released: list[dict[str, Any]],
+    comments: list[dict[str, Any]],
+    sources: Any,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    if not active:
+        return active, released
+
+    timeline_prs = sources.list_issue_timeline_prs(repo, number)
+    terminal_by_number: dict[int, dict[str, Any]] = {}
+    for pr in timeline_prs:
+        pr_num = pr.get("number")
+        if isinstance(pr_num, int) and pr_num > 0 and (pr.get("state") or "").lower() == "closed":
+            terminal_by_number[pr_num] = pr
+
+    # Also resolve any PR explicitly referenced in a comment posted after an
+    # active claim (e.g. "PR #20 merged; first slice complete.").
+    earliest_active_idx = min(claim.get("_commentIndex", 0) for claim in active)
+    referenced_pr_numbers: list[int] = []
+    for idx, comment in enumerate(comments):
+        if idx <= earliest_active_idx:
+            continue
+        body = comment.get("body") or ""
+        if not isinstance(body, str):
+            continue
+        for pr_num in _extract_comment_pr_numbers(body):
+            if pr_num not in terminal_by_number and pr_num not in referenced_pr_numbers:
+                referenced_pr_numbers.append(pr_num)
+
+    for pr_num in referenced_pr_numbers:
+        pr_data = sources.get_pull(repo, pr_num)
+        if (pr_data.get("state") or "").lower() == "closed":
+            terminal_by_number[pr_num] = pr_data
+
+    # Ensure every closed PR linked from the timeline has its headRefName
+    # available when matching a claim by branch name.
+    remaining: list[dict[str, Any]] = []
+    for claim in active:
+        matched_pr: dict[str, Any] | None = None
+        for pr in terminal_by_number.values():
+            if _pr_matches_claim(pr, claim):
+                matched_pr = pr
+                break
+        if matched_pr is None and claim.get("branch"):
+            # Timeline cross-referenced PR payloads omit head.ref; inspect PR
+            # metadata only when a closed timeline PR hasn't already matched
+            # by URL/body.
+            for pr_num, pr in list(terminal_by_number.items()):
+                if pr.get("headRefName"):
+                    continue
+                detailed = sources.get_pull(repo, pr_num)
+                terminal_by_number[pr_num] = detailed
+                if (detailed.get("state") or "").lower() == "closed" and _pr_matches_claim(detailed, claim):
+                    matched_pr = detailed
+                    break
+        if matched_pr is not None:
+            released.append(
+                {
+                    **claim,
+                    "releasedByPrNumber": matched_pr.get("number"),
+                    "releasedByPrUrl": matched_pr.get("url"),
+                }
+            )
+        else:
+            remaining.append(claim)
+
+    return remaining, released
 
 
 def _flatten_slurped_pages(raw_json: str, label: str) -> list[dict[str, Any]]:
@@ -202,12 +329,47 @@ def _normalize_rest_pr(raw: dict[str, Any]) -> dict[str, Any]:
     head_ref = head.get("ref") if isinstance(head, dict) else None
     return {
         "number": raw.get("number"),
+        "state": (raw.get("state") or "").lower(),
         "title": raw.get("title") or "",
         "headRefName": head_ref or "",
         "isDraft": bool(raw.get("draft", False)),
         "url": raw.get("html_url") or raw.get("url"),
         "body": raw.get("body") or "",
     }
+
+
+def _extract_timeline_prs(events: list[dict[str, Any]], repo: str) -> list[dict[str, Any]]:
+    prefix = f"https://github.com/{repo}/pull/".lower()
+    prs: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    for event in events:
+        if event.get("event") != "cross-referenced":
+            continue
+        source = event.get("source")
+        if not isinstance(source, dict):
+            continue
+        issue = source.get("issue")
+        if not isinstance(issue, dict) or not isinstance(issue.get("pull_request"), dict):
+            continue
+        url = issue.get("html_url") or ""
+        if not isinstance(url, str) or not url.lower().startswith(prefix):
+            continue
+        num = issue.get("number")
+        if not isinstance(num, int) or num <= 0 or num in seen:
+            continue
+        seen.add(num)
+        prs.append(
+            {
+                "number": num,
+                "state": (issue.get("state") or "").lower(),
+                "title": issue.get("title") or "",
+                "headRefName": "",
+                "isDraft": bool(issue.get("draft", False)),
+                "url": url,
+                "body": issue.get("body") or "",
+            }
+        )
+    return prs
 
 
 class LiveSources:
@@ -277,6 +439,45 @@ class LiveSources:
             timeout=30,
         )
         return _flatten_slurped_pages(out, f"issue #{number} comments")
+
+    def list_issue_timeline_prs(self, repo: str, number: int) -> list[dict[str, Any]]:
+        out = subprocess.check_output(
+            [
+                "gh",
+                "api",
+                "--hostname",
+                "github.com",
+                "--method",
+                "GET",
+                "--paginate",
+                "--slurp",
+                f"repos/{repo}/issues/{number}/timeline?per_page=100",
+            ],
+            text=True,
+            stderr=subprocess.PIPE,
+            timeout=30,
+        )
+        return _extract_timeline_prs(_flatten_slurped_pages(out, f"issue #{number} timeline"), repo)
+
+    def get_pull(self, repo: str, number: int) -> dict[str, Any]:
+        out = subprocess.check_output(
+            [
+                "gh",
+                "api",
+                "--hostname",
+                "github.com",
+                "--method",
+                "GET",
+                f"repos/{repo}/pulls/{number}",
+            ],
+            text=True,
+            stderr=subprocess.PIPE,
+            timeout=30,
+        )
+        data = json.loads(out)
+        if not isinstance(data, dict):
+            raise RuntimeError(f"malformed PR response for #{number}")
+        return _normalize_rest_pr(data)
 
     def search_open_issues_for_recommendation(self, repo: str, rec_id: str) -> list[dict[str, Any]]:
         out = subprocess.check_output(
@@ -359,6 +560,11 @@ def _evaluate_issue(
     try:
         issue = sources.get_issue(repo, number)
         comments = sources.list_issue_comments(repo, number)
+        active_claims, released_claims = extract_claims(comments)
+        if active_claims:
+            active_claims, released_claims = _resolve_claims_against_terminal_prs(
+                repo, number, active_claims, released_claims, comments, sources
+            )
     except Exception as exc:  # noqa: BLE001 - fail closed on any source error
         return {
             "number": number,
@@ -370,7 +576,8 @@ def _evaluate_issue(
             "releasedClaims": [],
         }
 
-    active_claims, released_claims = extract_claims(comments)
+    active_claims = _strip_internal_claim_fields(active_claims)
+    released_claims = _strip_internal_claim_fields(released_claims)
     state = (issue.get("state") or "").lower()
 
     if global_incomplete:

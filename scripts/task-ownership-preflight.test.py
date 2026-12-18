@@ -31,20 +31,26 @@ class FakeSources:
         open_prs=None,
         issues=None,
         issue_comments=None,
+        timeline_prs=None,
+        pulls=None,
         recommendation_issues=None,
         worktree_error=None,
         pr_error=None,
         issue_errors=None,
+        timeline_errors=None,
         search_errors=None,
     ):
         self.worktrees = list(worktrees or [])
         self.open_prs = list(open_prs or [])
         self.issues = dict(issues or {})
         self.issue_comments = dict(issue_comments or {})
+        self.timeline_prs = dict(timeline_prs or {})
+        self.pulls = dict(pulls or {})
         self.recommendation_issues = dict(recommendation_issues or {})
         self.worktree_error = worktree_error
         self.pr_error = pr_error
         self.issue_errors = dict(issue_errors or {})
+        self.timeline_errors = dict(timeline_errors or {})
         self.search_errors = dict(search_errors or {})
 
     def list_worktrees(self):
@@ -68,6 +74,16 @@ class FakeSources:
         if number in self.issue_errors:
             raise RuntimeError(self.issue_errors[number])
         return self.issue_comments.get(number, [])
+
+    def list_issue_timeline_prs(self, repo, number):
+        if number in self.timeline_errors:
+            raise RuntimeError(self.timeline_errors[number])
+        return self.timeline_prs.get(number, [])
+
+    def get_pull(self, repo, number):
+        if number not in self.pulls:
+            raise RuntimeError(f"PR #{number} not found")
+        return self.pulls[number]
 
     def search_open_issues_for_recommendation(self, repo, rec_id):
         if rec_id in self.search_errors:
@@ -323,6 +339,88 @@ class TaskOwnershipPreflightTests(unittest.TestCase):
         ])
         self.assertEqual(active2, [])
         self.assertEqual([c["branch"] for c in released2], ["feat-123"])
+
+        # 3. Single-claim untargeted fallback MUST NOT release when comment names a conflicting branch or comment ID
+        active3, released3 = self.mod.extract_claims([
+            {
+                "id": 10,
+                "html_url": "https://example/10",
+                "created_at": "2026-12-18T01:00:00Z",
+                "user": {"login": "a"},
+                "body": "Task claim: `feat-123` — owned through linked PR terminal state or explicit handoff.",
+            },
+            {
+                "id": 11,
+                "html_url": "https://example/11",
+                "created_at": "2026-12-18T02:00:00Z",
+                "user": {"login": "b"},
+                "body": "Advisory claim released for feat-123-followup after merge.",
+            },
+            {
+                "id": 12,
+                "html_url": "https://example/12",
+                "created_at": "2026-12-18T02:05:00Z",
+                "user": {"login": "b"},
+                "body": "Releasing the linked task claim (https://example/issues/1#issuecomment-999).",
+            },
+        ])
+        self.assertEqual([c["branch"] for c in active3], ["feat-123"])
+        self.assertEqual(released3, [])
+
+    def test_terminal_linked_pr_ends_claim_without_release_comment_and_timeline_error_fails_closed(self):
+        claim_url = "https://github.com/Rambolarsen/orkworks/issues/3168#issuecomment-7580423855"
+        # Linked merged/closed PR in issue timeline ends claim without a separate release phrase
+        sources = FakeSources(
+            issues={
+                3168: {"number": 3168, "state": "open", "title": "Open parent issue", "html_url": "https://github.com/Rambolarsen/orkworks/issues/3168", "body": ""},
+            },
+            issue_comments={
+                3168: [
+                    {
+                        "id": 7580423855,
+                        "html_url": claim_url,
+                        "created_at": "2026-12-10T08:47:02Z",
+                        "user": {"login": "Rambolarsen"},
+                        "body": "Task claim: `compact-fix-prompt-3168` — compact handoff.",
+                    },
+                    {
+                        "id": 7580999999,
+                        "html_url": "https://github.com/Rambolarsen/orkworks/issues/3168#issuecomment-7580999999",
+                        "created_at": "2026-12-10T09:23:03Z",
+                        "user": {"login": "Rambolarsen"},
+                        "body": "PR #3169 merged; first slice complete.",
+                    },
+                ]
+            },
+            timeline_prs={
+                3168: [
+                    {
+                        "number": 3169,
+                        "state": "closed",
+                        "title": "fix(taskmaster): compact default recommendation handoffs (#3168)",
+                        "headRefName": "",
+                        "isDraft": False,
+                        "url": "https://github.com/Rambolarsen/orkworks/pull/3169",
+                        "body": f"Refs #3168.\nTask claim: {claim_url}",
+                    }
+                ]
+            },
+        )
+        report, code = self.mod.evaluate("Rambolarsen/orkworks", [3168], [], sources=sources)
+        self.assertEqual(code, 0)
+        self.assertEqual(report["issues"][0]["status"], "clear-advisory")
+        self.assertEqual(report["issues"][0]["activeClaims"], [])
+        self.assertEqual(report["issues"][0]["releasedClaims"][0]["releasedByPrNumber"], 3169)
+
+        # If timeline PR verification fails while a claim appears active, fail closed as unresolved
+        timeline_fail = FakeSources(
+            issues=sources.issues,
+            issue_comments=sources.issue_comments,
+            timeline_errors={3168: "HTTP 502"},
+        )
+        report2, code2 = self.mod.evaluate("Rambolarsen/orkworks", [3168], [], sources=timeline_fail)
+        self.assertEqual(code2, 1)
+        self.assertEqual(report2["issues"][0]["status"], "unresolved")
 
     def test_issue_matches_text_enforces_numeric_boundaries(self):
         self.assertTrue(self.mod.issue_matches_text(364, "Fixes #364 and docs"))
