@@ -75,7 +75,11 @@ slice. For a new task:
 
 1. Read the issue and its comment history, look for open PRs referencing the
    issue (including drafts and branch names), and inspect local
-   `git worktree list --porcelain`. Verify candidate references against the
+   `git worktree list --porcelain`. You can collect this read-only inventory in
+   one pass with `python3 -B scripts/task-ownership-preflight.py --issue <N>`
+   (or `--recommendation <ID>` before proposing/claiming a recommendation); it
+   is advisory-only and fails closed (`unresolved`) when local or GitHub
+   evidence is unavailable. Verify candidate references against the
    issue and their stated scope; a matching number is not proof of ownership.
    A local worktree inventory cannot establish what is happening on other hosts.
    Treat a credible overlapping local branch without a claim or PR as unresolved.
