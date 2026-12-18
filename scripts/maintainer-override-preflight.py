@@ -371,9 +371,12 @@ def _evaluate_code_review(repo, pr, head_sha, pr_body, files_result, unresolved)
 
 def run_preflight(repo, pr):
     snapshot = pr_check_evidence.collect(repo, pr)
+    head_sha = snapshot["pr"]["headSha"]
+    if not isinstance(head_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", head_sha):
+        raise ValueError("missing or invalid full 40-character PR head SHA")
     expected_identity = (
         snapshot["pr"]["number"],
-        snapshot["pr"]["headSha"],
+        head_sha,
         snapshot["pr"]["baseRef"],
     )
     pr_before = pr_check_evidence.pr_metadata(repo, pr)

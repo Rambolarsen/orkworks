@@ -171,8 +171,9 @@ merged worktrees using `bash scripts/finish-pr.sh <PR_NUMBER_OR_URL>`.
 If cleanup fails, follow the [worktree cleanup failure procedure](docs/agents/development-workflow.md#when-worktree-cleanup-fails) before retrying.
 
 GitHub rejects approval from the PR author; do not retry `gh pr review --approve`.
-Non-maintainers stop at the external approval gate. As maintainer, wait for every required status check to pass
-and complete the applicable code review, then use `gh pr merge <PR_NUMBER> --squash --admin`.
+Non-maintainers stop at the external approval gate. As maintainer, wait for every required status check to pass,
+complete the applicable code review, confirm the head SHA with `python3 scripts/maintainer-override-preflight.py "$repo" "$pr"`,
+and merge only that exact head with `gh pr merge <PR_NUMBER> --squash --admin --match-head-commit <HEAD_SHA>`.
 This per-PR exception is checked by `scripts/branch-protection-policy-check.sh`.
 
 ## Verification and documentation
