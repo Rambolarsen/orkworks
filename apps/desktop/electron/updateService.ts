@@ -86,11 +86,19 @@ export interface UpdateService {
   subscribe(listener: (status: UpdateStatus) => void): () => void;
 }
 
-const stableVersion = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+const semverCore = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
+const buildMetadata = /^[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*$/;
 const nightlyVersion = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)-nightly\.(\d{8})\.([1-9]\d*)\.([1-9]\d*)$/;
 
+function isStableVersion(version: string): boolean {
+  const plusIndex = version.indexOf("+");
+  if (plusIndex === -1) return semverCore.test(version);
+  return semverCore.test(version.slice(0, plusIndex))
+    && buildMetadata.test(version.slice(plusIndex + 1));
+}
+
 export function channelForVersion(version: string): UpdateChannel | null {
-  if (stableVersion.test(version)) return "latest";
+  if (isStableVersion(version)) return "latest";
   const match = nightlyVersion.exec(version);
   if (match) {
     const date = match[1];
@@ -125,6 +133,43 @@ function unavailableStatus(reason: "development" | "unsupported-platform" | "uns
       return () => undefined;
     },
   };
+}
+
+function formatError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function isCandidateChannelConsistent(candidateToCheck: UpdateCandidate, expectedChannel: UpdateChannel): boolean {
+  return channelForVersion(candidateToCheck.identity.version) === expectedChannel
+    && candidateToCheck.identity.tag === `v${candidateToCheck.identity.version}`;
+}
+
+function unavailableInstallMessage(platform: NodeJS.Platform, reason: string | null): string {
+  if (platform === "darwin") {
+    return "macOS installation is unavailable: native verification cannot be completed safely before shutdown. Install a signed release manually.";
+  }
+  return reason ?? "Installation is unavailable on this platform because signature verification cannot be established.";
+}
+
+async function countLiveSessions(
+  querySessions: UpdateServiceDependencies["querySessions"],
+): Promise<number | null> {
+  try {
+    const sessions = await querySessions();
+    return sessions.filter(({ lifecycle }) => lifecycle === "alive").length;
+  } catch {
+    return null;
+  }
+}
+
+async function tryRecoverSidecar(restartSidecar: () => Promise<void>): Promise<boolean> {
+  try {
+    await restartSidecar();
+    return true;
+  } catch {
+    // The caller tells the user how to recover manually.
+    return false;
+  }
 }
 
 function sameCandidate(left: UpdateCandidate, right: UpdateCandidate): boolean {
@@ -192,24 +237,36 @@ export function createUpdateService(dependencies: UpdateServiceDependencies): Up
     return activeOperation?.kind === operation && activeOperation.sequence === operationId;
   }
 
+  function handleUpdateAvailable(event: Extract<UpdateEngineEvent, { type: "update-available" }>) {
+    if (!eventMatches("check", event.operationId)) return;
+    if (event.candidate.identity.channel !== selectedChannel) return;
+    if (!isCandidateChannelConsistent(event.candidate, selectedChannel)) {
+      activeOperation = null;
+      candidate = null;
+      downloadedCandidate = null;
+      publish({ state: "error", operation: "check", retryable: true,
+        message: "The release version and tag do not match the selected update channel." });
+      return;
+    }
+    candidate = event.candidate;
+    downloadedCandidate = null;
+    activeOperation = null;
+    publish({ state: "available", candidate });
+  }
+
+  function handleUpdateDownloaded(event: Extract<UpdateEngineEvent, { type: "update-downloaded" }>) {
+    if (!eventMatches("download", event.operationId)) return;
+    if (event.candidate.identity.channel !== selectedChannel) return;
+    if (candidate === null || !sameCandidate(candidate, event.candidate)) return;
+    downloadedCandidate = event.candidate;
+    activeOperation = null;
+    publish({ state: "downloaded", candidate });
+  }
+
   engine.onEvent((event) => {
     switch (event.type) {
       case "update-available":
-        if (!eventMatches("check", event.operationId)) return;
-        if (event.candidate.identity.channel !== selectedChannel) return;
-        if (channelForVersion(event.candidate.identity.version) !== selectedChannel
-          || event.candidate.identity.tag !== `v${event.candidate.identity.version}`) {
-          activeOperation = null;
-          candidate = null;
-          downloadedCandidate = null;
-          publish({ state: "error", operation: "check", retryable: true,
-            message: "The release version and tag do not match the selected update channel." });
-          return;
-        }
-        candidate = event.candidate;
-        downloadedCandidate = null;
-        activeOperation = null;
-        publish({ state: "available", candidate });
+        handleUpdateAvailable(event);
         return;
       case "update-not-available":
         if (!eventMatches("check", event.operationId)) return;
@@ -231,12 +288,7 @@ export function createUpdateService(dependencies: UpdateServiceDependencies): Up
         });
         return;
       case "update-downloaded":
-        if (!eventMatches("download", event.operationId)) return;
-        if (event.candidate.identity.channel !== selectedChannel) return;
-        if (candidate === null || !sameCandidate(candidate, event.candidate)) return;
-        downloadedCandidate = event.candidate;
-        activeOperation = null;
-        publish({ state: "downloaded", candidate });
+        handleUpdateDownloaded(event);
         return;
       case "error":
         if (!eventMatches(event.operation, event.operationId)) return;
@@ -279,7 +331,7 @@ export function createUpdateService(dependencies: UpdateServiceDependencies): Up
           publish({
             state: "error",
             operation: "check",
-            message: error instanceof Error ? error.message : String(error),
+            message: formatError(error),
             retryable: true,
           });
         }
@@ -320,7 +372,7 @@ export function createUpdateService(dependencies: UpdateServiceDependencies): Up
           publish({
             state: "error",
             operation: "download",
-            message: error instanceof Error ? error.message : String(error),
+            message: formatError(error),
             retryable: true,
             candidate,
           });
@@ -333,15 +385,42 @@ export function createUpdateService(dependencies: UpdateServiceDependencies): Up
     return operation;
   }
 
+  async function runInstallAndRecover(
+    cachedCandidate: UpdateCandidate,
+    isCurrent: () => boolean,
+    installError: (message: string) => UpdateStatus,
+  ): Promise<UpdateStatus> {
+    publish({ state: "installing", candidate: cachedCandidate });
+    if (!isCurrent()) return status;
+    try {
+      const install = async () => {
+        if (!isCurrent()) throw new Error("Update installation was superseded");
+        await engine.quitAndInstall();
+      };
+      if (dependencies.runInstall) {
+        await dependencies.runInstall(install);
+      } else {
+        await dependencies.stopSidecar(10_000);
+        await install();
+      }
+      return status;
+    } catch (error) {
+      const recovered = dependencies.runInstall ? false : await tryRecoverSidecar(dependencies.restartSidecar);
+      activeOperation = null;
+      const detail = formatError(error);
+      return installError(recovered
+        ? `Update installation failed: ${detail}. The backend was restarted; retry the installation.`
+        : `Update installation failed: ${detail}. Restart OrkWorks to recover.`);
+    }
+  }
+
   function requestInstall(): Promise<UpdateStatus> {
     if (installPromise !== null) return installPromise;
     if (dependencies.platform !== "win32" || engine.installationUnavailableReason !== null) {
       const blocked = Promise.resolve().then(() => publish({
         state: "error",
         operation: "install",
-        message: dependencies.platform === "darwin"
-          ? "macOS installation is unavailable: native verification cannot be completed safely before shutdown. Install a signed release manually."
-          : engine.installationUnavailableReason ?? "Installation is unavailable on this platform because signature verification cannot be established.",
+        message: unavailableInstallMessage(dependencies.platform, engine.installationUnavailableReason),
         retryable: true,
       }));
       installPromise = blocked;
@@ -386,17 +465,11 @@ export function createUpdateService(dependencies: UpdateServiceDependencies): Up
         }
       } catch (error) {
         activeOperation = null;
-        return installError(`The downloaded update could not be verified: ${error instanceof Error ? error.message : String(error)}`);
+        return installError(`The downloaded update could not be verified: ${formatError(error)}`);
       }
       if (!isCurrent()) return status;
 
-      let liveSessionCount: number | null;
-      try {
-        const sessions = await dependencies.querySessions();
-        liveSessionCount = sessions.filter(({ lifecycle }) => lifecycle === "alive").length;
-      } catch {
-        liveSessionCount = null;
-      }
+      const liveSessionCount = await countLiveSessions(dependencies.querySessions);
       if (!isCurrent()) return status;
 
       let confirmed: boolean;
@@ -404,7 +477,7 @@ export function createUpdateService(dependencies: UpdateServiceDependencies): Up
         confirmed = await dependencies.confirmInstall({ candidate: cachedCandidate, liveSessionCount });
       } catch (error) {
         activeOperation = null;
-        return installError(`Update confirmation failed: ${error instanceof Error ? error.message : String(error)}`);
+        return installError(`Update confirmation failed: ${formatError(error)}`);
       }
       if (!isCurrent()) return status;
       if (!confirmed) {
@@ -412,50 +485,15 @@ export function createUpdateService(dependencies: UpdateServiceDependencies): Up
         return publish({ state: "downloaded", candidate: cachedCandidate });
       }
 
-      publish({ state: "installing", candidate: cachedCandidate });
-      if (!isCurrent()) return status;
-      try {
-        const install = async () => {
-          if (!isCurrent()) throw new Error("Update installation was superseded");
-          await engine.quitAndInstall();
-        };
-        if (dependencies.runInstall) {
-          await dependencies.runInstall(install);
-        } else {
-          await dependencies.stopSidecar(10_000);
-          await install();
-        }
-        return status;
-      } catch (error) {
-        let recovered = false;
-        if (!dependencies.runInstall) {
-          try {
-            await dependencies.restartSidecar();
-            recovered = true;
-          } catch {
-            // The error below tells the user how to recover manually.
-          }
-        }
-        activeOperation = null;
-        const detail = error instanceof Error ? error.message : String(error);
-        return installError(recovered
-          ? `Update installation failed: ${detail}. The backend was restarted; retry the installation.`
-          : `Update installation failed: ${detail}. Restart OrkWorks to recover.`);
-      }
+      return runInstallAndRecover(cachedCandidate, isCurrent, installError);
     });
     installPromise = operation;
-    void operation.then(
-      () => {
-        if (installPromise !== operation) return;
-        installPromise = null;
-        if (activeOperation?.kind === "install" && activeOperation.sequence === sequence) activeOperation = null;
-      },
-      () => {
-        if (installPromise !== operation) return;
-        installPromise = null;
-        if (activeOperation?.kind === "install" && activeOperation.sequence === sequence) activeOperation = null;
-      },
-    );
+    const settleInstall = () => {
+      if (installPromise !== operation) return;
+      installPromise = null;
+      if (activeOperation?.kind === "install" && activeOperation.sequence === sequence) activeOperation = null;
+    };
+    void operation.then(settleInstall, settleInstall);
     return operation;
   }
 
