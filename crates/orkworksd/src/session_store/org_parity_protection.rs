@@ -550,6 +550,7 @@ pub(crate) fn evaluate_workspace_gc_protection(
         let mut favorited_count = 0usize;
         let mut archived_count = 0usize;
         let mut protected_worktree_count = 0usize;
+        let mut unknown_state_count = 0usize;
 
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
@@ -579,6 +580,9 @@ pub(crate) fn evaluate_workspace_gc_protection(
             if indexed_state != expected_state {
                 return Err(StoreError::Corrupt);
             }
+            if expected_state == "unknown" {
+                unknown_state_count += 1;
+            }
             if let Some(record) = org {
                 checked_organization_rows += 1;
                 if record.favorited {
@@ -600,7 +604,13 @@ pub(crate) fn evaluate_workspace_gc_protection(
         drop(stmt);
         tx.commit()?;
 
-        if favorited_count > 0 || archived_count > 0 || protected_worktree_count > 0 {
+        if unknown_state_count > 0 {
+            Ok(WorkspaceGcProtectionDecision::BlockedUnknown {
+                reason: format!(
+                    "{unknown_state_count} session(s) have unknown recorded lifecycle state"
+                ),
+            })
+        } else if favorited_count > 0 || archived_count > 0 || protected_worktree_count > 0 {
             Ok(WorkspaceGcProtectionDecision::Protected {
                 favorited_count,
                 archived_count,
@@ -1495,6 +1505,30 @@ mod tests {
                 evaluate_workspace_gc_protection(&sidecar_db, WORKSPACE),
                 WorkspaceGcProtectionDecision::BlockedUnknown { .. }
             ));
+        }
+
+        // Unresolved/unknown recorded session lifecycle (without organization row) -> BlockedUnknown.
+        {
+            let unknown_lifecycle_path = dir.path().join("unknown-lifecycle.sqlite");
+            {
+                let mut store =
+                    SchemaV3ParityStore::create(&unknown_lifecycle_path, WORKSPACE).unwrap();
+                let mut doc = session_doc("unknown-1", CREATED, "ended", OLD_ACTIVITY);
+                doc["lifecycle"] = serde_json::json!("unknown");
+                doc["lifecyclePhase"] = serde_json::json!("unknown");
+                store.insert_session(doc).unwrap();
+            }
+            match evaluate_workspace_gc_protection(&unknown_lifecycle_path, WORKSPACE) {
+                WorkspaceGcProtectionDecision::BlockedUnknown { reason } => {
+                    assert!(
+                        reason.contains("unknown recorded lifecycle state"),
+                        "unexpected BlockedUnknown reason: {reason}"
+                    );
+                }
+                other => {
+                    panic!("expected BlockedUnknown for unknown recorded lifecycle, got {other:?}")
+                }
+            }
         }
 
         // Drifted sessions.state='archived' without organization row -> BlockedUnknown (never SafeToCollect).
