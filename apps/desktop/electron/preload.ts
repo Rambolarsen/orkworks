@@ -9,6 +9,14 @@ import type {
 import type { StartupBugReportDiagnostics } from "./startupBugReportContext";
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import { subscribeBackendLifecycle, type BackendLifecycleEvent, type BackendRetryResult, type InitialWorkspaceSnapshot } from "./backendLifecycleEvent";
+import {
+  canonicalizePagedSessionReadBinding,
+  PAGED_SESSION_READ_FENCE_CHANNEL,
+  PAGED_SESSION_READ_GET_BINDING_CHANNEL,
+  subscribePagedSessionReadFence,
+  type PagedSessionReadBindingSnapshot,
+  type PagedSessionReadIpcEvent,
+} from "./pagedSessionReadIpc";
 import type { UpdateStatus } from "./updateService";
 import type { PeonSelectionSaveResult } from "./providerTypes";
 import type { PeonCaptureSaveResult, PeonCaptureTarget, PeonCaptureView } from "./peonCaptureIpc";
@@ -77,6 +85,20 @@ contextBridge.exposeInMainWorld("orkworks", {
       () => ipcRenderer.invoke("get-backend-lifecycle"),
       callback,
     ),
+  pagedSessionRead: {
+    getBinding: (): Promise<PagedSessionReadBindingSnapshot | null> =>
+      ipcRenderer.invoke(PAGED_SESSION_READ_GET_BINDING_CHANNEL).then(canonicalizePagedSessionReadBinding),
+    onFenceEvent: (callback: (event: PagedSessionReadIpcEvent) => void): (() => void) =>
+      subscribePagedSessionReadFence(
+        (listener) => {
+          const handler = (_event: Electron.IpcRendererEvent, data: unknown) => listener(data);
+          ipcRenderer.on(PAGED_SESSION_READ_FENCE_CHANNEL, handler);
+          return () => ipcRenderer.removeListener(PAGED_SESSION_READ_FENCE_CHANNEL, handler);
+        },
+        () => ipcRenderer.invoke(PAGED_SESSION_READ_GET_BINDING_CHANNEL),
+        callback,
+      ),
+  },
   getInitialWorkspace: (): Promise<InitialWorkspaceSnapshot> => ipcRenderer.invoke("get-initial-workspace"),
   openWorkspace: (): Promise<unknown> => ipcRenderer.invoke("open-workspace"),
   getWorkspaceHistory: (): Promise<unknown> => ipcRenderer.invoke("get-workspace-history"),
