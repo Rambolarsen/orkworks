@@ -74,11 +74,16 @@ The reporter tests invoke that command. On Windows, confirm that
 `pnpm --dir docs docs:check` fixtures use `python` on Windows and
 `python3` elsewhere.
 
-The verifier's read-only first step checks the Node major from `.nvmrc`, the
-installed direct dependencies of the selected surfaces (`apps/desktop/` for
-`--rust`/`--desktop`, `docs/` for `--docs`, or both for a full run), whether
-`fs-ext` loads in host Node when `apps/desktop/` is checked, and whether Bash
-can execute Python 3 when Rust reporter tests are selected. Pass `--rust`,
+The verifier's read-only first step checks the Node major from `.nvmrc`, `pnpm`
+availability and its `packageManager` pin (`apps/desktop/package.json` for
+`--desktop`, `docs/package.json` for `--docs`), the installed direct
+dependencies of the selected surfaces (`apps/desktop/` for `--rust`/`--desktop`,
+`docs/` for `--docs`, or both for a full run), whether `fs-ext` loads in host
+Node when `apps/desktop/` is checked, and whether Bash can execute `cargo` and
+Python 3 when Rust verification is selected. Pass `--prerequisites-only` (alone
+or combined with `--rust`, `--desktop`, `--docs`, or `--changed [--base <ref>]`)
+to run only those read-only prerequisite probes and exit after diagnostics
+without installing dependencies or running builds or tests. Pass `--rust`,
 `--desktop`, `--docs`, or `--changed` (with optional `--base <ref>` for detached
 checkouts) to scope local runs (default: all surfaces). When `--changed` encounters
 incomplete Git evidence — such as a detached `HEAD` without `--base <ref>`, a

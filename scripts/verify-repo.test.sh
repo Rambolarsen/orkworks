@@ -91,7 +91,7 @@ mkdir -p "$quiet_repo/scripts" "$quiet_repo/docs/node_modules/yaml" "$quiet_bin"
 cp "$repo_root/scripts/verify-repo.sh" "$quiet_repo/scripts/verify-repo.sh"
 cp "$repo_root/scripts/verify-prerequisites.cjs" "$quiet_repo/scripts/verify-prerequisites.cjs"
 node -p 'process.versions.node.split(".")[0]' | tr -d '\r' >"$quiet_repo/.nvmrc"
-printf '{"devDependencies":{"yaml":"*"}}\n' >"$quiet_repo/docs/package.json"
+printf '{"packageManager":"pnpm@12.18.0","devDependencies":{"yaml":"*"}}\n' >"$quiet_repo/docs/package.json"
 printf '{"name":"yaml","main":"index.js"}\n' >"$quiet_repo/docs/node_modules/yaml/package.json"
 printf 'module.exports = {};\n' >"$quiet_repo/docs/node_modules/yaml/index.js"
 cat >"$quiet_repo/scripts/sync-repo-skills.mjs" <<'EOF'
@@ -100,6 +100,10 @@ writeFileSync(new URL('../downstream-marker', import.meta.url), 'reached\n');
 EOF
 cat >"$quiet_bin/pnpm" <<'EOF'
 #!/usr/bin/env bash
+if [ "${1:-}" = "--version" ]; then
+  printf '12.18.0\n'
+  exit 0
+fi
 if [ -n "${QUIET_FAIL_STDOUT:-}" ]; then
   printf '%s\n' "$QUIET_FAIL_STDOUT"
 fi

@@ -25,7 +25,7 @@ function fixture(t) {
     ['apps/desktop', { 'fs-ext': '*', typescript: '*' }],
     ['docs', { yaml: '*' }],
   ]) {
-    write(`${surface}/package.json`, JSON.stringify({ devDependencies: dependencies }));
+    write(`${surface}/package.json`, JSON.stringify({ packageManager: 'pnpm@12.18.0', devDependencies: dependencies }));
     for (const name of Object.keys(dependencies)) {
       write(`${surface}/node_modules/${name}/package.json`, JSON.stringify({ name, main: 'index.js' }));
       write(`${surface}/node_modules/${name}/index.js`, 'module.exports = {};\n');
@@ -33,15 +33,34 @@ function fixture(t) {
   }
   // Stop at the first expensive operation, so continuation is observable without
   // compiling the product or modifying dependency caches.
-  write('bin/cargo', '#!/bin/sh\nprintf reached > "$VERIFIER_CARGO_MARKER"\nexit 77\n');
+  write(
+    'bin/cargo',
+    '#!/bin/sh\nif [ "${1:-}" = "--version" ]; then printf "cargo 1.85.0\\n"; exit 0; fi\nprintf reached > "$VERIFIER_CARGO_MARKER"\nexit 77\n',
+  );
   chmodSync(join(root, 'bin/cargo'), 0o755);
+  write(
+    'bin/pnpm',
+    '#!/bin/sh\nif [ "${1:-}" = "--version" ]; then printf "12.18.0\\n"; exit 0; fi\nprintf reached > "$VERIFIER_PNPM_MARKER"\nexit 78\n',
+  );
+  chmodSync(join(root, 'bin/pnpm'), 0o755);
   write('bin/python3', '#!/bin/sh\nexit 0\n');
   chmodSync(join(root, 'bin/python3'), 0o755);
   const result = (...args) => spawnSync('bash', [join(root, 'scripts/verify-repo.sh'), ...args], {
     encoding: 'utf8',
-    env: { ...process.env, PATH: [join(root, 'bin'), process.env.PATH].join(delimiter), VERIFIER_CARGO_MARKER: join(root, 'cargo-reached') },
+    env: {
+      ...process.env,
+      PATH: [join(root, 'bin'), process.env.PATH].join(delimiter),
+      VERIFIER_CARGO_MARKER: join(root, 'cargo-reached'),
+      VERIFIER_PNPM_MARKER: join(root, 'pnpm-reached'),
+    },
   });
-  return { root, write, result, reached: () => existsSync(join(root, 'cargo-reached')) };
+  return {
+    root,
+    write,
+    result,
+    reached: () => existsSync(join(root, 'cargo-reached')),
+    pnpmReached: () => existsSync(join(root, 'pnpm-reached')),
+  };
 }
 
 test('wrong Node major stops verification before Cargo with the pinned version', t => {
@@ -115,7 +134,7 @@ test('--docs skips desktop dependency, fs-ext, and python3 prerequisite checks',
   const f = fixture(t);
   rmSync(join(f.root, 'apps'), { recursive: true });
   f.write('bin/python3', '#!/bin/sh\nexit 49\n');
-  f.write('bin/pnpm', '#!/bin/sh\nexit 78\n');
+  f.write('bin/pnpm', '#!/bin/sh\nif [ "${1:-}" = "--version" ]; then printf "12.18.0\\n"; exit 0; fi\nexit 78\n');
   chmodSync(join(f.root, 'bin/pnpm'), 0o755);
   const result = f.result('--docs');
   assert.equal(result.status, 78, result.stdout + result.stderr);
@@ -128,7 +147,7 @@ test('--desktop skips docs dependency and python3 prerequisite checks', t => {
   const f = fixture(t);
   rmSync(join(f.root, 'docs'), { recursive: true });
   f.write('bin/python3', '#!/bin/sh\nexit 49\n');
-  f.write('bin/pnpm', '#!/bin/sh\nexit 79\n');
+  f.write('bin/pnpm', '#!/bin/sh\nif [ "${1:-}" = "--version" ]; then printf "12.18.0\\n"; exit 0; fi\nexit 79\n');
   chmodSync(join(f.root, 'bin/pnpm'), 0o755);
   const result = f.result('--desktop');
   assert.equal(result.status, 79, result.stdout + result.stderr);
@@ -256,7 +275,7 @@ test('a quiet failing step reports the step name and exit status and stops downs
     'scripts/sync-repo-skills.mjs',
     "import { writeFileSync } from 'node:fs';\nwriteFileSync(new URL('../downstream-marker', import.meta.url), 'reached');\n",
   );
-  f.write('bin/pnpm', '#!/bin/sh\nexit 43\n');
+  f.write('bin/pnpm', '#!/bin/sh\nif [ "${1:-}" = "--version" ]; then printf "12.18.0\\n"; exit 0; fi\nexit 43\n');
   chmodSync(join(f.root, 'bin/pnpm'), 0o755);
 
   const res = f.result('--docs');
@@ -265,4 +284,109 @@ test('a quiet failing step reports the step name and exit status and stops downs
   assert.equal(stderrLines[stderrLines.length - 1], '[verify] failed: Docs build (exit 43)');
   assert.doesNotMatch(res.stdout, /Repo skill sync/);
   assert.equal(existsSync(join(f.root, 'downstream-marker')), false);
+});
+
+test('--prerequisites-only diagnoses healthy setup and reaches no build, install, or test step', t => {
+  const f = fixture(t);
+  f.write(
+    'scripts/sync-repo-skills.mjs',
+    "import { writeFileSync } from 'node:fs';\nwriteFileSync(new URL('../downstream-marker', import.meta.url), 'reached');\n",
+  );
+  const res = f.result('--prerequisites-only');
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  assert.match(res.stdout, /Verification prerequisites/);
+  assert.match(res.stdout, /prerequisites passed \(rust,desktop,docs\)/);
+  assert.equal(f.reached(), false);
+  assert.equal(f.pnpmReached(), false);
+  assert.equal(existsSync(join(f.root, 'downstream-marker')), false);
+  assert.doesNotMatch(res.stdout, /Rust formatting|Desktop type-check|Docs build|Repo skill sync|all repository checks passed/);
+});
+
+test('missing or failing cargo stops verification in prerequisites for Rust', t => {
+  const f = fixture(t);
+  f.write('bin/cargo', '#!/bin/sh\nexit 127\n');
+  chmodSync(join(f.root, 'bin/cargo'), 0o755);
+
+  const res = f.result('--prerequisites-only', '--rust');
+  assert.equal(res.status, 1, res.stdout + res.stderr);
+  assert.equal(f.reached(), false);
+  assert.equal(f.pnpmReached(), false);
+  assert.match(res.stderr, /cargo/i);
+  assert.match(res.stderr, /rust-toolchain\.toml/);
+  assert.doesNotMatch(res.stdout, /Rust formatting/);
+
+  const normalRes = f.result('--rust');
+  assert.equal(normalRes.status, 1, normalRes.stdout + normalRes.stderr);
+  assert.equal(f.reached(), false);
+  assert.doesNotMatch(normalRes.stdout, /Rust formatting/);
+});
+
+test('missing or mismatched pnpm stops verification in prerequisites for Desktop and Docs', t => {
+  const f = fixture(t);
+  f.write('bin/pnpm', '#!/bin/sh\nexit 127\n');
+  chmodSync(join(f.root, 'bin/pnpm'), 0o755);
+
+  const missingPnpm = f.result('--prerequisites-only', '--docs');
+  assert.equal(missingPnpm.status, 1, missingPnpm.stdout + missingPnpm.stderr);
+  assert.equal(f.pnpmReached(), false);
+  assert.match(missingPnpm.stderr, /pnpm/);
+  assert.match(missingPnpm.stderr, /12\.18\.0/);
+
+  f.write('bin/pnpm', '#!/bin/sh\nif [ "${1:-}" = "--version" ]; then printf "10.0.0\\n"; exit 0; fi\nprintf reached > "$VERIFIER_PNPM_MARKER"\nexit 0\n');
+  chmodSync(join(f.root, 'bin/pnpm'), 0o755);
+
+  const mismatchedPnpm = f.result('--prerequisites-only', '--desktop');
+  assert.equal(mismatchedPnpm.status, 1, mismatchedPnpm.stdout + mismatchedPnpm.stderr);
+  assert.equal(f.pnpmReached(), false);
+  assert.match(mismatchedPnpm.stderr, /12\.18\.0/);
+  assert.match(mismatchedPnpm.stderr, /10\.0\.0/);
+  assert.match(mismatchedPnpm.stderr, /packageManager/);
+
+  const normalMismatched = f.result('--desktop');
+  assert.equal(normalMismatched.status, 1, normalMismatched.stdout + normalMismatched.stderr);
+  assert.equal(f.pnpmReached(), false);
+  assert.doesNotMatch(normalMismatched.stdout, /Desktop type-check/);
+});
+
+test('--prerequisites-only reuses surface selection including --rust, --docs, and --changed', t => {
+  const f = fixture(t);
+  const git = (...args) => spawnSync('git', ['-C', f.root, ...args], { encoding: 'utf8' });
+  assert.equal(git('init', '-q', '-b', 'main').status, 0);
+  assert.equal(git('config', 'user.name', 'Test User').status, 0);
+  assert.equal(git('config', 'user.email', 'test@example.com').status, 0);
+  rmSync(join(f.root, 'apps/desktop'), { recursive: true });
+  f.write('bin/cargo', '#!/bin/sh\nexit 127\n');
+  chmodSync(join(f.root, 'bin/cargo'), 0o755);
+  f.write('bin/python3', '#!/bin/sh\nexit 49\n');
+  chmodSync(join(f.root, 'bin/python3'), 0o755);
+  f.write('docs/guide.md', '# Guide\n');
+  assert.equal(git('add', '-A').status, 0);
+  assert.equal(git('commit', '-q', '-m', 'init').status, 0);
+  assert.equal(git('checkout', '-q', '-b', 'docs-only').status, 0);
+  f.write('docs/guide.md', '# Updated\n');
+  assert.equal(git('add', 'docs/guide.md').status, 0);
+  assert.equal(git('commit', '-q', '-m', 'docs update').status, 0);
+
+  const changedDocs = f.result('--prerequisites-only', '--changed');
+  assert.equal(changedDocs.status, 0, changedDocs.stdout + changedDocs.stderr);
+  assert.match(changedDocs.stdout, /prerequisites passed \(docs\)/);
+  assert.equal(f.reached(), false);
+  assert.equal(f.pnpmReached(), false);
+
+  // Separate fixture for --rust with broken pnpm and missing docs.
+  const fRust = fixture(t);
+  rmSync(join(fRust.root, 'docs'), { recursive: true });
+  fRust.write('bin/pnpm', '#!/bin/sh\nexit 127\n');
+  const rustOnly = fRust.result('--prerequisites-only', '--rust');
+  assert.equal(rustOnly.status, 0, rustOnly.stdout + rustOnly.stderr);
+  assert.match(rustOnly.stdout, /prerequisites passed \(rust\)/);
+  assert.equal(fRust.reached(), false);
+  assert.equal(fRust.pnpmReached(), false);
+});
+
+test('--dry-run combined with --prerequisites-only is rejected with usage exit 2', t => {
+  const f = fixture(t);
+  const res = f.result('--dry-run', '--prerequisites-only');
+  assert.equal(res.status, 2, res.stdout + res.stderr);
+  assert.match(res.stderr, /--prerequisites-only/);
 });

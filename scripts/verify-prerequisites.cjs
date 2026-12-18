@@ -8,8 +8,10 @@ const fail = message => {
   process.exit(1);
 };
 
-function parseSurfaces(argv) {
+function parseArgs(argv) {
   let raw = 'rust,desktop,docs';
+  let hasPnpmVersion = false;
+  let pnpmVersion = '';
   for (let i = 0; i < argv.length; i += 1) {
     if (argv[i] === '--surfaces') {
       const value = argv[i + 1];
@@ -17,6 +19,13 @@ function parseSurfaces(argv) {
         fail('Expected a comma-separated surface list after --surfaces.');
       }
       raw = value;
+      i += 1;
+    } else if (argv[i] === '--pnpm-version') {
+      if (i + 1 >= argv.length) {
+        fail('Expected a version value after --pnpm-version.');
+      }
+      hasPnpmVersion = true;
+      pnpmVersion = argv[i + 1].trim();
       i += 1;
     } else {
       fail(`Unexpected argument: ${argv[i]}`);
@@ -28,10 +37,10 @@ function parseSurfaces(argv) {
   for (const surface of surfaces) {
     if (!allowed.has(surface)) fail(`Unknown verification surface: ${surface}`);
   }
-  return surfaces;
+  return { surfaces, hasPnpmVersion, pnpmVersion };
 }
 
-const surfaces = parseSurfaces(process.argv.slice(2));
+const { surfaces, hasPnpmVersion, pnpmVersion } = parseArgs(process.argv.slice(2));
 
 const expected = readFileSync(join(root, '.nvmrc'), 'utf8').trim();
 if (!/^\d+$/.test(expected)) fail('Expected a Node major version in .nvmrc.');
@@ -41,6 +50,29 @@ if (process.versions.node.split('.')[0] !== expected) {
 
 const needDesktop = surfaces.has('desktop') || surfaces.has('rust');
 const needDocs = surfaces.has('docs');
+const pnpmDirs = [];
+if (surfaces.has('desktop')) pnpmDirs.push('apps/desktop');
+if (surfaces.has('docs')) pnpmDirs.push('docs');
+
+if (hasPnpmVersion && pnpmDirs.length > 0) {
+  for (const surface of pnpmDirs) {
+    const manifest = JSON.parse(readFileSync(join(root, surface, 'package.json'), 'utf8'));
+    const match = typeof manifest.packageManager === 'string'
+      ? manifest.packageManager.trim().match(/^pnpm@([^+\s]+)(?:\+[^\s]+)?$/)
+      : null;
+    if (!match) {
+      fail(`Expected a pnpm@<version> packageManager pin in ${surface}/package.json.`);
+    }
+    const expectedPnpm = match[1];
+    if (!pnpmVersion) {
+      fail(`A working pnpm command (${expectedPnpm}, pinned in ${surface}/package.json packageManager) is required on PATH for ${surface} verification.`);
+    }
+    if (pnpmVersion !== expectedPnpm) {
+      fail(`pnpm ${expectedPnpm} is required by ${surface}/package.json (packageManager); current pnpm is ${pnpmVersion}. Activate or install the pinned pnpm version before verification.`);
+    }
+  }
+}
+
 const dependencyDirs = [];
 if (needDesktop) dependencyDirs.push('apps/desktop');
 if (needDocs) dependencyDirs.push('docs');
