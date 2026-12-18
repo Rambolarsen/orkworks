@@ -33,14 +33,18 @@ impl InferenceControl {
 fn stopped(control: Option<&InferenceControl>) -> bool {
     control.is_some_and(InferenceControl::stopped)
 }
-fn control_failure() -> InvocationResult {
+fn invocation_error(stderr: impl Into<String>) -> InvocationResult {
     InvocationResult {
         launch_failure: false,
         success: false,
         exit_code: None,
         stdout: String::new(),
-        stderr: "timed out or cancelled".into(),
+        stderr: stderr.into(),
     }
+}
+
+fn control_failure() -> InvocationResult {
+    invocation_error("timed out or cancelled")
 }
 
 pub(crate) type ProviderDispatchGate<'a> =
@@ -801,6 +805,16 @@ pub(crate) fn set_inference_environment(command: &mut Command) {
     }
 }
 
+struct ProviderRunRequest<'a> {
+    id: &'a str,
+    command: &'a str,
+    args: &'a [String],
+    prompt: &'a str,
+    timeout_secs: u64,
+    model: Option<&'a str>,
+    connection: Option<&'a str>,
+}
+
 trait ProviderRunner: Send + Sync {
     #[cfg(test)]
     fn uses_fake_provider(&self, _id: &str) -> bool {
@@ -891,17 +905,15 @@ trait ProviderRunner: Send + Sync {
         model: Option<&str>,
     ) -> InvocationResult;
 
-    fn run_with_connection(
-        &self,
-        id: &str,
-        command: &str,
-        args: &[String],
-        prompt: &str,
-        timeout_secs: u64,
-        model: Option<&str>,
-        _connection: Option<&str>,
-    ) -> InvocationResult {
-        self.run(id, command, args, prompt, timeout_secs, model)
+    fn run_with_connection(&self, request: ProviderRunRequest<'_>) -> InvocationResult {
+        self.run(
+            request.id,
+            request.command,
+            request.args,
+            request.prompt,
+            request.timeout_secs,
+            request.model,
+        )
     }
 
     #[cfg(test)]
@@ -922,15 +934,17 @@ trait ProviderRunner: Send + Sync {
             Ok(())
         };
         if gate(&mut start).is_none() || !entered {
-            return InvocationResult {
-                launch_failure: false,
-                success: false,
-                exit_code: None,
-                stdout: String::new(),
-                stderr: "workspace changed before provider dispatch".into(),
-            };
+            return invocation_error("workspace changed before provider dispatch");
         }
-        self.run_with_connection(id, command, args, prompt, timeout_secs, model, connection)
+        self.run_with_connection(ProviderRunRequest {
+            id,
+            command,
+            args,
+            prompt,
+            timeout_secs,
+            model,
+            connection,
+        })
     }
 }
 
@@ -1007,13 +1021,13 @@ impl ProviderRunner for CompositeRunner {
             return control_failure();
         }
         self.http.run_at_with_dispatch_gate(
-            id,
-            "",
-            &[],
-            prompt,
-            timeout_secs,
-            model,
-            connection,
+            HttpRunRequest {
+                id,
+                prompt,
+                timeout_secs,
+                model,
+                connection,
+            },
             Some(gate),
             Some(control),
         )
@@ -1037,24 +1051,23 @@ impl ProviderRunner for CompositeRunner {
         }
     }
 
-    fn run_with_connection(
-        &self,
-        id: &str,
-        command: &str,
-        args: &[String],
-        prompt: &str,
-        timeout_secs: u64,
-        model: Option<&str>,
-        connection: Option<&str>,
-    ) -> InvocationResult {
-        match id {
-            "ollama" => {
-                self.http
-                    .run_at(id, command, args, prompt, timeout_secs, model, connection)
-            }
-            _ => self
-                .process
-                .run(id, command, args, prompt, timeout_secs, model),
+    fn run_with_connection(&self, request: ProviderRunRequest<'_>) -> InvocationResult {
+        match request.id {
+            "ollama" => self.http.run_at(HttpRunRequest {
+                id: request.id,
+                prompt: request.prompt,
+                timeout_secs: request.timeout_secs,
+                model: request.model,
+                connection: request.connection,
+            }),
+            _ => self.process.run(
+                request.id,
+                request.command,
+                request.args,
+                request.prompt,
+                request.timeout_secs,
+                request.model,
+            ),
         }
     }
 
@@ -1063,7 +1076,7 @@ impl ProviderRunner for CompositeRunner {
         &self,
         id: &str,
         command: &str,
-        args: &[String],
+        _args: &[String],
         prompt: &str,
         timeout_secs: u64,
         model: Option<&str>,
@@ -1072,13 +1085,13 @@ impl ProviderRunner for CompositeRunner {
     ) -> InvocationResult {
         match id {
             "ollama" => self.http.run_at_with_dispatch_gate(
-                id,
-                command,
-                args,
-                prompt,
-                timeout_secs,
-                model,
-                connection,
+                HttpRunRequest {
+                    id,
+                    prompt,
+                    timeout_secs,
+                    model,
+                    connection,
+                },
                 Some(gate),
                 None,
             ),
@@ -1313,15 +1326,15 @@ fn controlled_http_cancels_body_wait_and_respects_dispatch_gate() {
     assert!(
         !runner
             .run_at_with_dispatch_gate(
-                "ollama",
-                "",
-                &[],
-                "prompt",
-                5,
-                Some("model"),
-                Some(&url),
+                HttpRunRequest {
+                    id: "ollama",
+                    prompt: "prompt",
+                    timeout_secs: 5,
+                    model: Some("model"),
+                    connection: Some(&url),
+                },
                 Some(&mut denied),
-                Some(&control)
+                Some(&control),
             )
             .success
     );
@@ -1355,15 +1368,15 @@ fn controlled_http_cancels_body_wait_and_respects_dispatch_gate() {
     assert!(
         !runner
             .run_at_with_dispatch_gate(
-                "ollama",
-                "",
-                &[],
-                "prompt",
-                5,
-                Some("model"),
-                Some(&url),
+                HttpRunRequest {
+                    id: "ollama",
+                    prompt: "prompt",
+                    timeout_secs: 5,
+                    model: Some("model"),
+                    connection: Some(&url),
+                },
                 Some(&mut gate),
-                Some(&control)
+                Some(&control),
             )
             .success
     );
@@ -1410,14 +1423,16 @@ impl ProviderRunner for ProcessRunner {
         control: &InferenceControl,
     ) -> InvocationResult {
         self.run_prepared_with_control_and_gate(
-            id,
             command,
-            prompt,
-            timeout_secs,
-            false,
+            PreparedProcessOptions {
+                id,
+                prompt,
+                timeout_secs,
+                strict_stdout: false,
+                control: Some(control),
+                verify_child: None,
+            },
             gate,
-            Some(control),
-            None,
         )
     }
     fn run(
@@ -1478,6 +1493,52 @@ impl ProviderRunner for ProcessRunner {
     }
 }
 
+pub(super) struct PreparedProcessOptions<'a> {
+    pub(super) id: &'a str,
+    pub(super) prompt: &'a str,
+    pub(super) timeout_secs: u64,
+    pub(super) strict_stdout: bool,
+    pub(super) control: Option<&'a InferenceControl>,
+    pub(super) verify_child: Option<&'a dyn Fn(&std::process::Child) -> std::io::Result<()>>,
+}
+
+fn reap_terminated_child(child: &mut std::process::Child, control: Option<&InferenceControl>) {
+    if control.is_some() {
+        let _ = child.wait();
+    } else {
+        let cleanup_deadline = std::time::Instant::now() + Duration::from_secs(1);
+        while matches!(child.try_wait(), Ok(None)) && !remaining_until(cleanup_deadline).is_zero() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+fn spawn_capture_threads(child: &mut std::process::Child) -> CaptureThreads {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let stdout = child.stdout.take().map(|mut stdout| {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            let result = read_limited(&mut stdout);
+            let _ = tx.send((true, result));
+        })
+    });
+    let stderr = child.stderr.take().map(|mut stderr| {
+        std::thread::spawn(move || {
+            let result = read_limited(&mut stderr);
+            let _ = tx.send((false, result));
+        })
+    });
+    CaptureThreads { stdout, stderr, rx }
+}
+
+fn decode_process_stdout(stdout: Vec<u8>, strict_stdout: bool) -> Result<String, ProcessOutcome> {
+    if !strict_stdout {
+        return Ok(String::from_utf8_lossy(&stdout).into_owned());
+    }
+    String::from_utf8(stdout)
+        .map_err(|_| failed_outcome("provider stdout is not UTF-8".into(), None))
+}
+
 impl ProcessRunner {
     #[cfg(all(windows, target_arch = "x86_64"))]
     fn run_verified_prepared(
@@ -1491,14 +1552,16 @@ impl ProcessRunner {
         verify_child: &dyn Fn(&std::process::Child) -> std::io::Result<()>,
     ) -> InvocationResult {
         self.run_prepared_with_control_and_gate(
-            id,
             cmd,
-            prompt,
-            timeout_secs,
-            false,
+            PreparedProcessOptions {
+                id,
+                prompt,
+                timeout_secs,
+                strict_stdout: false,
+                control,
+                verify_child: Some(verify_child),
+            },
             gate,
-            control,
-            Some(verify_child),
         )
     }
 
@@ -1513,92 +1576,75 @@ impl ProcessRunner {
         gate: &mut ProviderDispatchGate<'_>,
     ) -> InvocationResult {
         self.run_prepared_with_control_and_gate(
-            id,
             cmd,
-            prompt,
-            timeout_secs,
-            strict_stdout,
+            PreparedProcessOptions {
+                id,
+                prompt,
+                timeout_secs,
+                strict_stdout,
+                control: None,
+                verify_child: None,
+            },
             gate,
-            None,
-            None,
         )
     }
 
     fn run_prepared_with_control_and_gate(
         &self,
-        id: &str,
         cmd: &mut Command,
-        prompt: &str,
-        timeout_secs: u64,
-        strict_stdout: bool,
+        options: PreparedProcessOptions<'_>,
         gate: &mut ProviderDispatchGate<'_>,
-        control: Option<&InferenceControl>,
-        verify_child: Option<&dyn Fn(&std::process::Child) -> std::io::Result<()>>,
     ) -> InvocationResult {
+        let control = options.control;
         if stopped(control) {
             return control_failure();
         }
         let mut launch_failure = false;
-        let outcome = self.run_prepared_with_spawn(
-            id,
-            cmd,
-            prompt,
-            timeout_secs,
-            strict_stdout,
-            control,
-            verify_child,
-            |command, prepare_child| {
-                let mut child = None;
-                let mut spawn = || {
-                    if stopped(control) {
-                        return Err(std::io::Error::new(
-                            std::io::ErrorKind::Interrupted,
-                            "cancelled",
-                        ));
-                    }
-                    let spawn_result = command.spawn();
-                    launch_failure = matches!(
-                        &spawn_result,
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound
-                    );
-                    child = Some(spawn_result.and_then(|mut child| {
-                        prepare_child(&mut child)?;
-                        Ok(child)
-                    }));
-                    child
-                        .as_ref()
-                        .expect("spawn result was recorded")
-                        .as_ref()
-                        .map(|_| ())
-                        .map_err(|error| std::io::Error::new(error.kind(), error.to_string()))
-                };
-                match gate(&mut spawn) {
-                    None => Err(std::io::Error::new(
+        let outcome = self.run_prepared_with_spawn(cmd, options, |command, prepare_child| {
+            let mut child = None;
+            let mut spawn = || {
+                if stopped(control) {
+                    return Err(std::io::Error::new(
                         std::io::ErrorKind::Interrupted,
-                        "workspace changed before provider dispatch",
-                    )),
-                    Some(Err(error)) => Err(error),
-                    Some(Ok(())) => child.ok_or_else(|| {
-                        std::io::Error::new(
-                            std::io::ErrorKind::Other,
-                            "dispatch gate accepted without spawning provider",
-                        )
-                    }),
+                        "cancelled",
+                    ));
                 }
-            },
-        );
+                let spawn_result = command.spawn();
+                launch_failure = matches!(
+                    &spawn_result,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound
+                );
+                child = Some(spawn_result.and_then(|mut child| {
+                    prepare_child(&mut child)?;
+                    Ok(child)
+                }));
+                child
+                    .as_ref()
+                    .expect("spawn result was recorded")
+                    .as_ref()
+                    .map(|_| ())
+                    .map_err(|error| std::io::Error::new(error.kind(), error.to_string()))
+            };
+            match gate(&mut spawn) {
+                None => Err(std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "workspace changed before provider dispatch",
+                )),
+                Some(Err(error)) => Err(error),
+                Some(Ok(())) => child.ok_or_else(|| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::Other,
+                        "dispatch gate accepted without spawning provider",
+                    )
+                }),
+            }
+        });
         match outcome {
             Ok(ProcessOutcome::Finished(mut result)) => {
                 result.launch_failure = launch_failure;
                 result
             }
-            Ok(ProcessOutcome::TimedOut) => InvocationResult {
-                launch_failure: false,
-                success: false,
-                exit_code: None,
-                stdout: String::new(),
-                stderr: "timed out".into(),
-            },
+            Ok(ProcessOutcome::TimedOut) => invocation_error("timed out"),
             Err(error) => InvocationResult {
                 launch_failure,
                 success: false,
@@ -1620,13 +1666,15 @@ impl ProcessRunner {
         let mut launch_failure = false;
         let mut outcome = self
             .run_prepared_with_spawn(
-                id,
                 cmd,
-                prompt,
-                timeout_secs,
-                strict_stdout,
-                None,
-                None,
+                PreparedProcessOptions {
+                    id,
+                    prompt,
+                    timeout_secs,
+                    strict_stdout,
+                    control: None,
+                    verify_child: None,
+                },
                 |cmd, prepare_child| {
                     let spawn_result = cmd.spawn();
                     launch_failure = matches!(
@@ -1653,18 +1701,21 @@ impl ProcessRunner {
     /// Waiting and pipe I/O happen only after this boundary returns.
     fn run_prepared_with_spawn<E>(
         &self,
-        id: &str,
         cmd: &mut Command,
-        prompt: &str,
-        timeout_secs: u64,
-        strict_stdout: bool,
-        control: Option<&InferenceControl>,
-        verify_child: Option<&dyn Fn(&std::process::Child) -> std::io::Result<()>>,
+        options: PreparedProcessOptions<'_>,
         spawn: impl FnOnce(
             &mut Command,
             &mut dyn FnMut(&mut std::process::Child) -> std::io::Result<()>,
         ) -> Result<std::io::Result<std::process::Child>, E>,
     ) -> Result<ProcessOutcome, E> {
+        let PreparedProcessOptions {
+            id,
+            prompt,
+            timeout_secs,
+            strict_stdout,
+            control,
+            verify_child,
+        } = options;
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -1678,15 +1729,7 @@ impl ProcessRunner {
             cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_SUSPENDED);
             match windows_process::ProcessJob::new() {
                 Ok(job) => job,
-                Err(error) => {
-                    return Ok(ProcessOutcome::Finished(InvocationResult {
-                        launch_failure: false,
-                        success: false,
-                        exit_code: None,
-                        stdout: String::new(),
-                        stderr: error.to_string(),
-                    }))
-                }
+                Err(error) => return Ok(failed_outcome(error.to_string(), None)),
             }
         };
 
@@ -1698,16 +1741,7 @@ impl ProcessRunner {
             if let Err(error) = setup {
                 let _ = job.terminate();
                 let _ = child.kill();
-                if control.is_some() {
-                    let _ = child.wait();
-                } else {
-                    let cleanup_deadline = std::time::Instant::now() + Duration::from_secs(1);
-                    while matches!(child.try_wait(), Ok(None))
-                        && !remaining_until(cleanup_deadline).is_zero()
-                    {
-                        std::thread::sleep(Duration::from_millis(10));
-                    }
-                }
+                reap_terminated_child(child, control);
                 return Err(error);
             }
             Ok(())
@@ -1719,13 +1753,7 @@ impl ProcessRunner {
             Ok(c) => c,
             Err(e) => {
                 tracing::warn!(provider = %id, error = %e, "peon: failed to spawn");
-                return Ok(ProcessOutcome::Finished(InvocationResult {
-                    launch_failure: false,
-                    success: false,
-                    exit_code: None,
-                    stdout: String::new(),
-                    stderr: e.to_string(),
-                }));
+                return Ok(failed_outcome(e.to_string(), None));
             }
         };
 
@@ -1768,16 +1796,7 @@ impl ProcessRunner {
             }
             #[cfg(not(any(unix, windows)))]
             let _ = child.kill();
-            if control.is_some() {
-                let _ = child.wait();
-            } else {
-                let cleanup_deadline = std::time::Instant::now() + Duration::from_secs(1);
-                while matches!(child.try_wait(), Ok(None))
-                    && !remaining_until(cleanup_deadline).is_zero()
-                {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-            }
+            reap_terminated_child(child, control);
         };
 
         let deadline = std::time::Instant::now()
@@ -1790,25 +1809,7 @@ impl ProcessRunner {
         {
             return outcome;
         }
-        let (tx, rx) = std::sync::mpsc::channel();
-        let stdout_thread = child.stdout.take().map(|mut stdout| {
-            let tx = tx.clone();
-            std::thread::spawn(move || {
-                let result = read_limited(&mut stdout);
-                let _ = tx.send((true, result));
-            })
-        });
-        let stderr_thread = child.stderr.take().map(|mut stderr| {
-            std::thread::spawn(move || {
-                let result = read_limited(&mut stderr);
-                let _ = tx.send((false, result));
-            })
-        });
-        let mut threads = CaptureThreads {
-            stdout: stdout_thread,
-            stderr: stderr_thread,
-            rx,
-        };
+        let mut threads = spawn_capture_threads(&mut child);
 
         let status = match wait_for_exit(
             id,
@@ -1847,14 +1848,9 @@ impl ProcessRunner {
             },
         };
 
-        let stdout = stdout.unwrap_or_default();
-        let stdout = if strict_stdout {
-            match String::from_utf8(stdout) {
-                Ok(text) => text,
-                Err(_) => return failed_outcome("provider stdout is not UTF-8".into(), None),
-            }
-        } else {
-            String::from_utf8_lossy(&stdout).into_owned()
+        let stdout = match decode_process_stdout(stdout.unwrap_or_default(), strict_stdout) {
+            Ok(text) => text,
+            Err(outcome) => return outcome,
         };
         ProcessOutcome::Finished(InvocationResult {
             launch_failure: false,
@@ -2230,114 +2226,157 @@ impl ProviderRunner for HttpRunner {
     fn run(
         &self,
         id: &str,
-        command: &str,
-        args: &[String],
+        _command: &str,
+        _args: &[String],
         prompt: &str,
         timeout_secs: u64,
         model: Option<&str>,
     ) -> InvocationResult {
         let settings = self.settings.read().unwrap().clone();
-        self.run_at(
+        self.run_at(HttpRunRequest {
             id,
-            command,
-            args,
             prompt,
             timeout_secs,
             model,
-            Some(&settings.ollama_base_url),
-        )
+            connection: Some(&settings.ollama_base_url),
+        })
     }
 
-    fn run_with_connection(
-        &self,
-        id: &str,
-        command: &str,
-        args: &[String],
-        prompt: &str,
-        timeout_secs: u64,
-        model: Option<&str>,
-        connection: Option<&str>,
-    ) -> InvocationResult {
-        self.run_at(id, command, args, prompt, timeout_secs, model, connection)
+    fn run_with_connection(&self, request: ProviderRunRequest<'_>) -> InvocationResult {
+        self.run_at(HttpRunRequest {
+            id: request.id,
+            prompt: request.prompt,
+            timeout_secs: request.timeout_secs,
+            model: request.model,
+            connection: request.connection,
+        })
+    }
+}
+
+struct HttpRunRequest<'a> {
+    id: &'a str,
+    prompt: &'a str,
+    timeout_secs: u64,
+    model: Option<&'a str>,
+    connection: Option<&'a str>,
+}
+
+fn map_ollama_http_error(
+    base_url: &str,
+    result: Result<
+        Result<(reqwest::StatusCode, Vec<u8>), HttpReadError>,
+        tokio::time::error::Elapsed,
+    >,
+) -> Result<(reqwest::StatusCode, Vec<u8>), InvocationResult> {
+    match result {
+        Ok(Ok(response)) => Ok(response),
+        Ok(Err(HttpReadError::OutputExceeded)) => Err(invocation_error(format!(
+            "provider output exceeded {MAX_PROVIDER_OUTPUT_BYTES} bytes"
+        ))),
+        Ok(Err(HttpReadError::DispatchRejected)) => Err(invocation_error(
+            "workspace changed before provider dispatch",
+        )),
+        Ok(Err(HttpReadError::DispatchFailed(error))) => Err(invocation_error(error.to_string())),
+        Ok(Err(HttpReadError::Request(e))) => {
+            let msg = if e.is_connect() {
+                format!("Ollama endpoint unreachable at {base_url}")
+            } else if e.is_timeout() {
+                "Ollama generate request timed out".to_string()
+            } else {
+                format!("Ollama generate request failed: {e}")
+            };
+            Err(invocation_error(msg))
+        }
+        Err(_) => Err(invocation_error("Ollama generate request timed out")),
+    }
+}
+
+fn decode_ollama_http_response(
+    status: reqwest::StatusCode,
+    response_body: &[u8],
+) -> InvocationResult {
+    if response_body.len() > MAX_PROVIDER_OUTPUT_BYTES {
+        return invocation_error(format!(
+            "provider output exceeded {MAX_PROVIDER_OUTPUT_BYTES} bytes"
+        ));
+    }
+    if !status.is_success() {
+        let err_body = String::from_utf8_lossy(response_body);
+        let prefix = match status {
+            reqwest::StatusCode::UNAUTHORIZED => "unauthorized: ",
+            reqwest::StatusCode::NOT_FOUND => "model failure: ",
+            _ => "",
+        };
+        return invocation_error(format!(
+            "{prefix}Ollama returned HTTP {}: {}",
+            status.as_u16(),
+            err_body.trim()
+        ));
+    }
+
+    let text = String::from_utf8_lossy(response_body);
+    match serde_json::from_str::<OllamaGenerateResponse>(&text) {
+        Ok(gen) => InvocationResult {
+            launch_failure: false,
+            success: true,
+            exit_code: None,
+            stdout: gen.response,
+            stderr: String::new(),
+        },
+        Err(e) => invocation_error(format!("failed to parse Ollama generate response: {e}")),
     }
 }
 
 impl HttpRunner {
-    fn run_at(
+    fn resolve_ollama_endpoint<'a>(
         &self,
-        id: &str,
-        _command: &str,
-        _args: &[String],
-        prompt: &str,
-        timeout_secs: u64,
-        model: Option<&str>,
-        connection: Option<&str>,
-    ) -> InvocationResult {
-        self.run_at_with_dispatch_gate(
-            id,
-            _command,
-            _args,
-            prompt,
-            timeout_secs,
-            model,
-            connection,
-            None,
-            None,
-        )
+        request: &HttpRunRequest<'a>,
+    ) -> Result<(String, &'a str), InvocationResult> {
+        let base_url = match request.id {
+            "ollama" => request
+                .connection
+                .map(str::to_owned)
+                .unwrap_or_else(|| self.settings.read().unwrap().ollama_base_url.clone()),
+            id => {
+                return Err(invocation_error(format!(
+                    "HttpRunner does not support provider {id}"
+                )))
+            }
+        };
+        let Some(model) = request.model.filter(|model| !model.is_empty()) else {
+            return Err(invocation_error(
+                "no Ollama model selected in Peon settings",
+            ));
+        };
+        Ok((base_url, model))
+    }
+
+    fn run_at(&self, request: HttpRunRequest<'_>) -> InvocationResult {
+        self.run_at_with_dispatch_gate(request, None, None)
     }
 
     fn run_at_with_dispatch_gate(
         &self,
-        id: &str,
-        _command: &str,
-        _args: &[String],
-        prompt: &str,
-        timeout_secs: u64,
-        model: Option<&str>,
-        connection: Option<&str>,
+        request: HttpRunRequest<'_>,
         mut dispatch_gate: Option<&mut ProviderDispatchGate<'_>>,
         control: Option<&InferenceControl>,
     ) -> InvocationResult {
         if stopped(control) {
             return control_failure();
         }
-        let base_url = match id {
-            "ollama" => connection
-                .map(str::to_owned)
-                .unwrap_or_else(|| self.settings.read().unwrap().ollama_base_url.clone()),
-            _ => {
-                return InvocationResult {
-                    launch_failure: false,
-                    success: false,
-                    exit_code: None,
-                    stdout: String::new(),
-                    stderr: format!("HttpRunner does not support provider {id}"),
-                }
-            }
-        };
-
-        let model = match model {
-            Some(model) if !model.is_empty() => model,
-            _ => {
-                return InvocationResult {
-                    launch_failure: false,
-                    success: false,
-                    exit_code: None,
-                    stdout: String::new(),
-                    stderr: "no Ollama model selected in Peon settings".to_string(),
-                }
-            }
+        let (base_url, model) = match self.resolve_ollama_endpoint(&request) {
+            Ok(endpoint) => endpoint,
+            Err(error) => return error,
         };
 
         let url = format!("{base_url}/api/generate");
         let body = serde_json::json!({
             "model": model,
-            "prompt": prompt,
+            "prompt": request.prompt,
             "stream": false,
         });
 
         let client = HttpClient::new();
-
         let mut send_fut = Box::pin(client.post(&url).json(&body).send());
         let request_fut = std::future::poll_fn(|cx| {
             if stopped(control) {
@@ -2349,9 +2388,9 @@ impl HttpRunner {
                 send_fut.as_mut().poll(cx).map_err(HttpReadError::Request)
             }
         });
-        let (status, response_body) = match block_on_http(async {
-            let duration = control.map_or(Duration::from_secs(timeout_secs), |c| {
-                c.remaining().min(Duration::from_secs(timeout_secs))
+        let raw_result = block_on_http(async {
+            let duration = control.map_or(Duration::from_secs(request.timeout_secs), |c| {
+                c.remaining().min(Duration::from_secs(request.timeout_secs))
             });
             tokio::time::timeout(duration, async {
                 let request = async {
@@ -2365,120 +2404,17 @@ impl HttpRunner {
                         result = request => result,
                         _ = async { while !control.is_cancelled() { tokio::time::sleep(Duration::from_millis(10)).await; } } => Err(HttpReadError::DispatchRejected),
                     }
-                } else { request.await }
-            }).await
-        }) {
-            Ok(Ok(result)) => result,
-            Ok(Err(HttpReadError::OutputExceeded)) => {
-                return InvocationResult {
-                    launch_failure: false,
-                    success: false,
-                    exit_code: None,
-                    stdout: String::new(),
-                    stderr: format!(
-                        "provider output exceeded {} bytes",
-                        MAX_PROVIDER_OUTPUT_BYTES
-                    ),
-                };
-            }
-            Ok(Err(HttpReadError::DispatchRejected)) => {
-                return InvocationResult {
-                    launch_failure: false,
-                    success: false,
-                    exit_code: None,
-                    stdout: String::new(),
-                    stderr: "workspace changed before provider dispatch".into(),
-                };
-            }
-            Ok(Err(HttpReadError::DispatchFailed(error))) => {
-                return InvocationResult {
-                    launch_failure: false,
-                    success: false,
-                    exit_code: None,
-                    stdout: String::new(),
-                    stderr: error.to_string(),
-                };
-            }
-            Ok(Err(HttpReadError::Request(e))) => {
-                let msg = if e.is_connect() {
-                    format!("Ollama endpoint unreachable at {base_url}")
-                } else if e.is_timeout() {
-                    "Ollama generate request timed out".to_string()
                 } else {
-                    format!("Ollama generate request failed: {e}")
-                };
-                return InvocationResult {
-                    launch_failure: false,
-                    success: false,
-                    exit_code: None,
-                    stdout: String::new(),
-                    stderr: msg,
-                };
-            }
-            Err(_) => {
-                return InvocationResult {
-                    launch_failure: false,
-                    success: false,
-                    exit_code: None,
-                    stdout: String::new(),
-                    stderr: "Ollama generate request timed out".to_string(),
-                };
-            }
+                    request.await
+                }
+            })
+            .await
+        });
+        let (status, response_body) = match map_ollama_http_error(&base_url, raw_result) {
+            Ok(response) => response,
+            Err(error) => return error,
         };
-
-        if response_body.len() > MAX_PROVIDER_OUTPUT_BYTES {
-            return InvocationResult {
-                launch_failure: false,
-                success: false,
-                exit_code: None,
-                stdout: String::new(),
-                stderr: format!(
-                    "provider output exceeded {} bytes",
-                    MAX_PROVIDER_OUTPUT_BYTES
-                ),
-            };
-        }
-
-        if !status.is_success() {
-            let err_body = String::from_utf8_lossy(&response_body);
-            let prefix = if status == reqwest::StatusCode::UNAUTHORIZED {
-                "unauthorized: "
-            } else if status == reqwest::StatusCode::NOT_FOUND {
-                "model failure: "
-            } else {
-                ""
-            };
-            return InvocationResult {
-                launch_failure: false,
-                success: false,
-                exit_code: None,
-                stdout: String::new(),
-                stderr: format!(
-                    "{prefix}Ollama returned HTTP {}: {}",
-                    status.as_u16(),
-                    err_body.trim()
-                ),
-            };
-        }
-
-        let text = String::from_utf8_lossy(&response_body);
-
-        match serde_json::from_str::<OllamaGenerateResponse>(&text) {
-            Ok(gen) => InvocationResult {
-                launch_failure: false,
-                success: true,
-                exit_code: None,
-                stdout: gen.response,
-                stderr: String::new(),
-            },
-            Err(e) => InvocationResult {
-                launch_failure: false,
-                success: false,
-                exit_code: None,
-                stdout: String::new(),
-                stderr: format!("failed to parse Ollama generate response: {e}"),
-            },
-        }
+        decode_ollama_http_response(status, &response_body)
     }
 }
 
@@ -2486,6 +2422,15 @@ impl HttpRunner {
 
 const PEON_PRIVACY_REVOCATION_FAILED: &str =
     "Peon authority could not be durably revoked. Inspect provider authority and retry.";
+
+#[cfg(test)]
+struct TaskmasterInvokeSpec<'a> {
+    definition: &'a ProviderDefinition,
+    model: &'a str,
+    reasoning_effort: Option<&'a str>,
+    ollama_base_url: Option<&'a str>,
+    response_shape: Option<native_inference::NativeResponseShape>,
+}
 
 #[derive(Clone)]
 pub struct ProviderManager {
@@ -2576,16 +2521,14 @@ impl ProviderManager {
         store.revoke_purpose(expected, Purpose::Peon).map(|_| ())
     }
 
-    fn extract_peon_privacy_selection(
-        applied: &PeonAppliedState,
+    fn validate_applied_peon_entry<'a>(
+        applied: &'a PeonAppliedState,
+        configured: &PeonSelection,
         settings: &ProviderSettingsPayload,
         definition: &ProviderDefinition,
-    ) -> Result<PeonPrivacySelection, crate::privacy_authority::Error> {
+    ) -> Result<&'a str, crate::privacy_authority::Error> {
         use crate::privacy_authority::Error;
-        let configured = settings.peon_selection.as_ref().ok_or(Error::Unavailable)?;
-        let Some(applied_provider) = applied.provider.as_deref() else {
-            return Err(Error::Unavailable);
-        };
+        let applied_provider = applied.provider.as_deref().ok_or(Error::Unavailable)?;
         if applied.connection_revision == 0
             || applied_provider != configured.provider
             || applied_provider != definition.id
@@ -2616,25 +2559,40 @@ impl ProviderManager {
         {
             return Err(Error::Unavailable);
         }
+        Ok(applied_provider)
+    }
 
-        if applied_provider == "ollama" {
-            if applied.reasoning_effort.is_some()
-                || configured.reasoning_effort.is_some()
-                || configured.model.is_empty()
-            {
-                return Err(Error::Unavailable);
-            }
-            let origin = applied.ollama_base_url.clone().ok_or(Error::Unavailable)?;
-            return Ok(PeonPrivacySelection {
-                provider: "ollama".into(),
-                model: configured.model.clone(),
-                explicit_model: Some(configured.model.clone()),
-                transport: PeonPrivacyTransport::Ollama { origin },
-                connection_revision: applied.connection_revision,
-                settings_revision: settings.revision,
-            });
+    fn build_ollama_privacy_selection(
+        applied: &PeonAppliedState,
+        configured: &PeonSelection,
+        settings_revision: u64,
+    ) -> Result<PeonPrivacySelection, crate::privacy_authority::Error> {
+        use crate::privacy_authority::Error;
+        if applied.reasoning_effort.is_some()
+            || configured.reasoning_effort.is_some()
+            || configured.model.is_empty()
+        {
+            return Err(Error::Unavailable);
         }
+        let origin = applied.ollama_base_url.clone().ok_or(Error::Unavailable)?;
+        Ok(PeonPrivacySelection {
+            provider: "ollama".into(),
+            model: configured.model.clone(),
+            explicit_model: Some(configured.model.clone()),
+            transport: PeonPrivacyTransport::Ollama { origin },
+            connection_revision: applied.connection_revision,
+            settings_revision,
+        })
+    }
 
+    fn build_cli_privacy_selection(
+        applied_provider: &str,
+        applied: &PeonAppliedState,
+        configured: &PeonSelection,
+        definition: &ProviderDefinition,
+        settings_revision: u64,
+    ) -> Result<PeonPrivacySelection, crate::privacy_authority::Error> {
+        use crate::privacy_authority::Error;
         if applied.ollama_base_url.is_some() || configured.ollama_base_url.is_some() {
             return Err(Error::Unavailable);
         }
@@ -2662,8 +2620,32 @@ impl ProviderManager {
                 reasoning_effort_args: definition.reasoning_effort_args.clone(),
             },
             connection_revision: applied.connection_revision,
-            settings_revision: settings.revision,
+            settings_revision,
         })
+    }
+
+    fn extract_peon_privacy_selection(
+        applied: &PeonAppliedState,
+        settings: &ProviderSettingsPayload,
+        definition: &ProviderDefinition,
+    ) -> Result<PeonPrivacySelection, crate::privacy_authority::Error> {
+        let configured = settings
+            .peon_selection
+            .as_ref()
+            .ok_or(crate::privacy_authority::Error::Unavailable)?;
+        let applied_provider =
+            Self::validate_applied_peon_entry(applied, configured, settings, definition)?;
+        if applied_provider == "ollama" {
+            Self::build_ollama_privacy_selection(applied, configured, settings.revision)
+        } else {
+            Self::build_cli_privacy_selection(
+                applied_provider,
+                applied,
+                configured,
+                definition,
+                settings.revision,
+            )
+        }
     }
 
     fn resolve_peon_privacy_definition(
@@ -3215,15 +3197,15 @@ impl ProviderManager {
         } else {
             None
         };
-        self.runner.run_with_connection(
-            &definition.id,
-            &definition.command,
-            &args,
-            &invocation_prompt,
-            definition.timeout_secs,
-            runner_model,
-            ollama_base_url,
-        )
+        self.runner.run_with_connection(ProviderRunRequest {
+            id: &definition.id,
+            command: &definition.command,
+            args: &args,
+            prompt: &invocation_prompt,
+            timeout_secs: definition.timeout_secs,
+            model: runner_model,
+            connection: ollama_base_url,
+        })
     }
 
     /// Shared provider capability; consumers never maintain their own provider allowlists.
@@ -3474,6 +3456,134 @@ impl ProviderManager {
         )
     }
 
+    #[cfg(test)]
+    fn invoke_taskmaster_cli_definition(
+        &self,
+        spec: TaskmasterInvokeSpec<'_>,
+        prompt: String,
+        mut dispatch_gate: Option<&mut ProviderDispatchGate<'_>>,
+        control: Option<&InferenceControl>,
+    ) -> Result<String, ProviderOperationError> {
+        let provider = spec.definition.id.as_str();
+        let mut invocation = inference::prepare_with_response_shape(
+            spec.definition,
+            spec.model,
+            spec.reasoning_effort,
+            prompt,
+            spec.response_shape,
+            self.runner.uses_fake_provider(provider),
+        )?;
+        invocation.check_version_controlled(self.runner.as_ref(), provider, control)?;
+        let result = if let Some(control) = control {
+            let gate = dispatch_gate
+                .as_deref_mut()
+                .expect("controlled inference requires a dispatch gate");
+            self.runner.run_prepared_controlled(
+                provider,
+                &mut invocation.command,
+                &invocation.stdin,
+                spec.definition.timeout_secs,
+                Some(spec.model),
+                gate,
+                control,
+            )
+        } else if let Some(gate) = dispatch_gate.as_deref_mut() {
+            self.runner.run_prepared_with_dispatch_gate(
+                provider,
+                &mut invocation.command,
+                &invocation.stdin,
+                spec.definition.timeout_secs,
+                Some(spec.model),
+                gate,
+            )
+        } else {
+            self.runner.run_prepared(
+                provider,
+                &mut invocation.command,
+                &invocation.stdin,
+                spec.definition.timeout_secs,
+                Some(spec.model),
+            )
+        };
+        if !result.success {
+            // Only a fixed category is surfaced: raw CLI diagnostics may
+            // carry account, prompt, provider, or path details.
+            let (code, reason) = inference::native_cli_failure_details(
+                provider,
+                &result.stderr,
+                &result.stdout,
+                result.launch_failure,
+                result.exit_code,
+            );
+            return Err(ProviderOperationError {
+                code,
+                message: format!("inference-only CLI invocation failed ({reason})"),
+            });
+        }
+        invocation.decode(&result.stdout)
+    }
+
+    #[cfg(test)]
+    fn invoke_taskmaster_ollama_definition(
+        &self,
+        spec: TaskmasterInvokeSpec<'_>,
+        prompt: String,
+        mut dispatch_gate: Option<&mut ProviderDispatchGate<'_>>,
+        control: Option<&InferenceControl>,
+    ) -> Result<String, ProviderOperationError> {
+        let provider = spec.definition.id.as_str();
+        let base_url = spec
+            .ollama_base_url
+            .map(normalize_ollama_base_url)
+            .transpose()
+            .map_err(|message| ProviderOperationError {
+                code: ProviderOperationErrorCode::Malformed,
+                message,
+            })?
+            .unwrap_or_else(|| "http://127.0.0.1:11434".into());
+        let result = if let Some(control) = control {
+            let gate = dispatch_gate
+                .as_deref_mut()
+                .expect("controlled inference requires a dispatch gate");
+            self.runner.run_connection_controlled(
+                provider,
+                &prompt,
+                spec.definition.timeout_secs,
+                Some(spec.model),
+                Some(&base_url),
+                gate,
+                control,
+            )
+        } else if let Some(gate) = dispatch_gate.as_deref_mut() {
+            self.runner.run_with_connection_and_dispatch_gate(
+                provider,
+                "",
+                &[],
+                &prompt,
+                spec.definition.timeout_secs,
+                Some(spec.model),
+                Some(&base_url),
+                gate,
+            )
+        } else {
+            self.invoke_prompt(
+                spec.definition,
+                Some(spec.model),
+                spec.reasoning_effort,
+                Some(&base_url),
+                prompt,
+            )
+        };
+        if result.success {
+            Ok(result.stdout)
+        } else {
+            Err(ProviderOperationError {
+                code: classify_invocation_error(&result.stderr),
+                message: result.stderr,
+            })
+        }
+    }
+
     /// Legacy Taskmaster inference helper kept test-only after ADR 0133
     /// (`taskmaster/brain_analysis.rs` is the sole live Taskmaster LLM engine).
     /// Restricting this path out of production builds guarantees no unguarded
@@ -3486,7 +3596,7 @@ impl ProviderManager {
         reasoning_effort: Option<&str>,
         ollama_base_url: Option<&str>,
         prompt: String,
-        mut dispatch_gate: Option<&mut ProviderDispatchGate<'_>>,
+        dispatch_gate: Option<&mut ProviderDispatchGate<'_>>,
         response_shape: Option<native_inference::NativeResponseShape>,
         control: Option<&InferenceControl>,
     ) -> Result<String, ProviderOperationError> {
@@ -3509,113 +3619,17 @@ impl ProviderManager {
                 message: "model must be nonempty and at most 256 bytes".into(),
             });
         }
-        if provider != "ollama" {
-            let mut invocation = inference::prepare_with_response_shape(
-                &definition,
-                model,
-                reasoning_effort,
-                prompt,
-                response_shape,
-                self.runner.uses_fake_provider(provider),
-            )?;
-            invocation.check_version_controlled(self.runner.as_ref(), provider, control)?;
-            let result = if let Some(control) = control {
-                let gate = dispatch_gate
-                    .as_deref_mut()
-                    .expect("controlled inference requires a dispatch gate");
-                self.runner.run_prepared_controlled(
-                    provider,
-                    &mut invocation.command,
-                    &invocation.stdin,
-                    definition.timeout_secs,
-                    Some(model),
-                    gate,
-                    control,
-                )
-            } else if let Some(gate) = dispatch_gate.as_deref_mut() {
-                self.runner.run_prepared_with_dispatch_gate(
-                    provider,
-                    &mut invocation.command,
-                    &invocation.stdin,
-                    definition.timeout_secs,
-                    Some(model),
-                    gate,
-                )
-            } else {
-                self.runner.run_prepared(
-                    provider,
-                    &mut invocation.command,
-                    &invocation.stdin,
-                    definition.timeout_secs,
-                    Some(model),
-                )
-            };
-            if !result.success {
-                // Only a fixed category is surfaced: raw CLI diagnostics may
-                // carry account, prompt, provider, or path details.
-                let (code, reason) = inference::native_cli_failure_details(
-                    provider,
-                    &result.stderr,
-                    &result.stdout,
-                    result.launch_failure,
-                    result.exit_code,
-                );
-                return Err(ProviderOperationError {
-                    code,
-                    message: format!("inference-only CLI invocation failed ({reason})"),
-                });
-            }
-            return invocation.decode(&result.stdout);
-        }
-        let base_url = ollama_base_url
-            .map(normalize_ollama_base_url)
-            .transpose()
-            .map_err(|message| ProviderOperationError {
-                code: ProviderOperationErrorCode::Malformed,
-                message,
-            })?
-            .unwrap_or_else(|| "http://127.0.0.1:11434".into());
-        let result = if let Some(control) = control {
-            let gate = dispatch_gate
-                .as_deref_mut()
-                .expect("controlled inference requires a dispatch gate");
-            self.runner.run_connection_controlled(
-                provider,
-                &prompt,
-                definition.timeout_secs,
-                Some(model),
-                Some(&base_url),
-                gate,
-                control,
-            )
-        } else if let Some(gate) = dispatch_gate.as_deref_mut() {
-            self.runner.run_with_connection_and_dispatch_gate(
-                provider,
-                "",
-                &[],
-                &prompt,
-                definition.timeout_secs,
-                Some(model),
-                Some(&base_url),
-                gate,
-            )
-        } else {
-            self.invoke_prompt(
-                &definition,
-                Some(model),
-                reasoning_effort,
-                Some(&base_url),
-                prompt,
-            )
+        let spec = TaskmasterInvokeSpec {
+            definition,
+            model,
+            reasoning_effort,
+            ollama_base_url,
+            response_shape,
         };
-        if result.success {
-            Ok(result.stdout)
-        } else {
-            Err(ProviderOperationError {
-                code: classify_invocation_error(&result.stderr),
-                message: result.stderr,
-            })
+        if provider != "ollama" {
+            return self.invoke_taskmaster_cli_definition(spec, prompt, dispatch_gate, control);
         }
+        self.invoke_taskmaster_ollama_definition(spec, prompt, dispatch_gate, control)
     }
 
     pub fn capabilities(
@@ -3892,6 +3906,71 @@ impl ProviderManager {
         })
     }
 
+    fn ensure_provider_enabled_and_uncapped(
+        &self,
+        provider_id: &str,
+    ) -> Result<(), ProviderOperationError> {
+        let settings = self.settings.read().unwrap();
+        let Some(entry) = settings
+            .providers
+            .iter()
+            .find(|entry| entry.id == provider_id)
+        else {
+            return Ok(());
+        };
+        match entry.effective_state() {
+            ProviderEffectiveState::Disabled => Err(ProviderOperationError {
+                code: ProviderOperationErrorCode::UnsupportedCapability,
+                message: "selected provider is disabled".into(),
+            }),
+            ProviderEffectiveState::Capped => Err(ProviderOperationError {
+                code: ProviderOperationErrorCode::UnsupportedCapability,
+                message: "selected provider is capped".into(),
+            }),
+            _ => Ok(()),
+        }
+    }
+
+    fn run_apply_smoke_test(
+        &self,
+        definition: &ProviderDefinition,
+        selection: &PeonSelection,
+        generation: u64,
+    ) -> Result<(), ProviderOperationError> {
+        let result = self.invoke_provider(
+            definition,
+            (!selection.model.is_empty()).then_some(selection.model.as_str()),
+            selection.reasoning_effort.as_deref(),
+            selection.ollama_base_url.as_deref(),
+        );
+        if !result.success {
+            self.ensure_current_generation(generation)?;
+            return Err(invocation_operation_error(&result.stderr));
+        }
+        self.ensure_current_generation(generation)?;
+        #[cfg(test)]
+        if let Some(hook) = &self.apply_parse_hook {
+            hook();
+        }
+        if peon::parse_inference(&result.stdout).is_none() {
+            self.ensure_current_generation(generation)?;
+            return Err(ProviderOperationError {
+                code: ProviderOperationErrorCode::ModelFailure,
+                message: "provider returned invalid Peon inference JSON".into(),
+            });
+        }
+        self.ensure_current_generation(generation)
+    }
+
+    fn applied_route_changed(applied: &PeonAppliedState, selection: &PeonSelection) -> bool {
+        let selected_model = (!selection.model.is_empty()).then_some(selection.model.as_str());
+        applied.connection_revision != 0
+            && (applied.provider.as_deref() != Some(selection.provider.as_str())
+                || applied.model.as_deref() != selected_model
+                || applied.reasoning_effort != selection.reasoning_effort
+                || applied.ollama_base_url != selection.ollama_base_url)
+    }
+
     pub fn test_and_apply(
         &self,
         request: PeonTestAndApplyRequest,
@@ -3902,56 +3981,11 @@ impl ProviderManager {
         let selection = self.staged_selection(request.selection)?;
         let definition = self.definition(&selection.provider)?;
         self.validate_apply_capability(&definition)?;
-        if let Some(entry) = self
-            .settings
-            .read()
-            .unwrap()
-            .providers
-            .iter()
-            .find(|entry| entry.id == selection.provider)
-        {
-            match entry.effective_state() {
-                ProviderEffectiveState::Disabled => {
-                    return Err(ProviderOperationError {
-                        code: ProviderOperationErrorCode::UnsupportedCapability,
-                        message: "selected provider is disabled".into(),
-                    })
-                }
-                ProviderEffectiveState::Capped => {
-                    return Err(ProviderOperationError {
-                        code: ProviderOperationErrorCode::UnsupportedCapability,
-                        message: "selected provider is capped".into(),
-                    })
-                }
-                _ => {}
-            }
-        }
+        self.ensure_provider_enabled_and_uncapped(&selection.provider)?;
         let fingerprint = Self::selection_fingerprint(&selection);
         self.require_matching_verification(request.generation, &fingerprint)?;
         if !request.skip_test {
-            let result = self.invoke_provider(
-                &definition,
-                (!selection.model.is_empty()).then_some(selection.model.as_str()),
-                selection.reasoning_effort.as_deref(),
-                selection.ollama_base_url.as_deref(),
-            );
-            if !result.success {
-                self.ensure_current_generation(request.generation)?;
-                return Err(invocation_operation_error(&result.stderr));
-            }
-            self.ensure_current_generation(request.generation)?;
-            #[cfg(test)]
-            if let Some(hook) = &self.apply_parse_hook {
-                hook();
-            }
-            if peon::parse_inference(&result.stdout).is_none() {
-                self.ensure_current_generation(request.generation)?;
-                return Err(ProviderOperationError {
-                    code: ProviderOperationErrorCode::ModelFailure,
-                    message: "provider returned invalid Peon inference JSON".into(),
-                });
-            }
-            self.ensure_current_generation(request.generation)?;
+            self.run_apply_smoke_test(&definition, &selection, request.generation)?;
         }
 
         let applied_at = chrono_now();
@@ -3980,12 +4014,7 @@ impl ProviderManager {
         // A first application during restoration has no previously applied
         // route. On subsequent route changes, publish denial before replacing
         // it, with the live operation-state owner still held.
-        if state.applied.connection_revision != 0
-            && (state.applied.provider.as_deref() != Some(selection.provider.as_str())
-                || state.applied.model.as_deref()
-                    != (!selection.model.is_empty()).then_some(selection.model.as_str())
-                || state.applied.reasoning_effort != selection.reasoning_effort
-                || state.applied.ollama_base_url != selection.ollama_base_url)
+        if Self::applied_route_changed(&state.applied, &selection)
             && self.revoke_peon_before_preference_change().is_err()
         {
             return Err(ProviderOperationError {
@@ -4455,14 +4484,16 @@ impl ProviderManager {
         gate: &mut ProviderDispatchGate<'_>,
     ) -> InvocationResult {
         ProcessRunner.run_prepared_with_control_and_gate(
-            provider_id,
             command,
-            prompt,
-            timeout_secs,
-            false,
+            PreparedProcessOptions {
+                id: provider_id,
+                prompt,
+                timeout_secs,
+                strict_stdout: false,
+                control,
+                verify_child: None,
+            },
             gate,
-            control,
-            None,
         )
     }
 
@@ -4489,6 +4520,120 @@ impl ProviderManager {
         )
     }
 
+    #[cfg(test)]
+    fn finish_failed_prompt_run(
+        &self,
+        provider_id: String,
+        outcome: AttemptOutcome,
+        rt_entry: Option<ProviderRuntimeEntry>,
+    ) -> ProviderRunResult {
+        let mut runtime: HashMap<String, ProviderRuntimeEntry> = HashMap::new();
+        if let Some(entry) = rt_entry {
+            runtime.insert(provider_id.clone(), entry);
+        }
+        *self.runtime.write().unwrap() = runtime.clone();
+        ProviderRunResult {
+            inference: None,
+            observation: None,
+            attempts: vec![AttemptRecord {
+                provider_id,
+                outcome,
+            }],
+            runtime,
+        }
+    }
+
+    #[cfg(test)]
+    fn run_prompt_with_applied_entry(
+        &self,
+        entry: &ProviderSettingsEntry,
+        applied: &PeonAppliedState,
+        prompt: String,
+        timeout_secs_override: Option<u64>,
+    ) -> ProviderRunResult {
+        if !entry.enabled {
+            return self.finish_failed_prompt_run(
+                entry.id.clone(),
+                AttemptOutcome::SkippedDisabled,
+                None,
+            );
+        }
+        if entry.effective_state() == ProviderEffectiveState::Capped {
+            return self.finish_failed_prompt_run(
+                entry.id.clone(),
+                AttemptOutcome::SkippedCapped,
+                None,
+            );
+        }
+
+        let definitions = self.definitions();
+        let Some(definition) = definitions.iter().find(|d| d.id == entry.id.as_str()) else {
+            tracing::warn!(provider = %entry.id, "peon: no registry entry for provider");
+            return self.finish_failed_prompt_run(entry.id.clone(), AttemptOutcome::Failed, None);
+        };
+
+        let resolved_model = (definition.supports_model || entry.id == "ollama")
+            .then(|| applied.model.clone())
+            .flatten();
+        let (args, invocation_prompt) = build_peon_cli_args_and_stdin(
+            PeonCliInvocation {
+                default_args: &definition.default_args,
+                model_arg_template: definition.model_arg_template.as_deref(),
+                supports_model: definition.supports_model,
+                prompt_transport: &definition.prompt_transport,
+                reasoning_effort_args: &definition.reasoning_effort_args,
+                explicit_model: resolved_model.as_deref(),
+                reasoning_effort: applied.reasoning_effort.as_deref(),
+            },
+            prompt,
+        );
+        let timeout_secs = timeout_secs_override.unwrap_or(definition.timeout_secs);
+        let result = self.runner.run_with_connection(ProviderRunRequest {
+            id: &entry.id,
+            command: &definition.command,
+            args: &args,
+            prompt: &invocation_prompt,
+            timeout_secs,
+            model: resolved_model.as_deref(),
+            connection: (entry.id == "ollama")
+                .then_some(applied.ollama_base_url.as_deref())
+                .flatten(),
+        });
+
+        if result.success {
+            if let Some(inference) = peon::parse_inference(&result.stdout) {
+                let mut runtime = HashMap::new();
+                runtime.insert(
+                    entry.id.clone(),
+                    ProviderRuntimeEntry {
+                        provider_model: resolved_model.clone(),
+                        ..Default::default()
+                    },
+                );
+                *self.runtime.write().unwrap() = runtime.clone();
+                let observation = ProviderObservation {
+                    provider_id: entry.id.clone(),
+                    provider_label: definition.label.clone(),
+                    provider_model: resolved_model,
+                    provider_state: provider_effective_state_str(entry.effective_state())
+                        .to_string(),
+                };
+                return ProviderRunResult {
+                    inference: Some(inference),
+                    observation: Some(observation),
+                    attempts: vec![AttemptRecord {
+                        provider_id: entry.id.clone(),
+                        outcome: AttemptOutcome::Succeeded,
+                    }],
+                    runtime,
+                };
+            }
+        }
+
+        let rt_entry = failed_runtime_entry(&entry.id, resolved_model, &result.stderr);
+        self.finish_failed_prompt_run(entry.id.clone(), AttemptOutcome::Failed, Some(rt_entry))
+    }
+
     fn run_prompt_with_applied_timeout(
         &self,
         prompt: String,
@@ -4496,32 +4641,27 @@ impl ProviderManager {
         applied: PeonAppliedState,
     ) -> ProviderRunResult {
         let settings = self.settings.read().unwrap().clone();
-
-        let mut attempts = Vec::new();
-        let mut runtime: HashMap<String, ProviderRuntimeEntry> = HashMap::new();
-
         let Some(applied_provider) = applied.provider.as_deref() else {
             return ProviderRunResult {
                 inference: None,
                 observation: None,
-                attempts,
-                runtime,
+                attempts: Vec::new(),
+                runtime: HashMap::new(),
             };
         };
         #[cfg(not(test))]
         {
             // All production Peon dispatch (Ollama and CLI) must route through
             // privacy_authority::peon_dispatch; never allow an unguarded bypass.
-            let _ = (&settings, &prompt, timeout_secs_override, &mut runtime);
-            attempts.push(AttemptRecord {
-                provider_id: applied_provider.into(),
-                outcome: AttemptOutcome::BlockedPrivacy,
-            });
+            let _ = (&settings, &prompt, timeout_secs_override);
             ProviderRunResult {
                 inference: None,
                 observation: None,
-                attempts,
-                runtime,
+                attempts: vec![AttemptRecord {
+                    provider_id: applied_provider.into(),
+                    outcome: AttemptOutcome::BlockedPrivacy,
+                }],
+                runtime: HashMap::new(),
             }
         }
         #[cfg(test)]
@@ -4534,163 +4674,16 @@ impl ProviderManager {
                 return ProviderRunResult {
                     inference: None,
                     observation: None,
-                    attempts,
-                    runtime,
+                    attempts: Vec::new(),
+                    runtime: HashMap::new(),
                 };
             };
-
-            {
-                let entry = applied_entry;
-
-                if !entry.enabled {
-                    attempts.push(AttemptRecord {
-                        provider_id: entry.id.clone(),
-                        outcome: AttemptOutcome::SkippedDisabled,
-                    });
-                    *self.runtime.write().unwrap() = runtime.clone();
-                    return ProviderRunResult {
-                        inference: None,
-                        observation: None,
-                        attempts,
-                        runtime,
-                    };
-                }
-
-                if entry.effective_state() == ProviderEffectiveState::Capped {
-                    attempts.push(AttemptRecord {
-                        provider_id: entry.id.clone(),
-                        outcome: AttemptOutcome::SkippedCapped,
-                    });
-                    *self.runtime.write().unwrap() = runtime.clone();
-                    return ProviderRunResult {
-                        inference: None,
-                        observation: None,
-                        attempts,
-                        runtime,
-                    };
-                }
-
-                let definitions = self.definitions();
-                let Some(definition) = definitions.iter().find(|d| d.id == entry.id.as_str())
-                else {
-                    tracing::warn!(provider = %entry.id, "peon: no registry entry for provider");
-                    attempts.push(AttemptRecord {
-                        provider_id: entry.id.clone(),
-                        outcome: AttemptOutcome::Failed,
-                    });
-                    *self.runtime.write().unwrap() = runtime.clone();
-                    return ProviderRunResult {
-                        inference: None,
-                        observation: None,
-                        attempts,
-                        runtime,
-                    };
-                };
-
-                let resolved_model = if definition.supports_model || entry.id == "ollama" {
-                    applied.model.clone()
-                } else {
-                    None
-                };
-                let (args, invocation_prompt) = build_peon_cli_args_and_stdin(
-                    &definition.default_args,
-                    definition.model_arg_template.as_deref(),
-                    definition.supports_model,
-                    &definition.prompt_transport,
-                    &definition.reasoning_effort_args,
-                    resolved_model.as_deref(),
-                    applied.reasoning_effort.as_deref(),
-                    prompt.clone(),
-                );
-                let timeout_secs = timeout_secs_override.unwrap_or(definition.timeout_secs);
-                let result = self.runner.run_with_connection(
-                    &entry.id,
-                    &definition.command,
-                    &args,
-                    &invocation_prompt,
-                    timeout_secs,
-                    if definition.supports_model || entry.id == "ollama" {
-                        resolved_model.as_deref()
-                    } else {
-                        None
-                    },
-                    if entry.id == "ollama" {
-                        applied.ollama_base_url.as_deref()
-                    } else {
-                        None
-                    },
-                );
-
-                if result.success {
-                    if let Some(inference) = peon::parse_inference(&result.stdout) {
-                        let provider_model = if definition.supports_model || entry.id == "ollama" {
-                            resolved_model.clone()
-                        } else {
-                            None
-                        };
-                        let rt_entry = ProviderRuntimeEntry {
-                            provider_model: provider_model.clone(),
-                            ..Default::default()
-                        };
-                        attempts.push(AttemptRecord {
-                            provider_id: entry.id.clone(),
-                            outcome: AttemptOutcome::Succeeded,
-                        });
-                        runtime.insert(entry.id.clone(), rt_entry);
-                        *self.runtime.write().unwrap() = runtime.clone();
-                        let effective = entry.effective_state();
-                        let state_str = match effective {
-                            ProviderEffectiveState::Healthy => "healthy",
-                            ProviderEffectiveState::Degraded => "degraded",
-                            ProviderEffectiveState::Capped => "capped",
-                            ProviderEffectiveState::Unknown => "unknown",
-                            ProviderEffectiveState::Disabled => "disabled",
-                        };
-                        let observation = ProviderObservation {
-                            provider_id: entry.id.clone(),
-                            provider_label: definition.label.clone(),
-                            provider_model,
-                            provider_state: state_str.to_string(),
-                        };
-                        return ProviderRunResult {
-                            inference: Some(inference),
-                            observation: Some(observation),
-                            attempts,
-                            runtime,
-                        };
-                    }
-                }
-
-                let stderr = result.stderr.trim().to_string();
-                let rt_entry = if !stderr.is_empty() {
-                    let (summary, hint) = parse_error_hint(&stderr);
-                    ProviderRuntimeEntry {
-                        provider_model: resolved_model.clone(),
-                        last_error_summary: Some(summary),
-                        reset_hint: hint,
-                    }
-                } else {
-                    ProviderRuntimeEntry {
-                        provider_model: resolved_model.clone(),
-                        last_error_summary: Some(format!("provider {} failed", entry.id)),
-                        ..Default::default()
-                    }
-                };
-
-                attempts.push(AttemptRecord {
-                    provider_id: entry.id.clone(),
-                    outcome: AttemptOutcome::Failed,
-                });
-                runtime.insert(entry.id.clone(), rt_entry);
-            }
-
-            *self.runtime.write().unwrap() = runtime.clone();
-            ProviderRunResult {
-                inference: None,
-                observation: None,
-                attempts,
-                runtime,
-            }
+            self.run_prompt_with_applied_entry(
+                applied_entry,
+                &applied,
+                prompt,
+                timeout_secs_override,
+            )
         }
     }
 
@@ -4741,16 +4734,63 @@ impl ProviderManager {
     }
 }
 
+#[cfg(test)]
+fn provider_effective_state_str(effective: ProviderEffectiveState) -> &'static str {
+    match effective {
+        ProviderEffectiveState::Healthy => "healthy",
+        ProviderEffectiveState::Degraded => "degraded",
+        ProviderEffectiveState::Capped => "capped",
+        ProviderEffectiveState::Unknown => "unknown",
+        ProviderEffectiveState::Disabled => "disabled",
+    }
+}
+
+#[cfg(test)]
+fn failed_runtime_entry(
+    provider_id: &str,
+    provider_model: Option<String>,
+    raw_stderr: &str,
+) -> ProviderRuntimeEntry {
+    let stderr = raw_stderr.trim();
+    if !stderr.is_empty() {
+        let (summary, hint) = parse_error_hint(stderr);
+        ProviderRuntimeEntry {
+            provider_model,
+            last_error_summary: Some(summary),
+            reset_hint: hint,
+        }
+    } else {
+        ProviderRuntimeEntry {
+            provider_model,
+            last_error_summary: Some(format!("provider {provider_id} failed")),
+            ..Default::default()
+        }
+    }
+}
+
+pub(crate) struct PeonCliInvocation<'a> {
+    pub(crate) default_args: &'a [String],
+    pub(crate) model_arg_template: Option<&'a str>,
+    pub(crate) supports_model: bool,
+    pub(crate) prompt_transport: &'a PromptTransport,
+    pub(crate) reasoning_effort_args: &'a [String],
+    pub(crate) explicit_model: Option<&'a str>,
+    pub(crate) reasoning_effort: Option<&'a str>,
+}
+
 pub(crate) fn build_peon_cli_args_and_stdin(
-    default_args: &[String],
-    model_arg_template: Option<&str>,
-    supports_model: bool,
-    prompt_transport: &PromptTransport,
-    reasoning_effort_args: &[String],
-    explicit_model: Option<&str>,
-    reasoning_effort: Option<&str>,
+    invocation: PeonCliInvocation<'_>,
     prompt: String,
 ) -> (Vec<String>, String) {
+    let PeonCliInvocation {
+        default_args,
+        model_arg_template,
+        supports_model,
+        prompt_transport,
+        reasoning_effort_args,
+        explicit_model,
+        reasoning_effort,
+    } = invocation;
     let model_arg = if supports_model {
         explicit_model
             .and_then(|model| model_arg_template.map(|template| template.replace("{model}", model)))
@@ -6263,13 +6303,184 @@ exit 17
         assert_eq!(models.lock().unwrap().as_slice(), &[None]);
     }
 
+    enum OllamaTestServerError {
+        LoopbackUnavailable(String),
+        Failure(String),
+    }
+
+    fn accept_ollama_test_connection(
+        listener: &std::net::TcpListener,
+    ) -> Result<std::net::TcpStream, OllamaTestServerError> {
+        let accept_deadline = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            match listener.accept() {
+                Ok((stream, _)) => return Ok(stream),
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::WouldBlock
+                        && std::time::Instant::now() < accept_deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    return Err(OllamaTestServerError::LoopbackUnavailable(format!(
+                        "Ollama test server accept timed out after 2s: {error}"
+                    )));
+                }
+                Err(error) => {
+                    return Err(OllamaTestServerError::Failure(format!(
+                        "Ollama test server did not accept a connection: {error}"
+                    )));
+                }
+            }
+        }
+    }
+
+    fn parse_ollama_test_content_length(headers: &str) -> Result<usize, OllamaTestServerError> {
+        let content_length_value = headers
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.trim()
+                    .eq_ignore_ascii_case("Content-Length")
+                    .then_some(value.trim())
+            })
+            .ok_or_else(|| {
+                OllamaTestServerError::Failure(
+                    "Ollama test server request is missing Content-Length header".into(),
+                )
+            })?;
+        content_length_value.parse::<usize>().map_err(|error| {
+            OllamaTestServerError::Failure(format!(
+                "Ollama test server received invalid Content-Length '{content_length_value}': {error}"
+            ))
+        })
+    }
+
+    fn read_ollama_test_request_headers(
+        stream: &mut std::net::TcpStream,
+    ) -> Result<(Vec<u8>, usize), OllamaTestServerError> {
+        let mut request = Vec::new();
+        let mut chunk = [0_u8; 4096];
+        loop {
+            match stream.read(&mut chunk) {
+                Ok(0) => {
+                    return Err(OllamaTestServerError::Failure(
+                        "Ollama test server received EOF before request headers".into(),
+                    ))
+                }
+                Err(error) => {
+                    return Err(OllamaTestServerError::Failure(format!(
+                        "Ollama test server header read failed: {error}"
+                    )))
+                }
+                Ok(n) => {
+                    request.extend_from_slice(&chunk[..n]);
+                    if request.len() > MAX_OLLAMA_TEST_REQUEST_BYTES {
+                        return Err(OllamaTestServerError::Failure(
+                            "Ollama test server request exceeded size cap".into(),
+                        ));
+                    }
+                    if let Some(pos) = request.windows(4).position(|window| window == b"\r\n\r\n") {
+                        let headers_end = pos.checked_add(4).ok_or_else(|| {
+                            OllamaTestServerError::Failure(
+                                "Ollama test server header length overflowed".into(),
+                            )
+                        })?;
+                        return Ok((request, headers_end));
+                    }
+                }
+            }
+        }
+    }
+
+    fn read_ollama_test_request_body(
+        stream: &mut std::net::TcpStream,
+    ) -> Result<String, OllamaTestServerError> {
+        let (mut request, headers_end) = read_ollama_test_request_headers(stream)?;
+        let headers = String::from_utf8_lossy(&request[..headers_end]);
+        let content_length = parse_ollama_test_content_length(&headers)?;
+        let body_end = headers_end
+            .checked_add(content_length)
+            .filter(|&end| end <= MAX_OLLAMA_TEST_REQUEST_BYTES)
+            .ok_or_else(|| {
+                OllamaTestServerError::Failure(
+                    "Ollama test server request body exceeded size cap".into(),
+                )
+            })?;
+        let mut chunk = [0_u8; 4096];
+        while request.len() < body_end {
+            match stream.read(&mut chunk) {
+                Ok(0) => {
+                    return Err(OllamaTestServerError::Failure(
+                        "Ollama test server received a truncated request".into(),
+                    ))
+                }
+                Ok(n) => {
+                    request.extend_from_slice(&chunk[..n]);
+                    if request.len() > MAX_OLLAMA_TEST_REQUEST_BYTES {
+                        return Err(OllamaTestServerError::Failure(
+                            "Ollama test server request exceeded size cap".into(),
+                        ));
+                    }
+                }
+                Err(error) => {
+                    return Err(OllamaTestServerError::Failure(format!(
+                        "Ollama test server read failed: {error}"
+                    )))
+                }
+            }
+        }
+        String::from_utf8(request[headers_end..body_end].to_vec()).map_err(|error| {
+            OllamaTestServerError::Failure(format!(
+                "Ollama test server received invalid UTF-8 body: {error}"
+            ))
+        })
+    }
+
+    fn serve_single_ollama_test_request(
+        listener: std::net::TcpListener,
+        captured_body: std::sync::Arc<std::sync::Mutex<String>>,
+    ) -> Result<(), OllamaTestServerError> {
+        let mut stream = accept_ollama_test_connection(&listener)?;
+        // Accepted sockets inherit nonblocking mode on macOS; the reads below
+        // need blocking I/O so their explicit timeouts can wait for headers.
+        stream.set_nonblocking(false).map_err(|error| {
+            OllamaTestServerError::Failure(format!(
+                "Ollama test server failed to set blocking mode: {error}"
+            ))
+        })?;
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .map_err(|error| {
+                OllamaTestServerError::Failure(format!(
+                    "Ollama test server failed to set read timeout: {error}"
+                ))
+            })?;
+        *captured_body.lock().unwrap() = read_ollama_test_request_body(&mut stream)?;
+        stream
+            .set_write_timeout(Some(Duration::from_secs(2)))
+            .map_err(|error| {
+                OllamaTestServerError::Failure(format!(
+                    "Ollama test server failed to set write timeout: {error}"
+                ))
+            })?;
+        let body =
+            r#"{"response":"{\"observedStatus\":\"working\",\"confidence\":0.9}","done":true}"#;
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        )
+        .map_err(|error| {
+            OllamaTestServerError::Failure(format!(
+                "Ollama test server failed to write response: {error}"
+            ))
+        })
+    }
+
     #[test]
     fn ollama_request_uses_resolved_entry_model() {
-        enum OllamaTestServerError {
-            LoopbackUnavailable(String),
-            Failure(String),
-        }
-
         let listener = match std::net::TcpListener::bind(("127.0.0.1", 0)) {
             Ok(listener) => listener,
             Err(error) => {
@@ -6281,164 +6492,8 @@ exit 17
         listener.set_nonblocking(true).unwrap();
         let request_body = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
         let captured_body = request_body.clone();
-        let server = std::thread::spawn(move || {
-            let accept_deadline = std::time::Instant::now() + Duration::from_secs(2);
-            let (mut stream, _) = loop {
-                match listener.accept() {
-                    Ok(connection) => break connection,
-                    Err(error)
-                        if error.kind() == std::io::ErrorKind::WouldBlock
-                            && std::time::Instant::now() < accept_deadline =>
-                    {
-                        std::thread::sleep(Duration::from_millis(10));
-                    }
-                    Err(error)
-                        if error.kind() == std::io::ErrorKind::WouldBlock
-                            && std::time::Instant::now() >= accept_deadline =>
-                    {
-                        return Err(OllamaTestServerError::LoopbackUnavailable(format!(
-                            "Ollama test server accept timed out after 2s: {error}"
-                        )));
-                    }
-                    Err(error) => {
-                        return Err(OllamaTestServerError::Failure(format!(
-                            "Ollama test server did not accept a connection: {error}"
-                        )));
-                    }
-                }
-            };
-            // Accepted sockets inherit nonblocking mode on macOS; the reads below
-            // need blocking I/O so their explicit timeouts can wait for headers.
-            stream.set_nonblocking(false).map_err(|error| {
-                OllamaTestServerError::Failure(format!(
-                    "Ollama test server failed to set blocking mode: {error}"
-                ))
-            })?;
-            stream
-                .set_read_timeout(Some(Duration::from_secs(2)))
-                .map_err(|error| {
-                    OllamaTestServerError::Failure(format!(
-                        "Ollama test server failed to set read timeout: {error}"
-                    ))
-                })?;
-            let mut request = Vec::new();
-            let mut chunk = [0_u8; 4096];
-            loop {
-                match stream.read(&mut chunk) {
-                    Ok(0) => {
-                        return Err(OllamaTestServerError::Failure(
-                            "Ollama test server received EOF before request headers".into(),
-                        ))
-                    }
-                    Err(error) => {
-                        return Err(OllamaTestServerError::Failure(format!(
-                            "Ollama test server header read failed: {error}"
-                        )))
-                    }
-                    Ok(n) => {
-                        request.extend_from_slice(&chunk[..n]);
-                        if request.len() > MAX_OLLAMA_TEST_REQUEST_BYTES {
-                            return Err(OllamaTestServerError::Failure(
-                                "Ollama test server request exceeded size cap".into(),
-                            ));
-                        }
-                        if request.windows(4).any(|window| window == b"\r\n\r\n") {
-                            break;
-                        }
-                    }
-                }
-            }
-            let headers_end = request
-                .windows(4)
-                .position(|window| window == b"\r\n\r\n")
-                .ok_or_else(|| {
-                    OllamaTestServerError::Failure(
-                        "Ollama test server received incomplete request headers".into(),
-                    )
-                })?
-                .checked_add(4)
-                .ok_or_else(|| {
-                    OllamaTestServerError::Failure(
-                        "Ollama test server header length overflowed".into(),
-                    )
-                })?;
-            let headers = String::from_utf8_lossy(&request[..headers_end]);
-            let content_length_value = headers
-                .lines()
-                .find_map(|line| {
-                    let (name, value) = line.split_once(':')?;
-                    name.trim()
-                        .eq_ignore_ascii_case("Content-Length")
-                        .then_some(value.trim())
-                })
-                .ok_or_else(|| {
-                    OllamaTestServerError::Failure(
-                        "Ollama test server request is missing Content-Length header".into(),
-                    )
-                })?;
-            let content_length = content_length_value.parse::<usize>().map_err(|error| {
-                OllamaTestServerError::Failure(format!(
-                    "Ollama test server received invalid Content-Length '{content_length_value}': {error}"
-                ))
-            })?;
-            let body_end = headers_end
-                .checked_add(content_length)
-                .filter(|&end| end <= MAX_OLLAMA_TEST_REQUEST_BYTES)
-                .ok_or_else(|| {
-                    OllamaTestServerError::Failure(
-                        "Ollama test server request body exceeded size cap".into(),
-                    )
-                })?;
-            while request.len() < body_end {
-                match stream.read(&mut chunk) {
-                    Ok(0) => {
-                        return Err(OllamaTestServerError::Failure(
-                            "Ollama test server received a truncated request".into(),
-                        ))
-                    }
-                    Ok(n) => {
-                        request.extend_from_slice(&chunk[..n]);
-                        if request.len() > MAX_OLLAMA_TEST_REQUEST_BYTES {
-                            return Err(OllamaTestServerError::Failure(
-                                "Ollama test server request exceeded size cap".into(),
-                            ));
-                        }
-                    }
-                    Err(error) => {
-                        return Err(OllamaTestServerError::Failure(format!(
-                            "Ollama test server read failed: {error}"
-                        )))
-                    }
-                }
-            }
-            *captured_body.lock().unwrap() =
-                String::from_utf8(request[headers_end..body_end].to_vec()).map_err(|error| {
-                    OllamaTestServerError::Failure(format!(
-                        "Ollama test server received invalid UTF-8 body: {error}"
-                    ))
-                })?;
-            stream
-                .set_write_timeout(Some(Duration::from_secs(2)))
-                .map_err(|error| {
-                    OllamaTestServerError::Failure(format!(
-                        "Ollama test server failed to set write timeout: {error}"
-                    ))
-                })?;
-            let body =
-                r#"{"response":"{\"observedStatus\":\"working\",\"confidence\":0.9}","done":true}"#;
-            write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                body.len(),
-                body
-            )
-            .map_err(|error| {
-                OllamaTestServerError::Failure(format!(
-                    "Ollama test server failed to write response: {error}"
-                ))
-            })?;
-            Ok::<(), OllamaTestServerError>(())
-        });
+        let server =
+            std::thread::spawn(move || serve_single_ollama_test_request(listener, captured_body));
 
         let manager = ProviderManager::new();
         manager.apply_settings(ProviderSettingsPayload {

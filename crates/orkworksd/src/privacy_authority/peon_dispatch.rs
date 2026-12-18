@@ -11,8 +11,8 @@ use crate::{
     peon_evaluation_capture::{Scope, SuccessfulOutput},
     providers::{
         build_peon_cli_args_and_stdin, parse_error_hint, AttemptOutcome, AttemptRecord,
-        InferenceControl, PeonAppliedState, PeonPrivacyTransport, PeonProviderRunState,
-        ProviderObservation, ProviderRunResult, ProviderRuntimeEntry,
+        InferenceControl, PeonAppliedState, PeonCliInvocation, PeonPrivacyTransport,
+        PeonProviderRunState, ProviderObservation, ProviderRunResult, ProviderRuntimeEntry,
     },
     AppState,
 };
@@ -747,13 +747,15 @@ fn execute_peon_cli_transport(
         None
     };
     let (args, stdin_prompt) = build_peon_cli_args_and_stdin(
-        default_args,
-        model_arg_template.as_deref(),
-        *supports_model,
-        prompt_transport,
-        reasoning_effort_args,
-        explicit_model.as_deref(),
-        reasoning_effort.as_deref(),
+        PeonCliInvocation {
+            default_args,
+            model_arg_template: model_arg_template.as_deref(),
+            supports_model: *supports_model,
+            prompt_transport,
+            reasoning_effort_args,
+            explicit_model: explicit_model.as_deref(),
+            reasoning_effort: reasoning_effort.as_deref(),
+        },
         prompt,
     );
     let mut command = Command::new(cli_route.launch_executable());

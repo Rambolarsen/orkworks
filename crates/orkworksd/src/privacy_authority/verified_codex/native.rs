@@ -235,7 +235,7 @@ impl Candidate {
             definition::{BuiltinDocument, HarnessUserDocument, EMBEDDED_BUILTINS},
             registry::resolve_document,
         };
-        use crate::providers::build_peon_cli_args_and_stdin;
+        use crate::providers::{build_peon_cli_args_and_stdin, PeonCliInvocation};
 
         let tool = self.copy.path().join("bin/codex");
         let workspace = private_dir()?;
@@ -254,13 +254,15 @@ impl Candidate {
         assert_eq!(peon.command, "codex");
         for (model, effort) in [(None, None), (Some("gpt-5.4"), Some("medium"))] {
             let (args, stdin) = build_peon_cli_args_and_stdin(
-                &peon.default_args,
-                peon.model_arg_template.as_deref(),
-                peon.supports_model,
-                &peon.prompt_transport,
-                &peon.reasoning_effort_args,
-                model,
-                effort,
+                PeonCliInvocation {
+                    default_args: &peon.default_args,
+                    model_arg_template: peon.model_arg_template.as_deref(),
+                    supports_model: peon.supports_model,
+                    prompt_transport: &peon.prompt_transport,
+                    reasoning_effort_args: &peon.reasoning_effort_args,
+                    explicit_model: model,
+                    reasoning_effort: effort,
+                },
                 "fixture-only".to_owned(),
             );
             assert_eq!(stdin, "fixture-only");
