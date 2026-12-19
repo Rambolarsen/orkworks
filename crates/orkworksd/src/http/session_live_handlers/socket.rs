@@ -4,19 +4,21 @@
 //! replacement, including frames already buffered by the network.
 use super::{updates::SESSION_READ_PROTOCOL, SessionUpdateSource, SessionWrites, StoreError};
 use crate::{
-    http::api_auth::{request_origin_allowed, WEBSOCKET_PROTOCOL},
+    http::{
+        api_auth::{request_origin_allowed, WEBSOCKET_PROTOCOL},
+        session_read_protocol::parse_v2_subscription_query,
+    },
     session_store::LIVE_RESPONSE_MAX_BYTES,
 };
 use axum::{
     extract::{
-        ws::{Message, WebSocket},
-        Query, WebSocketUpgrade,
+        ws::{rejection::WebSocketUpgradeRejection, Message, WebSocket},
+        WebSocketUpgrade,
     },
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode, Uri},
     response::{IntoResponse, Response},
     Extension,
 };
-use serde::Deserialize;
 use std::{sync::Arc, time::Duration};
 use tokio::sync::Semaphore;
 
@@ -42,26 +44,24 @@ impl SessionSocket {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Subscription {
-    workspace: String,
-    session_read_protocol: Option<u8>,
-}
-
 /// Used behind the renderer access middleware, like the production stream.
 pub(crate) async fn subscribe_v2(
     access: Option<Extension<SessionSocket>>,
-    Query(subscription): Query<Subscription>,
     headers: HeaderMap,
-    socket: WebSocketUpgrade,
+    uri: Uri,
+    socket: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Response {
     if !request_origin_allowed(&headers) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    if subscription.session_read_protocol != Some(SESSION_READ_PROTOCOL) {
-        return StatusCode::UPGRADE_REQUIRED.into_response();
-    }
+    let subscription = match parse_v2_subscription_query(&uri) {
+        Ok(subscription) => subscription,
+        Err(error) => return error.into_response(),
+    };
+    let socket = match socket {
+        Ok(socket) => socket,
+        Err(rejection) => return rejection.into_response(),
+    };
     let Some(Extension(SessionSocket { owner, slots })) = access else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
