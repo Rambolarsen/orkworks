@@ -457,6 +457,54 @@ pub(super) fn decode_organization_row_on_conn(
         .transpose()
 }
 
+pub(super) fn project_effective_organization_on_conn(
+    conn: &Connection,
+    id: &str,
+    created_at: &str,
+    recorded_lifecycle: &str,
+    runtime_active: bool,
+) -> Result<EffectiveOrganizationView> {
+    let closed = recorded_lifecycle == "closed";
+    let record = decode_organization_row_on_conn(conn, id, created_at)?;
+    let proven_absent = record.is_none();
+    let revision = record.as_ref().map_or(0, |r| r.revision);
+    let stored_choice = record.as_ref().map(|r| r.state);
+    let effective_state = if stored_choice == Some(SessionState::Archived) && !runtime_active {
+        // Producer lifecycle snapshots cannot revoke sidecar organization.
+        SessionState::Archived
+    } else if runtime_active || !closed {
+        SessionState::Active
+    } else {
+        stored_choice.unwrap_or(SessionState::Closed)
+    };
+    let favorited = record.as_ref().is_some_and(|r| r.favorited);
+    let stored_archived_at = record.as_ref().and_then(|r| r.archived_at.clone());
+    let effective_archived_at = if effective_state == SessionState::Archived {
+        stored_archived_at.clone()
+    } else {
+        None
+    };
+    let restored_at = record.as_ref().and_then(|r| r.restored_at.clone());
+    let changed_at = record.as_ref().map(|r| r.changed_at.clone());
+    let managed_worktree_custody = record.and_then(|r| r.managed_worktree);
+    let managed_worktree_projection = managed_worktree_custody
+        .clone()
+        .map(ManagedWorktreeProjection::from);
+    Ok(EffectiveOrganizationView {
+        proven_absent,
+        effective_state,
+        stored_choice,
+        revision,
+        favorited,
+        effective_archived_at,
+        stored_archived_at,
+        restored_at,
+        changed_at,
+        managed_worktree_projection,
+        managed_worktree_custody,
+    })
+}
+
 fn parse_recorded_lifecycle(
     metadata_json: &str,
     id: &str,
@@ -1213,48 +1261,16 @@ impl SchemaV3ParityStore {
             tx.commit()?;
             return Ok(EffectiveOrganizationLookup::SessionMissing);
         };
-        let closed = parse_recorded_lifecycle(&metadata_json, id, created_at)? == "closed";
-        let record = decode_organization_row_on_conn(&tx, id, created_at)?;
+        let recorded_lifecycle = parse_recorded_lifecycle(&metadata_json, id, created_at)?;
+        let view = project_effective_organization_on_conn(
+            &tx,
+            id,
+            created_at,
+            recorded_lifecycle,
+            runtime_active,
+        )?;
         tx.commit()?;
-        let proven_absent = record.is_none();
-        let revision = record.as_ref().map_or(0, |r| r.revision);
-        let stored_choice = record.as_ref().map(|r| r.state);
-        let effective_state = if stored_choice == Some(SessionState::Archived) && !runtime_active {
-            // Producer lifecycle snapshots cannot revoke sidecar organization.
-            SessionState::Archived
-        } else if runtime_active || !closed {
-            SessionState::Active
-        } else {
-            stored_choice.unwrap_or(SessionState::Closed)
-        };
-        let favorited = record.as_ref().is_some_and(|r| r.favorited);
-        let stored_archived_at = record.as_ref().and_then(|r| r.archived_at.clone());
-        let effective_archived_at = if effective_state == SessionState::Archived {
-            stored_archived_at.clone()
-        } else {
-            None
-        };
-        let restored_at = record.as_ref().and_then(|r| r.restored_at.clone());
-        let changed_at = record.as_ref().map(|r| r.changed_at.clone());
-        let managed_worktree_custody = record.and_then(|r| r.managed_worktree);
-        let managed_worktree_projection = managed_worktree_custody
-            .clone()
-            .map(ManagedWorktreeProjection::from);
-        Ok(EffectiveOrganizationLookup::Known(
-            EffectiveOrganizationView {
-                proven_absent,
-                effective_state,
-                stored_choice,
-                revision,
-                favorited,
-                effective_archived_at,
-                stored_archived_at,
-                restored_at,
-                changed_at,
-                managed_worktree_projection,
-                managed_worktree_custody,
-            },
-        ))
+        Ok(EffectiveOrganizationLookup::Known(view))
     }
 
     /// Bounded cross-state Favorites query (`1..=100` rows, ordered by `recency DESC, id DESC`).
