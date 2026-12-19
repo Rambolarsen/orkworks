@@ -4,16 +4,23 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { assertShellSubprocess, runShellSubprocess } from "./fixtures/shellSubprocess.mjs";
+import { assertShellSubprocess, classifyShellSubprocessTimeout, runShellSubprocess } from "./fixtures/shellSubprocess.mjs";
 
 const require = createRequire(import.meta.url);
 
 if (process.versions.electron) {
+  const progress = (stage) => console.error("[shell-fixture]", stage);
+  progress("importing Electron");
   const { app, BrowserWindow } = require("electron");
+  app.on("will-quit", () => progress("app will-quit"));
+  app.on("quit", (_event, code) => progress(`app quit: ${code}`));
+  process.on("exit", (code) => progress(`process exit: ${code}`));
   const uiDir = process.env.ORKWORKS_LIVE_TERMINAL_UI_DIR;
   app.disableHardwareAcceleration();
   app.setPath("userData", join(uiDir, "profile"));
+  progress("waiting for app ready");
   app.whenReady().then(async () => {
+    progress("creating window");
     const win = new BrowserWindow({
       show: false,
       width: 1200,
@@ -44,13 +51,17 @@ if (process.versions.electron) {
       evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
 
     try {
+      progress("loading fixture");
       await win.loadFile(join(uiDir, "index.html"));
+      progress("waiting for renderer");
       await wait("window.fixture?.ready && !!document.querySelector('.xterm-helper-textarea')");
+      progress("evaluate: bracketed paste and focus");
       // Enable bracketed-paste mode and wait until xterm.js parses the async write.
       await evaluate("fixture.enableBracketedPaste('11111111-1111-4111-8111-111111111111')");
       await wait("fixture.isBracketedPasteEnabled('11111111-1111-4111-8111-111111111111')");
       await wait("fixture.hasTerminalFocus()");
 
+      progress("evaluate: local file drop");
       // 1. Local file drag-and-drop: non-file drags stay inactive after render settle;
       //    file dragenter/dragover activates highlight; drop sends quoted paths via xterm.paste without Enter.
       await evaluate(`(() => {
@@ -93,6 +104,7 @@ if (process.versions.electron) {
       });
       assert.equal(await evaluate("fixture.attachCalls.length"), 0, "local file drop must not upload to sidecar");
 
+      progress("evaluate: screenshot paste");
       // 2. In-memory clipboard PNG screenshot paste -> real createImageBitmap -> attachLiveSessionImages -> xterm.paste.
       const shotPrevented = await evaluate("fixture.pasteClipboard([fixture.makePngFile('image.png')], '')");
       assert.equal(shotPrevented, true, "image-only paste must be intercepted before xterm text-only paste");
@@ -109,6 +121,7 @@ if (process.versions.electron) {
         data: "\x1b[200~/Users/alice/.orkworks/session-images/11111111-1111-4111-8111-111111111111/live-aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee.png \x1b[201~",
       });
 
+      progress("evaluate: rich clipboard paste");
       // 3. Rich-app clipboard (text/plain + in-memory image preview) -> normal text paste wins, no upload.
       const richPrevented = await evaluate("fixture.pasteClipboard([fixture.makePngFile('preview.png')], 'SELECT 1;')");
       assert.equal(richPrevented, false, "rich-app text+image clipboard must pass through to normal text paste");
@@ -119,6 +132,7 @@ if (process.versions.electron) {
       });
       assert.equal(await evaluate("fixture.attachCalls.length"), 1, "rich-app text+image paste must not upload");
 
+      progress("evaluate: local file paste");
       // 4. Finder file copy (text/plain equals basename + local File) -> pastes quoted full path, no upload.
       const finderPrevented = await evaluate(
         "fixture.pasteClipboard([fixture.makeLocalFile('Screenshot café.png', '/Users/alice/Desktop/Screenshot café.png')], 'Screenshot café.png')",
@@ -131,6 +145,7 @@ if (process.versions.electron) {
       });
       assert.equal(await evaluate("fixture.attachCalls.length"), 1, "Finder file copy must not upload");
 
+      progress("evaluate: corrupt image notice");
       // 5. Corrupt image paste -> accessible role="status" inline notice without stealing focus;
       //    focusing and clicking dismiss genuinely restores focus to xterm's textarea.
       await evaluate("fixture.pasteClipboard([new File([new Uint8Array([1, 2, 3, 4])], 'bad.png', { type: 'image/png' })], '')");
@@ -149,6 +164,7 @@ if (process.versions.electron) {
       await wait("!document.querySelector('.terminal-attachment-notice')");
       assert.equal(await evaluate("fixture.hasTerminalFocus()"), true, "dismissing notice must restore terminal focus");
 
+      progress("evaluate: header attachment");
       // 5b. Header Attach image button: local file pick, input reset + focus return, repeated selection, shared busy lock, and corrupt file error.
       assert.equal(await evaluate("document.querySelector('[data-attach-terminal-image]')?.getAttribute('aria-label')"), "Attach image");
       await evaluate("document.querySelector('[data-attach-terminal-image]')?.focus()");
@@ -191,6 +207,7 @@ if (process.versions.electron) {
       assert.match(await evaluate("fixture.headerErrors.shift()"), /PNG, JPEG, or WebP/);
       assert.equal(await evaluate("document.querySelector('[data-attach-terminal-image]')?.disabled"), false);
 
+      progress("evaluate: session switch fence");
       // 6a. Mounted live session-switch fence (CenterPanel stays mounted, matching TerminalPanel):
       //     switching from Session A to Session B while Session A's attach is pending drops the late paste.
       await evaluate("fixture.holdNextAttach = true");
@@ -207,6 +224,7 @@ if (process.versions.electron) {
         "late attach resolution after mounted session switch must not paste into either session",
       );
 
+      progress("evaluate: unmount fence");
       // 6b. Unmount fence (matching ApplicationShell keyed TerminalPanel unmount):
       //     unmounting CenterPanel while Session B's attach is pending drops the late paste.
       await evaluate("fixture.holdNextAttach = true");
@@ -223,6 +241,7 @@ if (process.versions.electron) {
         "late attach resolution after CenterPanel unmount must not paste into hidden session",
       );
 
+      progress("evaluate: starting terminal gate");
       // 7. Read-only / starting terminal gate: dragenter/dragover prevents default without highlighting after settle,
       //    and drop prevents default with no WebSocket input.
       await evaluate("fixture.setMounted(true); fixture.setStarting(true);");
@@ -257,14 +276,20 @@ if (process.versions.electron) {
       assert.deepEqual(await evaluate("fixture.errors"), []);
     } catch (error) {
       console.error(error);
+      progress("destroying window");
       win.destroy();
+      progress("exiting app: 1");
       app.exit(1);
       return;
     }
+    progress("assertions passed");
+    progress("destroying window");
     win.destroy();
+    progress("exiting app: 0");
     app.exit(0);
   }).catch((error) => {
     console.error(error);
+    progress("exiting app: 1");
     app.exit(1);
   });
 } else {
@@ -475,6 +500,16 @@ if (process.versions.electron) {
         logDir: directory,
       });
       assertShellSubprocess(result);
+      const paste = result.stderr.indexOf("[shell-fixture] evaluate: screenshot paste");
+      assert.ok(paste >= 0, "missing screenshot paste marker");
+      assert.ok(result.stderr.indexOf("[shell-fixture] assertions passed") > paste,
+        "fixture exited before completing drop and paste checks");
+      const duringDrop = classifyShellSubprocessTimeout({
+        lifecycle: result.lifecycle,
+        stderr: result.stderr.slice(0, paste),
+      });
+      assert.equal(duringDrop.markers.startup, true);
+      assert.equal(duringDrop.boundary, "renderer-work-watchdog");
     } finally {
       rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
