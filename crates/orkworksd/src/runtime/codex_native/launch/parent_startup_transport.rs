@@ -29,11 +29,35 @@ pub(super) enum StartupStep {
     RequestSent,
     FrameReceived,
     ErrorEnvelope,
-    NotificationEnvelope,
+    // Serialize the existing step as a unit label. Only the synthetic-turn
+    // receipt projects the separate, closed notification category.
+    NotificationEnvelope(#[serde(skip)] StartupNotification),
     ReplyDecoded,
     ProviderVerified,
     RootProjected,
     ReplyValidated,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(super) enum StartupNotification {
+    ConfigWarning,
+    GeneralWarning,
+    DeprecationNotice,
+    RemoteControlStatus,
+    ThreadStarted,
+    ThreadStatus,
+    ErrorNotice,
+    Unknown,
+}
+
+impl StartupStep {
+    pub(super) fn notification_kind(self) -> Option<StartupNotification> {
+        match self {
+            Self::NotificationEnvelope(kind) => Some(kind),
+            _ => None,
+        }
+    }
 }
 
 // Only inspect envelopes after strict decoding has failed. Neither shape can
@@ -50,8 +74,7 @@ fn rejected_frame_step(bytes: &[u8]) -> StartupStep {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct NotificationEnvelope {
-        #[serde(rename = "method")]
-        _method: String,
+        method: String,
         #[serde(rename = "params", default)]
         _params: Option<IgnoredAny>,
         #[serde(rename = "emittedAtMs", default)]
@@ -63,10 +86,52 @@ fn rejected_frame_step(bytes: &[u8]) -> StartupStep {
     }
     if serde_json::from_slice::<ErrorEnvelope>(bytes).is_ok() {
         StartupStep::ErrorEnvelope
-    } else if serde_json::from_slice::<NotificationEnvelope>(bytes).is_ok() {
-        StartupStep::NotificationEnvelope
+    } else if let Ok(notification) = serde_json::from_slice::<NotificationEnvelope>(bytes) {
+        StartupStep::NotificationEnvelope(match notification.method.as_str() {
+            "configWarning" => StartupNotification::ConfigWarning,
+            "warning" => StartupNotification::GeneralWarning,
+            "deprecationNotice" => StartupNotification::DeprecationNotice,
+            "remoteControl/status/changed" => StartupNotification::RemoteControlStatus,
+            "thread/started" => StartupNotification::ThreadStarted,
+            "thread/status/changed" => StartupNotification::ThreadStatus,
+            "error" => StartupNotification::ErrorNotice,
+            _ => StartupNotification::Unknown,
+        })
     } else {
         StartupStep::FrameReceived
+    }
+}
+
+#[test]
+fn rejected_notification_categories_require_an_exact_envelope_and_method() {
+    for (method, label) in [
+        ("configWarning", "config-warning"),
+        ("warning", "general-warning"),
+        ("deprecationNotice", "deprecation-notice"),
+        ("remoteControl/status/changed", "remote-control-status"),
+        ("thread/started", "thread-started"),
+        ("thread/status/changed", "thread-status"),
+        ("error", "error-notice"),
+        ("configWarning/SECRET", "unknown"),
+        ("ConfigWarning", "unknown"),
+    ] {
+        let bytes =
+            serde_json::to_vec(&json!({"method":method,"params":{"secret":"SECRET"}})).unwrap();
+        let step = rejected_frame_step(&bytes);
+        assert_eq!(json!(step), "notification-envelope");
+        assert_eq!(json!(step.notification_kind()), label);
+    }
+    for frame in [
+        r#"{"id":7,"method":"configWarning","params":{}}"#,
+        r#"{"method":"warning","method":"configWarning"}"#,
+        r#"{"method":"configWarning","extra":1}"#,
+        r#"{"method":42}"#,
+        r#"["configWarning",{}]"#,
+    ] {
+        assert_eq!(
+            rejected_frame_step(frame.as_bytes()),
+            StartupStep::FrameReceived
+        );
     }
 }
 

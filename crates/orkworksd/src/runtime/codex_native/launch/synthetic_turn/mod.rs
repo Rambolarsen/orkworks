@@ -125,6 +125,7 @@ pub(super) fn receipt(dir: &Path, result: Result<()>, obs: &Observation) -> Resu
             "lastInitializeStep": obs.initialization.map(|(_, step)| step),
             "startupElapsedMs":obs.startup.map(|(d,_)|d.as_millis()),
             "lastStartupStep": obs.startup.map(|(_, step)| step),
+            "startupNotificationKind": obs.startup.and_then(|(_, step)| step.notification_kind()),
             "turnElapsedMs":obs.turn_elapsed.map(|d|d.as_millis()),
         })),
     )?;

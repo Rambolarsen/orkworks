@@ -319,6 +319,7 @@ async fn unstarted_phases_have_explicit_null_steps() {
     let bytes = bounded_read(&dir.path().join("receipt.json")).unwrap();
     let receipt: Value = serde_json::from_slice(&bytes).unwrap();
     for field in [
+        "startupNotificationKind",
         "lastInitializeStep",
         "lastStartupStep",
         "initializeElapsedMs",

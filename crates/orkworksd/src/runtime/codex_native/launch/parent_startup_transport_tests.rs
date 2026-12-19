@@ -54,6 +54,8 @@ reply={'id':7,'result':result}
 if mode=='wrong-id': reply['id']=8
 if mode=='callback': reply={'id':7,'method':'server/request','params':{}}
 if mode=='array': reply=['SECRET_ARRAY',{}]
+if mode=='config-warning':
+    sys.stdout.write(json.dumps({'method':'configWarning','params':{'summary':'SECRET_CONFIG'},'emittedAtMs':1234})+'\n')
 if mode=='notification':
     # The valid reply below must not rescue an unexpected first frame.
     sys.stdout.write(json.dumps({'method':'SECRET_NOTIFICATION','params':{}})+'\n')
