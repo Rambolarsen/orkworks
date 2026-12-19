@@ -3490,11 +3490,19 @@ function Invoke-RestMethod {
         );
     }
 
-    #[test]
-    fn claude_integration_status_lists_plan_spec_reporting_in_coverage() {
+    #[tokio::test]
+    async fn claude_integration_status_lists_plan_spec_reporting_in_coverage() {
+        let Some(home) = isolated_integration_fixture_home(
+            "claude_integration_status_lists_plan_spec_reporting_in_coverage",
+        )
+        .await
+        else {
+            return;
+        };
+
         // ToolHookContract.reports_plan_path is consumed by base_status to
         // surface plan/spec reporting to the user-facing coverage summary.
-        let workspace = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir_in(&home).unwrap();
         git2::Repository::init(workspace.path()).unwrap();
         fs::write(
             workspace.path().join(".gitignore"),
@@ -3503,7 +3511,7 @@ function Invoke-RestMethod {
         .unwrap();
         fs::create_dir_all(workspace.path().join(".claude")).unwrap();
         fs::write(workspace.path().join(".claude/settings.local.json"), "{}").unwrap();
-        let assets = tempfile::tempdir().unwrap();
+        let assets = tempfile::tempdir_in(&home).unwrap();
         fs::write(
             assets.path().join("session-metadata.py"),
             include_str!("../../../scripts/session-metadata.py"),
@@ -3521,16 +3529,14 @@ function Invoke-RestMethod {
             "# noop\n",
         )
         .unwrap();
-        let stable = tempfile::tempdir().unwrap();
-        let _fake_home = FakeHome::set(stable.path());
         let reporter = ReporterAssetResolver {
             source_dir: assets.path().to_path_buf(),
-            stable_dir: stable.path().join(".orkworks").join("hook-scripts"),
+            stable_dir: home.join(".orkworks/hook-scripts"),
         };
         let ctx = IntegrationContext {
             workspace: workspace.path(),
             workspace_metadata: None,
-            orkworks_root: stable.path(),
+            orkworks_root: &home,
             enabled: true,
             detected_tool: None,
             reporter_assets: &reporter,
