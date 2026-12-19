@@ -43,9 +43,53 @@ enum Rollback {
     All,
 }
 
+#[derive(Clone, Copy, Debug)]
+enum Removal {
+    Forget,
+    Expiry,
+}
+
+const CREATED: &str = "2024-01-01T00:00:00Z";
+
+async fn expire(app: &SessionApplication) {
+    use crate::runtime::retention::retention_cleanup_once;
+    use chrono::{DateTime, Duration, Utc};
+
+    let state = &app.state;
+    // Simulate settings delivery without replacing the defaults under test.
+    state.retention_config.write().await.applied = true;
+    let archived = CREATED.parse::<DateTime<Utc>>().unwrap() + Duration::days(7);
+    retention_cleanup_once(state, archived).await;
+    {
+        let guard = state.workspace.lock().unwrap();
+        let org = &guard.as_ref().unwrap().metadata.organization;
+        for id in ["target", "keeper"] {
+            let details = org.read_details(id, CREATED, true, false).unwrap();
+            assert_eq!(
+                details.state,
+                crate::session_archive::SessionState::Archived
+            );
+            assert_eq!(details.archived_at, Some(archived.to_rfc3339()));
+        }
+        org.set_favorited_at("keeper", CREATED, true, &archived.to_rfc3339())
+            .unwrap();
+    }
+    let expiry = archived + Duration::days(30);
+    retention_cleanup_once(state, expiry - Duration::seconds(1)).await;
+    assert_eq!(inspect(app), PRESENT);
+    retention_cleanup_once(state, expiry).await;
+}
+
+const PRESENT: Evidence = Evidence {
+    session: true,
+    replay: true,
+    observations: 2,
+    proposals: 1,
+};
+
 // Open synchronously so delayed evaluations cannot retain a workspace lease
 // across simulated restarts. Drive the evaluator explicitly in inspect().
-fn exercise(rollback: Rollback) -> Evidence {
+fn exercise(removal: Removal, rollback: Rollback) -> Evidence {
     let home = tempfile::tempdir().unwrap();
     let root = tempfile::tempdir().unwrap();
     let open = || {
@@ -66,8 +110,8 @@ fn exercise(rollback: Rollback) -> Evidence {
                 id,
                 root.path().display().to_string(),
                 "ended",
-                "2024-01-01T00:00:00Z",
-                "2024-01-01T00:00:00Z",
+                CREATED,
+                CREATED,
             ));
             ws.metadata
                 .append_terminal_output_records(id, &[TerminalOutputRecord::raw(id, "")]);
@@ -91,15 +135,7 @@ fn exercise(rollback: Rollback) -> Evidence {
         }
         ws.metadata.root_path().to_path_buf()
     };
-    assert_eq!(
-        inspect(&app),
-        Evidence {
-            session: true,
-            replay: true,
-            observations: 2,
-            proposals: 1
-        }
-    );
+    assert_eq!(inspect(&app), PRESENT);
     let proposal = fs::read_dir(dir.join("recommendations"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -108,24 +144,28 @@ fn exercise(rollback: Rollback) -> Evidence {
     let observations = dir.join("workflow-observations/target.ndjson");
     let session = dir.join("sessions/target.json");
     let replay = dir.join("events/target.terminal");
+    let evidence = [&proposal, &observations, &session, &replay];
     let paths = match rollback {
-        Rollback::Proposal => vec![proposal],
-        Rollback::Observations => vec![observations],
-        Rollback::Replay => vec![replay],
-        Rollback::All => vec![proposal, observations, session, replay],
+        Rollback::Proposal => vec![&proposal],
+        Rollback::Observations => vec![&observations],
+        Rollback::Replay => vec![&replay],
+        Rollback::All => evidence.to_vec(),
     };
     let copies: Vec<_> = paths.iter().map(|path| fs::read(path).unwrap()).collect();
-    tokio::runtime::Builder::new_current_thread()
+    let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .unwrap()
-        .block_on(app.forget_session("target"))
         .unwrap();
+    match removal {
+        Removal::Forget => runtime.block_on(app.forget_session("target")).unwrap(),
+        Removal::Expiry => runtime.block_on(expire(&app)),
+    }
+    drop(runtime);
     drop(app);
-    for path in &paths {
+    for path in evidence {
         assert!(
             !path.try_exists().unwrap(),
-            "Forget left {}",
+            "{removal:?} left {}",
             path.display()
         );
     }
@@ -145,13 +185,23 @@ const ABSENT: Evidence = Evidence {
 
 #[test]
 fn reopen_scrubs_a_restored_proposal_referencing_a_forgotten_session() {
-    assert_eq!(exercise(Rollback::Proposal), ABSENT);
+    assert_eq!(exercise(Removal::Forget, Rollback::Proposal), ABSENT);
+}
+
+#[test]
+fn default_expiry_removes_evidence_and_scrubs_a_restored_proposal() {
+    assert_eq!(exercise(Removal::Expiry, Rollback::Proposal), ABSENT);
 }
 
 #[test]
 #[ignore = "manual external rollback drill, inspect reported evidence before qualifying recovery"]
 fn report_external_rollback_exposure() {
-    for rollback in [Rollback::Observations, Rollback::Replay, Rollback::All] {
-        eprintln!("{rollback:?}: {:?}", exercise(rollback));
+    for removal in [Removal::Forget, Removal::Expiry] {
+        for rollback in [Rollback::Observations, Rollback::Replay, Rollback::All] {
+            eprintln!(
+                "{removal:?} {rollback:?}: {:?}",
+                exercise(removal, rollback)
+            );
+        }
     }
 }
