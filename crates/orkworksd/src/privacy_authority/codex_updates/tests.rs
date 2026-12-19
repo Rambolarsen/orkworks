@@ -45,7 +45,7 @@ fn mixed_permissions_round_trip_without_widening_exact_grants() {
     assert!(original.get("update").is_none());
     let peon = route(Purpose::Peon);
     let first = store
-        .approve_codex(before.revision, peon.clone(), release(3, 1))
+        .approve_codex(before.revision, peon.clone(), &release(3, 1))
         .unwrap();
     assert_eq!(document(&store)["version"], 2);
     assert_eq!(document(&store)["grants"][0], original);
@@ -58,7 +58,10 @@ fn mixed_permissions_round_trip_without_widening_exact_grants() {
     let replaced = store.approve(first.revision, peon.clone()).unwrap();
     assert_eq!(document(&store)["version"], 1);
     assert_eq!(document(&store)["grants"][0], original);
-    assert!(store.prepare_codex(&peon, release(4, 2)).unwrap().is_none());
+    assert!(store
+        .prepare_codex(&peon, &release(4, 2))
+        .unwrap()
+        .is_none());
     assert_eq!(
         store.capture(&peon).unwrap(),
         Some(replaced.grants[1].revision)
@@ -75,13 +78,14 @@ fn preview_does_not_write_and_failed_launch_cannot_undo_a_committed_upgrade() {
         Purpose::TaskmasterBackground,
     ] {
         revision = store
-            .approve_codex(revision, route(purpose), release(9, 1))
+            .approve_codex(revision, route(purpose), &release(9, 1))
             .unwrap()
             .revision;
     }
     let before = store.inspect().unwrap();
     let b = route(Purpose::TaskmasterManual);
-    let next = store.prepare_codex(&b, release(10, 2)).unwrap().unwrap();
+    let newest = release(10, 2);
+    let next = store.prepare_codex(&b, &newest).unwrap().unwrap();
     assert_eq!(store.inspect().unwrap(), before);
     let admission = next.commit().unwrap();
     let reopened = Store::new(home.path().to_owned());
@@ -103,16 +107,16 @@ fn preview_does_not_write_and_failed_launch_cannot_undo_a_committed_upgrade() {
         )
         .unwrap(),
     ] {
-        assert!(reopened.prepare_codex(&b, rejected).unwrap().is_none());
+        assert!(reopened.prepare_codex(&b, &rejected).unwrap().is_none());
     }
     let mut changed = b.clone();
     changed.transport_fingerprint = "e".repeat(64);
     assert!(reopened
-        .prepare_codex(&changed, release(11, 3))
+        .prepare_codex(&changed, &release(11, 3))
         .unwrap()
         .is_none());
     let same = reopened
-        .prepare_codex(&b, release(10, 2))
+        .prepare_codex(&b, &newest)
         .unwrap()
         .unwrap()
         .commit()
@@ -133,8 +137,11 @@ fn pending_publication_and_competing_writers_block_stale_attempts() {
     let (home, store, other, _) = fixture();
     let peer = Store::new(home.path().to_owned());
     let b = route(Purpose::Peon);
-    let first = store.approve_codex(None, b.clone(), release(3, 1)).unwrap();
-    let prepare = || store.prepare_codex(&b, release(4, 2)).unwrap().unwrap();
+    let first = store
+        .approve_codex(None, b.clone(), &release(3, 1))
+        .unwrap();
+    let newer = release(4, 2);
+    let prepare = || store.prepare_codex(&b, &newer).unwrap().unwrap();
     let stale = prepare();
     let changed = peer.approve(first.revision, other).unwrap();
     assert!(matches!(stale.commit(), Err(Error::Conflict)));
@@ -142,7 +149,7 @@ fn pending_publication_and_competing_writers_block_stale_attempts() {
     let revoked = peer
         .revoke_grant(changed.revision, first.grants[0].revision)
         .unwrap();
-    peer.approve_codex(revoked.revision, b.clone(), release(3, 1))
+    peer.approve_codex(revoked.revision, b.clone(), &release(3, 1))
         .unwrap();
     assert!(matches!(stale.commit(), Err(Error::Conflict)));
     let attempt = prepare();
@@ -156,7 +163,7 @@ fn pending_publication_and_competing_writers_block_stale_attempts() {
 fn malformed_or_misplaced_update_evidence_is_never_an_exact_grant() {
     let (_home, store, _, _) = fixture();
     let b = route(Purpose::Peon);
-    store.approve_codex(None, b, release(3, 1)).unwrap();
+    store.approve_codex(None, b, &release(3, 1)).unwrap();
     let valid = document(&store);
     let reject = |doc: Value| {
         assert_eq!(
@@ -203,8 +210,11 @@ fn malformed_or_misplaced_update_evidence_is_never_an_exact_grant() {
 fn failed_upgrade_write_leaves_a_recovery_marker_and_no_admission() {
     let (home, store, _, _) = fixture();
     let b = route(Purpose::Peon);
-    store.approve_codex(None, b.clone(), release(3, 1)).unwrap();
-    let attempt = store.prepare_codex(&b, release(4, 2)).unwrap().unwrap();
+    store
+        .approve_codex(None, b.clone(), &release(3, 1))
+        .unwrap();
+    let newer = release(4, 2);
+    let attempt = store.prepare_codex(&b, &newer).unwrap().unwrap();
     let blocked = store
         .document_path()
         .with_file_name("authority.json.write-blocked");
@@ -217,15 +227,18 @@ fn failed_upgrade_write_leaves_a_recovery_marker_and_no_admission() {
     };
     std::fs::remove_dir(blocked).unwrap();
     peer.recover_empty(pending).unwrap();
-    assert!(peer.prepare_codex(&b, release(4, 2)).unwrap().is_none());
+    assert!(peer.prepare_codex(&b, &release(4, 2)).unwrap().is_none());
 }
 
 #[test]
 fn racing_revoke_and_upgrade_never_authorize_a_stale_start() {
     let (_home, store, _, _) = fixture();
     let b = route(Purpose::TaskmasterBackground);
-    let approved = store.approve_codex(None, b.clone(), release(3, 1)).unwrap();
-    let attempt = store.prepare_codex(&b, release(4, 2)).unwrap().unwrap();
+    let approved = store
+        .approve_codex(None, b.clone(), &release(3, 1))
+        .unwrap();
+    let newer = release(4, 2);
+    let attempt = store.prepare_codex(&b, &newer).unwrap().unwrap();
     let ready = std::sync::Barrier::new(2);
     std::thread::scope(|scope| {
         let revoke = scope.spawn(|| {
@@ -256,18 +269,23 @@ fn racing_revoke_and_upgrade_never_authorize_a_stale_start() {
 fn expiry_during_preparation_or_before_start_never_authorizes_a_launch() {
     let (_home, store, _, _) = fixture();
     let b = route(Purpose::Peon);
-    let original = store.approve_codex(None, b.clone(), release(3, 1)).unwrap();
-    let prepare = || store.prepare_codex(&b, release(4, 2)).unwrap().unwrap();
+    let original = store
+        .approve_codex(None, b.clone(), &release(3, 1))
+        .unwrap();
+    let newer = release(4, 2);
+    let prepare = || store.prepare_codex(&b, &newer).unwrap().unwrap();
     // Close the signed window without sleeping or changing the system clock.
     let mut expired = prepare();
-    expired.candidate.window.end = expired.candidate.window.start;
+    let mut closed = release(4, 2);
+    closed.window.end = closed.window.start;
+    expired.candidate = &closed;
     assert!(matches!(expired.commit(), Err(Error::Conflict)));
     assert_eq!(store.inspect().unwrap(), original);
 
     let mut admitted = prepare().commit().unwrap();
     let advanced = store.inspect().unwrap();
     assert_ne!(advanced.revision, original.revision);
-    admitted.0.candidate.window.end = admitted.0.candidate.window.start;
+    admitted.0.candidate = &closed;
     assert_eq!(
         admitted.with_admission(|| panic!("expired after commit")),
         Ok(None::<()>)

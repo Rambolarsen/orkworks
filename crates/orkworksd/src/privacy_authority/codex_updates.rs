@@ -79,7 +79,7 @@ impl Candidate {
         })
     }
 
-    fn fresh(&self) -> bool {
+    pub(super) fn fresh(&self) -> bool {
         self.window.contains(&SystemTime::now())
     }
 }
@@ -109,7 +109,7 @@ pub(super) struct Attempt<'a> {
     binding: &'a Binding,
     document: Revision,
     grant: Revision,
-    candidate: Candidate,
+    candidate: &'a Candidate,
     upgrade: bool,
 }
 
@@ -120,12 +120,12 @@ impl Store {
         &self,
         expected: Option<Revision>,
         binding: Binding,
-        candidate: Candidate,
+        candidate: &Candidate,
     ) -> Result<Snapshot, Error> {
         if !candidate.fresh() {
             return Err(Error::Unavailable);
         }
-        self.replace_grant(expected, binding, Some(candidate.update))
+        self.replace_grant(expected, binding, Some(candidate.update.clone()))
     }
 
     /// Read-only even when a newer release is eligible. An exact grant never
@@ -133,7 +133,7 @@ impl Store {
     pub(super) fn prepare_codex<'a>(
         &'a self,
         binding: &'a Binding,
-        candidate: Candidate,
+        candidate: &'a Candidate,
     ) -> Result<Option<Attempt<'a>>, Error> {
         self.with_current(binding, |grant, document| {
             let current = grant.update.as_ref()?;

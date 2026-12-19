@@ -1,4 +1,8 @@
-//! Disposable Homebrew layout. Only the pinned fixture subset may run.
+//! The catalog and fixture paths share copy, signature and version checks.
+use crate::privacy_authority::{codex_catalog::Catalog, codex_updates};
+#[cfg(test)]
+use std::os::unix::fs::symlink;
+#[cfg(test)]
 mod loopback;
 
 use super::{invalid, version, Release};
@@ -7,7 +11,7 @@ use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions, Permissions},
     io::{self, Read},
-    os::unix::fs::{symlink, MetadataExt, OpenOptionsExt, PermissionsExt},
+    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     process::Command,
     time::Duration,
@@ -23,8 +27,11 @@ const FILES: [(&str, Option<&str>); 5] = [
     ("codex-path/rg", Some("com.openai.codex.rg")),
     ("codex-package.json", None),
 ];
+#[cfg(test)]
 const A: &str = "0.177.3";
+#[cfg(test)]
 const B: &str = "0.177.4";
+#[cfg(test)]
 fn pin(label: &str) -> io::Result<[u8; 32]> {
     let hex = match label {
         A => "a2c37bb8eb041434ba4960f62de50efbd294adefa1b2c32038234811a1797839",
@@ -168,41 +175,58 @@ fn stamps(root: &Path) -> io::Result<Vec<Stamp>> {
 }
 
 impl Candidate {
+    #[cfg(test)]
     async fn prepare(prefix: &Path, label: &str) -> io::Result<Self> {
         let digest = pin(label)?;
         let launcher = prefix.join("bin/codex");
         let source = prefix.join("Caskroom/codex").join(label);
         let link = stamp(launcher.symlink_metadata()?);
-        if fs::read_link(&launcher)? != source.join("bin/codex") {
+        let release = version(format!("codex-cli {label}\n").as_bytes())?;
+        Self::snapshot(launcher, source, link, release, |actual| actual == &digest).await
+    }
+
+    async fn snapshot(
+        launcher: PathBuf,
+        source: PathBuf,
+        link: Stamp,
+        version_number: [u32; 3],
+        accepts: impl FnOnce(&[u8; 32]) -> bool,
+    ) -> io::Result<Self> {
+        let [major, minor, patch] = version_number;
+        let label = format!("{major}.{minor}.{patch}");
+        check_link(&launcher, &source, &link)?;
+        let candidate = tokio::task::spawn_blocking(move || -> io::Result<Self> {
+            let original = stamps(&source)?;
+            let copy = private_dir()?;
+            copy_package(&source, copy.path())?;
+            let image = stamps(copy.path())?;
+            let digest = measure(copy.path())?;
+            Ok(Self {
+                source,
+                launcher,
+                link,
+                original,
+                copy,
+                image,
+                release: Release {
+                    version: version_number,
+                    digest,
+                },
+            })
+        })
+        .await
+        .map_err(|_| invalid())??;
+        if !accepts(&candidate.release.digest) {
             return Err(invalid());
         }
-        let original = stamps(&source)?;
-        let copy = private_dir()?;
-        copy_package(&source, copy.path())?;
-        if measure(copy.path())? != digest {
-            return Err(invalid());
-        }
-        let image = stamps(copy.path())?;
+        candidate.current()?;
         for (relative, product) in FILES {
             if let Some(id) = product {
-                signature(&copy.path().join(relative), id).await?;
+                signature(&candidate.copy.path().join(relative), id).await?;
             }
         }
-        let release = Release {
-            version: version(format!("codex-cli {label}\n").as_bytes())?,
-            digest,
-        };
-        let candidate = Self {
-            source,
-            launcher,
-            link,
-            original,
-            copy,
-            image,
-            release,
-        };
         let cli = candidate.invoke("bin/codex", &["--version"], 128).await?;
-        if version(&cli)? != release.version {
+        if version(&cli)? != version_number {
             return Err(invalid());
         }
         let server = candidate
@@ -215,11 +239,8 @@ impl Candidate {
     }
 
     fn current(&self) -> io::Result<()> {
-        if stamp(self.launcher.symlink_metadata()?) != self.link
-            || fs::read_link(&self.launcher)? != self.source.join("bin/codex")
-            || stamps(&self.source)? != self.original
-            || stamps(self.copy.path())? != self.image
-        {
+        check_link(&self.launcher, &self.source, &self.link)?;
+        if stamps(&self.source)? != self.original || stamps(self.copy.path())? != self.image {
             return Err(invalid());
         }
         Ok(())
@@ -230,6 +251,7 @@ impl Candidate {
         self.guarded(probe(command.args(args), limit)).await
     }
 
+    #[cfg(test)]
     async fn qualify_routes(&self) -> io::Result<()> {
         use crate::harness::{
             definition::{BuiltinDocument, HarnessUserDocument, EMBEDDED_BUILTINS},
@@ -328,6 +350,7 @@ impl Candidate {
         Ok(())
     }
 
+    #[cfg(test)]
     async fn check_exec_parser(&self, mut command: Command, cwd: &Path) -> io::Result<()> {
         assert_eq!(command.get_program(), self.copy.path().join("bin/codex"));
         assert_eq!(command.get_args().next().unwrap(), "exec");
@@ -344,6 +367,7 @@ impl Candidate {
     }
 
     // Use the non-agent sandbox command. No model, session, real workspace or login.
+    #[cfg(test)]
     async fn qualify_read_only(&self) -> io::Result<()> {
         let cwd = private_dir()?;
         let input = cwd.path().join("input.txt");
@@ -393,6 +417,7 @@ impl Candidate {
     }
 }
 
+#[cfg(test)]
 pub(super) async fn qualify() -> io::Result<()> {
     let fixtures = PathBuf::from(
         std::env::var_os("ORKWORKS_CODEX_RELEASE_FIXTURES")
@@ -479,5 +504,98 @@ pub(super) async fn qualify() -> io::Result<()> {
     fs::rename(package(A).join(host), package(B).join(host))?;
     assert_ne!(measure(&package(B))?, pin(B)?);
     assert!(Candidate::prepare(prefix, B).await.is_err());
+    Ok(())
+}
+
+fn check_link(launcher: &Path, source: &Path, link: &Stamp) -> io::Result<()> {
+    let parent = launcher.parent().ok_or_else(invalid)?;
+    if parent.canonicalize()?.as_os_str() != parent.as_os_str()
+        || stamp(launcher.symlink_metadata()?) != *link
+        || fs::read_link(launcher)?.as_os_str() != source.join("bin/codex").as_os_str()
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+/// Keep the private copy and the evidence for its precise bytes together.
+pub(in crate::privacy_authority) struct VerifiedImage {
+    image: Candidate,
+    evidence: codex_updates::Candidate,
+}
+
+impl VerifiedImage {
+    pub(in crate::privacy_authority) async fn prepare(
+        launcher: &Path,
+        catalog: Catalog,
+    ) -> io::Result<Self> {
+        let link = stamp(launcher.symlink_metadata()?);
+        let target = fs::read_link(launcher)?;
+        let (prefix, release) = super::installation(
+            launcher.to_str().ok_or_else(invalid)?,
+            target.to_str().ok_or_else(invalid)?,
+        )?;
+        let source = target.parent().and_then(Path::parent).ok_or_else(invalid)?;
+        let image = Candidate::snapshot(
+            launcher.to_owned(),
+            source.to_owned(),
+            link,
+            release,
+            |digest| catalog.admission_window(release, digest).is_some(),
+        )
+        .await?;
+        let evidence =
+            codex_updates::Candidate::checked(&catalog, prefix, release, &image.release.digest)
+                .ok_or_else(invalid)?;
+        Ok(Self { image, evidence })
+    }
+
+    pub(in crate::privacy_authority) fn evidence(&self) -> io::Result<&codex_updates::Candidate> {
+        self.image.current()?;
+        self.evidence
+            .fresh()
+            .then_some(&self.evidence)
+            .ok_or_else(invalid)
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+#[ignore = "requires the signed catalog and a supported Homebrew install"]
+async fn installed_package_matches_signed_catalog() -> io::Result<()> {
+    let cache = private_dir()?;
+    let catalog = crate::privacy_authority::codex_catalog::refresh(cache.path())
+        .await
+        .map_err(|_| invalid())?;
+    let verified = VerifiedImage::prepare(Path::new("/opt/homebrew/bin/codex"), catalog).await?;
+    verified.evidence()?;
+    let root = verified.image.copy.path().to_owned();
+    fs::remove_file(root.join("bin/codex-code-mode-host"))?;
+    assert!(verified.evidence().is_err());
+    drop(verified);
+    assert!(!root.try_exists()?);
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn link_replacement_and_redirected_launcher_directory_are_rejected() -> io::Result<()> {
+    let dir = private_dir()?;
+    let bin = dir.path().join("bin");
+    fs::create_dir(&bin)?;
+    let launcher = bin.join("codex");
+    let source = dir.path().join("package");
+    let target = source.join("bin/codex");
+    symlink(&target, &launcher)?;
+    let original = stamp(launcher.symlink_metadata()?);
+    check_link(&launcher, &source, &original)?;
+    let replacement = bin.join("new");
+    symlink(&target, &replacement)?;
+    fs::rename(replacement, &launcher)?;
+    assert!(check_link(&launcher, &source, &original).is_err());
+    let alias = dir.path().join("alias");
+    symlink(&bin, &alias)?;
+    let current = stamp(launcher.symlink_metadata()?);
+    assert!(check_link(&alias.join("codex"), &source, &current).is_err());
     Ok(())
 }
