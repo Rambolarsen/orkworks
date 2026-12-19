@@ -87,6 +87,12 @@ disclosure for approval**, read what Peon can send, then choose **Confirm
 Peon approval** if you agree. **Authorized** means the permission matches
 the current setup. It does not confirm that a model request succeeded.
 
+**Peon health** shows the latest successful inference across active sessions
+in this workspace. That result can predate a provider change. The counts
+show sessions whose latest attempt is in progress, failed or blocked. Open
+the session’s details for Peon diagnostics. An idle session may have no
+recorded success yet. Opening Settings does not trigger an inference.
+
 On Apple silicon, current source builds offer **Trust verified Codex updates**
 during review for the built-in Homebrew Codex route. An authorized row
 shows **Verified Codex updates enabled** or **Current Codex path only**.

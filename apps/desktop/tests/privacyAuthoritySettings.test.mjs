@@ -195,7 +195,7 @@ async function fixture(t, view=stored, fail=false, pending=null, previewOpts={},
  t.after(()=>{cleanup?.();globalThis.window=prev;});
  const hooks={...React,useState(initial){const i=index++;if(!(i in values))values[i]=initial;return [values[i],v=>{values[i]=v;}];},useRef(initial){return hooks.useState({current:initial})[0];},useEffect(fn){if(!effect)effect=fn;}};
  const mod={exports:{}};new Function("require","module","exports",compiled.outputFiles[0].text)(id=>id==="react"?hooks:require(id),mod,mod.exports);
- const render=()=>{index=0;return mod.exports.default({settingsRecoveryRequired: reviewOpts.settingsRecoveryRequired ?? false});};render();cleanup=effect();await new Promise(setImmediate);
+ const render=()=>{index=0;return mod.exports.default({sessions:previewOpts.sessions,appliedPeon:previewOpts.appliedPeon,settingsRecoveryRequired: reviewOpts.settingsRecoveryRequired ?? false});};render();cleanup=effect();await new Promise(setImmediate);
  const click=async label=>{const btn=nodes(render()).find(x=>x.type==="button"&&text(x)===label);assert.ok(btn,label);assert.equal(!!btn.props.disabled,false);btn.props.onClick();await new Promise(setImmediate);};
  return {
   render,click,calls,previewCalls,reviewCalls,tmPreviewCalls,tmReviewCalls,
@@ -764,4 +764,67 @@ test("permission rows show matched Codex policy independently of historical gran
     await f.click("Refresh Peon preview");
     assert.doesNotMatch(rows()[0], /updates enabled|path only/);
   }
+});
+
+const livePeon = (schedulerState, fields = {}) => ({
+  lifecycle: "alive", sessionState: "active", memoryState: "live",
+  peonDiagnostics: { schedulerState, lastSuccessfulInferenceAt: null, ...fields },
+});
+
+test("Peon health separates current permission from last success and mixed attempt outcomes", async t => {
+  const last = "2026-12-19T09:10:00Z";
+  const opts = {
+    preview: {...peonPreview, authorization:"authorized"},
+    sessions: [
+      livePeon("completed", {lastSuccessfulInferenceAt:"2026-12-19T09:00:00Z"}),
+      livePeon("failed", {lastSuccessfulInferenceAt:last, lastAttemptAt:"2026-12-19T10:00:00Z",
+        reason:"provider_exhausted", errorSummary:"timed out PRIVATE_DETAIL"}),
+      livePeon("blocked", {reason:"privacy_changed_route_or_scope"}),
+      livePeon("in_flight"),
+      {...livePeon("failed", {lastSuccessfulInferenceAt:"2026-12-20T09:00:00Z"}),sessionState:"archived"},
+      {...livePeon("failed"),lifecycle:"dead"},
+      {...livePeon("failed"),sessionState:"closed"},
+    ],
+  };
+  const f = await fixture(t, stored, false, null, opts);
+  const page = text(f.render());
+  assert.match(page, /Peon health/);
+  assert.match(page, /Last successful inference/);
+  assert.equal(nodes(f.render()).find(n=>n.type==="time").props.dateTime,last);
+  assert.match(page, /1 failed/);
+  assert.match(page, /1 blocked/);
+  assert.match(page, /1 in progress/);
+  assert.match(page, /timed out/i);
+  assert.match(page, /changed/i);
+  assert.doesNotMatch(page, /PRIVATE_DETAIL/);
+  opts.sessions = [livePeon("completed", {lastSuccessfulInferenceAt:last})];
+  assert.doesNotMatch(text(f.render()), /timed out|1 failed|1 blocked|1 in progress/i);
+  assert.equal(f.previewCalls.length,1);
+  assert.deepEqual(f.calls,[]);
+});
+
+test("Peon health never infers success from authorization or an attempt", async t => {
+  const opts = {preview:{...peonPreview, authorization:"authorized"}, sessions:null};
+  const f = await fixture(t,stored,false,null,opts);
+  assert.match(text(f.render()), /Session activity unavailable/);
+  opts.sessions = [];
+  assert.match(text(f.render()), /No active sessions/);
+  opts.sessions = [livePeon("idle",{lastSuccessfulInferenceAt:"invalid",lastAttemptAt:"2026-12-19T09:10:00Z"})];
+  assert.match(text(f.render()), /No successful inference recorded/);
+  assert.equal(nodes(f.render()).some(n=>n.type==="time"),false);
+  opts.sessions = [livePeon("failed",{reason:"PRIVATE_REASON",errorSummary:"PRIVATE_ERROR"})];
+  assert.match(text(f.render()), /Session details/i);
+  assert.doesNotMatch(text(f.render()), /PRIVATE_/);
+});
+
+test("Peon health keeps the applied provider visible when a preview fails", async t => {
+  const opts = {error:Error("503"), appliedPeon:{provider:"codex",model:"applied-model"},
+    sessions:[livePeon("idle"),{...livePeon("failed"),memoryState:"remembered"}]};
+  const f = await fixture(t,stored,false,null,opts);
+  const page = text(f.render());
+  assert.match(page, /codex \/ applied-model/);
+  assert.match(page, /Cannot verify permission/);
+  assert.match(page, /Peon health · 1 active session/);
+  assert.match(page, /No successful inference recorded/);
+  assert.doesNotMatch(page, /1 failed/);
 });
