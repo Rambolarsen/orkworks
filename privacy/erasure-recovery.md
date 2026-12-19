@@ -13,16 +13,22 @@ From the repository root, use only the synthetic test harness.
 cargo test --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd erasure_recovery_tests -- --include-ignored --nocapture
 ```
 
-Each case creates two ended sessions in temporary storage. The target has
-saved replay and two observations that produce one recommendation. The
-test saves selected files in memory, calls Forget, checks file removal and
-opens the workspace with fresh application state. It then puts the selected
-old bytes back, reopens and explicitly refreshes recommendations. The other
-session and its replay must survive each inspection.
+Each case creates two ended sessions with replay in temporary storage.
+Two target observations generate one recommendation. The drill copies
+selected files before either manual Forget or the default retention cycle.
+For expiry it simulates settings delivery and runs the real cleanup task
+at fixed times. Both sessions archive on day seven. The test marks the
+other session as a favorite and checks the target is still present one
+second before 30 days of archived age. It runs cleanup at the cutoff.
 
-Observed on macOS arm64 using source based on `56eb7398` with the
-[test harness](../crates/orkworksd/src/session_application/erasure_recovery_tests.rs).
-Session and replay columns report direct store reads, not UI visibility.
+Both paths check removal of all four target files and a clean reopen,
+then put the selected old bytes back, reopen and refresh recommendations.
+The other session and its replay must survive each inspection.
+
+Observed on macOS arm64 with the [test harness](../crates/orkworksd/src/session_application/erasure_recovery_tests.rs)
+based on `e694be9f`. Both paths gave the same results. Session and replay
+columns report direct store reads. The four-file copy excludes organization
+state and is only a partial snapshot.
 
 | Files put back | Session readable | Replay readable | Observations | Recommendations |
 | --- | --- | --- | ---: | ---: |
@@ -37,8 +43,8 @@ regenerated a recommendation during evaluation. A restored replay remained
 readable by ID even without session metadata. With all four files back, the
 old session was readable again.
 
-The default regression test checks the clean reopen and recommendation-only
-case. The opt-in drill reports measurements. A successful command means the
+The default regression tests check clean reopen and recommendation-only
+restoration for both paths. The opt-in drill reports measurements. A successful command means the
 drill ran. **Any true flag or nonzero count after rollback means recovery
 failed the erasure check.** Record the revision, platform, scenario and
 counts privately when repeating the drill. Keep session content out of tickets.
@@ -178,6 +184,23 @@ exclusion on disconnect. The temporary root stands in for installation
 identity. No hardware, packaged launcher or physical power loss was tested.
 Losing the only witness can block the whole profile. Never reset it or
 fall back to an older copy.
+
+## Default installation decision
+
+The owner selected this direction on 2026-12-19 for [#2173](https://github.com/Rambolarsen/orkworks/issues/2173).
+Keep the existing timers and saved preferences. For a proposed local restore,
+use these rules before opening the candidate in the live profile.
+
+| Evidence | Decision |
+| --- | --- |
+| An independent decision proves the copy would restore erased data | Reject the restore. Preserve the live workspace. |
+| Evidence is missing, incomplete, conflicting or could have been rolled back with the files | Keep the copy isolated for review. Do not open it, refresh recommendations or import selected files. |
+| Independent evidence establishes the current generation and all owners agree | Continue the separate complete-set validation. A match alone cannot authorize recovery. |
+
+Today operators must keep candidates isolated. Automatic enforcement remains
+pending. The current local stores cannot reliably detect an undisclosed restore
+of the entire profile and its checkpoint together. A new installation or an
+empty ledger supplies no evidence about a previous deletion.
 
 ## Before enabling recovery
 

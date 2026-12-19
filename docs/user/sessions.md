@@ -273,8 +273,10 @@ count/age deletion with a staged, enabled-by-default lifecycle:
   now** actions. Any terminal typing, working activity, or favoriting clears
   the warning immediately, and waking from sleep preserves a full grace window.
 - **Delete archived sessions after (days)** (default **30**, `0` turns
-  auto-delete off) permanently removes non-favorited Archived sessions once
-  their archived age exceeds the configured threshold.
+  auto-delete off) removes eligible, non-favorited Archived sessions from
+  local storage at the first cleanup check when their archived age reaches
+  or exceeds the threshold. [Keep older backups isolated](./privacy-requests.md)
+  because they can still contain deleted sessions.
 
 In current source builds, the separate **Brain report retention preview** in
 this Settings section estimates which current-format Brain reports in the selected

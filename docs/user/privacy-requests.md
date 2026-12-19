@@ -143,9 +143,10 @@ For an eligible whole local session:
    `session-images/<id>/` records are absent while unrelated sessions remain
    intact. Check `workflow-observations/<id>.ndjson` and recommendations
    that reference the session, including after recommendations refresh.
-5. **Keep older copies isolated.** Restoring files from before Forget can
-   bring back session content or regenerate recommendations. Do not copy
-   them into a live profile or open a backup in OrkWorks to check it.
+5. **Keep older copies isolated.** Files saved before Forget or automatic
+   deletion can bring back session content or regenerate recommendations.
+   Even a replay file alone may remain readable by session ID. Do not copy
+   older files into a live profile or open a backup in OrkWorks to check it.
    Have the backup owner compare the isolated copy against an independent
    record of completed erasures. If the owner cannot verify that erased
    records and their derivatives are excluded, keep the copy out of service
