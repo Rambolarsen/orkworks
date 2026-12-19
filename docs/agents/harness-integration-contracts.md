@@ -141,7 +141,7 @@ Settings quota reads support enabled built-in `codex` (command `codex`),
 `antigravity` (command `agy`), `copilot` (command `copilot`), and `claude-code`
 (command `claude`) configurations.
 
-For Codex on Unix, the adapter uses the [Codex App Server account protocol](https://learn.chatgpt.com/docs/app-server#6-rate-limits-chatgpt)
+For Codex on Unix and Windows, the adapter uses the [Codex App Server account protocol](https://learn.chatgpt.com/docs/app-server#6-rate-limits-chatgpt)
 against the installed `codex` executable (resolved to an absolute path before
 changing to the private temporary directory) without pinning an exact CLI
 version or rejecting script/npm wrappers, relying on the pre/post executable
@@ -155,7 +155,10 @@ Requests to sign in, switch accounts, start a thread, or consume a reset are
 outside the exchange. Unsupported account types, unverified billing routes,
 account changes, and unavailable quota all produce an unavailable reading. The
 operation uses a private temporary working directory, bounded stdio, and the
-existing owned Codex process cleanup.
+existing owned Codex process cleanup on Unix. On Windows the quota exchange
+uses overlapped stdio pipes and a private kill-on-close Job assigned before
+resuming the child. The Job is terminated after success, timeout, failure, or
+cancellation. Account and protocol validation are identical on both platforms.
 
 For Antigravity CLI, the adapter runs `agy usage --json` in a private temporary
 working directory via `probe_process` with bounded output (512 KiB) and an
@@ -165,14 +168,18 @@ optional RFC 3339 reset timestamps. Failed commands, malformed payloads, or
 missing buckets produce an unavailable reading. No account identifiers or raw
 CLI responses are retained.
 
-For GitHub Copilot CLI on Unix, the adapter spawns `copilot --headless --stdio
+For GitHub Copilot CLI on Unix and Windows, the adapter spawns `copilot --headless --stdio
 --log-level none --log-dir <tmpdir> --no-auto-update` in a private temporary
 working directory with `XDG_CACHE_HOME` redirected into that directory and
-ambient token environment variables cleared (retaining only `HOME`, `PATH`, and
-`TMPDIR`), using bounded `Content-Length` JSON-RPC framing (512 KiB / 32 frames
-/ 18-second timeout), pre/post executable identity checks, and process-group
-cleanup. When `account.list` is supported, it requires a single native
-`github.com` account before and after `account.getQuota({ accountId })`; when
+ambient token environment variables cleared (retaining `HOME`, `PATH`,
+`TMPDIR`, and the Windows profile, temporary-directory and OS/path variables
+needed for native executable launch and stored sign-in), using bounded
+`Content-Length` JSON-RPC framing (512 KiB / 32 frames / 18-second timeout),
+pre/post executable identity checks, and invocation-owned
+cleanup (process group on Unix or suspended-child Job on Windows). When
+`account.list` is supported, it accepts either the direct account array
+(observed on Copilot CLI 1.0.54) or the wrapped `accounts` array and
+requires a single native `github.com` account before and after `account.getQuota({ accountId })`; when
 `account.list` returns `-32601` (method not found), it calls
 `account.getQuota({})` directly against the native stored sign-in. Unlimited
 entitlements are surfaced with `unlimited: true`; counted snapshots validate

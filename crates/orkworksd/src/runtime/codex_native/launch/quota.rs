@@ -174,9 +174,9 @@ pub(super) async fn fetch_windows(
     (!windows.is_empty()).then_some(windows)
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(crate) async fn read_installed_allowance() -> Option<Vec<QuotaWindow>> {
-    use super::{ExecutableIdentity, OwnedProcess};
+    use super::ExecutableIdentity;
     use std::process::{Command, Stdio};
     use std::time::Duration;
 
@@ -198,15 +198,24 @@ pub(crate) async fn read_installed_allowance() -> Option<Vec<QuotaWindow>> {
             command.env(key, value);
         }
     }
-    let owner = OwnedProcess::spawn(command).ok()?;
-    let windows = read_owned_allowance(owner, Duration::from_secs(18)).await?;
+    #[cfg(unix)]
+    let windows = {
+        let owner = super::OwnedProcess::spawn(command).ok()?;
+        read_owned_allowance(owner, Duration::from_secs(18)).await?
+    };
+    #[cfg(windows)]
+    let windows = {
+        use crate::runtime::quota::windows_process;
+        windows_process::inherit_windows_environment(&mut command);
+        windows_process::exchange(command, Duration::from_secs(18), fetch_windows).await?
+    };
     if ExecutableIdentity::read(&executable)? != identity {
         return None;
     }
     Some(windows)
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub(crate) async fn read_installed_allowance() -> Option<Vec<QuotaWindow>> {
     None
 }

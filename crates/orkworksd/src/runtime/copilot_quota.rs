@@ -36,7 +36,11 @@ fn format_bucket_label(key: &str) -> String {
 }
 
 fn unique_github_account_id(result: &Value) -> Option<String> {
-    let accounts = result["accounts"].as_array()?;
+    // Current CLI versions return the list directly; accept the older wrapped
+    // response as well. Both representations require a single native account.
+    let accounts = result
+        .as_array()
+        .or_else(|| result["accounts"].as_array())?;
     let mut matching = accounts.iter().filter_map(|account| {
         if account["kind"].as_str() != Some("gitHub") {
             return None;
@@ -234,14 +238,18 @@ pub(crate) async fn fetch_windows(
     parse_copilot_quota_snapshots(&quota_result)
 }
 
-#[cfg(unix)]
-mod unix_spawn {
+#[cfg(any(unix, windows))]
+mod native_spawn {
     use super::*;
-    use crate::runtime::codex_native::{ExecutableIdentity, OwnedProcess};
+    use crate::runtime::codex_native::ExecutableIdentity;
+    #[cfg(unix)]
+    use crate::runtime::codex_native::OwnedProcess;
     use std::process::{Command, Stdio};
     use std::time::Duration;
+    #[cfg(unix)]
     use tokio::process::{ChildStdin, ChildStdout};
 
+    #[cfg(unix)]
     pub(super) async fn read_owned(
         mut owner: OwnedProcess,
         timeout: Duration,
@@ -275,8 +283,17 @@ mod unix_spawn {
                 command.env(key, value);
             }
         }
-        let owner = OwnedProcess::spawn(command).ok()?;
-        let windows = read_owned(owner, Duration::from_secs(18)).await?;
+        #[cfg(unix)]
+        let windows = {
+            let owner = OwnedProcess::spawn(command).ok()?;
+            read_owned(owner, Duration::from_secs(18)).await?
+        };
+        #[cfg(windows)]
+        let windows = {
+            use crate::runtime::quota::windows_process;
+            windows_process::inherit_windows_environment(&mut command);
+            windows_process::exchange(command, Duration::from_secs(18), fetch_windows).await?
+        };
         if ExecutableIdentity::read(&executable)? != identity {
             return None;
         }
@@ -284,12 +301,12 @@ mod unix_spawn {
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(crate) async fn read_copilot_allowance() -> Option<Vec<QuotaWindow>> {
-    unix_spawn::read_installed().await
+    native_spawn::read_installed().await
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub(crate) async fn read_copilot_allowance() -> Option<Vec<QuotaWindow>> {
     None
 }
@@ -399,60 +416,65 @@ mod tests {
 
     #[tokio::test]
     async fn binds_unique_github_account_before_and_after_quota_read() {
-        let (client, server) = tokio::io::duplex(8192);
-        let (cr, cw) = tokio::io::split(client);
-        let (sr, mut sw) = tokio::io::split(server);
-        let peer = async {
-            let mut reader = BufReader::new(sr);
-            let req1 = read_frame(&mut reader).await.unwrap();
-            assert_eq!(req1["method"], "account.list");
-            write_frame(
-                &mut sw,
-                &json!({
-                    "jsonrpc": "2.0",
-                    "id": 1,
-                    "result": {
-                        "accounts": [{
-                            "accountId": "acct-1",
-                            "kind": "gitHub",
-                            "host": "https://github.com",
-                            "login": "octocat"
-                        }]
-                    }
-                }),
-            )
-            .await;
+        let account = json!({
+            "accountId": "acct-1",
+            "kind": "gitHub",
+            "host": "https://github.com",
+            "login": "octocat"
+        });
+        for account_list in [json!([account.clone()]), json!({"accounts": [account]})] {
+            let (client, server) = tokio::io::duplex(8192);
+            let (cr, cw) = tokio::io::split(client);
+            let (sr, mut sw) = tokio::io::split(server);
+            let peer = async {
+                let mut reader = BufReader::new(sr);
+                let req1 = read_frame(&mut reader).await.unwrap();
+                assert_eq!(req1["method"], "account.list");
+                write_frame(
+                    &mut sw,
+                    &json!({"jsonrpc": "2.0", "id": 1, "result": account_list}),
+                )
+                .await;
 
-            let req2 = read_frame(&mut reader).await.unwrap();
-            assert_eq!(req2["method"], "account.getQuota");
-            assert_eq!(req2["params"], json!({"accountId": "acct-1"}));
-            write_frame(
-                &mut sw,
-                &json!({"jsonrpc": "2.0", "id": 2, "result": sample_quota_result()}),
-            )
-            .await;
+                let req2 = read_frame(&mut reader).await.unwrap();
+                assert_eq!(req2["method"], "account.getQuota");
+                assert_eq!(req2["params"], json!({"accountId": "acct-1"}));
+                write_frame(
+                    &mut sw,
+                    &json!({"jsonrpc": "2.0", "id": 2, "result": sample_quota_result()}),
+                )
+                .await;
 
-            let req3 = read_frame(&mut reader).await.unwrap();
-            assert_eq!(req3["method"], "account.list");
-            write_frame(
-                &mut sw,
-                &json!({
-                    "jsonrpc": "2.0",
-                    "id": 3,
-                    "result": {
-                        "accounts": [{
-                            "accountId": "acct-1",
-                            "kind": "gitHub",
-                            "host": "https://github.com",
-                            "login": "octocat"
-                        }]
-                    }
-                }),
-            )
-            .await;
-        };
-        let (windows, ()) = tokio::join!(fetch_windows(cr, cw), peer);
-        assert_eq!(windows.unwrap().len(), 3);
+                let req3 = read_frame(&mut reader).await.unwrap();
+                assert_eq!(req3["method"], "account.list");
+                write_frame(
+                    &mut sw,
+                    &json!({"jsonrpc": "2.0", "id": 3, "result": account_list}),
+                )
+                .await;
+            };
+            let (windows, ()) = tokio::join!(fetch_windows(cr, cw), peer);
+            assert_eq!(windows.unwrap().len(), 3);
+        }
+    }
+
+    #[test]
+    fn rejects_empty_ambiguous_and_unverified_account_lists() {
+        let account =
+            json!({"accountId": "acct-1", "kind": "gitHub", "host": "https://github.com"});
+        for accounts in [
+            json!([]),
+            json!([account.clone(), account]),
+            json!([{"accountId": "acct-1", "kind": "gitHub", "host": "https://example.com"}]),
+            json!([{"accountId": "", "kind": "gitHub", "host": "https://github.com"}]),
+            json!([{"accountId": "acct-1", "kind": "other", "host": "https://github.com"}]),
+        ] {
+            assert_eq!(unique_github_account_id(&accounts), None);
+            assert_eq!(
+                unique_github_account_id(&json!({"accounts": accounts})),
+                None
+            );
+        }
     }
 
     #[tokio::test]
@@ -484,7 +506,7 @@ mod tests {
                 &json!({
                     "jsonrpc": "2.0",
                     "id": 3,
-                    "result": { "accounts": [{ "accountId": "acct-2", "kind": "gitHub", "host": "https://github.com" }] }
+                    "result": [{ "accountId": "acct-2", "kind": "gitHub", "host": "https://github.com" }]
                 }),
             )
             .await;
@@ -562,7 +584,7 @@ mod tests {
         let owner = OwnedProcess::spawn(command).unwrap();
         let pid = owner.child_pid().unwrap();
         assert_eq!(
-            unix_spawn::read_owned(owner, Duration::from_millis(30)).await,
+            native_spawn::read_owned(owner, Duration::from_millis(30)).await,
             None
         );
         let gone = tokio::time::timeout(Duration::from_secs(2), async {

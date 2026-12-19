@@ -8,8 +8,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 mod launch;
 pub(crate) use launch::quota::read_installed_allowance;
+#[cfg(any(unix, windows))]
+pub(crate) use launch::ExecutableIdentity;
 #[cfg(unix)]
-pub(crate) use launch::{ExecutableIdentity, OwnedProcess};
+pub(crate) use launch::OwnedProcess;
 // Dormant until all-client identity and independent rollout gates are satisfied.
 #[allow(dead_code)]
 mod listener_identity;
