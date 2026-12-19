@@ -277,6 +277,60 @@ if (process.versions.electron) {
           assert.deepEqual(sample.geometry, ['34px', '20px', '16px', '16px', 'matrix(1, 0, 0, 1, 14, 0)']);
           assert.ok(sample.ratio >= 3, `${sample.palette} ${sample.mode} healthy switch contrast ${sample.ratio.toFixed(2)} < 3`);
         }
+        const statusPaint = await evaluate("(" + function () {
+          const root = document.documentElement;
+          const previous = {theme: root.dataset.theme, palette: root.dataset.palette};
+          const host = document.createElement('div');
+          host.style.position = 'fixed';
+          host.style.left = '-1000px';
+          document.body.append(host);
+          const unmount = fixture.mountStatusSwitches(host);
+          const probe = document.createElement('span');
+          document.body.append(probe);
+          const luminance = color => color.match(/[0-9]+/g).map(Number).reduce((sum, value, index) => {
+            const channel = value / 255;
+            return sum + [0.2126, 0.7152, 0.0722][index] * (channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4);
+          }, 0);
+          const tracks = {'needs-you': '--attention-needs-you', error: '--state-error', 'in-progress': '--surface-2'};
+          try {
+            const samples = [];
+            for (const toggle of host.querySelectorAll('[role="switch"]')) {
+              const [state, checkedText] = toggle.getAttribute('aria-label').split(' ');
+              const thumb = toggle.querySelector('.ui-toggle-thumb');
+              toggle.style.transition = 'none';
+              thumb.style.transition = 'none';
+              probe.style.backgroundColor = 'var(' + tracks[state] + ')';
+              for (const palette of fixture.appearancePalettes) {
+                for (const mode of ['dark', 'light']) {
+                  Object.assign(root.dataset, {theme: mode, palette});
+                  const trackStyle = getComputedStyle(toggle);
+                  const thumbStyle = getComputedStyle(thumb);
+                  const track = luminance(trackStyle.backgroundColor);
+                  const fill = luminance(thumbStyle.backgroundColor);
+                  samples.push({state, checked: toggle.getAttribute('aria-checked'), checkedText, disabled: toggle.disabled, palette, mode,
+                    ratio: (Math.max(track, fill) + .05) / (Math.min(track, fill) + .05),
+                    track: trackStyle.backgroundColor, expectedTrack: getComputedStyle(probe).backgroundColor,
+                    geometry: [trackStyle.width, trackStyle.height, thumbStyle.width, thumbStyle.height, thumbStyle.transform]});
+                }
+              }
+            }
+            return samples;
+          } finally {
+            unmount();
+            host.remove();
+            probe.remove();
+            Object.assign(root.dataset, previous);
+          }
+        }.toString() + ")()");
+        assert.equal(statusPaint.length, 96);
+        for (const sample of statusPaint) {
+          const context = sample.palette + ' ' + sample.mode + ' ' + sample.state + ' checked=' + sample.checked;
+          assert.equal(sample.checked, sample.checkedText, context);
+          assert.equal(sample.disabled, sample.state === 'in-progress', context);
+          assert.equal(sample.track, sample.expectedTrack, context + ' semantic track');
+          assert.deepEqual(sample.geometry, ['34px', '20px', '16px', '16px', sample.checked === 'true' ? 'matrix(1, 0, 0, 1, 14, 0)' : 'none'], context);
+          assert.ok(sample.ratio >= 3, context + ' thumb contrast ' + sample.ratio.toFixed(2) + ' < 3');
+        }
         await evaluate('document.querySelector("button[aria-label=\'Expand details for Codex\']").click()');
         const toolActionPaint = await evaluate(`(() => {
           const actions = document.querySelector('.settings-config-item-subsection:not([hidden])');
@@ -7263,6 +7317,7 @@ if (process.versions.electron) {
           import {flushSync} from 'react-dom';
           import ApplicationShell from './src/components/ApplicationShell';
           import App from './src/App';
+          import Toggle from './src/components/Toggle';
           import NewSessionDialog from './src/components/NewSessionDialog';
           import {WorkspaceHistoryDropdown} from './src/components/WorkspaceHistoryDropdown';
           import ShellPreferencesNotice from './src/components/ShellPreferencesNotice';
@@ -7352,6 +7407,14 @@ if (process.versions.electron) {
           fixture.runtime=()=>getTerminal(fixture.activeSessionId||'coding');
           fixture.appearance=(mode,palette='phosphor',terminalFollowsLightMode=true)=>applyAppearance({mode,palette,resolvedTheme:mode,terminalFollowsLightMode});
           fixture.appearancePalettes=APPEARANCE_PALETTE_OPTIONS.map(option=>option.id);
+          fixture.mountStatusSwitches = host => {
+            const root = createRoot(host);
+            flushSync(() => root.render(['needs-you', 'error', 'in-progress'].flatMap(state =>
+              [false, true].map(checked => <Toggle key={state + checked} checked={checked}
+                visualState={state} onChange={() => {}} ariaLabel={state + ' ' + checked}
+                disabled={state === 'in-progress'} />))));
+            return () => root.unmount();
+          };
           fixture.runtimeCount=()=>getLiveTerminalCount();
           fixture.holdPromotion=()=>{
             const handle=fixture.runtime();hideTerminal(handle);
