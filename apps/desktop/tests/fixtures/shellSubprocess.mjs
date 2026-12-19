@@ -381,6 +381,7 @@ const readLog = path => {
  */
 export async function runShellSubprocess(command, args, options = {}) {
   const {
+    cwd,
     env = process.env,
     timeout = 30000,
     logDir,
@@ -404,6 +405,7 @@ export async function runShellSubprocess(command, args, options = {}) {
       stdoutFd = openSync(stdoutPath, 'w');
       stderrFd = openSync(stderrPath, 'w');
       child = spawn(command, args, {
+        cwd,
         env,
         stdio: ['ignore', stdoutFd, stderrFd],
         detached,

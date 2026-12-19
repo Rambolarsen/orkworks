@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, realpathSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -79,6 +79,17 @@ test('shell nonzero exit retains both streams and exit status', () => {
 
 test('shell successful exit remains successful', () => {
   assert.doesNotThrow(() => assertShellSubprocess(run('console.log("passed");')));
+});
+
+test('runShellSubprocess honors the requested child working directory', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'orkworks-shell-cwd-'));
+  try {
+    const result = await runShellSubprocess(process.execPath, ['-e', 'console.log(process.cwd())'], { cwd });
+    assertShellSubprocess(result);
+    assert.equal(realpathSync(result.stdout.trim()), realpathSync(cwd));
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
 });
 
 test('runShellSubprocess returns on clean child exit even when a descendant inherits stdio', async () => {

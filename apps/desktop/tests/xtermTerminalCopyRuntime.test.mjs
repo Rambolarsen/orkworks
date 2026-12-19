@@ -2,11 +2,19 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 
 if (process.versions.electron) {
+  const progress = stage => console.error('[shell-fixture]', stage);
+  progress('importing Electron');
   const { app, BrowserWindow } = await import('electron');
+  app.on('will-quit', () => progress('app will-quit'));
+  app.on('quit', (_event, code) => progress(`app quit: ${code}`));
+  process.on('exit', code => progress(`process exit: ${code}`));
   app.disableHardwareAcceleration();
+  progress('waiting for app ready');
   app.whenReady().then(async () => {
+    progress('creating window');
     const win = new BrowserWindow({ show: false, width: 640, height: 320 });
     try {
+      progress('loading fixture');
       await win.loadFile(process.env.ORKWORKS_XTERM_COPY_FIXTURE);
       const evaluate = (source) => win.webContents.executeJavaScript(source);
       const waitFor = async (source) => {
@@ -18,8 +26,10 @@ if (process.versions.electron) {
         throw new Error(`Timed out: ${source}`);
       };
 
+      progress('waiting for renderer');
       await waitFor('window.copyFixture?.ready === true');
 
+      progress('evaluate: forced selection and copy');
       const result = await evaluate('copyFixture.runAnyEventMouseTracking()');
       assert.equal(result.mouseTrackingMode, 'any', 'fixture must enable ?1003h ANY-event mouse tracking');
       assert.equal(result.selectedAfterDrag, 'HELLO WORLD', `forced drag should select text (${JSON.stringify(result)})`);
@@ -37,14 +47,16 @@ if (process.versions.electron) {
       assert.equal(result.selectedAfterCtrlCCopy, '', 'Ctrl+C clears selection after copying');
       assert.ok(result.outputsAfterClearHover.length > 0, 'hover mouse tracking must resume once selection is cleared');
       assert.deepEqual(result.outputsDuringCtrlCSigint, ['\x03'], 'Ctrl+C without selection must emit SIGINT (\\x03)');
+      progress('selection assertions passed');
     } finally {
+      progress('destroying window');
       win.destroy();
     }
     app.quit();
   }).catch(error => { console.error(error); app.exit(1); });
 } else {
   const { default: test } = await import('node:test');
-  const { spawnSync } = await import('node:child_process');
+  const { assertShellSubprocess, runShellSubprocess } = await import('./fixtures/shellSubprocess.mjs');
   const { createRequire } = await import('node:module');
   const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
@@ -205,11 +217,11 @@ if (process.versions.electron) {
       if (process.platform === 'linux') args.unshift('--no-sandbox');
       const headlessLinux = process.platform === 'linux' && !env.DISPLAY;
       if (headlessLinux) args.unshift('-a', electron);
-      const result = spawnSync(headlessLinux ? 'xvfb-run' : electron, args, {
-        cwd: root, env, encoding: 'utf8', timeout: 30000, windowsHide: true,
+      const result = await runShellSubprocess(headlessLinux ? 'xvfb-run' : electron, args, {
+        cwd: root, env, timeout: 30000, windowsHide: true, logDir: directory,
       });
-      assert.ifError(result.error);
-      assert.equal(result.status, 0, `Electron exit status ${result.status}, signal ${result.signal}\n${result.stdout}${result.stderr}`);
+      assertShellSubprocess(result);
+      assert.match(result.stderr, /\[shell-fixture\] selection assertions passed/);
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
