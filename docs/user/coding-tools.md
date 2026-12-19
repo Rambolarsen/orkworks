@@ -204,9 +204,9 @@ From **New session**, select **Check tool usage** while choosing a coding tool.
 Close Settings to return to your draft with your choices and prompt intact.
 
 In current source builds, usage reads support enabled Codex (`codex` on
-macOS/Linux), Antigravity CLI (`agy`), GitHub Copilot CLI (`copilot` on
-macOS/Linux), and Claude Code (`claude`). Codex confirms that the usage
-belongs to the signed-in ChatGPT billing workspace, Antigravity reads its
+macOS/Linux/Windows), Antigravity CLI (`agy`), GitHub Copilot CLI
+(`copilot` on macOS/Linux/Windows), and Claude Code (`claude`). Codex confirms that
+the usage belongs to the signed-in ChatGPT billing workspace, Antigravity reads its
 account quota through `agy usage --json`, Copilot reads its account quota
 through headless `copilot` JSON-RPC, and Claude Code passively captures rate
 limits from active turns when its OrkWorks `statusLine` integration is active

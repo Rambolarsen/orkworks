@@ -6,6 +6,11 @@ use serde_json::Value;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+#[cfg(windows)]
+pub(crate) mod windows_process;
+#[cfg(all(test, windows))]
+mod windows_process_tests;
+
 const MAX_RESPONSE_BYTES: usize = 512 * 1024;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(18);
 const MAX_BUCKET_LEN: usize = 80;

@@ -1745,16 +1745,19 @@ matches their supported CLI (`codex`, `agy`, `copilot`, or `claude`) and
 captures the workspace adoption identity, enabled-tools revision, and harness
 document revision. It rechecks those bindings before publishing the result.
 
-For Codex on Unix, the sidecar uses the tool's existing managed sign-in through
-a short-lived App Server on private stdio without pinning an exact CLI version.
+For Codex on Unix and Windows, the sidecar uses the tool's existing managed
+sign-in through a short-lived App Server on private stdio without pinning an
+exact CLI version.
 It validates the active ChatGPT login and billing workspace before and after
 reading rate limits. For Antigravity CLI, the sidecar runs `agy usage --json`
 in a private temporary directory under bounded `probe_process` ownership and
-validates the structured JSON response. For GitHub Copilot CLI on Unix, the
-sidecar runs a short-lived `copilot --headless --stdio` JSON-RPC exchange with
+validates the structured JSON response. For GitHub Copilot CLI on Unix and
+Windows, the sidecar runs a short-lived `copilot --headless --stdio` JSON-RPC exchange with
 logging disabled and ambient token env vars cleared, binding a unique native
 GitHub account via `account.list` when supported before and after
-`account.getQuota`. For Claude Code, the owned `statusLine` command in
+`account.getQuota`. On Windows both exchanges use overlapped stdio pipes and
+a suspended child assigned to an invocation-owned Job before resume. For Claude
+Code, the owned `statusLine` command in
 `.claude/settings.local.json` (installed only when no custom user `statusLine`
 is present) passively forwards validated `rate_limits` (`five_hour` /
 `seven_day`) to `POST /sessions/:id/rate-limits`, held in memory for the

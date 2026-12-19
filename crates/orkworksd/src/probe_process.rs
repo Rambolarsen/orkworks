@@ -644,4 +644,4 @@ mod windows_tests;
 
 #[cfg(windows)]
 #[path = "probe_process/windows_pipe.rs"]
-mod windows_pipe;
+pub(crate) mod windows_pipe;
