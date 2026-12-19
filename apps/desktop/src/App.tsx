@@ -1,7 +1,7 @@
 import { isUnverifiedAdvice } from './advice.ts';
 import { isSessionAlive } from "./sessionRuntimeState";
 import orkworksIcon from "../build/icon-dark.svg?no-inline";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import ApplicationShell, { type InspectorDestination, type ShellCommand } from "./components/ApplicationShell";
 import ShellPreferencesNotice from "./components/ShellPreferencesNotice";
 import WorkspaceHookNotice from "./components/WorkspaceHookNotice";
@@ -26,7 +26,7 @@ import { VOCAB } from "./labels";
 import { pushToast } from "./feedback";
 import { activeNewSessionHarnesses } from "./newSessionDialogState";
 import { buildOrdinaryContinuationDraft, ordinaryContinuationBlockReason, type OrdinaryContinuationDraft } from "./ordinaryContinuation";
-import { createCreationDraftRecovery } from "./creationDraftRecovery";
+import { createCreationDraftRecovery, type CreationDraftRecoveryControls } from "./creationDraftRecovery";
 import {
   type SessionAction,
   type ResumeStrategy,
@@ -59,8 +59,7 @@ import { disposeTerminal, getTerminal, pruneTerminals, getLiveTerminalCount, get
 import { captureRendererHealth, type RendererHealthSample } from "./rendererHealthProbe";
 import type { AppSettings } from "./appSettingsTypes";
 import type { CreateSessionOptions } from "./harnessTypes";
-import type { ActiveHarnessSaveResult, BackendLifecycleEvent, InitialWorkspaceSnapshot, IntegrationKey, WorkspaceHistoryDiagnostic } from "./orkworksWindow";
-import type { UpdateStatus } from "./orkworksWindow";
+import type { ActiveHarnessSaveResult, BackendLifecycleEvent, InitialWorkspaceSnapshot, IntegrationKey, UpdateStatus, WorkspaceHistoryDiagnostic } from "./orkworksWindow";
 import { shouldEnableSessionPolling, type BackendStatus } from "./backendPollingGate";
 import { nextPendingWorkspacePath, shouldShowWorkspacePickerConnecting } from "./workspacePickerState";
 import { WorkspacePickerConnecting } from "./components/WorkspacePickerConnecting";
@@ -71,6 +70,97 @@ import { createShellNavigationController, resolveVisiblePreview, resolveVisibleR
 
 import ReviewPanel from "./components/ReviewPanel";
 
+type UpdateChannel = "latest" | "nightly" | null;
+
+function resolveUpdateChannel(
+  status: UpdateStatus,
+  current: UpdateChannel,
+): UpdateChannel {
+  if ("channel" in status) return status.channel;
+  if ("candidate" in status && status.candidate) return status.candidate.identity.channel;
+  return current;
+}
+
+function isRebuildableNavigationDiagnostic(diagnostic: string | null): boolean {
+  return diagnostic === "corrupt_record" || diagnostic === "unsupported_version";
+}
+
+function isBackendRecoveryVisible(backendStatus: BackendStatus): boolean {
+  return backendStatus === "unreachable" || backendStatus === "exhausted" || backendStatus === "unresolved";
+}
+
+function backendRecoveryCopy(
+  backendStatus: BackendStatus,
+  workspaceSwitchDiagnostic: string | null,
+): { heading: string; message: string } {
+  const heading = backendStatus === "unresolved" ? "Workspace cleanup unresolved" : "Backend unavailable";
+  if (workspaceSwitchDiagnostic !== null) {
+    return { heading, message: workspaceSwitchDiagnostic };
+  }
+  const message = backendStatus === "exhausted"
+    ? "OrkWorks could not start its sidecar after several attempts."
+    : "OrkWorks lost its connection to the sidecar.";
+  return { heading, message };
+}
+
+function fixWithAiDialogPresentation(recommendation: WorkflowRecommendation): {
+  initialPrompt: string;
+  promptReadOnly: boolean;
+  title: string;
+  confirmLabel: string;
+} {
+  const refVersion = readImprovementReference(recommendation.assessment)?.version ?? 0;
+  const isV2OrV3 = refVersion === 2 || refVersion === 3;
+  const isInvestigation = recommendation.assessment?.improvementReference?.intent === "investigation";
+  const isV1Investigation = recommendation.assessment?.improvementReference?.version === 1 && isInvestigation;
+  const initialPrompt = isV2OrV3 || isV1Investigation
+    ? buildFixPromptDraft(recommendation)
+    : recommendation.completionPacket?.action.prompt ?? buildFixPromptDraft(recommendation);
+  return {
+    initialPrompt,
+    promptReadOnly: isV2OrV3 || Boolean(recommendation.completionPacket) || isInvestigation,
+    title: isInvestigation ? "Investigate with AI" : "Fix with AI",
+    confirmLabel: isInvestigation ? "Start investigation" : "Send to session",
+  };
+}
+
+function buildReviewDocumentIdentity(
+  visibleReviewDocument: ReturnType<typeof resolveVisibleReviewDocument>,
+) {
+  if (!visibleReviewDocument) return null;
+  return {
+    kind: visibleReviewDocument.kind,
+    selectionId: visibleReviewDocument.selectionId,
+    artifactId: visibleReviewDocument.artifactId,
+  };
+}
+
+function buildComposerRecoveryProps(
+  hasSeed: boolean,
+  draftRecovery: ReturnType<typeof createCreationDraftRecovery>,
+  creationScope: { workspaceIdentity: string; generation: number },
+): CreationDraftRecoveryControls | undefined {
+  if (hasSeed) return undefined;
+  return {
+    ...draftRecovery.view(creationScope),
+    begin: (snapshot, withoutRecovery, acknowledgment) =>
+      draftRecovery.begin(creationScope, snapshot, withoutRecovery, acknowledgment),
+    restore: id => draftRecovery.restore(creationScope, id),
+    discard: id => draftRecovery.discard(creationScope, id),
+  };
+}
+
+function settingsWorkspaceGeneration(
+  backendStatus: BackendStatus,
+  isSwitchingWorkspace: boolean,
+  sessionAdmissionEnabled: boolean,
+  workspaceGeneration: number,
+): number | null {
+  return backendStatus === "connected" && !isSwitchingWorkspace && sessionAdmissionEnabled
+    ? workspaceGeneration
+    : null;
+}
+
 function App() {
   const [backendStatus, setBackendStatus] = useState<BackendStatus>("picker");
   const { preferences: shellPreferences, change: changeShellPreferences, reset: resetShellPreferences, needsRebuild: shellNeedsRebuild, migrationNotice: shellMigrationNotice, dismissMigrationNotice } = useShellPreferences();
@@ -78,14 +168,12 @@ function App() {
   const [sessionsSourceStatus, setSessionsSourceStatus] = useState<"loading" | "ready" | "unavailable">("loading");
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const shellNavigationControllerRef = useRef<ReturnType<typeof createShellNavigationController> | null>(null);
-  if (!shellNavigationControllerRef.current) {
-    shellNavigationControllerRef.current = createShellNavigationController({
-      onPlanObserved: (sessionId) => {
-        setSessions(previous => previous.map(session => session.id === sessionId
-          ? { ...session, hasOpenablePlan: true } : session));
-      },
-    });
-  }
+  shellNavigationControllerRef.current ??= createShellNavigationController({
+    onPlanObserved: (sessionId) => {
+      setSessions(previous => previous.map(session => session.id === sessionId
+        ? { ...session, hasOpenablePlan: true } : session));
+    },
+  });
   const shellNavigationController = shellNavigationControllerRef.current;
   const navigationSnapshot = useSyncExternalStore(
     shellNavigationController.subscribe,
@@ -101,7 +189,7 @@ function App() {
   }, [shellNavigationController]);
   const activeSessionId = shellNavigation.activeSessionId;
   const [unreadState, setUnreadState] = useState<UnreadState>(EMPTY_UNREAD_STATE);
-  const [workspace, setWorkspaceState] = useState<WorkspaceInfo | null>(null);
+  const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
   const [workspaceHistoryDiagnostic, setWorkspaceHistoryDiagnostic] = useState<WorkspaceHistoryDiagnostic | null>(null);
   const [workspaceSwitchDiagnostic, setWorkspaceSwitchDiagnostic] = useState<string | null>(null);
   const [pendingWorkspacePath, setPendingWorkspacePath] = useState<string | null>(null);
@@ -117,7 +205,7 @@ function App() {
   const [updateState, setUpdateState] = useState<{
     status: UpdateStatus | null;
     currentVersion: string | null;
-    channel: "latest" | "nightly" | null;
+    channel: UpdateChannel;
   }>({ status: null, currentVersion: null, channel: null });
   const [providerRuntime, setProviderRuntime] = useState<ProviderRuntimeResponse | null>(null);
   const [noProvidersPrompt, setNoProvidersPrompt] = useState(false);
@@ -131,11 +219,9 @@ function App() {
   const [recommendationSeed, setRecommendationSeed] = useState<RecommendationComposerSeed | null>(null);
   const [automaticComposerDismissed, setAutomaticComposerDismissed] = useState(false);
   const composerIntent = useRef(0);
-  const [, setRecoveryRevision] = useState(0);
+  const [, bumpRecoveryRevision] = useReducer((revision: number) => revision + 1, 0);
   const draftRecoveryRef = useRef<ReturnType<typeof createCreationDraftRecovery> | null>(null);
-  if (!draftRecoveryRef.current) {
-    draftRecoveryRef.current = createCreationDraftRecovery(() => setRecoveryRevision(revision => revision + 1));
-  }
+  draftRecoveryRef.current ??= createCreationDraftRecovery(bumpRecoveryRevision);
   const draftRecovery = draftRecoveryRef.current;
   const creationScope = useMemo(() => ({
     workspaceIdentity: workspace?.workspaceIdentity ?? "",
@@ -159,32 +245,30 @@ function App() {
     promise: Promise<InitialWorkspaceSnapshot>;
   } | null>(null);
   const workspaceSessionControllerRef = useRef<ReturnType<typeof createWorkspaceSessionController> | null>(null);
-  if (!workspaceSessionControllerRef.current) {
-    workspaceSessionControllerRef.current = createWorkspaceSessionController({
-      initialAdmissionEnabled: false,
-      onWorkspace: (info) => {
-        shellNavigationController.fenceRuntime({ workspace: info });
-        setWorkspaceState(info);
-        setActiveHarnessIds(info?.activeHarnessIds ?? []);
-      },
-      onSessionSourceStatus: setSessionsSourceStatus,
-      onResumingSessions: setResumingSessionIds,
-      onSessions: (next) => {
-        const list = [...next];
-        shellNavigationController.fenceRuntime({ sessions: list });
-        setSessions(list);
-      },
-      onActiveSession: (sessionId, cause) => {
-        shellNavigationController.handleOwnerActiveSession(sessionId, cause);
-      },
-      onError: ({ message }) => pushToast("error", message),
-      deps: {
-        // Controller pruning retains only non-historical runtime attachments.
-        pruneTerminals: (ids) => pruneTerminals(ids),
-        disposeTerminal,
-      },
-    });
-  }
+  workspaceSessionControllerRef.current ??= createWorkspaceSessionController({
+    initialAdmissionEnabled: false,
+    onWorkspace: (info) => {
+      shellNavigationController.fenceRuntime({ workspace: info });
+      setWorkspace(info);
+      setActiveHarnessIds(info?.activeHarnessIds ?? []);
+    },
+    onSessionSourceStatus: setSessionsSourceStatus,
+    onResumingSessions: setResumingSessionIds,
+    onSessions: (next) => {
+      const list = [...next];
+      shellNavigationController.fenceRuntime({ sessions: list });
+      setSessions(list);
+    },
+    onActiveSession: (sessionId, cause) => {
+      shellNavigationController.handleOwnerActiveSession(sessionId, cause);
+    },
+    onError: ({ message }) => pushToast("error", message),
+    deps: {
+      // Controller pruning retains only non-historical runtime attachments.
+      pruneTerminals: (ids) => pruneTerminals(ids),
+      disposeTerminal,
+    },
+  });
   const workspaceSessionController = workspaceSessionControllerRef.current;
 
   const handleBackendLifecycle = useCallback((event: BackendLifecycleEvent) => {
@@ -244,11 +328,7 @@ function App() {
     setUpdateState((current) => ({
       status,
       currentVersion: "currentVersion" in status ? status.currentVersion : current.currentVersion,
-      channel: "channel" in status
-        ? status.channel
-        : "candidate" in status && status.candidate
-          ? status.candidate.identity.channel
-          : current.channel,
+      channel: resolveUpdateChannel(status, current.channel),
     }));
   }), []);
 
@@ -834,6 +914,8 @@ function App() {
 
   const showWorkspacePicker = !workspace && shellNavigation.inspector !== "skills";
   const showPickerConnecting = shouldShowWorkspacePickerConnecting(backendStatus, workspaceSwitchDiagnostic);
+  const showBackendRecovery = isBackendRecoveryVisible(backendStatus);
+  const backendRecovery = backendRecoveryCopy(backendStatus, workspaceSwitchDiagnostic);
   const focusWorkspacePicker = useCallback((picker: HTMLElement | null) => {
     picker?.focus({ preventScroll: true });
   }, []);
@@ -924,10 +1006,10 @@ function App() {
       {!showWorkspacePicker && <ShellPreferencesNotice migrationNotice={shellMigrationNotice} needsRebuild={shellNeedsRebuild}
         dismissMigrationNotice={dismissMigrationNotice} onCommand={requestShellCommand} />}
       {!showWorkspacePicker && navigationDiagnostic && <div className="shell-preferences-notice" role="alert">
-        <span>{navigationDiagnostic === "corrupt_record" || navigationDiagnostic === "unsupported_version"
+        <span>{isRebuildableNavigationDiagnostic(navigationDiagnostic)
           ? "Saved navigation could not be read. The current view remains available; rebuild requires confirmation."
           : "Navigation could not be saved or restored. The current view remains available."}</span>
-        {(navigationDiagnostic === "corrupt_record" || navigationDiagnostic === "unsupported_version") &&
+        {isRebuildableNavigationDiagnostic(navigationDiagnostic) &&
           <button type="button" data-rebuild-navigation disabled={navigationRebuilding} onClick={() => void rebuildNavigation()}>Rebuild navigation…</button>}
       </div>}
       <ApplicationShell
@@ -973,15 +1055,11 @@ function App() {
         review={{
           content: activeSessionId ? <ReviewPanel key={`${shellNavigation.workspaceGeneration}-${activeSessionId}-${visibleReviewDocument?.kind ?? "legacy"}`}
             sessionId={activeSessionId} content={visibleReviewDocument?.content ?? null}
-            documentIdentity={visibleReviewDocument ? {
-              kind: visibleReviewDocument.kind,
-              selectionId: visibleReviewDocument.selectionId,
-              artifactId: visibleReviewDocument.artifactId,
-            } : null}
+            documentIdentity={buildReviewDocumentIdentity(visibleReviewDocument)}
             loading={reviewEnrichmentPending || review.loading || isSwitchingWorkspace}
             error={!reviewEnrichmentPending && review.error} changed={review.changed} canRequest={sessionAdmissionEnabled && isSessionAlive(activeSession)}
             availableSteps={activeSession?.planDocuments?.steps.filter(step => step.available).map(step => step.kind)}
-            onSelectStep={kind => { void openReview(kind); }}
+            onSelectStep={openReview}
             onRefresh={refreshReview} onRequest={id => requestIndependentReview(id, visibleReviewDocument?.kind, visibleReviewDocument?.selectionId)} /> : null,
           loading: review.loading,
           error: review.error,
@@ -1005,12 +1083,7 @@ function App() {
             harnesses={filteredHarnesses} providerRuntime={providerRuntime}
             continuationSeed={continuationSeed}
             recommendationSeed={recommendationSeed}
-            recovery={continuationSeed || recommendationSeed ? undefined : {
-              ...draftRecovery.view(creationScope),
-              begin: (snapshot, withoutRecovery, acknowledgment) => draftRecovery.begin(creationScope, snapshot, withoutRecovery, acknowledgment),
-              restore: id => draftRecovery.restore(creationScope, id),
-              discard: id => draftRecovery.discard(creationScope, id),
-            }}
+            recovery={buildComposerRecoveryProps(Boolean(continuationSeed || recommendationSeed), draftRecovery, creationScope)}
             onOpenUsage={trigger => void openSettings("tools", trigger)}
             onConfirm={handleConfirmNewSession} onCancel={() => requestShellCommand("cancel-new-session")} /> : null,
           onCreate: handleCreateSession,
@@ -1034,15 +1107,11 @@ function App() {
           onOpenSettings: section => openSettings(section ?? "tools"),
         }}
       />
-      {(backendStatus === "unreachable" || backendStatus === "exhausted" || backendStatus === "unresolved") && (
+      {showBackendRecovery && (
         <div className="backend-recovery-backdrop" role="alert">
           <section className="backend-recovery-card">
-            <h1>{backendStatus === "unresolved" ? "Workspace cleanup unresolved" : "Backend unavailable"}</h1>
-            <p>
-              {workspaceSwitchDiagnostic ?? (backendStatus === "exhausted"
-                ? "OrkWorks could not start its sidecar after several attempts."
-                : "OrkWorks lost its connection to the sidecar.")}
-            </p>
+            <h1>{backendRecovery.heading}</h1>
+            <p>{backendRecovery.message}</p>
             <button type="button" className="backend-recovery-button" onClick={handleRetryBackend}>
               Retry
             </button>
@@ -1051,12 +1120,7 @@ function App() {
       )}
       {fixRequest && fixRecommendation && (
         <FixWithAiDialog
-          initialPrompt={[2,3].includes(readImprovementReference(fixRecommendation.assessment)?.version ?? 0) || (fixRecommendation.assessment?.improvementReference?.version === 1 && fixRecommendation.assessment.improvementReference.intent === "investigation")
-            ? buildFixPromptDraft(fixRecommendation)
-            : fixRecommendation.completionPacket?.action.prompt ?? buildFixPromptDraft(fixRecommendation)}
-          promptReadOnly={[2,3].includes(readImprovementReference(fixRecommendation.assessment)?.version ?? 0) || Boolean(fixRecommendation.completionPacket) || fixRecommendation.assessment?.improvementReference?.intent === "investigation"}
-          title={fixRecommendation.assessment?.improvementReference?.intent === "investigation" ? "Investigate with AI" : "Fix with AI"}
-          confirmLabel={fixRecommendation.assessment?.improvementReference?.intent === "investigation" ? "Start investigation" : "Send to session"}
+          {...fixWithAiDialogPresentation(fixRecommendation)}
           unverifiedAdvice={isUnverifiedAdvice(fixRecommendation)}
           targetSessions={fixTargetOptions}
           initialTargetSessionId={fixRequest.defaultTargetSessionId}
@@ -1071,9 +1135,7 @@ function App() {
           returnFocusTo={settingsUsageOpener}
           initialSettings={settings}
           currentWorkspacePath={workspace?.workspaceIdentity ?? workspace?.path ?? null}
-          workspaceGeneration={backendStatus === "connected" && !isSwitchingWorkspace && sessionAdmissionEnabled
-            ? shellNavigation.workspaceGeneration
-            : null}
+          workspaceGeneration={settingsWorkspaceGeneration(backendStatus, isSwitchingWorkspace, sessionAdmissionEnabled, shellNavigation.workspaceGeneration)}
           updateStatus={updateState.status}
           updateCurrentVersion={updateState.currentVersion}
           updateChannel={updateState.channel}
