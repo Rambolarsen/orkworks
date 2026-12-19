@@ -1,9 +1,8 @@
 use super::*;
 
-mod codex_updates;
 mod native_recovery;
 
-fn fixture() -> (tempfile::TempDir, Store, Binding, Binding) {
+pub(super) fn fixture() -> (tempfile::TempDir, Store, Binding, Binding) {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::new(temp.path().to_path_buf());
     let a = binding("a", Purpose::Peon);
@@ -11,7 +10,7 @@ fn fixture() -> (tempfile::TempDir, Store, Binding, Binding) {
     (temp, store, a, b)
 }
 
-fn binding(workspace: &str, purpose: Purpose) -> Binding {
+pub(super) fn binding(workspace: &str, purpose: Purpose) -> Binding {
     Binding {
         workspace: WorkspaceScope {
             canonical_path: std::env::temp_dir()

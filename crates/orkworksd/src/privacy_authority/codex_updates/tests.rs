@@ -1,9 +1,12 @@
 use super::super::{
     codex_catalog::fixture_catalog,
-    codex_updates::{Candidate, Prefix},
+    preview_status,
+    tests::{binding, fixture},
+    Marker,
 };
 use super::*;
 use serde_json::{json, Value};
+use uuid::Uuid;
 
 fn route(purpose: Purpose) -> Binding {
     let mut b = binding("one", purpose);
@@ -145,7 +148,7 @@ fn pending_publication_and_competing_writers_block_stale_attempts() {
     let attempt = prepare();
     let pending = Uuid::new_v4();
     peer.simulate_pending(pending).unwrap();
-    assert!(matches!(attempt.commit(),Err(Error::RecoveryRequired(id)) if id == pending));
+    assert!(matches!(attempt.commit(), Err(Error::RecoveryRequired(id)) if id == pending));
     assert!(store.recover_empty(pending).unwrap().grants.is_empty());
 }
 
@@ -247,4 +250,27 @@ fn racing_revoke_and_upgrade_never_authorize_a_stale_start() {
         }
     });
     assert!(store.inspect().unwrap().grants.is_empty());
+}
+
+#[test]
+fn expiry_during_preparation_or_before_start_never_authorizes_a_launch() {
+    let (_home, store, _, _) = fixture();
+    let b = route(Purpose::Peon);
+    let original = store.approve_codex(None, b.clone(), release(3, 1)).unwrap();
+    let prepare = || store.prepare_codex(&b, release(4, 2)).unwrap().unwrap();
+    // Close the signed window without sleeping or changing the system clock.
+    let mut expired = prepare();
+    expired.candidate.window.end = expired.candidate.window.start;
+    assert!(matches!(expired.commit(), Err(Error::Conflict)));
+    assert_eq!(store.inspect().unwrap(), original);
+
+    let mut admitted = prepare().commit().unwrap();
+    let advanced = store.inspect().unwrap();
+    assert_ne!(advanced.revision, original.revision);
+    admitted.0.candidate.window.end = admitted.0.candidate.window.start;
+    assert_eq!(
+        admitted.with_admission(|| panic!("expired after commit")),
+        Ok(None::<()>)
+    );
+    assert_eq!(store.inspect().unwrap(), advanced);
 }

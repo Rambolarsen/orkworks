@@ -198,3 +198,6 @@ impl Admission<'_> {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;
