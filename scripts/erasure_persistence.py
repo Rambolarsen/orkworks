@@ -212,7 +212,12 @@ class Experiment:
         return self._read(lineage)
 
     def admit(self, lineage, candidate):
-        # This bounded fixture accepts only the exact current sealed owner.
+        # Reject a mismatched copy before touching either installed owner.
+        state = self.state()
+        require("job" not in state and not self.os.busy and lineage in ("a", "b"))
+        require(self.os.now < state[lineage]["deadline"])
+        require(digest(candidate) == state[lineage]["owner"])
+        # Matching evidence still requires a fresh complete-set check.
         require(self.backup(lineage) == candidate)
 
     def publish(self, captured):

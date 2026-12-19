@@ -5,7 +5,14 @@ for a fresh publication lease. Checkpoint equality models authenticated
 lineage evidence, not a real signature, key store or monotonic counter.
 """
 from dataclasses import dataclass, replace
+from enum import Enum, auto
 from typing import Optional, Union
+
+
+class Decision(Enum):
+    REJECT = auto()
+    ISOLATE = auto()
+    CONTINUE = auto()
 
 
 class Hold(Exception):
@@ -35,6 +42,7 @@ class Session:
 class Checkpoint:
     scope: Scope
     sequence: int = 0
+    epoch: int = 1
     erased: frozenset[Session] = frozenset()
     pending: Optional[Session] = None
     decisions: tuple[object, ...] = ()  # opaque operation identities in order
@@ -80,6 +88,7 @@ class Forget:
     target: Session
     before: Manifest
     operation: object
+    trigger: str
     removed: int = 0
 
     def pending(self):
@@ -122,11 +131,37 @@ class Workspace:
         require(self.job == self.fence)
         require(self.key_available and self.capacity and self.anchor and self.ledger)
 
+    def review(self, manifest):
+        """Compare inert evidence only. CONTINUE never grants an install."""
+        try:
+            self._authority()
+            current = self.anchor
+            require(self.job is None and current == self.ledger and current.pending is None)
+            observed = manifest.checkpoint
+            require(manifest.verified and manifest.version == 1 and observed
+                    and observed.scope == current.scope and observed.pending is None)
+            if any(ref in current.erased for item in manifest.items for ref in item.refs):
+                return Decision.REJECT
+            if observed.epoch < current.epoch:
+                return Decision.REJECT
+            if observed.epoch == current.epoch and observed.sequence < current.sequence:
+                # A divergent history is not evidence of an earlier decision here.
+                require(current.decisions[:len(observed.decisions)] == observed.decisions)
+                return Decision.REJECT
+            manifest.validate(current)
+            return Decision.CONTINUE
+        except Hold:
+            return Decision.ISOLATE
+
     def open(self):
-        self._authority()
-        require(self.job is None and self.anchor == self.ledger)
-        self.live.validate(self.anchor)
+        require(self.review(self.live) is Decision.CONTINUE)
         return self.live.items
+
+    def dispatch(self, captured, action):
+        """One atomic synthetic step, with no reusable permission for later work."""
+        require(self is captured)
+        self.open()
+        return action()
 
     def backup(self):
         self.open()
@@ -143,17 +178,25 @@ class Workspace:
 
     def forget(self, target, *, authorized=True):
         require(authorized)
+        return self._erase(target, "forget")
+
+    def expire(self, target, *, archived_days, threshold=30):
+        # None means the session is not known to be archived.
+        require(archived_days is not None and archived_days >= threshold > 0)
+        return self._erase(target, "expiry")
+
+    def _erase(self, target, trigger):
         self.open()
         require(target in self.live.validate(self.anchor))
         require(target not in self.active | self.finalizing | self.protected)
         # A mixed derivative needs an independent owner to rebuild it.
         require(all(set(i.refs) == {target} for i in self.live.items if target in i.refs))
-        return self._record(Forget(target, self.live, object()))
+        return self._record(Forget(target, self.live, object(), trigger))
 
     def restore(self, candidate):
+        require(self.review(candidate) is Decision.CONTINUE)
         self.backup()
         require(not self.protected)
-        candidate.validate(self.anchor)
         return self._record(Restore(self.live, candidate))
 
     def restart(self):

@@ -62,6 +62,22 @@ and individually in the model, even when copied into a newer manifest. An older
 complete set must also be rejected if it contains no targeted files but carries
 an earlier checkpoint. A clean backup after Forget must still open.
 
+The [restore decision tests](../docs/superpowers/plans/2026-12-19-default-restore-admission.md)
+compare an isolated copy and an installed workspace against the same trusted
+checkpoint. They reject proven stale data, isolate conflicting or incomplete
+evidence, and pass a match to further validation. A rejected copy must not
+open the destination. For a blocked installation, test doubles count attempted
+reads, mutations, evaluations and publications across two restarts. The
+disposable store compares candidate bytes against the selected checkpoint
+before reading either installed owner. Its tests trace actual file access,
+check that rejection leaves both owners unchanged and verify that an
+unrelated backup remains usable.
+
+The model supplies archived age and the configured threshold as inputs to
+expiry. Both expiry and Forget exercise the same interrupted deletion steps.
+The model assumes atomic owner acknowledgments. Use the separate witness
+tests below for an effect whose acknowledgment was lost.
+
 Each step returns a new immutable state. The model treats one step as atomic
 and interleaves other requests between steps. Restart discards an uncommitted
 preparation only when the old checkpoint is still authoritative. Once committed,

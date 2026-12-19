@@ -1,10 +1,11 @@
 """Disposable tests for ADR 0145. Never open a real profile or credential store."""
+from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import time
 import errno
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 import unittest
 
 from erasure_model import Hold
@@ -88,6 +89,68 @@ class PersistenceTests(unittest.TestCase):
         self.store.admit("a", clean)
         with self.assertRaises(Hold):
             self.store.admit("b", saved)
+
+    def test_blocked_restore_never_reaches_normal_owners(self):
+        # Count attempted calls, including ones the underlying store would deny.
+        old = self.store.backup("a")
+        unrelated = self.store.backup("b")
+        self.store.forget()
+        head = self.os.head
+        snapshot = {p.name: p.read_bytes() for p in self.root.iterdir()}
+
+        def probes(store):
+            owners = Mock()
+            owners.read.side_effect = lambda: store.read("a")
+            owners.write.side_effect = store.forget
+            owners.evaluate.return_value = "synthetic recommendation"
+            owners.publish.side_effect = lambda: store.publish(head)
+            return owners
+
+        for job in (fixture().forget(TARGET), fixture().expire(TARGET, archived_days=30)):
+            clean = finish(job)
+            installing = clean.restore(clean.live)
+            stale = replace(clean, live=job.live)
+            uncertain = replace(clean, live=replace(clean.live, verified=False))
+            for blocked in (stale, uncertain, job.step(), installing, installing.step(),
+                            replace(clean, ledger=job.ledger), replace(clean, anchor=None)):
+                for _ in range(2):
+                    blocked = blocked.restart()
+                    store = Experiment(self.root, self.os)
+                    owners = probes(store)
+                    for action in (owners.read, owners.write, owners.evaluate, owners.publish):
+                        with self.assertRaises(Hold):
+                            blocked.dispatch(blocked, action)
+                    self.assertEqual(owners.mock_calls, [])
+                    self.assertIs(self.os.head, head)
+                    self.assertEqual(snapshot, {p.name: p.read_bytes() for p in self.root.iterdir()})
+
+            # A separate rejected backup cannot poison a valid installed set.
+            for _ in range(2):
+                previous = clean
+                clean = clean.restart()
+                self.restart()
+                owners = probes(self.store)
+                with self.assertRaises(Hold):
+                    clean.restore(job.live)
+                with ExitStack() as stack:
+                    spies = {name: stack.enter_context(
+                        patch.object(self.store, name, wraps=getattr(self.store, name)))
+                        for name in ("_read", "_write", "backup", "read", "publish")}
+                    with self.assertRaises(Hold):
+                        self.store.admit("a", old)
+                    self.assertIs(self.os.head, head)
+                    self.assertEqual(snapshot, {p.name: p.read_bytes() for p in self.root.iterdir()})
+                    # Only the authenticated checkpoint may be inspected.
+                    self.assertEqual(spies.pop("_read").call_args_list, [call(head.selected)])
+                    for spy in spies.values():
+                        spy.assert_not_called()
+                with self.assertRaises(Hold):
+                    clean.dispatch(previous, owners.publish)
+                self.assertEqual(owners.mock_calls, [])
+                self.assertEqual(clean.dispatch(clean, owners.read), ["metadata", "replay"])
+                self.assertEqual(clean.dispatch(clean, owners.evaluate), "synthetic recommendation")
+                clean.dispatch(clean, owners.publish)
+                self.store.admit("b", unrelated)
 
     def test_lineages_and_stale_backup(self):
         old = self.store.backup("a")
