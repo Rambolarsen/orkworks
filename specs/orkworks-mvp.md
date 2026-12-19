@@ -1384,6 +1384,17 @@ limit carries no sticky latch and clears with the detecting session. A reset
 hint borrowed from a sibling is display-only and is not retained by the
 sibling ([#1083](https://github.com/Rambolarsen/orkworks/issues/1083)).
 
+Antigravity CLI's “⚠ Individual quota reached. Please upgrade your subscription
+to increase your limits.” status row, optionally followed by its relative
+reset duration, marks only the detecting live session Capped. The row does
+not identify a shared quota bucket. Reject prose, quoted examples and prompt
+echoes. Use the existing session-only latch and recheck rules. While this
+own cap is displayed, use its valid detection time for session recency so
+redraws and repeated idle observations do not move the row. Terminal focus
+reports alone do not count as user input for quota rechecks. Preserve raw
+output telemetry and normal recency when the latch clears or lacks a time
+([#3685](https://github.com/Rambolarsen/orkworks/issues/3685)).
+
 An OpenCode free-message exhaustion banner is a narrower signal than a
 harness-wide limit. The cap sentence “You've used today's free messages.”
 marks the **detecting live session** Capped when recognized as an actual

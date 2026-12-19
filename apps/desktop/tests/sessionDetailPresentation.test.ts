@@ -23,6 +23,7 @@ function worktree(overrides: Partial<ManagedWorktreeInfo>): ManagedWorktreeInfo 
 
 test("activityLabel names the timestamp that supplied the displayed activity, in precedence order", () => {
   const s = { lastOutputAt: "o", lastActivityAt: "a", peonLastInference: "p" };
+  assert.equal(activityLabel({ usageLimitLatchedAt: "q" }, "q"), "Quota detected");
   assert.equal(activityLabel(s, "o"), "Last output");
   assert.equal(activityLabel(s, "a"), "Last activity");
   assert.equal(activityLabel(s, "p"), "Last Peon observation");

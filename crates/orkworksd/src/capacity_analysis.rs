@@ -84,13 +84,11 @@ impl CapacityAnalysisCache {
                                     .entry(*revision)
                                     .or_insert_with(|| scan(patterns, text));
                                 if let Some(matched) = &evidence.0 {
-                                    if !crate::peon::is_opencode_free_message_pattern(
-                                        &matched.pattern,
-                                    ) || line_match.as_ref().is_none_or(|previous| {
-                                        crate::peon::is_opencode_free_message_pattern(
-                                            &previous.pattern,
-                                        )
-                                    }) {
+                                    if !crate::peon::is_session_only_pattern(&matched.pattern)
+                                        || line_match.as_ref().is_none_or(|previous| {
+                                            crate::peon::is_session_only_pattern(&previous.pattern)
+                                        })
+                                    {
                                         line_match = Some(matched.clone());
                                     }
                                 }

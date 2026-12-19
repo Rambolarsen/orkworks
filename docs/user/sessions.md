@@ -555,8 +555,13 @@ pattern, scan source, and output timestamp); this clears when the latch clears
 and is omitted on inherited peer displays. Sessions
 sharing one coding tool show a tool-wide limit as Capped with an "inherited"
 mark that clears when the detecting session recovers. In current source builds,
-an OpenCode free-message limit marks only the session that saw the banner.
-Its reset text appears in that session's Details when available. A resumed session whose limit status is not yet known shows a muted **Checking
+an OpenCode free-message limit or Antigravity's **Individual quota reached**
+warning marks only the session that saw the banner. Its reset text appears
+in that session's Details when available. While Antigravity is capped, the
+session list uses the detection time when available. Switching to the session
+and redrawing the warning leaves that time unchanged.
+
+A resumed session whose limit status is not yet known shows a muted **Checking
 capacity** note instead of presenting its prior attention as verified; the
 note disappears when the state settles. Published installers may summarize or
 omit these marks.

@@ -1037,7 +1037,9 @@ fn record_terminal_input_impl(
     };
     #[cfg(test)]
     stage(InputOwnerStage::BookkeepingArmingUsageRecheck);
-    if !data.is_empty() {
+    // xterm emits focus in/out through the same channel as keystrokes.
+    // Forward them to the PTY without treating selection as a quota retry.
+    if !matches!(data, "" | "\x1b[I" | "\x1b[O") {
         crate::session_application::SessionApplication::new(state.clone())
             .arm_usage_limit_recheck(id);
     }

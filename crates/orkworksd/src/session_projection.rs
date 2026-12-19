@@ -2937,19 +2937,29 @@ mod tests {
     ) {
         let dir = tempfile::tempdir().unwrap();
         let state = crate::test_support::test_app_state_with_workspace(dir.path());
+        let receiver = insert_live_session(&state, dir.path(), "lag-test", "codex");
+        (dir, state, receiver)
+    }
+
+    fn insert_live_session(
+        state: &AppState,
+        root: &std::path::Path,
+        id: &str,
+        harness: &str,
+    ) -> tokio::sync::mpsc::Receiver<crate::runtime::session_runtime::RuntimeCommand> {
         let (runtime, receiver) = crate::runtime::session_runtime::SessionRuntime::live(24, 80);
         let (kill_tx, _) = tokio::sync::watch::channel(false);
         let mut info = crate::test_support::test_session_info(
-            "lag-test",
+            id,
             "Known",
-            dir.path().display().to_string(),
+            root.display().to_string(),
             "running",
             "now",
         );
-        info.harness_id = Some("codex".into());
-        info.harness = Some("codex".into());
+        info.harness_id = Some(harness.into());
+        info.harness = Some(harness.into());
         state.sessions.lock().unwrap().insert(
-            "lag-test".into(),
+            id.into(),
             crate::SessionHandle {
                 info,
                 runtime,
@@ -2963,7 +2973,7 @@ mod tests {
                 capacity: Default::default(),
             },
         );
-        (dir, state, receiver)
+        receiver
     }
 
     #[cfg(unix)]
@@ -4588,6 +4598,69 @@ mod tests {
                 "hook_clear={hook_clear}"
             );
         }
+    }
+
+    #[test]
+    fn antigravity_individual_quota_survives_idle_redraw_without_capping_siblings() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(dir.path());
+        let receivers = ["first", "second", "unaffected"]
+            .map(|id| insert_live_session(&state, dir.path(), id, "antigravity"));
+        let projection = SessionProjection::new(state.clone());
+        let banner = "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h13m22s.";
+        for time in ["2026-12-19T09:00:00Z", "2026-12-19T09:43:00Z"] {
+            {
+                let mut sessions = state.sessions.lock().unwrap();
+                for id in ["first", "second"] {
+                    let source = sessions.get_mut(id).unwrap();
+                    source.info.attention = Some("idle".into());
+                    source.info.last_output_at = Some(time.into());
+                    source.output_buffer.push(banner.into());
+                    source.capacity.record_output(1, banner.len() as u64);
+                }
+            }
+            let infos = projection.list().unwrap();
+            assert_eq!(infos.len(), 3);
+            for info in infos {
+                if info.id == "unaffected" {
+                    assert_eq!(info.at_usage_limit, Some(false));
+                } else {
+                    assert_eq!(info.attention.as_deref(), Some("capped"));
+                    assert_eq!(
+                        info.usage_limit_latched_at.as_deref(),
+                        Some("2026-12-19T09:00:00+00:00")
+                    );
+                }
+            }
+            for focus in ["\x1b[O", "\x1b[I"] {
+                crate::runtime::terminal_runtime::record_terminal_input(&state, "first", focus);
+            }
+        }
+        crate::runtime::terminal_runtime::record_terminal_input(&state, "first", "retry\r");
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            let source = sessions.get_mut("first").unwrap();
+            source.output_buffer.push("ordinary output".into());
+            source.capacity.record_output(1, 15);
+        }
+        let infos = projection.list().unwrap();
+        assert_eq!(
+            infos
+                .iter()
+                .find(|s| s.id == "first")
+                .unwrap()
+                .at_usage_limit,
+            Some(false)
+        );
+        assert_eq!(
+            infos
+                .iter()
+                .find(|s| s.id == "second")
+                .unwrap()
+                .at_usage_limit,
+            Some(true)
+        );
+        drop(receivers);
     }
 
     #[test]
