@@ -4,7 +4,24 @@ import Button from "./Button";
 
 const CLI_PROVIDER_IDS = new Set(["codex", "claude-code"]);
 
-export default function TaskmasterSettings(_props: { currentWorkspacePath?: string | null } = {}) {
+function modelRefreshStatusText(
+  refreshBusy: boolean,
+  hasLiveModels: boolean,
+  modelCount: number,
+): string {
+  if (refreshBusy) return "Loading the provider's current model list…";
+  if (hasLiveModels) return `Showing ${modelCount} live model suggestions.`;
+  return "Model suggestions unavailable. Retry refresh or enter a model ID.";
+}
+
+function saveFeedbackText(busy: boolean, saved: boolean, dirty: boolean): string {
+  if (busy) return "Saving recommendation settings…";
+  if (saved) return "Recommendation settings saved.";
+  if (dirty) return "Unsaved recommendation changes — Save to apply.";
+  return "No unsaved changes.";
+}
+
+export default function TaskmasterSettings(_props: Readonly<{ currentWorkspacePath?: string | null }> = {}) {
   const [status, setStatus] = useState<TaskmasterSettingsStatus | null>(null);
   const [draft, setDraft] = useState<Settings | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -121,7 +138,11 @@ export default function TaskmasterSettings(_props: { currentWorkspacePath?: stri
   }
 
   if (!draft || !status) {
-    return <div className="settings-section" role="status">{error ?? "Loading recommendation settings…"}</div>;
+    return (
+      <div className="settings-section">
+        <output>{error ?? "Loading recommendation settings…"}</output>
+      </div>
+    );
   }
 
   const dirty = (draft.backgroundBrainAnalysis ?? false) !== (status.settings.backgroundBrainAnalysis ?? false)
@@ -141,7 +162,8 @@ export default function TaskmasterSettings(_props: { currentWorkspacePath?: stri
     </label>
     <p className="settings-section-copy">Uses the selected coding CLI to inspect the workspace read-only. Changes take effect after Save recommendation settings.</p>
 
-    <label>Provider
+    <label>
+      <span>Provider</span>
       <select aria-label="Provider" value={provider} onChange={(event) => changeProvider(event.target.value)}>
         <option value="">Not configured</option>
         {provider && !isSupportedCliProvider && (
@@ -159,7 +181,8 @@ export default function TaskmasterSettings(_props: { currentWorkspacePath?: stri
     </label>
 
     {isSupportedCliProvider && <>
-      <label>Model
+      <label>
+        <span>Model</span>
         <select
           aria-label="Model"
           value={models.some((model) => model.id === draft.selection?.model) ? draft.selection!.model : ""}
@@ -173,7 +196,8 @@ export default function TaskmasterSettings(_props: { currentWorkspacePath?: stri
           ))}
         </select>
       </label>
-      <label>Model ID (editable)
+      <label>
+        <span>Model ID (editable)</span>
         <input
           list="taskmaster-model-options"
           value={draft.selection?.model ?? ""}
@@ -185,7 +209,7 @@ export default function TaskmasterSettings(_props: { currentWorkspacePath?: stri
         </datalist>
       </label>
       {draft.selection?.model && !models.some((model) => model.id === draft.selection?.model) && (
-        <p role="status">Custom model ID — unverified by the current suggestions. It will be saved exactly as entered.</p>
+        <output>Custom model ID — unverified by the current suggestions. It will be saved exactly as entered.</output>
       )}
       <p className="settings-section-copy">Provider readiness or a model suggestion does not confirm successful execution. A successful analysis run confirms the model worked for that request.</p>
       {canRefreshModels && <>
@@ -194,16 +218,13 @@ export default function TaskmasterSettings(_props: { currentWorkspacePath?: stri
             {refreshBusy ? "Refreshing models…" : "Refresh model suggestions"}
           </Button>
           <p className="settings-section-copy" aria-live="polite">
-            {refreshBusy
-              ? "Loading the provider's current model list…"
-              : refreshed?.key === provider
-                ? `Showing ${models.length} live model suggestions.`
-                : "Model suggestions unavailable. Retry refresh or enter a model ID."}
+            {modelRefreshStatusText(refreshBusy, refreshed?.key === provider, models.length)}
           </p>
         </div>
         {refreshError && <p role="alert">{refreshError}</p>}
       </>}
-      <label>Reasoning effort
+      <label>
+        <span>Reasoning effort</span>
         <select
           aria-label="Reasoning effort"
           disabled={!selectedProvider?.supportsReasoningEffort && !draft.selection?.reasoningEffort}
@@ -238,9 +259,7 @@ export default function TaskmasterSettings(_props: { currentWorkspacePath?: stri
       <Button variant={dirty ? "primary" : "secondary"} size="sm" disabled={busy} onClick={() => void save()}>
         {busy ? "Saving…" : "Save recommendation settings"}
       </Button>
-      <p role="status" className="settings-save-feedback">{busy ? "Saving recommendation settings…"
-        : saved ? "Recommendation settings saved."
-        : dirty ? "Unsaved recommendation changes — Save to apply." : "No unsaved changes."}</p>
+      <output className="settings-save-feedback">{saveFeedbackText(busy, saved, dirty)}</output>
     </div>
   </div>;
 }
