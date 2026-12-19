@@ -157,6 +157,8 @@ and device transfer, backup exclusions, reset, reinstall and downgrade.
 
 ## Before enabling recovery
 
+See the [macOS signing checklist](../docs/agents/release-signing.md#macos-erasure-checkpoint-qualification) and [independent checkpoint proposal](../docs/superpowers/specs/2026-12-19-erasure-checkpoint-freshness.md) for two separate qualification gates. Neither enables production recovery.
+
 The [proposed recovery design](../docs/superpowers/specs/2026-12-15-session-erasure-recovery-design.md) describes how to reject stale backups and check loose files. See [proposed ADR 0145](../docs/adr/0145-session-erasure-custody.md) for the storage, key and retirement decisions still under review. Only the synthetic model, disposable experiment and isolated native qualification are approved. Runtime implementation still needs review.
 
 For [#2173](https://github.com/Rambolarsen/orkworks/issues/2173), require

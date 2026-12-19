@@ -248,6 +248,78 @@ the trusted certificates, Apple membership/API key, and matching native
 runners. Record the workflow run URL and the pass/fail result of each platform
 gate without copying secret values into the report.
 
+### macOS erasure checkpoint qualification
+
+This is a proposed qualification procedure for
+[#2173](https://github.com/Rambolarsen/orkworks/issues/2173), outside the
+current release gate. The [hosted test](https://github.com/Rambolarsen/orkworks/actions/runs/50460676789/job/155699290238)
+reported a missing entitlement in the test executable. A successful file
+keychain control does not qualify the Data Protection Keychain.
+
+**Current gap.** The package signs `Contents/Resources/orkworksd` as a
+standalone binary. The desktop app ID is `ai.orkworks.desktop`. The app
+and inherited entitlement files currently request JIT only. The release
+checks above verify signatures. They supply no evidence of a sidecar
+profile or authorized keychain access group. No release settings should
+change until the packaging design is approved.
+
+1. **Identify the caller.** Keep custody in the sidecar under the proposed
+   [ADR 0145](../adr/0145-session-erasure-custody.md). Plan a dedicated
+   nested app-like bundle for that executable with its own stable bundle
+   identifier, Info.plist and `Contents/embedded.provisionprofile`. Run in
+   the logged-in user context. Do not move access to Electron, enable
+   sharing for every helper or rely on the outer app signature. Apple
+   describes the [keychain requirements](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains)
+   and [bundle structure for a restricted entitlement](https://developer.apple.com/documentation/xcode/signing-a-daemon-with-a-restricted-entitlement).
+2. **Provision the exact target.** Register an explicit App ID for the
+   approved bundle. The signing operator obtains a matching Developer ID
+   provisioning profile and Developer ID Application identity through the
+   protected release process. Validate the allowed certificate, team, expiry,
+   App ID prefix and bundle ID against the profile. Use its authorized
+   `com.apple.application-identifier` as the private default group. Do not
+   infer the prefix from the team ID. Require the authorized team identity
+   and reject extra shared groups, wildcard claims in the signed executable,
+   debug access and inherited Electron entitlements. The profile authorizes
+   claims and the executable must actually claim them. See
+   [Apple TN3125](https://developer.apple.com/documentation/technotes/tn3125-inside-code-signing-provisioning-profiles)
+   and [access group ordering](https://developer.apple.com/documentation/security/sharing-access-to-keychain-items-among-a-collection-of-apps).
+3. **Check the shipped identity.** Sign the nested bundle with its own
+   entitlements before the outer app. Verify the final signature and
+   embedded profile after packaging for the staged app, DMG, ZIP and installed
+   upgrade. The following are private diagnostic checks on an approved test
+   bundle. Keep profile data, certificates, account identifiers and full
+   entitlements out of CI logs and issue comments.
+
+   ```bash
+   codesign --verify --strict --verbose=2 "$SIDECAR_BUNDLE"
+   codesign --display --entitlements - "$SIDECAR_BUNDLE"
+   security cms -D -i "$SIDECAR_BUNDLE/Contents/embedded.provisionprofile" |
+     plutil -extract Entitlements xml1 -o - -
+   ```
+
+   Inspect the signed claims against the authorized values, including
+   permitted expansion of profile wildcards. Printed metadata alone cannot
+   establish trust or successful access. Keep the existing app, notarization
+   and installation checks. Before a path change, update binary discovery,
+   resource copying, signature checks, package assertions, installed smoke
+   tests and the [release contract](../../specs/release-pipeline.md) together.
+   Never add a fallback to an unqualified loose executable.
+4. **Prove the capability.** First use a separately provisioned disposable
+   target in an isolated login account. Then test the actual packaged
+   identity with synthetic entries using a reviewed test route. Require
+   Data Protection Keychain, non-synchronizing access and device-only access
+   while unlocked. Verify update, abrupt writer exit, fresh-process reads,
+   lock and unlock, denial to a different app identity and account,
+   continuity across an authorized upgrade, deletion and verified absence.
+   Repeat after a revoked or expired profile and a changed signing identity.
+   Record the tested build, platform and outcome codes only. Missing
+   entitlement, unexpected access, UI prompts or an untested identity keep
+   the capability blocked. Never copy signing material into PR workflows.
+
+Even successful qualification leaves the
+[paired rollback problem](../superpowers/specs/2026-12-19-erasure-checkpoint-freshness.md)
+open. Keep keychain access and independent freshness as separate gates.
+
 ### Fresh macOS DMG installation smoke
 
 Run this report-only check on a signed Apple Silicon release candidate. The
