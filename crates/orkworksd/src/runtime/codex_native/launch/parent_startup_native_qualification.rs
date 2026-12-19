@@ -645,6 +645,11 @@ async fn scripted_parent_receipt_distinguishes_startup_failures() {
             "notification-envelope",
         ),
         (
+            "init-start-config-warning",
+            Some("native-startup-shape"),
+            "notification-envelope",
+        ),
+        (
             "init-start-notification",
             Some("native-startup-shape"),
             "notification-envelope",
@@ -690,15 +695,31 @@ async fn scripted_parent_receipt_distinguishes_startup_failures() {
         owner.shutdown().await;
         assert_eq!(result.err(), reason, "{mode}");
         obs.roots_removed = true;
-        for write in [write_receipt, synthetic_turn::receipt] {
+        for scope in [Scope::Startup, Scope::Turn] {
             let dir = tempfile::tempdir().unwrap();
-            write(dir.path(), result, &obs).unwrap();
+            match scope {
+                Scope::Startup => write_receipt(dir.path(), result, &obs),
+                Scope::Turn => synthetic_turn::receipt(dir.path(), result, &obs),
+            }
+            .unwrap();
             let raw = bounded_read(&dir.path().join("receipt.json")).unwrap();
             assert!(!std::str::from_utf8(&raw).unwrap().contains("SECRET_"));
             let receipt: Value = serde_json::from_slice(&raw).unwrap();
             assert_eq!(receipt["lastInitializeStep"], "initialized-sent");
             assert!(receipt["initializeElapsedMs"].is_u64());
             assert_eq!(receipt["lastStartupStep"], step, "{mode}");
+            let kind = receipt.get("startupNotificationKind");
+            if scope == Scope::Turn {
+                let expected = match mode {
+                    "init-start-config-warning" => json!("config-warning"),
+                    "init-start-status" => json!("remote-control-status"),
+                    "init-start-notification" => json!("unknown"),
+                    _ => Value::Null,
+                };
+                assert_eq!(kind, Some(&expected), "{mode}");
+            } else {
+                assert!(kind.is_none());
+            }
             assert_eq!(receipt["reason"], json!(reason), "{mode}");
             let elapsed = receipt["startupElapsedMs"].as_u64().unwrap();
             if mode == "init-start-timeout" {

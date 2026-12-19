@@ -427,3 +427,25 @@ corresponding elapsed time is null. See [thread startup diagnostics](#thread-sta
 for the evidence each step provides. The receipt excludes raw frames and
 peer text. This change grants no new execution and leaves both deadlines
 and first-frame validation unchanged.
+
+### Rejected startup notification categories — 2026-12-19
+
+The next spent batch initialized in 2,597 ms and stopped on a
+`notification-envelope` before requesting a turn. No provider connected.
+The receipt confirmed cleanup but cannot identify the notification. The
+[pinned initialization path](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/app-server/src/lib.rs#L1292-L1306)
+can send [configuration warnings](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/app-server/src/startup_warnings.rs#L16-L27)
+before the remote-control status update.
+
+New synthetic-turn receipts keep `lastStartupStep` unchanged and add
+`startupNotificationKind`. For a rejected notification the runner maps
+[known methods](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/app-server-protocol/schema/typescript/ServerNotification.ts)
+to fixed labels for configuration, general and deprecation warnings,
+remote-control status, thread startup, thread status and errors. Other
+method strings yield `unknown`. The field is null for every other step,
+including malformed envelopes and requests carrying an ID.
+
+A category describes only the rejected envelope. It neither validates the
+payload nor identifies the cause of a warning. No raw method, parameters
+or timestamp are retained. The first unexpected frame still ends startup.
+No new opt-out, retry or native execution is authorized.
