@@ -7,6 +7,7 @@
 mod catalog_revocation;
 #[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
 mod codex_catalog;
+mod codex_updates;
 #[cfg(test)]
 mod verified_codex;
 pub(crate) use catalog_revocation::{
@@ -211,6 +212,12 @@ fn digest(value: &str) -> bool {
 pub(crate) struct Grant {
     pub(crate) revision: Revision,
     pub(crate) binding: Binding,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "codex_updates::present"
+    )]
+    update: Option<codex_updates::CodexUpdate>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -228,15 +235,27 @@ struct Document {
 }
 
 impl Document {
+    fn version_for(grants: &[Grant]) -> u8 {
+        if grants.iter().any(|g| g.update.is_some()) {
+            2
+        } else {
+            1
+        }
+    }
+
     fn valid(&self) -> bool {
         let mut keys = HashSet::new();
         let mut revisions = HashSet::new();
-        self.version == 1
+        self.version == Self::version_for(&self.grants)
             && self.revision.valid()
             && self.grants.len() <= MAX_GRANTS
             && self.grants.iter().all(|grant| {
                 grant.revision.valid()
                     && grant.binding.valid()
+                    && grant
+                        .update
+                        .as_ref()
+                        .is_none_or(|u| u.valid_for(&grant.binding))
                     && keys.insert(grant.binding.key())
                     && revisions.insert(grant.revision.0)
             })
@@ -503,7 +522,9 @@ impl Store {
     /// Take a grant revision during actual preparation, never merely from
     /// a saved preference. The caller also captures its own live fences.
     pub(crate) fn capture(&self, binding: &Binding) -> Result<Option<Revision>, Error> {
-        self.with_current(binding, |grant| Some(grant.revision))
+        self.with_current(binding, |grant, _| {
+            grant.update.is_none().then_some(grant.revision)
+        })
     }
 
     /// Caller must hold its existing live workspace/route admission checks.
@@ -515,13 +536,15 @@ impl Store {
         expected: Revision,
         start: impl FnOnce() -> T,
     ) -> Result<Option<T>, Error> {
-        self.with_current(binding, |grant| (grant.revision == expected).then(start))
+        self.with_current(binding, |grant, _| {
+            (grant.update.is_none() && grant.revision == expected).then(start)
+        })
     }
 
     fn with_current<T>(
         &self,
         binding: &Binding,
-        use_grant: impl FnOnce(&Grant) -> Option<T>,
+        use_grant: impl FnOnce(&Grant, Revision) -> Option<T>,
     ) -> Result<Option<T>, Error> {
         if !binding.valid() || self.locally_denied() {
             return Err(Error::Unavailable);
@@ -535,7 +558,7 @@ impl Store {
             .grants
             .iter()
             .find(|grant| grant.binding == *binding)
-            .and_then(use_grant))
+            .and_then(|grant| use_grant(grant, snapshot.revision?)))
     }
 
     pub(crate) fn approve(
@@ -543,7 +566,16 @@ impl Store {
         expected: Option<Revision>,
         binding: Binding,
     ) -> Result<Snapshot, Error> {
-        if !binding.valid() {
+        self.replace_grant(expected, binding, None)
+    }
+
+    fn replace_grant(
+        &self,
+        expected: Option<Revision>,
+        binding: Binding,
+        update: Option<codex_updates::CodexUpdate>,
+    ) -> Result<Snapshot, Error> {
+        if !binding.valid() || update.as_ref().is_some_and(|u| !u.valid_for(&binding)) {
             return Err(Error::Invalid);
         }
         self.mutate(expected, Mutation::Approve, |grants| {
@@ -554,6 +586,7 @@ impl Store {
             grants.push(Grant {
                 revision: Revision::new(),
                 binding,
+                update,
             });
             Ok(())
         })
@@ -665,7 +698,7 @@ impl Store {
             }
             edit(&mut current.grants)?;
             let next = Document {
-                version: 1,
+                version: Document::version_for(&current.grants),
                 revision: Revision::new(),
                 grants: current.grants,
             };
@@ -860,7 +893,7 @@ fn preview_status(store: Option<&Store>, binding: &Binding) -> &'static str {
         .iter()
         .find(|g| g.binding.key() == binding.key())
     {
-        Some(grant) if grant.binding == *binding => "authorized",
+        Some(grant) if grant.update.is_none() && grant.binding == *binding => "authorized",
         Some(_) => "changed",
         None => "missing",
     }
