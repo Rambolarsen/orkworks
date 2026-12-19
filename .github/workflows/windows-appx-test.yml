@@ -9,6 +9,7 @@ on:
         default: false
   pull_request:
     paths:
+      - .nvmrc
       - .github/workflows/windows-appx-test.yml
       - scripts/qualification/windows-appx-test.ps1
       - scripts/qualification/windows-appx-renderer-probe.mjs
@@ -34,7 +35,7 @@ jobs:
           version: "12.18.0"
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version-file: .nvmrc
           cache: pnpm
           cache-dependency-path: apps/desktop/pnpm-lock.yaml
       - uses: dtolnay/rust-toolchain@stable
@@ -78,7 +79,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version-file: .nvmrc
       - uses: actions/download-artifact@v4
         with:
           name: OrkWorks-Windows-x64-AppX-test

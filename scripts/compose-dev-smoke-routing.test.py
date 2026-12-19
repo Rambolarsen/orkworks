@@ -96,6 +96,26 @@ class ComposeDevSmokeRoutingTests(unittest.TestCase):
                 self.assertIn("node-version-file: .nvmrc", desktop_block)
                 self.assertNotRegex(desktop_block, r"(?m)^\s+node-version:\s*")
 
+    def test_all_workflows_setup_node_from_nvmrc(self):
+        workflows_dir = REPO_ROOT / ".github" / "workflows"
+        total = 0
+        for wf in sorted(workflows_dir.glob("*.yml")):
+            text = wf.read_text(encoding="utf-8")
+            setup_blocks = re.findall(
+                r"(?m)^([ \t]*)- uses: actions/setup-node@[^\n]+\n((?:^\1  [^\n]*\n)*)",
+                text,
+            )
+            for idx, (_indent, block) in enumerate(setup_blocks, start=1):
+                total += 1
+                with self.subTest(workflow=wf.name, setup_node=idx):
+                    self.assertRegex(block, r"(?m)^\s+node-version-file:\s*\.nvmrc\s*$")
+                    self.assertNotRegex(block, r"(?m)^\s+node-version:\s*")
+        self.assertGreaterEqual(total, 15)
+
+    def test_windows_appx_workflow_triggers_on_nvmrc(self):
+        appx_text = (REPO_ROOT / ".github" / "workflows" / "windows-appx-test.yml").read_text(encoding="utf-8")
+        self.assertTrue(matches_any_pattern(".nvmrc", extract_pr_paths(appx_text)))
+
     def test_workflow_preserves_fresh_volumes_and_clean_tracked_files_check(self):
         self.assertIn("COMPOSE_PROJECT_NAME: orkworks-dev-smoke-${{ github.run_id }}-${{ github.run_attempt }}", self.text)
         self.assertRegex(self.text, r"(?m)if: always\(\)\n\s+run: docker compose down --volumes")
