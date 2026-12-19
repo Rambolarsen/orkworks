@@ -61,3 +61,24 @@ all those constraints together.
 Review disposition — the storage step reuses the approved format and
 publication protocol. Keep runtime activation separate because a parser
 or version comparison cannot prove that a caller launched a verified image.
+
+## Native evidence for the grant owner
+
+Reuse the isolated verifier from ADR 0141 on Apple silicon. Keep fixture
+pins, sandbox exercises and synthetic turns test-only. Only the two literal
+Homebrew launchers and their direct, same-prefix stable release links can
+enter the catalog path. Capture the link before copying. Authenticate the
+private five-file measurement before running even a version probe. Require
+the same launcher, original files and private image after probing and when
+passing evidence to the authority. Keep the snapshot alive with the evidence.
+Drop the copy on failure. Expose no new protocol or automatic network access.
+
+1. Exercise strict link parsing, invalid package evidence and link replacement.
+2. Join the native checks to the signed catalog and the per-purpose candidate.
+3. Verify an installed release with a disposable cache and no model request.
+   Test stale copies and clean teardown. Preserve the two-release fixture.
+
+Review disposition — this uses the approved product, prefix, catalog and
+grant rules. The verifier alone gives no authority to launch. Keep live use
+disabled pending orphan recovery, review and both dispatch gates, including
+post-launch checks and packaged qualification.

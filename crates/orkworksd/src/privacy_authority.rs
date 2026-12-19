@@ -8,7 +8,7 @@ mod catalog_revocation;
 #[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
 mod codex_catalog;
 mod codex_updates;
-#[cfg(test)]
+#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
 mod verified_codex;
 pub(crate) use catalog_revocation::{
     revoke_for_harness_catalog_change, revoke_taskmaster_for_inference_trust_change,

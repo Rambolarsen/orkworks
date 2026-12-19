@@ -42,3 +42,42 @@ fn rollback_and_same_version_rebuild_require_review() {
 async fn two_native_releases() {
     native::qualify().await.unwrap();
 }
+
+#[test]
+fn only_exact_homebrew_links_identify_a_release() {
+    use crate::privacy_authority::codex_updates::Prefix;
+    for (prefix, family) in [
+        ("/opt/homebrew", Prefix::Homebrew),
+        ("/usr/local", Prefix::Local),
+    ] {
+        let launcher = format!("{prefix}/bin/codex");
+        let target = format!("{prefix}/Caskroom/codex/0.179.0/bin/codex");
+        assert_eq!(
+            installation(&launcher, &target).unwrap(),
+            (family, [0, 179, 0])
+        );
+        for invalid in [
+            target.replace("/bin/", "/./bin/"),
+            target.replace("/bin/", "//bin/"),
+            target.replace("0.179.0", "0.179.0-beta"),
+            target.replace("0.179.0", "../0.179.0"),
+            format!("{target}/"),
+            format!("{target}-exec-server"),
+        ] {
+            assert!(installation(&launcher, &invalid).is_err());
+        }
+        for invalid in [
+            "codex",
+            "/tmp/bin/codex",
+            "/opt/homebrew/./bin/codex",
+            "/usr/local//bin/codex",
+        ] {
+            assert!(installation(invalid, &target).is_err());
+        }
+    }
+    assert!(installation(
+        "/usr/local/bin/codex",
+        "/opt/homebrew/Caskroom/codex/0.179.0/bin/codex"
+    )
+    .is_err());
+}
