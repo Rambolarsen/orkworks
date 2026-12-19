@@ -197,8 +197,10 @@ use these rules before opening the candidate in the live profile.
 | Evidence is missing, incomplete, conflicting or could have been rolled back with the files | Keep the copy isolated for review. Do not open it, refresh recommendations or import selected files. |
 | Independent evidence establishes the current generation and all owners agree | Continue the separate complete-set validation. A match alone cannot authorize recovery. |
 
-Today operators must keep candidates isolated. Automatic enforcement remains
-pending. The current local stores cannot reliably detect an undisclosed restore
+Today operators must keep candidates isolated. The
+[implementation plan](../docs/superpowers/plans/2026-12-19-default-restore-admission.md)
+proposes checks before startup cleanup, workspace open and restoration.
+Automatic enforcement remains pending. The current local stores cannot reliably detect an undisclosed restore
 of the entire profile and its checkpoint together. A new installation or an
 empty ledger supplies no evidence about a previous deletion.
 

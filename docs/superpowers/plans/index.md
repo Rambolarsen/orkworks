@@ -4,6 +4,8 @@ Dated implementation plans; consult authoritative specs and issues for current s
 
 ## Documents
 
+- [Check local restores before opening session data](2026-12-19-default-restore-admission.md) — Proposed admission checks for Forget and default archived expiry under #2173.
+
 - [Qualify persistent session erasure evidence](2026-12-15-session-erasure-custody.md) — Proposed fault tests and platform gates for #2173.
 
 - [Brain report run-admission coordination prerequisite](2026-12-11-brain-run-admission.md) — #2173 dormant run-side reservation witness and later logical writer/cleanup/privacy boundaries; no expiry activation.
