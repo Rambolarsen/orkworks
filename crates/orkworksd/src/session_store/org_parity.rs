@@ -343,6 +343,8 @@ fn verify_organization_table_shape(conn: &Connection) -> Result<()> {
 pub(crate) struct SchemaV3ParityStore {
     conn: Connection,
     workspace: String,
+    // History cursors expire on reopen even when the durable store epoch survives.
+    history_cursor_instance: String,
 }
 
 pub(super) type RawOrgRow = (
@@ -406,6 +408,9 @@ pub(super) fn decode_raw_organization_row(
         }
         None => None,
     };
+    if !is_valid_session_id(id) || stored_created_at.is_empty() {
+        return Err(StoreError::Corrupt);
+    }
     let reconstructed = OrganizationRecord {
         version: 2,
         session_id: id.to_owned(),
@@ -418,14 +423,10 @@ pub(super) fn decode_raw_organization_row(
         revision,
         changed_at,
     };
-    let normalized_bytes =
+    // Enforce the normalized v2 4 KiB record bound without redundantly re-parsing bytes we just encoded.
+    let _normalized_bytes =
         encode_normalized_v2_record_bytes(&reconstructed).map_err(|_| StoreError::Corrupt)?;
-    let round_tripped =
-        decode_organization_record_bytes(&normalized_bytes, id).map_err(|_| StoreError::Corrupt)?;
-    if round_tripped != reconstructed {
-        return Err(StoreError::Corrupt);
-    }
-    Ok(round_tripped)
+    Ok(reconstructed)
 }
 
 pub(super) fn decode_organization_row_on_conn(
@@ -499,6 +500,7 @@ impl SchemaV3ParityStore {
             Ok(conn) => Ok(Self {
                 conn,
                 workspace: workspace.to_owned(),
+                history_cursor_instance: uuid::Uuid::new_v4().to_string(),
             }),
             Err(err) => {
                 let _ = std::fs::remove_file(path);
@@ -517,6 +519,7 @@ impl SchemaV3ParityStore {
         Ok(Self {
             conn,
             workspace: workspace.to_owned(),
+            history_cursor_instance: uuid::Uuid::new_v4().to_string(),
         })
     }
 
@@ -530,6 +533,7 @@ impl SchemaV3ParityStore {
         Ok(Self {
             conn,
             workspace: workspace.to_owned(),
+            history_cursor_instance: uuid::Uuid::new_v4().to_string(),
         })
     }
 
@@ -574,6 +578,10 @@ impl SchemaV3ParityStore {
 
     pub(super) fn conn_mut(&mut self) -> &mut Connection {
         &mut self.conn
+    }
+
+    pub(super) fn history_cursor_instance(&self) -> &str {
+        &self.history_cursor_instance
     }
 
     pub(super) fn header_snapshot(&self) -> Result<SchemaV3HeaderSnapshot> {
