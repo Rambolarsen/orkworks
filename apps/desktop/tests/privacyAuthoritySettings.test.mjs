@@ -747,3 +747,21 @@ test("Codex updates start unchecked and approval uses only the refreshed token",
   await f.click("Confirm Peon approval");
   assert.deepEqual(f.calls,[{action:"approvePeon",expectedRevision:revision,reviewToken:nextToken}]);
 });
+
+test("permission rows show matched Codex policy independently of historical grants", async t => {
+  const peon = {...peonPreview, provider:"codex", endpoint:null, authorization:"authorized", codexPolicy:"verified"};
+  const tm = {...taskmasterPreview, manual:{...taskmasterPreview.manual,provider:"codex"},
+    background:{...taskmasterPreview.background,provider:"codex"}, manualAuthorization:"authorized",
+    manualCodexPolicy:"exact", backgroundAuthorization:"authorized", backgroundCodexPolicy:"verified"};
+  const old = {...grant,workspace:peon.workspace,model:peon.model,provider:"codex",endpoint:null};
+  const f = await fixture(t, {...stored, grants:[old]}, false, null, {preview:peon}, {}, {preview:tm});
+  const rows = () => nodes(f.render()).filter(n=>n.props.className==="permission-line").map(n=>text(n));
+  assert.match(rows()[0], /Verified Codex updates enabled/);
+  assert.match(rows()[1], /Current Codex path only/);
+  assert.match(rows()[2], /Verified Codex updates enabled/);
+  for (const authorization of ["authorized","unavailable","changed"]) {
+    f.setPreview({...peon,authorization,codexPolicy:undefined});
+    await f.click("Refresh Peon preview");
+    assert.doesNotMatch(rows()[0], /updates enabled|path only/);
+  }
+});

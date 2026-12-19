@@ -88,7 +88,11 @@ Peon approval** if you agree. **Authorized** means the permission matches
 the current setup. It does not confirm that a model request succeeded.
 
 On Apple silicon, current source builds offer **Trust verified Codex updates**
-during review for the built-in Homebrew Codex route. The box starts unchecked.
+during review for the built-in Homebrew Codex route. An authorized row
+shows **Verified Codex updates enabled** or **Current Codex path only**.
+The checkbox starts unchecked on every new review, even
+when updates are enabled. Cancel to keep your saved choice. Confirming
+with the box unchecked replaces it with approval for the current path.
 Select it to check the release against a signed list from GitHub. Confirm the
 new review separately for Peon, Taskmaster on request and automatic Taskmaster
 as needed. Existing approvals remain tied to the exact path. A changed model,

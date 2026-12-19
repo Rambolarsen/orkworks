@@ -131,7 +131,7 @@ pub(crate) async fn get_peon_disclosure(
     }
     match tokio::task::spawn_blocking(move || crate::privacy_authority::preview_peon(&state)).await
     {
-        Ok(Ok(view)) => view_response(view),
+        Ok(Ok(view)) => view_response(preview_fields(&headers, view)),
         Ok(Err(Error::Conflict)) => (
             StatusCode::CONFLICT,
             Json(ErrorResponse {
@@ -161,7 +161,7 @@ pub(crate) async fn get_taskmaster_disclosure(
     match tokio::task::spawn_blocking(move || crate::privacy_authority::preview_taskmaster(&state))
         .await
     {
-        Ok(Ok(view)) => view_response(view),
+        Ok(Ok(view)) => view_response(preview_fields(&headers, view)),
         Ok(Err(Error::Conflict)) => (
             StatusCode::CONFLICT,
             Json(ErrorResponse {
@@ -382,6 +382,33 @@ fn view(store: &Store, snapshot: Snapshot) -> Value {
         "locallyDenied": store.locally_denied(),
         "grants": grants,
     })
+}
+
+// Older desktops validate the Taskmaster preview against a closed set of keys.
+fn preview_fields(headers: &HeaderMap, mut view: Value) -> Value {
+    if !headers
+        .get("x-orkworks-codex-policy")
+        .is_some_and(|v| v == "1")
+    {
+        if let Some(fields) = view.as_object_mut() {
+            for key in ["codexPolicy", "manualCodexPolicy", "backgroundCodexPolicy"] {
+                fields.remove(key);
+            }
+        }
+    }
+    view
+}
+
+#[test]
+fn saved_policy_is_opt_in_for_private_preview_clients() {
+    let mut headers = HeaderMap::new();
+    let view = serde_json::json!({"manualAuthorization":"authorized", "manualCodexPolicy":"verified", "backgroundCodexPolicy":"exact"});
+    assert_eq!(
+        preview_fields(&headers, view.clone()),
+        serde_json::json!({"manualAuthorization":"authorized"})
+    );
+    headers.insert("x-orkworks-codex-policy", "1".parse().unwrap());
+    assert_eq!(preview_fields(&headers, view.clone()), view);
 }
 
 fn view_response(view: Value) -> Response {

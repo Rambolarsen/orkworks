@@ -308,6 +308,9 @@ review binds Peon disclosure version 2 or Brain disclosure version 3 to a
 stable product identity, the exact launcher and the other route fields.
 Confirmation verifies a fresh copy against the reviewed image identity.
 The Peon gate also holds the harness snapshot across its provider checks.
+The private previews report the [matched policy](../adr/0149-codex-permission-display.md)
+for each authorized Codex use when requested. Settings keeps that saved
+policy separate from the unchecked choice in a new review.
 `privacy_authority/codex_policy.rs` can reuse a recent status for display
 only. At launch it verifies a private package, compares the document and
 grant revisions and commits any release advance before spawning. Both

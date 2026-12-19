@@ -585,7 +585,9 @@ test("taskmaster disclosure preview uses fixed desktop-main route, validates exa
   assert.equal(f.calls[0].init?.body, undefined);
   assert.equal(f.calls[0].init?.redirect, "error");
   assert.equal(f.calls[0].init?.cache, "no-store");
-  assert.deepEqual(f.calls[0].init?.headers, { "x-orkworks-open-plan-token": "synthetic-desktop-token" });
+  assert.deepEqual(f.calls[0].init?.headers, {
+    "x-orkworks-open-plan-token": "synthetic-desktop-token", "x-orkworks-codex-policy": "1",
+  });
 
   // Background disabled (background: null) and session_observations (zero repo/catalog bounds) are valid.
   const manualOnly = {
@@ -888,5 +890,23 @@ test("manual and automatic Codex reviews bind only the requested purpose and pol
     assert.deepEqual(JSON.parse(f.calls[0].init?.body as string),{purpose:raw.purpose,trustVerifiedCodexUpdates:true});
     await assert.rejects(fixture(review).invoke(name,raw.purpose));
     await assert.rejects(fixture(offer).invoke(name,raw.purpose,true));
+  }
+});
+
+test("only authorized Codex previews can carry a saved policy", async () => {
+  const peon = {...peonPreview, provider:"codex", endpoint:null, execution:"unknown",
+    authorization:"authorized", codexPolicy:"verified"};
+  const f = fixture(peon);
+  assert.deepEqual(await f.invoke("get-peon-disclosure"), peon);
+  assert.equal(new Headers(f.calls[0].init?.headers).get("x-orkworks-codex-policy"), "1");
+  const tm = {...taskmasterPreview, manual:taskmasterCliManualDisclosure, background:taskmasterCliBackgroundDisclosure,
+    manualAuthorization:"authorized", manualCodexPolicy:"verified",
+    backgroundAuthorization:"authorized", backgroundCodexPolicy:"exact"};
+  assert.deepEqual(await fixture(tm).invoke("get-taskmaster-disclosure"), tm);
+  for (const invalid of [{authorization:"missing"}, {codexPolicy:true}, {codexPolicy:null}]) {
+    await assert.rejects(fixture({...peon,...invalid}).invoke("get-peon-disclosure"), /Invalid Peon/);
+  }
+  for (const invalid of [{manualCodexPolicy:"other"}, {background:null}, {manual:taskmasterManualDisclosure}]) {
+    await assert.rejects(fixture({...tm,...invalid}).invoke("get-taskmaster-disclosure"), /Invalid Taskmaster/);
   }
 });

@@ -80,6 +80,8 @@ export interface TaskmasterPurposeDisclosure {
 }
 
 export interface TaskmasterDisclosurePreview {
+  manualCodexPolicy?: CodexPolicy;
+  backgroundCodexPolicy?: CodexPolicy;
   manualAuthorization?: AuthorizationStatus;
   backgroundAuthorization?: AuthorizationStatus;
   state: "preview-only";
@@ -112,10 +114,12 @@ export interface PeonDisclosureContextLimits {
   titleIncludesContextualRefinementFlag: true;
 }
 
+export type CodexPolicy = "verified" | "exact";
 export type AuthorizationStatus = "authorized" | "missing" | "changed" | "unavailable";
 
 export interface PeonDisclosurePreview {
   authorization?: AuthorizationStatus;
+  codexPolicy?: CodexPolicy;
   state: "preview-only";
   dispatchIntegration: "active";
   workspace: string;
@@ -338,7 +342,17 @@ function peonDisclosure(raw: unknown): PeonDisclosurePreview {
   if (record(raw) && Object.hasOwn(raw, "authorization")) {
     preview.authorization = authorizationStatus(raw.authorization, message);
   }
+  if (record(raw) && Object.hasOwn(raw, "codexPolicy")) {
+    preview.codexPolicy = previewPolicy(raw.codexPolicy, preview.provider, preview.authorization, message);
+  }
   return preview;
+}
+
+function previewPolicy(value: unknown, provider: string | undefined, status: unknown, message: string): CodexPolicy {
+  if (provider !== "codex" || status !== "authorized" || (value !== "exact" && value !== "verified")) {
+    invalidResponse(message);
+  }
+  return value;
 }
 
 function authorizationStatus(value: unknown, message: string): AuthorizationStatus {
@@ -553,7 +567,7 @@ function taskmasterDisclosure(raw: unknown): TaskmasterDisclosurePreview {
   const invalidMessage = "Invalid Taskmaster disclosure response";
   if (!record(raw)
     || !exactKeys(raw, ["state", "dispatchIntegration", "workspace", "manual", "background",
-      ...["manualAuthorization", "backgroundAuthorization"].filter(key => Object.hasOwn(raw, key))])
+      ...["manualAuthorization", "backgroundAuthorization", "manualCodexPolicy", "backgroundCodexPolicy"].filter(key => Object.hasOwn(raw, key))])
     || raw.state !== "preview-only"
     || raw.dispatchIntegration !== "active"
     || !text(raw.workspace, 4096)) invalidResponse(invalidMessage);
@@ -566,6 +580,12 @@ function taskmasterDisclosure(raw: unknown): TaskmasterDisclosurePreview {
     workspace: raw.workspace,
     manual,
     background,
+    ...(Object.hasOwn(raw, "manualCodexPolicy") && {
+      manualCodexPolicy: previewPolicy(raw.manualCodexPolicy, manual?.provider, raw.manualAuthorization, invalidMessage),
+    }),
+    ...(Object.hasOwn(raw, "backgroundCodexPolicy") && {
+      backgroundCodexPolicy: previewPolicy(raw.backgroundCodexPolicy, background?.provider, raw.backgroundAuthorization, invalidMessage),
+    }),
     ...(Object.hasOwn(raw, "manualAuthorization") && {manualAuthorization: authorizationStatus(raw.manualAuthorization, invalidMessage)}),
     ...(Object.hasOwn(raw, "backgroundAuthorization") && {backgroundAuthorization: authorizationStatus(raw.backgroundAuthorization, invalidMessage)}),
   };
@@ -654,7 +674,7 @@ async function requestPeonDisclosure(context: PrivacyContext, fetcher: SidecarFe
   assertAvailable(context, "Peon disclosure unavailable");
   const response = await fetcher(sidecarUrl(context.port, "settings/privacy/peon-disclosure"), {
     method: "GET",
-    headers: { "x-orkworks-open-plan-token": context.token },
+    headers: { "x-orkworks-open-plan-token": context.token, "x-orkworks-codex-policy": "1" },
     redirect: "error", cache: "no-store", signal: AbortSignal.any([context.signal, AbortSignal.timeout(15_000)]),
   });
   const result = peonDisclosure(await readJsonBody(response, context, "Peon disclosure request failed", "Invalid Peon disclosure response"));
@@ -679,7 +699,7 @@ async function requestTaskmasterDisclosure(context: PrivacyContext, fetcher: Sid
   assertAvailable(context, "Taskmaster disclosure unavailable");
   const response = await fetcher(sidecarUrl(context.port, "settings/privacy/taskmaster-disclosure"), {
     method: "GET",
-    headers: { "x-orkworks-open-plan-token": context.token },
+    headers: { "x-orkworks-open-plan-token": context.token, "x-orkworks-codex-policy": "1" },
     redirect: "error", cache: "no-store", signal: AbortSignal.any([context.signal, AbortSignal.timeout(15_000)]),
   });
   const result = taskmasterDisclosure(await readJsonBody(response, context, "Taskmaster disclosure request failed", "Invalid Taskmaster disclosure response"));

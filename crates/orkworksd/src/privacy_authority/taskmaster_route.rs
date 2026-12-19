@@ -953,16 +953,23 @@ fn preview_taskmaster_with_runtime(
     })
     .map_err(|_| Error::Invalid)?;
     let store = state.providers.privacy_authority();
-    for (field, route) in [
-        ("manualAuthorization", &mut manual),
-        ("backgroundAuthorization", &mut background),
+    for (field, policy_field, route) in [
+        ("manualAuthorization", "manualCodexPolicy", &mut manual),
+        (
+            "backgroundAuthorization",
+            "backgroundCodexPolicy",
+            &mut background,
+        ),
     ] {
         if let Some(route) = route {
-            preview[field] =
+            let (status, policy) =
                 super::codex_policy::preview(store.as_deref(), &route.binding()?, |store| {
                     route.inspect_updates(state, store)
-                })
-                .into();
+                });
+            preview[field] = status.into();
+            if let Some(policy) = policy {
+                preview[policy_field] = policy.into();
+            }
         }
     }
     if let Some(route) = &manual {
