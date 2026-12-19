@@ -680,7 +680,6 @@ async fn scripted_parent_receipt_distinguishes_startup_failures() {
             "root-projected",
         ),
     ] {
-        let dir = tempfile::tempdir().unwrap();
         let mut owner = super::parent_startup_transport_tests::peer(mode);
         let transport = OwnedParentStartupTransport::take(&mut owner).unwrap();
         let transaction = crate::taskmaster::codex_parent_startup_test_fixture(7);
@@ -691,17 +690,20 @@ async fn scripted_parent_receipt_distinguishes_startup_failures() {
         owner.shutdown().await;
         assert_eq!(result.err(), reason, "{mode}");
         obs.roots_removed = true;
-        write_receipt(dir.path(), result, &obs).unwrap();
-        let raw = bounded_read(&dir.path().join("receipt.json")).unwrap();
-        assert!(!std::str::from_utf8(&raw).unwrap().contains("SECRET_"));
-        let receipt: Value = serde_json::from_slice(&raw).unwrap();
-        assert_eq!(receipt["lastInitializeStep"], "initialized-sent");
-        assert!(receipt["initializeElapsedMs"].is_u64());
-        assert_eq!(receipt["lastStartupStep"], step, "{mode}");
-        assert_eq!(receipt["reason"], json!(reason), "{mode}");
-        let elapsed = receipt["startupElapsedMs"].as_u64().unwrap();
-        if mode == "init-start-timeout" {
-            assert!(elapsed >= 2000);
+        for write in [write_receipt, synthetic_turn::receipt] {
+            let dir = tempfile::tempdir().unwrap();
+            write(dir.path(), result, &obs).unwrap();
+            let raw = bounded_read(&dir.path().join("receipt.json")).unwrap();
+            assert!(!std::str::from_utf8(&raw).unwrap().contains("SECRET_"));
+            let receipt: Value = serde_json::from_slice(&raw).unwrap();
+            assert_eq!(receipt["lastInitializeStep"], "initialized-sent");
+            assert!(receipt["initializeElapsedMs"].is_u64());
+            assert_eq!(receipt["lastStartupStep"], step, "{mode}");
+            assert_eq!(receipt["reason"], json!(reason), "{mode}");
+            let elapsed = receipt["startupElapsedMs"].as_u64().unwrap();
+            if mode == "init-start-timeout" {
+                assert!(elapsed >= 2000);
+            }
         }
     }
 }

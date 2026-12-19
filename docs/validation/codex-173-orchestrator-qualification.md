@@ -412,3 +412,18 @@ The separate native test requires fresh owner approval of the exact packet
 digest with decision `approve-one-parent-synthetic-turn`. It consumes that
 decision before binding or launching. Stop after any outcome. No execution
 permission follows from building, reviewing or merging this fixture.
+
+### Synthetic-turn startup diagnostics — 2026-12-19
+
+The first approved one-turn batch initialized in 2,103 ms and stopped with
+`native-startup-shape` before requesting a turn. The receipt recorded zero
+provider connections and child launch requests and confirmed cleanup. It
+omitted the last startup step, so it cannot identify the rejected frame or
+validation stage. The approval is spent.
+
+New synthetic-turn receipts include the same fixed `lastInitializeStep` and
+`lastStartupStep` values as the startup-only fixture. Each is null when its
+corresponding elapsed time is null. See [thread startup diagnostics](#thread-startup-diagnostics-—-2026-12-14)
+for the evidence each step provides. The receipt excludes raw frames and
+peer text. This change grants no new execution and leaves both deadlines
+and first-frame validation unchanged.

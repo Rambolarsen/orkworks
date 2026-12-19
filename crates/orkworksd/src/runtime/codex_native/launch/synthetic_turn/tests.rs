@@ -304,3 +304,26 @@ fn active_status_cannot_hide_an_approval_or_input_wait() {
         assert_eq!(trace.observe(status).is_ok(), flags == json!([]));
     }
 }
+
+#[tokio::test]
+async fn unstarted_phases_have_explicit_null_steps() {
+    let dir = tempfile::tempdir().unwrap();
+    let outcome = run_scoped_batch(
+        dir.path(),
+        Err(std::io::ErrorKind::PermissionDenied.into()),
+        Scope::Turn,
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome, "stopped-unverified");
+    let bytes = bounded_read(&dir.path().join("receipt.json")).unwrap();
+    let receipt: Value = serde_json::from_slice(&bytes).unwrap();
+    for field in [
+        "lastInitializeStep",
+        "lastStartupStep",
+        "initializeElapsedMs",
+        "startupElapsedMs",
+    ] {
+        assert_eq!(receipt.get(field), Some(&Value::Null), "{field}");
+    }
+}

@@ -122,7 +122,9 @@ pub(super) fn receipt(dir: &Path, result: Result<()>, obs: &Observation) -> Resu
             "providerConnections":obs.provider_connections,"providerReplied":obs.provider_replied,
             "turnsRequested":usize::from(obs.turn_requested),"childLaunchesRequested":0,
             "initializeElapsedMs":obs.initialization.map(|(d,_)|d.as_millis()),
+            "lastInitializeStep": obs.initialization.map(|(_, step)| step),
             "startupElapsedMs":obs.startup.map(|(d,_)|d.as_millis()),
+            "lastStartupStep": obs.startup.map(|(_, step)| step),
             "turnElapsedMs":obs.turn_elapsed.map(|d|d.as_millis()),
         })),
     )?;
