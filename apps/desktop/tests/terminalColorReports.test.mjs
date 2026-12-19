@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { assertShellSubprocess, runShellSubprocess } from "./fixtures/shellSubprocess.mjs";
+import { assertShellSubprocess, classifyShellSubprocessTimeout, runShellSubprocess } from "./fixtures/shellSubprocess.mjs";
 
 const require = createRequire(import.meta.url);
 
@@ -52,23 +52,27 @@ async function exerciseTerminal() {
 }
 
 if (process.versions.electron) {
+  const progress = stage => console.error("[color-reports]", stage);
+  progress("importing Electron");
   const { app, BrowserWindow } = require("electron");
-  app.on("quit", (_event, code) => console.error(`[color-reports] app quit: ${code}`));
-  process.on("exit", code => console.error(`[color-reports] process exit: ${code}`));
+  app.on("quit", (_event, code) => progress(`app quit: ${code}`));
+  process.on("exit", code => progress(`process exit: ${code}`));
   app.setPath("userData", process.env.ORKWORKS_COLOR_REPORT_PROFILE);
   app.disableHardwareAcceleration();
+  progress("waiting for app ready");
   app.whenReady().then(async () => {
-    console.log("Electron ready for xterm color report checks");
+    progress("creating window");
     const bundleDir = dirname(require.resolve("@xterm/xterm"));
     const window = new BrowserWindow({
       show: false,
       webPreferences: { sandbox: true, backgroundThrottling: false },
     });
     try {
+      progress("loading fixture");
       await window.loadURL('data:text/html,<meta charset=utf-8><div id="terminal"></div>');
       for (const bundle of ["xterm.js", "xterm.mjs"]) {
-        console.log("Checking color reports in", bundle);
         const source = readFileSync(join(bundleDir, bundle), "utf8");
+        progress(`evaluate: load ${bundle}`);
         if (bundle.endsWith(".mjs")) {
           const url = "data:text/javascript;base64," + Buffer.from(source).toString("base64");
           await window.webContents.executeJavaScript(
@@ -77,6 +81,7 @@ if (process.versions.electron) {
         } else {
           await window.webContents.executeJavaScript(source);
         }
+        progress(`evaluate: color reports in ${bundle}`);
         const result = await window.webContents.executeJavaScript("(" + exerciseTerminal.toString() + ")()");
         assert.deepEqual(result.managed, [
           "\x1b]12;rgb:1111/2222/3333\x1b\\",
@@ -88,13 +93,13 @@ if (process.versions.electron) {
           "\x1b]10;rgb:1f1f/2323/2828\x1b\\",
         ], bundle);
         assert.deepEqual(result.legacy, ["\x1b]11;rgb:f7f7/f8f8/f9f9\x1b\\"], bundle);
-        console.log("Color report checks passed in", bundle);
+        progress(`passed: ${bundle}`);
       }
     } finally {
-      console.error("[color-reports] destroying window");
+      progress("destroying window");
       window.destroy();
     }
-    console.error("[color-reports] exiting app: 0");
+    progress("exiting app: 0");
     app.exit(0);
   }).catch(error => {
     console.error(error);
@@ -116,6 +121,19 @@ if (process.versions.electron) {
         logDir: directory,
       });
       assertShellSubprocess(result);
+
+      // Window destruction itself counts as work. Only use the log prefix
+      // available while the first bundle is still under test.
+      const firstPass = result.stderr.indexOf("[color-reports] passed: xterm.js");
+      assert.ok(firstPass >= 0, "missing xterm.js completion marker");
+      assert.ok(result.stderr.indexOf("[color-reports] passed: xterm.mjs") > firstPass,
+        "missing xterm.mjs completion marker after xterm.js");
+      const duringChecks = classifyShellSubprocessTimeout({
+        lifecycle: result.lifecycle,
+        stderr: result.stderr.slice(0, firstPass),
+      });
+      assert.equal(duringChecks.boundary, "renderer-work-watchdog");
+      assert.equal(duringChecks.markers.startup, true);
     } finally {
       rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
