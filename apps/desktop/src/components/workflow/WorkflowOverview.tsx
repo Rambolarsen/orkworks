@@ -8,13 +8,81 @@ const deliveryLabel = (skill: WorkflowSkill) => ({ selected: "Selected", unconfi
 const usageLabel = (skill: WorkflowSkill) => skill.delivery === "stale" ? "Usage unknown" : ({ unknown: "Usage unknown", reported: "Reported use", observed: "Observed use" })[skill.usage];
 const phaseLabel = { planned: "Planned · not started", starting: "Starting · session not available", session: "Live session", remembered: "Remembered session", unavailable: "Session unavailable" };
 
-export default function WorkflowOverview({ workflow }: { workflow: Workflow }) {
+function outlineNodeAccessibleName(row: OutlineNode): string {
+  if (row.task) {
+    return `${row.task.role}: ${row.label}. ${phaseLabel[row.task.phase]}. ${row.task.status}. ${row.task.result}`;
+  }
+  if (row.stage) {
+    return `Stage: ${row.label}, revision ${row.stage.revision}. ${row.stage.approval}`;
+  }
+  return `Orchestrator: ${row.label}`;
+}
+
+function outlineNodeGlyph(row: OutlineNode, isCollapsed: boolean): string {
+  if (row.kind === "run") return "◉";
+  if (row.kind === "stage") return isCollapsed ? "▸" : "▾";
+  return "○";
+}
+
+function inspectedKindHeading(row: OutlineNode): string {
+  if (row.task) return "TASK";
+  if (row.stage) return "STAGE";
+  return "RUN";
+}
+
+function resolveTypeaheadTarget(
+  rows: readonly OutlineNode[],
+  index: number,
+  key: string,
+  typeahead: { current: { text: string; at: number } },
+): string | undefined {
+  const now = Date.now();
+  const previous = now - typeahead.current.at < 700 ? typeahead.current.text : "";
+  const text = previous + key.toLocaleLowerCase();
+  typeahead.current = { text, at: now };
+  const ordered = [...rows.slice(index + 1), ...rows.slice(0, index + 1)];
+  const searchable = (node: OutlineNode) => node.task ? `${node.task.role} ${node.label}` : node.label;
+  return ordered.find(node =>
+    searchable(node).toLocaleLowerCase().startsWith(text)
+    || node.label.toLocaleLowerCase().startsWith(text),
+  )?.key;
+}
+
+function resolveArrowRightTarget(
+  row: OutlineNode,
+  rows: readonly OutlineNode[],
+  index: number,
+  collapsed: readonly string[],
+  onToggle: (key: string) => void,
+): string | undefined {
+  if (row.kind === "task") return undefined;
+  if (collapsed.includes(row.key)) {
+    onToggle(row.key);
+    return undefined;
+  }
+  return rows[index + 1]?.parentKey === row.key ? rows[index + 1].key : undefined;
+}
+
+function resolveArrowLeftTarget(
+  row: OutlineNode,
+  collapsed: readonly string[],
+  onToggle: (key: string) => void,
+): string | undefined {
+  if (row.kind !== "task" && !collapsed.includes(row.key)) {
+    onToggle(row.key);
+    return undefined;
+  }
+  return row.parentKey ?? undefined;
+}
+
+export default function WorkflowOverview({ workflow }: Readonly<{ workflow: Workflow }>) {
   return <Overview key={workflow.id} workflow={workflow} />;
 }
-function Overview({ workflow }: { workflow: Workflow }) {
+function Overview({ workflow }: Readonly<{ workflow: Workflow }>) {
   const [state, setState] = useState(() => initialPresentation(workflow));
   const [view, setView] = useState<"timeline" | "tree">("timeline");
   const elements = useRef(new Map<string, HTMLDivElement>());
+  const detailsSection = useRef<HTMLElement>(null);
   const detailsHeading = useRef<HTMLHeadingElement>(null);
   const typeahead = useRef({ text: "", at: 0 });
   const rows = outline(workflow, state.collapsed);
@@ -27,10 +95,24 @@ function Overview({ workflow }: { workflow: Workflow }) {
     send({ type: "focus", key });
     elements.current.get(key)?.focus();
   };
+  useEffect(() => {
+    const details = detailsSection.current;
+    if (!details) return;
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        focus(inspected.key);
+      }
+    };
+    details.addEventListener("keydown", onKeyDown);
+    return () => details.removeEventListener("keydown", onKeyDown);
+  }, [inspected.key, workflow]);
+
   const inspect = (row: OutlineNode, enterDetails = false) => {
     send({ type: "inspect", key: row.key });
     if (enterDetails) requestAnimationFrame(() => detailsHeading.current?.focus());
   };
+  const toggleRow = (key: string) => send({ type: "toggle", key });
   const navigate = (event: KeyboardEvent, row: OutlineNode) => {
     const index = rows.findIndex(node => node.key === row.key);
     let target: string | undefined;
@@ -38,45 +120,28 @@ function Overview({ workflow }: { workflow: Workflow }) {
       case "ArrowDown": target = rows[Math.min(index + 1, rows.length - 1)].key; break;
       case "ArrowUp": target = rows[Math.max(index - 1, 0)].key; break;
       case "Home": target = rows[0].key; break;
-      case "End": target = rows[rows.length - 1].key; break;
-      case "ArrowRight":
-        if (row.kind !== "task") {
-          if (state.collapsed.includes(row.key)) send({ type: "toggle", key: row.key });
-          else target = rows[index + 1]?.parentKey === row.key ? rows[index + 1].key : undefined;
-        }
-        break;
-      case "ArrowLeft":
-        if (row.kind !== "task" && !state.collapsed.includes(row.key)) send({ type: "toggle", key: row.key });
-        else target = row.parentKey ?? undefined;
-        break;
+      case "End": target = rows.at(-1)?.key; break;
+      case "ArrowRight": target = resolveArrowRightTarget(row, rows, index, state.collapsed, toggleRow); break;
+      case "ArrowLeft": target = resolveArrowLeftTarget(row, state.collapsed, toggleRow); break;
       case " ": inspect(row); break;
       case "Enter": inspect(row, true); break;
       default: {
         if (event.key.length !== 1 || event.ctrlKey || event.metaKey || event.altKey) return;
-        const now = Date.now();
-        const previous = now - typeahead.current.at < 700 ? typeahead.current.text : "";
-        const text = previous + event.key.toLocaleLowerCase();
-        typeahead.current = { text, at: now };
-        const ordered = [...rows.slice(index + 1), ...rows.slice(0, index + 1)];
-        const name = (node: OutlineNode) => node.task ? `${node.task.role} ${node.label}` : node.label;
-        target = ordered.find(node => name(node).toLocaleLowerCase().startsWith(text) || node.label.toLocaleLowerCase().startsWith(text))?.key;
+        target = resolveTypeaheadTarget(rows, index, event.key, typeahead);
       }
     }
     event.preventDefault();
     if (target) focus(target);
   };
-  const name = (row: OutlineNode) => row.task
-    ? `${row.task.role}: ${row.label}. ${phaseLabel[row.task.phase]}. ${row.task.status}. ${row.task.result}`
-    : row.stage ? `Stage: ${row.label}, revision ${row.stage.revision}. ${row.stage.approval}` : `Orchestrator: ${row.label}`;
   const task = inspected.task;
   return <section className="workflow-overview" data-view={view} aria-label="Workflow overview">
     <header className="workflow-header">
       <div><p className="workflow-eyebrow">WORKFLOW / SYNTHETIC DATA</p><h1>{workflow.goal}</h1>
         <p>One orchestrator. Declared work, in stage order.</p></div>
-      <div className="workflow-view-switch" role="group" aria-label="Workflow presentation">
+      <fieldset className="workflow-view-switch" aria-label="Workflow presentation">
         <button data-view="timeline" aria-pressed={view === "timeline"} onClick={() => setView("timeline")}>Timeline</button>
         <button data-view="tree" aria-pressed={view === "tree"} onClick={() => setView("tree")}>Tree</button>
-      </div>
+      </fieldset>
     </header>
     <div className="workflow-summary"><span>{workflow.stages.length} {workflow.stages.length === 1 ? "stage" : "stages"}</span><span>{workflow.stages.reduce((sum, stage) => sum + stage.tasks.length, 0)} tasks</span>
       <strong>{rows[0].blockerCount} blocker{rows[0].blockerCount === 1 ? "" : "s"}</strong>
@@ -86,12 +151,12 @@ function Overview({ workflow }: { workflow: Workflow }) {
         <div role="tree" aria-label="Workflow tasks" className="workflow-outline">
           {rows.map(row => <div key={row.key} ref={element => { if (element) elements.current.set(row.key, element); else elements.current.delete(row.key); }}
             role="treeitem" aria-level={row.level} aria-posinset={row.position} aria-setsize={row.setSize}
-            aria-label={name(row)} aria-selected={row.key === inspected.key}
+            aria-label={outlineNodeAccessibleName(row)} aria-selected={row.key === inspected.key}
             aria-expanded={row.kind === "task" ? undefined : !state.collapsed.includes(row.key)}
             tabIndex={row.key === focused.key ? 0 : -1} data-kind={row.kind} className="workflow-node"
             onFocus={() => send({ type: "focus", key: row.key })}
             onClick={() => { focus(row.key); inspect(row); }} onKeyDown={event => navigate(event, row)}>
-            <span className="workflow-node-glyph" aria-hidden="true">{row.kind === "run" ? "◉" : row.kind === "stage" ? state.collapsed.includes(row.key) ? "▸" : "▾" : "○"}</span>
+            <span className="workflow-node-glyph" aria-hidden="true">{outlineNodeGlyph(row, state.collapsed.includes(row.key))}</span>
             <div className="workflow-node-body">
               <span className="workflow-node-role">{row.task?.role ?? (row.stage ? `Stage · revision ${row.stage.revision}` : "Orchestrator")}</span>
               <span className="workflow-node-label">{row.label}</span>
@@ -109,13 +174,11 @@ function Overview({ workflow }: { workflow: Workflow }) {
           {focused.kind !== "task" && <button data-disclosure onClick={() => send({ type: "toggle", key: focused.key })}>{state.collapsed.includes(focused.key) ? "Expand group" : "Collapse group"}</button>}
           <button data-inspect-run onClick={() => inspect(rows[0])}>Inspect run</button>
         </div>
-        {state.collapseReasons.length > 0 && <div role="status" data-collapse-reasons className="workflow-collapse-reasons">{state.collapseReasons.map(reason => <p key={reason}>{reason}</p>)}</div>}
+        {state.collapseReasons.length > 0 && <output data-collapse-reasons className="workflow-collapse-reasons">{state.collapseReasons.map(reason => <p key={reason}>{reason}</p>)}</output>}
         <p className="workflow-keyboard-hint">↑ ↓ to move · Space to inspect · Enter for details · ← → to fold or unfold</p>
       </div>
-      <section className="workflow-details" data-workflow-details aria-label="Inspected workflow details" onKeyDown={event => {
-        if (event.key === "Escape") { event.preventDefault(); focus(inspected.key); }
-      }}>
-        <p className="workflow-eyebrow">INSPECTING {task ? "TASK" : inspected.stage ? "STAGE" : "RUN"}</p>
+      <section ref={detailsSection} className="workflow-details" data-workflow-details aria-label="Inspected workflow details">
+        <p className="workflow-eyebrow">INSPECTING {inspectedKindHeading(inspected)}</p>
         <h2 ref={detailsHeading} data-details-heading tabIndex={-1}>{inspected.label}</h2>
         <dl><dt>Role</dt><dd>{task?.role ?? (inspected.stage ? "Non-agent stage" : "Orchestrator")}</dd>
           <dt>Status</dt><dd>{task ? `${phaseLabel[task.phase]} · ${task.status}` : inspected.stage?.approval ?? "Synthetic run"}</dd>

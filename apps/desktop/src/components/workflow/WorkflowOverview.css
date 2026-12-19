@@ -8,7 +8,7 @@ body:has(.workflow-preview) { margin: 0; background: var(--surface-0); }
 .workflow-header h1 { font-size: 1.65rem; line-height: 1.25; margin: .4rem 0; overflow-wrap: anywhere; }
 .workflow-header p { color: var(--text-muted); margin: .4rem 0; }
 .workflow-eyebrow { font-size: .7rem; letter-spacing: .12em; color: var(--text-muted); }
-.workflow-view-switch { display: flex; gap: .3rem; }
+.workflow-view-switch { display: flex; gap: .3rem; border: 0; margin: 0; padding: 0; min-inline-size: 0; }
 .workflow-view-switch button[aria-pressed=true] { border-color: var(--accent); background: var(--surface-active); }
 .workflow-summary { display: flex; flex-wrap: wrap; gap: 1rem; padding: .9rem 0; border-block: 1px solid var(--border-default); font-size: .85rem; color: var(--text-secondary); }
 .workflow-summary strong { color: var(--attention-blocked); font-weight: 500; }
@@ -32,7 +32,7 @@ body:has(.workflow-preview) { margin: 0; background: var(--surface-0); }
 .workflow-skill[data-delivery=loaded] { background: var(--surface-active); border-color: var(--text-muted); }
 .workflow-node-toolbar { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: 1rem; }
 .workflow-keyboard-hint { font-size: .72rem; color: var(--text-muted); line-height: 1.6; }
-.workflow-collapse-reasons { padding: .4rem .8rem; font-size: .85rem; border-left: 2px solid var(--attention-blocked); }
+.workflow-collapse-reasons { display: block; padding: .4rem .8rem; font-size: .85rem; border-left: 2px solid var(--attention-blocked); }
 .workflow-details { min-width: 0; padding: 1.1rem; border: 1px solid var(--border-default); border-radius: 8px; background: var(--surface-1); align-self: start; overflow-wrap: anywhere; }
 .workflow-details h2 { font-size: 1.1rem; line-height: 1.5; margin-top: .6rem; }
 .workflow-details h3 { font-size: .95rem; margin-top: 1.4rem; }

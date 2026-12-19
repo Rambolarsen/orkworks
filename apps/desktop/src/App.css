@@ -3878,7 +3878,8 @@ button.settings-config-item {
 .taskmaster-settings { display: flex; flex-direction: column; gap: var(--space-3); }
 
 .taskmaster-settings > .settings-subsection-actions,
-.taskmaster-settings > .settings-subsection-actions > p {
+.taskmaster-settings > .settings-subsection-actions > p,
+.taskmaster-settings > .settings-subsection-actions > output {
   margin: 0;
 }
 
