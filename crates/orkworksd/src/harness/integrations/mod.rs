@@ -1747,10 +1747,27 @@ function Invoke-RestMethod {
         ]
     }
 
-    #[test]
-    fn json_handler_conformance_matrix_preserves_unrelated_configuration() {
+    async fn isolated_integration_fixture_home(test: &str) -> Option<PathBuf> {
+        let exact = format!("harness::integrations::tests::{test}");
+        crate::test_support::isolated_git_fixture::home(
+            &exact,
+            "orkworks-integration-fixture-",
+            "integrations/mod.rs",
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn json_handler_conformance_matrix_preserves_unrelated_configuration() {
+        let Some(home) = isolated_integration_fixture_home(
+            "json_handler_conformance_matrix_preserves_unrelated_configuration",
+        )
+        .await
+        else {
+            return;
+        };
         for case in json_cases() {
-            let workspace = tempfile::tempdir().unwrap();
+            let workspace = tempfile::tempdir_in(&home).unwrap();
             git2::Repository::init(workspace.path()).unwrap();
             fs::write(
                 workspace.path().join(".gitignore"),
@@ -1760,7 +1777,7 @@ function Invoke-RestMethod {
             let target = workspace.path().join(case.target);
             fs::create_dir_all(target.parent().unwrap()).unwrap();
             fs::write(&target, r#"{"unrelated":{"keep":true}}"#).unwrap();
-            let assets = tempfile::tempdir().unwrap();
+            let assets = tempfile::tempdir_in(&home).unwrap();
             fs::write(
                 assets.path().join("session-metadata.py"),
                 include_str!("../../../scripts/session-metadata.py"),
@@ -1778,20 +1795,21 @@ function Invoke-RestMethod {
                 "# noop\n",
             )
             .unwrap();
-            let stable = tempfile::tempdir().unwrap();
-            // Codex's portable reporter path (Task 1) resolves against
-            // dirs::home_dir(), so HOME must point at the same tempdir the
-            // stable reporter directory lives under — harmless for the
-            // other three handlers, which never call dirs::home_dir().
-            let _fake_home = FakeHome::set(stable.path());
+            // Reset the isolated child's stable reporter directory between
+            // matrix cases so each handler runs against a fresh home tree while
+            // Codex's portable POSIX reporter path still resolves under HOME.
+            let stable_dir = home.join(".orkworks").join("hook-scripts");
+            if stable_dir.exists() {
+                fs::remove_dir_all(&stable_dir).unwrap();
+            }
             let reporter = ReporterAssetResolver {
                 source_dir: assets.path().to_path_buf(),
-                stable_dir: stable.path().join(".orkworks").join("hook-scripts"),
+                stable_dir,
             };
             let context = IntegrationContext {
                 workspace: workspace.path(),
                 workspace_metadata: None,
-                orkworks_root: stable.path(),
+                orkworks_root: &home,
                 enabled: true,
                 detected_tool: None,
                 reporter_assets: &reporter,
@@ -2058,13 +2076,20 @@ function Invoke-RestMethod {
         ));
     }
 
-    #[test]
-    fn codex_confirmation_claims_the_attention_hook_warning() {
+    #[tokio::test]
+    async fn codex_confirmation_claims_the_attention_hook_warning() {
+        let Some(home) = isolated_integration_fixture_home(
+            "codex_confirmation_claims_the_attention_hook_warning",
+        )
+        .await
+        else {
+            return;
+        };
         // Codex now installs deterministic turn hooks in addition to its
         // SessionStart identity hook, so its confirmation must disclose that
         // executable hook code is being installed just like the other
         // notification integrations.
-        let workspace = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir_in(&home).unwrap();
         let repo = git2::Repository::init(workspace.path()).unwrap();
         // Same guard as error_status_surfaces_the_specific_integration_error_message
         // above: libgit2 consults the real machine's global excludes file
@@ -2083,7 +2108,7 @@ function Invoke-RestMethod {
             ".codex/hooks.json\n.claude/settings.local.json\n",
         )
         .unwrap();
-        let assets = tempfile::tempdir().unwrap();
+        let assets = tempfile::tempdir_in(&home).unwrap();
         fs::write(
             assets.path().join("session-metadata.py"),
             include_str!("../../../scripts/session-metadata.py"),
@@ -2101,16 +2126,14 @@ function Invoke-RestMethod {
             "# noop\n",
         )
         .unwrap();
-        let stable = tempfile::tempdir().unwrap();
-        let _fake_home = FakeHome::set(stable.path());
         let reporter = ReporterAssetResolver {
             source_dir: assets.path().to_path_buf(),
-            stable_dir: stable.path().join(".orkworks").join("hook-scripts"),
+            stable_dir: home.join(".orkworks").join("hook-scripts"),
         };
         let context = IntegrationContext {
             workspace: workspace.path(),
             workspace_metadata: None,
-            orkworks_root: stable.path(),
+            orkworks_root: &home,
             enabled: true,
             detected_tool: None,
             reporter_assets: &reporter,
@@ -2270,17 +2293,22 @@ function Invoke-RestMethod {
         );
     }
 
-    #[test]
-    fn codex_install_still_refuses_an_untracked_unignored_hooks_json() {
-        let workspace = tempfile::tempdir().unwrap();
+    #[tokio::test]
+    async fn codex_install_still_refuses_an_untracked_unignored_hooks_json() {
+        let Some(home) = isolated_integration_fixture_home(
+            "codex_install_still_refuses_an_untracked_unignored_hooks_json",
+        )
+        .await
+        else {
+            return;
+        };
+        let workspace = tempfile::tempdir_in(&home).unwrap();
         git2::Repository::init(workspace.path()).unwrap();
         fs::create_dir(workspace.path().join(".codex")).unwrap();
         // No .gitignore entry and nothing added to the index: untracked and
         // unignored — the relaxation must not widen this case.
 
-        let home = tempfile::tempdir().unwrap();
-        let _fake_home = FakeHome::set(home.path());
-        let assets = tempfile::tempdir().unwrap();
+        let assets = tempfile::tempdir_in(&home).unwrap();
         fs::write(
             assets.path().join("session-metadata.py"),
             include_str!("../../../scripts/session-metadata.py"),
@@ -2291,14 +2319,21 @@ function Invoke-RestMethod {
             "#!/bin/sh\n",
         )
         .unwrap();
+        fs::write(
+            assets
+                .path()
+                .join(ReporterPlatform::WindowsPowerShell.asset_name()),
+            "# noop\n",
+        )
+        .unwrap();
         let reporter = ReporterAssetResolver {
             source_dir: assets.path().to_path_buf(),
-            stable_dir: home.path().join(".orkworks").join("hook-scripts"),
+            stable_dir: home.join(".orkworks").join("hook-scripts"),
         };
         let context = IntegrationContext {
             workspace: workspace.path(),
             workspace_metadata: None,
-            orkworks_root: home.path(),
+            orkworks_root: &home,
             enabled: true,
             detected_tool: None,
             reporter_assets: &reporter,
