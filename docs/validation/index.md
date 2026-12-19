@@ -8,6 +8,8 @@ Capability research, validation results, and evidence fixtures.
 
 ## Documents
 
+- [Matched session handover trial](matched-session-handover.md) — Offline diagnostic controls and a manual comparison of continuation and fresh conversations.
+
 - [Routine diagnostic retention producer qualification](routine-diagnostic-retention-qualification.md) — Source and isolated synthetic evidence that the shared reporter trace has no workspace-owned completed segment.
 
 - [Windows Git Changes serial capture stage profile](windows-git-capture-stage-profile.md) - Native loose/packed object and worktree-open timing evidence for #2989; no production activation.
