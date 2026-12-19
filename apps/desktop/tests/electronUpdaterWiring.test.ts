@@ -589,6 +589,7 @@ test("WorkspaceRuntime serializes update install and restarts the sidecar in the
 
 test("main gates updater construction on app.isPackaged and before-quit does not invoke quitAndInstall", () => {
   assert.match(main, /if \(app\.isPackaged\)[\s\S]*createElectronUpdateEngine[\s\S]*createUpdateService[\s\S]*registerUpdateIpc\(updateService, ipcMain\)/);
+  assert.match(main, /async function listSessions[\s\S]*sidecarSend\(port,\s*"sessions\?archived=exclude"/);
   assert.match(main, /stopSidecarForUpdate\(10_000\)/);
   assert.match(main, /restartSidecarAfterUpdate\(/);
   assert.match(main, /runtime\.runUpdate\(/);

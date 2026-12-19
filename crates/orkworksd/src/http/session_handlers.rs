@@ -1201,20 +1201,16 @@ pub(crate) async fn list_sessions(
     Query(query): Query<ListSessionsQuery>,
 ) -> impl IntoResponse {
     let result = tokio::task::spawn_blocking(move || {
-        SessionProjection::new(state).list_with_transient_retries()
+        let projection = SessionProjection::new(state);
+        match query.archived {
+            Some(ArchivedFilter::Exclude) => projection.list_excluding_archived(),
+            None => projection.list_with_transient_retries(),
+        }
     })
     .await;
 
     match result {
-        Ok(Ok(mut infos)) => {
-            if query.archived == Some(ArchivedFilter::Exclude) {
-                infos.retain(|info| {
-                    info.organization.session_state
-                        != Some(crate::session_archive::SessionState::Archived)
-                });
-            }
-            Json(infos).into_response()
-        }
+        Ok(Ok(infos)) => Json(infos).into_response(),
         Ok(Err(error)) => {
             tracing::error!(error = %error, "session projection failed");
             axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response()
@@ -1322,6 +1318,50 @@ mod tests {
                 .unwrap();
         }
         state
+    }
+
+    #[tokio::test]
+    async fn list_sessions_archived_exclude_keeps_live_session_even_with_stale_archived_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = state_with_one_archived_session(dir.path());
+        let live_id = "live-session";
+        let created_at = "2026-06-28T10:00:00Z";
+        let (runtime, _rx) = crate::runtime::session_runtime::SessionRuntime::live(24, 80);
+        {
+            let mut handle = attention_test_handle(live_id, dir.path());
+            handle.info.created_at = created_at.into();
+            handle.info.lifecycle = "alive".into();
+            handle.info.lifecycle_phase = "active".into();
+            handle.runtime = runtime;
+            state
+                .sessions
+                .lock()
+                .unwrap()
+                .insert(live_id.to_string(), handle);
+            // Even if a stale archived organization record exists on disk, an active runtime
+            // always projects as Active and must never be dropped by archived=exclude.
+            let ws_guard = state.workspace.lock().unwrap();
+            let ws = ws_guard.as_ref().unwrap();
+            ws.metadata
+                .organization
+                .write(
+                    live_id,
+                    created_at,
+                    crate::session_archive::SessionState::Archived,
+                )
+                .unwrap();
+        }
+
+        let (status, body) = sessions_at(state, "/sessions?archived=exclude").await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+        let rows: Vec<serde_json::Value> = serde_json::from_slice(&body).unwrap();
+        let ids: Vec<&str> = rows.iter().map(|row| row["id"].as_str().unwrap()).collect();
+        assert!(ids.contains(&live_id));
+        assert!(ids.contains(&"kept-session"));
+        assert!(!ids.contains(&"archived-session"));
+        let live_row = rows.iter().find(|row| row["id"] == live_id).unwrap();
+        assert_eq!(live_row["lifecycle"], "alive");
+        assert_eq!(live_row["sessionState"], "active");
     }
 
     #[tokio::test]
