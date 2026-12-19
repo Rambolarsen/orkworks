@@ -50,20 +50,21 @@ pub(crate) enum SessionActionOutcome {
     PreservedWorktree(PreservedWorktreeNotice),
 }
 
+pub(crate) fn runtime_key_cow(handle: Option<&SessionHandle>) -> std::borrow::Cow<'static, str> {
+    handle.map_or(std::borrow::Cow::Borrowed("remembered"), |h| {
+        std::borrow::Cow::Owned(format!(
+            "{}:{}:{}:{}:{}",
+            h.runtime.runtime_instance_id,
+            h.runtime.run_generation(),
+            h.info.lifecycle_phase,
+            h.resume_in_progress,
+            h.terminal_attached
+        ))
+    })
+}
+
 pub(crate) fn runtime_key(handle: Option<&SessionHandle>) -> String {
-    handle.map_or_else(
-        || "remembered".into(),
-        |h| {
-            format!(
-                "{}:{}:{}:{}:{}",
-                h.runtime.runtime_instance_id,
-                h.runtime.run_generation(),
-                h.info.lifecycle_phase,
-                h.resume_in_progress,
-                h.terminal_attached
-            )
-        },
-    )
+    runtime_key_cow(handle).into_owned()
 }
 
 pub(crate) fn runtime_closed(handle: Option<&SessionHandle>, has_pid: bool) -> bool {

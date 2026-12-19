@@ -4,6 +4,7 @@ use crate::session_projection::SessionFileStamp;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     fs,
     io::{self, Read, Write},
@@ -212,7 +213,7 @@ pub(crate) struct DeferredActionToken {
     created_at: String,
     revision: u64,
     state: SessionState,
-    runtime_key: String,
+    runtime_key: Cow<'static, str>,
     cleanup_status: Option<ManagedWorktreeCleanupStatus>,
 }
 
@@ -623,14 +624,26 @@ impl OrganizationStore {
         snapshot: Option<&OrganizationDirectorySnapshot>,
         preparation: Option<&mut PreparedOrganization>,
     ) -> io::Result<Option<OrganizationRecord>> {
-        let path = self.path(id)?;
-        if snapshot
-            .and_then(|snap| snap.existing.as_ref())
-            .is_some_and(|existing| !existing.contains(&id.to_ascii_lowercase()))
-        {
+        self.read_cached_at(id, created_at, snapshot, preparation, SystemTime::now())
+    }
+    fn read_cached_at(
+        &self,
+        id: &str,
+        created_at: &str,
+        snapshot: Option<&OrganizationDirectorySnapshot>,
+        preparation: Option<&mut PreparedOrganization>,
+        now: SystemTime,
+    ) -> io::Result<Option<OrganizationRecord>> {
+        if !is_valid_session_id(id) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid session identity",
+            ));
+        }
+        if snapshot_omits_id(snapshot, id) {
             return Ok(None);
         }
-        let now = SystemTime::now();
+        let path = self.root.join(format!("{id}.json"));
         let before = fs::symlink_metadata(&path);
         match &before {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -654,9 +667,20 @@ impl OrganizationStore {
             }
             _ => {}
         }
+        self.read_uncached_after_stat(id, created_at, &path, before, preparation, now)
+    }
+    fn read_uncached_after_stat(
+        &self,
+        id: &str,
+        created_at: &str,
+        path: &Path,
+        before: io::Result<fs::Metadata>,
+        preparation: Option<&mut PreparedOrganization>,
+        now: SystemTime,
+    ) -> io::Result<Option<OrganizationRecord>> {
         #[cfg(test)]
         ORG_FILE_OPENS.with(|count| count.set(count.get() + 1));
-        let file = match crate::durable_file::open_metadata_file(&path) {
+        let file = match crate::durable_file::open_metadata_file(path) {
             Ok(file) => file,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 self.cache.lock().unwrap().records.remove(id);
@@ -677,7 +701,7 @@ impl OrganizationStore {
                 return Err(e);
             }
         };
-        let after = fs::symlink_metadata(&path);
+        let after = fs::symlink_metadata(path);
         if let (Ok(before_meta), Ok(after_meta)) = (&before, &after) {
             if SessionFileStamp::is_cache_eligible(before_meta, now)
                 && SessionFileStamp::is_cache_eligible(after_meta, now)
@@ -721,33 +745,32 @@ impl OrganizationStore {
         snapshot: Option<&OrganizationDirectorySnapshot>,
         preparation: Option<&mut PreparedOrganization>,
     ) -> io::Result<OrganizationStateDetails> {
-        let record = self.read_cached(id, created_at, snapshot, preparation)?;
-        let revision = record.as_ref().map_or(0, |r| r.revision);
-        let stored_state = record.as_ref().map(|r| r.state);
-        let state = if stored_state == Some(SessionState::Archived) && !runtime_active {
-            // Producer lifecycle snapshots cannot revoke sidecar organization.
-            SessionState::Archived
-        } else if runtime_active || !closed {
-            SessionState::Active
-        } else {
-            stored_state.unwrap_or(SessionState::Closed)
-        };
-        let favorited = record.as_ref().is_some_and(|r| r.favorited);
-        let archived_at = if state == SessionState::Archived {
-            record.as_ref().and_then(|r| r.archived_at.clone())
-        } else {
-            None
-        };
-        let restored_at = record.as_ref().and_then(|r| r.restored_at.clone());
-        let managed_worktree = record.and_then(|r| r.managed_worktree);
-        Ok(OrganizationStateDetails {
-            state,
-            revision,
-            favorited,
-            archived_at,
-            restored_at,
-            managed_worktree,
-        })
+        self.read_details_cached_at(
+            id,
+            created_at,
+            closed,
+            runtime_active,
+            snapshot,
+            preparation,
+            SystemTime::now(),
+        )
+    }
+    fn read_details_cached_at(
+        &self,
+        id: &str,
+        created_at: &str,
+        closed: bool,
+        runtime_active: bool,
+        snapshot: Option<&OrganizationDirectorySnapshot>,
+        preparation: Option<&mut PreparedOrganization>,
+        now: SystemTime,
+    ) -> io::Result<OrganizationStateDetails> {
+        let record = self.read_cached_at(id, created_at, snapshot, preparation, now)?;
+        Ok(details_from_record_ref(
+            record.as_ref(),
+            closed,
+            runtime_active,
+        ))
     }
     pub(crate) fn state(
         &self,
@@ -1013,19 +1036,16 @@ impl OrganizationStore {
         runtime_key: &str,
         cleanup_status: Option<ManagedWorktreeCleanupStatus>,
     ) -> Option<String> {
-        self.cache
-            .lock()
-            .unwrap()
-            .tokens
-            .get(id)
-            .filter(|entry| {
-                entry.created_at == created_at
-                    && entry.revision == revision
-                    && entry.state == state
-                    && entry.runtime_key == runtime_key
-                    && entry.cleanup_status == cleanup_status
-            })
-            .map(|entry| entry.token.clone())
+        let cache = self.cache.lock().unwrap();
+        lookup_cached_token(
+            &cache,
+            id,
+            created_at,
+            revision,
+            state,
+            runtime_key,
+            cleanup_status,
+        )
     }
 
     fn action_token(
@@ -1104,6 +1124,29 @@ impl OrganizationStore {
         snapshot: Option<&OrganizationDirectorySnapshot>,
         preparation: Option<&mut PreparedOrganization>,
     ) -> OrganizationProjection {
+        self.project_with_snapshot_at(
+            id,
+            created_at,
+            closed,
+            runtime_active,
+            runtime_key,
+            snapshot,
+            preparation,
+            SystemTime::now(),
+        )
+    }
+
+    pub(crate) fn project_with_snapshot_at(
+        &self,
+        id: &str,
+        created_at: &str,
+        closed: bool,
+        runtime_active: bool,
+        runtime_key: &str,
+        snapshot: Option<&OrganizationDirectorySnapshot>,
+        preparation: Option<&mut PreparedOrganization>,
+        now: SystemTime,
+    ) -> OrganizationProjection {
         self.project_with_snapshot_using(
             id,
             created_at,
@@ -1111,6 +1154,7 @@ impl OrganizationStore {
             runtime_active,
             snapshot,
             preparation,
+            now,
             |revision, state, cleanup_status| {
                 Some(self.action_token(
                     id,
@@ -1136,38 +1180,137 @@ impl OrganizationStore {
         snapshot: Option<&OrganizationDirectorySnapshot>,
         preparation: Option<&mut PreparedOrganization>,
     ) -> (OrganizationProjection, Option<DeferredActionToken>) {
-        let mut pending = None;
-        let projection = self.project_with_snapshot_using(
+        self.project_with_deferred_token_at(
             id,
             created_at,
             closed,
             runtime_active,
+            Cow::Owned(runtime_key.to_owned()),
             snapshot,
             preparation,
-            |revision, state, cleanup_status| {
-                if let Some(token) = self.cached_action_token(
+            SystemTime::now(),
+        )
+    }
+
+    /// Batch-friendly deferred projection reusing a single batch `now`,
+    /// avoiding path allocation when `snapshot` omits `id`, and checking both
+    /// record and token caches under one `self.cache` lock on cache hits.
+    pub(crate) fn project_with_deferred_token_at(
+        self: &Arc<Self>,
+        id: &str,
+        created_at: &str,
+        closed: bool,
+        runtime_active: bool,
+        runtime_key: Cow<'static, str>,
+        snapshot: Option<&OrganizationDirectorySnapshot>,
+        preparation: Option<&mut PreparedOrganization>,
+        now: SystemTime,
+    ) -> (OrganizationProjection, Option<DeferredActionToken>) {
+        if !is_valid_session_id(id) {
+            return (unavailable_organization_projection(), None);
+        }
+        if snapshot_omits_id(snapshot, id) {
+            let details = details_from_record_ref(None, closed, runtime_active);
+            let cached_token = {
+                let cache = self.cache.lock().unwrap();
+                lookup_cached_token(&cache, id, created_at, 0, details.state, &runtime_key, None)
+            };
+            return finish_deferred_projection(
+                self,
+                id,
+                created_at,
+                runtime_key,
+                details,
+                cached_token,
+            );
+        }
+        let path = self.root.join(format!("{id}.json"));
+        let before = fs::symlink_metadata(&path);
+        match &before {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let details = details_from_record_ref(None, closed, runtime_active);
+                let cached_token = {
+                    let mut cache = self.cache.lock().unwrap();
+                    cache.records.remove(id);
+                    lookup_cached_token(
+                        &cache,
+                        id,
+                        created_at,
+                        0,
+                        details.state,
+                        &runtime_key,
+                        None,
+                    )
+                };
+                return finish_deferred_projection(
+                    self,
                     id,
                     created_at,
-                    revision,
-                    state,
                     runtime_key,
-                    cleanup_status,
-                ) {
-                    return Some(token);
+                    details,
+                    cached_token,
+                );
+            }
+            Ok(before_meta) if SessionFileStamp::is_cache_eligible(before_meta, now) => {
+                let stamp = SessionFileStamp::from_metadata(before_meta);
+                let hit = {
+                    let cache = self.cache.lock().unwrap();
+                    cache
+                        .records
+                        .get(id)
+                        .filter(|entry| entry.stamp == stamp)
+                        .map(|entry| {
+                            let matched =
+                                (entry.record.created_at == created_at).then_some(&entry.record);
+                            let details = details_from_record_ref(matched, closed, runtime_active);
+                            let cleanup_status = details
+                                .managed_worktree
+                                .as_ref()
+                                .map(|wt| wt.cleanup_status);
+                            let cached_token = lookup_cached_token(
+                                &cache,
+                                id,
+                                created_at,
+                                details.revision,
+                                details.state,
+                                &runtime_key,
+                                cleanup_status,
+                            );
+                            (details, cached_token)
+                        })
+                };
+                if let Some((details, cached_token)) = hit {
+                    return finish_deferred_projection(
+                        self,
+                        id,
+                        created_at,
+                        runtime_key,
+                        details,
+                        cached_token,
+                    );
                 }
-                pending = Some(DeferredActionToken {
-                    store: self.clone(),
-                    id: id.to_owned(),
-                    created_at: created_at.to_owned(),
-                    revision,
-                    state,
-                    runtime_key: runtime_key.to_owned(),
+            }
+            _ => {}
+        }
+        match self.read_uncached_after_stat(id, created_at, &path, before, preparation, now) {
+            Ok(record) => {
+                let details = details_from_record_ref(record.as_ref(), closed, runtime_active);
+                let cleanup_status = details
+                    .managed_worktree
+                    .as_ref()
+                    .map(|wt| wt.cleanup_status);
+                let cached_token = self.cached_action_token(
+                    id,
+                    created_at,
+                    details.revision,
+                    details.state,
+                    &runtime_key,
                     cleanup_status,
-                });
-                None
-            },
-        );
-        (projection, pending)
+                );
+                finish_deferred_projection(self, id, created_at, runtime_key, details, cached_token)
+            }
+            Err(_) => (unavailable_organization_projection(), None),
+        }
     }
 
     fn project_with_snapshot_using(
@@ -1178,15 +1321,17 @@ impl OrganizationStore {
         runtime_active: bool,
         snapshot: Option<&OrganizationDirectorySnapshot>,
         preparation: Option<&mut PreparedOrganization>,
+        now: SystemTime,
         token: impl FnOnce(u64, SessionState, Option<ManagedWorktreeCleanupStatus>) -> Option<String>,
     ) -> OrganizationProjection {
-        match self.read_details_cached(
+        match self.read_details_cached_at(
             id,
             created_at,
             closed,
             runtime_active,
             snapshot,
             preparation,
+            now,
         ) {
             Ok(details) => {
                 let cleanup_status = details
@@ -1205,14 +1350,129 @@ impl OrganizationStore {
                         .map(ManagedWorktreeProjection::from),
                 }
             }
-            Err(_) => OrganizationProjection {
-                session_state_error: Some(
-                    "Session state unavailable; refresh after resolving the storage error".into(),
-                ),
-                ..Default::default()
-            },
+            Err(_) => unavailable_organization_projection(),
         }
     }
+}
+
+fn lowercase_ascii_cow(id: &str) -> Cow<'_, str> {
+    if id.bytes().any(|b| b.is_ascii_uppercase()) {
+        Cow::Owned(id.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(id)
+    }
+}
+
+fn snapshot_omits_id(snapshot: Option<&OrganizationDirectorySnapshot>, id: &str) -> bool {
+    snapshot
+        .and_then(|snap| snap.existing.as_ref())
+        .is_some_and(|existing| {
+            existing.is_empty() || !existing.contains(lowercase_ascii_cow(id).as_ref())
+        })
+}
+
+fn details_from_record_ref(
+    record: Option<&OrganizationRecord>,
+    closed: bool,
+    runtime_active: bool,
+) -> OrganizationStateDetails {
+    let revision = record.map_or(0, |r| r.revision);
+    let stored_state = record.map(|r| r.state);
+    let state = if stored_state == Some(SessionState::Archived) && !runtime_active {
+        // Producer lifecycle snapshots cannot revoke sidecar organization.
+        SessionState::Archived
+    } else if runtime_active || !closed {
+        SessionState::Active
+    } else {
+        stored_state.unwrap_or(SessionState::Closed)
+    };
+    let favorited = record.is_some_and(|r| r.favorited);
+    let archived_at = if state == SessionState::Archived {
+        record.and_then(|r| r.archived_at.clone())
+    } else {
+        None
+    };
+    let restored_at = record.and_then(|r| r.restored_at.clone());
+    let managed_worktree = record.and_then(|r| r.managed_worktree.clone());
+    OrganizationStateDetails {
+        state,
+        revision,
+        favorited,
+        archived_at,
+        restored_at,
+        managed_worktree,
+    }
+}
+
+fn lookup_cached_token(
+    cache: &OrganizationCache,
+    id: &str,
+    created_at: &str,
+    revision: u64,
+    state: SessionState,
+    runtime_key: &str,
+    cleanup_status: Option<ManagedWorktreeCleanupStatus>,
+) -> Option<String> {
+    cache
+        .tokens
+        .get(id)
+        .filter(|entry| {
+            entry.created_at == created_at
+                && entry.revision == revision
+                && entry.state == state
+                && entry.runtime_key == runtime_key
+                && entry.cleanup_status == cleanup_status
+        })
+        .map(|entry| entry.token.clone())
+}
+
+fn unavailable_organization_projection() -> OrganizationProjection {
+    OrganizationProjection {
+        session_state_error: Some(
+            "Session state unavailable; refresh after resolving the storage error".into(),
+        ),
+        ..Default::default()
+    }
+}
+
+fn finish_deferred_projection(
+    store: &Arc<OrganizationStore>,
+    id: &str,
+    created_at: &str,
+    runtime_key: Cow<'static, str>,
+    details: OrganizationStateDetails,
+    cached_token: Option<String>,
+) -> (OrganizationProjection, Option<DeferredActionToken>) {
+    let cleanup_status = details
+        .managed_worktree
+        .as_ref()
+        .map(|wt| wt.cleanup_status);
+    let (token, pending) = match cached_token {
+        Some(token) => (Some(token), None),
+        None => (
+            None,
+            Some(DeferredActionToken {
+                store: store.clone(),
+                id: id.to_owned(),
+                created_at: created_at.to_owned(),
+                revision: details.revision,
+                state: details.state,
+                runtime_key,
+                cleanup_status,
+            }),
+        ),
+    };
+    let projection = OrganizationProjection {
+        session_state: Some(details.state),
+        session_action_token: token,
+        session_state_error: None,
+        favorited: details.favorited,
+        archived_at: details.archived_at,
+        managed_worktree: details
+            .managed_worktree
+            .map(ManagedWorktreeProjection::from),
+    };
+    (projection, pending)
 }
 
 fn publish_record(
@@ -1804,5 +2064,130 @@ mod tests {
         );
         assert_eq!(after_delete.session_state, Some(SessionState::Closed));
         assert!(!after_delete.favorited);
+    }
+
+    #[test]
+    fn project_with_deferred_token_at_matches_project_across_cache_hits_misses_orphans_and_invalid_ids(
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(OrganizationStore::new(dir.path()));
+        let created = "2026-01-01T00:00:00Z";
+        let changed = "2026-01-02T00:00:00Z";
+
+        // Mixed-case ID tests case-folded snapshot_directory matching.
+        store
+            .write_at("Mixed-Case-1", created, SessionState::Archived, changed)
+            .unwrap();
+        store
+            .set_favorited_at("Mixed-Case-1", created, true, changed)
+            .unwrap();
+        let aged_time = SystemTime::now() - std::time::Duration::from_secs(60);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(store.path("Mixed-Case-1").unwrap())
+            .unwrap()
+            .set_modified(aged_time)
+            .unwrap();
+
+        let snapshot = store.snapshot_directory();
+        let now = SystemTime::now();
+        let key = crate::session_application::session_actions::runtime_key_cow(None);
+        assert!(matches!(key, std::borrow::Cow::Borrowed("remembered")));
+
+        // Cold read populates cache and defers action token settlement.
+        let (mut cold, deferred) = store.project_with_deferred_token_at(
+            "Mixed-Case-1",
+            created,
+            true,
+            false,
+            key.clone(),
+            Some(&snapshot),
+            None,
+            now,
+        );
+        assert!(cold.session_action_token.is_none());
+        cold.session_action_token = Some(deferred.expect("cold read defers token").settle());
+        let expected = store.project("Mixed-Case-1", created, true, false, "remembered");
+        assert_eq!(cold, expected);
+
+        // Warm read hits both record cache and token cache in a single lock with zero opens.
+        ORG_FILE_OPENS.with(|count| count.set(0));
+        let (warm, deferred_warm) = store.project_with_deferred_token_at(
+            "Mixed-Case-1",
+            created,
+            true,
+            false,
+            key.clone(),
+            Some(&snapshot),
+            None,
+            now,
+        );
+        assert!(
+            deferred_warm.is_none(),
+            "warm cache hit must reuse cached token inline"
+        );
+        assert_eq!(warm, expected);
+        assert_eq!(ORG_FILE_OPENS.with(|count| count.get()), 0);
+
+        // Orphan created_at mismatch must never inherit archived/favorited state.
+        let (mut orphan, deferred_orphan) = store.project_with_deferred_token_at(
+            "Mixed-Case-1",
+            "2026-09-09T00:00:00Z",
+            true,
+            false,
+            key.clone(),
+            Some(&snapshot),
+            None,
+            now,
+        );
+        if let Some(tok) = deferred_orphan {
+            orphan.session_action_token = Some(tok.settle());
+        }
+        let expected_orphan = store.project(
+            "Mixed-Case-1",
+            "2026-09-09T00:00:00Z",
+            true,
+            false,
+            "remembered",
+        );
+        assert_eq!(orphan, expected_orphan);
+        assert_eq!(orphan.session_state, Some(SessionState::Closed));
+        assert!(!orphan.favorited);
+
+        // Missing file fast-path skips disk opens and matches project().
+        ORG_FILE_OPENS.with(|count| count.set(0));
+        let (mut missing, deferred_missing) = store.project_with_deferred_token_at(
+            "absent-lowercase",
+            created,
+            true,
+            false,
+            key.clone(),
+            Some(&snapshot),
+            None,
+            now,
+        );
+        if let Some(tok) = deferred_missing {
+            missing.session_action_token = Some(tok.settle());
+        }
+        assert_eq!(ORG_FILE_OPENS.with(|count| count.get()), 0);
+        assert_eq!(
+            missing,
+            store.project("absent-lowercase", created, true, false, "remembered")
+        );
+
+        // Invalid session ID still returns session_state_error even with a directory snapshot.
+        let (invalid, deferred_invalid) = store.project_with_deferred_token_at(
+            "../bad",
+            created,
+            true,
+            false,
+            key,
+            Some(&snapshot),
+            None,
+            now,
+        );
+        assert!(deferred_invalid.is_none());
+        assert!(invalid.session_state_error.is_some());
+        assert_eq!(invalid.session_state, None);
     }
 }

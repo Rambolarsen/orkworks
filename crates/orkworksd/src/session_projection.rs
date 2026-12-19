@@ -139,7 +139,7 @@ impl SessionDirectoryState {
         &mut self,
         store: &metadata::MetadataStore,
         prepared: Option<&mut cold_decode::PreparedHistory>,
-    ) -> io::Result<Vec<metadata::SessionMetadata>> {
+    ) -> io::Result<Vec<Arc<metadata::SessionMetadata>>> {
         let directory = store.sessions_dir();
         self.observe(&directory)?;
         let sessions = read_remembered_sessions(store, &mut self.cached_sessions, prepared)?;
@@ -456,6 +456,108 @@ impl LocationInputs {
             pid,
             runtime,
         })
+    }
+
+    /// Batch-capture location inputs for a projection snapshot under the
+    /// existing lock order (`workspace -> sessions`, then `reported_cwd` and
+    /// `session_pids`), avoiding per-row lock acquisitions and `SessionInfo` clones.
+    fn capture_batch(
+        state: &AppState,
+        infos: &[SessionInfo],
+        live_ids: &HashSet<String>,
+    ) -> HashMap<String, Option<Self>> {
+        let mut captured = HashMap::with_capacity(infos.len());
+        if infos.is_empty() {
+            return captured;
+        }
+        let mut vanished_live: Vec<&str> = Vec::new();
+        let reader = {
+            let ws = state.workspace.lock().unwrap();
+            let Some(ws) = ws.as_ref() else {
+                for info in infos {
+                    captured.insert(info.id.clone(), None);
+                }
+                return captured;
+            };
+            let live = state.sessions.lock().unwrap();
+            for info in infos {
+                if !Self::is_valid_session_id(&info.id) {
+                    captured.insert(info.id.clone(), None);
+                    continue;
+                }
+                if let Some(handle) = live.get(&info.id) {
+                    captured.insert(
+                        info.id.clone(),
+                        Some(Self {
+                            cwd: handle.info.cwd.clone(),
+                            binding: handle.info.worktree_binding.clone(),
+                            reported_cwd: None,
+                            pid: None,
+                            runtime: Some(handle.runtime.identity()),
+                        }),
+                    );
+                } else if !live_ids.contains(&info.id) {
+                    captured.insert(
+                        info.id.clone(),
+                        Some(Self {
+                            cwd: info.cwd.clone(),
+                            binding: info.worktree_binding.clone(),
+                            reported_cwd: None,
+                            pid: None,
+                            runtime: None,
+                        }),
+                    );
+                } else {
+                    vanished_live.push(&info.id);
+                }
+            }
+            (!vanished_live.is_empty()).then(|| ws.metadata.session_reader())
+        };
+        if let Some(reader) = reader {
+            for id in vanished_live {
+                let entry = reader.read(id).map(|meta| Self {
+                    cwd: meta.cwd,
+                    binding: meta.worktree_binding,
+                    reported_cwd: None,
+                    pid: None,
+                    runtime: None,
+                });
+                captured.insert(id.to_owned(), entry);
+            }
+        }
+        {
+            let reported = state.peon.reported_cwd.read().unwrap();
+            if reported.len() <= captured.len() {
+                for (id, cwd) in reported.iter() {
+                    if let Some(Some(entry)) = captured.get_mut(id) {
+                        entry.reported_cwd = Some(cwd.clone());
+                    }
+                }
+            } else {
+                for (id, entry) in captured.iter_mut() {
+                    if let Some(entry) = entry {
+                        entry.reported_cwd = reported.get(id).cloned();
+                    }
+                }
+            }
+        }
+        {
+            let pids = state.session_pids.lock().unwrap();
+            if pids.len() <= captured.len() {
+                for (id, &pid) in pids.iter() {
+                    if let Some(Some(entry)) = captured.get_mut(id) {
+                        entry.pid = Some(pid);
+                    }
+                }
+            } else {
+                for (id, entry) in captured.iter_mut() {
+                    if let Some(entry) = entry {
+                        entry.pid = pids.get(id).copied();
+                    }
+                }
+            }
+        }
+        captured
     }
 
     fn is_valid_session_id(id: &str) -> bool {
@@ -1027,42 +1129,38 @@ impl SessionProjection {
                 .collect()
         };
 
-        let plans = metadata_map
-            .iter()
-            .map(|(id, meta)| (id.clone(), meta.plan_path.clone()))
-            .chain(
-                remembered_sessions
-                    .iter()
-                    .map(|meta| (meta.id.clone(), meta.plan_path.clone())),
-            )
-            .collect();
-        let mut infos = live_sessions
-            .into_iter()
-            .map(|info| {
-                let id = info.id.clone();
-                let meta = metadata_map.get(&id);
-                let harness_id = live_session_harness_id(&info, meta);
-                let resolved_harness = resolve_harness_or_generic_shell(&registry, harness_id);
-                let mut info = merge_live_session_info(
-                    info,
-                    meta,
-                    peon_last_inference.get(&id),
-                    resolved_harness,
-                    &saved_codex_session_ids,
-                );
-                info.has_openable_plan = resolve_has_openable_plan(
-                    meta.and_then(|meta| meta.plan_path.as_ref()),
-                    workspace.as_ref(),
-                    resolve,
-                );
-                info
-            })
-            .collect::<Vec<_>>();
+        let mut plans = HashMap::with_capacity(metadata_map.len() + remembered_sessions.len());
+        for (id, meta) in &metadata_map {
+            plans.insert(id.clone(), meta.plan_path.clone());
+        }
+        for meta in &remembered_sessions {
+            plans.insert(meta.id.clone(), meta.plan_path.clone());
+        }
+        let mut infos = Vec::with_capacity(live_sessions.len() + remembered_sessions.len());
+        for info in live_sessions {
+            let id = info.id.clone();
+            let meta = metadata_map.get(&id);
+            let harness_id = live_session_harness_id(&info, meta);
+            let resolved_harness = resolve_harness_or_generic_shell(&registry, harness_id);
+            let mut info = merge_live_session_info(
+                info,
+                meta,
+                peon_last_inference.get(&id),
+                resolved_harness,
+                &saved_codex_session_ids,
+            );
+            info.has_openable_plan = resolve_has_openable_plan(
+                meta.and_then(|meta| meta.plan_path.as_ref()),
+                workspace.as_ref(),
+                resolve,
+            );
+            infos.push(info);
+        }
 
-        for meta in remembered_sessions {
+        for meta in &remembered_sessions {
             if !live_ids.contains(&meta.id) {
                 infos.push(remembered_session_info(
-                    &meta,
+                    meta,
                     &registry,
                     workspace.as_ref(),
                     &saved_codex_session_ids,
@@ -1291,18 +1389,7 @@ impl SessionProjection {
             .unwrap()
             .as_ref()
             .map(|ws| ws.metadata.branch_documents.clone());
-        let captured: HashMap<_, _> = infos
-            .iter()
-            .map(|info| {
-                // Remembered rows already carry the location from the metadata
-                // snapshot. Fresh reads still validate it before publication.
-                let remembered = (!live_ids.contains(&info.id)).then_some(info);
-                (
-                    info.id.clone(),
-                    LocationInputs::capture_with_remembered(&self.state, &info.id, remembered),
-                )
-            })
-            .collect();
+        let captured = LocationInputs::capture_batch(&self.state, &infos, &live_ids);
         #[cfg(test)]
         COLD_BENCH_INITIAL_HOLD.with(|time| time.set(initial_hold.elapsed()));
         drop(_fence);
@@ -1478,13 +1565,14 @@ impl SessionProjection {
         defer_tokens: bool,
     ) -> Vec<(usize, crate::session_archive::DeferredActionToken)> {
         let use_snapshot = infos.len() > 1;
+        let now = std::time::SystemTime::now();
         let mut snapshot = None;
         let mut deferred = Vec::new();
         self.project_organization_with(infos, |store, index, info, closed, active, key| {
             let directory = use_snapshot
                 .then(|| snapshot.get_or_insert_with(|| store.snapshot_directory()) as &_);
             if defer_tokens {
-                let (projection, token) = store.project_with_deferred_token(
+                let (projection, token) = store.project_with_deferred_token_at(
                     &info.id,
                     &info.created_at,
                     closed,
@@ -1492,20 +1580,22 @@ impl SessionProjection {
                     key,
                     directory,
                     preparation.as_deref_mut(),
+                    now,
                 );
                 if let Some(token) = token {
                     deferred.push((index, token));
                 }
                 projection
             } else {
-                store.project_with_snapshot(
+                store.project_with_snapshot_at(
                     &info.id,
                     &info.created_at,
                     closed,
                     active,
-                    key,
+                    key.as_ref(),
                     directory,
                     preparation.as_deref_mut(),
+                    now,
                 )
             }
         });
@@ -1521,7 +1611,7 @@ impl SessionProjection {
             &SessionInfo,
             bool,
             bool,
-            &str,
+            std::borrow::Cow<'static, str>,
         ) -> crate::session_archive::OrganizationProjection,
     ) {
         // Snapshot runtime authority under the workspace, sessions and PID
@@ -1542,7 +1632,8 @@ impl SessionProjection {
                                 handle,
                                 pids.contains_key(&info.id),
                             );
-                        let key = crate::session_application::session_actions::runtime_key(handle);
+                        let key =
+                            crate::session_application::session_actions::runtime_key_cow(handle);
                         let active = !crate::session_application::session_actions::runtime_closed(
                             handle,
                             pids.contains_key(&info.id),
@@ -1558,7 +1649,7 @@ impl SessionProjection {
             for (index, (info, (closed, active, key, warning))) in
                 infos.iter_mut().zip(inputs).enumerate()
             {
-                info.organization = read(&store, index, info, closed, active, &key);
+                info.organization = read(&store, index, info, closed, active, key);
                 info.auto_archive_warning = if info.organization.session_state
                     == Some(crate::session_archive::SessionState::Active)
                     && !info.organization.favorited
@@ -2416,7 +2507,7 @@ fn read_live_metadata_map(
 fn collect_saved_codex_session_ids(
     live_sessions: &[SessionInfo],
     metadata_map: &HashMap<String, metadata::SessionMetadata>,
-    remembered_sessions: &[metadata::SessionMetadata],
+    remembered_sessions: &[Arc<metadata::SessionMetadata>],
     live_ids: &HashSet<String>,
 ) -> HashSet<String> {
     let mut codex_native_session_ids = live_sessions
@@ -2450,7 +2541,7 @@ fn collect_saved_codex_session_ids(
 fn collect_codex_resume_states(
     live_sessions: &[SessionInfo],
     metadata_map: &HashMap<String, metadata::SessionMetadata>,
-    remembered_sessions: &[metadata::SessionMetadata],
+    remembered_sessions: &[Arc<metadata::SessionMetadata>],
     live_ids: &HashSet<String>,
 ) -> HashMap<String, crate::harness::ResumeState> {
     let mut codex_resume_states = HashMap::new();
@@ -2550,18 +2641,19 @@ fn try_reuse_cached_session_file(
     id: &str,
     stat_before: Option<&std::fs::Metadata>,
     now: std::time::SystemTime,
-) -> Option<metadata::SessionMetadata> {
+) -> Option<Arc<metadata::SessionMetadata>> {
     let meta = stat_before.filter(|meta| SessionFileStamp::is_cache_eligible(meta, now))?;
     let stamp = SessionFileStamp::from_metadata(meta);
     let cached = cache.get(id).filter(|cached| cached.stamp == stamp)?;
+    let shared = Arc::clone(&cached.metadata);
     next_cache.insert(
         id.to_owned(),
         CachedSessionFile {
             stamp,
-            metadata: Arc::clone(&cached.metadata),
+            metadata: Arc::clone(&shared),
         },
     );
-    Some(cached.metadata.as_ref().clone())
+    Some(shared)
 }
 
 fn cache_session_file_if_stable(
@@ -2570,7 +2662,7 @@ fn cache_session_file_if_stable(
     id: &str,
     stat_before: Option<std::fs::Metadata>,
     now: std::time::SystemTime,
-    metadata: &metadata::SessionMetadata,
+    metadata: &Arc<metadata::SessionMetadata>,
 ) {
     let (Some(before), Ok(after)) = (stat_before, std::fs::symlink_metadata(path)) else {
         return;
@@ -2586,7 +2678,7 @@ fn cache_session_file_if_stable(
             id.to_owned(),
             CachedSessionFile {
                 stamp,
-                metadata: Arc::new(metadata.clone()),
+                metadata: Arc::clone(metadata),
             },
         );
     }
@@ -2599,7 +2691,7 @@ fn read_remembered_sessions(
     store: &metadata::MetadataStore,
     cache: &mut HashMap<String, CachedSessionFile>,
     mut prepared: Option<&mut cold_decode::PreparedHistory>,
-) -> io::Result<Vec<metadata::SessionMetadata>> {
+) -> io::Result<Vec<Arc<metadata::SessionMetadata>>> {
     let entries = match std::fs::read_dir(store.sessions_dir()) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -2609,7 +2701,7 @@ fn read_remembered_sessions(
         Err(error) => return Err(error),
     };
     let now = std::time::SystemTime::now();
-    let mut sessions = Vec::new();
+    let mut sessions = Vec::with_capacity(cache.len());
     let mut next_cache = HashMap::with_capacity(cache.len());
     for entry in entries {
         let entry = entry?;
@@ -2639,15 +2731,9 @@ fn read_remembered_sessions(
         let record = current?.ok_or_else(|| {
             io::Error::new(io::ErrorKind::NotFound, "listed session record disappeared")
         })?;
-        cache_session_file_if_stable(
-            &mut next_cache,
-            &path,
-            id,
-            stat_before,
-            now,
-            &record.metadata,
-        );
-        sessions.push(record.metadata);
+        let metadata = Arc::new(record.metadata);
+        cache_session_file_if_stable(&mut next_cache, &path, id, stat_before, now, &metadata);
+        sessions.push(metadata);
     }
     *cache = next_cache;
     sessions.sort_by(|a, b| a.created_at.cmp(&b.created_at));
@@ -3902,7 +3988,8 @@ mod tests {
         let original = cache[id].metadata.label.as_ptr();
         let mut result = super::read_remembered_sessions(store, &mut cache, None).unwrap();
         assert_eq!(cache[id].metadata.label.as_ptr(), original);
-        result[0].label = "Changed returned copy".into();
+        assert!(Arc::ptr_eq(&result[0], &cache[id].metadata));
+        Arc::make_mut(&mut result[0]).label = "Changed returned copy".into();
         assert_eq!(cache[id].metadata.label, "Original label");
 
         let invalid = store.sessions_dir().join("invalid.json");
@@ -6683,7 +6770,7 @@ mod tests {
                     state.session_pids.try_lock().is_ok(),
                     "PIDs locked during archive read"
                 );
-                store.project(&info.id, &info.created_at, closed, active, key)
+                store.project(&info.id, &info.created_at, closed, active, &key)
             },
         );
         assert!(infos[0].organization.session_action_token.is_some());
@@ -7468,5 +7555,120 @@ mod tests {
         );
 
         assert_eq!(info.attention, None);
+    }
+
+    #[test]
+    fn location_inputs_capture_batch_matches_per_row_capture_across_cases() {
+        let (dir, state, _rx) = input_fixture();
+        let ws_path = dir.path().display().to_string();
+        let live_id = "lag-test".to_string();
+        let vanished_live_id = "vanished-live".to_string();
+        let remembered_id = "remembered-batch".to_string();
+        let invalid_id = "../invalid".to_string();
+
+        {
+            let ws = state.workspace.lock().unwrap();
+            let metadata = &ws.as_ref().unwrap().metadata;
+            let mut vanished_meta = test_session_metadata(
+                vanished_live_id.clone(),
+                "Vanished",
+                ws_path.clone(),
+                "ended",
+                "2026-11-10T10:00:00Z",
+                "2026-11-10T10:05:00Z",
+            );
+            vanished_meta.cwd = format!("{ws_path}/vanished");
+            metadata.write_session(&vanished_meta);
+            let mut remembered_meta = test_session_metadata(
+                remembered_id.clone(),
+                "Remembered",
+                ws_path.clone(),
+                "ended",
+                "2026-11-10T10:00:00Z",
+                "2026-11-10T10:05:00Z",
+            );
+            remembered_meta.cwd = format!("{ws_path}/remembered");
+            metadata.write_session(&remembered_meta);
+        }
+        state
+            .peon
+            .reported_cwd
+            .write()
+            .unwrap()
+            .insert(live_id.clone(), format!("{ws_path}/reported"));
+        state
+            .session_pids
+            .lock()
+            .unwrap()
+            .insert(live_id.clone(), 4242);
+
+        let mut remembered_info = crate::test_support::test_session_info(
+            &remembered_id,
+            "Remembered",
+            format!("{ws_path}/from-info"),
+            "ended",
+            "2026-11-10T10:00:00Z",
+        );
+        remembered_info.worktree_binding = Some(crate::session_location::WorktreeBinding {
+            root: format!("{ws_path}/wt"),
+            common_dir: format!("{ws_path}/.git"),
+        });
+        let infos = vec![
+            crate::test_support::test_session_info(
+                &live_id,
+                "Live",
+                ws_path.clone(),
+                "running",
+                "now",
+            ),
+            crate::test_support::test_session_info(
+                &vanished_live_id,
+                "Vanished",
+                format!("{ws_path}/stale-live"),
+                "running",
+                "now",
+            ),
+            remembered_info,
+            crate::test_support::test_session_info(
+                &invalid_id,
+                "Invalid",
+                ws_path.clone(),
+                "ended",
+                "now",
+            ),
+        ];
+        let live_ids: std::collections::HashSet<String> =
+            [live_id.clone(), vanished_live_id.clone()]
+                .into_iter()
+                .collect();
+
+        let expected: std::collections::HashMap<_, _> = infos
+            .iter()
+            .map(|info| {
+                let remembered = (!live_ids.contains(&info.id)).then_some(info);
+                (
+                    info.id.clone(),
+                    super::LocationInputs::capture_with_remembered(&state, &info.id, remembered),
+                )
+            })
+            .collect();
+        let actual = super::LocationInputs::capture_batch(&state, &infos, &live_ids);
+        assert_eq!(actual, expected);
+        assert_eq!(
+            actual[&remembered_id].as_ref().unwrap().cwd,
+            format!("{ws_path}/from-info")
+        );
+        assert_eq!(
+            actual[&vanished_live_id].as_ref().unwrap().cwd,
+            format!("{ws_path}/vanished")
+        );
+        assert_eq!(actual[&live_id].as_ref().unwrap().pid, Some(4242));
+        assert_eq!(actual[&invalid_id], None);
+
+        // Absent workspace must return None for every row, matching subject_info.
+        *state.workspace.lock().unwrap() = None;
+        let absent = super::LocationInputs::capture_batch(&state, &infos, &live_ids);
+        assert_eq!(absent.len(), infos.len());
+        assert!(absent.values().all(Option::is_none));
     }
 }
