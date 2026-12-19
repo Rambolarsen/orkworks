@@ -83,8 +83,24 @@ function selectionMatchesRow(
   selection: PagedSessionsSnapshot["selection"],
   row: { id: string; createdAt: string },
 ): boolean {
-  if (!selection || selection.id !== row.id) return false;
+  if (selection?.id !== row.id) return false;
   return selection.createdAt === undefined || selection.createdAt === row.createdAt;
+}
+
+function matchingPendingFields(
+  snapshot: PagedSessionsSnapshot,
+  id: string,
+  createdAt: string,
+): { pendingAction?: PagedPendingAction; pendingResume?: PagedPendingResume } {
+  const pendingAction = snapshot.pendingActions[id];
+  const pendingResume = snapshot.pendingResumes[id];
+  const hasAction = pendingAction?.createdAt === createdAt;
+  const hasResume = pendingResume !== undefined
+    && (pendingResume.createdAt === undefined || pendingResume.createdAt === createdAt);
+  return {
+    ...(hasAction ? { pendingAction } : {}),
+    ...(hasResume ? { pendingResume } : {}),
+  };
 }
 
 function toRowItem(
@@ -92,18 +108,19 @@ function toRowItem(
   isLive: boolean,
   snapshot: PagedSessionsSnapshot,
 ): PagedSessionRowItem {
-  const pendingAction = snapshot.pendingActions[summary.id];
-  const pendingResume = snapshot.pendingResumes[summary.id];
   return {
     summary,
     isLive,
     isSelected: selectionMatchesRow(snapshot.selection, summary),
-    ...(pendingAction && pendingAction.createdAt === summary.createdAt ? { pendingAction } : {}),
-    ...(pendingResume && (pendingResume.createdAt === undefined || pendingResume.createdAt === summary.createdAt)
-      ? { pendingResume }
-      : {}),
+    ...matchingPendingFields(snapshot, summary.id, summary.createdAt),
     resumeAvailability: "unverified",
   };
+}
+
+function historyUnavailableHttpStatus(errorReason: PagedSessionsSnapshot["history"]["errorReason"]): number {
+  if (errorReason === "history_too_large") return 413;
+  if (errorReason === "invalid_history_query") return 400;
+  return 503;
 }
 
 function historyNoticeForSnapshot(snapshot: PagedSessionsSnapshot): PagedStorageNotice | null {
@@ -112,12 +129,10 @@ function historyNoticeForSnapshot(snapshot: PagedSessionsSnapshot): PagedStorage
     return classifyPagedStorageError({ status: 400, reasonCode: errorReason ?? "invalid_history_query" });
   }
   if (status === "unavailable") {
-    const httpStatus = errorReason === "history_too_large"
-      ? 413
-      : errorReason === "invalid_history_query"
-        ? 400
-        : 503;
-    return classifyPagedStorageError({ status: httpStatus, reasonCode: errorReason ?? "history_unavailable" });
+    return classifyPagedStorageError({
+      status: historyUnavailableHttpStatus(errorReason),
+      reasonCode: errorReason ?? "history_unavailable",
+    });
   }
   if (snapshot.source === "unavailable") {
     return classifyPagedStorageError({ status: 503, reasonCode: "history_unavailable" });
@@ -152,7 +167,7 @@ export function projectPagedSessionsList(snapshot: PagedSessionsSnapshot): Paged
     && snapshot.history.status === "ready"
     && visibleRows.length === 0;
   const canLoadOlder = includeHistory && snapshot.history.status === "ready" && snapshot.history.hasMore;
-  const canRetryHistory = includeHistory && historyNotice !== null && historyNotice.retryable;
+  const canRetryHistory = includeHistory && Boolean(historyNotice?.retryable);
 
   return {
     activeSummary: { totalLiveCount: snapshot.live.length },
@@ -200,11 +215,17 @@ function recordedFactsFromDetail(detail: SessionDetail): RecordedFacts {
   };
 }
 
+const RESOURCE_NOUNS: Readonly<Record<"worktree" | "plan" | "replay", string>> = {
+  worktree: "Worktree",
+  plan: "Plan",
+  replay: "Terminal replay",
+};
+
 function resourceStatus(
   kind: "worktree" | "plan" | "replay",
   availability: ResourceAvailability,
 ): ResourceStatusView {
-  const noun = kind === "worktree" ? "Worktree" : kind === "plan" ? "Plan" : "Terminal replay";
+  const noun = RESOURCE_NOUNS[kind];
   switch (availability) {
     case "available":
       return { availability, label: `${noun} available`, actionable: true };
@@ -282,6 +303,29 @@ function nativeResumeStatus(availability: ResourceAvailability): NativeResumeSta
   }
 }
 
+function detailUnavailableHttpStatus(errorReason: DetailErrorReason | undefined): number {
+  if (errorReason === "session_detail_too_large") return 413;
+  if (errorReason === "invalid_session_id") return 400;
+  return 503;
+}
+
+function unavailableDetailView(
+  selection: Extract<NonNullable<PagedSessionsSnapshot["selection"]>, { status: "unavailable" }>,
+): PagedSelectedDetailView {
+  const notice = classifyPagedStorageError({
+    status: detailUnavailableHttpStatus(selection.errorReason),
+    reasonCode: selection.errorReason ?? "session_detail_unavailable",
+  });
+  return {
+    id: selection.id,
+    ...(selection.createdAt !== undefined ? { createdAt: selection.createdAt } : {}),
+    status: "unavailable",
+    ...(selection.errorReason ? { errorReason: selection.errorReason } : {}),
+    notice,
+    canRetry: notice.retryable,
+  };
+}
+
 export function projectSelectedSessionDetail(snapshot: PagedSessionsSnapshot): PagedSelectedDetailView | null {
   const selection = snapshot.selection;
   if (!selection) return null;
@@ -293,23 +337,7 @@ export function projectSelectedSessionDetail(snapshot: PagedSessionsSnapshot): P
     };
   }
   if (selection.status === "unavailable") {
-    const httpStatus = selection.errorReason === "session_detail_too_large"
-      ? 413
-      : selection.errorReason === "invalid_session_id"
-        ? 400
-        : 503;
-    const notice = classifyPagedStorageError({
-      status: httpStatus,
-      reasonCode: selection.errorReason ?? "session_detail_unavailable",
-    });
-    return {
-      id: selection.id,
-      ...(selection.createdAt !== undefined ? { createdAt: selection.createdAt } : {}),
-      status: "unavailable",
-      ...(selection.errorReason ? { errorReason: selection.errorReason } : {}),
-      notice,
-      canRetry: notice.retryable,
-    };
+    return unavailableDetailView(selection);
   }
 
   const { detail } = selection;
@@ -320,8 +348,6 @@ export function projectSelectedSessionDetail(snapshot: PagedSessionsSnapshot): P
   const loadedInHistory = snapshot.history.rows.some(
     row => row.id === selection.id && row.createdAt === selection.createdAt,
   );
-  const pendingAction = snapshot.pendingActions[selection.id];
-  const pendingResume = snapshot.pendingResumes[selection.id];
 
   return {
     id: selection.id,
@@ -332,10 +358,7 @@ export function projectSelectedSessionDetail(snapshot: PagedSessionsSnapshot): P
     currentBranch,
     branchDrifted,
     isOffPage: !loadedInLive && !loadedInHistory,
-    ...(pendingAction && pendingAction.createdAt === selection.createdAt ? { pendingAction } : {}),
-    ...(pendingResume && (pendingResume.createdAt === undefined || pendingResume.createdAt === selection.createdAt)
-      ? { pendingResume }
-      : {}),
+    ...matchingPendingFields(snapshot, selection.id, selection.createdAt),
     resources: {
       worktree: resourceStatus("worktree", detail.availability.worktree),
       plan: resourceStatus("plan", detail.availability.plan),
@@ -355,7 +378,7 @@ export function resolveKeyboardNavigationTarget(
     return { id: rows[0].summary.id, createdAt: rows[0].summary.createdAt };
   }
   if (direction === "last") {
-    const last = rows[rows.length - 1].summary;
+    const last = rows.at(-1)!.summary;
     return { id: last.id, createdAt: last.createdAt };
   }
   const targetId = typeof currentSelection === "string" ? currentSelection : currentSelection?.id ?? null;
@@ -368,7 +391,7 @@ export function resolveKeyboardNavigationTarget(
       row.summary.id === targetId
       && (targetCreatedAt === undefined || row.summary.createdAt === targetCreatedAt));
   if (index === -1) {
-    const fallback = direction === "next" ? rows[0].summary : rows[rows.length - 1].summary;
+    const fallback = direction === "next" ? rows[0].summary : rows.at(-1)!.summary;
     return { id: fallback.id, createdAt: fallback.createdAt };
   }
   const targetIndex = direction === "next"
