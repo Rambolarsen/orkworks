@@ -1,9 +1,10 @@
 """Regression exercises for the proposed model only. No customer data or I/O."""
 from dataclasses import replace
 import unittest
+from unittest.mock import patch
 
 from erasure_model import (
-    Checkpoint, Hold, Item, Manifest, Scope, Session, Workspace,
+    Checkpoint, Decision, Hold, Item, Manifest, Scope, Session, Workspace,
 )
 
 
@@ -27,6 +28,90 @@ def finish(state):
             return state
         state = state.step()
     raise AssertionError("did not settle")
+
+
+class AdmissionTests(unittest.TestCase):
+    def test_decisions_for_both_deletion_triggers(self):
+        start = fixture()
+        for trigger, job in (("forget", start.forget(TARGET)),
+                             ("expiry", start.expire(TARGET, archived_days=30))):
+            with self.subTest(trigger=trigger):
+                self.assertEqual(job.job.trigger, trigger)
+                clean = finish(job)
+                current = clean.live
+                old = start.backup()
+                fork = finish(start.forget(TARGET)).live
+                conflicting_target = finish(start.forget(KEEPER)).live
+                foreign = replace(SCOPE, profile="other")
+                retired = replace(current.checkpoint, epoch=0)
+                mixed = Item("recommendation", (KEEPER, TARGET))
+                cases = [
+                    (current, Decision.CONTINUE),
+                    (old, Decision.REJECT),
+                    (replace(old, complete=False), Decision.REJECT),
+                    (replace(old, verified=False), Decision.ISOLATE),
+                    (replace(old, version=2), Decision.ISOLATE),
+                    (replace(old, checkpoint=Checkpoint(foreign)), Decision.ISOLATE),
+                    (replace(current, checkpoint=retired), Decision.REJECT),
+                    (replace(current, complete=False), Decision.ISOLATE),
+                    (replace(current, items=(mixed,), complete=False), Decision.REJECT),
+                    (fork, Decision.ISOLATE),
+                    (conflicting_target, Decision.REJECT),
+                    (finish(clean.forget(KEEPER)).live, Decision.ISOLATE),
+                ]
+                for candidate, expected in cases:
+                    with self.subTest(outcome=expected, candidate=candidate):
+                        live = clean
+                        installed = replace(clean, live=candidate)
+                        for _ in range(2):
+                            live = live.restart()
+                            installed = installed.restart()
+                            self.assertEqual(live.review(candidate), expected)
+                            self.assertEqual(installed.review(candidate), expected)
+                            self.assertEqual(live.open(), SURVIVORS)
+                            if expected is Decision.CONTINUE:
+                                self.assertIsNotNone(live.restore(candidate).fence)
+                                self.assertEqual(installed.open(), SURVIVORS)
+                            else:
+                                with self.assertRaises(Hold):
+                                    live.restore(candidate)
+                                with self.assertRaises(Hold):
+                                    installed.open()
+
+    def test_isolated_candidate_never_opens_destination(self):
+        clean = finish(fixture().forget(TARGET))
+        with patch.object(Workspace, "open") as normal_open:
+            for copy in (fixture().live, replace(clean.live, verified=False)):
+                with self.assertRaises(Hold):
+                    clean.restore(copy)
+            normal_open.assert_not_called()
+
+    def test_expiry_requires_eligibility(self):
+        start = fixture()
+        for days in (None, 29):
+            with self.assertRaises(Hold):
+                start.expire(TARGET, archived_days=days)
+        with self.assertRaises(Hold):
+            start.expire(TARGET, archived_days=50, threshold=0)
+        for field in ("active", "finalizing", "protected"):
+            guarded = replace(start, **{field: frozenset({TARGET})})
+            with self.assertRaises(Hold):
+                guarded.expire(TARGET, archived_days=30)
+
+    def test_authority_and_interruption_override_a_candidate(self):
+        start = fixture()
+        pending = start.expire(TARGET, archived_days=31).step()
+        clean = finish(pending)
+        restoring = clean.restore(clean.backup())
+        for state in (pending, pending.step(), restoring, restoring.step(),
+                      replace(clean, anchor=None), replace(clean, ledger=start.anchor),
+                      replace(clean, key_available=False), replace(clean, capacity=False)):
+            for _ in range(2):
+                state = state.restart()
+                for copy in (start.live, clean.live):
+                    self.assertEqual(state.review(copy), Decision.ISOLATE)
+                    with self.assertRaises(Hold):
+                        state.restore(copy)
 
 
 class RecoveryTests(unittest.TestCase):
@@ -101,9 +186,13 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(mixed.anchor.erased, set())
         self.assertEqual(mixed.open()[-1].refs, (KEEPER, TARGET))
 
-    def test_crash_and_retry_at_each_forget_boundary(self):
+    def test_crash_and_retry_at_each_erasure_boundary(self):
         start = fixture()
-        prepared = start.forget(TARGET)
+        for prepared in (start.forget(TARGET), start.expire(TARGET, archived_days=30)):
+            with self.subTest(trigger=prepared.job.trigger):
+                self.check_erasure(start, prepared)
+
+    def check_erasure(self, start, prepared):
         self.assert_held(prepared)
         self.assertEqual(prepared.restart().open(), ORIGINAL)
         self.assertEqual(prepared.live, start.live)
