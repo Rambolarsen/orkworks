@@ -20,7 +20,7 @@ jobs:
     name: PR review diagnostics
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: python3 scripts/pr-review-diagnostics_test.py
       - run: python3 scripts/pr-review-scope_test.py
       - run: bash scripts/pr-review-delta.test.sh
@@ -34,8 +34,8 @@ jobs:
         os: [ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.9'
       - run: python scripts/sonar_test.py
@@ -46,7 +46,7 @@ jobs:
     name: SDK controller fixture (windows-2022)
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Verify fixed runtime and registry ABI on isolated fixtures only
         shell: pwsh
         run: |
@@ -85,7 +85,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Test synthetic reader helpers
@@ -124,7 +124,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 6
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Test synthetic host isolation checks
@@ -139,7 +139,7 @@ jobs:
           "$python" -B scripts/qualification/claude_installer_derivative.test.py
           python3 -B scripts/qualification/claude_provisioning.test.py
           python3 -B scripts/qualification/claude_stopped_evidence.test.py
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         if: runner.os == 'Windows'
         with:
           node-version-file: .nvmrc
@@ -178,8 +178,8 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - name: Test native startup context formats and capability gates
@@ -263,7 +263,7 @@ jobs:
         shell: pwsh
         run: ./scripts/qualification/pair-sqlite-compile-evidence.test.ps1
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         if: runner.os == 'Windows'
         with:
           node-version-file: .nvmrc
@@ -280,8 +280,8 @@ jobs:
     name: Native session app (Windows)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
       - run: node --experimental-strip-types --test apps/desktop/tests/sessionAppOpener.test.ts
@@ -290,11 +290,11 @@ jobs:
     name: Documentation site
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
         with:
           version: 12.18.0
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           cache: pnpm
@@ -352,22 +352,22 @@ jobs:
     name: Documentation fixtures (Windows)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         env:
           GIT_CONFIG_COUNT: '1'
           GIT_CONFIG_KEY_0: core.autocrlf
           GIT_CONFIG_VALUE_0: 'true'
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           version: 12.18.0
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           cache: pnpm
           cache-dependency-path: docs/pnpm-lock.yaml
       - *offline-copilot-checks
       - *ahp-observation-check
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - run: pnpm install --frozen-lockfile
@@ -403,12 +403,12 @@ jobs:
       workspace_reporting_changed: ${{ steps.filter.outputs.workspace_reporting }}
       relevant_code_changed: ${{ steps.filter.outputs.desktop == 'true' || steps.filter.outputs.rust == 'true' || steps.filter.outputs.windows_ownership == 'true' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - id: filter
-        uses: dorny/paths-filter@v3
+        uses: dorny/paths-filter@v4
         with:
           filters: .github/ci-paths.yml
 
@@ -424,13 +424,13 @@ jobs:
     if: needs.changes.outputs.desktop_changed == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           version: "12.18.0"
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           cache: pnpm
@@ -466,13 +466,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           version: "12.18.0"
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           cache: pnpm
@@ -567,8 +567,8 @@ jobs:
     env:
       RUST_TEST_THREADS: 4
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
       - uses: dtolnay/rust-toolchain@stable
@@ -1016,7 +1016,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -1057,13 +1057,13 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           version: "12.18.0"
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           cache: pnpm
@@ -1113,7 +1113,7 @@ jobs:
         shell: bash
 
       - name: Upload packaged qualification receipt
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: packaged-privacy-qualification-${{ matrix.target }}-${{ matrix.arch }}
           path: ${{ runner.temp }}/packaged-privacy-qualification-${{ matrix.target }}-${{ matrix.arch }}.json
@@ -1133,7 +1133,7 @@ jobs:
 
       - name: Upload Brain lifecycle qualification receipt
         if: matrix.target == 'win' && needs.changes.outputs.windows_brain_lifecycle_changed == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: packaged-brain-lifecycle-win-x64
           path: ${{ runner.temp }}/packaged-brain-lifecycle-win-x64.json
@@ -1159,7 +1159,7 @@ jobs:
     name: Doc drift check
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
