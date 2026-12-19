@@ -1264,7 +1264,7 @@ fn spawn_prepared_peon_attempt(
             let Some(capture) = output_boundary.as_ref() else {
                 return;
             };
-            let active_work_hook = {
+            let session_flags = {
                 let sessions = post_context.state().sessions.lock().unwrap();
                 sessions.get(&id).and_then(|handle| {
                     (capture.is_current(
@@ -1272,10 +1272,18 @@ fn spawn_prepared_peon_attempt(
                         handle.runtime.min_peon_output_revision,
                         &handle.runtime.identity(),
                     ))
-                    .then_some(handle.active_work_hook || handle.runtime.terminal_status_active)
+                    .then_some((
+                        handle.active_work_hook || handle.runtime.terminal_status_active,
+                        handle
+                            .info
+                            .harness_id
+                            .as_deref()
+                            .or(handle.info.harness.as_deref())
+                            == Some("claude-code"),
+                    ))
                 })
             };
-            let Some(active_work_hook) = active_work_hook else {
+            let Some((active_work_hook, is_claude)) = session_flags else {
                 return;
             };
             if !post_context.is_current() {
@@ -1296,6 +1304,9 @@ fn spawn_prepared_peon_attempt(
             let mut accepted_observation = false;
             let mut inference = inference;
             if let Some(inf) = inference.as_mut() {
+                if is_claude {
+                    inf.discard_replayed_claude_prompt(&output_snapshot);
+                }
                 // Active-hook sessions are hook-authoritative for the working
                 // transition specifically: Peon may still persist summary/label/
                 // etc, but must not be the one to flip observed_status to working

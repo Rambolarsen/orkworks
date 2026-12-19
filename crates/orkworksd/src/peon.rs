@@ -1204,6 +1204,74 @@ pub struct PeonInference {
     pub workflow_observations: Vec<PeonWorkflowObservation>,
 }
 
+impl PeonInference {
+    /// Claude redraws earlier turns even after the input revision fence. Only
+    /// veto a new inferred wait when the question precedes a submitted turn
+    /// and Claude has already responded. Never clear an existing wait here.
+    pub(crate) fn discard_replayed_claude_prompt(&mut self, output: &[String]) {
+        if self.observed_status.as_deref() != Some("waiting_for_input") {
+            return;
+        }
+        let Some(question) = self.detected_question.as_deref() else {
+            return;
+        };
+        // Cursor movements replace spaces and Peon can omit details in the
+        // middle of a question, e.g. a long worktree name.
+        let compact = |s: &str| {
+            s.chars()
+                .filter(|c| !c.is_whitespace())
+                .collect::<String>()
+                .to_ascii_lowercase()
+        };
+        let question = compact(question);
+        let prefix: String = question.chars().take(24).collect();
+        if prefix.is_empty() || !question.ends_with('?') {
+            return;
+        }
+        let screen = strip_ansi(&output.join("\n"));
+        let Some((before_response, _)) = screen.rsplit_once('⏺') else {
+            return;
+        };
+        let Some((history, reply)) = before_response.rsplit_once('❯') else {
+            return;
+        };
+        let current = &screen[history.len()..];
+        let mentions_question = |text: &str| {
+            let text = compact(text);
+            if text.contains(&question) {
+                return true;
+            }
+            // Allow one omitted detail after a shared opening, while
+            // distinguishing questions with different PR numbers.
+            let expected = &question[prefix.len()..];
+            !expected.is_empty()
+                && text.split(&prefix).skip(1).any(|candidate| {
+                    let Some((rest, _)) = candidate.split_once('?') else {
+                        return false;
+                    };
+                    let common: usize = expected
+                        .chars()
+                        .zip(rest.chars())
+                        .take_while(|(a, b)| a == b)
+                        .map(|(c, _)| c.len_utf8())
+                        .sum();
+                    let suffix = &expected[common..expected.len() - 1];
+                    !suffix.is_empty()
+                        && !suffix.starts_with(|c: char| c.is_ascii_digit())
+                        && !rest[common..].starts_with(|c: char| c.is_ascii_digit())
+                        && rest[common..].ends_with(suffix)
+                })
+        };
+        if reply.trim().is_empty() || mentions_question(current) || !mentions_question(history) {
+            return;
+        }
+        self.observed_status = None;
+        self.needs_user_input = None;
+        self.detected_question = None;
+        self.suggested_options = None;
+    }
+}
+
 /// Best-effort per-candidate extraction: malformed candidates are dropped and
 /// the list is capped, so a quirk in the optional workflow-observation output
 /// never discards the core session-situation inference (issue #342).
@@ -2134,6 +2202,58 @@ mod tests {
             work_history_summary(&output, Some("Session is loading")),
             None
         );
+    }
+
+    #[test]
+    fn claude_replay_does_not_request_input_again() {
+        let output = [
+            "Do you want me to mergePR#42 and remove my\rfeature-42 worktree?".into(),
+            "❯ continue\r⏺Running checks\r❯ ".into(),
+        ];
+        let mut inf = parse_inference(r#"{"observedStatus":"waiting_for_input","needsUserInput":true,"detectedQuestion":"Do you want me to merge PR #42 and remove my worktree?","suggestedOptions":["Yes"],"confidence":0.99}"#).unwrap();
+        inf.discard_replayed_claude_prompt(&output);
+        assert!(inf.observed_status.is_none());
+        assert!(inf.detected_question.is_none());
+        assert!(inf.needs_user_input.is_none());
+        assert!(inf.suggested_options.is_none());
+    }
+
+    #[test]
+    fn claude_replay_preserves_fresh_or_unanswered_questions() {
+        for screen in [
+            "Merge now?\r❯ ",
+            "Merge now?\r❯ continue",
+            "Merge now?\r❯ continue\r⏺ Merge now?",
+            "Proceed?\r❯ continue\r⏺ Running",
+        ] {
+            let mut inf = parse_inference(r#"{"observedStatus":"waiting_for_input","detectedQuestion":"Merge now?","confidence":0.99}"#).unwrap();
+            inf.discard_replayed_claude_prompt(&[screen.into()]);
+            assert_eq!(
+                inf.observed_status.as_deref(),
+                Some("waiting_for_input"),
+                "{screen}"
+            );
+        }
+    }
+
+    #[test]
+    fn claude_replay_distinguishes_similar_questions() {
+        let output = ["Do you want me to squash-merge PR #42 and clean up?\r❯ yes\r⏺ Do you want me to squash-merge PR #43 and clean up? Do you want me to squash-merge PR #142 and clean up? Do you want me to squash-merge PR #420 and clean up?".into()];
+        for (number, expected) in [
+            (42, None),
+            (43, Some("waiting_for_input")),
+            (142, Some("waiting_for_input")),
+            (420, Some("waiting_for_input")),
+        ] {
+            let mut inf =
+                parse_inference(r#"{"observedStatus":"waiting_for_input","confidence":0.99}"#)
+                    .unwrap();
+            inf.detected_question = Some(format!(
+                "Do you want me to squash-merge PR #{number} and clean up?"
+            ));
+            inf.discard_replayed_claude_prompt(&output);
+            assert_eq!(inf.observed_status.as_deref(), expected);
+        }
     }
 
     #[test]
