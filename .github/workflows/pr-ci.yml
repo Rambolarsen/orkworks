@@ -529,6 +529,11 @@ jobs:
             harness::integrations::tests::codex_install_produces_byte_identical_content_regardless_of_which_machine_installed_it
             harness::integrations::tests::codex_install_reconciles_the_local_reporter_script_for_a_teammates_pulled_fragment
             harness::integrations::tests::codex_install_activates_alongside_pre_existing_tracked_apm_hook_groups
+            harness::integrations::tests::antigravity_installs_one_owned_definition_for_session_and_turn_events
+            harness::integrations::tests::antigravity_uninstall_removes_only_the_owned_definition
+            harness::integrations::tests::antigravity_reports_edited_commands_as_drift_and_repairs_them
+            harness::integrations::tests::antigravity_refuses_ambiguous_ownership_without_changing_the_file
+            harness::integrations::tests::antigravity_rejects_untracked_unignored_and_malformed_hook_files
             harness::integrations::tests::claude_integration_status_lists_plan_spec_reporting_in_coverage
             harness::integrations::tests::json_handler_conformance_matrix_preserves_unrelated_configuration
             harness::integrations::tests::codex_confirmation_claims_the_attention_hook_warning
