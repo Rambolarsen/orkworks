@@ -230,7 +230,7 @@ fn require_identity_part<T>(value: Option<T>, message: &'static str) -> io::Resu
 /// crashed sidecar cannot leave a stale PID marker blocking the next owner.
 pub(crate) struct WorkspaceLease {
     file: File,
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(windows)]
     cleanup_directory: Option<DirectoryIdentity>,
 }
 
@@ -267,7 +267,29 @@ impl WorkspaceLease {
         }
         Ok(())
     }
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    /// Cross-platform validation that `root` matches the exact directory and
+    /// `.sidecar.lock` identity owned by this lease.
+    pub(crate) fn validate_root_directory(&self, root: &Path) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            let dir = File::open(root)?;
+            self.validate_directory(&dir)
+        }
+        #[cfg(windows)]
+        {
+            self.pin_cleanup_lock(root).map(|_| ())
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = root;
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "workspace lease validation is unsupported on this platform",
+            ))
+        }
+    }
+
+    #[cfg(windows)]
     fn pin_cleanup_lock(&self, root: &Path) -> io::Result<File> {
         use std::os::windows::fs::OpenOptionsExt;
         use windows_sys::Win32::Storage::FileSystem::{
@@ -312,7 +334,7 @@ impl WorkspaceLease {
 
     pub(crate) fn acquire(global_dir: &std::path::Path) -> io::Result<Self> {
         std::fs::create_dir_all(global_dir)?;
-        #[cfg(all(windows, target_arch = "x86_64"))]
+        #[cfg(windows)]
         let captured = WorkspaceIdentity::resolve(global_dir).ok();
         let file = OpenOptions::new()
             .create(true)
@@ -333,7 +355,7 @@ impl WorkspaceLease {
         })?;
         Ok(Self {
             file,
-            #[cfg(all(windows, target_arch = "x86_64"))]
+            #[cfg(windows)]
             cleanup_directory: captured
                 .filter(|directory| directory.revalidate().is_ok())
                 .map(|directory| directory.directory_identity),
