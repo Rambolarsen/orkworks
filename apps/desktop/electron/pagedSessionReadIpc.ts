@@ -2,9 +2,109 @@ import type { BrowserWindow, IpcMain, IpcMainInvokeEvent } from "electron";
 import type { BackendLifecycleEvent } from "./backendLifecycleEvent.ts";
 import type { WorkspaceRuntime } from "./workspaceRuntime.ts";
 
+export const SESSION_READ_PROTOCOL_V1 = 1 as const;
 export const STAGED_SESSION_READ_PROTOCOL = 2 as const;
+export const SESSION_READ_PROTOCOL_HEADER = "x-orkworks-session-read-protocol";
+export const SESSION_READ_UPGRADE_HEADER_VALUE = "orkworks-session-read/2";
+export const SESSION_READ_UPGRADE_REQUIRED_REASON = "session_read_protocol_upgrade_required";
+export const SESSION_READ_PROTOCOL_MISMATCH_REASON = "session_read_protocol_mismatch";
+export const INVALID_SESSION_READ_PROTOCOL_REASON = "invalid_session_read_protocol";
 export const PAGED_SESSION_READ_GET_BINDING_CHANNEL = "paged-session-read:get-binding";
 export const PAGED_SESSION_READ_FENCE_CHANNEL = "orkworks:paged-session-read-fence";
+
+export type SessionReadClientCapability = "legacy-only" | "v2-only" | "v1-and-v2";
+
+export interface ProtocolUpgradeRequiredError {
+  kind: "upgrade-required";
+  reasonCode: typeof SESSION_READ_UPGRADE_REQUIRED_REASON;
+  requiredProtocol: typeof STAGED_SESSION_READ_PROTOCOL;
+  supportedProtocols: readonly number[];
+  upgradeHeader: string | null;
+}
+
+export interface ProtocolMismatchError {
+  kind: "protocol-mismatch";
+  reasonCode: typeof SESSION_READ_PROTOCOL_MISMATCH_REASON;
+  storageFormat: number;
+  supportedProtocols: readonly number[];
+}
+
+export type SessionReadProtocolRejection = ProtocolUpgradeRequiredError | ProtocolMismatchError;
+
+export function formatSessionReadCapabilityHeader(capability: SessionReadClientCapability): "1" | "2" | "1,2" {
+  switch (capability) {
+    case "legacy-only":
+      return "1";
+    case "v2-only":
+      return "2";
+    case "v1-and-v2":
+      return "1,2";
+  }
+}
+
+function isProtocolNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 255;
+}
+
+function parseSupportedProtocols(value: unknown): number[] | null {
+  if (!Array.isArray(value) || value.length === 0 || value.length > 16) return null;
+  const seen = new Set<number>();
+  const parsed: number[] = [];
+  for (const item of value) {
+    if (!isProtocolNumber(item) || seen.has(item)) return null;
+    seen.add(item);
+    parsed.push(item);
+  }
+  return parsed;
+}
+
+function sanitizeUpgradeHeader(value: string | null | undefined): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!isBoundedText(trimmed, 128)) return null;
+  return trimmed;
+}
+
+export function parseSessionReadProtocolRejection(
+  status: number,
+  body: unknown,
+  upgradeHeader?: string | null,
+): SessionReadProtocolRejection | null {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return null;
+  try {
+    const raw = body as Record<string, unknown>;
+    if (status === 426) {
+      if (!hasExactKeys(body, ["reasonCode", "requiredProtocol", "supportedProtocols"])) return null;
+      if (raw.reasonCode !== SESSION_READ_UPGRADE_REQUIRED_REASON) return null;
+      if (raw.requiredProtocol !== STAGED_SESSION_READ_PROTOCOL) return null;
+      const supportedProtocols = parseSupportedProtocols(raw.supportedProtocols);
+      if (!supportedProtocols || !supportedProtocols.includes(STAGED_SESSION_READ_PROTOCOL)) return null;
+      return {
+        kind: "upgrade-required",
+        reasonCode: SESSION_READ_UPGRADE_REQUIRED_REASON,
+        requiredProtocol: STAGED_SESSION_READ_PROTOCOL,
+        supportedProtocols,
+        upgradeHeader: sanitizeUpgradeHeader(upgradeHeader),
+      };
+    }
+    if (status === 409) {
+      if (!hasExactKeys(body, ["reasonCode", "storageFormat", "supportedProtocols"])) return null;
+      if (raw.reasonCode !== SESSION_READ_PROTOCOL_MISMATCH_REASON) return null;
+      if (!isProtocolNumber(raw.storageFormat)) return null;
+      const supportedProtocols = parseSupportedProtocols(raw.supportedProtocols);
+      if (!supportedProtocols) return null;
+      return {
+        kind: "protocol-mismatch",
+        reasonCode: SESSION_READ_PROTOCOL_MISMATCH_REASON,
+        storageFormat: raw.storageFormat,
+        supportedProtocols,
+      };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
 
 export type PagedSessionReadFenceReason =
   | "workspace-closing"

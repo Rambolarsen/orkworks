@@ -1,8 +1,9 @@
 import { backendFetch, openBackendSocket } from "./backendAccess.ts";
 import {
   createPagedSessionStream, decodeHistoryPage, decodeLiveResponse, HISTORY_BYTES, HISTORY_LIMIT,
-  historyErrorForStatus, LIVE_BYTES, readSessionJson, SESSION_READ_PROTOCOL, sessionReadErrorReason,
-  type HistoryErrorReason, type HistoryPage, type LiveSummary,
+  historyErrorForStatus, LIVE_BYTES, readSessionJson, readSessionProtocolRejection,
+  SESSION_READ_PROTOCOL, sessionReadErrorReason,
+  type HistoryErrorReason, type HistoryPage, type LiveSummary, type SessionReadProtocolRejection,
 } from "./pagedSessionWire.ts";
 import { browserScheduler, startAbortablePolling, type AbortablePoller, type PollScheduler } from "./sessionPolling.ts";
 
@@ -20,7 +21,8 @@ export type SessionReadEvent =
     historyError?: HistoryErrorReason;
     historyQueryKey?: string;
   }
-  | { source: "unavailable" };
+  | { source: "unavailable" }
+  | { source: "protocol-error"; error: SessionReadProtocolRejection };
 
 export interface SessionReadBinding {
   backendUrl: string;
@@ -87,6 +89,16 @@ export function startPagedSessionReads(options: PagedSessionReadOptions): { disp
     }
   }
 
+  function terminateProtocolError(error: SessionReadProtocolRejection): void {
+    if (disposed) return;
+    disposed = true;
+    scheduler.clear(retry);
+    retry = undefined;
+    stopFallback();
+    retireSocket();
+    options.onEvent({ source: "protocol-error", error });
+  }
+
   async function readFallback(signal: AbortSignal): Promise<void> {
     const init = { signal, redirect: "error" as const };
     function onAbort(): void {
@@ -95,10 +107,40 @@ export function startPagedSessionReads(options: PagedSessionReadOptions): { disp
     }
     signal.addEventListener("abort", onAbort, { once: true });
     try {
-      const live = decodeLiveResponse(await readSessionJson(await request(liveUrl, init), LIVE_BYTES));
+      const liveResponse = await request(liveUrl, init);
+      if (disposed || signal.aborted) {
+        void liveResponse.body?.cancel().catch(() => {});
+        return;
+      }
+      if (liveResponse.status === 426 || liveResponse.status === 409) {
+        const rejection = await readSessionProtocolRejection(liveResponse);
+        if (disposed || signal.aborted) return;
+        if (rejection) {
+          terminateProtocolError(rejection);
+          return;
+        }
+        options.onEvent({ source: "unavailable" });
+        return;
+      }
+      const live = decodeLiveResponse(await readSessionJson(liveResponse, LIVE_BYTES));
       if (disposed || signal.aborted) return;
       if (!options.historyQuery) {
-        const history = decodeHistoryPage(await readSessionJson(await request(historyUrl.href, init), HISTORY_BYTES));
+        const historyResponse = await request(historyUrl.href, init);
+        if (disposed || signal.aborted) {
+          void historyResponse.body?.cancel().catch(() => {});
+          return;
+        }
+        if (historyResponse.status === 426 || historyResponse.status === 409) {
+          const rejection = await readSessionProtocolRejection(historyResponse);
+          if (disposed || signal.aborted) return;
+          if (rejection) {
+            terminateProtocolError(rejection);
+            return;
+          }
+          options.onEvent({ source: "unavailable" });
+          return;
+        }
+        const history = decodeHistoryPage(await readSessionJson(historyResponse, HISTORY_BYTES));
         if (!disposed && !signal.aborted) options.onEvent({ source: "rest", live, history });
         return;
       }
@@ -112,6 +154,16 @@ export function startPagedSessionReads(options: PagedSessionReadOptions): { disp
       const response = await request(filteredUrl.href, init);
       if (disposed || signal.aborted) {
         void response.body?.cancel().catch(() => {});
+        return;
+      }
+      if (response.status === 426 || response.status === 409) {
+        const rejection = await readSessionProtocolRejection(response);
+        if (disposed || signal.aborted) return;
+        if (rejection) {
+          terminateProtocolError(rejection);
+          return;
+        }
+        options.onEvent({ source: "unavailable" });
         return;
       }
       if (response.status === 400 || response.status === 413 || response.status === 503) {

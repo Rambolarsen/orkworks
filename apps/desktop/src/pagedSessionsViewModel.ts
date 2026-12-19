@@ -3,6 +3,7 @@ import type {
 } from "./pagedSessionsController.ts";
 import {
   classifyPagedStorageError,
+  SESSION_READ_UPGRADE_REQUIRED_REASON,
   type DetailErrorReason, type LiveSummary, type PagedStorageNotice,
   type RecordedFacts, type ResourceAvailability, type SessionDetail, type SessionSummary,
 } from "./pagedSessionWire.ts";
@@ -123,7 +124,18 @@ function historyUnavailableHttpStatus(errorReason: PagedSessionsSnapshot["histor
   return 503;
 }
 
+function protocolNoticeForSnapshot(snapshot: PagedSessionsSnapshot): PagedStorageNotice {
+  const protocolError = snapshot.protocolError;
+  return classifyPagedStorageError({
+    status: protocolError?.kind === "protocol-mismatch" ? 409 : 426,
+    reasonCode: protocolError?.reasonCode ?? SESSION_READ_UPGRADE_REQUIRED_REASON,
+  });
+}
+
 function historyNoticeForSnapshot(snapshot: PagedSessionsSnapshot): PagedStorageNotice | null {
+  if (snapshot.source === "protocol-error") {
+    return protocolNoticeForSnapshot(snapshot);
+  }
   const { status, errorReason } = snapshot.history;
   if (status === "invalid-query") {
     return classifyPagedStorageError({ status: 400, reasonCode: errorReason ?? "invalid_history_query" });
@@ -154,7 +166,7 @@ export function projectPagedSessionsList(snapshot: PagedSessionsSnapshot): Paged
 
   const historyNotice = historyNoticeForSnapshot(snapshot);
   const isLoading = snapshot.source === "connecting" || snapshot.history.status === "loading";
-  const isReconnecting = snapshot.source !== "stream";
+  const isReconnecting = snapshot.source !== "stream" && snapshot.source !== "protocol-error";
   const isPartial = includeHistory && (
     snapshot.history.hasEarlier
     || snapshot.history.hasMore
@@ -164,9 +176,13 @@ export function projectPagedSessionsList(snapshot: PagedSessionsSnapshot): Paged
   // Never portray loading, invalid-query, or unavailable storage as empty history.
   const isEmpty = !isLoading
     && snapshot.source !== "unavailable"
+    && snapshot.source !== "protocol-error"
     && snapshot.history.status === "ready"
     && visibleRows.length === 0;
-  const canLoadOlder = includeHistory && snapshot.history.status === "ready" && snapshot.history.hasMore;
+  const canLoadOlder = includeHistory
+    && snapshot.source !== "protocol-error"
+    && snapshot.history.status === "ready"
+    && snapshot.history.hasMore;
   const canRetryHistory = includeHistory && Boolean(historyNotice?.retryable);
 
   return {
@@ -311,11 +327,14 @@ function detailUnavailableHttpStatus(errorReason: DetailErrorReason | undefined)
 
 function unavailableDetailView(
   selection: Extract<NonNullable<PagedSessionsSnapshot["selection"]>, { status: "unavailable" }>,
+  snapshot: PagedSessionsSnapshot,
 ): PagedSelectedDetailView {
-  const notice = classifyPagedStorageError({
-    status: detailUnavailableHttpStatus(selection.errorReason),
-    reasonCode: selection.errorReason ?? "session_detail_unavailable",
-  });
+  const notice = snapshot.source === "protocol-error"
+    ? protocolNoticeForSnapshot(snapshot)
+    : classifyPagedStorageError({
+      status: detailUnavailableHttpStatus(selection.errorReason),
+      reasonCode: selection.errorReason ?? "session_detail_unavailable",
+    });
   return {
     id: selection.id,
     ...(selection.createdAt !== undefined ? { createdAt: selection.createdAt } : {}),
@@ -337,7 +356,7 @@ export function projectSelectedSessionDetail(snapshot: PagedSessionsSnapshot): P
     };
   }
   if (selection.status === "unavailable") {
-    return unavailableDetailView(selection);
+    return unavailableDetailView(selection, snapshot);
   }
 
   const { detail } = selection;

@@ -461,3 +461,48 @@ test("keyboard navigation moves deterministically across visible rows without mu
   assert.deepEqual(resolveKeyboardNavigationTarget(view.visibleRows, "live-1", "last"), { id: "closed-2", createdAt: CREATED });
   assert.equal(resolveKeyboardNavigationTarget([], "live-1", "next"), null);
 });
+
+test("storage error classifier and list projection surface non-retryable 426 upgrade-required and 409 protocol-mismatch notices", () => {
+  const upgradeNotice = classifyPagedStorageError({
+    status: 426,
+    reasonCode: "session_read_protocol_upgrade_required",
+  });
+  assert.equal(upgradeNotice.category, "upgrade-required");
+  assert.equal(upgradeNotice.retryable, false);
+
+  const mismatchNotice = classifyPagedStorageError({
+    status: 409,
+    reasonCode: "session_read_protocol_mismatch",
+  });
+  assert.equal(mismatchNotice.category, "protocol-mismatch");
+  assert.equal(mismatchNotice.retryable, false);
+
+  // Generic 409 remains a retryable conflict.
+  const conflictNotice = classifyPagedStorageError({ status: 409, reasonCode: "conflict" });
+  assert.equal(conflictNotice.category, "conflict");
+  assert.equal(conflictNotice.retryable, true);
+
+  const view = projectPagedSessionsList(baseSnapshot({
+    source: "protocol-error",
+    protocolError: {
+      kind: "upgrade-required",
+      reasonCode: "session_read_protocol_upgrade_required",
+      requiredProtocol: 2,
+      supportedProtocols: [2],
+      upgradeHeader: "orkworks-session-read/2",
+    },
+    history: {
+      rows: [],
+      status: "unavailable",
+      hasEarlier: false,
+      hasMore: false,
+    },
+  }));
+  assert.equal(view.isReconnecting, false);
+  assert.equal(view.isLoading, false);
+  assert.equal(view.isEmpty, false);
+  assert.equal(view.canRetryHistory, false);
+  assert.equal(view.canLoadOlder, false);
+  assert.equal(view.historyNotice?.category, "upgrade-required");
+  assert.equal(view.historyNotice?.retryable, false);
+});

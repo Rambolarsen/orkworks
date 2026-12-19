@@ -6,9 +6,15 @@ import type { BackendLifecycleEvent, BackendLifecycleWorkspace } from "../electr
 import {
   canonicalizePagedSessionReadBinding,
   canonicalizePagedSessionReadIpcEvent,
+  formatSessionReadCapabilityHeader,
   installPagedSessionReadIpc,
   PAGED_SESSION_READ_FENCE_CHANNEL,
   PAGED_SESSION_READ_GET_BINDING_CHANNEL,
+  parseSessionReadProtocolRejection,
+  SESSION_READ_PROTOCOL_HEADER,
+  SESSION_READ_PROTOCOL_MISMATCH_REASON,
+  SESSION_READ_UPGRADE_HEADER_VALUE,
+  SESSION_READ_UPGRADE_REQUIRED_REASON,
   STAGED_SESSION_READ_PROTOCOL,
   subscribePagedSessionReadFence,
   type PagedSessionReadBindingSnapshot,
@@ -614,4 +620,160 @@ test("staged pagedSessionRead IPC stays gated closed in main.ts and narrow acros
   assert.match(preloadSource, /subscribePagedSessionReadFence/);
   assert.match(preloadSource, /canonicalizePagedSessionReadBinding/);
   assert.match(windowTypes, /pagedSessionRead\?:/);
+});
+
+test("Electron protocol negotiation header formatting and 426/409 rejection parsing fail closed", () => {
+  assert.equal(SESSION_READ_PROTOCOL_HEADER, "x-orkworks-session-read-protocol");
+  assert.equal(formatSessionReadCapabilityHeader("legacy-only"), "1");
+  assert.equal(formatSessionReadCapabilityHeader("v2-only"), "2");
+  assert.equal(formatSessionReadCapabilityHeader("v1-and-v2"), "1,2");
+
+  assert.deepEqual(
+    parseSessionReadProtocolRejection(
+      426,
+      {
+        reasonCode: SESSION_READ_UPGRADE_REQUIRED_REASON,
+        requiredProtocol: 2,
+        supportedProtocols: [2],
+      },
+      SESSION_READ_UPGRADE_HEADER_VALUE,
+    ),
+    {
+      kind: "upgrade-required",
+      reasonCode: SESSION_READ_UPGRADE_REQUIRED_REASON,
+      requiredProtocol: 2,
+      supportedProtocols: [2],
+      upgradeHeader: SESSION_READ_UPGRADE_HEADER_VALUE,
+    },
+  );
+
+  assert.deepEqual(
+    parseSessionReadProtocolRejection(
+      409,
+      {
+        reasonCode: SESSION_READ_PROTOCOL_MISMATCH_REASON,
+        storageFormat: 1,
+        supportedProtocols: [1],
+      },
+    ),
+    {
+      kind: "protocol-mismatch",
+      reasonCode: SESSION_READ_PROTOCOL_MISMATCH_REASON,
+      storageFormat: 1,
+      supportedProtocols: [1],
+    },
+  );
+
+  // Wrong status, extra keys, empty/duplicate/out-of-range protocol lists, and spoofed reasonCodes fail closed.
+  for (const [status, body, header] of [
+    [500, { reasonCode: SESSION_READ_UPGRADE_REQUIRED_REASON, requiredProtocol: 2, supportedProtocols: [2] }, null],
+    [426, { reasonCode: "protocol_upgrade_required", requiredProtocol: 2, supportedProtocols: [2] }, null],
+    [426, { reasonCode: SESSION_READ_UPGRADE_REQUIRED_REASON, requiredProtocol: 1, supportedProtocols: [1] }, null],
+    [426, { reasonCode: SESSION_READ_UPGRADE_REQUIRED_REASON, requiredProtocol: 2, supportedProtocols: [1] }, null],
+    [426, { reasonCode: SESSION_READ_UPGRADE_REQUIRED_REASON, requiredProtocol: 2, supportedProtocols: [2, 2] }, null],
+    [426, { reasonCode: SESSION_READ_UPGRADE_REQUIRED_REASON, requiredProtocol: 2, supportedProtocols: [2], extra: true }, null],
+    [409, { reasonCode: "conflict" }, null],
+    [409, { reasonCode: SESSION_READ_PROTOCOL_MISMATCH_REASON, storageFormat: 0, supportedProtocols: [1] }, null],
+    [409, { reasonCode: SESSION_READ_PROTOCOL_MISMATCH_REASON, storageFormat: 1, supportedProtocols: [] }, null],
+    [409, { reasonCode: SESSION_READ_PROTOCOL_MISMATCH_REASON, storageFormat: 1, supportedProtocols: [256] }, null],
+  ] as const) {
+    assert.equal(parseSessionReadProtocolRejection(status, body, header), null);
+  }
+
+  // Control characters in Upgrade header are dropped to null without failing valid 426 JSON.
+  assert.equal(
+    parseSessionReadProtocolRejection(
+      426,
+      {
+        reasonCode: SESSION_READ_UPGRADE_REQUIRED_REASON,
+        requiredProtocol: 2,
+        supportedProtocols: [2],
+      },
+      "orkworks-session-read/2\r\nX-Injected: 1",
+    )?.upgradeHeader,
+    null,
+  );
+});
+
+test("createFencedPagedSessionReader surfaces 426 protocol-error and recovers on a new ready binding", async () => {
+  let pushIpc: (event: PagedSessionReadIpcEvent) => void = () => {};
+  const bridge: PagedSessionReadBridge = {
+    onFenceEvent(callback) {
+      pushIpc = callback;
+      return () => {};
+    },
+  };
+  const sockets: Array<{ closed: boolean; onclose: (() => void) | null; onerror: (() => void) | null; onmessage: ((e: { data: string }) => void) | null; close(): void }> = [];
+  const reads: Array<{ url: string; resolve(response: Response): void }> = [];
+  const timers = new Map<number, () => void>();
+  let nextTimer = 0;
+  const received: Array<{ fenceToken: string; event: SessionReadEvent }> = [];
+
+  const reader = createFencedPagedSessionReader({
+    bridge,
+    onEvent(event, binding) {
+      received.push({ fenceToken: binding.fenceToken, event });
+    },
+    createSocket() {
+      const socket = { closed: false, onclose: null, onerror: null, onmessage: null, close() { this.closed = true; } };
+      sockets.push(socket);
+      return socket as unknown as WebSocket;
+    },
+    fetch(url) {
+      return new Promise<Response>((resolve) => {
+        reads.push({ url: String(url), resolve });
+      });
+    },
+    scheduler: {
+      set(callback) { const id = ++nextTimer; timers.set(id, callback); return id; },
+      clear(handle) { timers.delete(handle as number); },
+    },
+  });
+
+  const bindingA: PagedSessionReadBindingSnapshot = {
+    fenceToken: "fence-1-1-a",
+    generation: 1,
+    backendUrl: "http://127.0.0.1:4123",
+    workspaceIdentity: "/repo-a",
+    sessionReadProtocol: STAGED_SESSION_READ_PROTOCOL,
+  };
+  pushIpc({ kind: "ready", binding: bindingA });
+  sockets[0].onclose!();
+  reads[0].resolve(new Response(
+    JSON.stringify({
+      reasonCode: SESSION_READ_UPGRADE_REQUIRED_REASON,
+      requiredProtocol: 2,
+      supportedProtocols: [2],
+    }),
+    { status: 426, headers: { "Content-Type": "application/json", Upgrade: SESSION_READ_UPGRADE_HEADER_VALUE } },
+  ));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  assert.deepEqual(received.at(-1), {
+    fenceToken: "fence-1-1-a",
+    event: {
+      source: "protocol-error",
+      error: {
+        kind: "upgrade-required",
+        reasonCode: SESSION_READ_UPGRADE_REQUIRED_REASON,
+        requiredProtocol: 2,
+        supportedProtocols: [2],
+        upgradeHeader: SESSION_READ_UPGRADE_HEADER_VALUE,
+      },
+    },
+  });
+  assert.equal(timers.size, 0);
+
+  // Switching to a new workspace opening restores a fresh live subscription.
+  const bindingB: PagedSessionReadBindingSnapshot = {
+    fenceToken: "fence-2-2-b",
+    generation: 2,
+    backendUrl: "http://127.0.0.1:4124",
+    workspaceIdentity: "/repo-b",
+    sessionReadProtocol: STAGED_SESSION_READ_PROTOCOL,
+  };
+  pushIpc({ kind: "ready", binding: bindingB });
+  assert.equal(sockets.length, 2);
+  assert.deepEqual(reader.getActiveBinding(), bindingB);
+  reader.dispose();
 });

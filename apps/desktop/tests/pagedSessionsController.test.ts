@@ -1428,3 +1428,72 @@ test("detail read preserves typed detail error reasons and failed mutations reco
   assert.equal(f.latest().lastMutationError, null);
   controller.dispose();
 });
+
+test("controller enters terminal protocol-error state on 426 upgrade-required or 409 protocol-mismatch and stops further reads", async () => {
+  const f = harness();
+  const controller = f.start()!;
+  f.receive(0, {
+    version: 2, instance: "opening", reset: true, sequence: 0, history_changed: "7",
+    changed: [{ ...summary("live-1", "active"), lifecyclePhase: "active" }], removed: [],
+  });
+  assert.equal(f.reads[0].route, "/sessions/history?limit=50");
+  f.reads[0].settle(new Response(
+    JSON.stringify({
+      reasonCode: "session_read_protocol_upgrade_required",
+      requiredProtocol: 2,
+      supportedProtocols: [2],
+    }),
+    { status: 426, headers: { "Content-Type": "application/json", Upgrade: "orkworks-session-read/2" } },
+  ));
+  await settle();
+
+  const snap = f.latest();
+  assert.equal(snap.source, "protocol-error");
+  assert.deepEqual(snap.protocolError, {
+    kind: "upgrade-required",
+    reasonCode: "session_read_protocol_upgrade_required",
+    requiredProtocol: 2,
+    supportedProtocols: [2],
+    upgradeHeader: "orkworks-session-read/2",
+  });
+  assert.equal(snap.history.status, "unavailable");
+  assert.equal(controller.getActionPrecondition("live-1"), null);
+
+  // Subsequent refresh, query change, or selection must not issue new backend reads.
+  const readsBefore = f.reads.length;
+  await controller.refreshHistory();
+  await controller.setQuery({ state: "archived" });
+  await controller.selectSession({ id: "live-1", createdAt });
+  assert.equal(f.reads.length, readsBefore);
+  assert.equal(f.latest().source, "protocol-error");
+  controller.dispose();
+
+  // Also verify 409 protocol-mismatch on /sessions/:id detail triggers terminal protocol-error.
+  const f2 = harness();
+  const controller2 = f2.start()!;
+  f2.receive(0, {
+    version: 2, instance: "opening-2", reset: true, sequence: 0, history_changed: "1",
+    changed: [], removed: [],
+  });
+  f2.reads[0].settle(Response.json(page(["closed-1"], null, "1")));
+  await settle();
+
+  const sel = controller2.selectSession({ id: "closed-1", createdAt });
+  f2.reads[1].settle(Response.json(
+    {
+      reasonCode: "session_read_protocol_mismatch",
+      storageFormat: 1,
+      supportedProtocols: [1],
+    },
+    { status: 409 },
+  ));
+  await sel;
+  assert.equal(f2.latest().source, "protocol-error");
+  assert.deepEqual(f2.latest().protocolError, {
+    kind: "protocol-mismatch",
+    reasonCode: "session_read_protocol_mismatch",
+    storageFormat: 1,
+    supportedProtocols: [1],
+  });
+  controller2.dispose();
+});

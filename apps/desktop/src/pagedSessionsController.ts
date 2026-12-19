@@ -6,12 +6,13 @@ import {
   actionPreconditionFromDetail, actionPreconditionFromSummary, buildHistorySearchParams,
   classifyPagedStorageError, compareDecimal, decodeHistoryPage, decodeSessionDetail,
   DETAIL_BYTES, detailErrorForStatus, formatActionPreconditionToken, HISTORY_BYTES,
-  historyErrorForStatus, historyQueryKey, normalizeHistoryQuery, readSessionJson, sessionId,
-  sessionReadErrorReason, validateHistoryQuery,
+  historyErrorForStatus, historyQueryKey, normalizeHistoryQuery, parseSessionReadProtocolRejection,
+  readSessionJson, readSessionProtocolRejection, sessionId, sessionReadErrorReason,
+  validateHistoryQuery,
   type DetailErrorReason, type HistoryErrorReason, type HistoryPage, type LiveSummary,
   type PagedHistoryQuery, type PagedHistoryQueryInput, type PagedSessionAction,
   type PagedSessionActionPrecondition, type PagedStorageNotice, type SessionDetail,
-  type SessionSummary,
+  type SessionReadProtocolRejection, type SessionSummary,
 } from "./pagedSessionWire.ts";
 
 const MAX_HISTORY_ROWS = 200;
@@ -67,6 +68,7 @@ export interface PagedSessionResumeRequest {
 
 export interface PagedSessionsSnapshot {
   source: "connecting" | SessionReadEvent["source"];
+  protocolError?: SessionReadProtocolRejection;
   live: readonly LiveSummary[];
   query: PagedHistoryQuery;
   history: {
@@ -196,6 +198,7 @@ export function createPagedSessionsController(options: Options) {
   let currentQueryKey = historyQueryKey(query);
   let queryError = validateHistoryQuery(query);
   let source: PagedSessionsSnapshot["source"] = "connecting";
+  let protocolError: SessionReadProtocolRejection | undefined;
   let live: readonly LiveSummary[] = [];
   let historyStatus: PagedHistoryStatus = initialHistoryStatus(queryError, query.state);
   let historyErrorReason: HistoryErrorReason | undefined = queryError ?? undefined;
@@ -206,6 +209,7 @@ export function createPagedSessionsController(options: Options) {
   let selection: Selection | null = null;
   let historyRequest: AbortController | null = null;
   let detailRequest: AbortController | null = null;
+  let subscription: { dispose(): void } | null = null;
   const pendingActions = new Map<string, PagedPendingAction>();
   const pendingResumes = new Map<string, PagedPendingResume & { superseded: boolean }>();
   let lastMutationError: PagedMutationError | null = null;
@@ -223,7 +227,9 @@ export function createPagedSessionsController(options: Options) {
       ]),
     );
     options.onChange({
-      source, live, query, selection,
+      source,
+      ...(protocolError ? { protocolError } : {}),
+      live, query, selection,
       pendingActions: Object.fromEntries(pendingActions),
       pendingResumes: resumesSnapshot,
       lastMutationError,
@@ -233,7 +239,7 @@ export function createPagedSessionsController(options: Options) {
         ...(historyErrorReason ? { errorReason: historyErrorReason } : {}),
         generation: historyGeneration,
         hasEarlier: earlier,
-        hasMore: query.state !== "active" && queryError === null && windowCurrent
+        hasMore: source !== "protocol-error" && query.state !== "active" && queryError === null && windowCurrent
           && (historyPages.at(-1)?.hasMore ?? false),
       },
     });
@@ -242,6 +248,22 @@ export function createPagedSessionsController(options: Options) {
   function retireHistory(): void {
     historyRequest?.abort();
     historyRequest = null;
+  }
+
+  function enterProtocolError(error: SessionReadProtocolRejection): void {
+    if (disposed) return;
+    source = "protocol-error";
+    protocolError = error;
+    windowCurrent = false;
+    historyStatus = "unavailable";
+    historyErrorReason = undefined;
+    retireHistory();
+    detailRequest?.abort();
+    detailRequest = null;
+    const retiredSub = subscription;
+    subscription = null;
+    retiredSub?.dispose();
+    publish();
   }
 
   function olderGeneration(generation: string): boolean {
@@ -287,15 +309,31 @@ export function createPagedSessionsController(options: Options) {
   }
 
   function isHistoryReadBlocked(): boolean {
-    return disposed || historyRequest !== null || queryError !== null || query.state === "active";
+    return disposed || source === "protocol-error" || historyRequest !== null || queryError !== null || query.state === "active";
   }
 
-  async function handleHistoryConflict(response: Response, signal: AbortSignal, current: () => boolean): Promise<void> {
-    const reason = await sessionReadErrorReason(response);
+  async function handleHistoryProtocolOrConflict(
+    response: Response,
+    cursor: string | null,
+    signal: AbortSignal,
+    current: () => boolean,
+  ): Promise<void> {
+    const body = await readSessionJson(response, 1024, response.status);
     if (!current()) return;
     signal.throwIfAborted();
-    if (reason !== "history_changed") throw new Error("History read failed");
-    await refreshHistory();
+    const rejection = parseSessionReadProtocolRejection(response.status, body, response.headers.get("upgrade"));
+    if (rejection) {
+      enterProtocolError(rejection);
+      return;
+    }
+    const reason = body && typeof body === "object" && !Array.isArray(body)
+      ? (body as Record<string, unknown>).reasonCode
+      : undefined;
+    if (cursor !== null && response.status === 409 && reason === "history_changed") {
+      await refreshHistory();
+      return;
+    }
+    throw new Error("History read failed");
   }
 
   async function handleHistoryErrorStatus(
@@ -340,8 +378,8 @@ export function createPagedSessionsController(options: Options) {
     try {
       const response = await fetch(url.href, init);
       if (!current()) { discard(response); return; }
-      if (cursor !== null && response.status === 409) {
-        await handleHistoryConflict(response, init.signal, current);
+      if (response.status === 426 || response.status === 409) {
+        await handleHistoryProtocolOrConflict(response, cursor, init.signal, current);
         return;
       }
       if (isPagedErrorStatus(response.status)) {
@@ -366,7 +404,7 @@ export function createPagedSessionsController(options: Options) {
   }
 
   function refreshHistory(): Promise<void> {
-    if (disposed) return Promise.resolve();
+    if (disposed || source === "protocol-error") return Promise.resolve();
     retireHistory();
     historyPages = [];
     windowCurrent = false;
@@ -412,6 +450,11 @@ export function createPagedSessionsController(options: Options) {
     }
     if (source === "connecting") {
       historyStatus = "loading";
+      publish();
+      return Promise.resolve();
+    }
+    if (source === "protocol-error") {
+      historyStatus = "unavailable";
       publish();
       return Promise.resolve();
     }
@@ -512,7 +555,11 @@ export function createPagedSessionsController(options: Options) {
   }
 
   function accept(event: SessionReadEvent): void {
-    if (disposed) return;
+    if (disposed || source === "protocol-error") return;
+    if (event.source === "protocol-error") {
+      enterProtocolError(event.error);
+      return;
+    }
     const previous = source;
     source = event.source;
     if (event.source === "unavailable") {
@@ -560,6 +607,11 @@ export function createPagedSessionsController(options: Options) {
     if (disposed) return;
     detailRequest?.abort();
     detailRequest = null;
+    if (source === "protocol-error") {
+      selection = identity ? { ...identity, status: "unavailable" } : null;
+      publish();
+      return;
+    }
     if (!identity || !sessionId(identity.id)) {
       selection = identity ? { ...identity, status: "unavailable" } : null;
       publish();
@@ -577,6 +629,17 @@ export function createPagedSessionsController(options: Options) {
       const url = new URL(detailPath(target.id), origin);
       const response = await fetch(url.href, init);
       if (!current()) { discard(response); return; }
+      if (response.status === 426 || response.status === 409) {
+        const rejection = await readSessionProtocolRejection(response);
+        if (!current()) return;
+        init.signal.throwIfAborted();
+        if (rejection) {
+          selection = { ...target, status: "unavailable" };
+          enterProtocolError(rejection);
+          return;
+        }
+        throw new Error("Selected session read failed");
+      }
       if (response.status === 404) {
         await handleSelectNotFound(response, init.signal, target, current);
         return;
@@ -838,7 +901,7 @@ export function createPagedSessionsController(options: Options) {
     }
   }
 
-  const subscription = startPagedSessionReads({
+  subscription = startPagedSessionReads({
     ...options,
     onEvent: accept,
     historyQuery() {
