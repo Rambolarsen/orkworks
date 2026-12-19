@@ -222,3 +222,4 @@ Decision records and their original rationale and consequences.
 - [Bounded fresh-session rotation for orchestrator parents](0147-bounded-orchestrator-parent-rotation.md) — Proposed explicit UI-only orchestrator parent replacement, durable run-state handoff, cursor continuity, and permanent parent fencing for #3534.
 
 - [Retain a release floor per verified Codex permission](0148-verified-codex-grants.md) — Mixed authority documents and rollback protection for #3467.
+- [Show the matched Codex permission in Settings](0149-codex-permission-display.md) — Purpose-specific update coverage for #3467.

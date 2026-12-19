@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type {
   AuthorizationStatus,
+  CodexPolicy,
   PeonDisclosurePreview,
   PeonDisclosureReview,
   PrivacyAuthorityMutation,
@@ -199,17 +200,22 @@ type PermissionLineProps = Readonly<{
   busy: boolean;
   route: { provider: string; model: string } | null | undefined;
   status: AuthorizationStatus | undefined;
+  policy?: CodexPolicy;
   loading: boolean;
   recovery: boolean;
   label?: string;
 }>;
 
-function renderPermissionLine({ view, busy, route, status, loading, recovery, label }: PermissionLineProps) {
+function renderPermissionLine({ view, busy, route, status, policy, loading, recovery, label }: PermissionLineProps) {
   const blocked = recovery || view?.state !== "stored" || view.locallyDenied;
   const state = resolvePermissionLineState(busy, loading, blocked, status);
   return <div className="permission-line">
     <span>{label && <strong>{label} · </strong>}{route && <>{route.provider} / {route.model}</>}</span>
-    <strong role="status" data-state={state}>{permissionLabels[state]}</strong>
+    <strong role="status" data-state={state}>{permissionLabels[state]}
+      {state === "authorized" && policy && <span className="permission-policy">
+        {policy === "verified" ? "Verified Codex updates enabled" : "Current Codex path only"}
+      </span>}
+    </strong>
   </div>;
 }
 
@@ -260,7 +266,7 @@ function codexUpdateChoice(review: PeonDisclosureReview | TaskmasterDisclosureRe
       onChange={event => change(event.currentTarget.checked)} /> Trust verified Codex updates</label>
     <p>{review.verifiedCodexVersion
       ? `Verified OpenAI Codex ${review.verifiedCodexVersion}. This permission covers newer verified Homebrew releases for this workspace and purpose. OrkWorks periodically checks the signed list on GitHub while this permission is active. Revoke or replace all update permissions before downgrading OrkWorks. Older builds cannot read them.`
-      : "Keep this permission across verified OpenAI Codex upgrades. Checking this downloads the signed release list from GitHub and starts a fresh review. Leave unchecked to approve only the current executable path."}</p>
+      : "New reviews start unchecked. Select this to keep approval across verified OpenAI Codex upgrades. Checking this downloads the signed release list from GitHub and starts a fresh review. Confirming unchecked replaces any existing approval for this use with one for the current path only."}</p>
     {disabled && <p role="status">Preparing a new review…</p>}
   </div>;
 }
@@ -271,7 +277,7 @@ function renderPeonConsentFieldset({
 }: PeonConsentFieldsetProps) {
   return <fieldset aria-labelledby="peon-consent-review-heading">
     <legend id="peon-consent-review-heading">Peon · Automatic observation</legend>
-    {renderPermissionLine({ view, busy, route: preview, status: preview?.authorization, loading: previewBusy, recovery: settingsRecoveryRequired })}
+    {renderPermissionLine({ view, busy, route: preview, status: preview?.authorization, policy: preview?.codexPolicy, loading: previewBusy, recovery: settingsRecoveryRequired })}
     {previewError && <p role="status">{previewError}</p>}
     {review ? <>
       <p className="settings-section-copy">Check the workspace and data below. Approving authorizes Peon automatic observation for this workspace only until revoked or the route changes.</p>
@@ -328,11 +334,11 @@ function renderTaskmasterConsentFieldset({
       <button type="button" disabled={busy} onClick={onClearReview}>Cancel Taskmaster review</button>
     </> : <>
       {tmPreviewError && <p role="status">{tmPreviewError}</p>}
-      {renderPermissionLine({ view, busy, route: tmPreview?.manual, status: tmPreview?.manualAuthorization, loading: tmPreviewBusy, recovery: false, label: "On request" })}
+      {renderPermissionLine({ view, busy, route: tmPreview?.manual, status: tmPreview?.manualAuthorization, policy: tmPreview?.manualCodexPolicy, loading: tmPreviewBusy, recovery: false, label: "On request" })}
       {tmReviewError && <p role="alert">{tmReviewError}</p>}
       <button type="button" disabled={!canStartTaskmasterReview} onClick={() => onStartReview("taskmaster_manual")}>{tmReviewBusy ? "Preparing Taskmaster review…" : "Review Taskmaster explicit analysis"}</button>
       {tmPreview && !tmPreview.background ? <p>Automatic analysis is off.</p> :
-        renderPermissionLine({ view, busy, route: tmPreview?.background, status: tmPreview?.backgroundAuthorization, loading: tmPreviewBusy, recovery: false, label: "Automatic" })}
+        renderPermissionLine({ view, busy, route: tmPreview?.background, status: tmPreview?.backgroundAuthorization, policy: tmPreview?.backgroundCodexPolicy, loading: tmPreviewBusy, recovery: false, label: "Automatic" })}
       <button type="button" disabled={!canStartTaskmasterReview || (!!tmPreview && !tmPreview.background)} onClick={() => onStartReview("taskmaster_background")}>{tmReviewBusy ? "Preparing Taskmaster review…" : "Review Taskmaster automatic analysis"}</button>
     </>}
   </fieldset>;

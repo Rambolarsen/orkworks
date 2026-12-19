@@ -297,20 +297,21 @@ pub(super) fn preview(
     store: Option<&Store>,
     exact: &Binding,
     verify: impl FnOnce(&Store) -> Result<bool, Error>,
-) -> &'static str {
-    let Some(store) = store else {
-        return "unavailable";
+) -> (&'static str, Option<&'static str>) {
+    let Some(store) = store.filter(|store| !store.locally_denied()) else {
+        return ("unavailable", None);
     };
-    if store.locally_denied() {
-        return "unavailable";
-    }
     match store.wants_updates(exact) {
-        Ok(false) => super::preview_status(Some(store), exact),
+        Ok(false) => {
+            let status = super::preview_status(Some(store), exact);
+            let policy = (status == "authorized" && exact.provider == "codex").then_some("exact");
+            (status, policy)
+        }
         Ok(true) => match verify(store) {
-            Ok(true) => "authorized",
-            Ok(false) | Err(Error::Conflict) => "changed",
-            Err(_) => "unavailable",
+            Ok(true) => ("authorized", Some("verified")),
+            Ok(false) | Err(Error::Conflict) => ("changed", None),
+            Err(_) => ("unavailable", None),
         },
-        Err(_) => "unavailable",
+        Err(_) => ("unavailable", None),
     }
 }

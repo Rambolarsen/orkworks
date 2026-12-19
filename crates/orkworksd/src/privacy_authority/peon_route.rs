@@ -823,11 +823,14 @@ pub(crate) fn preview_peon(state: &AppState) -> Result<serde_json::Value, Error>
     let mut preview = serde_json::to_value(disclosure_view(&route, "preview-only"))
         .map_err(|_| Error::Invalid)?;
     let store = state.providers.privacy_authority();
-    preview["authorization"] =
+    let (status, policy) =
         super::codex_policy::preview(store.as_deref(), &route.binding()?, |store| {
             route.inspect_updates(state, store)
-        })
-        .into();
+        });
+    preview["authorization"] = status.into();
+    if let Some(policy) = policy {
+        preview["codexPolicy"] = policy.into();
+    }
     route.revalidate(state)?;
     Ok(preview)
 }

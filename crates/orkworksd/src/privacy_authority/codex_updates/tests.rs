@@ -327,6 +327,19 @@ fn route_admission_checks_observed_revisions_and_blocks_stale_publication() {
 }
 
 #[test]
+fn exact_codex_policy_requires_the_matching_workspace() {
+    let (_home, store, _, _) = fixture();
+    let mut exact = route(Purpose::Peon);
+    exact.disclosure_version = 1;
+    store.approve(None, exact.clone()).unwrap();
+    let preview =
+        |b: &Binding| super::super::codex_policy::preview(Some(&store), b, |_| unreachable!());
+    assert_eq!(preview(&exact), ("authorized", Some("exact")));
+    exact.workspace.directory_fingerprint = "e".repeat(64);
+    assert_eq!(preview(&exact), ("missing", None));
+}
+
+#[test]
 fn verified_previews_distinguish_outages_from_changed_routes() {
     let (_home, store, _, _) = fixture();
     let b = route(Purpose::Peon);
@@ -334,7 +347,8 @@ fn verified_previews_distinguish_outages_from_changed_routes() {
         .approve_codex(None, b.clone(), &release(3, 1))
         .unwrap();
     let preview = |result| super::super::codex_policy::preview(Some(&store), &b, |_| result);
-    assert_eq!(preview(Ok(false)), "changed");
-    assert_eq!(preview(Err(Error::Unavailable)), "unavailable");
-    assert_eq!(preview(Err(Error::Conflict)), "changed");
+    assert_eq!(preview(Ok(true)), ("authorized", Some("verified")));
+    assert_eq!(preview(Ok(false)), ("changed", None));
+    assert_eq!(preview(Err(Error::Unavailable)), ("unavailable", None));
+    assert_eq!(preview(Err(Error::Conflict)), ("changed", None));
 }

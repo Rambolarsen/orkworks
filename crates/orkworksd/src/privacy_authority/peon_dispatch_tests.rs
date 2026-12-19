@@ -2966,6 +2966,7 @@ fn verified_homebrew_review_for_peon() {
     let grant = route.policy.capture(&store, &binding).unwrap().unwrap();
     let preview = super::preview_peon(&state).unwrap();
     assert_eq!(preview["authorization"], "authorized");
+    assert_eq!(preview["codexPolicy"], "verified");
     let exact = super::peon_route::PreparedPeonRoute::capture(&state)
         .unwrap()
         .binding()

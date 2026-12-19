@@ -1070,6 +1070,14 @@ fn verified_homebrew_review_for_both_brain_purposes() {
         let revision = serde_json::from_value(review["expectedRevision"].clone()).unwrap();
         let token = serde_json::from_value(review["reviewToken"].clone()).unwrap();
         let snapshot = approve_taskmaster_review(state, purpose, revision, token).unwrap();
+        let preview = super::preview_taskmaster(state).unwrap();
+        let (active, other) = if purpose == Purpose::TaskmasterManual {
+            ("manualCodexPolicy", "backgroundCodexPolicy")
+        } else {
+            ("backgroundCodexPolicy", "manualCodexPolicy")
+        };
+        assert_eq!(preview[active], "verified");
+        assert!(preview.get(other).is_none());
         let receipt = prepare_brain_admission(state, &runtime, purpose)
             .unwrap()
             .unwrap();

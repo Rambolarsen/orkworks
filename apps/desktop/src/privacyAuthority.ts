@@ -40,10 +40,12 @@ export interface PeonDisclosureContextLimits {
   titleIncludesContextualRefinementFlag: true;
 }
 
+export type CodexPolicy = "verified" | "exact";
 export type AuthorizationStatus = "authorized" | "missing" | "changed" | "unavailable";
 
 export interface PeonDisclosurePreview {
   authorization?: AuthorizationStatus;
+  codexPolicy?: CodexPolicy;
   state: "preview-only";
   dispatchIntegration: "active";
   workspace: string;
@@ -129,6 +131,8 @@ export interface TaskmasterPurposeDisclosure {
 }
 
 export interface TaskmasterDisclosurePreview {
+  manualCodexPolicy?: CodexPolicy;
+  backgroundCodexPolicy?: CodexPolicy;
   manualAuthorization?: AuthorizationStatus;
   backgroundAuthorization?: AuthorizationStatus;
   state: "preview-only";
