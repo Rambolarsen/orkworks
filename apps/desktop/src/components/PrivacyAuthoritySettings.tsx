@@ -67,12 +67,12 @@ function peonReviewFailureMessage(err: unknown): string {
 function taskmasterPreviewFailureMessage(err: unknown): string {
   const detail = err instanceof Error ? err.message : "";
   if (detail.includes("(409)")) {
-    return "Taskmaster route changed while reading the preview. Refresh Taskmaster preview to inspect the current disclosure.";
+    return "Taskmaster route changed while reading the preview. Retry to inspect the current disclosure.";
   }
   if (detail.includes("(503)")) {
     return "No qualified Taskmaster route preview is available for the current workspace. Configure Codex, Claude Code, or a direct Ollama Taskmaster route without a proxy to preview what Taskmaster analysis would send.";
   }
-  return "Taskmaster disclosure preview is currently unavailable. Refresh Taskmaster preview to retry.";
+  return "Taskmaster permission check did not finish. This check only reads saved approvals.";
 }
 
 function taskmasterReviewFailureMessage(err: unknown): string {
@@ -307,6 +307,7 @@ type TaskmasterConsentFieldsetProps = Readonly<{
   tmPreview: TaskmasterDisclosurePreview | null;
   tmPreviewBusy: boolean;
   tmPreviewError: string | null;
+  onRetryPreview: () => void;
   tmReview: TaskmasterDisclosureReview | null;
   tmReviewBusy: boolean;
   tmReviewError: string | null;
@@ -318,7 +319,7 @@ type TaskmasterConsentFieldsetProps = Readonly<{
 
 function renderTaskmasterConsentFieldset({
   view, busy, tmPreview, tmPreviewBusy, tmPreviewError, tmReview, tmReviewBusy, tmReviewError,
-  canStartTaskmasterReview, onApprove, onClearReview, onStartReview,
+  canStartTaskmasterReview, onApprove, onClearReview, onStartReview, onRetryPreview,
 }: TaskmasterConsentFieldsetProps) {
   const isBackgroundReview = tmReview?.purpose === "taskmaster_background";
   return <fieldset aria-labelledby="taskmaster-consent-review-heading">
@@ -342,7 +343,10 @@ function renderTaskmasterConsentFieldset({
       </button>
       <button type="button" disabled={busy} onClick={onClearReview}>Cancel Taskmaster review</button>
     </> : <>
-      {tmPreviewError && <p role="status">{tmPreviewError}</p>}
+      {tmPreviewError && <>
+        <p role="status">{tmPreviewError}</p>
+        <button type="button" disabled={busy || tmPreviewBusy || tmReviewBusy} onClick={onRetryPreview}>Retry Taskmaster check</button>
+      </>}
       {renderPermissionLine({ view, busy, route: tmPreview?.manual, status: tmPreview?.manualAuthorization, policy: tmPreview?.manualCodexPolicy, loading: tmPreviewBusy, recovery: false, label: "On request" })}
       {tmReviewError && <p role="alert">{tmReviewError}</p>}
       <button type="button" disabled={!canStartTaskmasterReview} onClick={() => onStartReview("taskmaster_manual")}>{tmReviewBusy ? "Preparing Taskmaster review…" : "Review Taskmaster explicit analysis"}</button>
@@ -580,6 +584,7 @@ export default function PrivacyAuthoritySettings({ settingsRecoveryRequired = fa
       tmPreview,
       tmPreviewBusy,
       tmPreviewError,
+      onRetryPreview: () => void refreshTaskmasterPreview(),
       tmReview,
       tmReviewBusy,
       tmReviewError,

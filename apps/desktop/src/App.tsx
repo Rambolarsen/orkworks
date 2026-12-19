@@ -8,6 +8,7 @@ import WorkspaceHookNotice from "./components/WorkspaceHookNotice";
 import { useShellPreferences } from "./useShellPreferences";
 import NewSessionDialog from "./components/NewSessionDialog";
 import FixWithAiDialog from "./components/FixWithAiDialog";
+import PeonHealthNotice from "./components/PeonHealthNotice";
 import ProviderPermissionNotice from "./components/ProviderPermissionNotice";
 import SettingsModal from "./components/SettingsModal";
 import ModalBackdrop from "./components/ModalBackdrop";
@@ -998,6 +999,14 @@ function App() {
           activeHarnessIds={activeHarnessIds}
           settingsOpen={settingsOpen}
           onOpenSettings={() => void openSettings("tools")}
+        />
+      )}
+      {workspace && backendStatus === "connected" && sessionAdmissionEnabled && !isSwitchingWorkspace && sessionsSourceStatus === "ready" && (
+        <PeonHealthNotice
+          key={`peon-health-${shellNavigation.workspaceGeneration}`}
+          sessions={sessions}
+          settingsOpen={settingsOpen}
+          onReview={() => void openSettings("providers")}
         />
       )}
       {workspace && backendStatus === "connected" && sessionAdmissionEnabled && !isSwitchingWorkspace && !settingsOpen && (

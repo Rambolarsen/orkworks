@@ -828,3 +828,17 @@ test("Peon health keeps the applied provider visible when a preview fails", asyn
   assert.match(page, /No successful inference recorded/);
   assert.doesNotMatch(page, /1 failed/);
 });
+
+test("Taskmaster preview retry sits beside the error and only reads that preview", async t => {
+  const f = await fixture(t,stored,false,null,{}, {}, {error:Error("timeout PRIVATE")});
+  const panel = () => nodes(f.render()).find(n=>n.props["aria-labelledby"]==="taskmaster-consent-review-heading");
+  assert.match(text(panel()),/Retry Taskmaster check/);
+  assert.doesNotMatch(text(panel()),/PRIVATE/);
+  f.setTmPreview({...taskmasterPreview, manualAuthorization:"authorized"});
+  await f.click("Retry Taskmaster check");
+  assert.match(text(panel()),/Authorized/);
+  assert.doesNotMatch(text(panel()),/Retry Taskmaster check/);
+  assert.equal(f.tmPreviewCalls.length,2);
+  assert.equal(f.previewCalls.length,1);
+  assert.deepEqual(f.calls,[]);
+});

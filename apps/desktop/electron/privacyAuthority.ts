@@ -697,10 +697,11 @@ async function requestPeonDisclosureReview(context: PrivacyContext, fetcher: Sid
 async function requestTaskmasterDisclosure(context: PrivacyContext, fetcher: SidecarFetchImpl): Promise<TaskmasterDisclosurePreview> {
   current(context);
   assertAvailable(context, "Taskmaster disclosure unavailable");
+  // The sidecar verifies on-request and automatic permissions sequentially.
   const response = await fetcher(sidecarUrl(context.port, "settings/privacy/taskmaster-disclosure"), {
     method: "GET",
     headers: { "x-orkworks-open-plan-token": context.token, "x-orkworks-codex-policy": "1" },
-    redirect: "error", cache: "no-store", signal: AbortSignal.any([context.signal, AbortSignal.timeout(15_000)]),
+    redirect: "error", cache: "no-store", signal: AbortSignal.any([context.signal, AbortSignal.timeout(30_000)]),
   });
   const result = taskmasterDisclosure(await readJsonBody(response, context, "Taskmaster disclosure request failed", "Invalid Taskmaster disclosure response"));
   current(context);

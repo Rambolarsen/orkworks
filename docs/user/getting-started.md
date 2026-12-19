@@ -93,6 +93,16 @@ show sessions whose latest attempt is in progress, failed or blocked. Open
 the session’s details for Peon diagnostics. An idle session may have no
 recorded success yet. Opening Settings does not trigger an inference.
 
+In current source builds, **Check Peon health** appears in the workspace
+when OrkWorks sees two failed attempts for the same live session within
+ten minutes without an intervening success, or an attempt still running
+after two minutes. The notice clears on recovery. Idle time alone never
+triggers it. This notice stays in the app.
+
+Taskmaster checks its two permissions in sequence. If the preview fails,
+choose **Retry Taskmaster check** to read them again without approving
+or revoking either permission.
+
 On Apple silicon, current source builds offer **Trust verified Codex updates**
 during review for the built-in Homebrew Codex route. An authorized row
 shows **Verified Codex updates enabled** or **Current Codex path only**.

@@ -910,3 +910,18 @@ test("only authorized Codex previews can carry a saved policy", async () => {
     await assert.rejects(fixture({...tm,...invalid}).invoke("get-taskmaster-disclosure"), /Invalid Taskmaster/);
   }
 });
+
+test("Taskmaster preview allows two sequential checks while retaining sidecar cancellation", async t => {
+  const limits: number[] = [];
+  t.mock.method(AbortSignal, "timeout", (ms: number) => {
+    limits.push(ms);
+    return new AbortController().signal;
+  });
+  const tm = fixture(taskmasterPreview);
+  await tm.invoke("get-taskmaster-disclosure");
+  await fixture(peonPreview).invoke("get-peon-disclosure");
+  assert.deepEqual(limits,[30_000,15_000]);
+  tm.abort.abort();
+  assert.equal(tm.calls[0].init?.signal?.aborted,true);
+  assert.equal(tm.calls.length,1);
+});
