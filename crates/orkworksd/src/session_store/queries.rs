@@ -125,7 +125,7 @@ fn summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<Summary> {
         preview_truncated: row.get(13)?,
     })
 }
-fn tokens(conn: &Connection, text: &str) -> Result<Option<String>> {
+pub(super) fn tokens(conn: &Connection, text: &str) -> Result<Option<String>> {
     if text.len() > 256
         || text.chars().any(|c| {
             matches!(c, '"' | '*' | ':' | '(' | ')' | '^' | '{' | '}' | '+')
@@ -172,13 +172,23 @@ fn tokens(conn: &Connection, text: &str) -> Result<Option<String>> {
 pub(super) struct ReadBudget<'a>(&'a Connection);
 impl<'a> ReadBudget<'a> {
     pub(super) fn new(conn: &'a Connection) -> Self {
-        Self::with_clock(conn, std::time::Instant::now)
+        Self::with_deadline_and_clock(conn, Duration::from_millis(100), std::time::Instant::now)
+    }
+    pub(super) fn with_deadline(conn: &'a Connection, limit: Duration) -> Self {
+        Self::with_deadline_and_clock(conn, limit, std::time::Instant::now)
     }
     fn with_clock(
         conn: &'a Connection,
+        now: impl FnMut() -> std::time::Instant + Send + 'static,
+    ) -> Self {
+        Self::with_deadline_and_clock(conn, Duration::from_millis(100), now)
+    }
+    pub(super) fn with_deadline_and_clock(
+        conn: &'a Connection,
+        limit: Duration,
         mut now: impl FnMut() -> std::time::Instant + Send + 'static,
     ) -> Self {
-        let deadline = now() + Duration::from_millis(100);
+        let deadline = now() + limit;
         conn.progress_handler(1000, Some(move || now() >= deadline));
         Self(conn)
     }

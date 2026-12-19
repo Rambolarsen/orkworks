@@ -21,6 +21,7 @@ mod deletion_recovery;
 mod detail;
 mod org_parity;
 mod org_parity_protection;
+mod org_parity_qualification;
 mod org_parity_staging;
 mod queries;
 #[allow(unused_imports)] // Source-only recovery interface until qualified cutover.
@@ -570,7 +571,11 @@ fn merge_member(
         (_, _, new) => new,
     }
 }
-fn read_document(conn: &Connection, id: &str, deleted: bool) -> Result<Option<serde_json::Value>> {
+pub(super) fn read_document(
+    conn: &Connection,
+    id: &str,
+    deleted: bool,
+) -> Result<Option<serde_json::Value>> {
     let row: Option<(String, String, String)> = conn
         .query_row(
             "SELECT metadata,created_at,revision FROM sessions WHERE id=?1 AND deleted=?2",
