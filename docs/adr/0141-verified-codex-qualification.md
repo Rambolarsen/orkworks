@@ -34,7 +34,7 @@ the actual CLI parser without providing prompts, credentials or a repository.
 Fixture hashes establish evidence for those two packages only. They cannot
 authorize an arbitrary future update. Keep production grants exact until
 helper provenance and the live launch and publication gates are qualified.
-No release binary includes the fixture verifier or its pins.
+Only the shared verifier is compiled for source integration under [ADR 0148](0148-verified-codex-grants.md). Fixture pins and synthetic turns remain test-only.
 
 ## Reproduce on Apple silicon
 
@@ -56,7 +56,9 @@ Set `ORKWORKS_CODEX_RELEASE_FIXTURES` to the parent of `0.177.3/` and
 cargo test --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd privacy_authority::verified_codex -- --include-ignored
 ```
 
-Expect three passing tests. The native test copies the five pinned files
+The installed-package test added by [ADR 0148](0148-verified-codex-grants.md)
+also needs an eligible Homebrew install and the public catalog. To run
+only the archive fixture, filter to `two_native_releases`. The native test copies the five pinned files
 from each package, validates the product identities and checks exact CLI
 and execution server versions.
 

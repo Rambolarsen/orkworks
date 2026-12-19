@@ -146,11 +146,15 @@ impl TaskmasterAdmissionReceipt {
                     gate_error = Some(TaskmasterPrivacyBlockReason::ChangedRouteOrScope);
                     return;
                 }
-                match self
-                    .store
-                    .with_admission(&self.binding, self.expected_grant, || {
+                match self.route.policy.admit(
+                    &self.store,
+                    &self.binding,
+                    self.expected_grant,
+                    true,
+                    || {
                         spawn_result = Some(spawn());
-                    }) {
+                    },
+                ) {
                     Ok(Some(())) => {}
                     Ok(None) => {
                         gate_error = Some(classify_missing_grant(
@@ -216,11 +220,15 @@ impl TaskmasterAdmissionReceipt {
                 {
                     return Err(Error::Conflict);
                 }
-                match self
-                    .store
-                    .with_admission(&self.binding, self.expected_grant, || {
+                match self.route.policy.admit(
+                    &self.store,
+                    &self.binding,
+                    self.expected_grant,
+                    false,
+                    || {
                         publish_result = Some(publish());
-                    }) {
+                    },
+                ) {
                     Ok(Some(())) => Ok(()),
                     Ok(None) => Err(Error::Conflict),
                     Err(error) => Err(error),
@@ -270,7 +278,7 @@ pub(crate) fn inspect_brain_privacy_status(
     if !should_guard_taskmaster(state) {
         return None;
     }
-    match prepare_brain_admission(state, runtime, purpose) {
+    match prepare_brain_admission_inner(state, runtime, purpose, true) {
         Ok(_) => None,
         Err(reason) => Some(reason),
     }
@@ -283,6 +291,15 @@ pub(crate) fn prepare_brain_admission(
     state: &AppState,
     runtime: &TaskmasterRuntime,
     purpose: Purpose,
+) -> Result<Option<TaskmasterAdmissionReceipt>, TaskmasterPrivacyBlockReason> {
+    prepare_brain_admission_inner(state, runtime, purpose, false)
+}
+
+fn prepare_brain_admission_inner(
+    state: &AppState,
+    runtime: &TaskmasterRuntime,
+    purpose: Purpose,
+    inspect_only: bool,
 ) -> Result<Option<TaskmasterAdmissionReceipt>, TaskmasterPrivacyBlockReason> {
     if !should_guard_taskmaster(state) {
         return Ok(None);
@@ -311,7 +328,7 @@ pub(crate) fn prepare_brain_admission(
             }
         });
     }
-    let route =
+    let mut route =
         PreparedTaskmasterRoute::capture(state, runtime, purpose).map_err(|error| match error {
             Error::RecoveryRequired(_) => TaskmasterPrivacyBlockReason::RecoveryUnavailable,
             Error::Conflict | Error::Invalid => TaskmasterPrivacyBlockReason::ChangedRouteOrScope,
@@ -320,10 +337,28 @@ pub(crate) fn prepare_brain_admission(
     if !route.is_cli() {
         return Err(TaskmasterPrivacyBlockReason::ChangedRouteOrScope);
     }
-    let binding = route
-        .binding()
-        .map_err(|_| TaskmasterPrivacyBlockReason::ChangedRouteOrScope)?;
-    let expected_grant = match store.capture(&binding) {
+    let classify_error = |error| match error {
+        Error::RecoveryRequired(_) => TaskmasterPrivacyBlockReason::RecoveryUnavailable,
+        _ if store.locally_denied() => TaskmasterPrivacyBlockReason::Revoked,
+        Error::Conflict => TaskmasterPrivacyBlockReason::ChangedRouteOrScope,
+        _ => TaskmasterPrivacyBlockReason::AuthorityUnavailable,
+    };
+    if inspect_only {
+        let exact = route
+            .binding()
+            .map_err(|_| TaskmasterPrivacyBlockReason::ChangedRouteOrScope)?;
+        if store.wants_updates(&exact).map_err(classify_error)? {
+            return match route.inspect_updates(state, &store) {
+                Ok(true) if route.revalidate(state, runtime).is_ok() => Ok(None),
+                Ok(_) | Err(Error::Conflict) => {
+                    Err(TaskmasterPrivacyBlockReason::ChangedRouteOrScope)
+                }
+                Err(error) => Err(classify_error(error)),
+            };
+        }
+    }
+    let binding = route.saved_binding(state, &store).map_err(classify_error)?;
+    let expected_grant = match route.policy.capture(&store, &binding) {
         Ok(Some(revision)) => revision,
         Ok(None) => return Err(classify_missing_grant(&store, &binding, purpose)),
         Err(Error::RecoveryRequired(_)) => {

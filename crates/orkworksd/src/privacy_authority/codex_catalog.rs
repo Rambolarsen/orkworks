@@ -176,11 +176,13 @@ fn publish(dir: &Path, key: &VerifyingKey, bytes: &[u8], now: u64) -> Result<Cat
 
 /// Refresh on verified-update use only. Hold no storage lock over the network.
 /// A missing pin disables remote access, including on source-only builds.
-pub(super) async fn refresh(dir: &Path) -> Result<Catalog, ()> {
-    static REFRESH: tokio::sync::Mutex<Option<Instant>> = tokio::sync::Mutex::const_new(None);
+pub(super) async fn refresh(
+    dir: &Path,
+    refresh: &tokio::sync::Mutex<Option<Instant>>,
+) -> Result<Catalog, ()> {
     let key = VerifyingKey::from_public_key_der(&STANDARD.decode(PIN.trim()).map_err(|_| ())?)
         .map_err(|_| ())?;
-    let mut retry = REFRESH.lock().await;
+    let mut retry = refresh.lock().await;
     refresh_with(dir, &key, &mut retry, download()).await
 }
 

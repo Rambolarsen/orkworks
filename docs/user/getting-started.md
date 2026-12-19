@@ -87,6 +87,15 @@ disclosure for approval**, read what Peon can send, then choose **Confirm
 Peon approval** if you agree. **Authorized** means the permission matches
 the current setup. It does not confirm that a model request succeeded.
 
+On Apple silicon, current source builds offer **Trust verified Codex updates**
+during review for the built-in Homebrew Codex route. The box starts unchecked.
+Select it to check the release against a signed list from GitHub. Confirm the
+new review separately for Peon, Taskmaster on request and automatic Taskmaster
+as needed. Existing approvals remain tied to the exact path. A changed model,
+a downgrade or an unverified build still needs review. Before downgrading
+OrkWorks, revoke each update permission or review it with the box unchecked.
+Older builds cannot read a permission file containing update grants.
+
 If a coding tool update changes the executable path, choose **Review
 permissions** in the workspace notice and review the affected uses again.
 You can approve Peon independently of Taskmaster. There is no need to revoke

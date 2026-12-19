@@ -1,6 +1,7 @@
 // Independently defined renderer contract; Electron owns transport and credentials.
 export type PrivacyRevision = number[];
 export interface PrivacyGrantView {
+  verifiedCodexVersion?: string;
   grantRevision: PrivacyRevision;
   workspace: string;
   purpose: "peon" | "taskmaster_manual" | "taskmaster_background";
@@ -59,6 +60,8 @@ export interface PeonDisclosurePreview {
 }
 
 export interface PeonDisclosureReview {
+  verifiedCodexVersion?: string;
+  canTrustCodexUpdates?: true;
   state: "review-ready";
   dispatchIntegration: "active";
   workspace: string;
@@ -136,6 +139,8 @@ export interface TaskmasterDisclosurePreview {
 }
 
 export interface TaskmasterDisclosureReview extends TaskmasterPurposeDisclosure {
+  verifiedCodexVersion?: string;
+  canTrustCodexUpdates?: true;
   state: "review-ready";
   dispatchIntegration: "active";
   workspace: string;

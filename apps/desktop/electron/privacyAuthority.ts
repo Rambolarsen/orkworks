@@ -4,6 +4,7 @@ import { sidecarUrl, type SidecarFetchImpl } from "./sidecarClient.ts";
 export type PrivacyRevision = number[];
 export type ExecutionLocation = "local" | "external" | "unknown";
 export interface PrivacyGrantView {
+  verifiedCodexVersion?: string;
   grantRevision: PrivacyRevision;
   workspace: string;
   purpose: "peon" | "taskmaster_manual" | "taskmaster_background";
@@ -89,6 +90,8 @@ export interface TaskmasterDisclosurePreview {
 }
 
 export interface TaskmasterDisclosureReview extends TaskmasterPurposeDisclosure {
+  verifiedCodexVersion?: string;
+  canTrustCodexUpdates?: true;
   state: "review-ready";
   dispatchIntegration: "active";
   workspace: string;
@@ -129,6 +132,8 @@ export interface PeonDisclosurePreview {
 }
 
 export interface PeonDisclosureReview {
+  verifiedCodexVersion?: string;
+  canTrustCodexUpdates?: true;
   state: "review-ready";
   dispatchIntegration: "active";
   workspace: string;
@@ -215,6 +220,22 @@ function endpoint(value: unknown): value is string | null {
     return ["http:", "https:"].includes(url.protocol) && !url.username && !url.password && url.pathname === "/" && !url.search && !url.hash;
   } catch { return false; }
 }
+function codexPolicy(raw: Record<string, unknown>, requested?: boolean) {
+  const version = raw.verifiedCodexVersion;
+  const offered = raw.canTrustCodexUpdates;
+  if (requested !== undefined && requested !== (version !== undefined)) invalidResponse();
+  if (version === undefined && offered === undefined) return {};
+  if (raw.provider !== "codex" || raw.endpoint !== null || raw.execution !== "unknown") invalidResponse();
+  if (offered !== undefined) {
+    if (requested !== false || offered !== true || version !== undefined) invalidResponse();
+    return { canTrustCodexUpdates: true as const };
+  }
+  if (raw.disclosureVersion !== (raw.purpose === "peon" ? 2 : 3)
+    || typeof version !== "string" || version.length > 32 || version.split(".").length !== 3
+    || version.split(".").some(part => !/^(0|[1-9][0-9]*)$/.test(part) || Number(part) > 0xffffffff)) invalidResponse();
+  return { verifiedCodexVersion: version };
+}
+
 function grant(raw: unknown): PrivacyGrantView {
   if (!record(raw) || !revision(raw.grantRevision) || !text(raw.workspace, 4096)
     || !oneOf(raw.purpose, ["peon", "taskmaster_manual", "taskmaster_background"] as const)
@@ -225,7 +246,7 @@ function grant(raw: unknown): PrivacyGrantView {
     || typeof raw.disclosureVersion !== "number" || !Number.isInteger(raw.disclosureVersion) || raw.disclosureVersion < 1 || raw.disclosureVersion > 0xffffffff) invalidResponse();
   if ((raw.provider === "ollama" && raw.endpoint === null)
     || (raw.purpose === "peon" ? raw.context !== "peon_terminal" || raw.exclusions.length !== 0 : raw.context === "peon_terminal")) invalidResponse();
-  return { grantRevision: raw.grantRevision, workspace: raw.workspace, purpose: raw.purpose,
+  return { ...codexPolicy(raw), grantRevision: raw.grantRevision, workspace: raw.workspace, purpose: raw.purpose,
     provider: raw.provider, model: raw.model, endpoint: raw.endpoint, execution: raw.execution,
     context: raw.context, exclusions: raw.exclusions, disclosureVersion: raw.disclosureVersion };
 }
@@ -325,13 +346,14 @@ function authorizationStatus(value: unknown, message: string): AuthorizationStat
   return value;
 }
 
-function peonDisclosureReview(raw: unknown): PeonDisclosureReview {
+function peonDisclosureReview(raw: unknown, updates: boolean): PeonDisclosureReview {
   const base = peonDisclosureFields(raw, "review-ready", "Invalid Peon disclosure review response");
   if (!record(raw) || !expectedRevision(raw.expectedRevision) || !bytes(raw.reviewToken, 32)) {
     invalidResponse("Invalid Peon disclosure review response");
   }
   return {
     ...base,
+    ...codexPolicy(raw, updates),
     expectedRevision: raw.expectedRevision && [...raw.expectedRevision],
     reviewToken: [...raw.reviewToken],
   };
@@ -549,10 +571,10 @@ function taskmasterDisclosure(raw: unknown): TaskmasterDisclosurePreview {
   };
 }
 
-function taskmasterDisclosureReview(raw: unknown, expectedPurpose: TaskmasterReviewPurpose): TaskmasterDisclosureReview {
+function taskmasterDisclosureReview(raw: unknown, expectedPurpose: TaskmasterReviewPurpose, updates: boolean): TaskmasterDisclosureReview {
   const invalidMessage = "Invalid Taskmaster disclosure review response";
   if (!record(raw)
-    || !exactKeys(raw, ["state", "dispatchIntegration", "workspace", ...TASKMASTER_PURPOSE_KEYS, "expectedRevision", "reviewToken"])
+    || !exactKeys(raw, ["state", "dispatchIntegration", "workspace", ...TASKMASTER_PURPOSE_KEYS, "expectedRevision", "reviewToken", ...["canTrustCodexUpdates","verifiedCodexVersion"].filter(key => Object.hasOwn(raw,key))])
     || raw.state !== "review-ready"
     || raw.dispatchIntegration !== "active"
     || !text(raw.workspace, 4096)
@@ -564,6 +586,7 @@ function taskmasterDisclosureReview(raw: unknown, expectedPurpose: TaskmasterRev
     dispatchIntegration: raw.dispatchIntegration,
     workspace: raw.workspace,
     ...disclosure,
+    ...codexPolicy(raw, updates),
     expectedRevision: raw.expectedRevision && [...raw.expectedRevision],
     reviewToken: [...raw.reviewToken],
   };
@@ -638,16 +661,16 @@ async function requestPeonDisclosure(context: PrivacyContext, fetcher: SidecarFe
   current(context);
   return result;
 }
-async function requestPeonDisclosureReview(context: PrivacyContext, fetcher: SidecarFetchImpl): Promise<PeonDisclosureReview> {
+async function requestPeonDisclosureReview(context: PrivacyContext, fetcher: SidecarFetchImpl, updates: boolean): Promise<PeonDisclosureReview> {
   current(context);
   assertAvailable(context, "Peon disclosure review unavailable");
   const response = await fetcher(sidecarUrl(context.port, "settings/privacy/peon-disclosure/review"), {
     method: "POST",
     headers: { "x-orkworks-open-plan-token": context.token, "Content-Type": "application/json" },
-    body: "{}",
+    body: updates ? JSON.stringify({ trustVerifiedCodexUpdates: true }) : "{}",
     redirect: "error", cache: "no-store", signal: AbortSignal.any([context.signal, AbortSignal.timeout(15_000)]),
   });
-  const result = peonDisclosureReview(await readJsonBody(response, context, "Peon disclosure review request failed", "Invalid Peon disclosure review response"));
+  const result = peonDisclosureReview(await readJsonBody(response, context, "Peon disclosure review request failed", "Invalid Peon disclosure review response"), updates);
   current(context);
   return result;
 }
@@ -667,18 +690,19 @@ async function requestTaskmasterDisclosureReview(
   context: PrivacyContext,
   purpose: TaskmasterReviewPurpose,
   fetcher: SidecarFetchImpl,
+  updates: boolean,
 ): Promise<TaskmasterDisclosureReview> {
   current(context);
   assertAvailable(context, "Taskmaster disclosure review unavailable");
   const response = await fetcher(sidecarUrl(context.port, "settings/privacy/taskmaster-disclosure/review"), {
     method: "POST",
     headers: { "x-orkworks-open-plan-token": context.token, "Content-Type": "application/json" },
-    body: JSON.stringify({ purpose }),
+    body: JSON.stringify({ purpose, ...(updates && { trustVerifiedCodexUpdates: true }) }),
     redirect: "error", cache: "no-store", signal: AbortSignal.any([context.signal, AbortSignal.timeout(15_000)]),
   });
   const result = taskmasterDisclosureReview(
     await readJsonBody(response, context, "Taskmaster disclosure review request failed", "Invalid Taskmaster disclosure review response"),
-    purpose,
+    purpose, updates,
   );
   current(context);
   return result;
@@ -698,15 +722,15 @@ export function installPrivacyAuthorityIpc(deps: PrivacyAuthorityIpcDependencies
   const fetcher = deps.fetcher ?? fetch;
   deps.handle("get-privacy-authority", async () => deps.withReady(context => request(context, undefined, fetcher)));
   deps.handle("get-peon-disclosure", async () => deps.withReady(context => requestPeonDisclosure(context, fetcher)));
-  deps.handle("prepare-peon-disclosure-review", async () =>
+  deps.handle("prepare-peon-disclosure-review", async (_event, updates) =>
     deps.withReady(context => deps.enqueueSettingsWrite(async () => {
       deps.assertPeonSettingsRestored();
-      return requestPeonDisclosureReview(context, fetcher);
+      return requestPeonDisclosureReview(context, fetcher, updates === true);
     })));
   deps.handle("get-taskmaster-disclosure", async () => deps.withReady(context => requestTaskmasterDisclosure(context, fetcher)));
-  deps.handle("prepare-taskmaster-disclosure-review", async (_event, rawPurpose) => {
+  deps.handle("prepare-taskmaster-disclosure-review", async (_event, rawPurpose, updates) => {
     const purpose = taskmasterReviewPurpose(rawPurpose);
-    return deps.withReady(context => deps.enqueueSettingsWrite(() => requestTaskmasterDisclosureReview(context, purpose, fetcher)));
+    return deps.withReady(context => deps.enqueueSettingsWrite(() => requestTaskmasterDisclosureReview(context, purpose, fetcher, updates === true)));
   });
   deps.handle("mutate-privacy-authority", async (_event, raw) => {
     const payload = mutation(raw);

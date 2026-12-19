@@ -1050,3 +1050,48 @@ async fn native_spawn_witness_retirement_before_admission_refuses_launch() {
 async fn native_spawn_witness_retirement_releases_custody_before_child_handoff() {
     witness_native_spawn_boundary(NativeSpawnBoundary::RetireAfterSpawn).await;
 }
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+#[ignore = "requires supported Homebrew Codex and public signed list, never starts a turn"]
+fn verified_homebrew_review_for_both_brain_purposes() {
+    let fixture = BrainPrivacyFixture::new("codex", "gpt-5.4", Some("medium"), true);
+    let state = &fixture.state;
+    state
+        .brain_analysis
+        .set_test_executable("codex", "/opt/homebrew/bin/codex".into());
+    let runtime = TaskmasterRuntime::open_fixture(fixture.runtime_root.clone());
+    for purpose in [Purpose::TaskmasterManual, Purpose::TaskmasterBackground] {
+        let exact = prepare_taskmaster_review(state, purpose).unwrap();
+        assert_eq!(exact["canTrustCodexUpdates"], true);
+        let review = super::review_taskmaster_policy(state, purpose, true).unwrap();
+        assert!(review["verifiedCodexVersion"].is_string());
+        assert_eq!(review["disclosureVersion"], 3);
+        let revision = serde_json::from_value(review["expectedRevision"].clone()).unwrap();
+        let token = serde_json::from_value(review["reviewToken"].clone()).unwrap();
+        let snapshot = approve_taskmaster_review(state, purpose, revision, token).unwrap();
+        let receipt = prepare_brain_admission(state, &runtime, purpose)
+            .unwrap()
+            .unwrap();
+        assert_eq!(fixture.store.inspect().unwrap(), snapshot);
+        let (_, exe) = receipt.resolved_cli_config_and_executable().unwrap();
+        assert!(exe.invocation_path().starts_with("/private/tmp"));
+        receipt
+            .check_route_executable_current(state, &runtime)
+            .unwrap();
+        assert_eq!(
+            receipt
+                .admit_process_spawn(state, &runtime, || Ok::<_, ()>(7))
+                .unwrap(),
+            Ok(7)
+        );
+        assert_eq!(receipt.admit_publication(state, &runtime, || 8).unwrap(), 8);
+        fixture
+            .store
+            .revoke_purpose(snapshot.revision, purpose)
+            .unwrap();
+        assert!(receipt
+            .admit_publication(state, &runtime, || panic!("revoked"))
+            .is_err());
+    }
+}

@@ -862,3 +862,31 @@ test("workspace notice groups only actionable enabled permissions", async () => 
   assert.equal(permissionNotice({...peonPreview, authorization:"authorized"}, null), null);
   assert.equal(permissionNotice({...peonPreview, authorization:"unavailable"}, null), null);
 });
+
+test("verified Codex review requires an explicit choice and a matching native result", async () => {
+  const raw = { ...peonReview, provider:"codex", endpoint:null, execution:"unknown", disclosureVersion:2, verifiedCodexVersion:"0.179.0" };
+  const f=fixture(raw);
+  assert.deepEqual(await f.invoke("prepare-peon-disclosure-review",true),raw);
+  assert.deepEqual(JSON.parse(f.calls[0].init?.body as string),{trustVerifiedCodexUpdates:true});
+  await assert.rejects(fixture(raw).invoke("prepare-peon-disclosure-review"));
+  await assert.rejects(fixture(peonReview).invoke("prepare-peon-disclosure-review",true));
+  for(const verifiedCodexVersion of ["01.2.3","0.1.1-beta","4294967296.1.2",null]){
+    await assert.rejects(fixture({...raw,verifiedCodexVersion}).invoke("prepare-peon-disclosure-review",true));
+  }
+  await assert.rejects(fixture().invoke("mutate-privacy-authority",{action:"approvePeon",expectedRevision:null,reviewToken:recoveryToken,trustVerifiedCodexUpdates:true}));
+});
+
+test("manual and automatic Codex reviews bind only the requested purpose and policy", async () => {
+  for (const disclosure of [taskmasterCliManualDisclosure,taskmasterCliBackgroundDisclosure]) {
+    const raw = { ...disclosure, state:"review-ready",dispatchIntegration:"active",workspace:"/work",expectedRevision:revision,reviewToken:recoveryToken };
+    const offer = {...raw,canTrustCodexUpdates:true};
+    const review = {...raw,disclosureVersion:3,verifiedCodexVersion:"0.179.0"};
+    const name = "prepare-taskmaster-disclosure-review";
+    assert.deepEqual(await fixture(offer).invoke(name,raw.purpose),offer);
+    const f = fixture(review);
+    assert.deepEqual(await f.invoke(name,raw.purpose,true),review);
+    assert.deepEqual(JSON.parse(f.calls[0].init?.body as string),{purpose:raw.purpose,trustVerifiedCodexUpdates:true});
+    await assert.rejects(fixture(review).invoke(name,raw.purpose));
+    await assert.rejects(fixture(offer).invoke(name,raw.purpose,true));
+  }
+});

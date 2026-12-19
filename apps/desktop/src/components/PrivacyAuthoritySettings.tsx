@@ -250,8 +250,20 @@ type PeonConsentFieldsetProps = Readonly<{
   canStartPeonReview: boolean;
   onApprove: (request: PrivacyAuthorityMutation) => void;
   onClearReview: () => void;
-  onStartReview: () => void;
+  onStartReview: (updates?: boolean) => void;
 }>;
+
+function codexUpdateChoice(review: PeonDisclosureReview | TaskmasterDisclosureReview, disabled: boolean, change: (checked: boolean) => void) {
+  if (!review.canTrustCodexUpdates && !review.verifiedCodexVersion) return null;
+  return <div className="settings-section-copy">
+    <label><input type="checkbox" checked={!!review.verifiedCodexVersion} disabled={disabled}
+      onChange={event => change(event.currentTarget.checked)} /> Trust verified Codex updates</label>
+    <p>{review.verifiedCodexVersion
+      ? `Verified OpenAI Codex ${review.verifiedCodexVersion}. This permission covers newer verified Homebrew releases for this workspace and purpose. OrkWorks periodically checks the signed list on GitHub while this permission is active. Revoke or replace all update permissions before downgrading OrkWorks. Older builds cannot read them.`
+      : "Keep this permission across verified OpenAI Codex upgrades. Checking this downloads the signed release list from GitHub and starts a fresh review. Leave unchecked to approve only the current executable path."}</p>
+    {disabled && <p role="status">Preparing a new review…</p>}
+  </div>;
+}
 
 function renderPeonConsentFieldset({
   view, busy, preview, previewBusy, previewError, review, reviewBusy, reviewError,
@@ -264,11 +276,12 @@ function renderPeonConsentFieldset({
     {review ? <>
       <p className="settings-section-copy">Check the workspace and data below. Approving authorizes Peon automatic observation for this workspace only until revoked or the route changes.</p>
       {renderPeonDisclosureFacts(review)}
+      {codexUpdateChoice(review, busy || reviewBusy, onStartReview)}
       <button type="button" disabled={busy || reviewBusy || settingsRecoveryRequired} onClick={() => onApprove({ action: "approvePeon", expectedRevision: review.expectedRevision, reviewToken: review.reviewToken })}>Confirm Peon approval</button>
       <button type="button" disabled={busy} onClick={onClearReview}>Cancel review</button>
     </> : <>
       {reviewError && <p role="alert">{reviewError}</p>}
-      <button type="button" disabled={!canStartPeonReview} onClick={onStartReview}>{reviewBusy ? "Preparing Peon review…" : "Review Peon disclosure for approval"}</button>
+      <button type="button" disabled={!canStartPeonReview} onClick={() => onStartReview()}>{reviewBusy ? "Preparing Peon review…" : "Review Peon disclosure for approval"}</button>
     </>}
   </fieldset>;
 }
@@ -285,7 +298,7 @@ type TaskmasterConsentFieldsetProps = Readonly<{
   canStartTaskmasterReview: boolean;
   onApprove: (request: PrivacyAuthorityMutation) => void;
   onClearReview: () => void;
-  onStartReview: (purpose: TaskmasterReviewPurpose) => void;
+  onStartReview: (purpose: TaskmasterReviewPurpose, updates?: boolean) => void;
 }>;
 
 function renderTaskmasterConsentFieldset({
@@ -298,6 +311,7 @@ function renderTaskmasterConsentFieldset({
     {tmReview ? <>
       <p className="settings-section-copy">Check the workspace and data below. Approving authorizes this single Taskmaster purpose for this workspace only until revoked or the route or settings change.</p>
       {renderTaskmasterDisclosureFacts(tmReview, tmReview.workspace)}
+      {codexUpdateChoice(tmReview, busy || tmReviewBusy, checked => onStartReview(tmReview.purpose, checked))}
       <button
         type="button"
         disabled={busy || tmReviewBusy}
@@ -344,6 +358,7 @@ function renderStoredGrantsDetails({ view, busy, onUpdate }: StoredGrantsDetails
         <div><dt>Execution</dt><dd>{execution[grant.execution]}</dd></div>
         <div><dt>Content scope</dt><dd>{contexts[grant.context]}</dd></div>
         <div><dt>Excluded paths</dt><dd>{renderExclusionList(grant.exclusions)}</dd></div>
+        {grant.verifiedCodexVersion && <div><dt>Verified OpenAI Codex updates</dt><dd>Newest accepted release {grant.verifiedCodexVersion}. Revoke or replace with an exact review before downgrading OrkWorks.</dd></div>}
         <div><dt>Disclosure version</dt><dd>{grant.disclosureVersion}</dd></div>
       </dl>
       <button type="button" aria-label={`Revoke stored grant: ${purposes[grant.purpose]} for ${grant.workspace}`} disabled={busy} onClick={() => onUpdate({ action: "revokeGrant", expectedRevision: view.revision, grantRevision: grant.grantRevision })}>Revoke stored grant</button>
@@ -445,19 +460,19 @@ export default function PrivacyAuthoritySettings({ settingsRecoveryRequired = fa
       if (previewGeneration.current === current) { previewInFlight.current = false; setPreviewBusy(false); }
     }
   }
-  async function startPeonReview() {
+  async function startPeonReview(updates = false) {
     if (reviewInFlight.current || inFlight.current) return;
     reviewInFlight.current = true;
     const current = ++reviewGeneration.current;
     setReviewBusy(true); setReviewError(null);
     try {
-      const next = await window.orkworks.preparePeonDisclosureReview();
+      const next = await window.orkworks.preparePeonDisclosureReview(updates);
       if (reviewGeneration.current !== current) return;
       setReview(next);
     } catch (err) {
       if (reviewGeneration.current !== current) return;
       setReview(null);
-      setReviewError(peonReviewFailureMessage(err));
+      setReviewError(updates ? "Codex could not be verified. Check the Homebrew installation and signed release list, or start a new review with updates unchecked." : peonReviewFailureMessage(err));
     } finally {
       if (reviewGeneration.current === current) { reviewInFlight.current = false; setReviewBusy(false); }
     }
@@ -480,19 +495,19 @@ export default function PrivacyAuthoritySettings({ settingsRecoveryRequired = fa
       if (tmPreviewGeneration.current === current) { tmPreviewInFlight.current = false; setTmPreviewBusy(false); }
     }
   }
-  async function startTaskmasterReview(purpose: TaskmasterReviewPurpose) {
+  async function startTaskmasterReview(purpose: TaskmasterReviewPurpose, updates = false) {
     if (tmReviewInFlight.current || inFlight.current) return;
     tmReviewInFlight.current = true;
     const current = ++tmReviewGeneration.current;
     setTmReviewBusy(true); setTmReviewError(null);
     try {
-      const next = await window.orkworks.prepareTaskmasterDisclosureReview(purpose);
+      const next = await window.orkworks.prepareTaskmasterDisclosureReview(purpose, updates);
       if (tmReviewGeneration.current !== current) return;
       setTmReview(next);
     } catch (err) {
       if (tmReviewGeneration.current !== current) return;
       setTmReview(null);
-      setTmReviewError(taskmasterReviewFailureMessage(err));
+      setTmReviewError(updates ? "Codex could not be verified. Check the Homebrew installation and signed release list, or start a new review with updates unchecked." : taskmasterReviewFailureMessage(err));
     } finally {
       if (tmReviewGeneration.current === current) { tmReviewInFlight.current = false; setTmReviewBusy(false); }
     }
@@ -533,7 +548,7 @@ export default function PrivacyAuthoritySettings({ settingsRecoveryRequired = fa
       canStartPeonReview,
       onApprove: (request) => void update(request),
       onClearReview: clearReview,
-      onStartReview: () => void startPeonReview(),
+      onStartReview: updates => void startPeonReview(updates),
     })}
 
     {renderTaskmasterConsentFieldset({
@@ -548,7 +563,7 @@ export default function PrivacyAuthoritySettings({ settingsRecoveryRequired = fa
       canStartTaskmasterReview,
       onApprove: (request) => void update(request),
       onClearReview: clearTaskmasterReview,
-      onStartReview: (purpose) => void startTaskmasterReview(purpose),
+      onStartReview: (purpose, updates) => void startTaskmasterReview(purpose, updates),
     })}
 
     <details>

@@ -730,3 +730,20 @@ test("failed authority read still settles both independent previews", async t =>
   await f.click("Refresh Peon preview");
   await f.click("Refresh Taskmaster preview");
 });
+
+test("Codex updates start unchecked and approval uses only the refreshed token",async t=>{
+  const base={...peonReview,provider:"codex",endpoint:null};
+  const f=await fixture(t,stored,false,null,{}, {review:{...base,canTrustCodexUpdates:true}});
+  await f.click("Review Peon disclosure for approval");
+  const option=()=>nodes(f.render()).find(x=>x.type==="input"&&x.props.type==="checkbox");
+  assert.equal(option().props.checked,false);
+  const nextToken=[...reviewToken].reverse();
+  f.setReview({...base,disclosureVersion:2,verifiedCodexVersion:"0.179.0",reviewToken:nextToken});
+  option().props.onChange({currentTarget:{checked:true}});
+  await new Promise(setImmediate);
+  assert.equal(option().props.checked,true);
+  assert.match(text(f.render()),/Verified OpenAI Codex 0.179.0/);
+  assert.match(text(f.render()),/before downgrading/);
+  await f.click("Confirm Peon approval");
+  assert.deepEqual(f.calls,[{action:"approvePeon",expectedRevision:revision,reviewToken:nextToken}]);
+});

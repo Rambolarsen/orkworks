@@ -22,7 +22,10 @@ use uuid::Uuid;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct EmptyReviewRequest {}
+struct PeonReviewRequest {
+    #[serde(default, rename = "trustVerifiedCodexUpdates")]
+    updates: bool,
+}
 
 #[derive(Clone, Copy, Deserialize)]
 enum TaskmasterReviewPurpose {
@@ -44,6 +47,8 @@ impl TaskmasterReviewPurpose {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct TaskmasterReviewRequest {
+    #[serde(default, rename = "trustVerifiedCodexUpdates")]
+    updates: bool,
     purpose: TaskmasterReviewPurpose,
 }
 
@@ -184,13 +189,15 @@ pub(crate) async fn post_peon_disclosure_review(
     if !super::api_auth::desktop_token_matches(&headers) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    if !body.is_empty()
-        && crate::harness::definition::parse_strict_json::<EmptyReviewRequest>(&body, 8 * 1024)
-            .is_err()
-    {
-        return failure(Error::Invalid);
-    }
-    match tokio::task::spawn_blocking(move || crate::privacy_authority::prepare_peon_review(&state))
+    let updates = if body.is_empty() {
+        false
+    } else {
+        match crate::harness::definition::parse_strict_json::<PeonReviewRequest>(&body, 8 * 1024) {
+            Ok(req) => req.updates,
+            Err(_) => return failure(Error::Invalid),
+        }
+    };
+    match tokio::task::spawn_blocking(move || crate::privacy_authority::review_peon_policy(&state,updates))
         .await
     {
         Ok(Ok(view)) => view_response(view),
@@ -230,7 +237,7 @@ pub(crate) async fn post_taskmaster_disclosure_review(
         };
     let purpose = request.purpose.into_purpose();
     match tokio::task::spawn_blocking(move || {
-        crate::privacy_authority::prepare_taskmaster_review(&state, purpose)
+        crate::privacy_authority::review_taskmaster_policy(&state,purpose,request.updates)
     })
     .await
     {
@@ -348,8 +355,9 @@ fn view(store: &Store, snapshot: Snapshot) -> Value {
         .grants
         .into_iter()
         .map(|grant| {
+            let version = grant.verified_codex_version();
             let binding = grant.binding;
-            json!({
+            let mut view = json!({
                 "grantRevision": grant.revision,
                 "workspace": binding.workspace.canonical_path(),
                 "purpose": binding.purpose,
@@ -360,7 +368,11 @@ fn view(store: &Store, snapshot: Snapshot) -> Value {
                 "context": binding.context,
                 "exclusions": binding.exclusions,
                 "disclosureVersion": binding.disclosure_version,
-            })
+            });
+            if let Some(version) = version {
+                view["verifiedCodexVersion"] = version.into();
+            }
+            view
         })
         .collect();
     json!({
