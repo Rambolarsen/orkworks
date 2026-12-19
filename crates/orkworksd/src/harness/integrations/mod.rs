@@ -679,7 +679,6 @@ mod tests {
         ReporterAssetResolver,
     };
     use crate::metadata::MetadataStore;
-    use crate::test_support::FakeHome;
     use serde_json::json;
 
     #[test]
@@ -1872,12 +1871,11 @@ function Invoke-RestMethod {
         stable: tempfile::TempDir,
         reporter: ReporterAssetResolver,
         _assets: tempfile::TempDir,
-        _fake_home: FakeHome,
     }
 
     impl AntigravityFixture {
-        fn new(tracked: bool) -> Self {
-            let workspace = tempfile::tempdir().unwrap();
+        fn new(isolated_home: &Path, tracked: bool) -> Self {
+            let workspace = tempfile::tempdir_in(isolated_home).unwrap();
             let repo = git2::Repository::init(workspace.path()).unwrap();
             let empty_excludes = workspace.path().join("empty-global-excludes");
             fs::write(&empty_excludes, "").unwrap();
@@ -1892,7 +1890,7 @@ function Invoke-RestMethod {
                 index.add_path(Path::new(".agents/hooks.json")).unwrap();
                 index.write().unwrap();
             }
-            let assets = tempfile::tempdir().unwrap();
+            let assets = tempfile::tempdir_in(isolated_home).unwrap();
             fs::write(
                 assets.path().join(ReporterPlatform::Posix.asset_name()),
                 "#!/bin/sh\n",
@@ -1905,8 +1903,9 @@ function Invoke-RestMethod {
                 "# noop\n",
             )
             .unwrap();
-            let stable = tempfile::tempdir().unwrap();
-            let fake_home = FakeHome::set(stable.path());
+            let stable = tempfile::tempdir_in(isolated_home).unwrap();
+            // Exact child: this is its only test, so HOME is not shared.
+            std::env::set_var("HOME", stable.path());
             let reporter = ReporterAssetResolver {
                 source_dir: assets.path().to_path_buf(),
                 stable_dir: stable.path().join(".orkworks").join("hook-scripts"),
@@ -1916,7 +1915,6 @@ function Invoke-RestMethod {
                 stable,
                 reporter,
                 _assets: assets,
-                _fake_home: fake_home,
             }
         }
 
@@ -1952,9 +1950,16 @@ function Invoke-RestMethod {
     // observer must never take part in permissions. A turn spans several
     // PreInvocation calls and ends at one fully idle Stop.
     #[cfg(unix)]
-    #[test]
-    fn antigravity_installs_one_owned_definition_for_session_and_turn_events() {
-        let fixture = AntigravityFixture::new(true);
+    #[tokio::test]
+    async fn antigravity_installs_one_owned_definition_for_session_and_turn_events() {
+        let Some(home) = isolated_integration_fixture_home(
+            "antigravity_installs_one_owned_definition_for_session_and_turn_events",
+        )
+        .await
+        else {
+            return;
+        };
+        let fixture = AntigravityFixture::new(&home, true);
         fixture.write_document(&json!({"team-formatter": {"PostToolUse": [{"matcher": "write", "hooks": [{"command": "fmt"}]}]}}));
         let handler = handler(&IntegrationBinding::Antigravity);
         let status = handler.install(&fixture.context()).unwrap();
@@ -1997,9 +2002,16 @@ function Invoke-RestMethod {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn antigravity_uninstall_removes_only_the_owned_definition() {
-        let fixture = AntigravityFixture::new(true);
+    #[tokio::test]
+    async fn antigravity_uninstall_removes_only_the_owned_definition() {
+        let Some(home) = isolated_integration_fixture_home(
+            "antigravity_uninstall_removes_only_the_owned_definition",
+        )
+        .await
+        else {
+            return;
+        };
+        let fixture = AntigravityFixture::new(&home, true);
         fixture.write_document(&json!({"team-formatter": {"Stop": [{"command": "notify"}]}}));
         let handler = handler(&IntegrationBinding::Antigravity);
         handler.install(&fixture.context()).unwrap();
@@ -2012,9 +2024,16 @@ function Invoke-RestMethod {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn antigravity_reports_edited_commands_as_drift_and_repairs_them() {
-        let fixture = AntigravityFixture::new(true);
+    #[tokio::test]
+    async fn antigravity_reports_edited_commands_as_drift_and_repairs_them() {
+        let Some(home) = isolated_integration_fixture_home(
+            "antigravity_reports_edited_commands_as_drift_and_repairs_them",
+        )
+        .await
+        else {
+            return;
+        };
+        let fixture = AntigravityFixture::new(&home, true);
         let handler = handler(&IntegrationBinding::Antigravity);
         handler.install(&fixture.context()).unwrap();
         let mut document = fixture.document();
@@ -2033,8 +2052,15 @@ function Invoke-RestMethod {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn antigravity_refuses_ambiguous_ownership_without_changing_the_file() {
+    #[tokio::test]
+    async fn antigravity_refuses_ambiguous_ownership_without_changing_the_file() {
+        let Some(home) = isolated_integration_fixture_home(
+            "antigravity_refuses_ambiguous_ownership_without_changing_the_file",
+        )
+        .await
+        else {
+            return;
+        };
         let handler = handler(&IntegrationBinding::Antigravity);
         let foreign_marker =
             "echo x --marker 'orkworks:harness-integration:v2:other' --event 'Stop'";
@@ -2042,7 +2068,7 @@ function Invoke-RestMethod {
             json!({"orkworks-harness-integration": {"Stop": [{"command": foreign_marker}]}}),
             json!({"orkworks-harness-integration": {"Stop": [{"command": "./user-owned.sh"}]}}),
         ] {
-            let fixture = AntigravityFixture::new(true);
+            let fixture = AntigravityFixture::new(&home, true);
             fixture.write_document(&document);
             let before = fs::read(fixture.target()).unwrap();
             assert!(matches!(
@@ -2054,12 +2080,19 @@ function Invoke-RestMethod {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn antigravity_rejects_untracked_unignored_and_malformed_hook_files() {
+    #[tokio::test]
+    async fn antigravity_rejects_untracked_unignored_and_malformed_hook_files() {
+        let Some(home) = isolated_integration_fixture_home(
+            "antigravity_rejects_untracked_unignored_and_malformed_hook_files",
+        )
+        .await
+        else {
+            return;
+        };
         let handler = handler(&IntegrationBinding::Antigravity);
-        // Fixtures hold the process-wide HOME lock, so only one may live at a time.
+        // Each fixture repoints HOME, so only one may live at a time.
         {
-            let fixture = AntigravityFixture::new(false);
+            let fixture = AntigravityFixture::new(&home, false);
             fs::create_dir(fixture.workspace.path().join(".agents")).unwrap();
             fs::write(fixture.target(), "{}").unwrap();
             assert_eq!(
@@ -2068,7 +2101,7 @@ function Invoke-RestMethod {
             );
         }
 
-        let fixture = AntigravityFixture::new(true);
+        let fixture = AntigravityFixture::new(&home, true);
         fixture.write_document(&json!({"orkworks-harness-integration": {"Stop": "not-an-array"}}));
         assert!(matches!(
             handler.install(&fixture.context()),
