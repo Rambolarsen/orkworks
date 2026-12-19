@@ -198,6 +198,25 @@ async fn version_two_socket_requires_renderer_access_workspace_and_version() {
             panic!("expected a rejected WebSocket handshake");
         };
         assert_eq!(response.status(), status);
+        if status == StatusCode::UPGRADE_REQUIRED {
+            assert_eq!(
+                response
+                    .headers()
+                    .get(header::UPGRADE)
+                    .and_then(|value| value.to_str().ok()),
+                Some(crate::http::session_read_protocol::UPGRADE_HEADER_VALUE)
+            );
+            let body: Value =
+                serde_json::from_slice(response.body().as_deref().unwrap_or(&[])).unwrap();
+            assert_eq!(
+                body,
+                json!({
+                    "reasonCode": crate::http::session_read_protocol::UPGRADE_REQUIRED_REASON_CODE,
+                    "requiredProtocol": 2,
+                    "supportedProtocols": [2],
+                })
+            );
+        }
     }
     server.abort();
     fixture.store.close().await.unwrap();
