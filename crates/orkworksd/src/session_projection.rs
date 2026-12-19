@@ -304,6 +304,7 @@ fn resolve_has_openable_plan(
 /// session registry or metadata store.
 pub(crate) struct SessionProjection {
     state: Arc<AppState>,
+    exclude_archived: bool,
 }
 
 #[derive(Clone)]
@@ -1033,7 +1034,15 @@ pub(crate) fn project_live_peon_diagnostics_batch(state: &AppState, infos: &mut 
 
 impl SessionProjection {
     pub(crate) fn new(state: Arc<AppState>) -> Self {
-        Self { state }
+        Self {
+            state,
+            exclude_archived: false,
+        }
+    }
+
+    pub(crate) fn list_excluding_archived(mut self) -> Result<Vec<SessionInfo>, ProjectionError> {
+        self.exclude_archived = true;
+        self.list_with_transient_retries()
     }
 
     #[cfg(test)]
@@ -1374,7 +1383,7 @@ impl SessionProjection {
         let defer_tokens = EAGER_TOKEN_BENCH.with(|eager| !eager.get());
         #[cfg(not(test))]
         let defer_tokens = true;
-        let deferred = self.project_organization_prepared(
+        let mut deferred = self.project_organization_prepared(
             &mut infos,
             cold_history
                 .as_mut()
@@ -1382,6 +1391,26 @@ impl SessionProjection {
                 .and_then(cold_decode::PreparedHistory::organization_mut),
             defer_tokens,
         );
+        if self.exclude_archived {
+            // Tokens refer to positions before filtering. Remap them before
+            // capturing locations so subsequent work sees only retained rows.
+            let mut positions = Vec::with_capacity(infos.len());
+            let mut next = 0;
+            infos.retain(|info| {
+                let keep = info.organization.session_state
+                    != Some(crate::session_archive::SessionState::Archived);
+                positions.push(keep.then_some(next));
+                next += usize::from(keep);
+                keep
+            });
+            deferred.retain_mut(|(index, _)| {
+                let Some(position) = positions[*index] else {
+                    return false;
+                };
+                *index = position;
+                true
+            });
+        }
         let documents = self
             .state
             .workspace
@@ -3189,6 +3218,100 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn archived_exclude_skips_git_and_token_work_and_preserves_retained_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let kept_repo = dir.path().join("kept-repo");
+        let archived_repo = dir.path().join("archived-repo");
+        std::fs::create_dir_all(&kept_repo).unwrap();
+        std::fs::create_dir_all(&archived_repo).unwrap();
+        git2::Repository::init(&kept_repo).unwrap();
+        git2::Repository::init(&archived_repo).unwrap();
+
+        let state = crate::test_support::test_app_state_with_workspace(dir.path());
+        {
+            let ws_guard = state.workspace.lock().unwrap();
+            let ws = ws_guard.as_ref().unwrap();
+            let mut kept = test_session_metadata(
+                "kept-session",
+                "Kept",
+                dir.path().display().to_string(),
+                "ended",
+                "2026-06-28T09:00:00Z",
+                "2026-06-28T09:00:00Z",
+            );
+            kept.cwd = kept_repo.display().to_string();
+            kept.lifecycle_phase = "ended".into();
+            kept.lifecycle = "dead".into();
+            ws.metadata.write_session(&kept);
+
+            for (id, ts) in [
+                ("archived-1", "2026-06-28T11:00:00Z"),
+                ("archived-2", "2026-06-28T07:00:00Z"),
+                ("archived-3", "2026-06-28T06:00:00Z"),
+            ] {
+                let mut archived = test_session_metadata(
+                    id,
+                    id,
+                    dir.path().display().to_string(),
+                    "ended",
+                    ts,
+                    ts,
+                );
+                archived.cwd = archived_repo.display().to_string();
+                archived.lifecycle_phase = "ended".into();
+                archived.lifecycle = "dead".into();
+                ws.metadata.write_session(&archived);
+                ws.metadata
+                    .organization
+                    .write(id, ts, crate::session_archive::SessionState::Archived)
+                    .unwrap();
+            }
+        }
+
+        super::DEFERRED_TOKEN_SETTLEMENTS.with(|count| count.set(0));
+        let filtered = SessionProjection::new(state.clone())
+            .list_excluding_archived()
+            .unwrap();
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].id, "kept-session");
+        assert!(filtered[0].organization.session_action_token.is_some());
+        assert_eq!(
+            super::DEFERRED_TOKEN_SETTLEMENTS.with(|count| count.get()),
+            1,
+            "archived rows must not settle deferred HMAC action tokens under archived=exclude"
+        );
+
+        let canonical_kept = kept_repo.canonicalize().unwrap();
+        let canonical_archived = archived_repo.canonicalize().unwrap();
+        let cached_roots: Vec<std::path::PathBuf> = state
+            .git_context_cache
+            .lock()
+            .unwrap()
+            .entries
+            .keys()
+            .filter_map(|path| path.canonicalize().ok())
+            .collect();
+        assert!(
+            cached_roots.contains(&canonical_kept),
+            "kept session worktree should be git-enriched"
+        );
+        assert!(
+            !cached_roots.contains(&canonical_archived),
+            "archived-only worktree should not be git-enriched under archived=exclude"
+        );
+        let full = SessionProjection::new(state.clone()).list().unwrap();
+        assert_eq!(full.len(), 4);
+        let kept_from_full = full
+            .into_iter()
+            .find(|row| row.id == "kept-session")
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(&filtered[0]).unwrap(),
+            serde_json::to_value(kept_from_full).unwrap()
+        );
     }
 
     #[cfg(unix)]

@@ -130,7 +130,7 @@ async function discoverProviderModels(
 }
 
 async function listSessions(port: number, signal?: AbortSignal): Promise<Array<{ lifecycle?: string }>> {
-  const response = await sidecarSend(port, "sessions", signal ? { signal } : {});
+  const response = await sidecarSend(port, "sessions?archived=exclude", signal ? { signal } : {});
   if (!response.ok) throw new Error(`list sessions failed: ${response.status}`);
   const sessions: unknown = await response.json();
   if (!Array.isArray(sessions)) throw new Error("list sessions failed: malformed response");
