@@ -10,6 +10,8 @@ use std::{
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(super) use tests::fixture_catalog;
 
 const SCOPE: &str = "orkworks.codex.darwin-arm64.v1";
 const TTL: u64 = 7 * 86400;
@@ -30,15 +32,43 @@ struct Envelope {
     signature: String,
 }
 
-#[derive(Deserialize, Debug, PartialEq)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct Catalog {
+struct Payload {
     scope: String,
     issued_at: u64,
     entries: Vec<([u32; 3], String)>,
 }
 
+// Only authenticated payloads can become catalogs. In particular, a
+// deserialized JSON payload alone cannot be passed to the grant store.
+#[derive(PartialEq, Eq)]
+pub(super) struct Catalog {
+    issued_at: u64,
+    entries: Vec<([u32; 3], String)>,
+}
+
+impl std::fmt::Debug for Catalog {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Catalog")
+            .field("issued_at", &self.issued_at)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Catalog {
+    pub(super) fn admission_window(
+        &self,
+        version: [u32; 3],
+        measurement: &[u8; 32],
+    ) -> Option<std::ops::Range<SystemTime>> {
+        if !self.matches(version, measurement, time().ok()?) {
+            return None;
+        }
+        let start = UNIX_EPOCH.checked_add(Duration::from_secs(self.issued_at))?;
+        Some(start..start.checked_add(Duration::from_secs(TTL))?)
+    }
+
     fn fresh(&self, now: u64) -> bool {
         now.checked_sub(self.issued_at).is_some_and(|age| age < TTL)
     }
@@ -69,7 +99,7 @@ fn authenticate(bytes: &[u8], key: &VerifyingKey) -> Result<Catalog, ()> {
     let signature =
         Signature::from_slice(&STANDARD.decode(env.signature).map_err(|_| ())?).map_err(|_| ())?;
     key.verify_strict(&payload, &signature).map_err(|_| ())?;
-    let list: Catalog = parse_strict_json(&payload, MAX_BYTES).map_err(|_| ())?;
+    let list: Payload = parse_strict_json(&payload, MAX_BYTES).map_err(|_| ())?;
     if list.scope != SCOPE
         || list.issued_at == 0
         || !(1..=128).contains(&list.entries.len())
@@ -78,7 +108,10 @@ fn authenticate(bytes: &[u8], key: &VerifyingKey) -> Result<Catalog, ()> {
     {
         return Err(());
     }
-    Ok(list)
+    Ok(Catalog {
+        issued_at: list.issued_at,
+        entries: list.entries,
+    })
 }
 
 fn verify(

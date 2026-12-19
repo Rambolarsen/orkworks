@@ -1,5 +1,6 @@
 use super::*;
 
+mod codex_updates;
 mod native_recovery;
 
 fn fixture() -> (tempfile::TempDir, Store, Binding, Binding) {

@@ -130,3 +130,31 @@ fn reviewed_key_rotation_starts_a_separate_cache() {
     assert_eq!(cached(&owner, &original).unwrap(), Some(first));
     assert!(authenticate(&bytes, &rotated).is_err());
 }
+
+pub(in crate::privacy_authority) fn fixture_catalog(version: [u32; 3], byte: u8) -> Catalog {
+    let key = SigningKey::from_bytes(&[7; 32]).verifying_key();
+    let now = time().unwrap();
+    verify(
+        &signed(now, json!([[version, hex::encode([byte; 32])]])),
+        &key,
+        now,
+        None,
+    )
+    .unwrap()
+}
+
+#[test]
+fn admission_requires_current_signed_measurements() {
+    use crate::privacy_authority::codex_updates::{Candidate, Prefix};
+    let version = [0, 178, 0];
+    let current = fixture_catalog(version, 7);
+    assert!(Candidate::checked(&current, Prefix::Homebrew, version, &[7; 32]).is_some());
+    assert!(Candidate::checked(&current, Prefix::Homebrew, version, &[8; 32]).is_none());
+    assert!(Candidate::checked(&current, Prefix::Homebrew, [0, 178, 1], &[7; 32]).is_none());
+    let old = signed(
+        time().unwrap() - TTL,
+        json!([[version, hex::encode([7; 32])]]),
+    );
+    let expired = authenticate(&old, &SigningKey::from_bytes(&[7; 32]).verifying_key()).unwrap();
+    assert!(Candidate::checked(&expired, Prefix::Homebrew, version, &[7; 32]).is_none());
+}

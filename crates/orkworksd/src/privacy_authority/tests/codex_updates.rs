@@ -1,0 +1,250 @@
+use super::super::{
+    codex_catalog::fixture_catalog,
+    codex_updates::{Candidate, Prefix},
+};
+use super::*;
+use serde_json::{json, Value};
+
+fn route(purpose: Purpose) -> Binding {
+    let mut b = binding("one", purpose);
+    b.provider = "codex".into();
+    b.endpoint = None;
+    b.exclusions.clear();
+    if purpose == Purpose::Peon {
+        b.disclosure_version = 2;
+    } else {
+        b.context = Context::SourceCode;
+        b.disclosure_version = 3;
+    }
+    b
+}
+
+fn release(patch: u32, byte: u8) -> Candidate {
+    let version = [0, 177, patch];
+    Candidate::checked(
+        &fixture_catalog(version, byte),
+        Prefix::Homebrew,
+        version,
+        &[byte; 32],
+    )
+    .unwrap()
+}
+
+fn document(store: &Store) -> Value {
+    serde_json::from_slice(&std::fs::read(store.document_path()).unwrap()).unwrap()
+}
+
+#[test]
+fn mixed_permissions_round_trip_without_widening_exact_grants() {
+    let (_home, store, exact, _) = fixture();
+    let before = store.approve(None, exact.clone()).unwrap();
+    let original = document(&store)["grants"][0].clone();
+    assert!(original.get("update").is_none());
+    let peon = route(Purpose::Peon);
+    let first = store
+        .approve_codex(before.revision, peon.clone(), release(3, 1))
+        .unwrap();
+    assert_eq!(document(&store)["version"], 2);
+    assert_eq!(document(&store)["grants"][0], original);
+    assert_eq!(store.capture(&peon), Ok(None));
+    assert_eq!(preview_status(Some(&store), &peon), "changed");
+    assert_eq!(
+        store.with_admission(&peon, first.grants[1].revision, || panic!("exact bypass")),
+        Ok(None::<()>)
+    );
+    let replaced = store.approve(first.revision, peon.clone()).unwrap();
+    assert_eq!(document(&store)["version"], 1);
+    assert_eq!(document(&store)["grants"][0], original);
+    assert!(store.prepare_codex(&peon, release(4, 2)).unwrap().is_none());
+    assert_eq!(
+        store.capture(&peon).unwrap(),
+        Some(replaced.grants[1].revision)
+    );
+}
+
+#[test]
+fn preview_does_not_write_and_failed_launch_cannot_undo_a_committed_upgrade() {
+    let (home, store, _, _) = fixture();
+    let mut revision = None;
+    for purpose in [
+        Purpose::Peon,
+        Purpose::TaskmasterManual,
+        Purpose::TaskmasterBackground,
+    ] {
+        revision = store
+            .approve_codex(revision, route(purpose), release(9, 1))
+            .unwrap()
+            .revision;
+    }
+    let before = store.inspect().unwrap();
+    let b = route(Purpose::TaskmasterManual);
+    let next = store.prepare_codex(&b, release(10, 2)).unwrap().unwrap();
+    assert_eq!(store.inspect().unwrap(), before);
+    let admission = next.commit().unwrap();
+    let reopened = Store::new(home.path().to_owned());
+    let after = reopened.inspect().unwrap();
+    assert_ne!(after.revision, before.revision);
+    assert_ne!(after.grants[1].revision, before.grants[1].revision);
+    for i in [0, 2] {
+        assert_eq!(after.grants[i], before.grants[i]);
+    }
+    assert_eq!(admission.with_admission(|| false), Ok(Some(false)));
+    for rejected in [
+        release(9, 1),
+        release(10, 3),
+        Candidate::checked(
+            &fixture_catalog([0, 177, 11], 4),
+            Prefix::Local,
+            [0, 177, 11],
+            &[4; 32],
+        )
+        .unwrap(),
+    ] {
+        assert!(reopened.prepare_codex(&b, rejected).unwrap().is_none());
+    }
+    let mut changed = b.clone();
+    changed.transport_fingerprint = "e".repeat(64);
+    assert!(reopened
+        .prepare_codex(&changed, release(11, 3))
+        .unwrap()
+        .is_none());
+    let same = reopened
+        .prepare_codex(&b, release(10, 2))
+        .unwrap()
+        .unwrap()
+        .commit()
+        .unwrap();
+    assert_eq!(same.with_admission(|| 7), Ok(Some(7)));
+    assert_eq!(reopened.inspect().unwrap(), after);
+    let revoked = reopened.revoke_taskmaster(after.revision).unwrap();
+    assert_eq!(document(&reopened)["version"], 2);
+    assert_eq!(same.with_admission(|| panic!("revoked")), Ok(None::<()>));
+    reopened
+        .revoke_purpose(revoked.revision, Purpose::Peon)
+        .unwrap();
+    assert_eq!(document(&reopened)["version"], 1);
+}
+
+#[test]
+fn pending_publication_and_competing_writers_block_stale_attempts() {
+    let (home, store, other, _) = fixture();
+    let peer = Store::new(home.path().to_owned());
+    let b = route(Purpose::Peon);
+    let first = store.approve_codex(None, b.clone(), release(3, 1)).unwrap();
+    let prepare = || store.prepare_codex(&b, release(4, 2)).unwrap().unwrap();
+    let stale = prepare();
+    let changed = peer.approve(first.revision, other).unwrap();
+    assert!(matches!(stale.commit(), Err(Error::Conflict)));
+    let stale = prepare();
+    let revoked = peer
+        .revoke_grant(changed.revision, first.grants[0].revision)
+        .unwrap();
+    peer.approve_codex(revoked.revision, b.clone(), release(3, 1))
+        .unwrap();
+    assert!(matches!(stale.commit(), Err(Error::Conflict)));
+    let attempt = prepare();
+    let pending = Uuid::new_v4();
+    peer.simulate_pending(pending).unwrap();
+    assert!(matches!(attempt.commit(),Err(Error::RecoveryRequired(id)) if id == pending));
+    assert!(store.recover_empty(pending).unwrap().grants.is_empty());
+}
+
+#[test]
+fn malformed_or_misplaced_update_evidence_is_never_an_exact_grant() {
+    let (_home, store, _, _) = fixture();
+    let b = route(Purpose::Peon);
+    store.approve_codex(None, b, release(3, 1)).unwrap();
+    let valid = document(&store);
+    let reject = |doc: Value| {
+        assert_eq!(
+            Store::decode(Marker::Clear, Some(&serde_json::to_vec(&doc).unwrap())),
+            Err(Error::Invalid)
+        );
+    };
+    for (path, value) in [
+        ("/version", json!(1)),
+        ("/version", json!(3)),
+        ("/grants/0/update", Value::Null),
+        (
+            "/grants/0/update/policy",
+            json!({"verified_codex_darwin_arm64_v1":null}),
+        ),
+        ("/grants/0/update/prefix", json!({"/opt/homebrew":null})),
+        ("/grants/0/update/policy", json!("unrestricted")),
+        ("/grants/0/update/prefix", json!("/tmp")),
+        ("/grants/0/update/version", json!([1, 2])),
+        ("/grants/0/update/version", json!([1, 2, 4294967296u64])),
+        ("/grants/0/update/digest", json!("A".repeat(64))),
+        ("/grants/0/binding/provider", json!("claude-code")),
+        ("/grants/0/binding/disclosureVersion", json!(1)),
+        (
+            "/grants/0/binding/endpoint",
+            json!("http://127.0.0.1:12345"),
+        ),
+    ] {
+        let mut bad = valid.clone();
+        *bad.pointer_mut(path).unwrap() = value;
+        reject(bad);
+    }
+    let mut missing = valid.clone();
+    missing["grants"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("update");
+    reject(missing);
+    assert!(!format!("{:?}", store.inspect().unwrap()).contains(&"01".repeat(32)));
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_upgrade_write_leaves_a_recovery_marker_and_no_admission() {
+    let (home, store, _, _) = fixture();
+    let b = route(Purpose::Peon);
+    store.approve_codex(None, b.clone(), release(3, 1)).unwrap();
+    let attempt = store.prepare_codex(&b, release(4, 2)).unwrap().unwrap();
+    let blocked = store
+        .document_path()
+        .with_file_name("authority.json.write-blocked");
+    std::fs::create_dir(&blocked).unwrap();
+    assert!(matches!(attempt.commit(), Err(Error::Unavailable)));
+    assert!(store.locally_denied());
+    let peer = Store::new(home.path().to_owned());
+    let Err(Error::RecoveryRequired(pending)) = peer.inspect() else {
+        panic!("lost pending marker")
+    };
+    std::fs::remove_dir(blocked).unwrap();
+    peer.recover_empty(pending).unwrap();
+    assert!(peer.prepare_codex(&b, release(4, 2)).unwrap().is_none());
+}
+
+#[test]
+fn racing_revoke_and_upgrade_never_authorize_a_stale_start() {
+    let (_home, store, _, _) = fixture();
+    let b = route(Purpose::TaskmasterBackground);
+    let approved = store.approve_codex(None, b.clone(), release(3, 1)).unwrap();
+    let attempt = store.prepare_codex(&b, release(4, 2)).unwrap().unwrap();
+    let ready = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        let revoke = scope.spawn(|| {
+            ready.wait();
+            store.revoke_purpose(approved.revision, b.purpose)
+        });
+        ready.wait();
+        let committed = attempt.commit();
+        match (committed, revoke.join().unwrap()) {
+            (Err(Error::Conflict), Ok(empty)) => assert!(empty.grants.is_empty()),
+            (Ok(admission), Err(Error::Conflict)) => {
+                // A losing revocation must hold the immediate local denial fence.
+                assert!(store.locally_denied());
+                assert_eq!(
+                    admission.with_admission(|| panic!("failed revoke")),
+                    Err::<Option<()>, _>(Error::Unavailable)
+                );
+                let latest = store.inspect().unwrap();
+                store.revoke_purpose(latest.revision, b.purpose).unwrap();
+            }
+            _ => panic!("both edits used one document revision"),
+        }
+    });
+    assert!(store.inspect().unwrap().grants.is_empty());
+}

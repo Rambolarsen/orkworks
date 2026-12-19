@@ -209,9 +209,9 @@
     "settings": {
       "purpose": "Remember selections and access",
       "people": "Operators and people referenced in workspace data",
-      "fields": "Workspace paths, provider choices and grants",
-      "trigger": "Configuration and startup",
-      "route": "Electron userData and Taskmaster settings",
+      "fields": "Workspace paths, provider choices and grants, including opt-in Codex update policy, install prefix, release version and package digest in version 2",
+      "trigger": "Configuration and startup. Version 2 grant creation and release advancement are dormant pending verified update activation",
+      "route": "Electron userData, local provider authority and Taskmaster settings",
       "access": "Device user and authorized local processes",
       "recipient": "local",
       "retention": "settings",
