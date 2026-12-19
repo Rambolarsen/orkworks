@@ -2153,9 +2153,16 @@ function Invoke-RestMethod {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn codex_activation_becomes_active_only_after_matching_hook_observation() {
-        let workspace = tempfile::tempdir().unwrap();
+    #[tokio::test]
+    async fn codex_activation_becomes_active_only_after_matching_hook_observation() {
+        let Some(home) = isolated_integration_fixture_home(
+            "codex_activation_becomes_active_only_after_matching_hook_observation",
+        )
+        .await
+        else {
+            return;
+        };
+        let workspace = tempfile::tempdir_in(&home).unwrap();
         let repo = git2::Repository::init(workspace.path()).unwrap();
         fs::write(workspace.path().join(".gitignore"), ".codex/hooks.json\n").unwrap();
         let empty_excludes = workspace.path().join("empty-global-excludes");
@@ -2167,9 +2174,7 @@ function Invoke-RestMethod {
         fs::create_dir(workspace.path().join(".codex")).unwrap();
         fs::write(workspace.path().join(".codex/hooks.json"), "{}").unwrap();
 
-        let home = tempfile::tempdir().unwrap();
-        let _fake_home = FakeHome::set(home.path());
-        let assets = tempfile::tempdir().unwrap();
+        let assets = tempfile::tempdir_in(&home).unwrap();
         fs::write(
             assets.path().join("session-metadata.py"),
             include_str!("../../../scripts/session-metadata.py"),
@@ -2182,19 +2187,19 @@ function Invoke-RestMethod {
         .unwrap();
         let reporter = ReporterAssetResolver {
             source_dir: assets.path().to_path_buf(),
-            stable_dir: home.path().join(".orkworks/hook-scripts"),
+            stable_dir: home.join(".orkworks/hook-scripts"),
         };
-        let metadata_root = home.path().join("metadata");
+        let metadata_root = home.join("metadata");
         let store = MetadataStore::new(&metadata_root);
         let detected = DetectedTool {
-            executable: home.path().join("codex"),
+            executable: home.join("codex"),
             version: Some("0.150.1".into()),
             compatible: true,
         };
         let context = IntegrationContext {
             workspace: workspace.path(),
             workspace_metadata: Some(store.integration_metadata()),
-            orkworks_root: home.path(),
+            orkworks_root: &home,
             enabled: true,
             detected_tool: Some(&detected),
             reporter_assets: &reporter,
@@ -2212,9 +2217,7 @@ function Invoke-RestMethod {
         );
         store.write_codex_hook_observation(&crate::metadata::CodexHookObservation {
             fingerprint: crate::harness::integrations::codex::hook_fingerprint(
-                &home
-                    .path()
-                    .join(".orkworks/hook-scripts/report-harness-event.sh"),
+                &home.join(".orkworks/hook-scripts/report-harness-event.sh"),
             )
             .unwrap(),
             observed_at: "2026-08-27T12:00:00Z".into(),
@@ -2249,9 +2252,16 @@ function Invoke-RestMethod {
     // tracked-file tests would fail there. PR CI is ubuntu-latest only
     // today, but gate for correctness rather than relying on that.
     #[cfg(unix)]
-    #[test]
-    fn codex_install_succeeds_against_a_git_tracked_hooks_json() {
-        let workspace = tempfile::tempdir().unwrap();
+    #[tokio::test]
+    async fn codex_install_succeeds_against_a_git_tracked_hooks_json() {
+        let Some(home) = isolated_integration_fixture_home(
+            "codex_install_succeeds_against_a_git_tracked_hooks_json",
+        )
+        .await
+        else {
+            return;
+        };
+        let workspace = tempfile::tempdir_in(&home).unwrap();
         let repo = git2::Repository::init(workspace.path()).unwrap();
         fs::create_dir(workspace.path().join(".codex")).unwrap();
         fs::write(workspace.path().join(".codex/hooks.json"), "{}").unwrap();
@@ -2259,9 +2269,7 @@ function Invoke-RestMethod {
         index.add_path(Path::new(".codex/hooks.json")).unwrap();
         index.write().unwrap();
 
-        let home = tempfile::tempdir().unwrap();
-        let _fake_home = FakeHome::set(home.path());
-        let assets = tempfile::tempdir().unwrap();
+        let assets = tempfile::tempdir_in(&home).unwrap();
         fs::write(
             assets.path().join("session-metadata.py"),
             include_str!("../../../scripts/session-metadata.py"),
@@ -2274,12 +2282,12 @@ function Invoke-RestMethod {
         .unwrap();
         let reporter = ReporterAssetResolver {
             source_dir: assets.path().to_path_buf(),
-            stable_dir: home.path().join(".orkworks").join("hook-scripts"),
+            stable_dir: home.join(".orkworks").join("hook-scripts"),
         };
         let context = IntegrationContext {
             workspace: workspace.path(),
             workspace_metadata: None,
-            orkworks_root: home.path(),
+            orkworks_root: &home,
             enabled: true,
             detected_tool: None,
             reporter_assets: &reporter,
@@ -2348,8 +2356,16 @@ function Invoke-RestMethod {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn codex_install_produces_byte_identical_content_regardless_of_which_machine_installed_it() {
+    #[tokio::test]
+    async fn codex_install_produces_byte_identical_content_regardless_of_which_machine_installed_it(
+    ) {
+        let Some(home) = isolated_integration_fixture_home(
+            "codex_install_produces_byte_identical_content_regardless_of_which_machine_installed_it",
+        )
+        .await
+        else {
+            return;
+        };
         fn install_from_home(home_dir: &Path) -> Vec<u8> {
             let workspace = tempfile::tempdir().unwrap();
             let repo = git2::Repository::init(workspace.path()).unwrap();
@@ -2359,7 +2375,8 @@ function Invoke-RestMethod {
             index.add_path(Path::new(".codex/hooks.json")).unwrap();
             index.write().unwrap();
 
-            let _fake_home = FakeHome::set(home_dir);
+            // Exact child: this is its only test, so HOME is not shared.
+            std::env::set_var("HOME", home_dir);
             let assets = tempfile::tempdir().unwrap();
             fs::write(
                 assets.path().join("session-metadata.py"),
@@ -2389,8 +2406,8 @@ function Invoke-RestMethod {
             fs::read(workspace.path().join(".codex/hooks.json")).unwrap()
         }
 
-        let alice = tempfile::tempdir().unwrap();
-        let bob = tempfile::tempdir().unwrap();
+        let alice = tempfile::tempdir_in(&home).unwrap();
+        let bob = tempfile::tempdir_in(&home).unwrap();
 
         let alice_bytes = install_from_home(alice.path());
         let bob_bytes = install_from_home(bob.path());
@@ -2402,8 +2419,15 @@ function Invoke-RestMethod {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn codex_install_reconciles_the_local_reporter_script_for_a_teammates_pulled_fragment() {
+    #[tokio::test]
+    async fn codex_install_reconciles_the_local_reporter_script_for_a_teammates_pulled_fragment() {
+        let Some(home) = isolated_integration_fixture_home(
+            "codex_install_reconciles_the_local_reporter_script_for_a_teammates_pulled_fragment",
+        )
+        .await
+        else {
+            return;
+        };
         // Simulates a teammate pulling a tracked .codex/hooks.json that
         // already carries Alice's committed, byte-identical OrkWorks
         // fragment — Bob's machine has never reconciled its own copy of
@@ -2411,7 +2435,7 @@ function Invoke-RestMethod {
         // Installed for a hook that can't actually run here; install()
         // must actually reconcile the missing script rather than
         // early-returning on a false "already Installed".
-        let workspace = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir_in(&home).unwrap();
         let repo = git2::Repository::init(workspace.path()).unwrap();
         fs::create_dir(workspace.path().join(".codex")).unwrap();
         // Alice installs while the file is still untracked-and-ignored (the
@@ -2420,8 +2444,8 @@ function Invoke-RestMethod {
         // repo's own real .codex/.gitignore whitelist pattern.
         fs::write(workspace.path().join(".gitignore"), ".codex/hooks.json\n").unwrap();
 
-        let alice_home = tempfile::tempdir().unwrap();
-        let alice_assets = tempfile::tempdir().unwrap();
+        let alice_home = tempfile::tempdir_in(&home).unwrap();
+        let alice_assets = tempfile::tempdir_in(&home).unwrap();
         fs::write(
             alice_assets.path().join("session-metadata.py"),
             include_str!("../../../scripts/session-metadata.py"),
@@ -2435,7 +2459,8 @@ function Invoke-RestMethod {
         )
         .unwrap();
         {
-            let _fake_home = FakeHome::set(alice_home.path());
+            // Exact child: this is its only test, so HOME is not shared.
+            std::env::set_var("HOME", alice_home.path());
             let reporter = ReporterAssetResolver {
                 source_dir: alice_assets.path().to_path_buf(),
                 stable_dir: alice_home.path().join(".orkworks").join("hook-scripts"),
@@ -2458,9 +2483,10 @@ function Invoke-RestMethod {
 
         // Bob: a different home directory that has never run install/
         // reconcile for Codex, opening the same (now-tracked) workspace.
-        let bob_home = tempfile::tempdir().unwrap();
-        let _fake_home = FakeHome::set(bob_home.path());
-        let bob_assets = tempfile::tempdir().unwrap();
+        let bob_home = tempfile::tempdir_in(&home).unwrap();
+        // Exact child: this is its only test, so HOME is not shared.
+        std::env::set_var("HOME", bob_home.path());
+        let bob_assets = tempfile::tempdir_in(&home).unwrap();
         fs::write(
             bob_assets.path().join("session-metadata.py"),
             include_str!("../../../scripts/session-metadata.py"),
@@ -2516,9 +2542,16 @@ function Invoke-RestMethod {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn codex_install_activates_alongside_pre_existing_tracked_apm_hook_groups() {
-        let workspace = tempfile::tempdir().unwrap();
+    #[tokio::test]
+    async fn codex_install_activates_alongside_pre_existing_tracked_apm_hook_groups() {
+        let Some(home) = isolated_integration_fixture_home(
+            "codex_install_activates_alongside_pre_existing_tracked_apm_hook_groups",
+        )
+        .await
+        else {
+            return;
+        };
+        let workspace = tempfile::tempdir_in(&home).unwrap();
         let repo = git2::Repository::init(workspace.path()).unwrap();
         fs::create_dir(workspace.path().join(".codex")).unwrap();
         // Shape mirrors this repo's real, APM-managed .codex/hooks.json:
@@ -2578,9 +2611,7 @@ function Invoke-RestMethod {
         index.add_path(Path::new(".codex/hooks.json")).unwrap();
         index.write().unwrap();
 
-        let home = tempfile::tempdir().unwrap();
-        let _fake_home = FakeHome::set(home.path());
-        let assets = tempfile::tempdir().unwrap();
+        let assets = tempfile::tempdir_in(&home).unwrap();
         fs::write(
             assets.path().join("session-metadata.py"),
             include_str!("../../../scripts/session-metadata.py"),
@@ -2593,12 +2624,12 @@ function Invoke-RestMethod {
         .unwrap();
         let reporter = ReporterAssetResolver {
             source_dir: assets.path().to_path_buf(),
-            stable_dir: home.path().join(".orkworks").join("hook-scripts"),
+            stable_dir: home.join(".orkworks").join("hook-scripts"),
         };
         let context = IntegrationContext {
             workspace: workspace.path(),
             workspace_metadata: None,
-            orkworks_root: home.path(),
+            orkworks_root: &home,
             enabled: true,
             detected_tool: None,
             reporter_assets: &reporter,
