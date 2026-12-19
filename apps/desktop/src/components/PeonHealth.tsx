@@ -22,7 +22,7 @@ function attemptReason(diagnostic: PeonDiagnostics): string {
 }
 
 export function renderPeonHealth(sessions: readonly SessionInfo[] | null) {
-  if (!sessions) return <div className="peon-health"><strong>Peon health</strong>Session activity unavailable.</div>;
+  if (!sessions) return <div className="peon-health"><strong>Peon health</strong> <p>Session activity unavailable.</p></div>;
   let active = 0;
   let failed = 0;
   let blocked = 0;

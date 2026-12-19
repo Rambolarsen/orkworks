@@ -806,7 +806,7 @@ test("Peon health separates current permission from last success and mixed attem
 test("Peon health never infers success from authorization or an attempt", async t => {
   const opts = {preview:{...peonPreview, authorization:"authorized"}, sessions:null};
   const f = await fixture(t,stored,false,null,opts);
-  assert.match(text(f.render()), /Session activity unavailable/);
+  assert.ok(nodes(f.render()).some(n => n.type === "p" && text(n) === "Session activity unavailable."));
   opts.sessions = [];
   assert.match(text(f.render()), /No active sessions/);
   opts.sessions = [livePeon("idle",{lastSuccessfulInferenceAt:"invalid",lastAttemptAt:"2026-12-19T09:10:00Z"})];
