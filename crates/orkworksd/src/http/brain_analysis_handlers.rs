@@ -682,12 +682,26 @@ mod tests {
         assert!(cancel_second.run_id.is_none());
     }
 
+    async fn isolated_fixture_home(test: &str) -> Option<std::path::PathBuf> {
+        crate::test_support::isolated_git_fixture::home(
+            &format!("http::brain_analysis_handlers::tests::{test}"),
+            "orkworks-brain-handler-fixture-",
+            "brain_analysis_handlers.rs",
+        )
+        .await
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn workspace_selection_and_git_head_change_trigger_background_brain_analysis() {
+        let Some(_home) = isolated_fixture_home(
+            "workspace_selection_and_git_head_change_trigger_background_brain_analysis",
+        )
+        .await
+        else {
+            return;
+        };
         let _token = crate::test_support::open_plan_token::set("brain-bg-hook-token").await;
-        let home_dir = tempfile::tempdir().unwrap();
-        let _home = crate::test_support::FakeHome::set(home_dir.path());
         let dir = tempfile::tempdir().unwrap();
         let canonical = fs::canonicalize(dir.path()).unwrap();
         let first_head = init_git_repo(&canonical);

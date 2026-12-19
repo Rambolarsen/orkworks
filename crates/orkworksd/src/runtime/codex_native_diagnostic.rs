@@ -523,11 +523,23 @@ fn install_reporter(root: &Path, workspace: &Path, state: &Arc<AppState>, binary
             .unwrap_or(false)
 }
 
-#[test]
-fn diagnostic_setup_installs_current_reporter_in_isolated_home() {
+async fn isolated_fixture_home(test: &str) -> Option<std::path::PathBuf> {
+    crate::test_support::isolated_git_fixture::home(
+        &format!("runtime::session_runtime::native_diagnostic::{test}"),
+        "orkworks-native-diagnostic-fixture-",
+        "codex_native_diagnostic.rs",
+    )
+    .await
+}
+
+#[tokio::test]
+async fn diagnostic_setup_installs_current_reporter_in_isolated_home() {
+    let Some(home) =
+        isolated_fixture_home("diagnostic_setup_installs_current_reporter_in_isolated_home").await
+    else {
+        return;
+    };
     let root = tempfile::tempdir().unwrap();
-    let home = root.path().join("home");
-    std::fs::create_dir(&home).unwrap();
     let workspace = root.path().join("workspace");
     std::fs::create_dir(&workspace).unwrap();
     git2::Repository::init(&workspace).unwrap();
@@ -536,7 +548,6 @@ fn diagnostic_setup_installs_current_reporter_in_isolated_home() {
         ".codex/hooks.json\n.orkworks-test/\n",
     )
     .unwrap();
-    let _home = crate::test_support::FakeHome::set(&home);
     let (state, _control) = fixture_state(&workspace, "fixture-setup");
     assert!(install_reporter(
         root.path(),
@@ -659,18 +670,21 @@ fn diagnostic_auth_home_must_be_dedicated_canonical_and_outside_cleanup() {
 
 #[tokio::test]
 async fn diagnostic_fake_owned_runtime_disconnect_input_and_drain_cleanup() {
+    let Some(home) =
+        isolated_fixture_home("diagnostic_fake_owned_runtime_disconnect_input_and_drain_cleanup")
+            .await
+    else {
+        return;
+    };
     let root = tempfile::tempdir().unwrap();
     let workspace = root.path().join("workspace");
-    let home = root.path().join("home");
     std::fs::create_dir(&workspace).unwrap();
-    std::fs::create_dir(&home).unwrap();
     git2::Repository::init(&workspace).unwrap();
     std::fs::write(
         workspace.join(".gitignore"),
         ".codex/hooks.json\n.orkworks-test/\n",
     )
     .unwrap();
-    let _home = crate::test_support::FakeHome::set(&home);
     let id = format!("diagnostic-owned-{}", uuid::Uuid::new_v4());
     let (state, control) = fixture_state(&workspace, &id);
     assert!(install_reporter(
