@@ -1516,13 +1516,11 @@ button.settings-config-item {
   transform: translateX(14px);
 }
 
-.ui-toggle--on:not(.ui-toggle--neutral) .ui-toggle-thumb {
-  background: var(--text-on-accent);
-}
-
 .ui-toggle--on.ui-toggle--neutral .ui-toggle-thumb,
-.ui-toggle--on.ui-toggle--healthy .ui-toggle-thumb {
-  /* The base palette surface contrasts with the accent and healthy tracks. */
+.ui-toggle--on.ui-toggle--healthy .ui-toggle-thumb,
+.ui-toggle--needs-you .ui-toggle-thumb,
+.ui-toggle--error .ui-toggle-thumb {
+  /* The base palette surface contrasts with colored tracks. */
   background: var(--surface-0);
 }
 
