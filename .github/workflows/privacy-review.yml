@@ -25,6 +25,7 @@ jobs:
       - run: python3 -B scripts/qualification/erasure_native_test.py
       - run: python3 -B scripts/erasure_model_test.py
       - run: /usr/bin/python3 -B scripts/erasure_persistence_test.py
+      - run: /usr/bin/python3 -B scripts/erasure_witness_test.py
       - run: python3 -B scripts/privacy_review.py --pr
 
   native-checkpoint:

@@ -155,11 +155,35 @@ still requires evidence from packaged identities, independent freshness,
 process exclusion, interrupted writes and power loss, locked stores, account
 and device transfer, backup exclusions, reset, reinstall and downgrade.
 
+## Simulate a full host restore
+
+Run `python3 -B scripts/erasure_witness_test.py` with the disposable
+experiment dependencies above. The privacy workflow runs this on PRs.
+The control restores all synthetic files and the simulated OS checkpoint
+together. The local reader can see the forgotten target and recommendation
+again. With a separate current witness, that same restore must stay blocked
+through two restarts without changing the files or publishing results.
+
+The tests interrupt both the intent and acknowledgment updates. A pending
+reservation with only its predecessor must wait indefinitely. An exact
+successor can finish finalization after inventory and owner verification.
+Once intent finalization may have completed, even an intact pre-deletion
+owner can be a rollback. Recovery waits for independent reconciliation
+unless it can verify the exact transactional receipt and postimage. This
+can lock out a legitimate user who lost power just before deletion.
+
+The fixture assumes trusted empty-profile provisioning, independent launch
+policy, authenticated responses, atomic device updates and immediate writer
+exclusion on disconnect. The temporary root stands in for installation
+identity. No hardware, packaged launcher or physical power loss was tested.
+Losing the only witness can block the whole profile. Never reset it or
+fall back to an older copy.
+
 ## Before enabling recovery
 
 See the [macOS signing checklist](../docs/agents/release-signing.md#macos-erasure-checkpoint-qualification) and [independent checkpoint proposal](../docs/superpowers/specs/2026-12-19-erasure-checkpoint-freshness.md) for two separate qualification gates. Neither enables production recovery.
 
-The [proposed recovery design](../docs/superpowers/specs/2026-12-15-session-erasure-recovery-design.md) describes how to reject stale backups and check loose files. See [proposed ADR 0145](../docs/adr/0145-session-erasure-custody.md) for the storage, key and retirement decisions still under review. Only the synthetic model, disposable experiment and isolated native qualification are approved. Runtime implementation still needs review.
+The [proposed recovery design](../docs/superpowers/specs/2026-12-15-session-erasure-recovery-design.md) describes how to reject stale backups and check loose files. See [proposed ADR 0145](../docs/adr/0145-session-erasure-custody.md) for the storage, key and retirement decisions still under review. Only the synthetic model, disposable experiment, witness simulation and isolated native qualification are approved. Runtime implementation still needs review.
 
 For [#2173](https://github.com/Rambolarsen/orkworks/issues/2173), require
 evidence that a candidate cannot reintroduce erased data even if the copy

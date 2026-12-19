@@ -132,6 +132,7 @@ class Experiment:
         event = self.os.event
         temp = self.root / "stage"
         event(phase + ".write.before")
+        self._before_mutation()
         with temp.open("wb") as output:
             output.write(data)
             output.flush()
@@ -143,6 +144,7 @@ class Experiment:
             os.fsync(output.fileno())
             event(phase + ".flush.after")
         event(phase + ".publish.before")
+        self._before_mutation()
         os.replace(temp, self.root / name)
         if phase == "effect":
             self.os.effects += 1
@@ -159,10 +161,16 @@ class Experiment:
         data = seal(key, f"slot/v1/{serial}/{name}", encode(state))
         self._write(name, data, phase)
         self.os.event(phase + ".anchor.before")
-        require(self.os.head == prior and not self.os.locked)
-        self.os.head = Head(serial, name, key, digest(data))
+        self._publish_head(prior, Head(serial, name, key, digest(data)), phase)
         self.os.event(phase + ".anchor.after")
         require(self.state() == state)
+
+    def _before_mutation(self):
+        """Optional simulated exclusion check at the file mutation boundary."""
+
+    def _publish_head(self, prior, successor, phase):
+        require(self.os.head == prior and not self.os.locked)
+        self.os.head = successor
 
     def state(self):
         head = self.os.head
@@ -292,6 +300,7 @@ class Experiment:
         self.os.event("cleanup.before")
         for name in ("job", "preserved", "stage", "replacement"):
             self.os.event("cleanup." + name + ".before")
+            self._before_mutation()
             (self.root / name).unlink(missing_ok=True)
             self.os.event("cleanup." + name + ".after")
         self._sync_directory()
