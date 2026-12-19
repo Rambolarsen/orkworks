@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type SetStateAction } from "react";
+import type { ActionsSourceStatus } from "../actionsOverview";
 import ModalBackdrop from "./ModalBackdrop";
 import { ChevronRight } from "lucide-react";
 import { acceleratorFromKeyboardEvent } from "../hotkeyCapture";
@@ -66,6 +67,7 @@ const NAV_ITEMS: Array<{ key: SettingsSection; label: string }> = [
 
 interface SettingsModalProps {
   sessions: readonly SessionInfo[];
+  sessionsSourceStatus: ActionsSourceStatus;
   initialSection?: SettingsSection;
   focusUsage?: boolean;
   returnFocusTo?: HTMLElement;
@@ -147,7 +149,7 @@ function editableHarnessDefinition(harness: HarnessConfigEntry): unknown {
   return stripDerivedHarnessFields(harness);
 }
 
-export default function SettingsModal({ sessions, initialSection = "tools", focusUsage, returnFocusTo, initialSettings, currentWorkspacePath, workspaceGeneration, updateStatus, updateCurrentVersion, updateChannel, onCheckForUpdates, onDownloadUpdate, harnesses, documentRevision, onRefreshHarnesses, activeHarnessIds, providerRuntime, onSectionChange, onClose, onSaved, onSaveActiveHarnesses, onSaveDesktopSessionNotifications }: Readonly<SettingsModalProps>) {
+export default function SettingsModal({ sessions, sessionsSourceStatus, initialSection = "tools", focusUsage, returnFocusTo, initialSettings, currentWorkspacePath, workspaceGeneration, updateStatus, updateCurrentVersion, updateChannel, onCheckForUpdates, onDownloadUpdate, harnesses, documentRevision, onRefreshHarnesses, activeHarnessIds, providerRuntime, onSectionChange, onClose, onSaved, onSaveActiveHarnesses, onSaveDesktopSessionNotifications }: Readonly<SettingsModalProps>) {
   const savedSettingsRef = useRef<AppSettings>(clone(initialSettings));
   const [recoveryBusy, setRecoveryBusy] = useState(false);
   const [recoveryError, setRecoveryError] = useState<string | null>(null);
@@ -1048,7 +1050,7 @@ export default function SettingsModal({ sessions, initialSection = "tools", focu
             {activeSection === "providers" && (
               <PrivacyAuthoritySettings
                 key={JSON.stringify([currentWorkspacePath, workspaceGeneration, providerDraft.revision, peonApplied])}
-                sessions={workspaceGeneration === null || !currentWorkspacePath ? null : sessions}
+                sessions={workspaceGeneration !== null && currentWorkspacePath && sessionsSourceStatus === "ready" ? sessions : null}
                 appliedPeon={peonApplied}
                 settingsRecoveryRequired={peonSettingsBlocked}
               />

@@ -1132,6 +1132,7 @@ function App() {
         <SettingsModal
           initialSection={settingsSection}
           sessions={sessions}
+          sessionsSourceStatus={sessionsSourceStatus}
           focusUsage={settingsUsageOpener !== undefined}
           returnFocusTo={settingsUsageOpener}
           initialSettings={settings}
