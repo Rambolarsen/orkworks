@@ -32,11 +32,22 @@ Completed: <verified progress and relevant files>
 Decisions: <non-obvious choices and rationale>
 Tried / failed: <specific approach, failure and why; or none recorded>
 Verification: <exact commands and results, including failures/not run>
+Visual evidence: <relevant image attachments or accessible references, what they show; none/unknown>
 Review / CI: <reviewed SHA, last snapshot/currentness, shared cycle budget if applicable>
 Blockers / remaining: <unfinished work, dependencies or unknowns>
 Ownership: <source active/stopped/unknown; explicit release/adoption needed>
 Next: <one concrete safe action and required revalidation>
 ```
+
+Include relevant screenshots, diagrams, mockups, and other images that carry
+requirements, diagnostic evidence, or verification results. Attach the images
+alongside the note when the handover channel supports transferable attachments;
+otherwise use accessible file paths or links. Briefly identify what each image
+shows and its currentness when material. If an image cannot be attached or made
+accessible to the recipient (for example, a conversation-only upload), state
+what matters visually, mark it unavailable, and identify what the user needs to
+reattach. Apply the same privacy and authorization boundaries to images as to
+the note.
 
 Prefer artifact references to restating specifications or file contents. Keep
 failed approaches and diagnostic evidence even when shortening. Redact secrets,
