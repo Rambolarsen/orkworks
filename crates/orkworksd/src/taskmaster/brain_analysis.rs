@@ -6059,12 +6059,26 @@ mod tests {
         );
     }
 
+    async fn isolated_fixture_home(test: &str) -> Option<std::path::PathBuf> {
+        crate::test_support::isolated_git_fixture::home(
+            &format!("taskmaster::brain_analysis::tests::{test}"),
+            "orkworks-brain-analysis-fixture-",
+            "brain_analysis.rs",
+        )
+        .await
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn switching_workspace_cancels_in_flight_brain_analysis_and_prevents_late_writes_to_retired_workspace(
     ) {
-        let home_dir = tempfile::tempdir().unwrap();
-        let _home = crate::test_support::FakeHome::set(home_dir.path());
+        let Some(home) = isolated_fixture_home(
+    "switching_workspace_cancels_in_flight_brain_analysis_and_prevents_late_writes_to_retired_workspace",
+)
+.await
+else {
+    return;
+};
         let dir = tempfile::tempdir().unwrap();
         let workspace_a = dir.path().join("repo-a");
         let workspace_b = dir.path().join("repo-b");
@@ -6107,7 +6121,7 @@ mod tests {
         // Open workspace A through SessionApplication so it acquires a real WorkspaceLease.
         let open_a_state = state.clone();
         let open_a_path = workspace_a.clone();
-        let fixture_storage = home_dir.path().join(".orkworks/workspaces");
+        let fixture_storage = home.join(".orkworks/workspaces");
         let open_a_storage = fixture_storage.clone();
         tokio::task::spawn_blocking(move || {
             crate::session_application::SessionApplication::new(open_a_state)

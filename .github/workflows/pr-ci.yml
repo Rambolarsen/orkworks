@@ -534,6 +534,10 @@ jobs:
             harness::integrations::tests::antigravity_reports_edited_commands_as_drift_and_repairs_them
             harness::integrations::tests::antigravity_refuses_ambiguous_ownership_without_changing_the_file
             harness::integrations::tests::antigravity_rejects_untracked_unignored_and_malformed_hook_files
+            http::brain_analysis_handlers::tests::workspace_selection_and_git_head_change_trigger_background_brain_analysis
+            taskmaster::brain_analysis::tests::switching_workspace_cancels_in_flight_brain_analysis_and_prevents_late_writes_to_retired_workspace
+            runtime::session_runtime::native_diagnostic::diagnostic_setup_installs_current_reporter_in_isolated_home
+            runtime::session_runtime::native_diagnostic::diagnostic_fake_owned_runtime_disconnect_input_and_drain_cleanup
             harness::integrations::tests::claude_integration_status_lists_plan_spec_reporting_in_coverage
             harness::integrations::tests::json_handler_conformance_matrix_preserves_unrelated_configuration
             harness::integrations::tests::codex_confirmation_claims_the_attention_hook_warning
