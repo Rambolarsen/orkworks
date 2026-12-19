@@ -6930,8 +6930,9 @@ if (process.versions.electron) {
           await evaluate('fixture.restorePromotionProbe()');
           assert.deepEqual(await evaluate('fixture.promotionDelays'),[80], 'cold attachment keeps the default WebGL delay');
           // Change the pane while the first, already-open terminal is detached.
-          await win.setContentSize(1080,700);
-          await waitFor('document.getElementById("sessions-list") && '+fittedGrid);
+          // The previous grid can still fit until Chromium delivers the resize.
+          win.setContentSize(1080,700);
+          await waitFor('innerWidth===1080 && innerHeight===700 && document.getElementById("sessions-list") && '+fittedGrid);
           await evaluate(`(() => {
             const h=fixture.originalRuntime;
             fixture.attachObservations=0;fixture.immediateFits=0;fixture.detachedFits=0;
@@ -6980,8 +6981,8 @@ if (process.versions.electron) {
           assert.ok(await evaluate('fixture.runtime().terminal.cols!==fixture.originalGrid[0]'),'the settled selected terminal fits the resized pane');
           await evaluate('fixture.entryGrid=[fixture.runtime().terminal.cols,fixture.runtime().terminal.rows];fixture.select("other")');
           await waitFor('fixture.activeSessionId==="other" && fixture.runtime()?.terminal.element?.isConnected');
-          await win.setContentSize(1300,700);
-          await waitFor(fittedGrid);
+          win.setContentSize(1300,700);
+          await waitFor('innerWidth===1300 && innerHeight===700 && '+fittedGrid);
           // Clicking a row is also list-focused browsing, not entering the terminal.
           await evaluate('document.querySelector("[data-session-id=coding] .session-row-select").click()');
           await waitFor('fixture.activeSessionId==="coding" && fixture.originalRuntime.wrapper.isConnected && fixture.attachObservations===2');
