@@ -1275,6 +1275,30 @@ mod tests {
     }
 
     #[test]
+    fn antigravity_individual_quota_is_session_only() {
+        let builtins = BuiltinDocument::parse(EMBEDDED_BUILTINS).unwrap();
+        let registry = resolve_document(&builtins, &HarnessUserDocument::default()).unwrap();
+        let patterns = registry.get("antigravity").unwrap().capacity_patterns();
+        let banner =
+            "⚠ Individual quota reached. Please upgrade your subscription to increase your limits.";
+        let raw = format!("\x1b[31m{banner} Resets in 1h56m55s.\x1b[m");
+        let mut state = crate::capacity_state::CapacityState::default();
+        let observation = state.observe(patterns, &[], &raw);
+        assert!(observation.at_usage_limit && observation.session_only_latch);
+        state.apply_observation(&observation);
+        assert!(state.observe(patterns, &[], "idle").session_only_latch);
+        assert!(crate::peon::detect_usage_limit(patterns, &[banner.into()]));
+        for echo in [
+            format!("> {banner}"),
+            format!("Example: {banner}"),
+            format!("{banner} in the docs"),
+            format!("'{banner}'"),
+        ] {
+            assert!(!crate::peon::detect_usage_limit_raw(patterns, &echo));
+        }
+    }
+
+    #[test]
     fn opencode_free_message_banner_requires_a_status_row_and_preserves_the_literal_hint() {
         let builtins = BuiltinDocument::parse(EMBEDDED_BUILTINS).unwrap();
         let registry = resolve_document(&builtins, &HarnessUserDocument::default()).unwrap();

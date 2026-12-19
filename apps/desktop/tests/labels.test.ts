@@ -438,6 +438,19 @@ test("relativeTime buckets recent timestamps into human-readable spans", () => {
   assert.equal(relativeTime("not-a-date", now), "");
 });
 
+test("Antigravity quota redraws keep the detection time until the cap clears", () => {
+  const session = baseSession({
+    harnessId: "antigravity", lifecycle: "alive", atUsageLimit: true, attention: "capped",
+    usageLimitLatchedAt: "2026-06-19T12:00:00Z",
+    lastOutputAt: "2026-06-19T12:59:55Z",
+    lastActivityAt: "2026-06-19T12:59:59Z",
+  });
+  assert.equal(lastActivityTimestamp(session), session.usageLimitLatchedAt);
+  assert.equal(lastActivityTimestamp({ ...session, atUsageLimit: false }), session.lastActivityAt);
+  assert.equal(lastActivityTimestamp({ ...session, usageLimitLatchedAt: "bad" }), session.lastActivityAt);
+  assert.equal(lastActivityTimestamp({ ...session, harnessId: "codex" }), session.lastActivityAt);
+});
+
 test("lastActivity uses the newest valid output or meaningful-activity timestamp", () => {
   const now = new Date("2026-06-19T13:00:00Z");
   // peonLastInference advances on every Peon tick even without real session

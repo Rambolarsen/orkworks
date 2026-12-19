@@ -287,6 +287,13 @@ export function lastActivity(s: SessionInfo, now: Date = new Date()): string {
 }
 
 export function lastActivityTimestamp(s: SessionInfo): string | undefined {
+  // Antigravity repaints its quota warning on focus. Keep the row at the
+  // rejection until a fresh recheck changes or clears the session's cap.
+  if (s.harnessId === "antigravity" && s.lifecycle === "alive" && s.atUsageLimit
+      && !s.usageLimitInherited && s.usageLimitLatchedAt
+      && Number.isFinite(Date.parse(s.usageLimitLatchedAt))) {
+    return s.usageLimitLatchedAt;
+  }
   const candidates = [s.lastOutputAt, s.lastActivityAt]
     .map((timestamp) => ({ timestamp, milliseconds: timestamp ? Date.parse(timestamp) : Number.NaN }))
     .filter((candidate) => !Number.isNaN(candidate.milliseconds));

@@ -5,9 +5,10 @@ import type { liveAttentionReason } from "./labels.ts";
 
 /** Names the timestamp that supplied the displayed activity time. */
 export function activityLabel(
-  session: Pick<SessionInfo, "lastOutputAt" | "lastActivityAt" | "peonLastInference">,
+  session: Pick<SessionInfo, "lastOutputAt" | "lastActivityAt" | "peonLastInference" | "usageLimitLatchedAt">,
   activityAt: string | undefined,
 ): string {
+  if (activityAt && activityAt === session.usageLimitLatchedAt) return "Quota detected";
   if (activityAt === session.lastOutputAt) return "Last output";
   if (activityAt === session.lastActivityAt) return "Last activity";
   if (activityAt === session.peonLastInference) return "Last Peon observation";

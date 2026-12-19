@@ -301,12 +301,16 @@ fn strip_ansi_escape<I: Iterator<Item = char>>(
 const USAGE_LIMIT_EVIDENCE_ROW_MAX_CHARS: usize = 200;
 pub(crate) const OPENCODE_FREE_MESSAGES_LIMIT: &str = "you've used today's free messages.";
 
-pub(crate) fn is_opencode_free_message_pattern(pattern: &str) -> bool {
+const ANTIGRAVITY_INDIVIDUAL_QUOTA: &str =
+    "⚠ individual quota reached. please upgrade your subscription to increase your limits.";
+
+pub(crate) fn is_session_only_pattern(pattern: &str) -> bool {
     pattern.eq_ignore_ascii_case(OPENCODE_FREE_MESSAGES_LIMIT)
+        || pattern.eq_ignore_ascii_case(ANTIGRAVITY_INDIVIDUAL_QUOTA)
 }
 
-pub(crate) fn opencode_free_message_reset_hint(row: &str) -> Option<String> {
-    banner_match(row, OPENCODE_FREE_MESSAGES_LIMIT).and_then(|(_, hint)| hint)
+pub(crate) fn session_limit_reset_hint(row: &str, pattern: &str) -> Option<String> {
+    banner_match(row, &pattern.to_ascii_lowercase()).and_then(|(_, hint)| hint)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -365,7 +369,7 @@ pub(crate) fn capacity_line_evidence(
                     pattern: pattern.clone(),
                     matched_row: bounded_evidence_row(segment),
                 };
-                if !is_opencode_free_message_pattern(pattern) {
+                if !is_session_only_pattern(pattern) {
                     matched = Some(candidate);
                     break 'rows;
                 }
@@ -378,9 +382,9 @@ pub(crate) fn capacity_line_evidence(
     let hint = plain.split(['\r', '\n']).find_map(|segment| {
         patterns
             .iter()
-            // Keep the free-message hint with its selected match, never as a
+            // Keep a session-only hint with its selected match, never as a
             // generic hint that a different row could share with the harness.
-            .filter(|p| !p.eq_ignore_ascii_case(OPENCODE_FREE_MESSAGES_LIMIT))
+            .filter(|p| !is_session_only_pattern(p))
             .find_map(|p| colocated_banner_hint(segment, &p.to_ascii_lowercase()))
     });
     (matched, hint)

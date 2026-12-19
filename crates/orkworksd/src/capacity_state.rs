@@ -50,15 +50,15 @@ pub(crate) struct UsageLimitLatchMatch {
 }
 
 /// Keep line-snapshot precedence unless only raw output found an independent
-/// broad cap and the retained lines found the narrower free-message cap.
+/// broad cap and the retained lines found the narrower session-only cap.
 pub(crate) fn prefer_broad_latch_match(
     line: Option<UsageLimitLatchMatch>,
     raw: Option<UsageLimitLatchMatch>,
 ) -> Option<UsageLimitLatchMatch> {
     match (line, raw) {
         (Some(line), Some(raw))
-            if crate::peon::is_opencode_free_message_pattern(&line.pattern)
-                && !crate::peon::is_opencode_free_message_pattern(&raw.pattern) =>
+            if crate::peon::is_session_only_pattern(&line.pattern)
+                && !crate::peon::is_session_only_pattern(&raw.pattern) =>
         {
             Some(raw)
         }
@@ -198,16 +198,14 @@ impl CapacityState {
         } else {
             self.at_usage_limit_latched || detected
         };
-        let free_message = latch_match.as_ref().filter(|matched| {
-            matched
-                .pattern
-                .eq_ignore_ascii_case(crate::peon::OPENCODE_FREE_MESSAGES_LIMIT)
-        });
+        let local_match = latch_match
+            .as_ref()
+            .filter(|matched| crate::peon::is_session_only_pattern(&matched.pattern));
         // Ordinary scans cannot widen a retained cap. A fresh scoped recheck
         // can replace it with independent evidence such as the Go weekly banner.
         let session_only_latch = at_usage_limit
             && if !self.at_usage_limit_latched || stale_recheck {
-                free_message.is_some()
+                local_match.is_some()
             } else {
                 self.session_only_latch
             };
@@ -215,8 +213,8 @@ impl CapacityState {
             at_usage_limit,
             session_only_latch,
             reset_hint: if session_only_latch {
-                free_message.and_then(|matched| {
-                    crate::peon::opencode_free_message_reset_hint(&matched.matched_row)
+                local_match.and_then(|matched| {
+                    crate::peon::session_limit_reset_hint(&matched.matched_row, &matched.pattern)
                 })
             } else {
                 reset_hint
@@ -242,10 +240,10 @@ impl CapacityState {
             for line in lines {
                 let (matched, line_hint) = crate::peon::capacity_line_evidence(patterns, line);
                 if let Some(matched) = matched {
-                    if !crate::peon::is_opencode_free_message_pattern(&matched.pattern)
+                    if !crate::peon::is_session_only_pattern(&matched.pattern)
                         || line_match.as_ref().is_none_or(
                             |previous: &crate::peon::UsageLimitMatch| {
-                                crate::peon::is_opencode_free_message_pattern(&previous.pattern)
+                                crate::peon::is_session_only_pattern(&previous.pattern)
                             },
                         )
                     {
