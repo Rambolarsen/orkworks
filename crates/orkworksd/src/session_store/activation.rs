@@ -12,9 +12,9 @@ use super::org_parity::{
 };
 use super::org_parity_protection::precheck_schema_v3_sqlite_file;
 use super::org_parity_staging::{
-    collect_sorted_dir_files, hash_regular_file_entry, is_safe_relative_path,
-    stage_import_from_legacy, InventoryFileEntry, StagingImportError, StagingImportManifest,
-    STAGING_MANIFEST_VERSION,
+    collect_sorted_dir_files, compute_staging_import_digest, hash_file_streaming_with_prefix,
+    hash_regular_file_entry, is_safe_relative_path, stage_import_from_legacy, InventoryFileEntry,
+    StagingImportError, StagingImportManifest, STAGING_MANIFEST_VERSION,
 };
 use super::StoreError;
 use crate::durable_file;
@@ -52,6 +52,9 @@ pub(crate) struct FormatActivationMarker {
 pub(crate) struct RetainedImportRecord {
     pub(crate) manifest: StagingImportManifest,
     pub(crate) initial_generation: i64,
+    pub(crate) initial_sqlite_change_counter: u32,
+    pub(crate) initial_database_bytes: u64,
+    pub(crate) initial_database_sha256: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -241,16 +244,40 @@ fn probe_no_follow(path: &Path) -> PathPresence {
     }
 }
 
+fn open_regular_read_no_follow(path: &Path) -> io::Result<std::fs::File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)?;
+        let meta = file.metadata()?;
+        if !meta.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "path is not a regular file",
+            ));
+        }
+        Ok(file)
+    }
+    #[cfg(not(unix))]
+    {
+        durable_file::open_metadata_file(path)
+    }
+}
+
 fn read_regular_bounded_file(path: &Path, max_bytes: u64) -> std::result::Result<Vec<u8>, String> {
-    let meta = std::fs::symlink_metadata(path).map_err(|err| format!("stat failed: {err}"))?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
-        return Err("path is not a regular non-symlink file".into());
+    let file = open_regular_read_no_follow(path).map_err(|err| format!("open failed: {err}"))?;
+    let meta = file
+        .metadata()
+        .map_err(|err| format!("stat failed: {err}"))?;
+    if !meta.is_file() {
+        return Err("path is not a regular file".into());
     }
     if meta.len() > max_bytes {
         return Err(format!("file exceeds {max_bytes}-byte bound"));
     }
-    let file =
-        durable_file::open_metadata_file(path).map_err(|err| format!("open failed: {err}"))?;
     let cap = usize::try_from(meta.len().min(max_bytes)).unwrap_or(0);
     let mut bytes = Vec::with_capacity(cap);
     file.take(max_bytes.saturating_add(1))
@@ -265,6 +292,44 @@ fn read_regular_bounded_file(path: &Path, max_bytes: u64) -> std::result::Result
         return Err("file length changed while reading".into());
     }
     Ok(bytes)
+}
+
+fn fingerprint_sqlite_file(path: &Path) -> std::result::Result<(u32, u64, String), String> {
+    let (byte_len, sha256, prefix) = hash_file_streaming_with_prefix(path)
+        .map_err(|err| format!("hash sqlite failed: {err}"))?;
+    if prefix.len() < 100 || &prefix[0..16] != b"SQLite format 3\0" {
+        return Err("file is not a valid SQLite 3 database".into());
+    }
+    let change_counter = u32::from_be_bytes([prefix[24], prefix[25], prefix[26], prefix[27]]);
+    Ok((change_counter, byte_len, sha256))
+}
+
+fn validate_inventory_entries(
+    entries: &[InventoryFileEntry],
+    allowed_prefixes: &[&str],
+    label: &str,
+) -> std::result::Result<(), String> {
+    let mut prev: Option<&str> = None;
+    for entry in entries {
+        let rel = entry.relative_path.as_str();
+        if !is_safe_relative_path(rel)
+            || !allowed_prefixes
+                .iter()
+                .any(|prefix| rel.starts_with(prefix))
+            || !is_sha256_hex(&entry.sha256)
+        {
+            return Err(format!("invalid {label} entry in retained manifest: {rel}"));
+        }
+        if let Some(prev_path) = prev {
+            if rel <= prev_path {
+                return Err(format!(
+                    "{label} entries in retained manifest must be strictly sorted and unique: {rel}"
+                ));
+            }
+        }
+        prev = Some(rel);
+    }
+    Ok(())
 }
 
 fn validate_retained_import_record(
@@ -292,22 +357,38 @@ fn validate_retained_import_record(
     if !is_sha256_hex(&record.manifest.import_digest) {
         return Err("retained import manifest has invalid importDigest".into());
     }
-    if record.initial_generation < 0 {
-        return Err("retained import record has negative initialGeneration".into());
+    if record.initial_database_bytes < 100 || !is_sha256_hex(&record.initial_database_sha256) {
+        return Err("retained import record has invalid initial database fingerprint".into());
     }
-    let mut seen_paths = BTreeSet::new();
-    for entry in &record.manifest.source_files {
-        if !is_safe_relative_path(&entry.relative_path)
-            || (!entry.relative_path.starts_with("sessions/")
-                && !entry.relative_path.starts_with("session-state/"))
-            || !is_sha256_hex(&entry.sha256)
-            || !seen_paths.insert(entry.relative_path.as_str())
-        {
-            return Err(format!(
-                "invalid source file entry in retained manifest: {}",
-                entry.relative_path
-            ));
-        }
+    let expected_gen = record
+        .manifest
+        .imported_sessions
+        .checked_add(record.manifest.imported_organization_rows)
+        .and_then(|n| i64::try_from(n).ok())
+        .ok_or_else(|| "retained import record generation count overflow".to_owned())?;
+    if record.initial_generation != expected_gen {
+        return Err(format!(
+            "retained import record initialGeneration ({}) does not match imported row count ({expected_gen})",
+            record.initial_generation
+        ));
+    }
+    validate_inventory_entries(
+        &record.manifest.source_files,
+        &["sessions/", "session-state/"],
+        "source file",
+    )?;
+    validate_inventory_entries(
+        &record.manifest.external_files,
+        &["events/", "session-images/"],
+        "external file",
+    )?;
+    let recomputed = compute_staging_import_digest(
+        &record.manifest.workspace,
+        &record.manifest.source_files,
+        &record.manifest.external_files,
+    );
+    if recomputed != record.manifest.import_digest {
+        return Err("retained import manifest importDigest does not match inventory".into());
     }
     Ok(())
 }
@@ -353,8 +434,10 @@ fn list_session_store_entries(store_dir: &Path) -> std::result::Result<BTreeSet<
     Ok(names)
 }
 
-fn compare_legacy_sources(
+fn compare_inventory_dirs(
     workspace_root: &Path,
+    subdirs: &[&str],
+    skip_excluded: bool,
     expected_entries: &[InventoryFileEntry],
 ) -> std::result::Result<LegacyWriteDiagnostic, String> {
     let mut expected_by_path: BTreeMap<&str, &InventoryFileEntry> = BTreeMap::new();
@@ -365,13 +448,13 @@ fn compare_legacy_sources(
     let mut seen = BTreeSet::new();
     let mut changed_or_added_paths = Vec::new();
 
-    for subdir in ["sessions", "session-state"] {
-        let current = collect_sorted_dir_files(workspace_root, subdir, false)
-            .map_err(|err| format!("unable to scan legacy {subdir}: {err}"))?;
+    for subdir in subdirs {
+        let current = collect_sorted_dir_files(workspace_root, subdir, skip_excluded)
+            .map_err(|err| format!("unable to scan {subdir}: {err}"))?;
         if let Some(files) = current {
             for (rel, _) in files {
                 let actual = hash_regular_file_entry(workspace_root, &rel)
-                    .map_err(|err| format!("unable to hash legacy {rel}: {err}"))?;
+                    .map_err(|err| format!("unable to hash {rel}: {err}"))?;
                 seen.insert(rel.clone());
                 match expected_by_path.get(rel.as_str()) {
                     Some(expected)
@@ -397,25 +480,39 @@ fn compare_legacy_sources(
     })
 }
 
+fn compare_legacy_sources(
+    workspace_root: &Path,
+    expected_entries: &[InventoryFileEntry],
+) -> std::result::Result<LegacyWriteDiagnostic, String> {
+    compare_inventory_dirs(
+        workspace_root,
+        &["sessions", "session-state"],
+        false,
+        expected_entries,
+    )
+}
+
+fn compare_external_inventory(
+    workspace_root: &Path,
+    expected_entries: &[InventoryFileEntry],
+) -> std::result::Result<LegacyWriteDiagnostic, String> {
+    compare_inventory_dirs(
+        workspace_root,
+        &["events", "session-images"],
+        true,
+        expected_entries,
+    )
+}
+
 fn verify_lease_and_root(
     lease: &WorkspaceLease,
     workspace_root: &Path,
 ) -> std::result::Result<WorkspaceIdentity, ActivationError> {
     let identity = WorkspaceIdentity::resolve(workspace_root)
         .map_err(|err| ActivationError::LeaseMismatch(format!("workspace root invalid: {err}")))?;
-    #[cfg(unix)]
-    {
-        let dir_handle = std::fs::File::open(workspace_root).map_err(|err| {
-            ActivationError::LeaseMismatch(format!("unable to open workspace root: {err}"))
-        })?;
-        lease
-            .validate_directory(&dir_handle)
-            .map_err(|err| ActivationError::LeaseMismatch(err.to_string()))?;
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = lease;
-    }
+    lease
+        .validate_root_directory(workspace_root)
+        .map_err(|err| ActivationError::LeaseMismatch(err.to_string()))?;
     identity.revalidate().map_err(|err| {
         ActivationError::LeaseMismatch(format!("workspace root identity changed: {err}"))
     })?;
@@ -435,6 +532,45 @@ fn write_regular_file_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
         }
         PathPresence::Error(err) => return Err(err),
     }
+    #[cfg(unix)]
+    let mut file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        let f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)?;
+        if !f.metadata()?.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "temporary target is not a regular file",
+            ));
+        }
+        f
+    };
+    #[cfg(windows)]
+    let mut file = {
+        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
+        };
+        let f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        let meta = f.metadata()?;
+        if !meta.is_file() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "temporary target is not an ordinary file",
+            ));
+        }
+        f
+    };
+    #[cfg(not(any(unix, windows)))]
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
@@ -443,6 +579,14 @@ fn write_regular_file_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
     file.write_all(bytes)?;
     file.sync_all()?;
     Ok(())
+}
+
+fn remove_if_present_no_follow(path: &Path) -> io::Result<()> {
+    match probe_no_follow(path) {
+        PathPresence::Absent => Ok(()),
+        PathPresence::Present(_) => std::fs::remove_file(path),
+        PathPresence::Error(err) => Err(err),
+    }
 }
 
 fn publish_marker_atomic<F>(
@@ -694,8 +838,7 @@ where
     let staging_db = store_dir.join(STAGING_DATABASE_FILE);
     let manifest = stage_import_from_legacy(workspace_root, &staging_db, expected_workspace)?;
 
-    precheck_schema_v3_sqlite_file(&staging_db)
-        .map_err(|reason| ActivationError::InvalidMarker(reason))?;
+    precheck_schema_v3_sqlite_file(&staging_db).map_err(ActivationError::InvalidMarker)?;
     let initial_generation = {
         let store = SchemaV3ParityStore::open_read_only(&staging_db, expected_workspace)?;
         let header = store.header_snapshot()?;
@@ -708,13 +851,25 @@ where
         }
         header.generation
     };
+    let (initial_sqlite_change_counter, initial_database_bytes, initial_database_sha256) =
+        fingerprint_sqlite_file(&staging_db).map_err(ActivationError::InvalidMarker)?;
 
     let retained = RetainedImportRecord {
         manifest: manifest.clone(),
         initial_generation,
+        initial_sqlite_change_counter,
+        initial_database_bytes,
+        initial_database_sha256,
     };
+    validate_retained_import_record(&retained, expected_workspace)
+        .map_err(ActivationError::InvalidMarker)?;
     let manifest_bytes = serde_json::to_vec(&retained)
         .map_err(|err| ActivationError::InvalidMarker(err.to_string()))?;
+    if manifest_bytes.len() as u64 > MAX_RETAINED_MANIFEST_BYTES {
+        return Err(ActivationError::InvalidMarker(format!(
+            "retained import manifest exceeds {MAX_RETAINED_MANIFEST_BYTES}-byte limit"
+        )));
+    }
     let manifest_tmp = store_dir.join(IMPORT_MANIFEST_TMP_FILE);
     let manifest_final = store_dir.join(IMPORT_MANIFEST_FILE);
     write_regular_file_synced(&manifest_tmp, &manifest_bytes)?;
@@ -723,15 +878,20 @@ where
 
     on_boundary(PublishBoundary::BeforePublishDatabase)?;
 
-    // Recheck legacy source manifest and directory identity immediately before publishing v1.sqlite.
+    // Recheck legacy source and external-payload manifests and directory identity before publishing v1.sqlite.
     identity.revalidate().map_err(|err| {
         ActivationError::LeaseMismatch(format!("workspace identity changed before publish: {err}"))
     })?;
-    let drift = compare_legacy_sources(workspace_root, &manifest.source_files)
-        .map_err(|reason| ActivationError::InvalidMarker(reason))?;
-    if !drift.is_clean() {
-        let mut changed_paths = drift.changed_or_added_paths;
-        changed_paths.extend(drift.missing_paths);
+    let source_drift = compare_legacy_sources(workspace_root, &manifest.source_files)
+        .map_err(ActivationError::InvalidMarker)?;
+    let external_drift = compare_external_inventory(workspace_root, &manifest.external_files)
+        .map_err(ActivationError::InvalidMarker)?;
+    if !source_drift.is_clean() || !external_drift.is_clean() {
+        let mut changed_paths = source_drift.changed_or_added_paths;
+        changed_paths.extend(source_drift.missing_paths);
+        changed_paths.extend(external_drift.changed_or_added_paths);
+        changed_paths.extend(external_drift.missing_paths);
+        changed_paths.sort();
         return Err(ActivationError::SourceDrift { changed_paths });
     }
 
@@ -798,20 +958,30 @@ pub(crate) fn assess_maintenance_recovery(
 
     // format.json is absent, while format.json.tmp and/or session-store/ exist.
     let marker_tmp_path = workspace_root.join(ACTIVATION_MARKER_TMP_FILE);
-    if let PathPresence::Present(meta) = probe_no_follow(&marker_tmp_path) {
-        if meta.file_type().is_symlink() || !meta.is_file() {
+    let marker_tmp_present = match probe_no_follow(&marker_tmp_path) {
+        PathPresence::Absent => false,
+        PathPresence::Present(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return MaintenanceRecoveryAssessment::RequiresBackupRestore {
+                    reason: "format.json.tmp is not a regular non-symlink file".into(),
+                };
+            }
+            true
+        }
+        PathPresence::Error(err) => {
             return MaintenanceRecoveryAssessment::RequiresBackupRestore {
-                reason: "format.json.tmp is not a regular non-symlink file".into(),
+                reason: format!("unable to inspect format.json.tmp: {err}"),
             };
         }
-    }
+    };
 
     let store_dir = workspace_root.join(SESSION_STORE_DIR);
     match probe_no_follow(&store_dir) {
         PathPresence::Absent => {
-            // Only a regular format.json.tmp exists with no session-store directory.
-            return MaintenanceRecoveryAssessment::DiscardableOwnedStaging {
-                reason: "orphaned format.json.tmp without session-store directory".into(),
+            // format.json.tmp is only created after v1.sqlite is durably published; seeing it
+            // without session-store/ is ambiguous/damaged evidence, not discardable staging.
+            return MaintenanceRecoveryAssessment::RequiresBackupRestore {
+                reason: "format.json.tmp exists without session-store directory".into(),
             };
         }
         PathPresence::Error(err) => {
@@ -827,8 +997,13 @@ pub(crate) fn assess_maintenance_recovery(
         Err(reason) => return MaintenanceRecoveryAssessment::RequiresBackupRestore { reason },
     };
 
-    // Case 1: v1.sqlite was never published — only owned staging files exist.
+    // Case 1: v1.sqlite was never published — only owned staging files exist (and no format.json.tmp).
     if !entries.contains(FINAL_DATABASE_FILE) {
+        if marker_tmp_present {
+            return MaintenanceRecoveryAssessment::RequiresBackupRestore {
+                reason: "format.json.tmp exists without session-store/v1.sqlite".into(),
+            };
+        }
         for name in &entries {
             if name != STAGING_DATABASE_FILE
                 && name != IMPORT_MANIFEST_FILE
@@ -845,12 +1020,10 @@ pub(crate) fn assess_maintenance_recovery(
     }
 
     // Case 2: v1.sqlite exists without format.json. Only an import-only DB with unchanged
-    // sources and matching retained manifest may complete activation or discard staging.
+    // sources, exact SQLite change counter/hash/generation, and matching retained manifest may
+    // complete activation or discard staging. Coexisting staging.sqlite is ambiguous.
     for name in &entries {
-        if name != FINAL_DATABASE_FILE
-            && name != IMPORT_MANIFEST_FILE
-            && name != STAGING_DATABASE_FILE
-        {
+        if name != FINAL_DATABASE_FILE && name != IMPORT_MANIFEST_FILE {
             return MaintenanceRecoveryAssessment::RequiresBackupRestore {
                 reason: format!("unsettled or foreign file alongside v1.sqlite: {name}"),
             };
@@ -869,6 +1042,25 @@ pub(crate) fn assess_maintenance_recovery(
     let final_db = store_dir.join(FINAL_DATABASE_FILE);
     if let Err(reason) = precheck_schema_v3_sqlite_file(&final_db) {
         return MaintenanceRecoveryAssessment::RequiresBackupRestore { reason };
+    }
+    let (actual_change_counter, actual_db_bytes, actual_db_sha256) =
+        match fingerprint_sqlite_file(&final_db) {
+            Ok(fp) => fp,
+            Err(reason) => return MaintenanceRecoveryAssessment::RequiresBackupRestore { reason },
+        };
+    if actual_change_counter != retained.initial_sqlite_change_counter
+        || actual_db_bytes != retained.initial_database_bytes
+        || actual_db_sha256 != retained.initial_database_sha256
+    {
+        return MaintenanceRecoveryAssessment::RequiresBackupRestore {
+            reason: format!(
+                "post-cutover SQL writes detected (change_counter {} != {}, bytes {} != {}); same-version backup recovery required",
+                actual_change_counter,
+                retained.initial_sqlite_change_counter,
+                actual_db_bytes,
+                retained.initial_database_bytes
+            ),
+        };
     }
     let header = match SchemaV3ParityStore::open_read_only(&final_db, expected_workspace)
         .and_then(|s| s.header_snapshot())
@@ -938,15 +1130,6 @@ pub(crate) fn complete_interrupted_activation(
         }
     };
 
-    // Remove any leftover staging.sqlite before publishing format.json so post-activation inspection is clean.
-    let staging_db = workspace_root
-        .join(SESSION_STORE_DIR)
-        .join(STAGING_DATABASE_FILE);
-    if matches!(probe_no_follow(&staging_db), PathPresence::Present(_)) {
-        std::fs::remove_file(&staging_db)?;
-        durable_file::sync_directory(&workspace_root.join(SESSION_STORE_DIR))?;
-    }
-
     identity.revalidate().map_err(|err| {
         ActivationError::LeaseMismatch(format!("workspace identity changed before recovery: {err}"))
     })?;
@@ -995,26 +1178,24 @@ pub(crate) fn discard_owned_staging(
         ActivationError::LeaseMismatch(format!("workspace identity changed before discard: {err}"))
     })?;
 
-    let marker_tmp = workspace_root.join(ACTIVATION_MARKER_TMP_FILE);
-    if matches!(probe_no_follow(&marker_tmp), PathPresence::Present(_)) {
-        std::fs::remove_file(&marker_tmp)?;
-    }
+    remove_if_present_no_follow(&workspace_root.join(ACTIVATION_MARKER_TMP_FILE))?;
 
     let store_dir = workspace_root.join(SESSION_STORE_DIR);
-    if matches!(probe_no_follow(&store_dir), PathPresence::Present(_)) {
-        for owned in [
-            STAGING_DATABASE_FILE,
-            FINAL_DATABASE_FILE,
-            IMPORT_MANIFEST_FILE,
-            IMPORT_MANIFEST_TMP_FILE,
-        ] {
-            let p = store_dir.join(owned);
-            if matches!(probe_no_follow(&p), PathPresence::Present(_)) {
-                std::fs::remove_file(&p)?;
+    match probe_no_follow(&store_dir) {
+        PathPresence::Absent => {}
+        PathPresence::Error(err) => return Err(ActivationError::Io(err)),
+        PathPresence::Present(_) => {
+            for owned in [
+                STAGING_DATABASE_FILE,
+                FINAL_DATABASE_FILE,
+                IMPORT_MANIFEST_FILE,
+                IMPORT_MANIFEST_TMP_FILE,
+            ] {
+                remove_if_present_no_follow(&store_dir.join(owned))?;
             }
+            // Use non-recursive remove_dir so any unexpected foreign file fails loudly rather than being deleted.
+            std::fs::remove_dir(&store_dir)?;
         }
-        // Use non-recursive remove_dir so any unexpected foreign file fails loudly rather than being deleted.
-        std::fs::remove_dir(&store_dir)?;
     }
     durable_file::sync_directory(workspace_root)?;
     Ok(())
@@ -1026,16 +1207,23 @@ pub(crate) fn detect_unexpected_legacy_writes(
     workspace_root: &Path,
     expected_workspace: &str,
 ) -> std::result::Result<LegacyWriteDiagnostic, ActivationError> {
-    match inspect_workspace_storage_format(workspace_root, expected_workspace) {
-        WorkspaceStorageInspection::Format2SqliteReady { .. } => {}
+    let marker = match inspect_workspace_storage_format(workspace_root, expected_workspace) {
+        WorkspaceStorageInspection::Format2SqliteReady { marker, .. } => marker,
         other => {
             return Err(ActivationError::NotLegacyClean(format!(
                 "unexpected-legacy-write check requires Format2SqliteReady workspace: {other:?}"
             )));
         }
-    }
+    };
     let retained = read_retained_import_record(workspace_root, expected_workspace)
         .map_err(ActivationError::InvalidMarker)?;
+    if retained.manifest.epoch != marker.epoch
+        || retained.manifest.import_digest != marker.import_digest
+    {
+        return Err(ActivationError::InvalidMarker(
+            "retained import manifest does not match active format.json marker".into(),
+        ));
+    }
     compare_legacy_sources(workspace_root, &retained.manifest.source_files)
         .map_err(ActivationError::InvalidMarker)
 }
@@ -1279,8 +1467,8 @@ mod tests {
         let s1_before = file_sha256(&root.join("sessions/s1.json"));
         let org_before = file_sha256(&root.join("session-state/s2.json"));
 
-        // Foreign lease must be refused on Unix.
-        #[cfg(unix)]
+        // Foreign lease must be refused on both Unix and Windows.
+        #[cfg(any(unix, windows))]
         {
             let other = tempfile::tempdir().unwrap();
             let foreign_lease = WorkspaceLease::acquire(other.path()).unwrap();
@@ -1526,6 +1714,56 @@ mod tests {
         ));
         // Database must remain intact on disk.
         assert!(db_path.exists());
+
+        // Case B: post-cutover SQL write that preserves store_header.generation (e.g. active-session
+        // update / deletion_jobs progress) MUST still be detected via SQLite change counter & hash.
+        {
+            let dir2 = tempfile::tempdir().unwrap();
+            let root2 = dir2.path();
+            populate_legacy_workspace(root2);
+            let lease2 = WorkspaceLease::acquire(root2).unwrap();
+            let _ = publish_staged_activation(&lease2, root2, WORKSPACE, ACTIVATED_AT).unwrap();
+            let db2 = root2.join(SESSION_STORE_DIR).join(FINAL_DATABASE_FILE);
+            {
+                let conn = Connection::open(&db2).unwrap();
+                // Mutate a row without touching store_header.generation.
+                conn.execute(
+                    "UPDATE sessions SET summary='live output update without gen bump' WHERE id='s1'",
+                    [],
+                )
+                .unwrap();
+            }
+            std::fs::remove_file(root2.join(ACTIVATION_MARKER_FILE)).unwrap();
+            assert!(matches!(
+                assess_maintenance_recovery(root2, WORKSPACE),
+                MaintenanceRecoveryAssessment::RequiresBackupRestore { .. }
+            ));
+            assert!(matches!(
+                complete_interrupted_activation(&lease2, root2, WORKSPACE, ACTIVATED_AT),
+                Err(ActivationError::RequiresBackupRestore(_))
+            ));
+            assert!(matches!(
+                discard_owned_staging(&lease2, root2, WORKSPACE),
+                Err(ActivationError::RequiresBackupRestore(_))
+            ));
+        }
+
+        // Case C: orphaned format.json.tmp without session-store/v1.sqlite is ambiguous -> RequiresBackupRestore.
+        {
+            let dir3 = tempfile::tempdir().unwrap();
+            let root3 = dir3.path();
+            populate_legacy_workspace(root3);
+            std::fs::write(root3.join(ACTIVATION_MARKER_TMP_FILE), b"{}").unwrap();
+            assert!(matches!(
+                assess_maintenance_recovery(root3, WORKSPACE),
+                MaintenanceRecoveryAssessment::RequiresBackupRestore { .. }
+            ));
+            let lease3 = WorkspaceLease::acquire(root3).unwrap();
+            assert!(matches!(
+                discard_owned_staging(&lease3, root3, WORKSPACE),
+                Err(ActivationError::RequiresBackupRestore(_))
+            ));
+        }
     }
 
     #[test]
@@ -1637,5 +1875,60 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))
             .unwrap();
         assert_eq!(count, 2);
+
+        // Tampering import-manifest.json sourceFiles (even with intact importDigest) is rejected!
+        let manifest_path = root.join(SESSION_STORE_DIR).join(IMPORT_MANIFEST_FILE);
+        let mut retained: RetainedImportRecord =
+            serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+        retained.manifest.source_files.pop();
+        std::fs::write(&manifest_path, serde_json::to_vec(&retained).unwrap()).unwrap();
+        assert!(matches!(
+            detect_unexpected_legacy_writes(root, WORKSPACE),
+            Err(ActivationError::InvalidMarker(_))
+        ));
+
+        // Additional startup guard edge cases: wrong workspace, leftover format.json.tmp,
+        // v1.sqlite-journal sidecar, and symlinked format.json.
+        assert!(matches!(
+            inspect_workspace_storage_format(root, "/wrong/workspace"),
+            WorkspaceStorageInspection::BlockedNeedsMaintenance {
+                kind: MaintenanceBlockKind::InvalidActivationMarker,
+                ..
+            }
+        ));
+        std::fs::write(root.join(ACTIVATION_MARKER_TMP_FILE), b"{}").unwrap();
+        assert!(matches!(
+            inspect_workspace_storage_format(root, WORKSPACE),
+            WorkspaceStorageInspection::BlockedNeedsMaintenance {
+                kind: MaintenanceBlockKind::UnsettledCutoverArtifacts,
+                ..
+            }
+        ));
+        std::fs::remove_file(root.join(ACTIVATION_MARKER_TMP_FILE)).unwrap();
+
+        let journal_path = root.join(SESSION_STORE_DIR).join("v1.sqlite-journal");
+        std::fs::write(&journal_path, b"hot-journal").unwrap();
+        assert!(matches!(
+            inspect_workspace_storage_format(root, WORKSPACE),
+            WorkspaceStorageInspection::BlockedNeedsMaintenance {
+                kind: MaintenanceBlockKind::UnsettledCutoverArtifacts,
+                ..
+            }
+        ));
+        std::fs::remove_file(&journal_path).unwrap();
+
+        #[cfg(unix)]
+        {
+            let real_marker = root.join("real-format.json");
+            std::fs::rename(root.join(ACTIVATION_MARKER_FILE), &real_marker).unwrap();
+            std::os::unix::fs::symlink(&real_marker, root.join(ACTIVATION_MARKER_FILE)).unwrap();
+            assert!(matches!(
+                inspect_workspace_storage_format(root, WORKSPACE),
+                WorkspaceStorageInspection::BlockedNeedsMaintenance {
+                    kind: MaintenanceBlockKind::InvalidActivationMarker,
+                    ..
+                }
+            ));
+        }
     }
 }

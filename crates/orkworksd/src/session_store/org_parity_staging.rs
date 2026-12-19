@@ -288,7 +288,9 @@ enum BoundedFileRead {
     TooLarge { byte_len: u64 },
 }
 
-fn hash_file_streaming_with_prefix(path: &Path) -> std::io::Result<(u64, String, Vec<u8>)> {
+pub(super) fn hash_file_streaming_with_prefix(
+    path: &Path,
+) -> std::io::Result<(u64, String, Vec<u8>)> {
     let meta = ensure_regular_non_symlink(path)?;
     let mut file = std::fs::File::open(path)?;
     let mut hasher = Sha256::new();
@@ -439,7 +441,7 @@ fn collect_recursive(
     Ok(())
 }
 
-fn compute_staging_import_digest(
+pub(super) fn compute_staging_import_digest(
     workspace: &str,
     source_files: &[InventoryFileEntry],
     external_files: &[InventoryFileEntry],
