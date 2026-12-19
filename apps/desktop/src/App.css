@@ -1476,6 +1476,10 @@ button.settings-config-item {
   background: var(--surface-3);
 }
 
+.ui-toggle--neutral.ui-toggle--on {
+  background: var(--accent);
+}
+
 .ui-toggle--healthy {
   background: var(--state-ok);
 }
@@ -1504,7 +1508,6 @@ button.settings-config-item {
   width: 16px;
   height: 16px;
   border-radius: 50%;
-  /* The off and neutral tracks both use --surface-3. */
   background: var(--text-secondary);
   transition: transform 0.12s ease, background 0.12s ease;
 }
@@ -1517,8 +1520,9 @@ button.settings-config-item {
   background: var(--text-on-accent);
 }
 
+.ui-toggle--on.ui-toggle--neutral .ui-toggle-thumb,
 .ui-toggle--on.ui-toggle--healthy .ui-toggle-thumb {
-  /* Match the contrasting palette surface rather than text on an accent. */
+  /* The base palette surface contrasts with the accent and healthy tracks. */
   background: var(--surface-0);
 }
 
