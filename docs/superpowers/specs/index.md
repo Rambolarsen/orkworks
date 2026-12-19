@@ -8,6 +8,8 @@ Dated design records; these do not establish current product behavior.
 
 ## Documents
 
+- [Detect stale erasure checkpoints after local rollback](2026-12-19-erasure-checkpoint-freshness.md) — Proposed independent offline verification and failure cases for #2173.
+
 - [Continuation provenance for #742 report streams and #744 assignment evaluations](2026-12-16-continuation-provenance-contracts-design.md) — Proposed v2 #742 report stream keys, #744 result provenance, rotation superseding, predecessor fencing, v1 compatibility, and #745 descriptive continuationCount for #3532.
 
 - [Bounded fresh-session rotation for orchestrator parents](2026-12-16-orchestrator-parent-rotation-design.md) — Proposed explicit UI-authorized orchestrator-parent replacement, durable run-state and cursor handoff, permanent predecessor fencing, and 12 model-free verification oracles for #3534.
