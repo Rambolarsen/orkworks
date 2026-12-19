@@ -139,7 +139,7 @@ async function fixture(t, { active = ["copilot"], detection, save, groupedStatus
   const saveButton = () => nodes(render()).find((node) => node.type?.name === "Button" && ["Save", "Saving..."].includes(text(node)));
   const close = () => nodes(render()).find((node) => node.props?.onClick && node.props["aria-label"] === "Close settings").props.onClick();
   const selectSection = (label) => nodes(render()).find((node) => node.props?.className?.startsWith("settings-nav-button") && text(node) === label).props.onClick();
-  return { render, settle, calls, savedSettings, verifications, toggle, saveButton, close, unmount, selectSection, initialSettings: props.initialSettings };
+  return { props, render, settle, calls, savedSettings, verifications, toggle, saveButton, close, unmount, selectSection, initialSettings: props.initialSettings };
 }
 
 test("coding tool feedback distinguishes pending selections, immediate enable, and saved selection", async (t) => {
@@ -872,4 +872,21 @@ test("SettingsModal mounts PrivacyAuthoritySettings under Model providers and ke
   const recNodes = nodes(recView.render());
   assert.ok(recNodes.some((node) => typeof node.type === "function" && node.type.name === "TaskmasterSettings"));
   assert.equal(recNodes.some((node) => typeof node.type === "function" && node.type.name === "PrivacyAuthoritySettings"), false);
+});
+
+test("Peon health withholds retained sessions until the current source is ready", async t => {
+  const view = await fixture(t, {section:"providers"});
+  const sessions = [{id:"retained"}];
+  Object.assign(view.props, {workspaceGeneration:1, sessions, sessionsSourceStatus:"ready"});
+  const visible = () => nodes(view.render()).find(n=>n.type?.name==="PrivacyAuthoritySettings").props.sessions;
+  assert.equal(visible(), sessions);
+  view.props.sessionsSourceStatus = "unavailable";
+  assert.equal(visible(), null);
+  view.props.sessionsSourceStatus = "loading";
+  view.props.sessions = [];
+  assert.equal(visible(), null);
+  view.props.sessionsSourceStatus = "ready";
+  assert.deepEqual(visible(), []);
+  view.props.workspaceGeneration = null;
+  assert.equal(visible(), null);
 });

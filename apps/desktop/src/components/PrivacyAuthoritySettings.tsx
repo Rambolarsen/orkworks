@@ -1,4 +1,7 @@
 import { useEffect, useRef, useState } from "react";
+import type { SessionInfo } from "../api";
+import type { PeonAppliedState } from "../providerTypes";
+import { renderPeonHealth } from "./PeonHealth";
 import type {
   AuthorizationStatus,
   CodexPolicy,
@@ -244,6 +247,8 @@ function renderAuthorityRecoveryBanner({ view, busy, onUpdate }: AuthorityRecove
 }
 
 type PeonConsentFieldsetProps = Readonly<{
+  sessions: readonly SessionInfo[] | null;
+  appliedPeon: PeonAppliedState | null;
   view: PrivacyAuthorityView | null;
   busy: boolean;
   preview: PeonDisclosurePreview | null;
@@ -272,12 +277,16 @@ function codexUpdateChoice(review: PeonDisclosureReview | TaskmasterDisclosureRe
 }
 
 function renderPeonConsentFieldset({
-  view, busy, preview, previewBusy, previewError, review, reviewBusy, reviewError,
+  sessions, appliedPeon, view, busy, preview, previewBusy, previewError, review, reviewBusy, reviewError,
   settingsRecoveryRequired, canStartPeonReview, onApprove, onClearReview, onStartReview,
 }: PeonConsentFieldsetProps) {
+  const currentRoute = preview ?? (appliedPeon?.provider
+    ? { provider: appliedPeon.provider, model: appliedPeon.model ?? "Default model" }
+    : null);
   return <fieldset aria-labelledby="peon-consent-review-heading">
     <legend id="peon-consent-review-heading">Peon · Automatic observation</legend>
-    {renderPermissionLine({ view, busy, route: preview, status: preview?.authorization, policy: preview?.codexPolicy, loading: previewBusy, recovery: settingsRecoveryRequired })}
+    {renderPermissionLine({ view, busy, route: currentRoute, status: preview?.authorization, policy: preview?.codexPolicy, loading: previewBusy, recovery: settingsRecoveryRequired })}
+    {renderPeonHealth(sessions)}
     {previewError && <p role="status">{previewError}</p>}
     {review ? <>
       <p className="settings-section-copy">Check the workspace and data below. Approving authorizes Peon automatic observation for this workspace only until revoked or the route changes.</p>
@@ -373,7 +382,13 @@ function renderStoredGrantsDetails({ view, busy, onUpdate }: StoredGrantsDetails
   </details>;
 }
 
-export default function PrivacyAuthoritySettings({ settingsRecoveryRequired = false }: Readonly<{ settingsRecoveryRequired?: boolean }> = {}) {
+type PrivacyAuthoritySettingsProps = Readonly<{
+  settingsRecoveryRequired?: boolean;
+  sessions: readonly SessionInfo[] | null;
+  appliedPeon: PeonAppliedState | null;
+}>;
+
+export default function PrivacyAuthoritySettings({ settingsRecoveryRequired = false, sessions, appliedPeon }: PrivacyAuthoritySettingsProps) {
   const [view, setView] = useState<PrivacyAuthorityView | null>(null);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -542,6 +557,8 @@ export default function PrivacyAuthoritySettings({ settingsRecoveryRequired = fa
     <button type="button" disabled={busy} onClick={() => void update()}>{busy ? "Loading stored authorizations…" : "Refresh stored authorizations"}</button>
 
     {renderPeonConsentFieldset({
+      sessions,
+      appliedPeon,
       view,
       busy,
       preview,
