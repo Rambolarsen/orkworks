@@ -61,6 +61,9 @@ pub(super) struct Candidate {
 }
 
 impl Candidate {
+    pub(super) fn version(&self) -> String {
+        self.update.version()
+    }
     #[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
     pub(super) fn checked(
         list: &super::codex_catalog::Catalog,
@@ -79,12 +82,19 @@ impl Candidate {
         })
     }
 
+    pub(super) fn window(&self) -> Range<SystemTime> {
+        self.window.clone()
+    }
     pub(super) fn fresh(&self) -> bool {
         self.window.contains(&SystemTime::now())
     }
 }
 
 impl CodexUpdate {
+    pub(super) fn version(&self) -> String {
+        let [a, b, c] = self.version;
+        format!("{a}.{b}.{c}")
+    }
     pub(super) fn valid_for(&self, b: &Binding) -> bool {
         digest(&self.digest)
             && b.provider == "codex"
@@ -152,7 +162,30 @@ impl Store {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Observed {
+    document: Revision,
+    pub(super) grant: Revision,
+}
 impl<'a> Attempt<'a> {
+    pub(super) fn observed(&self) -> Observed {
+        Observed {
+            document: self.document,
+            grant: self.grant,
+        }
+    }
+    pub(super) fn commit_observed(self, previous: Observed) -> Result<Admission<'a>, Error> {
+        if self.observed() != previous {
+            return Err(Error::Conflict);
+        }
+        self.commit()
+    }
+    pub(super) fn inspect<T>(&self, use_current: impl FnOnce() -> T) -> Result<Option<T>, Error> {
+        self.store.with_current(self.binding, |g, doc| {
+            (doc == self.document && self.matches_previous(g)).then(use_current)
+        })
+    }
+
     /// Publish before entering the caller's final admission section. A failed
     /// spawn must leave this floor intact. Never retry a stale observation.
     pub(super) fn commit(mut self) -> Result<Admission<'a>, Error> {
@@ -185,6 +218,9 @@ impl<'a> Attempt<'a> {
 }
 
 impl Admission<'_> {
+    pub(super) fn observed(&self) -> Observed {
+        self.0.observed()
+    }
     /// Keep the authority owner innermost. Only a short start or publication
     /// decision belongs in this callback.
     pub(super) fn with_admission<T>(&self, start: impl FnOnce() -> T) -> Result<Option<T>, Error> {

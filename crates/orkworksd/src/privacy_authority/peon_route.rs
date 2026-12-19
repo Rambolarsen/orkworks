@@ -274,6 +274,7 @@ fn resolve_cli_executable(command: &str) -> Result<ResolvedCliExecutable, Error>
 }
 
 fn cli_transport_fingerprint(
+    verified: bool,
     provider: &str,
     command: &str,
     resolved: &ResolvedCliExecutable,
@@ -304,11 +305,19 @@ fn cli_transport_fingerprint(
         reasoning_effort_args: &'a [String],
     }
     let bytes = serde_json::to_vec(&Record {
-        version: "peon-cli-v1",
+        version: if verified {
+            "peon-verified-cli-v1"
+        } else {
+            "peon-cli-v1"
+        },
         provider,
         command,
         invocation_path: invocation_text,
-        resolved_executable: resolved_text,
+        resolved_executable: if verified {
+            super::codex_policy::PRODUCT
+        } else {
+            resolved_text
+        },
         default_args,
         model_arg_template,
         supports_model,
@@ -325,6 +334,7 @@ pub(super) struct PreparedPeonCliRoute {
     command: String,
     resolved: ResolvedCliExecutable,
     transport_fingerprint: String,
+    verified_fingerprint: String,
 }
 
 impl PreparedPeonCliRoute {
@@ -342,22 +352,28 @@ impl PreparedPeonCliRoute {
             return Err(Error::Invalid);
         };
         let resolved = resolve_cli_executable(command)?;
-        let transport_fingerprint = cli_transport_fingerprint(
-            &selection.provider,
-            command,
-            &resolved,
-            default_args,
-            model_arg_template.as_deref(),
-            *supports_model,
-            prompt_transport,
-            selection.explicit_model.as_deref(),
-            reasoning_effort.as_deref(),
-            reasoning_effort_args,
-        )?;
+        let fingerprint = |verified| {
+            cli_transport_fingerprint(
+                verified,
+                &selection.provider,
+                command,
+                &resolved,
+                default_args,
+                model_arg_template.as_deref(),
+                *supports_model,
+                prompt_transport,
+                selection.explicit_model.as_deref(),
+                reasoning_effort.as_deref(),
+                reasoning_effort_args,
+            )
+        };
+        let transport_fingerprint = fingerprint(false)?;
+        let verified_fingerprint = fingerprint(true)?;
         Ok(Self {
             command: command.clone(),
             resolved,
             transport_fingerprint,
+            verified_fingerprint,
         })
     }
 
@@ -398,6 +414,7 @@ pub(super) enum PreparedPeonTransport {
 /// HTTP or resolved CLI executable). Live Peon admission revalidates under
 /// live owner fences and executes through the qualified transport owner.
 pub(crate) struct PreparedPeonRoute {
+    pub(super) policy: super::codex_policy::Policy,
     workspace: AdoptedWorkspace,
     selection: PeonPrivacySelection,
     transport: PreparedPeonTransport,
@@ -414,35 +431,37 @@ pub(crate) fn with_peon_capture_grant<T>(
         .providers
         .privacy_authority()
         .ok_or(Error::Unavailable)?;
-    let route = PreparedPeonRoute::capture(state)?;
-    let binding = route.binding()?;
-    let grant = match expected {
-        Some(grant) => grant,
-        None => store.capture(&binding)?.ok_or(Error::Unavailable)?,
-    };
+    let mut route = PreparedPeonRoute::capture(state)?;
+    let binding = route.saved_binding(state, &store)?;
+    let grant = route
+        .policy
+        .capture(&store, &binding)?
+        .ok_or(Error::Unavailable)?;
+    if expected.is_some_and(|e| e != grant) {
+        return Err(Error::Conflict);
+    }
     route.revalidate(state)?;
-    state
-        .providers
-        .with_peon_privacy_selection_locked(route.selection(), || {
-            store
-                .with_admission(&binding, grant, || {
-                    if expected.is_none() {
-                        store.attach_capture_owner(&state.peon.evaluation_capture)?;
-                    }
-                    let result = operation(route.workspace_instance(), grant, route.selection());
-                    // A failed same-store revoke can set global denial while
-                    // this admitted reservation still owns the storage lock. If its
-                    // invalidation ran before reservation created the slot, clear the
-                    // newly reserved slot before acknowledging it. Later denial
-                    // sees the already-registered owner and revokes directly.
-                    if expected.is_none() && store.locally_denied() {
-                        let _ = state.peon.evaluation_capture.revoke_all();
-                        return Err(Error::Unavailable);
-                    }
-                    Ok(result)
-                })?
-                .ok_or(Error::Conflict)?
-        })
+    route.with_selection(state, || {
+        route
+            .policy
+            .admit(&store, &binding, grant, false, || {
+                if expected.is_none() {
+                    store.attach_capture_owner(&state.peon.evaluation_capture)?;
+                }
+                let result = operation(route.workspace_instance(), grant, route.selection());
+                // A failed same-store revoke can set global denial while
+                // this admitted reservation still owns the storage lock. If its
+                // invalidation ran before reservation created the slot, clear the
+                // newly reserved slot before acknowledging it. Later denial
+                // sees the already-registered owner and revokes directly.
+                if expected.is_none() && store.locally_denied() {
+                    let _ = state.peon.evaluation_capture.revoke_all();
+                    return Err(Error::Unavailable);
+                }
+                Ok(result)
+            })?
+            .ok_or(Error::Conflict)?
+    })
 }
 
 impl PreparedPeonRoute {
@@ -465,6 +484,7 @@ impl PreparedPeonRoute {
         }
         let transport = Self::prepare_transport(&selection)?;
         let prepared = Self {
+            policy: Default::default(),
             workspace,
             selection,
             transport,
@@ -500,6 +520,7 @@ impl PreparedPeonRoute {
                 ),
             };
         let prepared = Self {
+            policy: Default::default(),
             workspace,
             selection,
             transport,
@@ -512,6 +533,10 @@ impl PreparedPeonRoute {
     }
 
     pub(crate) fn revalidate(&self, state: &AppState) -> Result<(), Error> {
+        self.policy.current()?;
+        if self.policy.verified() && !self.eligible(state) {
+            return Err(Error::Conflict);
+        }
         self.workspace.revalidate(state)?;
         if state.providers.privacy_peon_selection()? != self.selection {
             return Err(Error::Conflict);
@@ -557,8 +582,66 @@ impl PreparedPeonRoute {
         }
     }
 
+    fn eligible(&self, state: &AppState) -> bool {
+        let PreparedPeonTransport::Cli(cli) = &self.transport else {
+            return false;
+        };
+        super::codex_policy::eligible(
+            state,
+            self.provider(),
+            &cli.command,
+            &cli.resolved.invocation_path,
+        )
+    }
+
+    pub(super) fn verify_updates(
+        &mut self,
+        state: &AppState,
+        store: &super::Store,
+    ) -> Result<(), Error> {
+        if !self.eligible(state) {
+            return Err(Error::Conflict);
+        }
+        let PreparedPeonTransport::Cli(cli) = &self.transport else {
+            return Err(Error::Invalid);
+        };
+        self.policy.load(
+            store,
+            &cli.resolved.invocation_path,
+            &cli.resolved.canonical_path,
+        )
+    }
+
+    pub(super) fn inspect_updates(
+        &mut self,
+        state: &AppState,
+        store: &super::Store,
+    ) -> Result<bool, Error> {
+        if !self.eligible(state) {
+            return Err(Error::Conflict);
+        }
+        store.verified_status(&self.binding()?, || {
+            self.verify_updates(state, store)?;
+            let binding = self.binding()?;
+            Ok((std::mem::take(&mut self.policy), binding))
+        })
+    }
+
+    pub(super) fn saved_binding(
+        &mut self,
+        state: &AppState,
+        store: &super::Store,
+    ) -> Result<Binding, Error> {
+        let exact = self.binding()?;
+        if !store.wants_updates(&exact)? {
+            return Ok(exact);
+        }
+        self.verify_updates(state, store)?;
+        self.binding()
+    }
+
     pub(crate) fn binding(&self) -> Result<Binding, Error> {
-        let binding = Binding {
+        let mut binding = Binding {
             workspace: self.workspace.scope.clone(),
             purpose: Purpose::Peon,
             provider: self.selection.provider.clone(),
@@ -570,10 +653,43 @@ impl PreparedPeonRoute {
             exclusions: Vec::new(),
             disclosure_version: PEON_DISCLOSURE_VERSION,
         };
+        if self.policy.verified() {
+            let PreparedPeonTransport::Cli(cli) = &self.transport else {
+                return Err(Error::Invalid);
+            };
+            binding.disclosure_version = 2;
+            binding.transport_fingerprint = cli.verified_fingerprint.clone();
+        }
         if !binding.valid() {
             return Err(Error::Invalid);
         }
         Ok(binding)
+    }
+
+    // Keep the catalog stable through the provider and grant checks. An
+    // override need not change the resolved command or invocation arguments.
+    pub(super) fn with_selection<T>(
+        &self,
+        state: &AppState,
+        operation: impl FnOnce() -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let run = || {
+            state
+                .providers
+                .with_peon_privacy_selection_locked(self.selection(), operation)
+        };
+        if !self.policy.verified() {
+            return run();
+        }
+        state
+            .harness_store
+            .with_locked_snapshot(|s| {
+                if !super::codex_policy::stock(&s) {
+                    return Err(Error::Conflict);
+                }
+                run()
+            })
+            .map_err(|_| Error::Unavailable)?
     }
 
     pub(super) fn selection(&self) -> &PeonPrivacySelection {
@@ -589,6 +705,7 @@ impl PreparedPeonRoute {
     }
 
     pub(super) fn check_route_current(&self) -> Result<(), Error> {
+        self.policy.current()?;
         match &self.transport {
             PreparedPeonTransport::Ollama(route) => route.check_current().map_err(route_error),
             PreparedPeonTransport::Cli(route) => route.check_current(),
@@ -697,7 +814,7 @@ fn disclosure_view<'a>(
 
 /// Read-only desktop preview. No stored grant or approval token is constructed.
 pub(crate) fn preview_peon(state: &AppState) -> Result<serde_json::Value, Error> {
-    let route = PreparedPeonRoute::capture(state)?;
+    let mut route = PreparedPeonRoute::capture(state)?;
     if let Some(endpoint) = route.endpoint() {
         if !safe_text(endpoint, 2048) {
             return Err(Error::Invalid);
@@ -706,7 +823,11 @@ pub(crate) fn preview_peon(state: &AppState) -> Result<serde_json::Value, Error>
     let mut preview = serde_json::to_value(disclosure_view(&route, "preview-only"))
         .map_err(|_| Error::Invalid)?;
     let store = state.providers.privacy_authority();
-    preview["authorization"] = super::preview_status(store.as_deref(), &route.binding()?).into();
+    preview["authorization"] =
+        super::codex_policy::preview(store.as_deref(), &route.binding()?, |store| {
+            route.inspect_updates(state, store)
+        })
+        .into();
     route.revalidate(state)?;
     Ok(preview)
 }
@@ -715,6 +836,13 @@ pub(crate) fn preview_peon(state: &AppState) -> Result<serde_json::Value, Error>
 /// to the current adopted workspace, qualified Ollama route, and authority
 /// document revision. Does not create a grant or activate live dispatch.
 pub(crate) fn prepare_peon_review(state: &AppState) -> Result<serde_json::Value, Error> {
+    review_peon_policy(state, false)
+}
+
+pub(crate) fn review_peon_policy(
+    state: &AppState,
+    updates: bool,
+) -> Result<serde_json::Value, Error> {
     let store = state
         .providers
         .privacy_authority()
@@ -727,15 +855,24 @@ pub(crate) fn prepare_peon_review(state: &AppState) -> Result<serde_json::Value,
         Err(Error::Invalid) => return Err(Error::Conflict),
         Err(error) => return Err(error),
     };
-    let route = PreparedPeonRoute::capture(state)?;
+    let mut route = PreparedPeonRoute::capture(state)?;
+    if updates {
+        route.verify_updates(state, &store)?;
+    }
     let binding = route.binding()?;
     let token = PeonReviewToken::generate()?;
-    let view = serde_json::to_value(PeonReviewChallengeView {
+    let mut view = serde_json::to_value(PeonReviewChallengeView {
         disclosure: disclosure_view(&route, "review-ready"),
         expected_revision: snapshot.revision,
         review_token: token,
     })
     .map_err(|_| Error::Invalid)?;
+    super::codex_policy::describe(
+        &mut view,
+        &route.policy,
+        route.eligible(state),
+        binding.disclosure_version,
+    )?;
     route.revalidate(state)?;
     if store.locally_denied() {
         return Err(Error::Unavailable);
@@ -748,6 +885,7 @@ pub(crate) fn prepare_peon_review(state: &AppState) -> Result<serde_json::Value,
     if rechecked.revision != snapshot.revision {
         return Err(Error::Conflict);
     }
+    route.policy.park_review();
     store.insert_pending_peon_review(
         token,
         Instant::now(),
@@ -777,7 +915,7 @@ pub(crate) fn approve_peon_review(
         store.clear_pending_peon_reviews();
         return Err(Error::Unavailable);
     }
-    let pending = store
+    let mut pending = store
         .take_pending_peon_review(review_token, Instant::now())?
         .ok_or(Error::Conflict)?;
     if pending.expected_revision != expected_revision {
@@ -785,6 +923,9 @@ pub(crate) fn approve_peon_review(
     }
     // Revalidate workspace/selection/executable outside `projection_lock` and
     // provider locks so filesystem/PATH checks never block other operations.
+    if pending.route.policy.needs_recheck() {
+        pending.route.verify_updates(state, &store)?;
+    }
     pending.route.revalidate(state)?;
     // Hold the workspace-adoption fence across owner revalidation and the
     // authority commit so a concurrent workspace switch/reopen cannot retire
@@ -794,17 +935,19 @@ pub(crate) fn approve_peon_review(
         .map_err(|_| Error::Unavailable)?;
     pending.route.check_workspace_owner(state)?;
     let binding = pending.binding;
-    state
-        .providers
-        .with_peon_privacy_selection_locked(pending.route.selection(), || {
-            pending.route.check_in_memory_route_policy()?;
-            match store.approve(expected_revision, binding.clone()) {
-                Ok(snapshot) => Ok(snapshot),
-                // `binding` was already validated at review capture time;
-                // `Error::Invalid` here indicates corrupt on-disk authority
-                // state requiring recovery rather than a bad request payload.
-                Err(Error::Invalid) => Err(Error::Conflict),
-                Err(error) => Err(error),
-            }
-        })
+    pending.route.with_selection(state, || {
+        pending.route.check_in_memory_route_policy()?;
+        match pending
+            .route
+            .policy
+            .approve(&store, expected_revision, binding.clone())
+        {
+            Ok(snapshot) => Ok(snapshot),
+            // `binding` was already validated at review capture time;
+            // `Error::Invalid` here indicates corrupt on-disk authority
+            // state requiring recovery rather than a bad request payload.
+            Err(Error::Invalid) => Err(Error::Conflict),
+            Err(error) => Err(error),
+        }
+    })
 }

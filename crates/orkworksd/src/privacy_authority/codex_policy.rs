@@ -1,0 +1,316 @@
+//! Cross-route policy. Only explicit review or an existing verified grant
+//! can request package evidence. Ordinary previews never opt a user in.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+use super::verified_codex::native::{ReviewIdentity, VerifiedImage};
+use super::{codex_updates::Observed, Binding, Error, Revision, Snapshot, Store};
+use crate::{harness::definition::DefinitionOrigin, AppState};
+use std::{
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+enum VerifiedImage {}
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+#[derive(PartialEq, Eq)]
+enum ReviewIdentity {}
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+impl ReviewIdentity {
+    fn current(&self) -> bool {
+        match *self {}
+    }
+}
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+impl VerifiedImage {
+    fn review_identity(&self) -> ReviewIdentity {
+        match *self {}
+    }
+    fn evidence(&self) -> Result<&super::codex_updates::Candidate, Error> {
+        match *self {}
+    }
+    fn executable(&self) -> PathBuf {
+        match *self {}
+    }
+}
+
+pub(super) const PRODUCT: &str = "apple-developer-id:2DC432GLL2:codex:darwin-arm64:v1";
+
+pub(super) fn eligible(state: &AppState, provider: &str, command: &str, launcher: &Path) -> bool {
+    cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        && provider == "codex"
+        && command == "codex"
+        && matches!(
+            launcher.to_str(),
+            Some("/opt/homebrew/bin/codex" | "/usr/local/bin/codex")
+        )
+        && state.harness_store.snapshot().is_ok_and(|s| stock(&s))
+}
+
+pub(super) fn stock(s: &crate::harness::store::HarnessSnapshot) -> bool {
+    matches!(s.origins.get("codex"), Some(DefinitionOrigin::Builtin))
+        && !s.stored_patches.contains_key("codex")
+}
+
+#[derive(Default)]
+pub(super) struct Policy {
+    image: Option<VerifiedImage>,
+    review: Option<ReviewIdentity>,
+    observed: OnceLock<Observed>,
+    admitted: OnceLock<Observed>,
+}
+
+impl Policy {
+    pub(super) fn park_review(&mut self) {
+        self.review = self.image.take().map(|i| i.review_identity());
+    }
+
+    pub(super) fn needs_recheck(&self) -> bool {
+        self.review.is_some()
+    }
+
+    pub(super) fn verified(&self) -> bool {
+        self.image.is_some()
+    }
+
+    pub(super) fn load(
+        &mut self,
+        store: &Store,
+        launcher: &Path,
+        canonical: &Path,
+    ) -> Result<(), Error> {
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+        {
+            let _ = (store, launcher, canonical);
+            Err(Error::Unavailable)
+        }
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        {
+            // The synchronous admission owners run on blocking workers. Isolate
+            // the async network/probe driver from an ambient Tokio runtime.
+            let image = std::thread::scope(|scope| {
+                scope
+                    .spawn(|| {
+                        let driver = tokio::runtime::Builder::new_current_thread()
+                            .enable_all()
+                            .build()
+                            .map_err(|_| Error::Unavailable)?;
+                        driver.block_on(async {
+                            let catalog =
+                                super::codex_catalog::refresh(&store.root, &store.catalog_refresh)
+                                    .await
+                                    .map_err(|_| Error::Unavailable)?;
+                            VerifiedImage::prepare(launcher, catalog)
+                                .await
+                                .map_err(|_| Error::Unavailable)
+                        })
+                    })
+                    .join()
+                    .map_err(|_| Error::Unavailable)?
+            })?;
+            if launcher.canonicalize().as_deref().ok() != Some(canonical) {
+                return Err(Error::Conflict);
+            }
+            if self
+                .review
+                .as_ref()
+                .is_some_and(|r| *r != image.review_identity())
+            {
+                return Err(Error::Conflict);
+            }
+            self.image = Some(image);
+            Ok(())
+        }
+    }
+
+    pub(super) fn executable(&self) -> Option<PathBuf> {
+        self.image.as_ref().map(VerifiedImage::executable)
+    }
+    pub(super) fn current(&self) -> Result<(), Error> {
+        if let Some(image) = &self.image {
+            image.evidence().map_err(|_| Error::Conflict)?;
+        }
+        Ok(())
+    }
+    pub(super) fn version(&self) -> Result<Option<String>, Error> {
+        self.image
+            .as_ref()
+            .map(|i| {
+                i.evidence()
+                    .map(|c| c.version())
+                    .map_err(|_| Error::Conflict)
+            })
+            .transpose()
+    }
+
+    pub(super) fn approve(
+        &self,
+        store: &Store,
+        revision: Option<Revision>,
+        binding: Binding,
+    ) -> Result<Snapshot, Error> {
+        match &self.image {
+            Some(image) => store.approve_codex(
+                revision,
+                binding,
+                image.evidence().map_err(|_| Error::Conflict)?,
+            ),
+            None if self.needs_recheck() => Err(Error::Conflict),
+            None => store.approve(revision, binding),
+        }
+    }
+
+    pub(super) fn capture(&self, store: &Store, b: &Binding) -> Result<Option<Revision>, Error> {
+        let Some(image) = &self.image else {
+            return store.capture(b);
+        };
+        let Some(attempt) =
+            store.prepare_codex(b, image.evidence().map_err(|_| Error::Conflict)?)?
+        else {
+            return Ok(None);
+        };
+        let observed = attempt.observed();
+        self.observed.set(observed).map_err(|_| Error::Conflict)?;
+        Ok(Some(observed.grant))
+    }
+
+    pub(super) fn admit<T>(
+        &self,
+        store: &Store,
+        b: &Binding,
+        expected: Revision,
+        spawn: bool,
+        operation: impl FnOnce() -> T,
+    ) -> Result<Option<T>, Error> {
+        let Some(image) = &self.image else {
+            return store.with_admission(b, expected, operation);
+        };
+        let observed = *self.observed.get().ok_or(Error::Conflict)?;
+        if observed.grant != expected {
+            return Ok(None);
+        }
+        let Some(attempt) =
+            store.prepare_codex(b, image.evidence().map_err(|_| Error::Conflict)?)?
+        else {
+            return Ok(None);
+        };
+        if spawn {
+            let admitted = attempt.commit_observed(observed)?;
+            self.admitted
+                .set(admitted.observed())
+                .map_err(|_| Error::Conflict)?;
+            self.current()?;
+            admitted.with_admission(operation)
+        } else {
+            let required = self.admitted.get().copied().unwrap_or(observed);
+            if attempt.observed() != required {
+                return Ok(None);
+            }
+            attempt.inspect(operation)
+        }
+    }
+}
+
+// At most one positive display result per purpose. This has no launch
+// capability and cannot produce a grant candidate or be used by dispatch.
+pub(super) struct Status {
+    exact: Binding,
+    grant: Revision,
+    source: ReviewIdentity,
+    checked: std::time::Instant,
+    validity: std::ops::Range<std::time::SystemTime>,
+}
+
+impl Store {
+    pub(super) fn verified_status(
+        &self,
+        exact: &Binding,
+        verify: impl FnOnce() -> Result<(Policy, Binding), Error>,
+    ) -> Result<bool, Error> {
+        let revision = self
+            .inspect()?
+            .grants
+            .into_iter()
+            .find(|g| g.binding.key() == exact.key() && g.update.is_some())
+            .ok_or(Error::Conflict)?
+            .revision;
+        if self
+            .status_cache
+            .lock()
+            .map_err(|_| Error::Unavailable)?
+            .get(&exact.purpose)
+            .is_some_and(|s| {
+                s.grant == revision
+                    && s.exact == *exact
+                    && s.checked.elapsed() < std::time::Duration::from_secs(60)
+                    && s.validity.contains(&std::time::SystemTime::now())
+                    && s.source.current()
+            })
+        {
+            return Ok(!self.locally_denied());
+        }
+        let (policy, stable) = verify()?;
+        if policy.capture(self, &stable)? != Some(revision) {
+            return Ok(false);
+        }
+        let image = policy.image.as_ref().ok_or(Error::Conflict)?;
+        let status = Status {
+            exact: exact.clone(),
+            grant: revision,
+            source: image.review_identity(),
+            checked: std::time::Instant::now(),
+            validity: image.evidence().map_err(|_| Error::Conflict)?.window(),
+        };
+        self.status_cache
+            .lock()
+            .map_err(|_| Error::Unavailable)?
+            .insert(exact.purpose, status);
+        Ok(true)
+    }
+
+    pub(super) fn wants_updates(&self, b: &Binding) -> Result<bool, Error> {
+        if b.provider != "codex" {
+            return Ok(false);
+        }
+        Ok(self
+            .inspect()?
+            .grants
+            .iter()
+            .any(|g| g.binding.key() == b.key() && g.update.is_some()))
+    }
+}
+
+pub(super) fn describe(
+    view: &mut serde_json::Value,
+    policy: &Policy,
+    eligible: bool,
+    version: u32,
+) -> Result<(), Error> {
+    if let Some(release) = policy.version()? {
+        view["verifiedCodexVersion"] = release.into();
+        view["disclosureVersion"] = version.into();
+    } else if eligible {
+        view["canTrustCodexUpdates"] = true.into();
+    }
+    Ok(())
+}
+
+pub(super) fn preview(
+    store: Option<&Store>,
+    exact: &Binding,
+    verify: impl FnOnce(&Store) -> Result<bool, Error>,
+) -> &'static str {
+    let Some(store) = store else {
+        return "unavailable";
+    };
+    if store.locally_denied() {
+        return "unavailable";
+    }
+    match store.wants_updates(exact) {
+        Ok(false) => super::preview_status(Some(store), exact),
+        Ok(true) => match verify(store) {
+            Ok(true) => "authorized",
+            Ok(false) | Err(Error::Conflict) => "changed",
+            Err(_) => "unavailable",
+        },
+        Err(_) => "unavailable",
+    }
+}

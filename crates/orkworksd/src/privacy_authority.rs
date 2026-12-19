@@ -7,6 +7,7 @@
 mod catalog_revocation;
 #[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
 mod codex_catalog;
+mod codex_policy;
 mod codex_updates;
 #[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
 mod verified_codex;
@@ -20,10 +21,11 @@ pub(crate) use peon_dispatch::{
     PeonAdmissionReceipt, PeonGuardedOutcome, PeonPrivacyBlockReason,
 };
 mod peon_route;
+pub(crate) use peon_route::review_peon_policy;
 pub(crate) use peon_route::{
-    approve_peon_review, prepare_peon_review, preview_peon, with_peon_capture_grant,
-    PeonReviewToken,
+    approve_peon_review, preview_peon, with_peon_capture_grant, PeonReviewToken,
 };
+pub(crate) use taskmaster_route::review_taskmaster_policy;
 mod storage;
 mod taskmaster_dispatch;
 pub(crate) use taskmaster_dispatch::{
@@ -31,9 +33,18 @@ pub(crate) use taskmaster_dispatch::{
     TaskmasterPrivacyBlockReason,
 };
 mod taskmaster_route;
+#[cfg(any(
+    test,
+    all(
+        windows,
+        target_arch = "x86_64",
+        feature = "windows-brain-qualification"
+    )
+))]
+pub(crate) use taskmaster_route::prepare_taskmaster_review;
 pub(crate) use taskmaster_route::{
-    approve_taskmaster_review, prepare_taskmaster_review, preview_taskmaster,
-    revoke_taskmaster_for_settings_change, TaskmasterReviewToken,
+    approve_taskmaster_review, preview_taskmaster, revoke_taskmaster_for_settings_change,
+    TaskmasterReviewToken,
 };
 #[cfg(test)]
 mod catalog_revocation_tests;
@@ -313,6 +324,9 @@ enum Marker {
 }
 
 pub(crate) struct Store {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    catalog_refresh: tokio::sync::Mutex<Option<std::time::Instant>>,
+    status_cache: Mutex<std::collections::HashMap<Purpose, codex_policy::Status>>,
     root: PathBuf,
     // Local mutation serialization plus a separate immediate denial intent.
     // An unrelated successful mutation must never clear a failed revoke.
@@ -329,10 +343,19 @@ pub(crate) struct Store {
     taskmaster_reviews: Mutex<taskmaster_route::PendingTaskmasterReviews>,
 }
 
+impl Grant {
+    pub(crate) fn verified_codex_version(&self) -> Option<String> {
+        self.update.as_ref().map(|u| u.version())
+    }
+}
+
 impl Store {
     pub(crate) fn new(user_data_root: PathBuf) -> Self {
         Self {
             root: user_data_root.join("privacy"),
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            catalog_refresh: Default::default(),
+            status_cache: Default::default(),
             failure: Mutex::new(None),
             failed_publication: AtomicBool::new(false),
             denial_intents: AtomicUsize::new(0),

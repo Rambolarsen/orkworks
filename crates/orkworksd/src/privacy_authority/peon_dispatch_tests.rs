@@ -2913,3 +2913,94 @@ fn peon_cli_symlinked_dispatcher_preserves_argv0_and_invalidates_on_retarget() {
         assert_eq!(read_hit_count(&hits_file), 1);
     });
 }
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+#[ignore = "requires supported Homebrew Codex first on PATH and public signed list, never starts a turn"]
+fn verified_homebrew_review_for_peon() {
+    use crate::providers::PeonAppliedState;
+    let temp = tempfile::tempdir().unwrap();
+    let (state, store) = setup_adopted_state(temp.path(), "http://127.0.0.1:11434", "example");
+    let applied = PeonAppliedState {
+        provider: Some("codex".into()),
+        model: Some("gpt-5.4".into()),
+        reasoning_effort: None,
+        ollama_base_url: None,
+        applied_at: Some("2026-12-07T00:00:00Z".into()),
+        connection_revision: 2,
+    };
+    let status = state.providers.apply_settings(ProviderSettingsPayload {
+        revision: 2,
+        peon_selection: Some(PeonSelection {
+            provider: "codex".into(),
+            model: "gpt-5.4".into(),
+            reasoning_effort: None,
+            ollama_base_url: None,
+        }),
+        providers: vec![ProviderSettingsEntry {
+            id: "codex".into(),
+            enabled: true,
+            fallback_order: 0,
+            model: Some("gpt-5.4".into()),
+            default_state: ProviderCapacityState::Healthy,
+            override_state: None,
+        }],
+        ..Default::default()
+    });
+    assert!(status.last_apply_error.is_none());
+    state
+        .providers
+        .set_peon_applied_for_privacy_tests(applied.clone());
+
+    let exact = super::peon_route::prepare_peon_review(&state).unwrap();
+    assert_eq!(exact["canTrustCodexUpdates"], true);
+    let review = super::review_peon_policy(&state, true).unwrap();
+    assert_eq!(review["disclosureVersion"], 2);
+    assert!(review["verifiedCodexVersion"].is_string());
+    let revision = serde_json::from_value(review["expectedRevision"].clone()).unwrap();
+    let token = serde_json::from_value(review["reviewToken"].clone()).unwrap();
+    let snapshot = super::approve_peon_review(&state, revision, token).unwrap();
+    let mut route = super::peon_route::PreparedPeonRoute::capture(&state).unwrap();
+    assert_eq!(store.capture(&route.binding().unwrap()).unwrap(), None);
+    let binding = route.saved_binding(&state, &store).unwrap();
+    let grant = route.policy.capture(&store, &binding).unwrap().unwrap();
+    let preview = super::preview_peon(&state).unwrap();
+    assert_eq!(preview["authorization"], "authorized");
+    let exact = super::peon_route::PreparedPeonRoute::capture(&state)
+        .unwrap()
+        .binding()
+        .unwrap();
+    assert!(store
+        .verified_status(&exact, || panic!("cache miss"))
+        .unwrap());
+    assert!(route
+        .policy
+        .executable()
+        .unwrap()
+        .starts_with("/private/tmp"));
+    assert_eq!(
+        route.policy.admit(&store, &binding, grant, true, || 42),
+        Ok(Some(42))
+    );
+    assert_eq!(store.inspect().unwrap(), snapshot);
+    state
+        .harness_store
+        .mutate(&state.harness_catalog, |doc| {
+            doc.overrides.entry("codex".into()).or_default().name = Some("Custom name".into());
+            Ok(())
+        })
+        .unwrap();
+    assert!(route.revalidate(&state).is_err());
+    assert!(route
+        .with_selection(&state, || -> Result<(), super::Error> {
+            panic!("override admitted")
+        })
+        .is_err());
+    store.revoke_all(snapshot.revision).unwrap();
+    assert_eq!(
+        route
+            .policy
+            .admit(&store, &binding, grant, false, || panic!("stale")),
+        Ok(None::<()>)
+    );
+}

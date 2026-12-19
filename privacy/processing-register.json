@@ -210,7 +210,7 @@
       "purpose": "Remember selections and access",
       "people": "Operators and people referenced in workspace data",
       "fields": "Workspace paths, provider choices and grants, including opt-in Codex update policy, install prefix, release version and package digest in version 2",
-      "trigger": "Configuration and startup. Version 2 grant creation and release advancement are dormant pending verified update activation",
+      "trigger": "Configuration and startup. Explicit verified Codex reviews can create version 2 grants. Approved launches can advance the release floor",
       "route": "Electron userData, local provider authority and Taskmaster settings",
       "access": "Device user and authorized local processes",
       "recipient": "local",
@@ -301,6 +301,18 @@
       "retention": "hosting",
       "review": "service",
       "evidence": "specs/taskmaster-knowledge.md"
+    },
+    "codex-catalog": {
+      "purpose": "Authenticate verified Homebrew Codex updates",
+      "people": "Users of the optional verified update policy",
+      "fields": "IP and request metadata without installed release, workspace or grant identifiers",
+      "trigger": "Explicit verified review or checking a saved update permission when the signed list needs refresh",
+      "route": "Fixed public GitHub raw content URL for the signed Codex catalog",
+      "access": "Hosting service",
+      "recipient": "github",
+      "retention": "hosting",
+      "review": "service",
+      "evidence": "docs/adr/0142-signed-codex-catalog.md"
     },
     "updates": {
       "purpose": "Check and download app releases",

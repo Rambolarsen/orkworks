@@ -291,7 +291,7 @@ pub(crate) struct ResolvedCliExecutable {
 }
 
 impl ResolvedCliExecutable {
-    fn from_path(invocation_path: PathBuf) -> Result<Self, String> {
+    pub(crate) fn from_path(invocation_path: PathBuf) -> Result<Self, String> {
         if !invocation_path.is_absolute() {
             return Err("Brain analysis CLI executable path must be absolute".into());
         }

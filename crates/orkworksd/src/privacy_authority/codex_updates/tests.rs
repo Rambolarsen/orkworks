@@ -292,3 +292,49 @@ fn expiry_during_preparation_or_before_start_never_authorizes_a_launch() {
     );
     assert_eq!(store.inspect().unwrap(), advanced);
 }
+
+#[test]
+fn route_admission_checks_observed_revisions_and_blocks_stale_publication() {
+    let (_home, store, other, _) = fixture();
+    let b = route(Purpose::Peon);
+    let start = store
+        .approve_codex(None, b.clone(), &release(3, 1))
+        .unwrap();
+    let candidate = release(4, 2);
+    let stale = store
+        .prepare_codex(&b, &candidate)
+        .unwrap()
+        .unwrap()
+        .observed();
+    let changed = store.approve(start.revision, other).unwrap();
+    assert!(store
+        .prepare_codex(&b, &candidate)
+        .unwrap()
+        .unwrap()
+        .commit_observed(stale)
+        .is_err());
+    assert_eq!(store.inspect().unwrap(), changed);
+    let fresh = store.prepare_codex(&b, &candidate).unwrap().unwrap();
+    let observed = fresh.observed();
+    let receipt = fresh.commit_observed(observed).unwrap();
+    assert_ne!(receipt.observed(), observed);
+    assert_eq!(receipt.with_admission(|| 1), Ok(Some(1)));
+    let current = store.inspect().unwrap();
+    store
+        .revoke_purpose(current.revision, Purpose::Peon)
+        .unwrap();
+    assert_eq!(receipt.with_admission(|| panic!("stale")), Ok(None::<()>));
+}
+
+#[test]
+fn verified_previews_distinguish_outages_from_changed_routes() {
+    let (_home, store, _, _) = fixture();
+    let b = route(Purpose::Peon);
+    store
+        .approve_codex(None, b.clone(), &release(3, 1))
+        .unwrap();
+    let preview = |result| super::super::codex_policy::preview(Some(&store), &b, |_| result);
+    assert_eq!(preview(Ok(false)), "changed");
+    assert_eq!(preview(Err(Error::Unavailable)), "unavailable");
+    assert_eq!(preview(Err(Error::Conflict)), "changed");
+}

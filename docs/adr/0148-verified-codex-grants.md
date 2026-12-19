@@ -82,3 +82,56 @@ Review disposition — this uses the approved product, prefix, catalog and
 grant rules. The verifier alone gives no authority to launch. Keep live use
 disabled pending orphan recovery, review and both dispatch gates, including
 post-launch checks and packaged qualification.
+
+## Integration plan
+
+Use the approved per-purpose review and launch design in the provider
+controls spec. Keep exact records and confirmation requests unchanged.
+
+1. Give each private snapshot a locked, owner-only directory. Reclaim only
+   abandoned snapshots from the dedicated directory. Exercise overlapping
+   owners and links to unrelated files.
+2. Hash the existing Peon and Brain records in separate verified domains.
+   Bind the literal launcher and command, require a stock harness and
+   retain the original target for per-attempt checks.
+3. Discard the review copy and keep its identity. Reverify a fresh copy on
+   confirmation. Keep the launch copy alive through publication. Compare the captured
+   revisions at spawn, commit the floor before the child starts and check
+   it again at publication. Inspection and capture reservation cannot
+   upgrade the grant.
+4. Offer the choice during review only. Bind it to a new token and display
+   the checked release, downgrade implications and saved policy. Verify
+   disabled and changed routes, revocation and exact-only behavior.
+
+Review disposition — keep the exact path independent. Activation requires
+the native, storage and route evidence in the spec. A partial implementation
+must not issue update grants. Packaged evidence remains a release gate.
+
+## Source integration and qualification
+
+The integration step adds the optional `trustVerifiedCodexUpdates` boolean
+only on private review preparation. Exact reviews may return
+`canTrustCodexUpdates`. Checked reviews and stored grants return
+`verifiedCodexVersion`. Approval accepts the original revision and opaque
+token only. A pending challenge retains no executable. The sidecar repeats
+the check against the original source identity before approval.
+
+A positive display result can be reused for up to one minute while the
+grant revision, full exact binding, launcher, installed files and signed
+window remain current. This result cannot authorize a launch. Both dispatch
+paths prepare their own private package. A failed update or lost permission
+blocks that attempt. Explicit review can replace one grant with an exact
+one. The release catalog refresh timer belongs to its local store.
+
+With an eligible Apple silicon Homebrew installation first on PATH, run
+the opt-in source checks from the root. They use a disposable authority
+and the public catalog, without a model account or a live inference turn.
+
+```sh
+cargo test --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd verified_homebrew_review -- --ignored --test-threads=1
+```
+
+For packaged qualification use an isolated home and workspace. Check the
+bundled sidecar's review, confirmation, read-only status and replacement
+with an exact grant. Record the build and signing state separately. An
+unsigned local bundle cannot qualify a published installer.

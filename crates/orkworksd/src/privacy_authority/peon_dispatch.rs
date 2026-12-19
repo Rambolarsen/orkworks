@@ -71,17 +71,19 @@ impl PeonAdmissionReceipt {
         if self.route.revalidate(state).is_err() {
             return Err(PeonPrivacyBlockReason::DiscardedAfterSend);
         }
-        let admitted = state.providers.with_peon_privacy_selection_locked(
-            self.route.selection(),
-            || match self
-                .store
-                .with_admission(&self.binding, self.expected_grant, || ())
-            {
+        let admitted = self.route.with_selection(state, || {
+            match self.route.policy.admit(
+                &self.store,
+                &self.binding,
+                self.expected_grant,
+                false,
+                || (),
+            ) {
                 Ok(Some(())) => Ok(()),
                 Ok(None) => Err(Error::Conflict),
                 Err(err) => Err(err),
-            },
-        );
+            }
+        });
         admitted.map_err(|_| PeonPrivacyBlockReason::DiscardedAfterSend)
     }
 }
@@ -130,12 +132,16 @@ impl PeonGuardedOutcome {
             provider: self.run_result.observation.as_ref()?,
         };
         receipt.route.revalidate(state).ok()?;
-        state
-            .providers
-            .with_peon_privacy_selection_locked(selection, || {
-                receipt
-                    .store
-                    .with_admission(&receipt.binding, receipt.expected_grant, || publish(output))
+        receipt
+            .route
+            .with_selection(state, || {
+                receipt.route.policy.admit(
+                    &receipt.store,
+                    &receipt.binding,
+                    receipt.expected_grant,
+                    false,
+                    || publish(output),
+                )
             })
             .ok()
             .flatten()
@@ -447,7 +453,7 @@ fn execute_peon_guarded(
         return blocked_outcome(provider_id, PeonPrivacyBlockReason::AuthorityUnavailable);
     };
 
-    let prepared = match PreparedPeonRoute::capture_for_dispatch(state) {
+    let mut prepared = match PreparedPeonRoute::capture_for_dispatch(state) {
         Ok(prepared) => prepared,
         Err(PeonCaptureError::ProxyUnqualified) => {
             return blocked_outcome(provider_id, PeonPrivacyBlockReason::ProxyUnqualified);
@@ -464,15 +470,24 @@ fn execute_peon_guarded(
         return blocked_outcome(provider_id, PeonPrivacyBlockReason::ChangedRouteOrScope);
     }
 
-    let Ok(binding) = prepared.binding() else {
-        return blocked_outcome(provider_id, PeonPrivacyBlockReason::ChangedRouteOrScope);
+    let binding = match prepared.saved_binding(state, &store) {
+        Ok(binding) => binding,
+        Err(error) => {
+            let reason = match error {
+                Error::RecoveryRequired(_) => PeonPrivacyBlockReason::RecoveryUnavailable,
+                _ if store.locally_denied() => PeonPrivacyBlockReason::Revoked,
+                Error::Conflict => PeonPrivacyBlockReason::ChangedRouteOrScope,
+                _ => PeonPrivacyBlockReason::AuthorityUnavailable,
+            };
+            return blocked_outcome(provider_id, reason);
+        }
     };
 
     if store.locally_denied() {
         return blocked_outcome(provider_id, PeonPrivacyBlockReason::Revoked);
     }
 
-    let expected_grant = match store.capture(&binding) {
+    let expected_grant = match prepared.policy.capture(&store, &binding) {
         Ok(Some(grant_revision)) => grant_revision,
         Ok(None) => return blocked_outcome(provider_id, classify_missing_grant(&store, &binding)),
         Err(Error::RecoveryRequired(_)) => {
@@ -558,13 +573,10 @@ fn execute_peon_ollama_transport(
             return None;
         }
         let mut inner_result = None;
-        let locked =
-            state
-                .providers
-                .with_peon_privacy_selection_locked(prepared.selection(), || {
-                    inner_result = Some(guarded());
-                    Ok(())
-                });
+        let locked = prepared.with_selection(state, || {
+            inner_result = Some(guarded());
+            Ok(())
+        });
         match locked {
             Ok(()) => inner_result,
             Err(_) => None,
@@ -758,7 +770,12 @@ fn execute_peon_cli_transport(
         },
         prompt,
     );
-    let mut command = Command::new(cli_route.launch_executable());
+    let mut command = Command::new(
+        prepared
+            .policy
+            .executable()
+            .unwrap_or_else(|| cli_route.launch_executable()),
+    );
     for arg in &args {
         command.arg(arg);
     }
@@ -785,12 +802,13 @@ fn execute_peon_cli_transport(
             return None;
         }
         let mut spawn_result = None;
-        let locked = state.providers.with_peon_privacy_selection_locked(
-            prepared.selection(),
-            || match store.with_admission(&binding, expected_grant, || {
-                spawn_attempted.set(true);
-                spawn()
-            }) {
+        let locked = prepared.with_selection(state, || {
+            match prepared
+                .policy
+                .admit(&store, &binding, expected_grant, true, || {
+                    spawn_attempted.set(true);
+                    spawn()
+                }) {
                 Ok(Some(io_res)) => {
                     spawn_result = Some(io_res);
                     Ok(())
@@ -814,8 +832,8 @@ fn execute_peon_cli_transport(
                     }));
                     Err(err)
                 }
-            },
-        );
+            }
+        });
         match locked {
             Ok(()) => spawn_result,
             Err(_) => {

@@ -49,7 +49,7 @@ fn private_dir() -> io::Result<TempDir> {
         .tempdir_in("/private/tmp")
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct Stamp(u64, u64, i64, i64);
 
 fn stamp(meta: fs::Metadata) -> Stamp {
@@ -157,12 +157,82 @@ async fn signature(path: &Path, product: &str) -> io::Result<()> {
     Ok(())
 }
 
+// Keep the directory descriptor locked until after TempDir has removed it.
+// A second sidecar can recover a crashed owner's copy without a PID test.
+struct SnapshotDir {
+    dir: TempDir,
+    _lock: File,
+}
+
+impl SnapshotDir {
+    fn create() -> io::Result<Self> {
+        use std::os::unix::fs::DirBuilderExt;
+        // SAFETY: geteuid takes no arguments.
+        let root = PathBuf::from(format!("/private/tmp/orkworks-codex-{}", unsafe {
+            libc::geteuid()
+        }));
+        match fs::DirBuilder::new().mode(0o700).create(&root) {
+            Ok(()) => (),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+            Err(e) => return Err(e),
+        }
+        Self::new(&root)
+    }
+
+    fn open(path: &Path) -> io::Result<File> {
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+            .open(path)?;
+        let meta = file.metadata()?;
+        // SAFETY: geteuid takes no arguments.
+        if meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
+            return Err(invalid());
+        }
+        Ok(file)
+    }
+
+    fn new(root: &Path) -> io::Result<Self> {
+        use fs2::FileExt;
+        let owner = Self::open(root)?;
+        FileExt::lock_exclusive(&owner)?;
+        for entry in fs::read_dir(root)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(id) = name.to_str().and_then(|s| s.strip_prefix("image-")) else {
+                continue;
+            };
+            if id.len() != 16 || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                continue;
+            }
+            let Ok(lock) = Self::open(&entry.path()) else {
+                continue;
+            };
+            if FileExt::try_lock_exclusive(&lock).is_ok() {
+                fs::remove_dir_all(entry.path())?;
+            }
+        }
+        let dir = tempfile::Builder::new()
+            .prefix("image-")
+            .rand_bytes(16)
+            .permissions(Permissions::from_mode(0o700))
+            .tempdir_in(root)?;
+        let lock = Self::open(dir.path())?;
+        FileExt::try_lock_exclusive(&lock)?;
+        Ok(Self { dir, _lock: lock })
+    }
+
+    fn path(&self) -> &Path {
+        self.dir.path()
+    }
+}
+
 struct Candidate {
     source: PathBuf,
     launcher: PathBuf,
     link: Stamp,
     original: Vec<Stamp>,
-    copy: TempDir,
+    copy: SnapshotDir,
     image: Vec<Stamp>,
     release: Release,
 }
@@ -197,7 +267,7 @@ impl Candidate {
         check_link(&launcher, &source, &link)?;
         let candidate = tokio::task::spawn_blocking(move || -> io::Result<Self> {
             let original = stamps(&source)?;
-            let copy = private_dir()?;
+            let copy = SnapshotDir::create()?;
             copy_package(&source, copy.path())?;
             let image = stamps(copy.path())?;
             let digest = measure(copy.path())?;
@@ -524,7 +594,37 @@ pub(in crate::privacy_authority) struct VerifiedImage {
     evidence: codex_updates::Candidate,
 }
 
+// May survive a cancelled dialog. No executable, catalog or admission capability.
+#[derive(PartialEq, Eq)]
+pub(in crate::privacy_authority) struct ReviewIdentity {
+    launcher: PathBuf,
+    link: Stamp,
+    original: Vec<Stamp>,
+    release: Release,
+}
+
+impl ReviewIdentity {
+    pub(in crate::privacy_authority) fn current(&self) -> bool {
+        let Ok(target) = fs::read_link(&self.launcher) else {
+            return false;
+        };
+        let Some(source) = target.parent().and_then(Path::parent) else {
+            return false;
+        };
+        check_link(&self.launcher, source, &self.link).is_ok()
+            && stamps(source).is_ok_and(|s| s == self.original)
+    }
+}
+
 impl VerifiedImage {
+    pub(in crate::privacy_authority) fn review_identity(&self) -> ReviewIdentity {
+        ReviewIdentity {
+            launcher: self.image.launcher.clone(),
+            link: self.image.link.clone(),
+            original: self.image.original.clone(),
+            release: self.image.release,
+        }
+    }
     pub(in crate::privacy_authority) async fn prepare(
         launcher: &Path,
         catalog: Catalog,
@@ -550,6 +650,10 @@ impl VerifiedImage {
         Ok(Self { image, evidence })
     }
 
+    pub(in crate::privacy_authority) fn executable(&self) -> PathBuf {
+        self.image.copy.path().join("bin/codex")
+    }
+
     pub(in crate::privacy_authority) fn evidence(&self) -> io::Result<&codex_updates::Candidate> {
         self.image.current()?;
         self.evidence
@@ -564,9 +668,10 @@ impl VerifiedImage {
 #[ignore = "requires the signed catalog and a supported Homebrew install"]
 async fn installed_package_matches_signed_catalog() -> io::Result<()> {
     let cache = private_dir()?;
-    let catalog = crate::privacy_authority::codex_catalog::refresh(cache.path())
-        .await
-        .map_err(|_| invalid())?;
+    let catalog =
+        crate::privacy_authority::codex_catalog::refresh(cache.path(), &Default::default())
+            .await
+            .map_err(|_| invalid())?;
     let verified = VerifiedImage::prepare(Path::new("/opt/homebrew/bin/codex"), catalog).await?;
     verified.evidence()?;
     let root = verified.image.copy.path().to_owned();
@@ -597,5 +702,28 @@ fn link_replacement_and_redirected_launcher_directory_are_rejected() -> io::Resu
     symlink(&bin, &alias)?;
     let current = stamp(launcher.symlink_metadata()?);
     assert!(check_link(&alias.join("codex"), &source, &current).is_err());
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn cleanup_preserves_live_snapshots_and_outside_paths() -> io::Result<()> {
+    let base = private_dir()?;
+    let outside = private_dir()?;
+    fs::write(outside.path().join("marker"), b"safe")?;
+    let root = base.path();
+    let live = SnapshotDir::new(root)?;
+    let abandoned = SnapshotDir::new(root)?;
+    let path = abandoned.path().to_owned();
+    symlink(outside.path(), path.join("alias"))?;
+    let SnapshotDir { dir, _lock: lock } = abandoned;
+    let _ = dir.keep();
+    drop(lock);
+    symlink(outside.path(), root.join("image-1234567812345678"))?;
+    let other = SnapshotDir::new(root)?;
+    assert!(other.path().exists() && live.path().exists());
+    assert!(!path.exists());
+    assert!(root.join("image-1234567812345678").is_symlink());
+    assert_eq!(fs::read(outside.path().join("marker"))?, b"safe");
     Ok(())
 }

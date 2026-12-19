@@ -44,6 +44,15 @@ make a request.
 
 ## In-scope OrkWorks-owned local stores
 
+Current Apple silicon source builds can retain an optional verified Codex
+permission, its Homebrew prefix, highest admitted version and package digest
+in the local authority. The review and later permission checks can refresh a
+cached signed list from GitHub. GitHub receives IP and request metadata.
+The fixed request omits workspace details, grants and the installed version.
+Use **Settings → Model providers → Workspace permissions** to review or
+revoke each use. Private copies of the verified tools are temporary and
+abandoned copies are reclaimed on the next verification.
+
 Every workspace gets an isolated storage root under `~/.orkworks/workspaces/<workspace-hash>/`
 (mapped back to its canonical workspace path by the `canonical_path` field in
 `origin.json`). Search only the authorized workspace hash rather than sweeping

@@ -290,6 +290,7 @@ struct PreparedTaskmasterCliRoute {
     profile: NativeProfile,
     resolved: ResolvedCliExecutable,
     transport_fingerprint: String,
+    verified_fingerprint: String,
 }
 
 impl PreparedTaskmasterCliRoute {
@@ -318,21 +319,35 @@ impl PreparedTaskmasterCliRoute {
             reasoning_effort: Option<&'a str>,
             registered_codex_identity: Option<&'a str>,
         }
-        let bytes = serde_json::to_vec(&Record {
-            version: "taskmaster-brain-cli-v1",
-            provider: profile.id(),
-            command,
-            invocation_path: invocation_text,
-            resolved_executable: canonical_text,
-            model,
-            reasoning_effort,
-            registered_codex_identity: resolved.registered_codex_identity(),
-        })
-        .map_err(|_| Error::Invalid)?;
+        let fingerprint = |verified: bool| {
+            serde_json::to_vec(&Record {
+                version: if verified {
+                    "taskmaster-brain-verified-cli-v1"
+                } else {
+                    "taskmaster-brain-cli-v1"
+                },
+                provider: profile.id(),
+                command,
+                invocation_path: invocation_text,
+                resolved_executable: if verified {
+                    super::codex_policy::PRODUCT
+                } else {
+                    canonical_text
+                },
+                model,
+                reasoning_effort,
+                registered_codex_identity: resolved.registered_codex_identity(),
+            })
+            .map(|bytes| format!("{:x}", Sha256::digest(bytes)))
+            .map_err(|_| Error::Invalid)
+        };
+        let transport_fingerprint = fingerprint(false)?;
+        let verified_fingerprint = fingerprint(true)?;
         Ok(Self {
             profile,
             resolved,
-            transport_fingerprint: format!("{:x}", Sha256::digest(bytes)),
+            transport_fingerprint,
+            verified_fingerprint,
         })
     }
 
@@ -370,6 +385,7 @@ enum PreparedTaskmasterTransport {
 }
 
 pub(crate) struct PreparedTaskmasterRoute {
+    pub(super) policy: super::codex_policy::Policy,
     workspace: AdoptedWorkspace,
     purpose: Purpose,
     effective: EffectiveRoute,
@@ -413,6 +429,7 @@ impl PreparedTaskmasterRoute {
             }
         };
         let prepared = Self {
+            policy: Default::default(),
             workspace,
             purpose,
             effective,
@@ -427,6 +444,7 @@ impl PreparedTaskmasterRoute {
         state: &AppState,
         runtime: &TaskmasterRuntime,
     ) -> Result<(), Error> {
+        self.policy.current()?;
         self.workspace.revalidate(state)?;
         if self.effective
             != EffectiveRoute::capture(
@@ -517,7 +535,10 @@ impl PreparedTaskmasterRoute {
                     model: self.effective.model.clone(),
                     reasoning_effort: self.effective.reasoning_effort.clone(),
                 },
-                route.resolved.clone(),
+                match self.policy.executable() {
+                    Some(path) => ResolvedCliExecutable::from_path(path).ok()?,
+                    None => route.resolved.clone(),
+                },
             )),
             PreparedTaskmasterTransport::Ollama(_) => None,
         }
@@ -558,8 +579,66 @@ impl PreparedTaskmasterRoute {
         self.workspace.check_same_owner(state)
     }
 
+    fn eligible(&self, state: &AppState) -> bool {
+        let PreparedTaskmasterTransport::Cli(cli) = &self.transport else {
+            return false;
+        };
+        super::codex_policy::eligible(
+            state,
+            self.provider(),
+            cli.profile.cli_command().unwrap_or_default(),
+            cli.resolved.invocation_path(),
+        )
+    }
+
+    pub(super) fn verify_updates(
+        &mut self,
+        state: &AppState,
+        store: &super::Store,
+    ) -> Result<(), Error> {
+        if !self.eligible(state) {
+            return Err(Error::Conflict);
+        }
+        let PreparedTaskmasterTransport::Cli(cli) = &self.transport else {
+            return Err(Error::Invalid);
+        };
+        self.policy.load(
+            store,
+            cli.resolved.invocation_path(),
+            cli.resolved.canonical_path(),
+        )
+    }
+
+    pub(super) fn inspect_updates(
+        &mut self,
+        state: &AppState,
+        store: &super::Store,
+    ) -> Result<bool, Error> {
+        if !self.eligible(state) {
+            return Err(Error::Conflict);
+        }
+        store.verified_status(&self.binding()?, || {
+            self.verify_updates(state, store)?;
+            let binding = self.binding()?;
+            Ok((std::mem::take(&mut self.policy), binding))
+        })
+    }
+
+    pub(super) fn saved_binding(
+        &mut self,
+        state: &AppState,
+        store: &super::Store,
+    ) -> Result<Binding, Error> {
+        let exact = self.binding()?;
+        if !store.wants_updates(&exact)? {
+            return Ok(exact);
+        }
+        self.verify_updates(state, store)?;
+        self.binding()
+    }
+
     pub(crate) fn binding(&self) -> Result<Binding, Error> {
-        let binding = Binding {
+        let mut binding = Binding {
             workspace: self.workspace.scope().clone(),
             purpose: self.purpose,
             provider: self.provider().into(),
@@ -571,6 +650,13 @@ impl PreparedTaskmasterRoute {
             exclusions: self.exclusions().to_vec(),
             disclosure_version: self.disclosure_version(),
         };
+        if self.policy.verified() {
+            let PreparedTaskmasterTransport::Cli(cli) = &self.transport else {
+                return Err(Error::Invalid);
+            };
+            binding.disclosure_version = 3;
+            binding.transport_fingerprint = cli.verified_fingerprint.clone();
+        }
         if !binding.valid() {
             return Err(Error::Invalid);
         }
@@ -835,8 +921,8 @@ fn preview_taskmaster_with_runtime(
     state: &AppState,
     runtime: &TaskmasterRuntime,
 ) -> Result<serde_json::Value, Error> {
-    let manual = capture_optional(state, runtime, Purpose::TaskmasterManual)?;
-    let background = capture_optional(state, runtime, Purpose::TaskmasterBackground)?;
+    let mut manual = capture_optional(state, runtime, Purpose::TaskmasterManual)?;
+    let mut background = capture_optional(state, runtime, Purpose::TaskmasterBackground)?;
     let workspace = match (&manual, &background) {
         (Some(m), Some(b)) => {
             if m.workspace_scope() != b.workspace_scope()
@@ -868,11 +954,15 @@ fn preview_taskmaster_with_runtime(
     .map_err(|_| Error::Invalid)?;
     let store = state.providers.privacy_authority();
     for (field, route) in [
-        ("manualAuthorization", &manual),
-        ("backgroundAuthorization", &background),
+        ("manualAuthorization", &mut manual),
+        ("backgroundAuthorization", &mut background),
     ] {
         if let Some(route) = route {
-            preview[field] = super::preview_status(store.as_deref(), &route.binding()?).into();
+            preview[field] =
+                super::codex_policy::preview(store.as_deref(), &route.binding()?, |store| {
+                    route.inspect_updates(state, store)
+                })
+                .into();
         }
     }
     if let Some(route) = &manual {
@@ -893,6 +983,14 @@ pub(crate) fn prepare_taskmaster_review(
     state: &AppState,
     purpose: Purpose,
 ) -> Result<serde_json::Value, Error> {
+    review_taskmaster_policy(state, purpose, false)
+}
+
+pub(crate) fn review_taskmaster_policy(
+    state: &AppState,
+    purpose: Purpose,
+    updates: bool,
+) -> Result<serde_json::Value, Error> {
     if !matches!(
         purpose,
         Purpose::TaskmasterManual | Purpose::TaskmasterBackground
@@ -912,10 +1010,13 @@ pub(crate) fn prepare_taskmaster_review(
         Err(error) => return Err(error),
     };
     let runtime = taskmaster_runtime_for_privacy(state)?;
-    let route = PreparedTaskmasterRoute::capture(state, &runtime, purpose)?;
+    let mut route = PreparedTaskmasterRoute::capture(state, &runtime, purpose)?;
+    if updates {
+        route.verify_updates(state, &store)?;
+    }
     let binding = route.binding()?;
     let token = TaskmasterReviewToken::generate()?;
-    let view = serde_json::to_value(TaskmasterReviewChallengeView {
+    let mut view = serde_json::to_value(TaskmasterReviewChallengeView {
         state: "review-ready",
         dispatch_integration: "active",
         workspace: route.workspace_scope().canonical_path(),
@@ -924,6 +1025,12 @@ pub(crate) fn prepare_taskmaster_review(
         review_token: token,
     })
     .map_err(|_| Error::Invalid)?;
+    super::codex_policy::describe(
+        &mut view,
+        &route.policy,
+        route.eligible(state),
+        binding.disclosure_version,
+    )?;
     route.revalidate(state, &runtime)?;
     if store.locally_denied() {
         return Err(Error::Unavailable);
@@ -936,6 +1043,7 @@ pub(crate) fn prepare_taskmaster_review(
     if rechecked.revision != snapshot.revision {
         return Err(Error::Conflict);
     }
+    route.policy.park_review();
     store.insert_pending_taskmaster_review(
         token,
         Instant::now(),
@@ -972,7 +1080,7 @@ pub(crate) fn approve_taskmaster_review(
         store.clear_pending_taskmaster_reviews();
         return Err(Error::Unavailable);
     }
-    let pending = store
+    let mut pending = store
         .take_pending_taskmaster_review(review_token, Instant::now())?
         .ok_or(Error::Conflict)?;
     if pending.expected_revision != expected_revision || pending.route.purpose() != expected_purpose
@@ -985,6 +1093,9 @@ pub(crate) fn approve_taskmaster_review(
     }
     // Revalidate workspace/settings/CLI executable outside `projection_lock`
     // and Taskmaster locks so filesystem/PATH probes never block other owners.
+    if pending.route.policy.needs_recheck() {
+        pending.route.verify_updates(state, &store)?;
+    }
     pending.route.revalidate(state, &runtime)?;
     // Hold the workspace-adoption fence across Taskmaster owner revalidation
     // and authority commit so a concurrent workspace switch/reopen, harness
@@ -999,7 +1110,11 @@ pub(crate) fn approve_taskmaster_review(
         .with_current_native_privacy_route(&state.harness_store, &expected, || {
             pending.route.check_in_memory_route_policy()?;
             pending.route.check_workspace_owner(state)?;
-            match store.approve(expected_revision, binding.clone()) {
+            match pending
+                .route
+                .policy
+                .approve(&store, expected_revision, binding.clone())
+            {
                 Ok(snapshot) => Ok(snapshot),
                 // `binding` was already validated at review capture time;
                 // `Error::Invalid` here indicates corrupt on-disk authority

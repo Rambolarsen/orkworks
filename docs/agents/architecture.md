@@ -247,7 +247,7 @@ unknown. Workspace adoption retains its exact native `WorkspaceIdentity` in
 `WorkspaceState`; `privacy_authority/peon_route.rs`
 joins that retained workspace/instance with the matching saved and applied
 Peon route (direct Ollama HTTP with canonical origin endpoint, or resolved
-CLI executable bound by a `peon-cli-v1` SHA-256 fingerprint with
+CLI executable with a default exact `peon-cli-v1` SHA-256 fingerprint,
 `endpoint: null` and `Execution::Unknown`), and detects changed scope or route
 on revalidation without holding the workspace lock over filesystem work.
 Desktop-main-only `GET /settings/privacy/peon-disclosure` returns the read-only
@@ -301,6 +301,19 @@ under `HarnessStore -> PersistenceGuard -> innermost Store` before writing
 `inference-trust.json` (preserving `Peon`), and
 `ProviderManager::reconcile_harness_provider_settings` revokes `Peon` before
 mutating an established saved selection or selected-provider availability.
+[Verified Codex updates](../adr/0148-verified-codex-grants.md) are an
+optional alternative for the stock Homebrew CLI on Apple silicon. Each
+private review endpoint accepts `trustVerifiedCodexUpdates`. A fresh checked
+review binds Peon disclosure version 2 or Brain disclosure version 3 to a
+stable product identity, the exact launcher and the other route fields.
+Confirmation verifies a fresh copy against the reviewed image identity.
+The Peon gate also holds the harness snapshot across its provider checks.
+`privacy_authority/codex_policy.rs` can reuse a recent status for display
+only. At launch it verifies a private package, compares the document and
+grant revisions and commits any release advance before spawning. Both
+launch and publication use the verified admission with the authority owner
+innermost. The exact admission paths below remain the default.
+
 Source-level live Peon callers (`runtime/peon_runtime.rs` title and
 output inference, plus `runtime/terminal_runtime.rs` + `final_scan.rs` final
 ending scan) route through `privacy_authority::peon_dispatch` for both direct
@@ -320,7 +333,7 @@ engine, and unreferenced legacy Taskmaster invocation helpers in `providers.rs`
 are restricted to `#[cfg(test)]` so no unguarded production Taskmaster
 inference path remains there. `PreparedTaskmasterRoute` (`taskmaster_route.rs`)
 now qualifies both direct Ollama HTTP routes (disclosure version 1) and read-only
-Brain analysis CLI routes (`codex` / `claude-code`, disclosure version 2,
+Brain analysis CLI routes (`codex` / `claude-code`, default exact disclosure version 2,
 `endpoint: null`, `taskmaster-brain-cli-v1` fingerprint binding both
 `invocation_path` and `canonical_path` plus optional Windows registered Codex
 identity). Live manual (`TaskmasterManual`) and background
