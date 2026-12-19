@@ -1,5 +1,5 @@
 import type { PeonDiagnostics, SessionInfo } from "../api";
-import { isSessionAlive } from "../sessionRuntimeState";
+import { hasLivePeonSession } from "../peonHealthMonitor";
 
 // Raw error summaries can contain provider output. Keep Settings to known causes.
 function attemptReason(diagnostic: PeonDiagnostics): string {
@@ -30,7 +30,7 @@ export function renderPeonHealth(sessions: readonly SessionInfo[] | null) {
   let last: string | null = null;
   const reasons = new Set<string>();
   for (const session of sessions) {
-    if (!isSessionAlive(session) || session.sessionState === "closed" || session.memoryState !== "live") continue;
+    if (!hasLivePeonSession(session)) continue;
     active++;
     const diagnostic = session.peonDiagnostics;
     if (!diagnostic) continue;
