@@ -123,9 +123,41 @@ This does not test process termination, native key stores, loss of the OS
 checkpoint together with its files, real concurrent writers or power failure.
 The product still has the JSON recovery gaps above.
 
+## Native checkpoint probes
+
+The PR privacy workflow runs `scripts/qualification/erasure_native.py` on
+disposable GitHub-hosted macOS and Windows accounts. Leave these helpers on
+those runners. For a local controller check with fake storage only, run
+`python3 -B scripts/qualification/erasure_native_test.py`.
+
+The helpers use two random fixture names and 32-byte synthetic values sent
+through standard input. They make exact lookups and never list credentials.
+Each call starts a new process. After a successful rotation the writer exits
+immediately without normal shutdown. Two fresh readers must match the new
+value, reject the old one and find the unrelated value unchanged. Cleanup
+deletes the fixtures and verifies absence. The controller also checks a
+timeout after creation against fake storage.
+
+| Job summary | Interpretation |
+| --- | --- |
+| `data-protection` | macOS Data Protection Keychain, non-synchronizing and device-only while unlocked. A missing entitlement blocks this candidate and is reported as a warning. |
+| `file-control` | Comparison with a separate temporary macOS file keychain. Success cannot qualify Data Protection Keychain. |
+| `windows` | Windows generic credential with local persistence containing a current-user DPAPI-protected value. |
+
+A result of `rollback-undetectable` means an authorized write of the earlier
+checkpoint made that earlier value acceptable again. This models paired
+rollback. No actual system restore is performed. A passing job can document
+a limitation. It never enables recovery.
+
+These helpers use test identities. No release signing keys are supplied.
+Before activation, [ADR 0145](../docs/adr/0145-session-erasure-custody.md)
+still requires evidence from packaged identities, independent freshness,
+process exclusion, interrupted writes and power loss, locked stores, account
+and device transfer, backup exclusions, reset, reinstall and downgrade.
+
 ## Before enabling recovery
 
-The [proposed recovery design](../docs/superpowers/specs/2026-12-15-session-erasure-recovery-design.md) describes how to reject stale backups and check loose files. See [proposed ADR 0145](../docs/adr/0145-session-erasure-custody.md) for the storage, key and retirement decisions still under review. Only the synthetic model and disposable experiment are approved. Runtime implementation still needs review.
+The [proposed recovery design](../docs/superpowers/specs/2026-12-15-session-erasure-recovery-design.md) describes how to reject stale backups and check loose files. See [proposed ADR 0145](../docs/adr/0145-session-erasure-custody.md) for the storage, key and retirement decisions still under review. Only the synthetic model, disposable experiment and isolated native qualification are approved. Runtime implementation still needs review.
 
 For [#2173](https://github.com/Rambolarsen/orkworks/issues/2173), require
 evidence that a candidate cannot reintroduce erased data even if the copy
