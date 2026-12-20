@@ -85,7 +85,8 @@ test("retention day parsing treats blank/NaN specially and clamps to 0..999", ()
 });
 
 test("provider verification labels cover idle states and the elapsed hint", () => {
-  assert.equal(providerVerifyIdleLabel({ verified: true, failed: true }), "Provider verified.");
+  assert.equal(providerVerifyIdleLabel({ verified: true, failed: false }), "Provider verified.");
+  assert.equal(providerVerifyIdleLabel({ verified: true, failed: true }), "");
   assert.equal(providerVerifyIdleLabel({ verified: false, failed: true }), "Provider not verified.");
   assert.equal(providerVerifyIdleLabel({ verified: false, failed: false }), "Choose a provider to verify it.");
   assert.equal(verifyElapsedSuffix(0), "");

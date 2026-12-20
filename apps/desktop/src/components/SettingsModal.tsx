@@ -14,6 +14,7 @@ import {
   optimisticTheme,
   parseRetentionDays,
   peonFeedback,
+  peonApplyError,
   providerVerifyIdleLabel,
   toolSelectionFeedback,
   updateChannelLabel,
@@ -872,7 +873,7 @@ export default function SettingsModal({ sessions, sessionsSourceStatus, initialS
       if (isCurrent()) {
         setProviderSaveStatus(null);
         if (submittedDraftRevision === peonModelDraftRevision.current) {
-          setPeonError(error instanceof Error ? error.message : "Peon Apply failed.");
+          setPeonError(peonApplyError(error));
         }
       }
     } finally {
