@@ -202,6 +202,17 @@ pub(crate) struct QualificationRunConfig {
     pub(crate) runs: usize,
 }
 
+pub(crate) const MAX_RECORDED_WORKLOAD_FAILURES: usize = 8;
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WorkloadFailureSample {
+    pub(crate) run: usize,
+    pub(crate) iteration: usize,
+    pub(crate) elapsed_ms: f64,
+    pub(crate) error: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct WorkloadMetrics {
@@ -215,6 +226,8 @@ pub(crate) struct WorkloadMetrics {
     pub(crate) max_encoded_bytes: usize,
     pub(crate) max_bytes_bound: usize,
     pub(crate) failures: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) failure_samples: Vec<WorkloadFailureSample>,
     pub(crate) budget_ms: u64,
     pub(crate) within_budget: bool,
 }
@@ -492,15 +505,19 @@ fn build_history_sql(
     (sql, values)
 }
 
+fn history_read_budget(query: &SchemaV3HistoryQuery) -> Duration {
+    if query.text.trim().is_empty() {
+        Duration::from_millis(HISTORY_PAGE_WARM_BUDGET_MS)
+    } else {
+        Duration::from_millis(SEARCH_WARM_BUDGET_MS)
+    }
+}
+
 pub(crate) fn query_history_page(
     store: &SchemaV3ParityStore,
     query: SchemaV3HistoryQuery,
 ) -> Result<SchemaV3HistoryPage> {
-    let budget = if query.text.trim().is_empty() {
-        Duration::from_millis(HISTORY_PAGE_WARM_BUDGET_MS)
-    } else {
-        Duration::from_millis(SEARCH_WARM_BUDGET_MS)
-    };
+    let budget = history_read_budget(&query);
     query_history_page_with_clock(store, query, budget, Instant::now)
 }
 
@@ -614,15 +631,29 @@ pub(crate) fn read_live_summaries(
     store: &SchemaV3ParityStore,
     ids: &[String],
 ) -> Result<SchemaV3LiveRows> {
+    // Use the standard 100 ms SQLite hard-interruption ceiling for live PK lookups
+    // (preserving headroom over the 50 ms warm p95 qualification budget).
+    read_live_summaries_with_clock(
+        store,
+        ids,
+        Duration::from_millis(HISTORY_PAGE_WARM_BUDGET_MS),
+        Instant::now,
+    )
+}
+
+pub(crate) fn read_live_summaries_with_clock<F>(
+    store: &SchemaV3ParityStore,
+    ids: &[String],
+    deadline: Duration,
+    now: F,
+) -> Result<SchemaV3LiveRows>
+where
+    F: FnMut() -> Instant + Send + 'static,
+{
     if live_response_byte_bound(ids.len()) > LIVE_RESPONSE_MAX_BYTES {
         return Err(StoreError::TooLarge);
     }
-    // Use the standard 100 ms SQLite hard-interruption ceiling for live PK lookups
-    // (preserving headroom over the 50 ms warm p95 qualification budget).
-    let _budget = queries::ReadBudget::with_deadline(
-        store.conn(),
-        Duration::from_millis(HISTORY_PAGE_WARM_BUDGET_MS),
-    );
+    let _budget = queries::ReadBudget::with_deadline_and_clock(store.conn(), deadline, now);
     let tx = store.conn().unchecked_transaction()?;
     let history_generation: i64 = tx.query_row(
         "SELECT generation FROM store_header WHERE singleton = 1",
@@ -663,13 +694,29 @@ pub(crate) fn read_off_page_detail(
     id: &str,
     runtime_active: bool,
 ) -> Result<Option<SchemaV3OffPageDetail>> {
+    read_off_page_detail_with_clock(
+        store,
+        id,
+        runtime_active,
+        Duration::from_millis(HISTORY_PAGE_WARM_BUDGET_MS),
+        Instant::now,
+    )
+}
+
+pub(crate) fn read_off_page_detail_with_clock<F>(
+    store: &SchemaV3ParityStore,
+    id: &str,
+    runtime_active: bool,
+    deadline: Duration,
+    now: F,
+) -> Result<Option<SchemaV3OffPageDetail>>
+where
+    F: FnMut() -> Instant + Send + 'static,
+{
     if !is_valid_session_id(id) {
         return Err(StoreError::Invalid("invalid session identity".into()));
     }
-    let _budget = queries::ReadBudget::with_deadline(
-        store.conn(),
-        Duration::from_millis(HISTORY_PAGE_WARM_BUDGET_MS),
-    );
+    let _budget = queries::ReadBudget::with_deadline_and_clock(store.conn(), deadline, now);
     let tx = store.conn().unchecked_transaction()?;
     let history_generation: i64 = tx.query_row(
         "SELECT generation FROM store_header WHERE singleton = 1",
@@ -1087,6 +1134,7 @@ where
     let mut run_p95_ms = Vec::with_capacity(runs);
     let mut max_encoded_bytes = 0usize;
     let mut failures = 0usize;
+    let mut failure_samples = Vec::new();
 
     for run_idx in 0..runs {
         let mut run_samples = Vec::with_capacity(reads_per_run);
@@ -1099,8 +1147,17 @@ where
                     all_samples_ms.push(ms);
                     max_encoded_bytes = max_encoded_bytes.max(bytes);
                 }
-                Err(_) => {
+                Err(error) => {
+                    let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
                     failures += 1;
+                    if failure_samples.len() < MAX_RECORDED_WORKLOAD_FAILURES {
+                        failure_samples.push(WorkloadFailureSample {
+                            run: run_idx,
+                            iteration: iter_idx,
+                            elapsed_ms,
+                            error: format!("{error:?}"),
+                        });
+                    }
                 }
             }
         }
@@ -1129,6 +1186,7 @@ where
         max_encoded_bytes,
         max_bytes_bound,
         failures,
+        failure_samples,
         budget_ms,
         within_budget,
     }
@@ -1140,6 +1198,22 @@ pub(crate) fn run_scale_qualification_tier(
     fixture: &SyntheticScaleFixture,
     config: &QualificationRunConfig,
 ) -> Result<ScaleQualificationReport> {
+    run_scale_qualification_tier_with_read_budget_clock(path, workspace, fixture, config, || {
+        Instant::now
+    })
+}
+
+fn run_scale_qualification_tier_with_read_budget_clock<C, F>(
+    path: &Path,
+    workspace: &str,
+    fixture: &SyntheticScaleFixture,
+    config: &QualificationRunConfig,
+    make_clock: C,
+) -> Result<ScaleQualificationReport>
+where
+    C: Fn() -> F,
+    F: FnMut() -> Instant + Send + 'static,
+{
     if config.reads_per_workload == 0 || config.runs == 0 {
         return Err(StoreError::Invalid(
             "qualification run config requires non-zero reads_per_workload and runs".into(),
@@ -1149,32 +1223,44 @@ pub(crate) fn run_scale_qualification_tier(
     let sqlite_version: String = store
         .conn()
         .query_row("SELECT sqlite_version()", [], |r| r.get(0))?;
+    let query_page = |query: SchemaV3HistoryQuery| {
+        let budget = history_read_budget(&query);
+        query_history_page_with_clock(&store, query, budget, make_clock())
+    };
+    let read_live = || {
+        read_live_summaries_with_clock(
+            &store,
+            &fixture.live_ids,
+            Duration::from_millis(HISTORY_PAGE_WARM_BUDGET_MS),
+            make_clock(),
+        )
+    };
+    let read_detail = || {
+        read_off_page_detail_with_clock(
+            &store,
+            &fixture.off_page_deep_id,
+            false,
+            Duration::from_millis(HISTORY_PAGE_WARM_BUDGET_MS),
+            make_clock(),
+        )
+    };
 
     // Warm-up pass (kept outside measured intervals).
-    let _ = read_live_summaries(&store, &fixture.live_ids)?;
-    let _ = query_history_page(&store, SchemaV3HistoryQuery::default())?;
-    let _ = query_history_page(
-        &store,
-        SchemaV3HistoryQuery {
-            favorited_only: true,
-            ..Default::default()
-        },
-    )?;
-    let _ = query_history_page(
-        &store,
-        SchemaV3HistoryQuery {
-            text: fixture.selective_query.clone(),
-            ..Default::default()
-        },
-    )?;
-    let _ = query_history_page(
-        &store,
-        SchemaV3HistoryQuery {
-            text: fixture.broad_query.clone(),
-            ..Default::default()
-        },
-    )?;
-    let _ = read_off_page_detail(&store, &fixture.off_page_deep_id, false)?;
+    let _ = read_live()?;
+    let _ = query_page(SchemaV3HistoryQuery::default())?;
+    let _ = query_page(SchemaV3HistoryQuery {
+        favorited_only: true,
+        ..Default::default()
+    })?;
+    let _ = query_page(SchemaV3HistoryQuery {
+        text: fixture.selective_query.clone(),
+        ..Default::default()
+    })?;
+    let _ = query_page(SchemaV3HistoryQuery {
+        text: fixture.broad_query.clone(),
+        ..Default::default()
+    })?;
+    let _ = read_detail()?;
 
     let mut workloads = Vec::with_capacity(8);
 
@@ -1186,7 +1272,7 @@ pub(crate) fn run_scale_qualification_tier(
         LIVE_READ_WARM_BUDGET_MS,
         LIVE_RESPONSE_MAX_BYTES,
         |_| {
-            let live = read_live_summaries(&store, &fixture.live_ids)?;
+            let live = read_live()?;
             if live.rows.len() != fixture.live_ids.len() {
                 return Err(StoreError::Corrupt);
             }
@@ -1195,7 +1281,7 @@ pub(crate) fn run_scale_qualification_tier(
     ));
 
     // 2. Default history page (50 rows, alternating first page and second page via cursor).
-    let first_page_cursor = query_history_page(&store, SchemaV3HistoryQuery::default())?.cursor;
+    let first_page_cursor = query_page(SchemaV3HistoryQuery::default())?.cursor;
     workloads.push(measure_workload(
         "history_page_default_50",
         config.runs,
@@ -1208,14 +1294,11 @@ pub(crate) fn run_scale_qualification_tier(
             } else {
                 None
             };
-            let page = query_history_page(
-                &store,
-                SchemaV3HistoryQuery {
-                    limit: Some(50),
-                    cursor,
-                    ..Default::default()
-                },
-            )?;
+            let page = query_page(SchemaV3HistoryQuery {
+                limit: Some(50),
+                cursor,
+                ..Default::default()
+            })?;
             Ok(page.encode()?.len())
         },
     ));
@@ -1228,13 +1311,10 @@ pub(crate) fn run_scale_qualification_tier(
         HISTORY_PAGE_WARM_BUDGET_MS,
         HISTORY_PAGE_MAX_BYTES,
         |_| {
-            let page = query_history_page(
-                &store,
-                SchemaV3HistoryQuery {
-                    limit: Some(100),
-                    ..Default::default()
-                },
-            )?;
+            let page = query_page(SchemaV3HistoryQuery {
+                limit: Some(100),
+                ..Default::default()
+            })?;
             Ok(page.encode()?.len())
         },
     ));
@@ -1247,14 +1327,11 @@ pub(crate) fn run_scale_qualification_tier(
         HISTORY_PAGE_WARM_BUDGET_MS,
         HISTORY_PAGE_MAX_BYTES,
         |_| {
-            let page = query_history_page(
-                &store,
-                SchemaV3HistoryQuery {
-                    state: Some("archived".into()),
-                    limit: Some(50),
-                    ..Default::default()
-                },
-            )?;
+            let page = query_page(SchemaV3HistoryQuery {
+                state: Some("archived".into()),
+                limit: Some(50),
+                ..Default::default()
+            })?;
             Ok(page.encode()?.len())
         },
     ));
@@ -1267,14 +1344,11 @@ pub(crate) fn run_scale_qualification_tier(
         HISTORY_PAGE_WARM_BUDGET_MS,
         HISTORY_PAGE_MAX_BYTES,
         |_| {
-            let page = query_history_page(
-                &store,
-                SchemaV3HistoryQuery {
-                    favorited_only: true,
-                    limit: Some(50),
-                    ..Default::default()
-                },
-            )?;
+            let page = query_page(SchemaV3HistoryQuery {
+                favorited_only: true,
+                limit: Some(50),
+                ..Default::default()
+            })?;
             Ok(page.encode()?.len())
         },
     ));
@@ -1287,14 +1361,11 @@ pub(crate) fn run_scale_qualification_tier(
         SEARCH_WARM_BUDGET_MS,
         HISTORY_PAGE_MAX_BYTES,
         |_| {
-            let page = query_history_page(
-                &store,
-                SchemaV3HistoryQuery {
-                    text: fixture.selective_query.clone(),
-                    limit: Some(50),
-                    ..Default::default()
-                },
-            )?;
+            let page = query_page(SchemaV3HistoryQuery {
+                text: fixture.selective_query.clone(),
+                limit: Some(50),
+                ..Default::default()
+            })?;
             if page.rows.is_empty() && fixture.expected_selective_matches > 0 {
                 return Err(StoreError::Corrupt);
             }
@@ -1310,14 +1381,11 @@ pub(crate) fn run_scale_qualification_tier(
         SEARCH_WARM_BUDGET_MS,
         HISTORY_PAGE_MAX_BYTES,
         |_| {
-            let page = query_history_page(
-                &store,
-                SchemaV3HistoryQuery {
-                    text: fixture.broad_query.clone(),
-                    limit: Some(50),
-                    ..Default::default()
-                },
-            )?;
+            let page = query_page(SchemaV3HistoryQuery {
+                text: fixture.broad_query.clone(),
+                limit: Some(50),
+                ..Default::default()
+            })?;
             if page.rows.is_empty() {
                 return Err(StoreError::Corrupt);
             }
@@ -1333,8 +1401,7 @@ pub(crate) fn run_scale_qualification_tier(
         HISTORY_PAGE_WARM_BUDGET_MS,
         MAX_RECORD,
         |_| {
-            let detail = read_off_page_detail(&store, &fixture.off_page_deep_id, false)?
-                .ok_or(StoreError::Missing)?;
+            let detail = read_detail()?.ok_or(StoreError::Missing)?;
             Ok(serde_json::to_vec(&detail.document)?.len())
         },
     ));
@@ -2144,19 +2211,37 @@ mod tests {
                 },
             )
             .unwrap();
-            let report = run_scale_qualification_tier(
-                &db_path,
-                WORKSPACE,
-                &fixture,
-                &QualificationRunConfig {
-                    reads_per_workload: 25,
-                    runs: 2,
-                },
-            )
-            .unwrap();
+            let run_config = QualificationRunConfig {
+                reads_per_workload: 25,
+                runs: 2,
+            };
+            // In optimized builds, enforce both real wall-clock ReadBudget deadlines and
+            // warm p95 budgets. In unoptimized debug builds, decouple SQLite's ReadBudget
+            // clock from OS thread descheduling (matching queries::tests) so parallel
+            // `cargo test` contention cannot cause spurious StoreError::Expired aborts while
+            // still validating end-to-end scale execution, zero errors, and byte caps.
+            #[cfg(not(debug_assertions))]
+            let report =
+                run_scale_qualification_tier(&db_path, WORKSPACE, &fixture, &run_config).unwrap();
+            #[cfg(debug_assertions)]
+            let report = {
+                let frozen_clock = Instant::now();
+                run_scale_qualification_tier_with_read_budget_clock(
+                    &db_path,
+                    WORKSPACE,
+                    &fixture,
+                    &run_config,
+                    move || move || frozen_clock,
+                )
+                .unwrap()
+            };
             assert_eq!(report.workloads.len(), 8);
             for w in &report.workloads {
-                assert_eq!(w.failures, 0, "workload {} had failures", w.name);
+                assert_eq!(
+                    w.failures, 0,
+                    "tier {history_count} workload {} had {} failure(s): {:?} (p50={:.2}ms p95={:.2}ms max={:.2}ms)",
+                    w.name, w.failures, w.failure_samples, w.p50_ms, w.p95_ms, w.max_ms
+                );
                 assert_eq!(w.run_p95_ms.len(), 2);
                 assert!(
                     w.max_encoded_bytes <= w.max_bytes_bound,
@@ -2174,6 +2259,205 @@ mod tests {
                 "scale tier {history_count} exceeded budget: {}",
                 serde_json::to_string_pretty(&report).unwrap()
             );
+        }
+    }
+
+    #[test]
+    fn measure_workload_records_bounded_failure_samples_with_error_and_position() {
+        let metrics = measure_workload("synthetic_errors", 2, 7, 100, 1024, |idx| {
+            if idx == 0 || idx == 13 {
+                Ok(128)
+            } else if idx % 2 == 0 {
+                Err(StoreError::Corrupt)
+            } else {
+                Err(StoreError::Expired)
+            }
+        });
+        assert_eq!(metrics.failures, 12);
+        assert_eq!(
+            metrics.failure_samples.len(),
+            MAX_RECORDED_WORKLOAD_FAILURES
+        );
+        assert!(!metrics.within_budget);
+        assert_eq!(metrics.failure_samples[0].run, 0);
+        assert_eq!(metrics.failure_samples[0].iteration, 1);
+        assert_eq!(metrics.failure_samples[0].error, "Expired");
+        assert!(metrics.failure_samples[0].elapsed_ms >= 0.0);
+        assert_eq!(metrics.failure_samples[1].run, 0);
+        assert_eq!(metrics.failure_samples[1].iteration, 2);
+        assert_eq!(metrics.failure_samples[1].error, "Corrupt");
+        assert_eq!(metrics.failure_samples[7].run, 1);
+        assert_eq!(metrics.failure_samples[7].iteration, 1);
+        assert_eq!(metrics.failure_samples[7].error, "Corrupt");
+    }
+
+    #[test]
+    fn read_budget_enforces_exact_history_and_search_deadlines() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("budget-deadlines.sqlite");
+        let fixture = populate_synthetic_scale_store(
+            &db_path,
+            WORKSPACE,
+            &SyntheticScaleConfig {
+                history_count: 80,
+                live_count: 5,
+            },
+        )
+        .unwrap();
+        let store = SchemaV3ParityStore::open(&db_path, WORKSPACE).unwrap();
+
+        let cases = [
+            (
+                "history_page_default_50",
+                SchemaV3HistoryQuery {
+                    limit: Some(50),
+                    ..Default::default()
+                },
+                Duration::from_millis(HISTORY_PAGE_WARM_BUDGET_MS),
+            ),
+            (
+                "search_broad_50",
+                SchemaV3HistoryQuery {
+                    text: fixture.broad_query.clone(),
+                    limit: Some(50),
+                    ..Default::default()
+                },
+                Duration::from_millis(SEARCH_WARM_BUDGET_MS),
+            ),
+        ];
+
+        for (label, query, expected_budget) in cases {
+            assert_eq!(
+                history_read_budget(&query),
+                expected_budget,
+                "{label} must retain its accepted warm read budget"
+            );
+
+            let base = Instant::now();
+            let mut before_first = true;
+            let before_deadline =
+                query_history_page_with_clock(&store, query.clone(), expected_budget, move || {
+                    if std::mem::take(&mut before_first) {
+                        base
+                    } else {
+                        base + expected_budget - Duration::from_millis(1)
+                    }
+                })
+                .unwrap();
+            assert!(
+                !before_deadline.rows.is_empty(),
+                "{label} must succeed before its deadline"
+            );
+
+            let mut at_first = true;
+            let at_deadline =
+                query_history_page_with_clock(&store, query.clone(), expected_budget, move || {
+                    if std::mem::take(&mut at_first) {
+                        base
+                    } else {
+                        base + expected_budget
+                    }
+                });
+            assert!(
+                matches!(at_deadline, Err(StoreError::Expired)),
+                "{label} must expire at {expected_budget:?}, got {at_deadline:?}"
+            );
+
+            // Clearing the progress handler on ReadBudget drop leaves direct SQLite reads
+            // usable without installing a replacement handler or depending on wall-clock time.
+            let cleared_sum: i64 = store
+                .conn()
+                .query_row(
+                    "WITH RECURSIVE work(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM work WHERE n<2000) SELECT sum(n) FROM work",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(cleared_sum, 2_001_000);
+        }
+    }
+
+    #[test]
+    fn scale_qualification_surfaces_expired_samples_and_succeeds_with_decoupled_clock() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("scale-clock.sqlite");
+        let fixture = populate_synthetic_scale_store(
+            &db_path,
+            WORKSPACE,
+            &SyntheticScaleConfig {
+                history_count: 150,
+                live_count: 5,
+            },
+        )
+        .unwrap();
+        let run_config = QualificationRunConfig {
+            reads_per_workload: 2,
+            runs: 1,
+        };
+        let base = Instant::now();
+
+        // Let the 6 warm-up queries, live_5_read (2), and first_page_cursor seed (1) pass
+        // before advancing the injected ReadBudget clock past the 100 ms history budget.
+        let calls = Arc::new(AtomicU64::new(0));
+        let expired_report = run_scale_qualification_tier_with_read_budget_clock(
+            &db_path,
+            WORKSPACE,
+            &fixture,
+            &run_config,
+            {
+                let calls = Arc::clone(&calls);
+                move || {
+                    let call_idx = calls.fetch_add(1, Ordering::Relaxed);
+                    let mut first = true;
+                    move || {
+                        if std::mem::take(&mut first) || call_idx < 9 {
+                            base
+                        } else {
+                            base + Duration::from_millis(HISTORY_PAGE_WARM_BUDGET_MS)
+                        }
+                    }
+                }
+            },
+        )
+        .unwrap();
+
+        for name in ["history_page_default_50", "history_page_max_100"] {
+            let metrics = expired_report
+                .workloads
+                .iter()
+                .find(|w| w.name == name)
+                .unwrap();
+            assert_eq!(
+                metrics.failures, 2,
+                "{name} should record expired iterations"
+            );
+            assert!(!metrics.within_budget);
+            assert_eq!(metrics.failure_samples.len(), 2);
+            assert_eq!(metrics.failure_samples[0].run, 0);
+            assert_eq!(metrics.failure_samples[0].iteration, 0);
+            assert_eq!(metrics.failure_samples[0].error, "Expired");
+            assert_eq!(metrics.failure_samples[1].run, 0);
+            assert_eq!(metrics.failure_samples[1].iteration, 1);
+            assert_eq!(metrics.failure_samples[1].error, "Expired");
+        }
+
+        // Decoupling the ReadBudget clock from wall-clock thread preemption completes all
+        // eight workloads with zero failures and no recorded failure samples.
+        let decoupled_report = run_scale_qualification_tier_with_read_budget_clock(
+            &db_path,
+            WORKSPACE,
+            &fixture,
+            &run_config,
+            move || move || base,
+        )
+        .unwrap();
+        for w in &decoupled_report.workloads {
+            assert_eq!(
+                w.failures, 0,
+                "workload {} had {:?}",
+                w.name, w.failure_samples
+            );
+            assert!(w.failure_samples.is_empty());
         }
     }
 
