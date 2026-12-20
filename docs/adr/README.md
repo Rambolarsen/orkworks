@@ -229,3 +229,4 @@ See [ADR 0001](./0001-record-architecture-decisions.md) for the rationale.
 - [Show the matched Codex permission in Settings](0149-codex-permission-display.md) — Purpose-specific update coverage for #3467.
 - [Qualify Claude Code releases independently of Codex](0150-verified-claude-code.md) — Apple silicon Homebrew release checks for #3717.
 - [Publish an independent Claude Code release catalog](0151-claude-catalog.md) — Signed release evidence and recovery for #3717.
+- [Dismiss only the displayed Peon alert](0152-dismiss-peon-alert.md) — Guarded one-click recovery for #3733.

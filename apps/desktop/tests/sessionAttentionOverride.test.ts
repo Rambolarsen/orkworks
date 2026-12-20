@@ -111,3 +111,15 @@ test("requestSessionAttentionOverride sends privileged token, validates response
     /Invalid session status override response/,
   );
 });
+
+test("dismiss sends only the displayed Peon alert timestamp and rejects ambiguous requests", async () => {
+  const request = { action: "dismiss_peon", sessionId: "live", workspaceIdentity: "/repo", attentionUpdatedAt: "2026-12-20T09:00:00Z" };
+  for (const invalid of [{attentionUpdatedAt: undefined}, {attentionUpdatedAt: ""}, {attention: "idle"}, {action: "automatic"}]) {
+    assert.throws(() => validateSessionAttentionOverrideRequest({...request, ...invalid}));
+  }
+  const result = await requestSessionAttentionOverride("http://localhost", request, "token", async (_, init) => {
+    assert.deepEqual(JSON.parse(String(init?.body)), { action: request.action, workspaceIdentity: "/repo", attentionUpdatedAt: request.attentionUpdatedAt });
+    return Response.json({ attention: null, automatic: true });
+  }, new AbortController().signal);
+  assert.equal(result.automatic, true);
+});

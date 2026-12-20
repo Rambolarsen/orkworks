@@ -1892,6 +1892,22 @@ if (process.versions.electron) {
         await waitFor('document.querySelector("[data-session-status-override] [role=alert]")?.textContent.includes("Could not update status")');
         assert.equal(await evaluate('document.querySelector("[data-status-override-select]").value'), 'automatic');
 
+        await evaluate('fixture.statusRefreshes = 0; fixture.setSessionOverrides({ other: { lifecycle: "alive", lifecyclePhase: "active", attention: "needs_you", attentionSource: "peon", attentionUpdatedAt: "2026-12-20T09:00:00Z" }, coding: { attention: "needs_you", attentionSource: "agent", attentionReason: "approval" } })');
+        await waitFor('document.querySelector("[data-session-id=other] [data-dismiss-peon]")');
+        assert.equal(await evaluate('document.querySelectorAll("[data-dismiss-peon]").length'), 1);
+        await evaluate('document.querySelector("[data-session-id=other] [data-dismiss-peon]").click()');
+        await waitFor('fixture.attentionOverrideRequests.length === 4');
+        await waitFor('fixture.statusRefreshes === 1 && document.querySelector(".session-action-error")');
+        await evaluate('fixture.failAttentionOverride = false; fixture.setSessionOverrides({ other: { lifecycle: "alive", lifecyclePhase: "active", attention: "needs_you", attentionSource: "peon", attentionUpdatedAt: "2026-12-20T09:01:00Z" } })');
+        await waitFor('!document.querySelector("[data-session-id=other] [data-dismiss-peon]")?.disabled');
+        await evaluate('document.querySelector("[data-session-id=other] [data-dismiss-peon]").click()');
+        await waitFor('fixture.attentionOverrideRequests.length === 5');
+        assert.deepEqual(await evaluate('fixture.attentionOverrideRequests[4]'), {
+          action: 'dismiss_peon', sessionId: 'other', workspaceIdentity: '/tmp/test', attentionUpdatedAt: '2026-12-20T09:01:00Z',
+        });
+        await waitFor('fixture.statusRefreshes === 2 && !document.querySelector("[data-dismiss-peon]")');
+        assert.equal(await evaluate('document.querySelector("[data-session-id=coding]").dataset.selected'), 'true');
+
         // Dead/remembered sessions omit the manual status override control.
         await evaluate('fixture.setSessionOverrides({ coding: { lifecycle: "dead", lifecyclePhase: "ended", status: "ended", memoryState: "remembered" } })');
         await waitFor('!document.querySelector("[data-session-status-override]")');
@@ -8136,6 +8152,7 @@ if (process.versions.electron) {
                   ? session => { fixture.continuationSource = session.id; } : undefined,
                 onResume:(id,strategy)=>fixture.resumed.push({id,strategy}),
                 onAction:()=>{},
+                onTitleUpdated:()=>{ fixture.statusRefreshes = (fixture.statusRefreshes || 0) + 1; },
                 onApplyDebugAttention:()=>{},
                 onFocusTerminal:()=>fixture.runtime()?.terminal.focus(),
               }}

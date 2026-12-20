@@ -1,7 +1,7 @@
 import { isHistoricalSession } from "../sessionRuntimeState";
 import { Fragment, cloneElement, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { Clock, LoaderCircle, MoreHorizontal, Star } from "lucide-react";
+import { Check, Clock, LoaderCircle, MoreHorizontal, Star } from "lucide-react";
 import type { SessionAction, SessionInfo, WorkspaceInfo } from "../api";
 import type { ActionsSourceStatus } from "../actionsOverview";
 import { formatAutoArchiveRemaining, nextAutoArchiveCountdownRefreshMs } from "../autoArchiveWarning";
@@ -40,6 +40,7 @@ const actionProgress: Record<SessionAction, string> = {
 };
 
 interface SessionListPanelProps {
+  onAttentionUpdated?: () => void;
   workspace: WorkspaceInfo | null;
   workspaceGeneration?: number;
   sessions: SessionInfo[];
@@ -60,6 +61,7 @@ interface SessionListPanelProps {
 }
 
 interface SessionListRowProps {
+  onDismissPeon?: (sessionId: string, timestamp: string) => Promise<void>;
   session: SessionInfo;
   selected: boolean;
   isUnread: boolean;
@@ -274,6 +276,7 @@ function renderSessionRowSecondary(params: {
 
 export function areSessionListRowPropsEqual(prev: Readonly<SessionListRowProps>, next: Readonly<SessionListRowProps>): boolean {
   if (
+    prev.onDismissPeon !== next.onDismissPeon ||
     prev.selected !== next.selected ||
     prev.isUnread !== next.isUnread ||
     prev.acknowledged !== next.acknowledged ||
@@ -306,6 +309,9 @@ export function areSessionListRowPropsEqual(prev: Readonly<SessionListRowProps>,
     a.continuationLineage?.predecessorSessionId === b.continuationLineage?.predecessorSessionId &&
     a.terminalOutcome === b.terminalOutcome &&
     a.attention === b.attention &&
+    a.lifecyclePhase === b.lifecyclePhase &&
+    a.attentionSource === b.attentionSource &&
+    a.attentionUpdatedAt === b.attentionUpdatedAt &&
     a.attentionReason === b.attentionReason &&
     a.usageLimitInherited === b.usageLimitInherited &&
     a.capacityCheckPending === b.capacityCheckPending &&
@@ -319,9 +325,11 @@ export function areSessionListRowPropsEqual(prev: Readonly<SessionListRowProps>,
 // so large histories do not delay terminal interaction.
 // Pass the displayed age text so clock ticks only redraw labels that changed.
 const SessionListRow = memo(function SessionListRow({
-  session: s, selected, isUnread, acknowledged, pendingAction, resuming,
+  onDismissPeon, session: s, selected, isUnread, acknowledged, pendingAction, resuming,
   menuOpen, harnesses, activityTime, activityTimestamp, archiveCountdown, itemRefs, onSelect, onOpenMenu,
 }: Readonly<SessionListRowProps>) {
+  const alertTime = s.attentionUpdatedAt;
+  const [dismissing, setDismissing] = useState(false);
   const attn = sessionAttentionStatus(s);
   const waitReason = liveAttentionReason(s, attn);
   const tone = attentionTone(attn);
@@ -397,6 +405,19 @@ const SessionListRow = memo(function SessionListRow({
       </span>
       </button>
       <div className="session-row-actions">
+        {onDismissPeon && !remembered && s.lifecycle === "alive" && s.lifecyclePhase === "active" &&
+          attn === "needs_you" && !s.attentionReason && s.attentionSource === "peon" && alertTime && Number.isFinite(Date.parse(alertTime)) &&
+          <button type="button" className="session-row-dismiss" data-dismiss-peon
+            aria-label={`Dismiss Peon alert for ${s.label}`} title="Dismiss Peon alert"
+            disabled={dismissing || !!pendingAction || resuming}
+            onClick={event => {
+              event.stopPropagation();
+              setDismissing(true);
+              void onDismissPeon(s.id, alertTime).finally(() => setDismissing(false));
+            }}>
+            <Check size={16} aria-hidden="true" />
+          </button>}
+
         <button type="button" className="session-row-more" tabIndex={-1} aria-label={`More actions for ${s.label}`} aria-haspopup="menu" aria-expanded={menuOpen}
           disabled={!!pendingAction}
           onClick={event => {
@@ -410,6 +431,7 @@ const SessionListRow = memo(function SessionListRow({
 }, areSessionListRowPropsEqual);
 
 function SessionListPanel({
+  onAttentionUpdated,
   workspace,
   workspaceGeneration: workspaceEpoch = 0,
   sessions,
@@ -568,6 +590,22 @@ function SessionListPanel({
     finally { if (generation === workspaceGeneration.current) setPending(current => removePendingAction(current, target.id)); }
   };
 
+  const refresh = useRef(onAttentionUpdated);
+  refresh.current = onAttentionUpdated;
+  const dismissPeon = useCallback(async (sessionId: string, attentionUpdatedAt: string) => {
+    const invoke = window.orkworks?.sessionAttentionOverride;
+    if (!workspaceIdentity || !invoke) return;
+    const generation = workspaceGeneration.current;
+    setError(null);
+    try {
+      await invoke({ action: "dismiss_peon", sessionId, workspaceIdentity, attentionUpdatedAt });
+    } catch {
+      if (generation === workspaceGeneration.current) setError("Could not dismiss the Peon alert. Check the current session status.");
+    } finally {
+      if (generation === workspaceGeneration.current) refresh.current?.();
+    }
+  }, [workspaceIdentity]);
+
   const orderedSessions = useMemo(
     () => grouped.flatMap((g) => g.items),
     [grouped],
@@ -602,7 +640,9 @@ function SessionListPanel({
       return {
         session,
         historical: isHistoricalSession(session),
-        element: <SessionListRow key={session.id} session={session} selected={false}
+        element: <SessionListRow
+          onDismissPeon={actionsEnabled && workspaceIdentity && typeof window !== "undefined" && window.orkworks?.sessionAttentionOverride ? dismissPeon : undefined}
+          key={session.id} session={session} selected={false}
           isUnread={false} acknowledged={false} pendingAction={undefined} resuming={false}
           menuOpen={false} harnesses={harnesses} {...getActivityTime(session)}
           archiveCountdown={null} itemRefs={itemRefs.current} onSelect={handleSelect} onOpenMenu={openMenu} />,
@@ -617,7 +657,7 @@ function SessionListPanel({
       }
       return row;
     };
-  }, [getActivityTime, harnesses, handleSelect, openMenu]);
+  }, [getActivityTime, harnesses, handleSelect, openMenu, actionsEnabled, workspaceIdentity, dismissPeon]);
   const renderedGroups = useMemo(() => grouped.map(group => ({
     key: group.key,
     label: group.label,

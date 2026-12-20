@@ -1393,7 +1393,7 @@ export default function ApplicationShell(props: Readonly<Props>) {
             aria-description={jumpShortcutLabel?.spoken} onClick={jump.openJump}>Jump to Session</button>
           {showSessionsPage && <button type="button" data-shell-command="sessions" data-shell-return onClick={closePage}>{reviewing ? "Back to Review" : "Back to Terminal"}</button>}
         </header>
-        <SessionListPanel workspaceGeneration={workspaceGeneration} workspace={workspace.info} sessions={sessions.items} activeSessionId={sessions.activeId}
+        <SessionListPanel onAttentionUpdated={sessions.onTitleUpdated} workspaceGeneration={workspaceGeneration} workspace={workspace.info} sessions={sessions.items} activeSessionId={sessions.activeId}
           sourceStatus={sourcesReady ? sessions.sourceStatus ?? "loading" : "unavailable"}
           unreadIds={sessions.unreadIds} acknowledgedIds={sessions.acknowledgedIds} harnesses={sessions.harnesses}
           onSelectSession={selectSession} filter={sessionFilter} onFilterChange={setSessionFilter} resumingSessionIds={sessions.resumingIds}
