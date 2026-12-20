@@ -19,7 +19,7 @@ jobs:
       run:
         shell: pwsh
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Require the approved exact head before build
@@ -172,7 +172,7 @@ jobs:
           if (-not $success) { throw 'Component evidence unavailable or failed; no retry authorized' }
       - name: Retain bounded sanitized evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: windows-pair-handle-component-result
           path: probe-result/result.json
