@@ -719,7 +719,7 @@ async function requestPeonDisclosureReview(context: PrivacyContext, fetcher: Sid
   assertAvailable(context, "Peon disclosure review unavailable");
   const response = await fetcher(sidecarUrl(context.port, "settings/privacy/peon-disclosure/review"), {
     method: "POST",
-    headers: { "x-orkworks-open-plan-token": context.token, "Content-Type": "application/json" },
+    headers: { "x-orkworks-open-plan-token": context.token, "x-orkworks-claude-policy": "1", "Content-Type": "application/json" },
     body: JSON.stringify(updateFields(updates)),
     redirect: "error", cache: "no-store", signal: AbortSignal.any([context.signal, AbortSignal.timeout(15_000)]),
   });
@@ -750,7 +750,7 @@ async function requestTaskmasterDisclosureReview(
   assertAvailable(context, "Taskmaster disclosure review unavailable");
   const response = await fetcher(sidecarUrl(context.port, "settings/privacy/taskmaster-disclosure/review"), {
     method: "POST",
-    headers: { "x-orkworks-open-plan-token": context.token, "Content-Type": "application/json" },
+    headers: { "x-orkworks-open-plan-token": context.token, "x-orkworks-claude-policy": "1", "Content-Type": "application/json" },
     body: JSON.stringify({ purpose, ...updateFields(updates) }),
     redirect: "error", cache: "no-store", signal: AbortSignal.any([context.signal, AbortSignal.timeout(15_000)]),
   });

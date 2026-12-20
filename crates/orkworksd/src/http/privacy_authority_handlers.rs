@@ -144,7 +144,7 @@ pub(crate) async fn get_peon_disclosure(
     }
     match tokio::task::spawn_blocking(move || crate::privacy_authority::preview_peon(&state)).await
     {
-        Ok(Ok(view)) => view_response(preview_fields(&headers, view)),
+        Ok(Ok(view)) => view_response(disclosure_fields(&headers, view)),
         Ok(Err(Error::Conflict)) => (
             StatusCode::CONFLICT,
             Json(ErrorResponse {
@@ -174,7 +174,7 @@ pub(crate) async fn get_taskmaster_disclosure(
     match tokio::task::spawn_blocking(move || crate::privacy_authority::preview_taskmaster(&state))
         .await
     {
-        Ok(Ok(view)) => view_response(preview_fields(&headers, view)),
+        Ok(Ok(view)) => view_response(disclosure_fields(&headers, view)),
         Ok(Err(Error::Conflict)) => (
             StatusCode::CONFLICT,
             Json(ErrorResponse {
@@ -216,7 +216,7 @@ pub(crate) async fn post_peon_disclosure_review(
     match tokio::task::spawn_blocking(move || crate::privacy_authority::review_peon_policy(&state,updates))
         .await
     {
-        Ok(Ok(view)) => view_response(view),
+        Ok(Ok(view)) => view_response(disclosure_fields(&headers, view)),
         Ok(Err(Error::Conflict | Error::RecoveryRequired(_))) => (
             StatusCode::CONFLICT,
             Json(ErrorResponse {
@@ -257,7 +257,7 @@ pub(crate) async fn post_taskmaster_disclosure_review(
     })
     .await
     {
-        Ok(Ok(view)) => view_response(view),
+        Ok(Ok(view)) => view_response(disclosure_fields(&headers, view)),
         Ok(Err(Error::Conflict | Error::RecoveryRequired(_))) => (
             StatusCode::CONFLICT,
             Json(ErrorResponse {
@@ -404,8 +404,8 @@ fn view(store: &Store, snapshot: Snapshot) -> Value {
     })
 }
 
-// Older desktops validate the Taskmaster preview against a closed set of keys.
-fn preview_fields(headers: &HeaderMap, mut view: Value) -> Value {
+// Older desktops validate Taskmaster previews and reviews against a closed set of keys.
+fn disclosure_fields(headers: &HeaderMap, mut view: Value) -> Value {
     if !headers
         .get("x-orkworks-claude-policy")
         .is_some_and(|v| v == "1")
@@ -421,6 +421,7 @@ fn preview_fields(headers: &HeaderMap, mut view: Value) -> Value {
                 }
             }
             for key in [
+                "canTrustClaudeUpdates",
                 "claudePolicy",
                 "manualClaudePolicy",
                 "backgroundClaudePolicy",
@@ -443,15 +444,27 @@ fn preview_fields(headers: &HeaderMap, mut view: Value) -> Value {
 }
 
 #[test]
+fn claude_review_offer_requires_client_support() {
+    let mut headers = HeaderMap::new();
+    let view = json!({"reviewToken":"test","canTrustClaudeUpdates":true});
+    assert_eq!(
+        disclosure_fields(&headers, view.clone()),
+        json!({"reviewToken":"test"})
+    );
+    headers.insert("x-orkworks-claude-policy", "1".parse().unwrap());
+    assert_eq!(disclosure_fields(&headers, view.clone()), view);
+}
+
+#[test]
 fn saved_policy_is_opt_in_for_private_preview_clients() {
     let mut headers = HeaderMap::new();
     let view = serde_json::json!({"manualAuthorization":"authorized", "manualCodexPolicy":"verified", "backgroundCodexPolicy":"exact"});
     assert_eq!(
-        preview_fields(&headers, view.clone()),
+        disclosure_fields(&headers, view.clone()),
         serde_json::json!({"manualAuthorization":"authorized"})
     );
     headers.insert("x-orkworks-codex-policy", "1".parse().unwrap());
-    assert_eq!(preview_fields(&headers, view.clone()), view);
+    assert_eq!(disclosure_fields(&headers, view.clone()), view);
 }
 
 fn view_response(view: Value) -> Response {
@@ -489,9 +502,9 @@ fn claude_preview_negotiation_and_conflicting_requests() {
     let view = json!({"manualAuthorization":"verification_failed","backgroundClaudePolicy":"verified","backgroundAuthorization":"authorized"});
     let mut headers = HeaderMap::new();
     assert_eq!(
-        preview_fields(&headers, view.clone()),
+        disclosure_fields(&headers, view.clone()),
         json!({"manualAuthorization":"unavailable","backgroundAuthorization":"authorized"})
     );
     headers.insert("x-orkworks-claude-policy", "1".parse().unwrap());
-    assert_eq!(preview_fields(&headers, view.clone()), view);
+    assert_eq!(disclosure_fields(&headers, view.clone()), view);
 }

@@ -334,6 +334,7 @@ test("peon disclosure review uses fixed desktop-private POST transport, queues b
   assert.equal(f.calls.length, 1);
   assert.equal(f.queued(), 1);
   assert.equal(f.calls[0].url, "http://127.0.0.1:1234/settings/privacy/peon-disclosure/review");
+  assert.equal(new Headers(f.calls[0].init?.headers).get("x-orkworks-claude-policy"), "1");
   assert.equal(new Headers(f.calls[0].init?.headers).get("x-orkworks-open-plan-token"), "synthetic-desktop-token");
   assert.equal(new Headers(f.calls[0].init?.headers).get("content-type"), "application/json");
   assert.equal(f.calls[0].init?.method, "POST");
@@ -652,6 +653,7 @@ test("prepare-taskmaster-disclosure-review validates purpose strictly, queues be
   assert.equal(f.calls[0].init?.method, "POST");
   assert.deepEqual(f.calls[0].init?.headers, {
     "x-orkworks-open-plan-token": "synthetic-desktop-token",
+    "x-orkworks-claude-policy": "1",
     "Content-Type": "application/json",
   });
   assert.deepEqual(JSON.parse(f.calls[0].init?.body as string), { purpose: "taskmaster_manual" });
