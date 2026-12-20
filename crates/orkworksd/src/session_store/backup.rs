@@ -36,6 +36,10 @@ use std::path::{Component, Path, PathBuf};
 pub(crate) const WORKSPACE_BACKUP_BUNDLE_VERSION: &str = "orkworks.workspace-backup.v1";
 pub(crate) const RESTORE_FENCE_VERSION: u32 = 1;
 const RESTORE_FENCE_TMP_FILE: &str = "restore-fence.json.tmp";
+const CODEX_HOOK_OBSERVATION_FILE: &str = "codex-hook-observation.json";
+const IMAGE_STORE_LOCK_REL: &str = "session-images/.lock";
+const ROLLUP_TRANSACTION_DIR: &str = ".rollup-transactions";
+const MAX_HOOK_OBSERVATION_BYTES: u64 = 16 * 1024;
 pub(crate) const BUNDLE_MANIFEST_FILE: &str = "manifest.json";
 pub(crate) const BUNDLE_SEAL_FILE: &str = "seal.json";
 pub(crate) const BUNDLE_OBJECTS_DIR: &str = "objects";
@@ -151,6 +155,8 @@ pub(crate) struct WorkspaceBackupManifest {
     pub(crate) purpose: BackupPurpose,
     pub(crate) workspace: String,
     pub(crate) format: BackupFormatSummary,
+    #[serde(default)]
+    pub(crate) directories: Vec<String>,
     pub(crate) entries: Vec<InventoryFileEntry>,
     pub(crate) exclusions: Vec<BackupExclusionEntry>,
     pub(crate) external_exclusions: Vec<String>,
@@ -448,9 +454,58 @@ fn classify_excluded_name(name: &str, inside_durable_dir: bool) -> Option<Exclus
     None
 }
 
+fn ensure_dir_all_with_privacy(dir: &Path, private_root: Option<&Path>) -> io::Result<()> {
+    let Some(priv_root) = private_root else {
+        return std::fs::create_dir_all(dir);
+    };
+    if !dir.starts_with(priv_root) {
+        return std::fs::create_dir_all(dir);
+    }
+    if let Some(parent) = priv_root.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let rel = dir
+        .strip_prefix(priv_root)
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
+    let mut current = priv_root.to_path_buf();
+    create_or_enforce_private_dir(&current)?;
+    for comp in rel.components() {
+        current.push(comp);
+        create_or_enforce_private_dir(&current)?;
+    }
+    Ok(())
+}
+
+fn create_or_enforce_private_dir(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        match std::fs::DirBuilder::new().mode(0o700).create(path) {
+            Ok(()) => {}
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                let meta = std::fs::symlink_metadata(path)?;
+                if meta.file_type().is_symlink() || !meta.is_dir() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "private directory target is not a regular directory",
+                    ));
+                }
+            }
+            Err(err) => return Err(err),
+        }
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(path)
+    }
+}
+
 fn copy_file_single_link_synced(
     src: &Path,
     dst: &Path,
+    private_root: Option<&Path>,
 ) -> std::result::Result<(u64, String), WorkspaceBackupError> {
     let src_meta = std::fs::symlink_metadata(src)?;
     if src_meta.file_type().is_symlink() || !src_meta.is_file() {
@@ -466,8 +521,9 @@ fn copy_file_single_link_synced(
         ))
     })?;
     if let Some(parent) = dst.parent() {
-        std::fs::create_dir_all(parent)?;
+        ensure_dir_all_with_privacy(parent, private_root)?;
     }
+    let enforce_private_file = private_root.is_some_and(|root| dst.starts_with(root));
 
     #[cfg(unix)]
     let mut reader = {
@@ -490,17 +546,23 @@ fn copy_file_single_link_synced(
     #[cfg(unix)]
     let mut writer = {
         use std::os::unix::fs::OpenOptionsExt;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true)
+            .create_new(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        if enforce_private_file {
+            opts.mode(0o600);
+        }
+        opts.open(dst)?
+    };
+    #[cfg(not(unix))]
+    let mut writer = {
+        let _ = enforce_private_file;
         std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(dst)?
     };
-    #[cfg(not(unix))]
-    let mut writer = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(dst)?;
 
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
@@ -520,6 +582,11 @@ fn copy_file_single_link_synced(
         return Err(WorkspaceBackupError::SourceDrift {
             changed_paths: vec![src.display().to_string()],
         });
+    }
+    #[cfg(unix)]
+    if enforce_private_file {
+        use std::os::unix::fs::PermissionsExt;
+        writer.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     }
     writer.sync_all()?;
     Ok((total, hex::encode(hasher.finalize())))
@@ -545,6 +612,7 @@ fn sync_dir_tree(root: &Path) -> io::Result<()> {
 }
 
 struct EnumeratedSourceTree {
+    directories: Vec<String>,
     entries: Vec<InventoryFileEntry>,
     exclusions: Vec<BackupExclusionEntry>,
     missing_optional_namespaces: Vec<String>,
@@ -555,7 +623,9 @@ fn enumerate_dir_files_checked(
     base_dir: &Path,
     rel_prefix: &str,
     purpose: BackupPurpose,
+    directories: &mut Vec<String>,
     entries: &mut Vec<InventoryFileEntry>,
+    exclusions: &mut Vec<BackupExclusionEntry>,
     issues: &mut Vec<BackupIssue>,
 ) -> std::result::Result<(), WorkspaceBackupError> {
     let dir_path = base_dir.join(rel_prefix);
@@ -581,7 +651,8 @@ fn enumerate_dir_files_checked(
             )));
         }
         if meta.is_dir() {
-            if rel_prefix == "recommendations" && name_str == ".rollup-tx" {
+            directories.push(rel.clone());
+            if rel_prefix == "recommendations" && name_str == ROLLUP_TRANSACTION_DIR {
                 match purpose {
                     BackupPurpose::RecoverableWorkspace => {
                         return Err(WorkspaceBackupError::UnsettledState(format!(
@@ -603,13 +674,30 @@ fn enumerate_dir_files_checked(
                     }
                 }
             }
-            enumerate_dir_files_checked(base_dir, &rel, purpose, entries, issues)?;
+            enumerate_dir_files_checked(
+                base_dir,
+                &rel,
+                purpose,
+                directories,
+                entries,
+                exclusions,
+                issues,
+            )?;
             continue;
         }
         if !meta.is_file() {
             return Err(WorkspaceBackupError::UnsafeFilesystemEntry(format!(
                 "special non-regular file is not permitted in workspace backup: {rel}"
             )));
+        }
+        if rel == IMAGE_STORE_LOCK_REL {
+            // Persistent lock file created by image_context/storage.rs::Directory::lock; record
+            // as an explicit lock exclusion without copying or failing capture.
+            exclusions.push(BackupExclusionEntry {
+                relative_path: rel,
+                reason: ExclusionReason::Lock,
+            });
+            continue;
         }
         ensure_single_link_regular_file(&path).map_err(|err| {
             WorkspaceBackupError::UnsafeFilesystemEntry(format!(
@@ -698,6 +786,7 @@ fn enumerate_workspace_source(
     }
     top_level.sort_by(|a, b| a.0.cmp(&b.0));
 
+    let mut directories = Vec::new();
     let mut entries = Vec::new();
     let mut exclusions = Vec::new();
     let mut issues = Vec::new();
@@ -734,6 +823,7 @@ fn enumerate_workspace_source(
                     "unexpected directory in workspace root for {purpose:?}: {name_str}"
                 )));
             }
+            directories.push(name_str.clone());
             if purpose == BackupPurpose::PreservationOnly
                 && !KNOWN_DURABLE_DIRS.contains(&name_str.as_str())
             {
@@ -748,7 +838,9 @@ fn enumerate_workspace_source(
                 workspace_root,
                 &name_str,
                 purpose,
+                &mut directories,
                 &mut entries,
+                &mut exclusions,
                 &mut issues,
             )?;
             continue;
@@ -765,9 +857,10 @@ fn enumerate_workspace_source(
         })?;
 
         let allowed_file = match purpose {
-            BackupPurpose::RecoverableWorkspace => {
-                matches!(name_str.as_str(), ACTIVATION_MARKER_FILE | "workspace.json")
-            }
+            BackupPurpose::RecoverableWorkspace => matches!(
+                name_str.as_str(),
+                ACTIVATION_MARKER_FILE | "workspace.json" | CODEX_HOOK_OBSERVATION_FILE
+            ),
             BackupPurpose::RetainedEvidence => name_str == "workspace.json",
             BackupPurpose::PreservationOnly => true,
         };
@@ -785,7 +878,10 @@ fn enumerate_workspace_source(
             )));
         }
         if purpose == BackupPurpose::PreservationOnly
-            && !matches!(name_str.as_str(), ACTIVATION_MARKER_FILE | "workspace.json")
+            && !matches!(
+                name_str.as_str(),
+                ACTIVATION_MARKER_FILE | "workspace.json" | CODEX_HOOK_OBSERVATION_FILE
+            )
         {
             let code = if matches!(
                 name_str.as_str(),
@@ -810,6 +906,7 @@ fn enumerate_workspace_source(
         });
     }
 
+    directories.sort();
     entries.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
     exclusions.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
 
@@ -824,6 +921,7 @@ fn enumerate_workspace_source(
         .collect();
 
     Ok(EnumeratedSourceTree {
+        directories,
         entries,
         exclusions,
         missing_optional_namespaces,
@@ -854,28 +952,28 @@ fn validate_legacy_json_records(
             session_files += 1;
             let stem = file_name.trim_end_matches(".json");
             let full_path = objects_root.join(&entry.relative_path);
-            let bytes = read_regular_bounded_file(&full_path, super::MAX_RECORD as u64)
-                .map_err(WorkspaceBackupError::CorruptBundle)?;
-            let parsed = serde_json::from_slice::<serde_json::Value>(&bytes);
-            let valid = match parsed {
-                Ok(ref value) => {
-                    is_valid_session_id(stem)
-                        && value
-                            .get("id")
-                            .and_then(|v| v.as_str())
-                            .is_some_and(|id| id == stem)
-                        && value
-                            .get("createdAt")
-                            .and_then(|v| v.as_str())
-                            .is_some_and(|s| !s.is_empty())
+            let valid = if entry.byte_len > super::MAX_RECORD as u64 {
+                false
+            } else {
+                let bytes = read_regular_bounded_file(&full_path, super::MAX_RECORD as u64)
+                    .map_err(WorkspaceBackupError::CorruptBundle)?;
+                match serde_json::from_slice::<crate::metadata::SessionMetadata>(&bytes) {
+                    Ok(meta) => {
+                        is_valid_session_id(stem) && meta.id == stem && !meta.created_at.is_empty()
+                    }
+                    Err(_) => false,
                 }
-                Err(_) => false,
             };
             if !valid {
+                let reason = if entry.byte_len > super::MAX_RECORD as u64 {
+                    "oversized"
+                } else {
+                    "malformed"
+                };
                 match purpose {
                     BackupPurpose::RecoverableWorkspace => {
                         return Err(WorkspaceBackupError::CorruptBundle(format!(
-                            "malformed session record in recoverable backup: {}",
+                            "{reason} session record in recoverable backup: {}",
                             entry.relative_path
                         )));
                     }
@@ -884,9 +982,9 @@ fn validate_legacy_json_records(
                             relative_path: entry.relative_path.clone(),
                             code: "malformed".into(),
                             disposition: BackupIssueDisposition::ExcludeOnly,
-                            detail:
-                                "readable malformed legacy session record retained as raw evidence"
-                                    .into(),
+                            detail: format!(
+                                "{reason} legacy session record retained as raw evidence"
+                            ),
                         });
                     }
                     BackupPurpose::PreservationOnly => {
@@ -894,7 +992,7 @@ fn validate_legacy_json_records(
                             relative_path: entry.relative_path.clone(),
                             code: "malformed".into(),
                             disposition: BackupIssueDisposition::RetainedEvidence,
-                            detail: "malformed session record preserved".into(),
+                            detail: format!("{reason} session record preserved"),
                         });
                     }
                 }
@@ -912,15 +1010,24 @@ fn validate_legacy_json_records(
             organization_files += 1;
             let stem = file_name.trim_end_matches(".json");
             let full_path = objects_root.join(&entry.relative_path);
-            let bytes = read_regular_bounded_file(&full_path, 4096)
-                .map_err(WorkspaceBackupError::CorruptBundle)?;
-            let decoded = decode_organization_record_bytes(&bytes, stem);
-            let valid = matches!(decoded, Ok(ref rec) if is_valid_session_id(stem) && rec.session_id == stem);
+            let valid = if entry.byte_len > 4096 {
+                false
+            } else {
+                let bytes = read_regular_bounded_file(&full_path, 4096)
+                    .map_err(WorkspaceBackupError::CorruptBundle)?;
+                let decoded = decode_organization_record_bytes(&bytes, stem);
+                matches!(decoded, Ok(ref rec) if is_valid_session_id(stem) && rec.session_id == stem)
+            };
             if !valid {
+                let reason = if entry.byte_len > 4096 {
+                    "oversized"
+                } else {
+                    "malformed"
+                };
                 match purpose {
                     BackupPurpose::RecoverableWorkspace => {
                         return Err(WorkspaceBackupError::CorruptBundle(format!(
-                            "malformed organization record in recoverable backup: {}",
+                            "{reason} organization record in recoverable backup: {}",
                             entry.relative_path
                         )));
                     }
@@ -929,9 +1036,9 @@ fn validate_legacy_json_records(
                             relative_path: entry.relative_path.clone(),
                             code: "malformed".into(),
                             disposition: BackupIssueDisposition::ExcludeOnly,
-                            detail:
-                                "readable malformed organization record retained as raw evidence"
-                                    .into(),
+                            detail: format!(
+                                "{reason} organization record retained as raw evidence"
+                            ),
                         });
                     }
                     BackupPurpose::PreservationOnly => {
@@ -939,7 +1046,7 @@ fn validate_legacy_json_records(
                             relative_path: entry.relative_path.clone(),
                             code: "malformed".into(),
                             disposition: BackupIssueDisposition::RetainedEvidence,
-                            detail: "malformed organization record preserved".into(),
+                            detail: format!("{reason} organization record preserved"),
                         });
                     }
                 }
@@ -950,24 +1057,77 @@ fn validate_legacy_json_records(
     Ok((session_files, organization_files))
 }
 
+fn validate_hook_observation_if_present(
+    objects_root: &Path,
+    entry_paths: &BTreeSet<&str>,
+    purpose: BackupPurpose,
+    issues: &mut Vec<BackupIssue>,
+) -> std::result::Result<(), WorkspaceBackupError> {
+    if !entry_paths.contains(CODEX_HOOK_OBSERVATION_FILE) {
+        return Ok(());
+    }
+    let path = objects_root.join(CODEX_HOOK_OBSERVATION_FILE);
+    let parsed = read_regular_bounded_file(&path, MAX_HOOK_OBSERVATION_BYTES)
+        .ok()
+        .and_then(|bytes| {
+            serde_json::from_slice::<crate::metadata::CodexHookObservation>(&bytes).ok()
+        });
+    let valid = matches!(
+        parsed,
+        Some(ref obs) if !obs.fingerprint.is_empty() && is_valid_rfc3339_timestamp(&obs.observed_at)
+    );
+    if !valid {
+        match purpose {
+            BackupPurpose::RecoverableWorkspace => {
+                return Err(WorkspaceBackupError::CorruptBundle(format!(
+                    "malformed {CODEX_HOOK_OBSERVATION_FILE} in recoverable backup"
+                )));
+            }
+            BackupPurpose::RetainedEvidence => {
+                return Err(WorkspaceBackupError::UnexpectedWorkspaceEntry(format!(
+                    "unexpected {CODEX_HOOK_OBSERVATION_FILE} in retained-evidence backup"
+                )));
+            }
+            BackupPurpose::PreservationOnly => {
+                issues.push(BackupIssue {
+                    relative_path: CODEX_HOOK_OBSERVATION_FILE.into(),
+                    code: "malformed".into(),
+                    disposition: BackupIssueDisposition::RetainedEvidence,
+                    detail: "malformed codex-hook-observation.json preserved".into(),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
 fn inspect_objects_format_and_validate(
     objects_root: &Path,
+    directories: &[String],
     entries: &[InventoryFileEntry],
     expected_workspace: &str,
     purpose: BackupPurpose,
     issues: &mut Vec<BackupIssue>,
 ) -> std::result::Result<BackupFormatSummary, WorkspaceBackupError> {
     let entry_paths: BTreeSet<&str> = entries.iter().map(|e| e.relative_path.as_str()).collect();
+    validate_hook_observation_if_present(objects_root, &entry_paths, purpose, issues)?;
     let has_marker = entry_paths.contains(ACTIVATION_MARKER_FILE);
     let has_marker_tmp = entry_paths.contains(ACTIVATION_MARKER_TMP_FILE);
-    let has_restore_fence = entry_paths.contains(RESTORE_FENCE_FILE);
+    let has_restore_fence =
+        entry_paths.contains(RESTORE_FENCE_FILE) || entry_paths.contains(RESTORE_FENCE_TMP_FILE);
+    let has_session_store_dir = directories
+        .iter()
+        .any(|d| d == SESSION_STORE_DIR || d.starts_with("session-store/"));
     let session_store_entries: Vec<&str> = entry_paths
         .iter()
         .copied()
         .filter(|p| p.starts_with("session-store/"))
         .collect();
-    let has_any_sql_or_cutover =
-        has_marker || has_marker_tmp || has_restore_fence || !session_store_entries.is_empty();
+    let has_any_sql_or_cutover = has_marker
+        || has_marker_tmp
+        || has_restore_fence
+        || has_session_store_dir
+        || !session_store_entries.is_empty();
 
     if !has_any_sql_or_cutover {
         let (session_files, organization_files) =
@@ -1211,7 +1371,7 @@ where
     for entry in &enumerated.entries {
         let src = workspace_root.join(&entry.relative_path);
         let dst = objects_root.join(&entry.relative_path);
-        let (copied_bytes, copied_sha256) = copy_file_single_link_synced(&src, &dst)?;
+        let (copied_bytes, copied_sha256) = copy_file_single_link_synced(&src, &dst, None)?;
         if copied_bytes != entry.byte_len || copied_sha256 != entry.sha256 {
             return Err(WorkspaceBackupError::SourceDrift {
                 changed_paths: vec![entry.relative_path.clone()],
@@ -1227,6 +1387,7 @@ where
 
     let format = inspect_objects_format_and_validate(
         &objects_root,
+        &enumerated.directories,
         &enumerated.entries,
         expected_workspace,
         purpose,
@@ -1242,6 +1403,7 @@ where
         purpose,
         workspace: expected_workspace.to_owned(),
         format,
+        directories: enumerated.directories.clone(),
         entries: enumerated.entries.clone(),
         exclusions: enumerated.exclusions,
         external_exclusions: EXTERNAL_EXCLUSION_CLASSES
@@ -1266,7 +1428,7 @@ where
     on_boundary(CaptureBoundary::AfterCopyBeforeDriftRecheck)?;
 
     // End-of-capture consistency point Q verification: lease, root identity, and complete source
-    // inventory must remain unchanged before seal publication.
+    // inventory (files and directories) must remain unchanged before seal publication.
     revalidate_lease_and_root(
         lease,
         &root_identity,
@@ -1274,7 +1436,17 @@ where
         "before sealing backup",
     )?;
     let rechecked = enumerate_workspace_source(workspace_root, purpose)?;
-    let changed_paths = diff_source_entries(&enumerated.entries, &rechecked.entries);
+    let mut changed_paths = diff_source_entries(&enumerated.entries, &rechecked.entries);
+    if enumerated.directories != rechecked.directories {
+        let before_dirs: BTreeSet<&str> =
+            enumerated.directories.iter().map(String::as_str).collect();
+        let after_dirs: BTreeSet<&str> = rechecked.directories.iter().map(String::as_str).collect();
+        for dir in before_dirs.symmetric_difference(&after_dirs) {
+            changed_paths.push((*dir).to_owned());
+        }
+        changed_paths.sort();
+        changed_paths.dedup();
+    }
     if !changed_paths.is_empty() {
         return Err(WorkspaceBackupError::SourceDrift { changed_paths });
     }
@@ -1538,9 +1710,10 @@ pub(crate) fn validate_workspace_backup(
                 }
             } else {
                 match manifest.purpose {
-                    BackupPurpose::RecoverableWorkspace => {
-                        matches!(top, ACTIVATION_MARKER_FILE | "workspace.json")
-                    }
+                    BackupPurpose::RecoverableWorkspace => matches!(
+                        top,
+                        ACTIVATION_MARKER_FILE | "workspace.json" | CODEX_HOOK_OBSERVATION_FILE
+                    ),
                     BackupPurpose::RetainedEvidence => top == "workspace.json",
                     BackupPurpose::PreservationOnly => true,
                 }
@@ -1551,8 +1724,9 @@ pub(crate) fn validate_workspace_backup(
                     manifest.purpose
                 )));
             }
+            let rollup_tx_prefix = format!("recommendations/{ROLLUP_TRANSACTION_DIR}/");
             if manifest.purpose == BackupPurpose::RecoverableWorkspace
-                && (rel.starts_with("recommendations/.rollup-tx/")
+                && (rel.starts_with(&rollup_tx_prefix)
                     || (rel.starts_with("recommendations/") && file_name.ends_with(".tmp")))
             {
                 return Err(WorkspaceBackupError::UnsettledState(format!(
@@ -1597,10 +1771,55 @@ pub(crate) fn validate_workspace_backup(
         ));
     }
 
+    // Validate recorded manifest directories (strictly sorted, unique, allowed namespaces).
+    let mut prev_dir: Option<&str> = None;
+    let rollup_tx_dir = format!("recommendations/{ROLLUP_TRANSACTION_DIR}");
+    for dir in &manifest.directories {
+        let dir_str = dir.as_str();
+        if !is_safe_relative_path(dir_str) {
+            return Err(WorkspaceBackupError::CorruptBundle(format!(
+                "invalid directory path in backup manifest: {dir_str}"
+            )));
+        }
+        if let Some(prev) = prev_dir {
+            if dir_str <= prev {
+                return Err(WorkspaceBackupError::CorruptBundle(format!(
+                    "manifest directories must be strictly sorted and unique: {dir_str}"
+                )));
+            }
+        }
+        prev_dir = Some(dir_str);
+        if manifest.purpose != BackupPurpose::PreservationOnly {
+            let top = dir_str.split('/').next().unwrap_or(dir_str);
+            let allowed = match manifest.purpose {
+                BackupPurpose::RecoverableWorkspace => KNOWN_DURABLE_DIRS.contains(&top),
+                BackupPurpose::RetainedEvidence => matches!(
+                    top,
+                    "sessions" | "session-state" | "events" | "session-images"
+                ),
+                BackupPurpose::PreservationOnly => true,
+            };
+            if !allowed {
+                return Err(WorkspaceBackupError::UnexpectedWorkspaceEntry(format!(
+                    "disallowed directory in {:?} backup manifest: {dir_str}",
+                    manifest.purpose
+                )));
+            }
+            if manifest.purpose == BackupPurpose::RecoverableWorkspace
+                && (dir_str == rollup_tx_dir || dir_str.starts_with(&format!("{rollup_tx_dir}/")))
+            {
+                return Err(WorkspaceBackupError::UnsettledState(format!(
+                    "unsettled recommendation transaction directory in recoverable backup manifest: {dir_str}"
+                )));
+            }
+        }
+    }
+
     // 4. Revalidate semantic format & SQLite parity inertly (immutable=1 read-only).
     let mut recheck_issues = Vec::new();
     let recomputed_format = inspect_objects_format_and_validate(
         &objects_root,
+        &manifest.directories,
         &manifest.entries,
         expected_workspace,
         manifest.purpose,
@@ -1663,6 +1882,7 @@ fn materialize_entries_into_dir<F>(
 where
     F: FnMut() -> std::result::Result<(), WorkspaceBackupError>,
 {
+    let private_images_root = dest_dir.join("session-images");
     // Publish all non-marker entries (including session-store/v1.sqlite and external files) BEFORE
     // publishing format.json so format.json never precedes its database.
     let mut marker_entry: Option<&InventoryFileEntry> = None;
@@ -1673,7 +1893,12 @@ where
         }
         let src = objects_root.join(&entry.relative_path);
         let dst = dest_dir.join(&entry.relative_path);
-        let (copied_bytes, copied_sha256) = copy_file_single_link_synced(&src, &dst)?;
+        let private_root = if entry.relative_path.starts_with("session-images/") {
+            Some(private_images_root.as_path())
+        } else {
+            None
+        };
+        let (copied_bytes, copied_sha256) = copy_file_single_link_synced(&src, &dst, private_root)?;
         if copied_bytes != entry.byte_len || copied_sha256 != entry.sha256 {
             return Err(WorkspaceBackupError::CorruptBundle(format!(
                 "restored file verification failed: {}",
@@ -1688,7 +1913,7 @@ where
     if let Some(marker) = marker_entry {
         let src = objects_root.join(&marker.relative_path);
         let dst = dest_dir.join(&marker.relative_path);
-        let (copied_bytes, copied_sha256) = copy_file_single_link_synced(&src, &dst)?;
+        let (copied_bytes, copied_sha256) = copy_file_single_link_synced(&src, &dst, None)?;
         if copied_bytes != marker.byte_len || copied_sha256 != marker.sha256 {
             return Err(WorkspaceBackupError::CorruptBundle(
                 "restored format.json verification failed".into(),
@@ -2158,6 +2383,7 @@ mod tests {
             .unwrap();
             std::fs::create_dir_all(root.join("session-images/s2")).unwrap();
             std::fs::write(root.join("session-images/s2/shot.png"), b"png-data").unwrap();
+            std::fs::write(root.join("session-images/.lock"), b"").unwrap();
             std::fs::create_dir_all(root.join("recommendations")).unwrap();
             std::fs::write(
                 root.join("recommendations/rec-1.json"),
@@ -2168,6 +2394,15 @@ mod tests {
             std::fs::write(
                 root.join("workflow-observations/obs.ndjson"),
                 b"{\"seq\":1}\n",
+            )
+            .unwrap();
+            std::fs::write(
+                root.join(CODEX_HOOK_OBSERVATION_FILE),
+                serde_json::to_vec(&serde_json::json!({
+                    "fingerprint": "codex-hook-fp-1",
+                    "observedAt": CHANGED
+                }))
+                .unwrap(),
             )
             .unwrap();
         }
@@ -2313,6 +2548,33 @@ mod tests {
             WorkspaceStorageInspection::Format2SqliteReady { .. }
         ));
         assert!(!isolated_dest.join("runtime-token.txt").exists());
+        assert!(!isolated_dest.join("session-images/.lock").exists());
+        assert!(captured
+            .manifest
+            .exclusions
+            .iter()
+            .any(|e| e.relative_path == IMAGE_STORE_LOCK_REL && e.reason == ExclusionReason::Lock));
+        assert!(isolated_dest.join(CODEX_HOOK_OBSERVATION_FILE).exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let images_mode = std::fs::metadata(isolated_dest.join("session-images"))
+                .unwrap()
+                .permissions()
+                .mode();
+            let bundle_dir_mode = std::fs::metadata(isolated_dest.join("session-images/s2"))
+                .unwrap()
+                .permissions()
+                .mode();
+            let image_file_mode =
+                std::fs::metadata(isolated_dest.join("session-images/s2/shot.png"))
+                    .unwrap()
+                    .permissions()
+                    .mode();
+            assert_eq!(images_mode & 0o777, 0o700);
+            assert_eq!(bundle_dir_mode & 0o777, 0o700);
+            assert_eq!(image_file_mode & 0o777, 0o600);
+        }
         assert!(!isolated_dest.join("action-grants.cache").exists());
         assert_eq!(
             std::fs::read(isolated_dest.join("events/s3-post-cutover.ndjson")).unwrap(),
@@ -2573,7 +2835,10 @@ mod tests {
         std::fs::remove_file(&wal_path).unwrap();
 
         // 3. Unsettled recommendation transaction journal blocks recoverable capture.
-        let tx_dir = work_dir.path().join("recommendations/.rollup-tx");
+        let tx_dir = work_dir
+            .path()
+            .join("recommendations")
+            .join(ROLLUP_TRANSACTION_DIR);
         std::fs::create_dir_all(&tx_dir).unwrap();
         std::fs::write(tx_dir.join("tx.json"), b"{}").unwrap();
         let tx_err = capture_workspace_backup(
@@ -3155,6 +3420,230 @@ mod tests {
                 WORKSPACE
             )
             .is_ok());
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(
+                    std::fs::metadata(dest.path().join("session-images"))
+                        .unwrap()
+                        .permissions()
+                        .mode()
+                        & 0o777,
+                    0o700
+                );
+                assert_eq!(
+                    std::fs::metadata(dest.path().join("session-images/s2"))
+                        .unwrap()
+                        .permissions()
+                        .mode()
+                        & 0o777,
+                    0o700
+                );
+            }
         }
+    }
+
+    #[test]
+    fn backup_enforces_reader_schema_preserves_oversized_damage_and_detects_empty_session_store() {
+        let backup_parent = tempfile::tempdir().unwrap();
+
+        // 1. Minimal stub session JSON missing required SessionMetadata fields is rejected for
+        //    recoverable capture and retained as exclude-only malformed evidence otherwise.
+        let stub_ws = tempfile::tempdir().unwrap();
+        seed_format1_workspace(stub_ws.path(), false);
+        std::fs::write(
+            stub_ws.path().join("sessions/stub-1.json"),
+            b"{\"id\":\"stub-1\",\"createdAt\":\"2026-01-01T00:00:00Z\"}",
+        )
+        .unwrap();
+        let stub_lease = WorkspaceLease::acquire(stub_ws.path()).unwrap();
+        assert!(matches!(
+            capture_workspace_backup(
+                stub_ws.path(),
+                WORKSPACE,
+                &stub_lease,
+                backup_parent.path(),
+                BackupPurpose::RecoverableWorkspace,
+                BACKUP_AT,
+            ),
+            Err(WorkspaceBackupError::CorruptBundle(_))
+        ));
+        let stub_retained = capture_workspace_backup(
+            stub_ws.path(),
+            WORKSPACE,
+            &stub_lease,
+            backup_parent.path(),
+            BackupPurpose::RetainedEvidence,
+            BACKUP_AT,
+        )
+        .unwrap();
+        assert!(stub_retained
+            .manifest
+            .issues
+            .iter()
+            .any(|i| i.relative_path == "sessions/stub-1.json"
+                && i.code == "malformed"
+                && i.disposition == BackupIssueDisposition::ExcludeOnly));
+
+        // 2. Oversized legacy session and organization files are rejected for recoverable capture
+        //    but cleanly preserved in PreservationOnly and RetainedEvidence (never blocking restore).
+        let huge_ws = tempfile::tempdir().unwrap();
+        seed_format1_workspace(huge_ws.path(), false);
+        let oversized_session = vec![b'x'; super::super::MAX_RECORD + 128];
+        let oversized_org = vec![b'y'; 4097];
+        std::fs::write(
+            huge_ws.path().join("sessions/huge.json"),
+            &oversized_session,
+        )
+        .unwrap();
+        std::fs::write(
+            huge_ws.path().join("session-state/huge.json"),
+            &oversized_org,
+        )
+        .unwrap();
+        let huge_lease = WorkspaceLease::acquire(huge_ws.path()).unwrap();
+        assert!(matches!(
+            capture_workspace_backup(
+                huge_ws.path(),
+                WORKSPACE,
+                &huge_lease,
+                backup_parent.path(),
+                BackupPurpose::RecoverableWorkspace,
+                BACKUP_AT,
+            ),
+            Err(WorkspaceBackupError::CorruptBundle(_))
+        ));
+        let huge_preserved = capture_workspace_backup(
+            huge_ws.path(),
+            WORKSPACE,
+            &huge_lease,
+            backup_parent.path(),
+            BackupPurpose::PreservationOnly,
+            BACKUP_AT,
+        )
+        .unwrap();
+        assert!(huge_preserved
+            .manifest
+            .issues
+            .iter()
+            .any(|i| i.relative_path == "sessions/huge.json" && i.code == "malformed"));
+        assert!(huge_preserved
+            .manifest
+            .issues
+            .iter()
+            .any(|i| i.relative_path == "session-state/huge.json" && i.code == "malformed"));
+        assert!(validate_workspace_backup(&huge_preserved.bundle_dir, WORKSPACE).is_ok());
+
+        // A healthy Format-1 backup can still replace the destination containing oversized damage.
+        let healthy_src = tempfile::tempdir().unwrap();
+        seed_format1_workspace(healthy_src.path(), false);
+        let healthy_lease = WorkspaceLease::acquire(healthy_src.path()).unwrap();
+        let healthy_backup = capture_workspace_backup(
+            healthy_src.path(),
+            WORKSPACE,
+            &healthy_lease,
+            backup_parent.path(),
+            BackupPurpose::RecoverableWorkspace,
+            BACKUP_AT,
+        )
+        .unwrap();
+        let pres_parent = tempfile::tempdir().unwrap();
+        let replaced = replace_workspace_from_backup(
+            &healthy_backup.bundle_dir,
+            WORKSPACE,
+            huge_ws.path(),
+            &huge_lease,
+            pres_parent.path(),
+            RESTORE_AT,
+        )
+        .unwrap();
+        assert_eq!(
+            replaced.inspection,
+            WorkspaceStorageInspection::LegacyFormat1Clean
+        );
+        assert!(!huge_ws.path().join("sessions/huge.json").exists());
+
+        // 3. Empty session-store/ directory without format.json blocks clean Format-1 capture
+        //    and is preserved as Unresolved in PreservationOnly.
+        let empty_sql_dir_ws = tempfile::tempdir().unwrap();
+        seed_format1_workspace(empty_sql_dir_ws.path(), false);
+        std::fs::create_dir(empty_sql_dir_ws.path().join(SESSION_STORE_DIR)).unwrap();
+        let empty_sql_lease = WorkspaceLease::acquire(empty_sql_dir_ws.path()).unwrap();
+        assert!(matches!(
+            capture_workspace_backup(
+                empty_sql_dir_ws.path(),
+                WORKSPACE,
+                &empty_sql_lease,
+                backup_parent.path(),
+                BackupPurpose::RecoverableWorkspace,
+                BACKUP_AT,
+            ),
+            Err(WorkspaceBackupError::UnsettledState(_))
+        ));
+        assert!(matches!(
+            capture_workspace_backup(
+                empty_sql_dir_ws.path(),
+                WORKSPACE,
+                &empty_sql_lease,
+                backup_parent.path(),
+                BackupPurpose::RetainedEvidence,
+                BACKUP_AT,
+            ),
+            Err(WorkspaceBackupError::UnexpectedWorkspaceEntry(_))
+        ));
+        let empty_sql_preserved = capture_workspace_backup(
+            empty_sql_dir_ws.path(),
+            WORKSPACE,
+            &empty_sql_lease,
+            backup_parent.path(),
+            BackupPurpose::PreservationOnly,
+            BACKUP_AT,
+        )
+        .unwrap();
+        assert!(empty_sql_preserved
+            .manifest
+            .directories
+            .contains(&SESSION_STORE_DIR.to_owned()));
+        assert!(matches!(
+            empty_sql_preserved.manifest.format,
+            BackupFormatSummary::Unresolved { .. }
+        ));
+        assert!(validate_workspace_backup(&empty_sql_preserved.bundle_dir, WORKSPACE).is_ok());
+
+        // 4. Malformed codex-hook-observation.json is rejected for recoverable capture
+        //    and preserved in PreservationOnly.
+        let bad_obs_ws = tempfile::tempdir().unwrap();
+        seed_format1_workspace(bad_obs_ws.path(), false);
+        std::fs::write(
+            bad_obs_ws.path().join(CODEX_HOOK_OBSERVATION_FILE),
+            b"{bad-json",
+        )
+        .unwrap();
+        let bad_obs_lease = WorkspaceLease::acquire(bad_obs_ws.path()).unwrap();
+        assert!(matches!(
+            capture_workspace_backup(
+                bad_obs_ws.path(),
+                WORKSPACE,
+                &bad_obs_lease,
+                backup_parent.path(),
+                BackupPurpose::RecoverableWorkspace,
+                BACKUP_AT,
+            ),
+            Err(WorkspaceBackupError::CorruptBundle(_))
+        ));
+        let bad_obs_preserved = capture_workspace_backup(
+            bad_obs_ws.path(),
+            WORKSPACE,
+            &bad_obs_lease,
+            backup_parent.path(),
+            BackupPurpose::PreservationOnly,
+            BACKUP_AT,
+        )
+        .unwrap();
+        assert!(bad_obs_preserved
+            .manifest
+            .issues
+            .iter()
+            .any(|i| i.relative_path == CODEX_HOOK_OBSERVATION_FILE && i.code == "malformed"));
     }
 }
