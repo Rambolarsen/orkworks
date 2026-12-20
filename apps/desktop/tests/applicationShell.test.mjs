@@ -52,6 +52,13 @@ if (process.versions.electron) {
       }
       throw new Error(`Timed out: ${source}\n${await evaluate("document.body.innerText")}\n${JSON.stringify(await evaluate("window.fixture?.errors ?? []"))}`);
     };
+    const startAlertUpdates = async () => {
+      await waitFor('fixture.workspaceSocket?.onmessage');
+      await evaluate('fixture.workspaceFrame({type:"snapshot", sequence:0, sessions:fixture.sessionList})');
+      const initialPolls = await evaluate('fixture.sessionPolls');
+      return async () => assert.equal(await evaluate('fixture.sessionPolls'), initialPolls,
+        'alert transitions use workspace updates without fallback polls');
+    };
     const fresh = async () => {
       progress('loading fixture');
       await win.loadFile(process.env.ORKWORKS_SHELL_FIXTURE);
@@ -2358,9 +2365,7 @@ if (process.versions.electron) {
         await waitFor(selected('created'));
         assert.equal(await evaluate(`!!${toast}`), false, 'existing waits stay quiet on load');
 
-        await waitFor('fixture.workspaceSocket?.onmessage');
-        await evaluate('fixture.workspaceFrame({type:"snapshot", sequence:0, sessions:fixture.sessionList})');
-        const initialPolls = await evaluate('fixture.sessionPolls');
+        const assertNoFallback = await startAlertUpdates();
         await evaluate('fixture.setAttention("other", "working")');
         await waitFor('document.querySelector("[data-session-id=other]")?.dataset.attention === "working"');
         await evaluate('document.querySelector("[data-shell-settings]").click()');
@@ -2416,7 +2421,7 @@ if (process.versions.electron) {
 
         await evaluate('fixture.patchAlertSession("other",{lifecycle:"alive",attention:"needs_you"})');
         await waitFor('fixture.desktopAlerts.length === 4');
-        assert.equal(await evaluate('fixture.sessionPolls'), initialPolls, 'alert transitions use workspace updates without fallback polls');
+        await assertNoFallback();
         await evaluate('fixture.lifecycle({state:"ready",workspace:{path:"/tmp/other",workspaceIdentity:"/tmp/other",lastActiveSessionId:"created",activeHarnessIds:["generic-shell"]},historyDiagnostic:null})');
         await waitFor('fixture.closedAlerts.includes(fixture.desktopAlerts[3].id) && document.querySelector(".shell-workspace .titlebar-text")?.textContent === "other"');
         await evaluate('fixture.desktopAlerts[3].complete(true)');
@@ -2429,26 +2434,33 @@ if (process.versions.electron) {
         await waitFor(selected('created'));
         assert.equal(await evaluate('fixture.desktopAlerts.length'), 0);
 
-        await evaluate('fixture.sessionList=fixture.sessionList.map(s=>s.id==="other"?{...s,sessionState:"active",attention:"idle",autoArchiveWarning:{warnedAt:"2026-12-01T00:00:00Z",scheduledAt:"2026-12-02T00:00:00Z"}}:s)');
+        const assertNoFallback = await startAlertUpdates();
+        await evaluate('fixture.patchAlertSession("other",{sessionState:"active",attention:"idle",autoArchiveWarning:{warnedAt:"2026-12-01T00:00:00Z",scheduledAt:"2026-12-02T00:00:00Z"}})');
         await waitFor('fixture.desktopAlerts.length === 1');
         assert.equal(await evaluate('fixture.desktopAlerts[0].kind'), 'auto_archive_warning');
-        await evaluate('fixture.sessionList=fixture.sessionList.map(s=>s.id==="other"?{...s,favorited:true,autoArchiveWarning:null}:s)');
+        await evaluate('fixture.patchAlertSession("other",{favorited:true,autoArchiveWarning:null})');
         await waitFor('fixture.closedAlerts.includes(fixture.desktopAlerts[0].id)');
 
-        await evaluate('fixture.sessionList=fixture.sessionList.map(s=>s.id==="other"?{...s,favorited:false,autoArchiveWarning:{warnedAt:"2026-12-03T00:00:00Z",scheduledAt:"2026-12-04T00:00:00Z"}}:s)');
+        await evaluate('fixture.patchAlertSession("other",{favorited:false,autoArchiveWarning:{warnedAt:"2026-12-03T00:00:00Z",scheduledAt:"2026-12-04T00:00:00Z"}})');
         await waitFor('fixture.desktopAlerts.length === 2');
         assert.equal(await evaluate('fixture.desktopAlerts[1].kind'), 'auto_archive_warning');
         await evaluate('fixture.desktopAlerts[0].complete(true)');
         assert.equal(await evaluate(selected('created')), true, 'a canceled auto-archive warning cannot navigate');
         await evaluate('fixture.desktopAlerts[1].complete(true)');
         await waitFor(selected('other'));
+        await assertNoFallback();
         assert.deepEqual(await evaluate('fixture.errors'), []);
         return;
       } else if (scenario === 'app-session-alert-resume-warning') {
         const row = 'document.querySelector("[data-session-id=other]")';
         const toast = 'document.querySelector(".toast button:not(.toast-dismiss)")';
         await waitFor('document.querySelector("[data-session-id=created]")?.dataset.selected === "true"');
-        await evaluate('fixture.sessionList=fixture.sessionList.map(s=>s.id==="created"?{...s,lifecycle:"dead",status:"ended",memoryState:"resumable",resumeStrategy:"latest_cwd",resumeOptions:[{strategy:"latest_cwd",available:true,label:"Latest in folder",preferred:true}]}:s); fixture.setAttention("other", "working")');
+        const assertNoFallback = await startAlertUpdates();
+        await evaluate(`fixture.patchAlertSessions({
+          created: {lifecycle:"dead",status:"ended",memoryState:"resumable",resumeStrategy:"latest_cwd",
+            resumeOptions:[{strategy:"latest_cwd",available:true,label:"Latest in folder",preferred:true}]},
+          other: {attention:"working"}
+        })`);
         await waitFor('document.querySelector("[data-shell-resume]")?.textContent.includes("Latest in folder")');
         await evaluate('document.querySelector("[data-shell-resume]").click()');
         await waitFor('document.querySelector("[data-resume-warning]")?.open');
@@ -2459,6 +2471,7 @@ if (process.versions.electron) {
         await waitFor(`${toast}?.textContent === "Open session"`);
         await evaluate(`${toast}.click()`);
         await waitFor(`${row}?.dataset.selected === "true"`);
+        await assertNoFallback();
         assert.deepEqual(await evaluate('fixture.errors'), []);
         return;
       } else if (scenario === 'app-startup-composer') {
@@ -7342,6 +7355,7 @@ if (process.versions.electron) {
   for (const scenario of ['app-settings-keyboard','app-coding-tools-keyboard','app-review-nav-shortcuts','app-review-terminal-fill','app-review-branch-recovery','app-review-inert-improvement','app-review-replay','recommendations-inbox','recommendation-breakdown-actions','recommendation-card-inbox','recommendation-evidence-detail','recommendation-outcome-history','recommendation-action-dismiss','recommendation-action-dismiss-failed','app-review-branch-documents','app-review-round-trip','jump-to-session','session-menu','session-title','copy-continuation-prompt','startup-bug-report','session-attention-override','session-attention-reason','session-capacity-inherited','session-capacity-checking','session-capped-aging','session-capped-evidence','peon-capture-inspector','app-skills-picker','app-workspace-picker-connecting','app-peon-health','app-workspace-hook-notice','app-session-attention-alerts','app-session-auto-archive-alerts','app-session-alert-resume-warning','app-startup-composer','app-review-terminal-links','recommendation-status-error','app-review-changes','open-session-app','compact-menus','sidebar-icon-rail','app-review-archived-stale','recommendations-main','skills-main','inspector-dismissal','inspector-toolbar-focus','inspector-overlay','toolbar-summary','actions-sources','actions-short-window','actions','app-review-cancel-workspace','app-review-create-persistence','app-review-terminal-noop','app-review-active-save-queue','app-review-native-focus','app-review-shared-request','app-review-composer-origin','app-review-stale-read-restore','app-review-composer-return','app-review-short-chrome','app-review-initial-error','app-review-details-request','app-review-navigation-recovery','app-review-opening-navigation','app-review-history','app-review-replay-cancel','app-review-pending-enrichment','app-review-pending-enrichment-restore','app-review-pending-enrichment-race-restore','app-review-restore','app-review','resume-session','app-new-session','app-creation-draft-recovery','app-creation-draft-late','app-creation-draft-budget','app-creation-draft-selection','app-creation-draft-predispatch','app-creation-draft-invalid','new-session','workspace-navigation','short-sidebar','sidebar-controls','baseline','region-focus','focus','sessions-toggle','sessions-queued-arrows','sessions-browse','session-attention-filter','session-group-context','terminal-copy-context-menu','terminal-launch-color','terminal-warm-browse-fit','terminal-renderer-lifecycle','terminal-reattach','terminal-reattach-closing','terminal-output-gap','backend-loss','document-offline-switch','utility-sessions-focus','hidden-resize','empty-terminal-return','preferences-migration','preferences-recovery','reset-confirmation','utility-scope']) test('fixed shell: '+scenario, async () => {
     const require = createRequire(import.meta.url);
     const root = fileURLToPath(new URL('../', import.meta.url));
+    const alertScenario = ['app-session-attention-alerts', 'app-session-auto-archive-alerts', 'app-session-alert-resume-warning'].includes(scenario);
     const directory = mkdtempSync(join(tmpdir(), 'orkworks-shell-'));
     const replayArtifacts = ['app-review-replay','app-review-terminal-fill'].includes(scenario)
       || (['jump-to-session','app-settings-keyboard','session-attention-filter','app-creation-draft-selection'].includes(scenario) && !!process.env.ORKWORKS_REPLAY_ARTIFACT_DIR)
@@ -7418,7 +7432,7 @@ if (process.versions.electron) {
             input=[];
             constructor(url){
               if(String(url).includes("/workspace/updates")){
-                if(${javascriptLiteral(scenario)}.startsWith('app-review-pending-enrichment') || ${scenario === 'app-session-attention-alerts'}){
+                if(${javascriptLiteral(scenario)}.startsWith('app-review-pending-enrichment') || ${alertScenario}){
                   fixture.workspaceSocket=this;
                   fixture.workspaceFrame=frame=>this.onmessage({data:JSON.stringify({version:1,instance:"fixture",
                     generation:1,workspace:"/tmp/test",...frame})});
@@ -7585,20 +7599,24 @@ if (process.versions.electron) {
             }
             if(${scenario === 'app-review-branch-documents' || scenario === 'app-review-round-trip'})for(const session of fixture.sessionList)session.planDocuments={branch:'feature',sharedSessions:2,steps:[{kind:'design',title:'Design document',available:true,pinned:false,source:'git_history',selectionId:'d'.repeat(64)},{kind:'implementation',title:'Implementation document',available:true,pinned:${scenario === 'app-review-round-trip'},source:'agent_reported',selectionId:'a'.repeat(64)}]};
             if(${scenario === 'app-review-round-trip'})fixture.currentImplementation='# Pinned Implementation Plan\\n\\n'+Array.from({length:30},(_,i)=>'Requirement '+(i+1)+': Detailed acceptance requirement text that wraps cleanly across multiple lines when the desktop window is narrowed from wide to compact layout for keyboard review round trips.').join('\\n\\n');
-            if (${['app-session-attention-alerts', 'app-session-auto-archive-alerts', 'app-session-alert-resume-warning'].includes(scenario)}) {
+            if (${alertScenario}) {
               fixture.focused=true;
               Object.defineProperty(document, "visibilityState", {get:()=>"visible"});
               document.hasFocus=()=>fixture.focused;
               fixture.sessionList=[{...reviewSession("created"),attention:"working"},{...reviewSession("other"),attention:"needs_you"}];
               let alertSequence=0;
-              fixture.patchAlertSession=(id, patch)=>{
-                const changed={...fixture.sessionList.find(s=>s.id===id),...patch};
-                fixture.sessionList=fixture.sessionList.map(s=>s.id===id?changed:s);
-                if (fixture.workspaceFrame) {
-                  const base=alertSequence++;
-                  fixture.workspaceFrame({type:"sessions-delta",base,sequence:alertSequence,changed:[changed],removed:[]});
-                }
+              fixture.patchAlertSessions=patches=>{
+                const changed=[];
+                fixture.sessionList=fixture.sessionList.map(session=>{
+                  if (!Object.hasOwn(patches,session.id)) return session;
+                  const next={...session,...patches[session.id]};
+                  changed.push(next);
+                  return next;
+                });
+                const base=alertSequence++;
+                fixture.workspaceFrame({type:"sessions-delta",base,sequence:alertSequence,changed,removed:[]});
               };
+              fixture.patchAlertSession=(id, patch)=>fixture.patchAlertSessions({[id]:patch});
               fixture.setAttention=(id, attention)=>fixture.patchAlertSession(id,{attention});
               fixture.desktopAlerts=[];fixture.closedAlerts=[];fixture.desktopEnabled=${scenario === 'app-session-auto-archive-alerts'};
             }
@@ -7619,7 +7637,7 @@ if (process.versions.electron) {
             }
             fixture.runtime=()=>getTerminal('created');
             Object.assign(window.orkworks,{
-              onBackendLifecycle:callback=>{fixture.lifecycle=callback;queueMicrotask(()=>callback(${javascriptLiteral(scenario)}==='app-workspace-picker-connecting'?{state:'picker'}:{state:'ready',workspace:${javascriptLiteral(scenario)}==='app-skills-picker'?null:{path:'/tmp/test',workspaceIdentity:'/tmp/test',lastActiveSessionId:${javascriptLiteral(scenario)}.startsWith('app-review') || ${['app-session-attention-alerts', 'app-session-auto-archive-alerts', 'app-session-alert-resume-warning'].includes(scenario)}?'created':null,activeHarnessIds:${scenario === 'app-coding-tools-keyboard'}?[]:${['app-creation-draft-selection','app-creation-draft-predispatch','app-settings-keyboard'].includes(scenario)}?['codex','generic-shell']:['generic-shell']},historyDiagnostic:null}));return ()=>{}},
+              onBackendLifecycle:callback=>{fixture.lifecycle=callback;queueMicrotask(()=>callback(${javascriptLiteral(scenario)}==='app-workspace-picker-connecting'?{state:'picker'}:{state:'ready',workspace:${javascriptLiteral(scenario)}==='app-skills-picker'?null:{path:'/tmp/test',workspaceIdentity:'/tmp/test',lastActiveSessionId:${javascriptLiteral(scenario)}.startsWith('app-review') || ${alertScenario}?'created':null,activeHarnessIds:${scenario === 'app-coding-tools-keyboard'}?[]:${['app-creation-draft-selection','app-creation-draft-predispatch','app-settings-keyboard'].includes(scenario)}?['codex','generic-shell']:['generic-shell']},historyDiagnostic:null}));return ()=>{}},
               onUpdateStatus:()=>()=>{},onMenuCommand:callback=>{fixture.menu=callback;return ()=>{}},
               getInitialWorkspace:async()=>({workspace:null,historyDiagnostic:null}),
               openWorkspace:async()=>new Promise(resolve=>{fixture.cancelWorkspacePicker=resolve}),
