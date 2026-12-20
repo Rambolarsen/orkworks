@@ -51,11 +51,17 @@ impl ClaudeBackground {
         // Claude replays completion notices on redraw. With several jobs,
         // wait for a new count instead of decrementing twice for one job.
         let message = row.trim_start_matches('⏺').trim_start();
+        let result = message
+            .strip_prefix("Background command \"")
+            .or_else(|| message.strip_prefix("Agent \""))
+            .and_then(|job| job.rsplit_once('"'))
+            .map(|(_, result)| result.trim_start());
         let finished = matches!(self.seen, Some((_, 1)))
-            && (message.starts_with("Background command ") || message.starts_with("Agent \""))
-            && ["completed", "failed", "stopped"]
-                .iter()
-                .any(|s| message.contains(s));
+            && result.is_some_and(|result| {
+                ["completed", "failed", "stopped"]
+                    .iter()
+                    .any(|word| result.starts_with(word))
+            });
         if finished || (complete && row.starts_with("⏵⏵ ")) {
             self.seen = None;
         }
@@ -101,6 +107,17 @@ mod tests {
         work.observe("✻Worked for 7s · done 8:28 AM", now);
         assert!(work.active(now + Duration::from_secs(600)));
         work.observe("⏺Background command \"Build\" completed(exitcode0)", now);
+        assert!(!work.active(now));
+    }
+
+    #[test]
+    fn job_name_is_not_a_result() {
+        let mut work = ClaudeBackground::default();
+        let now = Instant::now();
+        work.observe("1 agent · ↓ to manage", now);
+        work.observe("⏺Agent \"Review failed tests\" ", now);
+        assert!(work.active(now));
+        work.observe("⏺Agent \"Review failed tests\" completed", now);
         assert!(!work.active(now));
     }
 
