@@ -226,9 +226,40 @@ The owner-approved [workspace and personal skills design](workspace-skills.md)
 extends the desktop with separate scope inventories and explicitly reviewed APM
 additions. It grants no agent lifecycle or orchestration authority.
 
+## Harness-driven session attention
+
+**Product direction selected, detailed design proposed in [ADR 0153](../docs/adr/0153-harness-attention.md).**
+This is the target for migrated runtimes. Until each integration qualifies,
+the existing priority, hook activation, dismissal and fallback contracts below
+continue to describe its behavior. No runtime or installer changes ship with
+this proposal.
+
+The sidecar derives live attention from the harness's own events, including
+qualified SDK or plugin subscriptions to the same running session. Use
+deterministic, harness-specific terminal recognition for gaps. Peon describes
+work. Its output cannot cause, prevent or prolong a state transition.
+
+| Evidence for the current runtime | Expected result |
+| --- | --- |
+| Accepted new turn or current execution | Working |
+| Foreground finishes with outstanding delegated work | Working until the last job settles and the harness is ready |
+| Explicit user decision pending, even during background work | Needs You until resolved under the harness contract |
+| Confirmed ready for another turn with no outstanding work or prompt | Idle |
+| Missing, expired or contradictory evidence with no protected state | Unknown, excluded from automatic active-session archival |
+| Process exits | Preserve the actual terminal outcome and discard live evidence |
+
+Keep lifecycle, capacity, manual overrides, protected direct reports, blocked
+and failed states distinct. A background completion alone does not finish
+the parent. A quiet terminal alone proves neither readiness nor hook loss.
+Every consumer must agree on the same projection, including the session list,
+details, counts, alerts, automatic retention and Taskmaster. Guessed prompts
+and historical Peon records must never become current requests for action.
+
 ## Metadata and Attention Source Priority
 
-When multiple systems provide session metadata, OrkWorks should use explicit priority.
+The following priority governs existing integrations. For migrated runtimes,
+[the harness-driven contract](#harness-driven-session-attention) replaces this
+ordering for live attention only.
 
 Priority order:
 
@@ -772,7 +803,12 @@ the [OpenCode prompt attention design](../docs/superpowers/specs/2026-09-26-open
 
 The MVP should include Peon: a low-cost AI observer responsible for maintaining session metadata and improving observability.
 
-Peon should help normalize messy terminal output into useful OrkWorks state.
+Under [harness-driven attention](#harness-driven-session-attention), Peon
+retains titles, summaries, explanatory context and workflow observations.
+Legacy response fields remain readable for compatibility. Status, phase,
+prompt, failure and capacity guesses must not drive live state or alerts,
+refresh attention timestamps, suppress native events or affect eligibility
+for actions. The lists below describe the existing observer before migration.
 
 Peon may infer:
 
