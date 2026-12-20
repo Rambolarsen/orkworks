@@ -47,10 +47,23 @@ fn only_correlated_complete_turn_is_evidence() {
 }
 
 fn body() -> Value {
-    json!({"model":MODEL,"stream":true,"tools":[],"input":[
+    json!({"model":Scope::Turn.model(),"stream":true,"tools":[],"input":[
         {"type":"message","role":"developer","content":[{"type":"input_text","text":"rules"}]},
         {"type":"message","role":"user","content":[{"type":"input_text","text":PROMPT}]}
     ]})
+}
+
+#[test]
+fn synthetic_turn_pins_bundled_model_for_local_provider() {
+    let cfg: toml::Value = toml::from_str(&settings(1234)).unwrap();
+    assert_eq!(cfg["model"].as_str(), Some("gpt-5.5"));
+    assert_eq!(cfg["model_provider"].as_str(), Some("ork610-local"));
+
+    let mut request = body();
+    request["model"] = json!("gpt-5.5");
+    assert!(validate_body(&request, "rules").is_ok());
+    request["model"] = json!("gpt-5.4-mini");
+    assert!(validate_body(&request, "rules").is_err());
 }
 
 #[test]
@@ -294,7 +307,7 @@ fn context_switches_are_top_level_and_only_affect_the_turn() {
             Some(false),
             "{key}"
         );
-        assert!(!config(1234).contains(key));
+        assert!(!config(1234, Scope::Startup).contains(key));
     }
 }
 
