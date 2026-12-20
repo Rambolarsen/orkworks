@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   filterSessionsForList,
   jumpCandidates,
+  sessionJumpStatusMetadata,
   orderedAllLoadedSessions,
   rememberJumpSelection,
   SESSION_LIST_FILTER_LABELS,
@@ -136,4 +137,15 @@ test("jumpCandidates matches coding tool display name, attention, lifecycle, and
   assert.deepEqual(ids("archived"), ["archived-failed"]);
   assert.deepEqual(ids("cleanup failed"), ["archived-failed"]);
   assert.deepEqual(ids("unknown"), []);
+});
+
+test("picker colors follow terminal outcome independently of archive and tool display name", () => {
+  const row = sessionJumpStatusMetadata(
+    { ...((sessions as SessionInfo[])[2]), harnessId: "codex", terminalOutcome: "killed" },
+    [{ id: "codex", name: "Custom name" }],
+  );
+  assert.equal(row.toolId, "codex");
+  assert.equal(row.codingTool, "Custom name");
+  assert.equal(row.lifecycleBadge, "Archived");
+  assert.equal(row.rawStatus, "killed");
 });

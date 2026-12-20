@@ -48,6 +48,8 @@ export function sessionJumpLocation(session: SessionInfo) {
 }
 
 export interface SessionJumpStatusMetadata {
+  toolId: string | undefined;
+  rawStatus: string;
   codingTool: string | undefined;
   lifecycleBadge: "Archived" | "Closed" | null;
   attentionLabel: string;
@@ -59,7 +61,8 @@ export function sessionJumpStatusMetadata(
   session: SessionInfo,
   harnesses: readonly { id: string; name: string }[] = [],
 ): SessionJumpStatusMetadata {
-  const codingTool = harnessDisplayName(harnesses, sessionCodingTool(session));
+  const toolId = sessionCodingTool(session);
+  const codingTool = harnessDisplayName(harnesses, toolId);
   const historical = isHistoricalSession(session) || session.sessionState === "closed";
   const lifecycleBadge = session.sessionState === "archived"
     ? "Archived"
@@ -81,7 +84,7 @@ export function sessionJumpStatusMetadata(
     : cleanupStatus === "removal_failed"
       ? "Worktree cleanup failed"
       : null;
-  return { codingTool, lifecycleBadge, attentionLabel, searchableAttention, worktreeBadge };
+  return { toolId, rawStatus, codingTool, lifecycleBadge, attentionLabel, searchableAttention, worktreeBadge };
 }
 
 export function jumpCandidates(
