@@ -195,6 +195,11 @@ jobs:
         if: runner.os == 'Windows'
         run: node --test scripts/antigravity-reporter-windows.test.mjs
 
+      - name: Test guarded long-path worktree cleanup on Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        run: python -B scripts/finish-pr-windows.test.py
+
       - name: Test metadata evidence policy without acquisition
         run: node --test scripts/qualification/pair-windows-metadata-evidence.test.mjs
       - name: Test data-only inventory policy

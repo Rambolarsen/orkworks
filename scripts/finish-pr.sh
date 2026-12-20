@@ -130,7 +130,9 @@ while IFS= read -r open_pr_number; do
 done <<<"${open_pr_report#verified}"
 
 if [ "$matching_count" -eq 1 ]; then
-  git -C "$repo_root" worktree remove "$matching_path"
+  # Git for Windows needs invocation-local long-path handling for ignored
+  # dependency trees. The guarded removal scope and persistent config stay intact.
+  git -C "$repo_root" -c core.longpaths=true worktree remove "$matching_path"
 fi
 
 # worktree remove unregisters its target; preserve other owners' registrations.
