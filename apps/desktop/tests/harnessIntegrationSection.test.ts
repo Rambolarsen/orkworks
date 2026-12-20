@@ -34,6 +34,7 @@ test("isAttentionSignal is true for harnesses whose hook reports needs-input att
 
 test("isAttentionSignal stays false for unsupported harness identifiers", () => {
   assert.equal(isAttentionSignal("generic-shell"), false);
+  assert.equal(isAttentionSignal("aider"), false);
 });
 
 test("unsupported tool versions suppress installed confirmation", () => {
@@ -227,30 +228,6 @@ test("deriveIntegrationDisplayState returns neutral for enabled unsupported inte
   assert.match(display.description, /No OrkWorks hook support/);
 });
 
-test("deriveIntegrationDisplayState returns healthy with limited coverage explanation for aider even with its always-present diagnostic", () => {
-  const display = deriveIntegrationDisplayState({
-    harnessName: "Aider",
-    enabled: true,
-    status: integrationStatus({
-      harnessId: "aider",
-      activation: "unknown",
-      coverage: "limited",
-      diagnostics: [{ code: "no_native_session_id", message: "Aider notifications report attention only; Aider has no native session ID contract." }],
-      confirmation: {
-        toolName: "Aider",
-        workspaceLabel: "workspace",
-        coverageSummary: "limited notification coverage",
-        relativePaths: [".aider"],
-        executableCodeWarning: false,
-      },
-    }),
-  });
-
-  assert.equal(display.appearance, "healthy");
-  assert.equal(display.glyph, "healthy");
-  assert.match(display.tooltip, /limited notification coverage/);
-});
-
 test("deriveIntegrationDisplayState returns error when status is unavailable", () => {
   const display = deriveIntegrationDisplayState({
     harnessName: "OpenCode",
@@ -365,7 +342,7 @@ test("workspace hook notice names the enabled consumers of an outdated hook", ()
     registration: "drifted",
     activation: "needs_trust",
     diagnostics: [
-      { code: "no_native_session_id", message: "No native session ID" },
+      { code: "no_deterministic_integration", message: "No deterministic integration" },
       { code: "reporter_asset_drifted", message: "Outdated" },
     ],
   });
@@ -403,11 +380,11 @@ test("workspace hook notice omits healthy, disabled, unsupported and unrelated e
     workspaceGroup({ registration: "error", activation: "needs_trust" }),
     workspaceGroup({ registration: "drifted", ownership: "ambiguous" }),
     workspaceGroup({
-      harnessId: "aider",
+      harnessId: "custom",
       registration: "absent",
       ownership: "none",
       confirmation: {
-        toolName: "Aider", workspaceLabel: "repo", coverageSummary: "Peon attention fallback",
+        toolName: "Custom", workspaceLabel: "repo", coverageSummary: "Peon attention fallback",
         relativePaths: [], executableCodeWarning: false,
       },
     }),

@@ -231,11 +231,10 @@ OrkWorks can put any of that into its own captured output, and an observing
 Peon model asked to find friction can lift the phrase as an obstacle.
 
 No OrkWorks detection path keys on the phrase "rate limit reached". Among the
-built-in harnesses only OpenCode ("usage limit reached"), Codex ("you've hit
-your usage limit"), and Claude Code ("you've hit your session limit") carry
-terminal capacity patterns; Copilot, Aider, Gemini, Antigravity, and the
-generic shell define no capacity capability, so their terminal output cannot
-set `at_usage_limit` or a reset hint at all. For the instrumented three, the
+active built-ins, OpenCode ("usage limit reached"), Codex ("you've hit
+your usage limit"), Claude Code ("you've hit your session limit") and
+Antigravity ("individual quota reached") declare terminal capacity patterns.
+Copilot and generic shell declare none. For the instrumented tools, the
 deterministic cap signals live on the session view and the provider state.
 This observation kind is not one of them — though a genuine banner can also
 produce a grounded workflow observation, since the Peon recording path

@@ -1304,13 +1304,9 @@ pub(crate) const STRICT_METADATA_MAX_BYTES: usize = 64 * 1024;
 /// Narrow owned handle for workspace integration files, never session metadata.
 #[derive(Clone)]
 pub(crate) struct IntegrationMetadata {
-    root: PathBuf,
     observations: Arc<hook_observation::Store>,
 }
 impl IntegrationMetadata {
-    pub(crate) fn root_path(&self) -> PathBuf {
-        self.root.clone()
-    }
     pub(crate) fn read_codex_hook_observation(&self) -> Option<CodexHookObservation> {
         self.observations.read()
     }
@@ -1441,7 +1437,6 @@ impl MetadataStore {
 
     pub(crate) fn integration_metadata(&self) -> IntegrationMetadata {
         IntegrationMetadata {
-            root: self.root.clone(),
             observations: self.hook_observations.clone(),
         }
     }

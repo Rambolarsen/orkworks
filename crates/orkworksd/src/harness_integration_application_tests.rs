@@ -5,8 +5,7 @@ use super::{
 };
 use crate::harness::definition::{LaunchPatch, VersionRequirement};
 use crate::harness::integration::{
-    IntegrationActivation, IntegrationCoverage, IntegrationError, IntegrationKey,
-    IntegrationRegistration,
+    IntegrationActivation, IntegrationError, IntegrationKey, IntegrationRegistration,
 };
 use crate::session_application::SessionApplication;
 use crate::test_support::{make_test_executable, swap_workspace, test_app_state_with_workspace};
@@ -1450,28 +1449,49 @@ async fn slow_version_probe_does_not_block_an_unrelated_inspection() {
 }
 
 #[tokio::test]
-async fn unsupported_and_limited_integrations_keep_their_declared_coverage() {
+async fn retired_aider_has_no_integration_and_shell_remains_unsupported() {
     let Some(workspace) = isolated_application_workspace(
-        "unsupported_and_limited_integrations_keep_their_declared_coverage",
+        "retired_aider_has_no_integration_and_shell_remains_unsupported",
     )
     .await
     else {
         return;
     };
-    let state = application_fixture_state(&workspace, &["aider"]);
+    let state = application_fixture_state(&workspace, &["aider", "gemini"]);
+    let preference = state
+        .workspace
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .metadata
+        .root_path()
+        .join("integrations/aider.json");
+    std::fs::create_dir_all(preference.parent().unwrap()).unwrap();
+    std::fs::write(&preference, "preserve me").unwrap();
     SessionApplication::new(state.clone())
-        .set_active_harnesses(vec!["aider".into(), "generic-shell".into()])
+        .set_active_harnesses(vec!["generic-shell".into()])
         .unwrap();
     let app = HarnessIntegrationApplication::new(state);
-    let aider = app
-        .inspect(IntegrationTarget::Harness("aider".into()))
+    assert!(matches!(
+        app.inspect(IntegrationTarget::Harness("aider".into()))
+            .await,
+        Err(IntegrationApplicationError::UnknownHarness(_))
+    ));
+    assert!(matches!(
+        app.mutate(IntegrationMutationRequest::Harness {
+            harness_id: "aider".into(),
+            mutation: IntegrationMutation::Uninstall,
+        })
+        .await,
+        Err(IntegrationApplicationError::UnknownHarness(_))
+    ));
+    assert_eq!(std::fs::read_to_string(&preference).unwrap(), "preserve me");
+    // Gemini still has a legacy handler for existing owned settings.
+    assert!(app
+        .inspect(IntegrationTarget::Harness("gemini".into()))
         .await
-        .unwrap();
-    let IntegrationInspection::Harness(aider) = aider else {
-        panic!()
-    };
-    assert_eq!(aider.coverage, IntegrationCoverage::Limited);
-    assert!(aider.enabled);
+        .is_ok());
     let shell = app
         .inspect(IntegrationTarget::Harness("generic-shell".into()))
         .await

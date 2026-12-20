@@ -206,7 +206,7 @@ Notes:
 - Run `node scripts/sync-repo-skills.mjs` inside the new worktree (fast, offline, no `apm install` required) so Claude Code (`.claude/skills/`), Codex/Antigravity (`.agents/skills/`), and Copilot (`.github/skills/`) auto-discover all committed repo-owned skills from `skills/`. Run `apm install` as well if you need external APM skills in the worktree.
 - Cargo manages its own `target/` per worktree automatically; no extra step.
 - If the branch already exists and its owner has explicitly authorized your work (for example, review fixes), drop `-b <branch-slug>` and use `git worktree add ../orkworks-<branch-slug> <branch-slug>`.
-- Run any agent (Claude Code, Codex, OpenCode, Aider) from inside the worktree directory, not the primary checkout. Treat the worktree as the project root for that task.
+- Run any agent (Claude Code, Codex, OpenCode, Copilot) from inside the worktree directory, not the primary checkout. Treat the worktree as the project root for that task.
 
 ## Report the task worktree to OrkWorks
 

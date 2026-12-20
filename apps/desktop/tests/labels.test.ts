@@ -83,7 +83,7 @@ test("peonTimeoutNotice stays quiet for successful or non-timeout diagnostics", 
   })), null);
 });
 
-test("peonTimeoutNotice uses the built-in Aider display label", () => {
+test("peonTimeoutNotice keeps the historical Aider display label", () => {
   const notice = peonTimeoutNotice(baseSession({
     peonDiagnostics: {
       schedulerState: "failed",

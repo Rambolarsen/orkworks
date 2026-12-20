@@ -42,14 +42,14 @@ with the actual products. Public access to Issues is a separate disclosure.
 ## Workspace tools and inference
 
 The [source catalog](../crates/orkworksd/resources/harnesses-v2.json) and
-[registry](../crates/orkworksd/src/harness/registry.rs) distinguish the six
-active coding-tool integrations below from retired Gemini CLI and the generic
+[registry](../crates/orkworksd/src/harness/registry.rs) distinguish the five
+active coding-tool integrations below from retired Gemini CLI, retired Aider and the generic
 shell. Check custom launch overrides independently.
 
 - `native-tools` can hand instructions, images and workspace access to the
   selected tool. Identify the tool's own transcripts, caches and account services.
 - `peon` can submit terminal and title context. Built-in CLI definitions
-  include Codex, Claude Code, OpenCode, Aider and Copilot. Also assess direct
+  include Codex, Claude Code, OpenCode and Copilot. Also assess direct
   Ollama and custom routes. Check the [effective transport](../crates/orkworksd/src/privacy_authority/peon_route.rs).
 - `taskmaster` uses [read-only Brain analysis](../specs/gdpr-provider-controls.md#dispatch-admission)
   via Codex or Claude Code. Repository facts and permitted content can reach
@@ -62,7 +62,6 @@ shell. Check custom launch overrides independently.
 | GitHub Copilot CLI | [Plan rules](https://docs.github.com/en/copilot/get-started/whats-changing-with-copilot-in-the-cloud) distinguish individual training controls from Business and Enterprise protections. [Model hosting](https://docs.github.com/en/copilot/reference/ai-models/model-hosting) varies by model and feature. | Record the enabled model, actual host, organization policy and cloud features. Verify exceptions before claiming zero retention. A direct OpenAI or Anthropic agreement does not establish Copilot terms. |
 | Google Antigravity CLI | [Google terms](https://antigravity.google/terms/) describe interaction storage, improvement use and possible human access, with different treatment for managed plans. | Confirm the applicable personal or administrator agreement, preferences, remote agents and deletion route. Exclude confidential inputs from unverified review or improvement paths. |
 | OpenCode | [Provider selection](https://opencode.ai/docs/providers/) determines the model route. [Standalone server isolation](../docs/agents/harness-integration-contracts.md#opencode-server-isolation) concerns local process boundaries. | Verify the provider, gateway, plugins, sharing and server logs. Record each onward recipient and its terms. |
-| Aider | [Model connections](https://aider.chat/docs/llms.html) vary. [Optional analytics](https://aider.chat/docs/more/analytics.html) is a separate choice. | Verify model endpoints, analytics preference, local history and provider retention independently. |
 | Ollama | [Ollama](https://docs.ollama.com/faq) distinguishes local inference from cloud processing. It reports no cloud prompt or response logging or training, while retaining some usage metadata. | Only classify inference as device-only after confirming the server, model execution, cloud settings and outbound trace. A loopback URL alone cannot exclude onward transfer. Assess self-hosted remote operators separately. |
 | Custom CLI, gateway or shell command | The executable and configuration determine recipients. No generic terms apply. | Identify wrappers, fallback routes, temporary files and downstream hosts. Leave unresolved destinations outside the verified scope. |
 

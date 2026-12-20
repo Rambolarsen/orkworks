@@ -205,6 +205,9 @@ impl ResolvedHarness {
         repo_root: Option<&str>,
         model: Option<&str>,
     ) -> Option<crate::harness::CommandSpec> {
+        if self.definition.retired {
+            return None;
+        }
         if self.definition.id == "codex"
             && (strategy != crate::harness::ResumeStrategy::Exact
                 || !self.codex_exact_resume_uses_native_id())
@@ -249,7 +252,7 @@ impl ResolvedHarness {
         let valid_id = crate::resume_diagnostics::valid_native_session_id(
             memory.harness_session_id.as_deref(),
         );
-        if memory.state != crate::harness::ResumeState::Available {
+        if self.definition.retired || memory.state != crate::harness::ResumeState::Available {
             return crate::harness::ResumeStrategy::None;
         }
         if self.definition.id == "codex" {
@@ -274,6 +277,9 @@ impl ResolvedHarness {
     }
 
     pub(crate) fn resume_flags(&self) -> (bool, bool, bool) {
+        if self.definition.retired {
+            return (false, false, false);
+        }
         if self.definition.id == "codex" {
             return (self.codex_exact_resume_uses_native_id(), false, false);
         }
@@ -561,6 +567,9 @@ fn builtin_compatibility_metadata(definition: &HarnessDefinition) -> Compatibili
 }
 
 fn capability_names(definition: &HarnessDefinition) -> BTreeSet<CapabilityName> {
+    if definition.retired {
+        return BTreeSet::new();
+    }
     let mut names = BTreeSet::from([CapabilityName::Launch]);
     if let Some(resume) = &definition.resume {
         if resume.exact.is_some() {
@@ -598,7 +607,6 @@ fn capability_names(definition: &HarnessDefinition) -> BTreeSet<CapabilityName> 
             | super::definition::SessionSignalBinding::Copilot => {
                 names.insert(CapabilityName::NativeSessionId);
             }
-            super::definition::SessionSignalBinding::Aider => {}
             super::definition::SessionSignalBinding::OpenCode => {
                 names.insert(CapabilityName::NativeSessionId);
                 names.insert(CapabilityName::Attention);
@@ -1195,14 +1203,50 @@ mod tests {
     }
 
     #[test]
-    fn retired_gemini_is_not_an_executable_peon_provider() {
+    fn retired_aider_keeps_history_without_reactivating_saved_overrides() {
+        let builtins = BuiltinDocument::parse(EMBEDDED_BUILTINS).unwrap();
+        let mut user = HarnessUserDocument::default();
+        user.overrides.insert(
+            "aider".into(),
+            serde_json::from_str::<HarnessPatch>(
+                r#"{"resume":{"exact":{"command":"legacy","args":["{harnessSessionId}"]}}}"#,
+            )
+            .unwrap(),
+        );
+        let registry = resolve_document(&builtins, &user).unwrap();
+        let aider = registry.get("aider").unwrap();
+        assert_eq!(aider.definition.name, "Aider");
+        assert_eq!(aider.origin, DefinitionOrigin::Override);
+        assert!(aider.definition.retired);
+        assert!(aider.effective_capabilities.is_empty());
+        assert!(aider.definition.integration.is_none());
+        assert!(aider.definition.session_signals.is_none());
+        assert!(aider.session_model_catalog().is_none());
+        assert_eq!(aider.resume_flags(), (false, false, false));
+        assert!(aider
+            .build_resume(
+                crate::harness::ResumeStrategy::Exact,
+                "/repo",
+                Some("legacy-id"),
+                None,
+                None,
+            )
+            .is_none());
+        assert!(registry
+            .integration_groups(&["aider".into()])
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn retired_tools_are_not_executable_peon_providers() {
         let builtins = BuiltinDocument::parse(EMBEDDED_BUILTINS).unwrap();
         let registry = resolve_document(&builtins, &HarnessUserDocument::default()).unwrap();
 
         assert!(registry
             .providers()
             .iter()
-            .all(|provider| provider.id != "gemini"));
+            .all(|provider| !matches!(provider.id.as_str(), "gemini" | "aider")));
     }
 
     #[test]
@@ -1213,10 +1257,6 @@ mod tests {
         assert!(codex.contains(&CapabilityName::NativeSessionId));
         assert!(codex.contains(&CapabilityName::Attention));
         assert!(!codex.contains(&CapabilityName::Lifecycle));
-        let aider = &registry.get("aider").unwrap().effective_capabilities;
-        assert!(!aider.contains(&CapabilityName::Attention));
-        assert!(!aider.contains(&CapabilityName::NativeSessionId));
-        assert!(!registry.get("aider").unwrap().initial_work_hook_active());
         let opencode = &registry.get("opencode").unwrap().effective_capabilities;
         assert!(opencode.contains(&CapabilityName::NativeSessionId));
         assert!(opencode.contains(&CapabilityName::Attention));

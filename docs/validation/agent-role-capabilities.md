@@ -465,8 +465,8 @@ terminal exit/revocation drain semantics (`READER_EXIT_DRAIN_GRACE = 1 s`,
 
 No live native coding-tool launch or model turn ran. Across `macos/aarch64`,
 `windows/x86_64`, and `linux/x86_64`:
-- All six active coding-tool adapters (`codex`, `claude-code`, `opencode`,
-  `antigravity`, `copilot`, `aider`) remain **unqualified / blocked** for
+- All five active coding-tool adapters (`codex`, `claude-code`, `opencode`,
+  `antigravity`, `copilot`) remain **unqualified / blocked** for
   orchestrated `auto_on_terminal_checkpoint` and restricted to ordinary manual
   Start (`#3530`), with **no silent fallback**.
 - `generic-shell` is **permanently disqualified** from continuation handover

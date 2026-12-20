@@ -323,7 +323,7 @@ mod route_tests {
 
     #[tokio::test]
     async fn refresh_route_returns_null_readings_without_probing_when_no_supported_tools_enabled() {
-        let (_dir, state) = adopted_state(&["aider"]);
+        let (_dir, state) = adopted_state(&["opencode"]);
         let probes_called = Arc::new(AtomicUsize::new(0));
         let counter = probes_called.clone();
         let lock = Arc::new(tokio::sync::Mutex::new(()));

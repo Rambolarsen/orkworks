@@ -7696,6 +7696,29 @@ mod tests {
         );
     }
 
+    #[test]
+    fn retired_aider_history_keeps_its_identity_without_resume_actions() {
+        let mut meta = test_session_metadata(
+            "old-session",
+            "Original task",
+            "/tmp/project",
+            "ended",
+            "2026-06-28T09:00:00Z",
+            "2026-06-28T09:05:00Z",
+        );
+        meta.harness = "aider".into();
+        let info = remembered_session_info(
+            &meta,
+            &registry(),
+            None,
+            &Default::default(),
+            &mut super::resolve_openable_plan_reference,
+        );
+        assert_eq!(info.harness_id.as_deref(), Some("aider"));
+        assert_eq!(info.label, "Original task");
+        assert!(info.resume_options.iter().all(|option| !option.available));
+    }
+
     /// A remembered session has no live handle to fall back to; a field
     /// `meta` doesn't carry must come out `None`, not silently substituted
     /// from a stray baseline value (issue #399).

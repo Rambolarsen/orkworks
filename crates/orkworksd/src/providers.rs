@@ -5241,14 +5241,7 @@ mod tests {
         ) {
             return;
         }
-        for id in [
-            "ollama",
-            "codex",
-            "claude-code",
-            "copilot",
-            "opencode",
-            "aider",
-        ] {
+        for id in ["ollama", "codex", "claude-code", "copilot", "opencode"] {
             let invocations = Arc::new(Mutex::new(Vec::new()));
             let manager = ProviderManager::for_tests(
                 ProviderSettingsPayload {
@@ -6273,9 +6266,9 @@ exit 17
         let models = Arc::new(std::sync::Mutex::new(Vec::new()));
         let manager = ProviderManager::for_tests_with_registry(
             vec![ProviderDefinition {
-                id: "aider".into(),
-                label: "Aider".into(),
-                command: "aider".into(),
+                id: "fixture-cli".into(),
+                label: "Fixture CLI".into(),
+                command: "fixture-cli".into(),
                 default_args: vec!["--stdin".into()],
                 model_arg_template: Some("--model={model}".into()),
                 supports_model: false,
@@ -6286,14 +6279,14 @@ exit 17
             }],
             ProviderSettingsPayload {
                 peon_model: Some("global-model".into()),
-                ..sample_settings(vec![entry("aider").model(Some("provider-model"))])
+                ..sample_settings(vec![entry("fixture-cli").model(Some("provider-model"))])
             },
-            vec![fake_provider("aider")
+            vec![fake_provider("fixture-cli")
                 .stdout(r#"{"observedStatus":"working","confidence":0.9}"#)
                 .with_invocations(invocations.clone())
                 .with_models(models.clone())],
         );
-        mark_applied(&manager, "aider", None);
+        mark_applied(&manager, "fixture-cli", None);
 
         let result = manager.run_inference(&["terminal line".to_owned()]);
 
@@ -6891,7 +6884,6 @@ exit 17
             ("claude-code", true),
             ("copilot", false),
             ("opencode", false),
-            ("aider", false),
         ] {
             let provider = json["providers"]
                 .as_array()

@@ -10270,25 +10270,27 @@ mod tests {
 
     #[tokio::test]
     async fn create_session_rejects_a_retired_harness() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = test_app_state_with_workspace(dir.path());
-        let response = create_session(
-            State(state),
-            HeaderMap::new(),
-            Json(CreateSessionRequest {
-                reasoning_effort: None,
-                initial_images: Vec::new(),
-                expected_workspace_path: None,
-                harness_id: Some("gemini".into()),
-                model: None,
-                initial_prompt: Some("do not send this to a shell".into()),
-                ..Default::default()
-            }),
-        )
-        .await
-        .into_response();
+        for id in ["gemini", "aider"] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = test_app_state_with_workspace(dir.path());
+            let response = create_session(
+                State(state),
+                HeaderMap::new(),
+                Json(CreateSessionRequest {
+                    reasoning_effort: None,
+                    initial_images: Vec::new(),
+                    expected_workspace_path: None,
+                    harness_id: Some(id.into()),
+                    model: None,
+                    initial_prompt: Some("do not send this to a shell".into()),
+                    ..Default::default()
+                }),
+            )
+            .await
+            .into_response();
 
-        assert_eq!(response.status(), axum::http::StatusCode::BAD_REQUEST);
+            assert_eq!(response.status(), axum::http::StatusCode::BAD_REQUEST);
+        }
     }
 
     #[tokio::test]

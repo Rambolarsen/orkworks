@@ -455,7 +455,6 @@ mod tests {
             IntegrationBinding::OpenCode,
             IntegrationBinding::Gemini,
             IntegrationBinding::Copilot,
-            IntegrationBinding::Aider,
             IntegrationBinding::Antigravity,
         ]
         .into_iter()
@@ -543,7 +542,6 @@ pub(crate) fn integration_key(binding: &IntegrationBinding) -> IntegrationKey {
             IntegrationBinding::OpenCode => "open-code",
             IntegrationBinding::Gemini => "gemini",
             IntegrationBinding::Copilot => "copilot",
-            IntegrationBinding::Aider => "aider",
             IntegrationBinding::Antigravity => "antigravity",
         }
         .into(),
@@ -563,7 +561,6 @@ pub(crate) fn binding_for_key(key: &IntegrationKey) -> Option<IntegrationBinding
         "open-code" | "opencode" => IntegrationBinding::OpenCode,
         "gemini" => IntegrationBinding::Gemini,
         "copilot" => IntegrationBinding::Copilot,
-        "aider" => IntegrationBinding::Aider,
         "antigravity" => IntegrationBinding::Antigravity,
         _ => return None,
     })

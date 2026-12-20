@@ -163,3 +163,11 @@ superset.
   clear, denial, and fallback checks are recorded under #643; the follow-up
   implementation issues keep their recorded evidence gates, and synthetic
   fixtures do not close those gates.
+
+## Amendment 2026-12-20 for Aider retirement
+
+The fallback in decision 6 applied while Aider was supported. Its integration
+is now retired. No Aider callback gains attention authority. The Claude Code
+and Copilot decisions still apply.
+See the [current MVP scope](../../specs/orkworks-mvp.md) and
+[#3789](https://github.com/Rambolarsen/orkworks/issues/3789).

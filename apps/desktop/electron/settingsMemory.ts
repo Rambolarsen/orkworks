@@ -164,7 +164,6 @@ const BUILTIN_PROVIDER_DEFINITIONS: ProviderDefinition[] = [
   { id: "opencode", label: "OpenCode", origin: "builtin" },
   { id: "claude-code", label: "Claude Code", origin: "builtin" },
   { id: "codex", label: "Codex", origin: "builtin" },
-  { id: "aider", label: "Aider", origin: "builtin" },
   { id: "copilot", label: "Copilot", harnessId: "copilot", origin: "builtin" },
   { id: "ollama", label: "Ollama", origin: "standalone" },
 ];
@@ -180,9 +179,8 @@ export const DEFAULT_PROVIDER_SETTINGS: ProviderSettings = {
     { id: "opencode", model: null, enabled: true, fallbackOrder: 0, defaultState: "healthy", overrideState: null },
     { id: "claude-code", model: null, enabled: true, fallbackOrder: 1, defaultState: "unknown", overrideState: null },
     { id: "codex", model: null, enabled: true, fallbackOrder: 2, defaultState: "unknown", overrideState: null },
-    { id: "aider", model: null, enabled: true, fallbackOrder: 3, defaultState: "unknown", overrideState: null },
-    { id: "copilot", model: null, enabled: true, fallbackOrder: 4, defaultState: "unknown", overrideState: null },
-    { id: "ollama", model: null, enabled: true, fallbackOrder: 5, defaultState: "unknown", overrideState: null },
+    { id: "copilot", model: null, enabled: true, fallbackOrder: 3, defaultState: "unknown", overrideState: null },
+    { id: "ollama", model: null, enabled: true, fallbackOrder: 4, defaultState: "unknown", overrideState: null },
   ],
 };
 
@@ -306,7 +304,7 @@ export function providerDefinitionsForStoredSettings(value: unknown): ProviderDe
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) return [];
     const id = (entry as Record<string, unknown>).id;
     const rawEntry = entry as Record<string, unknown>;
-    if (!isProviderId(id) || knownIds.has(id) || typeof rawEntry.harnessId !== "string") return [];
+    if (!isProviderId(id) || id === "aider" || knownIds.has(id) || typeof rawEntry.harnessId !== "string") return [];
     knownIds.add(id);
     return [{
       id,
@@ -765,7 +763,7 @@ function migrateRawProviderSettings(value: unknown): { value: unknown; migrated:
       migratedLegacyCopilot = true;
       return [{ ...raw, id: "copilot" }];
     }
-    if (raw.id === "gemini") {
+    if (raw.id === "gemini" || raw.id === "aider") {
       migrated = true;
       return [];
     }

@@ -4929,8 +4929,6 @@ mod tests {
             ("codex /new", "codex", "/new"),
             ("antigravity /clear", "antigravity", "/clear"),
             ("antigravity /new", "antigravity", "/new"),
-            ("aider /clear", "aider", "/clear"),
-            ("aider /reset", "aider", "/reset"),
             ("copilot /clear", "copilot", "/clear"),
             ("copilot /new", "copilot", "/new"),
         ] {
@@ -5025,10 +5023,6 @@ mod tests {
             ),
             ("antigravity missing slash prefix", "antigravity", "clear\r"),
             ("antigravity different case", "antigravity", "/NEW\r"),
-            ("aider trailing argument", "aider", "/clear extra\r"),
-            ("aider reset with argument", "aider", "/reset files\r"),
-            ("aider missing slash prefix", "aider", "reset\r"),
-            ("aider different case", "aider", "/RESET\r"),
         ] {
             let id = "label-reset-near-miss";
             let (state, _dir) = prompted_session_state(id);
@@ -5044,13 +5038,11 @@ mod tests {
 
     #[test]
     fn declared_reset_is_scoped_to_the_harness_that_declares_it() {
-        // Generic shell declares no reset commands, and cross-harness commands
-        // (`/new` in Aider, `/reset` in Antigravity) stay inert.
+        // Generic shell declares no reset commands. Antigravity does not declare /reset.
         for (case, harness, input) in [
             ("generic-shell /clear", "generic-shell", "/clear\r"),
             ("generic-shell /new", "generic-shell", "/new\r"),
             ("generic-shell /reset", "generic-shell", "/reset\r"),
-            ("aider undeclared /new", "aider", "/new\r"),
             ("antigravity undeclared /reset", "antigravity", "/reset\r"),
         ] {
             let id = "label-reset-scoped";
@@ -5066,12 +5058,10 @@ mod tests {
     }
 
     #[test]
-    fn antigravity_and_aider_label_resets_preserve_identity_and_require_delivery() {
+    fn antigravity_label_resets_preserve_identity_and_require_delivery() {
         for (case, harness, command) in [
             ("antigravity /clear", "antigravity", "/clear"),
             ("antigravity /new", "antigravity", "/new"),
-            ("aider /clear", "aider", "/clear"),
-            ("aider /reset", "aider", "/reset"),
         ] {
             let id = "label-reset-isolated";
             let (state, _dir) = prompted_session_state(id);

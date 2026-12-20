@@ -951,19 +951,18 @@ async fn cleanup_aborted_worktree_add(
         .unwrap_or(true)
 }
 
-fn integration_relative_path(binding: &IntegrationBinding) -> Option<(&'static str, &'static str)> {
+fn integration_relative_path(binding: &IntegrationBinding) -> (&'static str, &'static str) {
     match binding {
-        IntegrationBinding::Claude => Some(("Claude Code", ".claude/settings.local.json")),
-        IntegrationBinding::Codex => Some(("Codex", ".codex/hooks.json")),
+        IntegrationBinding::Claude => ("Claude Code", ".claude/settings.local.json"),
+        IntegrationBinding::Codex => ("Codex", ".codex/hooks.json"),
         IntegrationBinding::Copilot => {
-            Some(("GitHub Copilot CLI", ".github/copilot/settings.local.json"))
+            ("GitHub Copilot CLI", ".github/copilot/settings.local.json")
         }
         IntegrationBinding::OpenCode => {
-            Some(("OpenCode", ".opencode/plugins/orkworks-session-reporter.js"))
+            ("OpenCode", ".opencode/plugins/orkworks-session-reporter.js")
         }
-        IntegrationBinding::Antigravity => Some(("Antigravity CLI", ".agents/hooks.json")),
-        IntegrationBinding::Gemini => Some(("Gemini CLI", ".gemini/settings.json")),
-        IntegrationBinding::Aider => None,
+        IntegrationBinding::Antigravity => ("Antigravity CLI", ".agents/hooks.json"),
+        IntegrationBinding::Gemini => ("Gemini CLI", ".gemini/settings.json"),
     }
 }
 
@@ -1065,9 +1064,7 @@ pub(crate) fn reconcile_worktree_hooks(
     if !enabled_in_parent {
         return Ok(WorktreeHookReconciliation::empty());
     }
-    let Some((tool_name, relative_path)) = integration_relative_path(binding) else {
-        return Ok(WorktreeHookReconciliation::empty());
-    };
+    let (tool_name, relative_path) = integration_relative_path(binding);
 
     let handler = integration_handler(binding);
     let parent_ctx = IntegrationContext {

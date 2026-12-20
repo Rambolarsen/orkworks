@@ -135,7 +135,7 @@ function createHarness(t, tools, responseFactory) {
 
 test("CodingToolUsage renders structured tool sections with icons, grouped unavailable rows, progress bars, and tones", async (t) => {
   const tools = [
-    harness("aider", "Aider"),
+    harness("custom", "Custom"),
     harness("codex", "Codex"),
     harness("opencode", "OpenCode"),
     harness("antigravity", "Antigravity CLI"),
@@ -190,7 +190,7 @@ test("CodingToolUsage renders structured tool sections with icons, grouped unava
   // Tools with usage readings come first (in relative order); unavailable tools group cleanly at the bottom.
   assert.deepEqual(
     toolItems.map((item) => item.key),
-    ["codex", "antigravity", "copilot", "claude-code", "aider", "opencode"],
+    ["codex", "antigravity", "copilot", "claude-code", "custom", "opencode"],
   );
 
   // Every tool renders a HarnessIcon and avoids the amber warning class on neutral metadata.
@@ -245,9 +245,9 @@ test("CodingToolUsage renders structured tool sections with icons, grouped unava
   assert.doesNotMatch(text(byKey["claude-code"]), /claude-code/);
 
   // Unavailable tools render compact single-row unavailable metadata without progressbars.
-  assert.match(text(byKey.aider), /Usage unavailable/);
-  assert.equal(findAll(byKey.aider, (node) => node.props?.role === "progressbar").length, 0);
-  assert.match(byKey.aider.props.className, /settings-tool-usage-tool--unavailable/);
+  assert.match(text(byKey.custom), /Usage unavailable/);
+  assert.equal(findAll(byKey.custom, (node) => node.props?.role === "progressbar").length, 0);
+  assert.match(byKey.custom.props.className, /settings-tool-usage-tool--unavailable/);
 
   // Failure clears stale readings and shows error banner.
   shouldFail = true;
@@ -371,7 +371,7 @@ test("CodingToolUsage formats compact dates with tooltips and handles invalid da
 
 test("CodingToolUsage distinguishes pre-check, in-flight refresh, and failed refresh states", async (t) => {
   const tools = [
-    harness("aider", "Aider"),
+    harness("custom", "Custom"),
     harness("codex", "Codex"),
   ];
   let pendingResolve;
@@ -435,7 +435,7 @@ test("CodingToolUsage distinguishes pre-check, in-flight refresh, and failed ref
   assert.doesNotMatch(loadedList.props.className, /settings-tool-usage-tools--refreshing/);
   assert.deepEqual(
     loadedList.props.children.map((item) => item.key),
-    ["codex", "aider"],
+    ["codex", "custom"],
   );
 
   // 3. Subsequent refresh in flight: preserves dimmed previous readings and sorted order without jumping.
@@ -455,7 +455,7 @@ test("CodingToolUsage distinguishes pre-check, in-flight refresh, and failed ref
   assert.equal(refreshingList.props["aria-busy"], true);
   assert.deepEqual(
     refreshingList.props.children.map((item) => item.key),
-    ["codex", "aider"],
+    ["codex", "custom"],
   );
 
   // 4. Refresh failure: clears stale readings and shows only the error status (no misleading Usage unavailable rows).

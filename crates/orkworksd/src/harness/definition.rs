@@ -64,7 +64,6 @@ pub(crate) enum SessionSignalBinding {
     OpenCode,
     Gemini,
     Copilot,
-    Aider,
     Antigravity,
 }
 
@@ -76,7 +75,6 @@ pub(crate) enum IntegrationBinding {
     OpenCode,
     Gemini,
     Copilot,
-    Aider,
     Antigravity,
 }
 
@@ -1627,14 +1625,12 @@ mod tests {
                 .label_reset_commands,
             ["/clear", "/new"]
         );
-        assert_eq!(
-            resolved
-                .get("aider")
-                .unwrap()
-                .definition
-                .label_reset_commands,
-            ["/clear", "/reset"]
-        );
+        assert!(resolved
+            .get("aider")
+            .unwrap()
+            .definition
+            .label_reset_commands
+            .is_empty());
         assert!(resolved
             .get("generic-shell")
             .unwrap()

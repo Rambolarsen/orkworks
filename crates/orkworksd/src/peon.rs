@@ -1147,7 +1147,7 @@ Available fields:
 - failedTest: the test that failed
 - capacityHints: array of cap/rate-limit related strings found in output
 - confidence: number 0.0 to 1.0 indicating your confidence in this analysis
-- detectedHarness: name of the AI coding harness visible in the terminal (e.g. \"claude-code\", \"opencode\", \"codex\", \"aider\", \"gemini-cli\"), or omit if not detectable
+- detectedHarness: name of the AI coding harness visible in the terminal (e.g. \"claude-code\", \"opencode\", \"codex\", \"copilot\", \"antigravity\"), or omit if not detectable
 - detectedModel: model identifier visible in the terminal output (e.g. \"claude-sonnet-4-5\", \"gpt-4o\"), or omit if not detectable
 - harnessSessionId: the harness's internal session identifier visible in terminal output (e.g. a UUID, session hex string, or ID shown in a \"resume\" or \"continue\" prompt), or omit if not detectable
 - workflowObservations: array of at most five concrete workflow-friction candidates. Each candidate must have kind (one of repetition, obstacle, missing_context, assumption, correction, workaround, verification_gap), description, optional problemArea (a short neutral recurring-problem identity, under eight words; omit task verbs, IDs, PR numbers, timestamps, and transient evidence), evidence (a contiguous verbatim excerpt copied character-for-character from the terminal output above; observations whose evidence does not literally appear in the captured output are discarded as unverifiable), reportedImpact (low, medium, or high), and confidence from 0.0 to 1.0. Only report friction that made the work harder than necessary; never report ordinary progress, terminal redraws, or speculative advice.

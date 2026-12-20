@@ -4175,7 +4175,7 @@ mod tests {
             .begin_attempt(session_id, test_runtime_identity(session_id, 1))
             .expect("diagnostic attempt should start");
         let provider_failure = ProviderFailureContext {
-            provider_id: Some("aider".into()),
+            provider_id: Some("opencode".into()),
             provider_model: Some("sonnet".into()),
         };
 
@@ -4186,7 +4186,7 @@ mod tests {
         let snapshot = state.peon.diagnostics.read().unwrap()[session_id]
             .snapshot
             .clone();
-        assert_eq!(snapshot.provider_id.as_deref(), Some("aider"));
+        assert_eq!(snapshot.provider_id.as_deref(), Some("opencode"));
         assert_eq!(snapshot.provider_model.as_deref(), Some("sonnet"));
     }
 
@@ -5085,7 +5085,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn aider_peon_inference_writes_metadata_and_diagnostics() {
+    async fn shell_peon_inference_writes_metadata_and_diagnostics() {
         let _lease_guard = diagnostic_test_guard();
         let dir = tempfile::tempdir().unwrap();
         let orkworks = dir.path().join(".orkworks");
@@ -5177,8 +5177,8 @@ mod tests {
             let (kill_tx, _) = tokio::sync::watch::channel(false);
             let mut handle = crate::SessionHandle {
                 info: crate::session_types::SessionInfo {
-                    harness: Some("aider".into()),
-                    harness_id: Some("aider".into()),
+                    harness: Some("generic-shell".into()),
+                    harness_id: Some("generic-shell".into()),
                     metadata_source: Some("process".into()),
                     metadata_confidence: Some(1.0),
                     ..test_session_info(
@@ -5223,7 +5223,7 @@ mod tests {
                     label_context_refined: false,
                     workspace: dir.path().display().to_string(),
                     task: "".into(),
-                    harness: "aider".into(),
+                    harness: "generic-shell".into(),
                     model: "".into(),
                     cwd: dir.path().display().to_string(),
                     status: "running".into(),

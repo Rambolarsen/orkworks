@@ -631,15 +631,6 @@ export const BUILTIN_ADAPTER_QUALIFICATION_RECORDS = [
     ),
   },
   {
-    harnessId: 'aider',
-    retired: false,
-    ordinaryManualStartAllowed: true,
-    platformEvidence: unverifiedPlatformMatrix(
-      'raw_pty_immediate',
-      'Ordinary launch has has_initial_editor=false, queues raw `{prompt}\\r` immediately, and has no exact native resume; live native handover receipt, exit observation, and #740 role profile remain unverified.',
-    ),
-  },
-  {
     harnessId: 'generic-shell',
     retired: false,
     ordinaryManualStartAllowed: false,

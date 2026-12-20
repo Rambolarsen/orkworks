@@ -404,6 +404,10 @@ impl HarnessIntegrationApplication {
             .read()
             .expect("harness catalog lock poisoned")
             .get(harness_id)
+            // A retired tool can still own a legacy settings handler (Gemini).
+            .filter(|harness| {
+                !harness.definition.retired || harness.definition.integration.is_some()
+            })
             .cloned()
             .ok_or_else(|| IntegrationApplicationError::UnknownHarness(harness_id.into()))?;
         let detected = crate::harness::detect::resolve_tool_gate(

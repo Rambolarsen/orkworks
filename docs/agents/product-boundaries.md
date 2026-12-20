@@ -14,7 +14,7 @@ OrkWorks is local-first mission control for AI coding sessions. Peons observe
 individual sessions; Taskmaster recommends what should happen next across
 harnesses, models, reviews, capacity, and Git context. OrkWorks observes and
 recommends before it controls: it does not replace Claude Code, Codex,
-OpenCode, Gemini CLI, or Aider.
+OpenCode, GitHub Copilot CLI, or Antigravity CLI.
 
 The MVP does not own Git workflow, worktree management, merging or arbitrary
 task decomposition. The proposed [ordinary-child orchestration extension](../../specs/taskmaster.md#proposed-ordinary-child-orchestration-extension)
