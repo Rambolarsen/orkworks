@@ -157,14 +157,14 @@ impl From<StagingImportError> for ActivationError {
     }
 }
 
-fn is_sha256_hex(value: &str) -> bool {
+pub(super) fn is_sha256_hex(value: &str) -> bool {
     value.len() == 64
         && value
             .bytes()
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn is_canonical_uuid(value: &str) -> bool {
+pub(super) fn is_canonical_uuid(value: &str) -> bool {
     uuid::Uuid::parse_str(value)
         .ok()
         .is_some_and(|parsed| parsed.to_string() == value)
@@ -285,7 +285,10 @@ fn open_regular_read_no_follow(path: &Path) -> io::Result<std::fs::File> {
     }
 }
 
-fn read_regular_bounded_file(path: &Path, max_bytes: u64) -> std::result::Result<Vec<u8>, String> {
+pub(super) fn read_regular_bounded_file(
+    path: &Path,
+    max_bytes: u64,
+) -> std::result::Result<Vec<u8>, String> {
     let file = open_regular_read_no_follow(path).map_err(|err| format!("open failed: {err}"))?;
     let meta = file
         .metadata()
@@ -350,7 +353,7 @@ fn validate_inventory_entries(
     Ok(())
 }
 
-fn validate_retained_import_record(
+pub(super) fn validate_retained_import_record(
     record: &RetainedImportRecord,
     expected_workspace: &str,
 ) -> std::result::Result<(), String> {
@@ -522,7 +525,7 @@ fn compare_external_inventory(
     )
 }
 
-fn verify_lease_and_root(
+pub(super) fn verify_lease_and_root(
     lease: &WorkspaceLease,
     workspace_root: &Path,
 ) -> std::result::Result<WorkspaceIdentity, ActivationError> {
@@ -537,7 +540,7 @@ fn verify_lease_and_root(
     Ok(identity)
 }
 
-fn revalidate_lease_and_root(
+pub(super) fn revalidate_lease_and_root(
     lease: &WorkspaceLease,
     identity: &WorkspaceIdentity,
     workspace_root: &Path,
@@ -554,7 +557,7 @@ fn revalidate_lease_and_root(
     Ok(())
 }
 
-fn write_regular_file_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(super) fn write_regular_file_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
     match probe_no_follow(path) {
         PathPresence::Absent => {}
         PathPresence::Present(meta) => {
@@ -700,7 +703,7 @@ fn verify_import_only_database_and_inventories(
     Ok(retained)
 }
 
-fn remove_if_present_no_follow(path: &Path) -> io::Result<()> {
+pub(super) fn remove_if_present_no_follow(path: &Path) -> io::Result<()> {
     match probe_no_follow(path) {
         PathPresence::Absent => Ok(()),
         PathPresence::Present(_) => std::fs::remove_file(path),

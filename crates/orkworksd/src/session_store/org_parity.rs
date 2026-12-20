@@ -585,6 +585,51 @@ impl SchemaV3ParityStore {
         })
     }
 
+    /// Opens a closed schema-3 store file via SQLite `immutable=1` URI mode so inert backup
+    /// validation never creates `-shm`/`-wal` sidecars or mutates the bundle directory, even
+    /// when the closed database header carries WAL journal mode `(2, 2)`.
+    pub(super) fn open_read_only_immutable(path: &Path, workspace: &str) -> Result<Self> {
+        let raw = path
+            .to_str()
+            .ok_or_else(|| StoreError::Invalid("non-UTF-8 sqlite path".into()))?;
+        let mut encoded = String::with_capacity(raw.len() + 24);
+        encoded.push_str("file:");
+        #[cfg(windows)]
+        let path_str = {
+            let trimmed = raw.strip_prefix(r"\\?\").unwrap_or(raw);
+            let normalized = trimmed.replace('\\', "/");
+            if !normalized.starts_with('/') {
+                encoded.push('/');
+            }
+            normalized
+        };
+        #[cfg(not(windows))]
+        let path_str = raw;
+        for ch in path_str.chars() {
+            match ch {
+                '%' => encoded.push_str("%25"),
+                '?' => encoded.push_str("%3F"),
+                '#' => encoded.push_str("%23"),
+                _ => encoded.push(ch),
+            }
+        }
+        encoded.push_str("?immutable=1");
+        let conn = Connection::open_with_flags(
+            encoded,
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+                | OpenFlags::SQLITE_OPEN_URI
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.pragma_update(None, "query_only", "ON")?;
+        Self::validate_opened_connection(&conn, workspace)?;
+        conn.prepare("SELECT id FROM metadata_search WHERE metadata_search MATCH ?1 LIMIT 1")?;
+        Ok(Self {
+            conn,
+            workspace: workspace.to_owned(),
+            history_cursor_instance: uuid::Uuid::new_v4().to_string(),
+        })
+    }
+
     fn validate_opened_connection(conn: &Connection, workspace: &str) -> Result<()> {
         conn.busy_timeout(Duration::from_millis(100))?;
         let app: i64 = conn.pragma_query_value(None, "application_id", |r| r.get(0))?;
@@ -696,6 +741,19 @@ impl SchemaV3ParityStore {
         drop(stmt);
         tx.commit()?;
         Ok(rows)
+    }
+
+    pub(super) fn total_session_and_deletion_job_counts(&self) -> Result<(usize, usize)> {
+        let _budget = super::queries::ReadBudget::new(&self.conn);
+        let tx = self.conn.unchecked_transaction()?;
+        let total_sessions: i64 =
+            tx.query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))?;
+        let deletion_jobs: i64 =
+            tx.query_row("SELECT COUNT(*) FROM deletion_jobs", [], |r| r.get(0))?;
+        tx.commit()?;
+        let total_sessions = usize::try_from(total_sessions).map_err(|_| StoreError::Corrupt)?;
+        let deletion_jobs = usize::try_from(deletion_jobs).map_err(|_| StoreError::Corrupt)?;
+        Ok((total_sessions, deletion_jobs))
     }
 
     pub(super) fn export_all_organization_rows(&self) -> Result<Vec<OrganizationRecord>> {

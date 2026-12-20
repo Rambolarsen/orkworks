@@ -18,6 +18,7 @@ pub(crate) use internal_inventory::{
 pub(crate) use internal_mutations::InternalMutationResult;
 mod activation;
 mod assessment_sources;
+mod backup;
 mod deletion_recovery;
 mod detail;
 mod org_parity;
