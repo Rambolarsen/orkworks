@@ -190,7 +190,10 @@ mod native {
         let mut sha = Sha256::new();
         io::copy(&mut fs::File::open(&copy)?, &mut sha)?;
         if sha.finalize()[..] != release.digest {
-            return Err(invalid());
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Claude Code fixture digest mismatch",
+            ));
         }
         const RULE: &str = r#"-R=anchor apple generic and identifier "com.anthropic.claude-code" and certificate leaf[subject.OU] = "Q6L2SF6YDW" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate 1[field.1.2.840.113635.100.6.2.6] exists"#;
         let result = run(
@@ -250,7 +253,8 @@ mod native {
             .open(&changed)?
             .write_all(&[0])?;
         assert!(new.current().is_err());
-        assert!(snapshot(prefix).await.is_err());
+        let mismatch = snapshot(prefix).await.err().expect("same-size tampering");
+        assert_eq!(mismatch.to_string(), "Claude Code fixture digest mismatch");
         fs::remove_file(target(NEXT))?;
         fs::copy(target(FIRST), target(NEXT))?;
         assert!(new.current().is_err());
