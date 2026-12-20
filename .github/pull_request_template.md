@@ -15,7 +15,13 @@ Keep real data and private assessments out of the PR. -->
 
 <!-- For each changed surface (e.g. desktop, Rust, or docs), name the smallest
      relevant check you ran and its result; note broader checks separately.
-     If you could not run a relevant check, say why. -->
+     If you could not run a relevant check, say why.
+
+     If verification failed or was interrupted, add a short note from existing
+     logs. Name the original test or step and the scope of the run. Summarize
+     what you diagnosed (or say the cause is unknown) and any corrective action.
+     State what you reran and the final result, or why you did not retry.
+     If only a narrower check passed, keep the broader failure visible. -->
 
 - [ ]
 - [ ]
