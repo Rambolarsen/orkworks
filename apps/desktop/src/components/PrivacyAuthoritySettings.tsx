@@ -530,7 +530,7 @@ export default function PrivacyAuthoritySettings({ taskmasterHistory, settingsRe
     }
   }
   async function refreshTaskmasterPreview() {
-    if (tmPreviewInFlight.current) return;
+    if (inFlight.current || tmPreviewInFlight.current) return;
     tmPreviewInFlight.current = true;
     clearTaskmasterReview();
     const current = ++tmPreviewGeneration.current;
@@ -642,7 +642,7 @@ export default function PrivacyAuthoritySettings({ taskmasterHistory, settingsRe
             ? renderTaskmasterDisclosureFacts(tmPreview.background, tmPreview.workspace)
             : <p>Background automatic analysis is currently disabled for this workspace.</p>}
         </>}
-        <button type="button" disabled={tmPreviewBusy} onClick={() => void refreshTaskmasterPreview()}>{tmPreviewBusy ? "Loading Taskmaster preview…" : "Refresh Taskmaster preview"}</button>
+        <button type="button" disabled={busy || tmPreviewBusy} onClick={() => void refreshTaskmasterPreview()}>{tmPreviewBusy ? "Loading Taskmaster preview…" : "Refresh Taskmaster preview"}</button>
       </fieldset>
     </details>
     {view?.state === "stored" && renderStoredGrantsDetails({ view, busy, onUpdate: (request) => void update(request) })}

@@ -890,3 +890,26 @@ test("revoking grants clears Taskmaster history even if a preview is pending", a
   assert.equal(history.last, null);
   assert.doesNotMatch(text(f.render()), /Previously authorized/);
 });
+
+test("a manual preview cannot restore old history during revocation", async t => {
+  const { createTaskmasterHistory } = await import("../src/privacyAuthority.ts");
+  const history = createTaskmasterHistory(taskmasterPreview.workspace);
+  let finish;
+  const mutation = new Promise(resolve => { finish = resolve; });
+  const f = await fixture(t, stored, false, mutation, {}, {}, {
+    history, preview: {...taskmasterPreview, manualAuthorization:"authorized"},
+  });
+  const refresh = () => nodes(f.render()).find(n => n.type === "button" && text(n) === "Refresh Taskmaster preview");
+  const oldClick = refresh().props.onClick;
+  assert.equal(history.last.manual, "authorized");
+  await f.click("Revoke all stored grants across workspaces");
+  oldClick();
+  await new Promise(setImmediate);
+  assert.equal(history.last, null);
+  assert.equal(refresh().props.disabled, true);
+  assert.equal(f.tmPreviewCalls.length, 1);
+  f.setTmPreview({...taskmasterPreview, manualAuthorization:"missing"});
+  finish();
+  await new Promise(setImmediate);
+  assert.equal(history.last.manual, "missing");
+});
