@@ -924,6 +924,79 @@ mod tests {
         );
     }
 
+    #[cfg(any(unix, windows))]
+    const CLAUDE_CLEAR_CASES: &[(&str, bool)] = &[
+        (
+            r#"{"session_id":"claude-native","hook_event_name":"SessionStart","source":"clear"}"#,
+            true,
+        ),
+        (
+            r#"{"session_id":"claude-native","hook_event_name":"Session\u0000Start","source":"clear"}"#,
+            false,
+        ),
+        (
+            r#"{"session_id":"claude-native","hook_event_name":"SessionStart","source":"cle\u00adar"}"#,
+            false,
+        ),
+        (r#"{"session_id":"claude-native","source":"clear"}"#, false),
+        (
+            r#"{"session_id":"claude-native","hook_event_name":"Notification","source":"clear"}"#,
+            false,
+        ),
+        (
+            r#"{"session_id":"claude-native","hook_event_name":"SessionStart","source":"clear","agent_id":"child"}"#,
+            false,
+        ),
+        (
+            r#"{"session_id":"claude-native","hook_event_name":"SessionStart","source":"clear","agent_type":null}"#,
+            false,
+        ),
+        (
+            r#"{"session_id":"claude-native","hook_event_name":"SessionStart","source":"clear","reason":null}"#,
+            false,
+        ),
+        (
+            r#"{"session_id":"claude-native","hook_event_name":"SessionStart","source":["clear"]}"#,
+            false,
+        ),
+        (
+            r#"{"session_id":"claude-native","hook_event_name":"SessionStart","source":"resume"}"#,
+            false,
+        ),
+    ];
+
+    #[cfg(unix)]
+    #[test]
+    fn report_harness_event_claude_clear_requires_matching_root_payload() {
+        for &(payload, expected) in CLAUDE_CLEAR_CASES {
+            let trace = run_report_harness_event_sh_trace_with_args(
+                "orkworks:harness-integration:v2:claude-code",
+                payload,
+                &["--event", "SessionStart"],
+            );
+            let calls: Vec<_> = trace
+                .lines()
+                .filter(|line| line.starts_with("curl "))
+                .collect();
+            assert_eq!(calls.len(), 1, "{payload}");
+            let call = calls[0];
+            assert!(
+                call.contains("/harness-session")
+                    && call.contains(r#""harnessSessionId":"claude-native""#)
+            );
+            assert_eq!(
+                call.contains(r#""sessionStartSource":"clear""#),
+                expected,
+                "{payload}"
+            );
+            assert_eq!(
+                call.contains(r#""sessionStartEvent":"SessionStart""#),
+                expected,
+                "{payload}"
+            );
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn report_harness_event_posts_claude_prompt_only_after_registration_succeeds() {
@@ -1570,18 +1643,23 @@ function Invoke-RestMethod {
         )
         .unwrap();
 
-        for (marker, event, payload) in [
-            (
-                "orkworks:harness-integration:v2:claude-code",
-                "SessionStart",
-                br#"{"session_id":"claude-native","source":["clear"]}"#.as_slice(),
-            ),
-            (
+        let cases = CLAUDE_CLEAR_CASES
+            .iter()
+            .map(|&(payload, expected)| {
+                (
+                    "orkworks:harness-integration:v2:claude-code",
+                    "SessionStart",
+                    payload,
+                    expected,
+                )
+            })
+            .chain([(
                 "orkworks:harness-integration:v2:copilot",
                 "sessionStart",
-                br#"{"sessionId":"copilot-native","source":["new"]}"#.as_slice(),
-            ),
-        ] {
+                r#"{"sessionId":"copilot-native","source":["new"]}"#,
+                false,
+            )]);
+        for (marker, event, payload, expected) in cases {
             let mut child = Command::new("powershell.exe")
                 .args([
                     "-NoProfile",
@@ -1602,24 +1680,29 @@ function Invoke-RestMethod {
                 .stdin(Stdio::piped())
                 .spawn()
                 .expect("spawn PowerShell hook reporter");
-            child.stdin.take().unwrap().write_all(payload).unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(payload.as_bytes())
+                .unwrap();
             let output = child.wait_with_output().unwrap();
             assert!(output.status.success(), "{output:?}");
-        }
-
-        let requests = std::fs::read_to_string(capture).unwrap();
-        let bodies = requests
-            .lines()
-            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-            .collect::<Vec<_>>();
-        assert_eq!(
-            bodies.len(),
-            2,
-            "a malformed lifecycle source can report identity but cannot claim a reset or send prompt attention"
-        );
-        for body in bodies {
-            assert!(body.get("sessionStartSource").is_none(), "{body}");
-            assert!(body.get("sessionStartEvent").is_none(), "{body}");
+            let requests = std::fs::read_to_string(&capture).unwrap();
+            assert_eq!(requests.lines().count(), 1, "{payload}");
+            let body: serde_json::Value = serde_json::from_str(&requests).unwrap();
+            assert!(body.get("harnessSessionId").is_some());
+            assert_eq!(
+                body.get("sessionStartSource"),
+                expected.then_some(&serde_json::json!("clear")),
+                "{payload}"
+            );
+            assert_eq!(
+                body.get("sessionStartEvent"),
+                expected.then_some(&serde_json::json!("SessionStart")),
+                "{payload}"
+            );
+            std::fs::remove_file(&capture).unwrap();
         }
     }
 
