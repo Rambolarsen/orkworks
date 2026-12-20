@@ -138,6 +138,34 @@ detect_changed_surfaces() {
 
   while IFS= read -r file; do
     case "$file" in
+      # Shared inputs from .github/ci-paths.yml must precede broad directory rules.
+      apps/desktop/src/startupDiagnostics.ts| \
+      apps/desktop/resources/knowledge/*| \
+      apps/desktop/tests/fixtures/*| \
+      apps/desktop/electron/knowledge*.ts| \
+      apps/desktop/electron/strictJson.ts| \
+      apps/desktop/electron/taskmasterSettings.ts| \
+      apps/desktop/electron/settingsMemory.ts| \
+      apps/desktop/electron/privacyAuthority.ts| \
+      apps/desktop/electron/sidecarClient.ts| \
+      apps/desktop/electron/peonSelectionTransaction.ts| \
+      apps/desktop/electron/providerTypes.ts| \
+      apps/desktop/electron/appearance.ts| \
+      apps/desktop/tests/knowledge*.ts| \
+      apps/desktop/tests/taskmasterSettings.test.ts| \
+      apps/desktop/package.json| \
+      apps/desktop/pnpm-lock.yaml| \
+      apps/desktop/pnpm-workspace.yaml| \
+      apps/desktop/.npmrc| \
+      apps/desktop/scripts/setup-electron.mjs| \
+      crates/orkworksd/resources/*)
+        run_rust=1
+        run_desktop=1
+        ;;
+      docs/user/taskmaster.md)
+        run_docs=1
+        run_desktop=1
+        ;;
       crates/*)
         run_rust=1
         ;;

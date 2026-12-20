@@ -229,6 +229,44 @@ test('--changed selects only matching surfaces in a git checkout', t => {
   assert.doesNotMatch(docsAndDesktop.stdout, /Rust build/);
 });
 
+test('--changed includes shared inputs from the hosted CI filters', t => {
+  const f = fixture(t);
+  const git = (...args) => spawnSync('git', ['-C', f.root, ...args], { encoding: 'utf8' });
+  assert.equal(git('init', '-q', '-b', 'main').status, 0);
+  assert.equal(git('add', '-A').status, 0);
+  assert.equal(git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'init').status, 0);
+
+  const check = (path, expected) => {
+    const target = join(f.root, path);
+    const original = existsSync(target) ? readFileSync(target) : null;
+    f.write(path, 'changed\n');
+    const result = f.result('--changed', '--dry-run');
+    if (original) f.write(path, original);
+    else rmSync(target);
+    assert.equal(result.status, 0, path + result.stderr);
+    const builds = ['Rust', 'Desktop', 'Docs'].filter(name => result.stdout.includes(name + ' build'));
+    assert.deepEqual(builds, expected, path);
+  };
+  check('apps/desktop/src/demo.ts', ['Desktop']);
+  check('crates/orkworksd/src/demo.rs', ['Rust']);
+
+  // Read the simple path lists directly so dry-run fixtures need no installed YAML package.
+  const ci = readFileSync(join(scripts, '../.github/ci-paths.yml'), 'utf8');
+  const shared = (surface, prefix) => {
+    const section = ci.split(new RegExp('^' + surface + ':\\s*$', 'm'))[1].split(/^\w/m)[0];
+    const paths = section.split('\n').filter(line => line.includes(prefix));
+    assert.ok(paths.length, surface + ' inputs under ' + prefix);
+    for (const line of paths) {
+      const [, pattern] = line.match(/^\s*- ['"]?([^'"\s]+)['"]?\s*$/);
+      const path = pattern.replace('**', 'nested/input.json').replace('*', 'Example');
+      check(path, prefix === 'docs/' ? ['Desktop', 'Docs'] : ['Rust', 'Desktop']);
+    }
+  };
+  shared('rust', 'apps/desktop/');
+  shared('desktop', 'crates/');
+  shared('desktop', 'docs/');
+});
+
 test('--changed on detached HEAD falls back to all surfaces unless --base supplies the full diff', t => {
   const f = fixture(t);
   const git = (...args) => spawnSync('git', ['-C', f.root, ...args], { encoding: 'utf8' });
