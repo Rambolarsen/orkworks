@@ -66,6 +66,51 @@ function validateSupersededBy(root, path, metadata, files, report) {
 
 // Repository authoring profile for OKF 0.3, not a general-purpose OKF consumer.
 // Only tooling/dependency directories are excluded; new documentation is checked.
+// These two decisions were published with the same number. Preserve both URLs.
+const published0102 = new Set([
+  '0102-branch-document-association.md',
+  '0102-terminal-projection-input-fence.md',
+])
+
+function validateAdrIndexes(directory, files, report) {
+  const records = new Set()
+  const numbers = new Map()
+  for (const path of files.keys()) {
+    if (dirname(path) !== directory) continue
+    const name = basename(path)
+    if (['README.md', 'index.md', 'template.md'].includes(name)) continue
+    const id = /^(\d{4})-.+\.md$/.exec(name)?.[1]
+    if (!id) {
+      report(path, 'expected an ADR filename like 0001-decision.md')
+      continue
+    }
+    records.add(name)
+    const previous = numbers.get(id)
+    if (previous && !(published0102.has(previous) && published0102.has(name))) {
+      report(directory, `duplicate ADR ${id}: ${previous} and ${name}. Renumber the incoming decision and update both indexes and references.`)
+    } else {
+      numbers.set(id, name)
+    }
+  }
+
+  for (const index of ['README.md', 'index.md']) {
+    const path = join(directory, index)
+    const listed = new Set()
+    // Only the leading link identifies the record. Status cells may cite other ADRs.
+    const primary = /^[ \t]*[-*|][ \t]+\[([^\]\n]+)\]\((?:\.\/)?(\d{4}-[^)\s#]+\.md)(?:#[^)]*)?\)/gm
+    for (const [, label, name] of (files.get(path) ?? '').matchAll(primary)) {
+      const id = /^(?:ADR )?(\d{4})\b/.exec(label)?.[1]
+      if (id && id !== name.slice(0, 4)) report(path, `ADR label ${id} disagrees with ${name}`)
+      if (!records.has(name)) report(path, `unknown ADR: ${name}`)
+      if (listed.has(name)) report(path, `duplicate ADR entry: ${name}`)
+      listed.add(name)
+    }
+    for (const name of records) {
+      if (!listed.has(name)) report(path, `missing ADR entry: ${name}`)
+    }
+  }
+}
+
 export function validateBundle(bundleRoot) {
   const root = resolve(bundleRoot)
   const errors = []
@@ -90,6 +135,7 @@ export function validateBundle(bundleRoot) {
   }
   walk(root)
   directories.add(root)
+  validateAdrIndexes(join(root, 'adr'), files, report)
 
   for (const [path, text] of files) {
     const name = basename(path)

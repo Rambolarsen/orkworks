@@ -687,6 +687,29 @@ reference when that reference gains the explanation. New ADRs belong in the
 ADR index and relevant concept, without a mandatory root-guide bullet.
 Specifications define what to build; ADRs record why.
 
+### Resolve an ADR number collision
+
+Choose the next four-digit number from the latest base branch. Check open
+PRs for competing additions. The number is provisional until merge.
+
+1. Integrate the latest base. Keep the published filename and number. If
+   two incoming decisions share a number, coordinate which one will move.
+2. Use `git mv` to give the incoming file the next free number. Update its
+   title and metadata where numbered, both [ADR indexes](../adr/index.md)
+   (`docs/adr/README.md` and `docs/adr/index.md`), and all references to that
+   decision in the same commit. Search for the old filename and number,
+   including supersession links. Review each match to preserve references
+   to the decision that kept its number.
+3. Run `pnpm --dir docs docs:check` on the integrated tree. The docs check
+   compares numbered filenames with primary links in both indexes. Confirm
+   that links outside the indexes still reach the intended records. Repeat
+   if the base changes before merge.
+
+Two published decisions already share 0102. Cite
+[branch document association](../adr/0102-branch-document-association.md)
+or [terminal input fencing](../adr/0102-terminal-projection-input-fence.md)
+by its full link. Only those two filenames may share that identifier.
+
 ### ADR change sequence
 
 Use this sequence when a change touches an existing ADR, especially when a
