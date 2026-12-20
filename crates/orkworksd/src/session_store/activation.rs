@@ -541,6 +541,19 @@ fn write_regular_file_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
                     "temporary target is not a regular non-symlink file",
                 ));
             }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if meta.nlink() > 1 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "temporary target has multiple hard links",
+                    ));
+                }
+            }
+            // Unlink any pre-existing regular temp file and create a fresh inode exclusively
+            // so a pre-existing hardlink target can never be truncated or overwritten.
+            std::fs::remove_file(path)?;
         }
         PathPresence::Error(err) => return Err(err),
     }
@@ -549,8 +562,7 @@ fn write_regular_file_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         let f = std::fs::OpenOptions::new()
             .write(true)
-            .create(true)
-            .truncate(true)
+            .create_new(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(path)?;
         if !f.metadata()?.is_file() {
@@ -569,8 +581,7 @@ fn write_regular_file_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
         };
         let f = std::fs::OpenOptions::new()
             .write(true)
-            .create(true)
-            .truncate(true)
+            .create_new(true)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)?;
         let meta = f.metadata()?;
@@ -585,12 +596,92 @@ fn write_regular_file_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
     #[cfg(not(any(unix, windows)))]
     let mut file = std::fs::OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
+        .create_new(true)
         .open(path)?;
     file.write_all(bytes)?;
     file.sync_all()?;
     Ok(())
+}
+
+fn verify_inventories_clean(
+    workspace_root: &Path,
+    manifest: &StagingImportManifest,
+) -> std::result::Result<(), ActivationError> {
+    let source_drift = compare_legacy_sources(workspace_root, &manifest.source_files)
+        .map_err(ActivationError::InvalidMarker)?;
+    let external_drift = compare_external_inventory(workspace_root, &manifest.external_files)
+        .map_err(ActivationError::InvalidMarker)?;
+    if !source_drift.is_clean() || !external_drift.is_clean() {
+        let mut changed_paths = source_drift.changed_or_added_paths;
+        changed_paths.extend(source_drift.missing_paths);
+        changed_paths.extend(external_drift.changed_or_added_paths);
+        changed_paths.extend(external_drift.missing_paths);
+        changed_paths.sort();
+        return Err(ActivationError::SourceDrift { changed_paths });
+    }
+    Ok(())
+}
+
+fn verify_import_only_database_and_inventories(
+    workspace_root: &Path,
+    expected_workspace: &str,
+    db_path: &Path,
+) -> std::result::Result<RetainedImportRecord, String> {
+    let retained = read_retained_import_record(workspace_root, expected_workspace)
+        .map_err(|reason| format!("missing or invalid retained import manifest: {reason}"))?;
+
+    precheck_schema_v3_sqlite_file(db_path)?;
+    let (actual_change_counter, actual_db_bytes, actual_db_sha256) =
+        fingerprint_sqlite_file(db_path)?;
+    if actual_change_counter != retained.initial_sqlite_change_counter
+        || actual_db_bytes != retained.initial_database_bytes
+        || actual_db_sha256 != retained.initial_database_sha256
+    {
+        return Err(format!(
+            "post-cutover or unexpected SQL writes detected (change_counter {} != {}, bytes {} != {}); same-version backup recovery required",
+            actual_change_counter,
+            retained.initial_sqlite_change_counter,
+            actual_db_bytes,
+            retained.initial_database_bytes
+        ));
+    }
+
+    let header = SchemaV3ParityStore::open_read_only(db_path, expected_workspace)
+        .and_then(|s| s.header_snapshot())
+        .map_err(|err| format!("database failed read-only inspection: {err:?}"))?;
+
+    if header.schema_version != ORDINARY_ORG_PARITY_SCHEMA_VERSION
+        || header.workspace != expected_workspace
+        || header.epoch != retained.manifest.epoch
+        || header.import_digest.as_deref() != Some(retained.manifest.import_digest.as_str())
+    {
+        return Err("database header does not match retained import manifest".into());
+    }
+    if header.generation != retained.initial_generation {
+        return Err(format!(
+            "post-cutover or unexpected SQL writes detected (generation {} != import generation {}); same-version backup recovery required",
+            header.generation, retained.initial_generation
+        ));
+    }
+
+    let source_drift = compare_legacy_sources(workspace_root, &retained.manifest.source_files)?;
+    if !source_drift.is_clean() {
+        return Err(format!(
+            "legacy sources changed since import (changed/added={:?}, missing={:?})",
+            source_drift.changed_or_added_paths, source_drift.missing_paths
+        ));
+    }
+
+    let external_drift =
+        compare_external_inventory(workspace_root, &retained.manifest.external_files)?;
+    if !external_drift.is_clean() {
+        return Err(format!(
+            "external payloads changed since import (changed/added={:?}, missing={:?})",
+            external_drift.changed_or_added_paths, external_drift.missing_paths
+        ));
+    }
+
+    Ok(retained)
 }
 
 fn remove_if_present_no_follow(path: &Path) -> io::Result<()> {
@@ -901,24 +992,21 @@ where
     identity.revalidate().map_err(|err| {
         ActivationError::LeaseMismatch(format!("workspace identity changed before publish: {err}"))
     })?;
-    let source_drift = compare_legacy_sources(workspace_root, &manifest.source_files)
-        .map_err(ActivationError::InvalidMarker)?;
-    let external_drift = compare_external_inventory(workspace_root, &manifest.external_files)
-        .map_err(ActivationError::InvalidMarker)?;
-    if !source_drift.is_clean() || !external_drift.is_clean() {
-        let mut changed_paths = source_drift.changed_or_added_paths;
-        changed_paths.extend(source_drift.missing_paths);
-        changed_paths.extend(external_drift.changed_or_added_paths);
-        changed_paths.extend(external_drift.missing_paths);
-        changed_paths.sort();
-        return Err(ActivationError::SourceDrift { changed_paths });
-    }
+    verify_inventories_clean(workspace_root, &manifest)?;
 
     let final_db = store_dir.join(FINAL_DATABASE_FILE);
     durable_file::replace(&staging_db, &final_db)?;
     durable_file::sync_directory(&store_dir)?;
 
     on_boundary(PublishBoundary::AfterPublishDatabaseBeforeMarker)?;
+
+    // Revalidate workspace identity and both inventories again immediately before admitting format.json.
+    identity.revalidate().map_err(|err| {
+        ActivationError::LeaseMismatch(format!(
+            "workspace identity changed before marker publish: {err}"
+        ))
+    })?;
+    verify_inventories_clean(workspace_root, &manifest)?;
 
     let marker = FormatActivationMarker {
         format_version: FORMAT_VERSION_SQLITE,
@@ -1016,7 +1104,10 @@ pub(crate) fn assess_maintenance_recovery(
         Err(reason) => return MaintenanceRecoveryAssessment::RequiresBackupRestore { reason },
     };
 
-    // Case 1: v1.sqlite was never published — only owned staging files exist (and no format.json.tmp).
+    // Case 1: v1.sqlite was never published — only verified owned staging (staging.sqlite +
+    // import-manifest.json matching retained fingerprints and unchanged inventories, with no
+    // format.json.tmp) may be classified as discardable; missing/tampered manifests, mutated
+    // staging databases, or inventory drift fail closed to RequiresBackupRestore.
     if !entries.contains(FINAL_DATABASE_FILE) {
         if marker_tmp_present {
             return MaintenanceRecoveryAssessment::RequiresBackupRestore {
@@ -1024,23 +1115,34 @@ pub(crate) fn assess_maintenance_recovery(
             };
         }
         for name in &entries {
-            if name != STAGING_DATABASE_FILE
-                && name != IMPORT_MANIFEST_FILE
-                && name != IMPORT_MANIFEST_TMP_FILE
-            {
+            if name != STAGING_DATABASE_FILE && name != IMPORT_MANIFEST_FILE {
                 return MaintenanceRecoveryAssessment::RequiresBackupRestore {
                     reason: format!("unexpected file in session-store before DB publish: {name}"),
                 };
             }
         }
-        return MaintenanceRecoveryAssessment::DiscardableOwnedStaging {
-            reason: "owned staging files present before v1.sqlite publication".into(),
+        if !entries.contains(STAGING_DATABASE_FILE) || !entries.contains(IMPORT_MANIFEST_FILE) {
+            return MaintenanceRecoveryAssessment::RequiresBackupRestore {
+                reason: "incomplete pre-publish staging set; missing staging.sqlite or import-manifest.json".into(),
+            };
+        }
+        let staging_db = store_dir.join(STAGING_DATABASE_FILE);
+        return match verify_import_only_database_and_inventories(
+            workspace_root,
+            expected_workspace,
+            &staging_db,
+        ) {
+            Ok(_) => MaintenanceRecoveryAssessment::DiscardableOwnedStaging {
+                reason: "verified import-only staging files present before v1.sqlite publication"
+                    .into(),
+            },
+            Err(reason) => MaintenanceRecoveryAssessment::RequiresBackupRestore { reason },
         };
     }
 
     // Case 2: v1.sqlite exists without format.json. Only an import-only DB with unchanged
-    // sources, exact SQLite change counter/hash/generation, and matching retained manifest may
-    // complete activation or discard staging. Coexisting staging.sqlite is ambiguous.
+    // sources/external payloads, exact SQLite change counter/hash/generation, and matching
+    // retained manifest may be explicitly recovered or discarded. Coexisting staging.sqlite is ambiguous.
     for name in &entries {
         if name != FINAL_DATABASE_FILE && name != IMPORT_MANIFEST_FILE {
             return MaintenanceRecoveryAssessment::RequiresBackupRestore {
@@ -1049,98 +1151,18 @@ pub(crate) fn assess_maintenance_recovery(
         }
     }
 
-    let retained = match read_retained_import_record(workspace_root, expected_workspace) {
-        Ok(r) => r,
-        Err(reason) => {
-            return MaintenanceRecoveryAssessment::RequiresBackupRestore {
-                reason: format!("missing or invalid retained import manifest: {reason}"),
-            };
-        }
-    };
-
     let final_db = store_dir.join(FINAL_DATABASE_FILE);
-    if let Err(reason) = precheck_schema_v3_sqlite_file(&final_db) {
-        return MaintenanceRecoveryAssessment::RequiresBackupRestore { reason };
-    }
-    let (actual_change_counter, actual_db_bytes, actual_db_sha256) =
-        match fingerprint_sqlite_file(&final_db) {
-            Ok(fp) => fp,
-            Err(reason) => return MaintenanceRecoveryAssessment::RequiresBackupRestore { reason },
-        };
-    if actual_change_counter != retained.initial_sqlite_change_counter
-        || actual_db_bytes != retained.initial_database_bytes
-        || actual_db_sha256 != retained.initial_database_sha256
+    match verify_import_only_database_and_inventories(workspace_root, expected_workspace, &final_db)
     {
-        return MaintenanceRecoveryAssessment::RequiresBackupRestore {
-            reason: format!(
-                "post-cutover SQL writes detected (change_counter {} != {}, bytes {} != {}); same-version backup recovery required",
-                actual_change_counter,
-                retained.initial_sqlite_change_counter,
-                actual_db_bytes,
-                retained.initial_database_bytes
-            ),
-        };
+        Ok(retained) => MaintenanceRecoveryAssessment::ImportOnlyRecoverable { retained },
+        Err(reason) => MaintenanceRecoveryAssessment::RequiresBackupRestore { reason },
     }
-    let header = match SchemaV3ParityStore::open_read_only(&final_db, expected_workspace)
-        .and_then(|s| s.header_snapshot())
-    {
-        Ok(h) => h,
-        Err(err) => {
-            return MaintenanceRecoveryAssessment::RequiresBackupRestore {
-                reason: format!("v1.sqlite failed read-only inspection: {err:?}"),
-            };
-        }
-    };
-
-    if header.schema_version != ORDINARY_ORG_PARITY_SCHEMA_VERSION
-        || header.workspace != expected_workspace
-        || header.epoch != retained.manifest.epoch
-        || header.import_digest.as_deref() != Some(retained.manifest.import_digest.as_str())
-    {
-        return MaintenanceRecoveryAssessment::RequiresBackupRestore {
-            reason: "v1.sqlite header does not match retained import manifest".into(),
-        };
-    }
-    if header.generation != retained.initial_generation {
-        return MaintenanceRecoveryAssessment::RequiresBackupRestore {
-            reason: format!(
-                "post-cutover SQL writes detected (generation {} != import generation {}); same-version backup recovery required",
-                header.generation, retained.initial_generation
-            ),
-        };
-    }
-
-    let source_drift = match compare_legacy_sources(workspace_root, &retained.manifest.source_files)
-    {
-        Ok(diag) => diag,
-        Err(reason) => return MaintenanceRecoveryAssessment::RequiresBackupRestore { reason },
-    };
-    if !source_drift.is_clean() {
-        return MaintenanceRecoveryAssessment::RequiresBackupRestore {
-            reason: format!(
-                "legacy sources changed since import (changed/added={:?}, missing={:?})",
-                source_drift.changed_or_added_paths, source_drift.missing_paths
-            ),
-        };
-    }
-
-    let external_drift =
-        match compare_external_inventory(workspace_root, &retained.manifest.external_files) {
-            Ok(diag) => diag,
-            Err(reason) => return MaintenanceRecoveryAssessment::RequiresBackupRestore { reason },
-        };
-    if !external_drift.is_clean() {
-        return MaintenanceRecoveryAssessment::RequiresBackupRestore {
-            reason: format!(
-                "external payloads changed since import (changed/added={:?}, missing={:?})",
-                external_drift.changed_or_added_paths, external_drift.missing_paths
-            ),
-        };
-    }
-
-    MaintenanceRecoveryAssessment::ImportOnlyRecoverable { retained }
 }
 
+/// Explicit, lease-held maintenance primitive (2026-11-01 storage design step 5) that completes
+/// activation only for a verified import-only `v1.sqlite` with unchanged sources and external
+/// payloads. Never invoked automatically by `inspect_workspace_storage_format`; future production
+/// or additive-adoption recovery owners (2026-11-07 restore-first profile) decide admission.
 pub(crate) fn complete_interrupted_activation(
     lease: &WorkspaceLease,
     workspace_root: &Path,
@@ -1189,6 +1211,10 @@ pub(crate) fn complete_interrupted_activation(
     }
 }
 
+/// Explicit, lease-held maintenance primitive (2026-11-01 storage design step 5) that removes
+/// owned staging files only when the workspace is verified import-only with unchanged sources
+/// and external payloads. Never invoked automatically on startup; future production or
+/// additive-adoption recovery owners (2026-11-07 restore-first profile) decide admission.
 pub(crate) fn discard_owned_staging(
     lease: &WorkspaceLease,
     workspace_root: &Path,
@@ -2138,5 +2164,167 @@ mod tests {
                 .expect_err("FIFO must be rejected by nonblocking descriptor validation");
             assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         }));
+    }
+
+    #[test]
+    fn write_regular_file_synced_does_not_overwrite_preexisting_hardlink_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let target = root.join("external-target.txt");
+        let tmp_path = root.join(ACTIVATION_MARKER_TMP_FILE);
+        std::fs::write(&target, b"important-unrelated-data").unwrap();
+        std::fs::hard_link(&target, &tmp_path).unwrap();
+
+        let res = write_regular_file_synced(&tmp_path, b"replacement-bytes");
+        #[cfg(unix)]
+        {
+            let err = res.expect_err("Unix hardlinked temp path must be rejected");
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = res;
+        }
+        assert_eq!(
+            std::fs::read(&target).unwrap(),
+            b"important-unrelated-data",
+            "unrelated hardlink target inode must never be modified"
+        );
+    }
+
+    #[test]
+    fn drift_between_database_publish_and_marker_aborts_before_publishing_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        populate_legacy_workspace(root);
+        let lease = WorkspaceLease::acquire(root).unwrap();
+        let root_owned = root.to_path_buf();
+
+        let err = publish_staged_activation_with_faults(
+            &lease,
+            root,
+            WORKSPACE,
+            ACTIVATED_AT,
+            move |b| {
+                if b == PublishBoundary::AfterPublishDatabaseBeforeMarker {
+                    std::fs::write(
+                        root_owned.join("events/s1.ndjson"),
+                        b"{\"kind\":\"drifted-after-db-publish\"}\n",
+                    )
+                    .unwrap();
+                }
+                Ok(())
+            },
+        );
+        assert!(
+            matches!(err, Err(ActivationError::SourceDrift { .. })),
+            "expected SourceDrift when external payload changes before marker publish, got {err:?}"
+        );
+        assert!(
+            !root.join(ACTIVATION_MARKER_FILE).exists(),
+            "format.json must not be published after post-DB-rename drift"
+        );
+        assert!(matches!(
+            inspect_workspace_storage_format(root, WORKSPACE),
+            WorkspaceStorageInspection::BlockedNeedsMaintenance {
+                kind: MaintenanceBlockKind::MissingActivationMarker,
+                ..
+            }
+        ));
+        assert!(matches!(
+            assess_maintenance_recovery(root, WORKSPACE),
+            MaintenanceRecoveryAssessment::RequiresBackupRestore { .. }
+        ));
+    }
+
+    #[test]
+    fn pre_publish_staging_requires_verified_manifest_database_and_clean_inventories_to_discard() {
+        // Case A: staging.sqlite without import-manifest.json must NOT be treated as discardable.
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            populate_legacy_workspace(root);
+            let store_dir = root.join(SESSION_STORE_DIR);
+            std::fs::create_dir_all(&store_dir).unwrap();
+            let staging_db = store_dir.join(STAGING_DATABASE_FILE);
+            std::fs::write(&staging_db, b"unverified-foreign-data").unwrap();
+            let lease = WorkspaceLease::acquire(root).unwrap();
+
+            assert!(matches!(
+                assess_maintenance_recovery(root, WORKSPACE),
+                MaintenanceRecoveryAssessment::RequiresBackupRestore { .. }
+            ));
+            assert!(matches!(
+                discard_owned_staging(&lease, root, WORKSPACE),
+                Err(ActivationError::RequiresBackupRestore(_))
+            ));
+            assert!(staging_db.exists());
+        }
+
+        // Case B: verified pre-publish staging whose legacy source drifts before discard must fail closed.
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            populate_legacy_workspace(root);
+            let lease = WorkspaceLease::acquire(root).unwrap();
+            let _ =
+                publish_staged_activation_with_faults(&lease, root, WORKSPACE, ACTIVATED_AT, |b| {
+                    if b == PublishBoundary::BeforePublishDatabase {
+                        Err(ActivationError::FaultInjected(b))
+                    } else {
+                        Ok(())
+                    }
+                });
+            std::fs::write(
+                root.join("sessions/s1.json"),
+                sample_session_json("s1", "Drifted before discard"),
+            )
+            .unwrap();
+            assert!(matches!(
+                assess_maintenance_recovery(root, WORKSPACE),
+                MaintenanceRecoveryAssessment::RequiresBackupRestore { .. }
+            ));
+            assert!(matches!(
+                discard_owned_staging(&lease, root, WORKSPACE),
+                Err(ActivationError::RequiresBackupRestore(_))
+            ));
+            assert!(root
+                .join(SESSION_STORE_DIR)
+                .join(STAGING_DATABASE_FILE)
+                .exists());
+        }
+
+        // Case C: verified pre-publish staging whose staging.sqlite is mutated must fail closed.
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            populate_legacy_workspace(root);
+            let lease = WorkspaceLease::acquire(root).unwrap();
+            let _ =
+                publish_staged_activation_with_faults(&lease, root, WORKSPACE, ACTIVATED_AT, |b| {
+                    if b == PublishBoundary::BeforePublishDatabase {
+                        Err(ActivationError::FaultInjected(b))
+                    } else {
+                        Ok(())
+                    }
+                });
+            let staging_db = root.join(SESSION_STORE_DIR).join(STAGING_DATABASE_FILE);
+            {
+                let conn = Connection::open(&staging_db).unwrap();
+                conn.execute(
+                    "UPDATE sessions SET summary='mutated staging' WHERE id='s1'",
+                    [],
+                )
+                .unwrap();
+            }
+            assert!(matches!(
+                assess_maintenance_recovery(root, WORKSPACE),
+                MaintenanceRecoveryAssessment::RequiresBackupRestore { .. }
+            ));
+            assert!(matches!(
+                discard_owned_staging(&lease, root, WORKSPACE),
+                Err(ActivationError::RequiresBackupRestore(_))
+            ));
+        }
     }
 }
