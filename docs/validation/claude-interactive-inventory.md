@@ -77,19 +77,33 @@ Run the offline checks with the same prerequisites as above.
 cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd runtime::claude_clear::
 ```
 
-The test-only transition takes authenticated, already classified clear events
-as a precondition. Synthetic process identity and monotonic time exercise
-prior binding, epoch changes, ID reuse, inventory mismatch and timeout.
-A temporary metadata store exercises write failures and reopen after
-retirement. The offline transition checks the saved ID and disables latest
-fallback in the same transaction that retires it. A failed retirement can leave the old ID readable on disk.
-A successful retirement followed by a failed replacement leaves no exact ID.
+The offline experiment assumes authenticated delivery and exclusive ownership
+outside typed resets. It checks synthetic [Claude hook payloads](https://code.claude.com/docs/en/hooks#sessionend)
+for SessionEnd with reason clear and SessionStart with source clear. The
+test injects process identity and time. It cannot establish installed event
+ordering, root ownership or authenticity.
 
-**Activation remains blocked.** Reopening a store does not simulate power
-loss or prove a durable fence across restart. Before connecting this path,
-qualify crash recovery after failed retirement, typed reservation exclusion,
-prompt tuple clearing, managed hook authentication and ordering. Capture
-redacted end and start fields for typed, autocomplete, nested and repeated
-clears on disposable fresh and resumed sessions. Independently validate
-the root handle and OS start time before and after the bounded probe.
-No installed hook, live session or published status changes in this step.
+### Recovery experiment
+
+With a verified live binding, persist unavailable resume state and disable
+latest fallback **before** admitting native clears. If preparation fails,
+the experiment cannot accept a clear. The end must match the prepared ID,
+generation and epoch. A failed retirement can leave the original ID on disk.
+Both the chooser and launch validator must reject it after orphan recovery.
+A verified replacement can restore exact resume.
+
+The Rust test starts a disposable copy of its own test binary and exits
+during retirement before file sync and, on Unix, after replacement before
+directory sync. The parent reopens the record, applies orphan recovery and
+checks automatic and explicit resume. These are process exits on a live
+filesystem. They do not simulate power loss.
+
+**Activation remains blocked.** The experiment can disable resume after a
+crash even when no clear occurred. Before rollout, decide how to preserve
+ordinary resume, fence other metadata writers and cover repeated clears.
+Qualify typed reservation exclusion, prompt tuple clearing, managed hook
+authentication and ordering. Capture redacted end and start fields for
+typed, autocomplete, nested and repeated clears on disposable fresh and
+resumed sessions. Independently validate the root handle and OS start time
+before and after the bounded probe. No installed hooks or live sessions
+change in this experiment.
