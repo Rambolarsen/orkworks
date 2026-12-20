@@ -666,6 +666,12 @@ without letting a different tool inherit access to workspace content.
    even if the next attempt could accept the new target. Cover Peon title,
    output, ending scan and capture paths plus manual and background Brain
    analysis. No fallback, budget consumption on denial or stale result reuse.
+5. Keep document and grant revision checks through launch. For a result
+   from an admitted launch, recheck the exact binding, post-upgrade grant
+   revision and exact verified release under the authority lock. A completed
+   edit to another grant alone cannot invalidate that result. Revocation,
+   replacement (including reapproval), pending recovery or denial still
+   blocks publication. Keep all route and executable checks above.
 
 ### Persistence, compatibility and recovery
 
