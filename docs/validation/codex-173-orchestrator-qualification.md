@@ -449,3 +449,18 @@ A category describes only the rejected envelope. It neither validates the
 payload nor identifies the cause of a warning. No raw method, parameters
 or timestamp are retained. The first unexpected frame still ends startup.
 No new opt-out, retry or native execution is authorized.
+
+### Synthetic turn subagent settings — 2026-12-20
+
+The next spent batch initialized in 2,083 ms and stopped on a
+`config-warning` before any provider connection, turn or child launch
+request. Cleanup succeeded. The receipt identifies the category only.
+
+The [pinned loader](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/config/src/loader/mod.rs#L538-L553)
+warns whenever the user config supplies a boolean `features.multi_agent`,
+including `false`. The synthetic turn now omits that key and sets
+`agents.enabled = false` while retaining `features.multi_agent_v2 = false`.
+The [pinned selector](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/core/src/config/mod.rs#L1826-L1852)
+checks V2 first, then lets the agent opt-out override the model preference.
+Startup still stops on the first unexpected frame. Whether other warnings
+remain requires a separately approved packet.

@@ -25,10 +25,11 @@ const FEATURES: &str = r#"
 enabled = false
 [tools.experimental_request_user_input]
 enabled = false
+[agents]
+enabled = false
 [features]
 shell_tool = false
 shell_snapshot = false
-multi_agent = false
 multi_agent_v2 = false
 view_image = false
 image_generation = false

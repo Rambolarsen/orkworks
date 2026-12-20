@@ -272,6 +272,15 @@ async fn cannot_claim_answer_before_provider_write() {
 }
 
 #[test]
+fn synthetic_turn_disables_subagents_without_deprecated_multi_agent_key() {
+    let cfg: toml::Value = toml::from_str(&settings(1234)).unwrap();
+
+    assert!(cfg["features"].get("multi_agent").is_none());
+    assert_eq!(cfg["agents"]["enabled"].as_bool(), Some(false));
+    assert_eq!(cfg["features"]["multi_agent_v2"].as_bool(), Some(false));
+}
+
+#[test]
 fn context_switches_are_top_level_and_only_affect_the_turn() {
     let cfg: toml::Value = toml::from_str(&settings(1234)).unwrap();
     for key in [
