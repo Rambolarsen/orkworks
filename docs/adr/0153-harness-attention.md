@@ -3,12 +3,12 @@ type: Architecture Decision
 title: Derive session attention from harness events
 description: Prefer events from the running harness and use deterministic terminal recognition to fill coverage gaps.
 tags: [orkworks, sessions, harnesses, peon]
-status: draft
+status: stable
 ---
 
 # Derive session attention from harness events
 
-- Status: proposed
+- Status: accepted
 - Deciders: Repository owner
 - Date: 2026-12-20
 
@@ -107,7 +107,7 @@ Peon alert dismissal remains available for eligible legacy alerts under
 [ADR 0152](0152-dismiss-peon-alert.md). Migration must never convert a
 dismissal into a persistent override.
 
-This proposal leaves accepted decisions in force. Before activation, record
+Existing decisions remain in force until each migration. Before activation, record
 the exact amendments or supersessions for each affected producer and consumer.
 Use the [rollout plan](../superpowers/plans/2026-12-20-harness-attention.md)
 to compare behavior and recover per harness.

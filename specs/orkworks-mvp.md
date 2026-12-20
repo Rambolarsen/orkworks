@@ -228,11 +228,11 @@ additions. It grants no agent lifecycle or orchestration authority.
 
 ## Harness-driven session attention
 
-**Product direction selected, detailed design proposed in [ADR 0153](../docs/adr/0153-harness-attention.md).**
+**Design approved on 2026-12-20 in [ADR 0153](../docs/adr/0153-harness-attention.md).**
 This is the target for migrated runtimes. Until each integration qualifies,
 the existing priority, hook activation, dismissal and fallback contracts below
 continue to describe its behavior. No runtime or installer changes ship with
-this proposal.
+this decision.
 
 The sidecar derives live attention from the harness's own events, including
 qualified SDK or plugin subscriptions to the same running session. Use

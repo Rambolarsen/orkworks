@@ -4,7 +4,7 @@ Dated implementation plans; consult authoritative specs and issues for current s
 
 ## Documents
 
-- [Migrate live attention one harness at a time](2026-12-20-harness-attention.md) — Proposed rollout and recovery for #3749.
+- [Migrate live attention one harness at a time](2026-12-20-harness-attention.md) — Approved rollout and recovery for #3749.
 
 - [Check local restores before opening session data](2026-12-19-default-restore-admission.md) — Proposed admission checks for Forget and default archived expiry under #2173.
 

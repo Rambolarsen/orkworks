@@ -3,8 +3,8 @@ type: Implementation Plan
 title: Migrate live attention one harness at a time
 description: Qualify native session signals and verify a deterministic fallback before replacing Peon attention.
 tags: [orkworks, sessions, harnesses]
-status: draft
-workflow_status: proposed
+status: stable
+workflow_status: approved
 ---
 
 # Migrate live attention one harness at a time
@@ -14,9 +14,9 @@ confirmed readiness even if Peon reports Working later. Both results must
 be identical with Peon enabled, disabled, delayed or unavailable.
 
 Scope is [#3749](https://github.com/Rambolarsen/orkworks/issues/3749),
-[the proposed contract](../../../specs/orkworks-mvp.md#harness-driven-session-attention)
+[the approved contract](../../../specs/orkworks-mvp.md#harness-driven-session-attention)
 and [ADR 0153](../../adr/0153-harness-attention.md). This plan changes no
-runtime behavior. Track implementation separately after design approval.
+runtime behavior. Track implementation separately for each qualified capability.
 
 ## 1. Establish Claude Code evidence
 
@@ -82,7 +82,7 @@ only after every supported path has a tested replacement or explicit Unknown.
 
 ## Review
 
-**Ready for owner review.** The identified gap was the implicit Idle
+**Owner approved the design and plan on 2026-12-20.** The identified gap was the implicit Idle
 conversion in sorting and the active retention path. Step 3 covers both.
 Dependencies 4 (versioned external event producers), blast radius 5 (shared
 attention and automatic cleanup), state changes 2 (runtime-local evidence
