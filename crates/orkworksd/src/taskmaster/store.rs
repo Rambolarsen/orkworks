@@ -1782,7 +1782,7 @@ fn validate_manifest_entries(entries: &[RollupTransactionEntry]) -> Result<(), S
     Ok(())
 }
 
-fn recommendation_filename(id: &str) -> String {
+pub(crate) fn recommendation_filename(id: &str) -> String {
     format!("{}.json", filename_component(id))
 }
 

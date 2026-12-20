@@ -1190,7 +1190,6 @@ fn validate_recommendations_if_present(
         if file_name.contains('/') || !file_name.ends_with(".json") {
             continue;
         }
-        let stem = file_name.trim_end_matches(".json");
         let full_path = objects_root.join(&entry.relative_path);
         let parsed = if entry.byte_len > super::MAX_RECORD as u64 {
             None
@@ -1200,7 +1199,9 @@ fn validate_recommendations_if_present(
                 .and_then(|bytes| {
                     serde_json::from_slice::<crate::taskmaster::Recommendation>(&bytes).ok()
                 })
-                .filter(|rec| rec.id == stem)
+                .filter(|rec| {
+                    file_name == crate::taskmaster::store::recommendation_filename(&rec.id)
+                })
         };
         match parsed {
             Some(rec) => parsed_recs.push(rec),
@@ -1255,6 +1256,46 @@ fn validate_recommendations_if_present(
     Ok(())
 }
 
+fn validate_workflow_observation_sequence_if_present(
+    objects_root: &Path,
+    entry_paths: &BTreeSet<&str>,
+    purpose: BackupPurpose,
+    issues: &mut Vec<BackupIssue>,
+) -> std::result::Result<(), WorkspaceBackupError> {
+    const SEQ_REL: &str = "workflow-observations/sequence";
+    if !entry_paths.contains(SEQ_REL) {
+        return Ok(());
+    }
+    let path = objects_root.join(SEQ_REL);
+    let valid = read_regular_bounded_file(&path, 64)
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .is_some_and(|text| text.trim().parse::<u64>().is_ok());
+    if !valid {
+        match purpose {
+            BackupPurpose::RecoverableWorkspace => {
+                return Err(WorkspaceBackupError::CorruptBundle(format!(
+                    "malformed {SEQ_REL} counter in recoverable backup"
+                )));
+            }
+            BackupPurpose::RetainedEvidence => {
+                return Err(WorkspaceBackupError::UnexpectedWorkspaceEntry(format!(
+                    "unexpected {SEQ_REL} in retained-evidence backup"
+                )));
+            }
+            BackupPurpose::PreservationOnly => {
+                issues.push(BackupIssue {
+                    relative_path: SEQ_REL.into(),
+                    code: "malformed".into(),
+                    disposition: BackupIssueDisposition::RetainedEvidence,
+                    detail: "malformed workflow-observations/sequence counter preserved".into(),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
 fn inspect_objects_format_and_validate(
     objects_root: &Path,
     directories: &[String],
@@ -1266,6 +1307,7 @@ fn inspect_objects_format_and_validate(
     let entry_paths: BTreeSet<&str> = entries.iter().map(|e| e.relative_path.as_str()).collect();
     validate_hook_observation_if_present(objects_root, &entry_paths, purpose, issues)?;
     validate_recommendations_if_present(objects_root, entries, purpose, issues)?;
+    validate_workflow_observation_sequence_if_present(objects_root, &entry_paths, purpose, issues)?;
     let has_marker = entry_paths.contains(ACTIVATION_MARKER_FILE);
     let has_marker_tmp = entry_paths.contains(ACTIVATION_MARKER_TMP_FILE);
     let has_restore_fence =
@@ -2638,6 +2680,7 @@ mod tests {
                 b"{\"seq\":1}\n",
             )
             .unwrap();
+            std::fs::write(root.join("workflow-observations/sequence"), b"1").unwrap();
             std::fs::create_dir_all(root.join("capacity")).unwrap();
             std::fs::create_dir_all(root.join("skills")).unwrap();
             std::fs::write(
@@ -4060,5 +4103,70 @@ mod tests {
             BackupFormatSummary::Unresolved { .. }
         ));
         assert!(validate_workspace_backup(&child_dir_preserved.bundle_dir, WORKSPACE).is_ok());
+
+        // 8. Rollup recommendation with percent-encoded colon filename (`rollup%3A<id>.json`)
+        //    matches recommendation_filename(&rec.id) and succeeds in RecoverableWorkspace.
+        let rollup_ws = tempfile::tempdir().unwrap();
+        seed_format1_workspace(rollup_ws.path(), false);
+        std::fs::create_dir_all(rollup_ws.path().join("recommendations")).unwrap();
+        let rollup_id = "rollup:abcdef0123456789";
+        let rollup_filename = crate::taskmaster::store::recommendation_filename(rollup_id);
+        assert_eq!(rollup_filename, "rollup%3Aabcdef0123456789.json");
+        std::fs::write(
+            rollup_ws
+                .path()
+                .join("recommendations")
+                .join(&rollup_filename),
+            valid_recommendation_json(rollup_id, "s1"),
+        )
+        .unwrap();
+        let rollup_lease = WorkspaceLease::acquire(rollup_ws.path()).unwrap();
+        let rollup_captured = capture_workspace_backup(
+            rollup_ws.path(),
+            WORKSPACE,
+            &rollup_lease,
+            backup_parent.path(),
+            BackupPurpose::RecoverableWorkspace,
+            BACKUP_AT,
+        )
+        .unwrap();
+        assert!(validate_workspace_backup(&rollup_captured.bundle_dir, WORKSPACE).is_ok());
+
+        // 9. Malformed workflow-observations/sequence counter is rejected for RecoverableWorkspace
+        //    and preserved cleanly with a malformed issue in PreservationOnly.
+        let bad_seq_ws = tempfile::tempdir().unwrap();
+        seed_format1_workspace(bad_seq_ws.path(), false);
+        std::fs::create_dir_all(bad_seq_ws.path().join("workflow-observations")).unwrap();
+        std::fs::write(
+            bad_seq_ws.path().join("workflow-observations/sequence"),
+            b"not-a-number",
+        )
+        .unwrap();
+        let bad_seq_lease = WorkspaceLease::acquire(bad_seq_ws.path()).unwrap();
+        assert!(matches!(
+            capture_workspace_backup(
+                bad_seq_ws.path(),
+                WORKSPACE,
+                &bad_seq_lease,
+                backup_parent.path(),
+                BackupPurpose::RecoverableWorkspace,
+                BACKUP_AT,
+            ),
+            Err(WorkspaceBackupError::CorruptBundle(_))
+        ));
+        let bad_seq_preserved = capture_workspace_backup(
+            bad_seq_ws.path(),
+            WORKSPACE,
+            &bad_seq_lease,
+            backup_parent.path(),
+            BackupPurpose::PreservationOnly,
+            BACKUP_AT,
+        )
+        .unwrap();
+        assert!(bad_seq_preserved
+            .manifest
+            .issues
+            .iter()
+            .any(|i| i.relative_path == "workflow-observations/sequence" && i.code == "malformed"));
     }
 }
