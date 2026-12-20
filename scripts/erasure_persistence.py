@@ -85,6 +85,13 @@ class Authority:
     events: list = field(default_factory=list)
     peak: int = 0
     effects: int = 0
+    # Positive evidence outside the replaceable files. Only the exact
+    # committed intent can dispatch once under the simulated exclusive lock.
+    undispatched: Optional[str] = None
+
+    def check_dispatch(self, intent):
+        require(self.head and not self.locked and not self.read_error)
+        require(intent == self.head.commitment == self.undispatched)
 
     def event(self, name):
         self.events.append(name)
@@ -127,7 +134,7 @@ class Experiment:
             os.close(fd)
 
     @hold_on_io_error
-    def _write(self, name, data, phase):
+    def _write(self, name, data, phase, *, intent=None):
         require(len(data) <= MAX_BYTES)
         event = self.os.event
         temp = self.root / "stage"
@@ -145,6 +152,11 @@ class Experiment:
             event(phase + ".flush.after")
         event(phase + ".publish.before")
         self._before_mutation()
+        if phase == "effect":
+            self.os.check_dispatch(intent)
+            self.os.undispatched = None
+            event("effect.dispatch.after")
+            self._before_mutation()
         os.replace(temp, self.root / name)
         if phase == "effect":
             self.os.effects += 1
@@ -170,7 +182,9 @@ class Experiment:
 
     def _publish_head(self, prior, successor, phase):
         require(self.os.head == prior and not self.os.locked)
+        # Model one atomic protected update, never reconstructed from a slot.
         self.os.head = successor
+        self.os.undispatched = successor.commitment if phase == "intent" else None
 
     def state(self):
         head = self.os.head
@@ -292,7 +306,11 @@ class Experiment:
             require(self._read("replacement") == after)
         current = self._read(lineage)
         if digest(current) == job["before"]:
-            self._write(lineage, after, "effect")
+            # Restored bytes alone cannot distinguish a crash before dispatch
+            # from rollback after the owner ran. Check before staging as well.
+            intent = self.os.head.commitment
+            self.os.check_dispatch(intent)
+            self._write(lineage, after, "effect", intent=intent)
         else:
             # An interrupted loose-file removal cannot prove its own settlement.
             require(interrupted and current == after and "receipt" in job["after"])

@@ -119,10 +119,18 @@ for backup admission. This is stricter than general historical recovery.
 | Exercise | Interruption points | Expected outcome after two reopens |
 | --- | ---: | --- |
 | Enrollment | 26 | Either both workspaces are available under the committed checkpoint or opening stays blocked. |
-| Forget | 46 | Keep the original before commitment. After commitment recover exactly once using the transactional receipt. |
-| Key retirement | 62 | Keep the prior state or finish the selected rotation. Preserve the unrelated backup. |
+| Forget | 47 | Preserve uncommitted data. Hold an ambiguous dispatch. Acknowledge an exact receipt without repeating the effect. |
+| Key retirement | 63 | Preserve the unrelated backup. Hold an ambiguous dispatch even when the old owner file returns. |
 
-The 16 tests also exercise stale receipts, changed selection, missing inventory,
+The simulated authority records the exact intent commitment as unused when
+it selects the intent. The experiment checks it before staging and consumes
+it immediately before replacing the owner file. Restoring the old file
+cannot restore this permission. Losing power after consumption or running
+out of space at replacement leaves the operation on hold across two reopens.
+If only acknowledgment failed, an exact transactional receipt and matching
+owner bytes allow recovery without another owner replacement.
+
+The 21 tests also exercise stale receipts, changed selection, missing inventory,
 forks, key loss, expired deadlines and low space. An interrupted loose-file
 removal with no atomic receipt must stay blocked. An old rotation receipt
 cannot authorize it. Changing a generation in an otherwise valid file does
