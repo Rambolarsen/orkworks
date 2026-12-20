@@ -837,3 +837,9 @@ the owner explicitly opts in during a new review.
   independently of the draft choice. Explain failed verification and direct
   the user to review the affected purpose. Preserve denial, revocation and
   exact review even if verified updates are unavailable.
+
+[ADR 0151](../docs/adr/0151-claude-catalog.md) defines the independent
+Claude catalog. A read-only publisher verifies original Anthropic manifests
+every six hours. The dedicated signer retains the latest 128 measurements.
+Clients must verify the separate pin, scope, freshness and release floor
+before using evidence. No per-installation version queries are permitted.
