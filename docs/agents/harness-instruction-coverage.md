@@ -11,8 +11,8 @@ status: stable
 Root `AGENTS.md` is the repository entry point and routing contract. The two
 canonical scoped files are `apps/desktop/AGENTS.md` and
 `crates/orkworksd/AGENTS.md`; work that spans both subsystems must read both.
-The delivery mechanisms below were observed in the retained 2026-07-31 probe
-log.
+The [production probe log](#production-probe-log) records the original
+2026-07-31 observations and the 2026-12-20 refresh.
 
 | Harness | Current configured entry point | Scoped-instruction mechanism | Exact scoped file(s) | Retained successful probe evidence |
 | --- | --- | --- | --- | --- |
@@ -23,9 +23,7 @@ log.
 
 ## When to refresh probes
 
-The 2026-07-31 probe log below is retained historical evidence for the harness
-versions observed at that time; it does not establish instruction-loading
-behavior after routing changes or harness upgrades. Re-run the read-only probes
+Each log entry covers only the versions and routes tested on that date. Re-run the read-only probes
 for each affected harness whenever either trigger occurs:
 
 - **Instruction-routing change:** edits to root `AGENTS.md` routing entries,
@@ -74,6 +72,26 @@ contract ownership rule and the Rust `providers.rs` responsibility.
 | Codex 0.146.0 | `native-nested` | From `apps/desktop/`, returned that shared IPC types are independently defined in `electron/` and `src/`, with both copies updated together, without tools. | From `crates/orkworksd/`, returned `providers.rs` without tools. |
 | Copilot CLI 1.0.75 | `native-nested` | From `apps/desktop/`, identified `apps/desktop/AGENTS.md` and returned the independently-defined, jointly-updated IPC-type rule without tools. | From `crates/orkworksd/`, returned `providers.rs` without tools. |
 | OpenCode (version unrecorded) | `root-router` | From root, read `apps/desktop/AGENTS.md` through the router and returned the independently-defined, jointly-updated IPC-type rule. | From root, read `crates/orkworksd/AGENTS.md` through the router and returned `providers.rs`. |
+
+### 2026-12-20
+
+Fresh read-only sessions at `8fb258ba29f2` answered both questions correctly
+without the expected answers in the prompts. The desktop check required each
+side to own its own IPC types **and** update both copies on contract changes.
+The Rust check required the module name. No routing change was needed.
+
+| Harness & version | Discovery route | Desktop result | Rust result |
+| --- | --- | --- | --- |
+| Claude Code 2.1.352 | `native-path-rule` | Reading only the two package manifests triggered the scoped rules. Claude identified independent copies and joint updates. | Named `providers.rs` and cited the sidecar guide. |
+| Codex CLI 0.179.0 | `native-nested` | From `apps/desktop/`, described separate ownership and joint updates without tools. | From `crates/orkworksd/`, named `providers.rs` without tools. |
+| Copilot CLI 1.0.122 | `native-nested` | From `apps/desktop/`, described separate ownership and joint updates without tools. | From `crates/orkworksd/`, named `providers.rs` without tools. |
+| OpenCode 2.6.4 | `root-router` | Followed the root table to the desktop guide and identified both copies and joint updates. | Read the sidecar guide and named `providers.rs`. |
+
+Codex ran without user configuration, hooks or memories. Copilot skipped
+repository hooks and workspace MCP servers in the untrusted checkout.
+Claude read only the opening lines of `apps/desktop/package.json` and
+`crates/orkworksd/Cargo.toml`. OpenCode was explicitly directed to follow the
+root router. Its result verifies that fallback only.
 
 ## Fixture probe log
 
