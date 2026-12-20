@@ -320,6 +320,94 @@ Even successful qualification leaves the
 [paired rollback problem](../superpowers/specs/2026-12-19-erasure-checkpoint-freshness.md)
 open. Keep keychain access and independent freshness as separate gates.
 
+#### Proposed package layout for review
+
+The [December 20 probe](https://github.com/Rambolarsen/orkworks/actions/runs/50623949562/job/156207589582)
+again reported a missing entitlement. Keep the current release layout until
+the repository owner approves the package change and the signing operator
+confirms the identifiers. These are proposed names, with no registration
+or access implied. Use Apple's [nested code locations](https://developer.apple.com/library/archive/technotes/tn2206/_index.html)
+and the profile checks above.
+
+```text
+OrkWorks.app/Contents/
+  Helpers/OrkWorksSidecar.app/Contents/
+    Info.plist
+    embedded.provisionprofile
+    MacOS/orkworksd
+  Resources/scripts/
+```
+
+Use `CFBundlePackageType=APPL`, `CFBundleExecutable=orkworksd` and
+`CFBundleIdentifier=ai.orkworks.desktop.sidecar`. Bind both version fields
+to the release build. Start the nested executable directly as the existing
+child process. Preserve stdio, process supervision and shutdown. No login
+item, elevated service or second launcher is needed. Reserve a different
+identifier and private group for the disposable target. Never enroll a
+production profile during qualification.
+
+| Signed target | Expected access | Reject the candidate if |
+| --- | --- | --- |
+| Sidecar | Dedicated hardened runtime signature. Claim `com.apple.application-identifier` as the authorized prefix plus the exact sidecar ID and `com.apple.developer.team-identifier` as the authorized team. Use the implicit private group. | A wildcard remains in the signed ID, the profile does not authorize the signer or claims, or any shared group, debug or JIT claim appears. |
+| Electron and helpers | Preserve their separately reviewed entitlements. | Any executable gains access to the sidecar group or can read its synthetic entry. |
+| Git inspection worker | No custody access. | A second invocation of the entitled binary is treated as an isolated principal. |
+
+**Worker isolation is an open design decision.** In `crates/orkworksd/src/git.rs`,
+`scan` launches `current_exe()`. A mode argument does not change the signed
+identity. Inventory every executable mode before granting access. Require
+a separately signed worker without the group or another reviewed isolation
+design and an observed denial. Test direct execution of the nested binary
+outside Desktop too. Signing alone cannot authorize a caller or a deletion.
+
+Apply these acceptance rules to the disposable target before enrollment.
+
+- For an approved certificate renewal, require a valid replacement profile
+  authorizing the new signer, unchanged team, App ID prefix, bundle ID and
+  private group, and successful access to the original synthetic item.
+  If continuity fails, hold the upgrade. Never replace the missing key.
+- For an unauthorized signer, changed team, prefix or group, or an expired
+  or revoked profile, reject promotion and deny protected operations. Record
+  OS launch and item access separately. Do not assume automatic OS denial.
+  Unexpected cross-identity access blocks qualification.
+- Launch the same executable directly without an authorized test session.
+  Require zero enrollment, item reads or writes, workspace access and
+  maintenance effects through the protected test route. Confirm a valid
+  test session can exercise the route. This checks application authorization
+  only. It cannot prove OS isolation between invocations of the same binary
+  or replace independent launch enforcement for protected installations.
+
+#### Migration and rejection checks
+
+Change the following together in a separately approved package revision.
+
+1. In `apps/desktop/electron-builder.yml`, stage the complete helper under
+   `Contents/Helpers` and remove the macOS loose copy and its signing entry.
+   Verify that the outer signing pass preserves the inner profile and
+   entitlements. Reject duplicates, links escaping the bundle and a helper
+   that resolves outside the inspected app.
+2. Update `getPackagedSidecarPath` in `electron/paths.ts` under the desktop
+   app and both desktop scripts `verifyReleaseArtifact.mjs` and
+   `qualifyPackagedPrivacyRecovery.mjs`. Assert the same path in their tests,
+   `electronPaths.test.ts` and `packageRelease.test.mjs`. Keep development
+   and other platforms unchanged. Test an app path containing spaces.
+3. Keep reporter assets at the outer `Contents/Resources/scripts`. The
+   sidecar's `resolve_scripts_source_dir` in
+   `harness_integration_application.rs` currently checks beside the executable
+   then the build tree. For packaged macOS resolve the verified outer
+   resources explicitly. Test install and repair without a checkout. Missing
+   assets must fail without searching the working directory or build tree.
+4. Replace the loose-binary verification in `.github/workflows/release.yml`
+   and update the release spec. Check the nested and outer signatures
+   independently in each artifact. Exercise the normal launch, reporter
+   installation and recovery denial tests on fresh install and upgrade.
+   For negative fixtures, omit the profile, substitute the disposable
+   identity and leave only the legacy executable. Each must fail the gate.
+5. A failed package check stops promotion. Before enrollment the current
+   unmodified release remains the baseline. After enrollment, block a
+   downgrade that could open protected data without enforcing the
+   [independent launch decision](../superpowers/specs/2026-12-19-erasure-checkpoint-freshness.md#decisions-before-launch).
+   Preserve the data and authority for restricted recovery.
+
 ### Fresh macOS DMG installation smoke
 
 Run this report-only check on a signed Apple Silicon release candidate. The
