@@ -174,6 +174,7 @@ if (process.versions.electron) {
 
     let activeWorkspace = "/ws-a";
     let firstArchiveFailed = false;
+    const archiveRefresh = Promise.withResolvers();
     let wsASocket = null;
     let wsAConnectCount = 0;
     let wsAClosedCount = 0;
@@ -414,6 +415,11 @@ if (process.versions.electron) {
                   () => document.querySelector('[data-testid="paged-mutation-error"]'),
                   "failed archive alert",
                 );
+                // Keep history pending while detail reloads and the user dismisses the failure.
+                await waitFor(
+                  () => document.querySelector('[data-testid="paged-action-archive"]:disabled'),
+                  "failed archive still refreshing",
+                );
                 const failedArchiveSurfacedAlert =
                   document.querySelector('[data-testid="paged-detail-ready"]')?.getAttribute("data-org-state")
                     === "closed";
@@ -422,6 +428,14 @@ if (process.versions.electron) {
                   () => !document.querySelector('[data-testid="paged-mutation-error"]'),
                   "mutation error dismissed",
                 );
+                await fetch("/fixture/release-archive-refresh");
+                await waitFor(
+                  () => document.querySelector('[data-testid="paged-action-archive"]:enabled'),
+                  "archive retry ready",
+                );
+                if (document.querySelector('[data-testid="paged-mutation-error"]')) {
+                  throw new Error("Dismissed archive error returned after refresh");
+                }
 
                 document.querySelector('[data-testid="paged-action-archive"]').click();
                 await waitFor(
@@ -662,7 +676,13 @@ if (process.versions.electron) {
           response.end(JSON.stringify({ rows: store.live }));
           return;
         }
+        if (parsed.pathname === "/fixture/release-archive-refresh") {
+          archiveRefresh.resolve();
+          response.end();
+          return;
+        }
         if (parsed.pathname === "/sessions/history") {
+          if (firstArchiveFailed) await archiveRefresh.promise;
           historyUrls.push(request.url);
           const cursor = parsed.searchParams.get("cursor");
           if (cursor) seenCursors.push(cursor);
@@ -809,6 +829,7 @@ if (process.versions.electron) {
       assert.ok(disposedTerminals.includes("hist-001"));
       assert.ok(!disposedTerminals.includes("wsb-closed-1"));
     } finally {
+      archiveRefresh.resolve();
       for (const socket of sockets) socket.destroy();
       if (server) await new Promise(resolve => server.close(resolve));
       await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });

@@ -787,7 +787,15 @@ function runGuardedMutation(
   if (!controller) return;
   const priorError = latestSnapshotRef.current?.lastMutationError ?? null;
   setLocalError(null);
-  void invoke(controller).catch(error => {
+  const result = invoke(controller);
+  // The controller publishes pending work synchronously and owns its errors.
+  // By the time the action rejects, the user may already have dismissed the alert.
+  const snapshot = latestSnapshotRef.current;
+  const pending = meta.operation === "resume"
+    ? snapshot?.pendingResumes[meta.id]
+    : snapshot?.pendingActions[meta.id];
+  void result.catch(error => {
+    if (pending) return;
     if (controllerRef.current === controller && latestSnapshotRef.current?.lastMutationError === priorError) {
       setLocalError(preDispatchMutationError(meta.id, meta.createdAt, meta.operation, error));
     }
