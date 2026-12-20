@@ -51,7 +51,9 @@ test('signatures bind the Claude scope and pinned key and reject tampering', () 
   assert.deepEqual(verifyList(text,keys.publicKey),list);
   assert.throws(()=>verifyList(text,pin));
   assert.throws(()=>verifyList(text.replace('"payload":"','"payload":"A'),keys.publicKey));
-  assert.throws(()=>verifyList(text.replace('{','{"payload":"",'),keys.publicKey));
+  const {payload,signature} = JSON.parse(text);
+  const duplicate = `{"payload":"","payload":"${payload}","signature":"${signature}"}`;
+  assert.throws(()=>verifyList(duplicate,keys.publicKey));
   assert.throws(()=>signList({...list,scope:'orkworks.codex.darwin-arm64.v1'},keys.privateKey));
   assert.throws(()=>nextPublication(null,[row],100,keys.privateKey,pin));
 });
