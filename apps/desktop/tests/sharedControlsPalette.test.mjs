@@ -2,15 +2,28 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 
 if (process.versions.electron) {
+  const progress = stage => console.error("[shell-fixture]", stage);
+  progress("importing Electron");
   const { app, BrowserWindow } = await import("electron");
+  app.on("will-quit", () => progress("app will-quit"));
+  app.on("quit", (_event, code) => progress(`app quit: ${code}`));
+  process.on("exit", code => progress(`process exit: ${code}`));
   app.disableHardwareAcceleration();
   app.setPath("userData", process.env.ORKWORKS_CONTROLS_PALETTE_DIR + "/profile");
+  progress("waiting for app ready");
   app.whenReady().then(async () => {
-    const win = new BrowserWindow({ show: false, width: 800, height: 600 });
+    progress("creating window");
+    const win = new BrowserWindow({
+      show: false, width: 800, height: 600,
+      webPreferences: { partition: "orkworks-controls-palette" },
+    });
     let exitCode = 0;
     try {
+      assert.equal(win.webContents.session.isPersistent(), false, "palette fixture must use an in-memory renderer session");
+      progress("loading fixture");
       await win.loadFile(process.env.ORKWORKS_CONTROLS_PALETTE_DIR + "/index.html");
       const evaluate = source => win.webContents.executeJavaScript(source);
+      progress("waiting for renderer");
       const deadline = Date.now() + 6000;
       while (!(await evaluate("!!window.fixture && !!document.querySelector('.ui-segmented-option--active')"))) {
         assert.ok(Date.now() < deadline, "Shared controls did not mount");
@@ -22,6 +35,7 @@ if (process.versions.electron) {
 
       // Hidden windows may omit focus-visible. Force just the paint state on
       // real rendered controls; keyboard traversal is covered by shell fixtures.
+      progress("evaluate: force control states");
       win.webContents.debugger.attach("1.3");
       await win.webContents.debugger.sendCommand("DOM.enable");
       await win.webContents.debugger.sendCommand("CSS.enable");
@@ -58,6 +72,7 @@ if (process.versions.electron) {
         });
       }
 
+      progress("evaluate: palette and mode checks");
       for (const palette of palettes) {
         for (const mode of ["dark", "light"]) {
           await evaluate(`fixture.apply(${JSON.stringify(palette)}, ${JSON.stringify(mode)})`);
@@ -137,16 +152,24 @@ if (process.versions.electron) {
           }, context + " accessible state");
         }
       }
+      progress("palette assertions passed");
       console.log("Rendered shared controls verified across all 16 palette/mode combinations.");
     } catch (error) {
       exitCode = 1;
       console.error(error);
     } finally {
+      progress("detaching debugger");
       if (win.webContents.debugger.isAttached()) win.webContents.debugger.detach();
+      progress("destroying window");
       win.destroy();
+      progress(`exiting app: ${exitCode}`);
       app.exit(exitCode);
     }
-  }).catch(error => { console.error(error); app.exit(1); });
+  }).catch(error => {
+    console.error(error);
+    progress("exiting app: 1");
+    app.exit(1);
+  });
 } else {
   const { default: test } = await import("node:test");
   const { createRequire } = await import("node:module");
@@ -154,7 +177,7 @@ if (process.versions.electron) {
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
   const { build } = await import("esbuild");
-  const { runShellSubprocess, assertShellSubprocess } = await import("./fixtures/shellSubprocess.mjs");
+  const { runShellSubprocess, assertShellSubprocess, classifyShellSubprocessTimeout } = await import("./fixtures/shellSubprocess.mjs");
   const require = createRequire(import.meta.url);
 
   test("shared controls render semantic colors and accessible states in every palette and mode", async () => {
@@ -398,7 +421,18 @@ if (process.versions.electron) {
       const args = [fileURLToPath(import.meta.url)];
       if (process.platform === "linux") args.unshift("--no-sandbox");
       if (headless) args.unshift("-a", electron);
-      assertShellSubprocess(await runShellSubprocess(headless ? "xvfb-run" : electron, args, { env }));
+      const result = await runShellSubprocess(headless ? "xvfb-run" : electron, args, { env });
+      assertShellSubprocess(result);
+      const passed = result.stderr.indexOf("[shell-fixture] palette assertions passed");
+      assert.ok(passed >= 0, "missing palette completion marker");
+      // Exclude teardown so window destruction cannot stand in for renderer work.
+      const duringChecks = classifyShellSubprocessTimeout({
+        lifecycle: result.lifecycle,
+        stderr: result.stderr.slice(0, passed),
+      });
+      assert.equal(duringChecks.markers.startup, true);
+      assert.equal(duringChecks.boundary, "renderer-work-watchdog");
+      assert.equal(classifyShellSubprocessTimeout(result).boundary, "post-quit-marker-watchdog");
     } finally {
       rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
