@@ -110,9 +110,16 @@ test("invalid packet bytes cannot reach the staged/commit phase", async () => {
   }
 });
 
-test("post-commit wait deadline reports unknown without retry or retraction", async () => {
-  const helper = await prepare("postcommit-silent", new AbortController().signal, 700);
+test("post-commit wait deadline reports unknown without retry or retraction", { timeout: 10_000 }, async (t) => {
+  // Keep real helper startup and staging outside the simulated deadline.
+  const deadlineMs = 700;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const helper = await prepare("postcommit-silent", t.signal, deadlineMs);
   await helper.stage(packet);
-  assert.equal(await helper.commit(), "unknown");
+  const result = helper.commit();
+  t.mock.timers.tick(deadlineMs - 1);
+  assert.equal(await Promise.race([result, "pending"]), "pending");
+  t.mock.timers.tick(1);
+  assert.equal(await Promise.race([result, "pending"]), "unknown");
   await assert.rejects(helper.commit(), error);
 });
