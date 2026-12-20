@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, realpathSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, realpathSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -308,6 +308,36 @@ test('classifyShellSubprocessTimeout distinguishes startup, renderer work, post-
   );
 });
 
+// These tests exercise sampling after shutdown markers. Keep startup bounded
+// separately so a slow Node launch cannot consume the simulated watchdog.
+async function runPostQuitFixture(t, dir, pidFile, markers, options = {}) {
+  const timeout = 1200;
+  const realTimeout = setTimeout;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pending = runShellSubprocess(process.execPath, ['-e', `
+    const { spawn } = require('node:child_process');
+    const { writeFileSync } = require('node:fs');
+    const descendant = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'inherit' });
+    for (const marker of ${JSON.stringify(markers)}) {
+      writeFileSync(2, '[shell-fixture] ' + JSON.stringify(marker) + '\\n');
+    }
+    writeFileSync(${JSON.stringify(pidFile)}, String(descendant.pid));
+    setInterval(() => {}, 1000);
+  `], { timeout, logDir: dir, ...options });
+
+  const deadline = performance.now() + 5000;
+  while (!existsSync(pidFile) && performance.now() < deadline) {
+    await new Promise(resolve => realTimeout(resolve, 20));
+  }
+  const ready = existsSync(pidFile);
+  // Fire even on setup failure so the watchdog cleans up the owned group.
+  t.mock.timers.tick(timeout);
+  t.mock.timers.reset();
+  const result = await pending;
+  assert.ok(ready, 'post-quit fixture did not publish its descendant PID within 5s');
+  return result;
+}
+
 test('runShellSubprocess classifies post-quit stall with pre-kill owned process snapshot and cleans up descendants', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'orkworks-shell-post-quit-'));
   const pidFile = join(dir, 'post-quit-descendant.pid');
@@ -317,15 +347,10 @@ test('runShellSubprocess classifies post-quit stall with pre-kill owned process 
       ? new Set(readdirSync('/tmp').filter(name => name.endsWith('.sample.txt')))
       : new Set();
   try {
-    const result = await runShellSubprocess(process.execPath, ['-e', `
-      const { spawn } = require('node:child_process');
-      const { writeFileSync } = require('node:fs');
-      const descendant = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'inherit' });
-      writeFileSync(${JSON.stringify(pidFile)}, String(descendant.pid));
-      writeFileSync(2, '[shell-fixture] ' + JSON.stringify({ scenario: 'post-quit-repro', elapsedMs: 12, stage: 'exiting app: 0' }) + '\\n');
-      writeFileSync(2, '[shell-fixture] ' + JSON.stringify({ scenario: 'post-quit-repro', elapsedMs: 14, stage: 'app quit: 0' }) + '\\n');
-      setInterval(() => {}, 1000);
-    `], { timeout: 1200, logDir: dir });
+    const result = await runPostQuitFixture(t, dir, pidFile, [
+      { scenario: 'post-quit-repro', elapsedMs: 12, stage: 'exiting app: 0' },
+      { scenario: 'post-quit-repro', elapsedMs: 14, stage: 'app quit: 0' },
+    ]);
 
     assert.equal(result.error?.code, 'ETIMEDOUT');
     assert.equal(result.lifecycle.timeout.classification.boundary, 'post-quit-marker-watchdog');
@@ -391,7 +416,7 @@ test('runShellSubprocess classifies post-quit stall with pre-kill owned process 
   }
 });
 
-test('runShellSubprocess degrades cleanly on sample timeout without leaking temp files or descendants', async () => {
+test('runShellSubprocess degrades cleanly on sample timeout without leaking temp files or descendants', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'orkworks-shell-sample-timeout-'));
   const pidFile = join(dir, 'sample-timeout-descendant.pid');
   const sampleDirPrefix = `orkworks-shell-sample-${process.pid}-`;
@@ -400,14 +425,9 @@ test('runShellSubprocess degrades cleanly on sample timeout without leaking temp
       ? new Set(readdirSync('/tmp').filter(name => name.endsWith('.sample.txt')))
       : new Set();
   try {
-    const result = await runShellSubprocess(process.execPath, ['-e', `
-      const { spawn } = require('node:child_process');
-      const { writeFileSync } = require('node:fs');
-      const descendant = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'inherit' });
-      writeFileSync(${JSON.stringify(pidFile)}, String(descendant.pid));
-      writeFileSync(2, '[shell-fixture] ' + JSON.stringify({ scenario: 'sample-timeout', elapsedMs: 10, stage: 'exiting app: 0' }) + '\\n');
-      setInterval(() => {}, 1000);
-    `], { timeout: 1200, sampleTimeoutMs: 1, logDir: dir });
+    const result = await runPostQuitFixture(t, dir, pidFile, [
+      { scenario: 'sample-timeout', elapsedMs: 10, stage: 'exiting app: 0' },
+    ], { sampleTimeoutMs: 1 });
 
     assert.equal(result.error?.code, 'ETIMEDOUT');
     assert.equal(result.lifecycle.timeout.classification.boundary, 'post-quit-marker-watchdog');
