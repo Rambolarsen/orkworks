@@ -501,8 +501,30 @@ avoids adding a model prompt. The packet binds the exact catalog bytes
 and the configuration template. The runner creates the catalog in the
 private Codex home before launch and removes it with the disposable root.
 
-The first failed check yields `provider-model`, `provider-stream`,
+The original checks reported `provider-model`, `provider-stream`,
 `provider-tools` or `provider-previous-response`, in that order. The
 provider still requires an explicit empty tool list, no previous response
 state and the exact two input messages. Receipts omit request values.
 Only a separately approved native run can establish what Codex sends.
+
+### Synthetic turn goal tools — 2026-12-20
+
+The combined catalog and message-ID trial stopped at `provider-tools`.
+The provider accepted the model and streaming settings, then rejected the
+tools field before checking previous response state or message inputs.
+The receipt cannot establish the field shape or identify any tool.
+
+Codex 0.173 [enables goals by default](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/features/src/lib.rs#L2321-L2324).
+The [app server registers the goal extension](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/app-server/src/extensions.rs#L87-L100)
+independently of the model catalog. [Ephemeral threads retain the tool definitions](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/ext/goal/tests/goal_extension_backend.rs#L152-L183)
+even when execution is unavailable. The synthetic turn now sets
+`features.goals = false`. Startup-only configuration stays unchanged.
+
+Only an explicit empty array passes. Missing and non-array values yield
+`provider-tools-missing` and `provider-tools-invalid`. For nonempty arrays,
+the provider counts entries labeled as functions named `get_goal`,
+`create_goal` or `update_goal`. All, some or no matching entries yield
+`provider-tools-goals`, `provider-tools-mixed-goals` or
+`provider-tools-nonempty`, respectively. These labels describe the request
+shape only. Receipts retain no tool definitions or peer-provided names.
+A new native trial requires separate approval of a fresh packet.

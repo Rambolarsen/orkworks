@@ -62,6 +62,11 @@ fn provider_uses_scripted_model_without_bundled_fallback() {
     let cfg: toml::Value = toml::from_str(&prepare_settings(1234, home.path()).unwrap()).unwrap();
     assert_eq!(cfg["model"].as_str(), Some("ork610-scripted"));
     assert_eq!(cfg["model_provider"].as_str(), Some("ork610-local"));
+    assert_eq!(
+        cfg["features"].get("goals").and_then(toml::Value::as_bool),
+        Some(false)
+    );
+    assert!(!config(1234, Scope::Startup).contains("goals"));
     let path = home.path().join("models.json");
     assert_eq!(cfg["model_catalog_json"].as_str(), path.to_str());
     let bytes = fs::read(&path).unwrap();
@@ -92,8 +97,12 @@ fn provider_reports_only_fixed_setting_failures() {
     for (key, value, reason) in [
         ("model", json!("untrusted"), "provider-model"),
         ("stream", json!(false), "provider-stream"),
-        ("tools", json!([{"name":"untrusted"}]), "provider-tools"),
-        ("tools", Value::Null, "provider-tools"),
+        (
+            "tools",
+            json!([{"name":"untrusted"}]),
+            "provider-tools-nonempty",
+        ),
+        ("tools", Value::Null, "provider-tools-invalid"),
         (
             "previous_response_id",
             json!("untrusted"),
@@ -104,6 +113,42 @@ fn provider_reports_only_fixed_setting_failures() {
         request[key] = value;
         assert_eq!(validate_body(&request, "rules"), Err(reason));
     }
+}
+
+#[test]
+fn provider_rejects_unexpected_tools_without_echoing_them() {
+    let mut request = body();
+    request.as_object_mut().unwrap().remove("tools");
+    assert_eq!(
+        validate_body(&request, "rules"),
+        Err("provider-tools-missing")
+    );
+    request["tools"] = json!({"private":"data"});
+    assert_eq!(
+        validate_body(&request, "rules"),
+        Err("provider-tools-invalid")
+    );
+    request["tools"] = json!([{"type":"function","name":"private"}]);
+    assert_eq!(
+        validate_body(&request, "rules"),
+        Err("provider-tools-nonempty")
+    );
+    request["tools"] = json!([
+        {"type":"function","name":"get_goal"},
+        {"type":"function","name":"create_goal"},
+        {"type":"function","name":"update_goal"}
+    ]);
+    assert_eq!(
+        validate_body(&request, "rules"),
+        Err("provider-tools-goals")
+    );
+    request["tools"][1]["name"] = json!("private");
+    assert_eq!(
+        validate_body(&request, "rules"),
+        Err("provider-tools-mixed-goals")
+    );
+    request["stream"] = json!(false);
+    assert_eq!(validate_body(&request, "rules"), Err("provider-stream"));
 }
 
 #[test]

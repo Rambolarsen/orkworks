@@ -89,6 +89,34 @@ pub(super) async fn read_request(
     parse_strict_json(&data, BODY).map_err(|_| "provider-json")
 }
 
+fn require_empty_tools(body: &Value) -> Result<()> {
+    let tools = body
+        .get("tools")
+        .ok_or("provider-tools-missing")?
+        .as_array()
+        .ok_or("provider-tools-invalid")?;
+    if tools.is_empty() {
+        return Ok(());
+    }
+
+    // Only fixed categories reach the receipt. No tool definition is accepted.
+    let goals = tools
+        .iter()
+        .filter(|tool| {
+            tool["type"] == "function"
+                && matches!(
+                    tool["name"].as_str(),
+                    Some("get_goal" | "create_goal" | "update_goal")
+                )
+        })
+        .count();
+    Err(match goals {
+        0 => "provider-tools-nonempty",
+        n if n == tools.len() => "provider-tools-goals",
+        _ => "provider-tools-mixed-goals",
+    })
+}
+
 pub(super) fn validate_body(body: &Value, instructions: &str) -> Result<()> {
     if body["model"] != Scope::Turn.model() {
         return Err("provider-model");
@@ -96,9 +124,7 @@ pub(super) fn validate_body(body: &Value, instructions: &str) -> Result<()> {
     if body["stream"] != true {
         return Err("provider-stream");
     }
-    if body["tools"] != json!([]) {
-        return Err("provider-tools");
-    }
+    require_empty_tools(body)?;
     if !body["previous_response_id"].is_null() {
         return Err("provider-previous-response");
     }
