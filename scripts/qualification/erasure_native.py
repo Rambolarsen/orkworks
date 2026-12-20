@@ -1,5 +1,7 @@
 """ADR 0145 disposable runner probe. Never pass a key through argv or logs."""
+import hmac
 import os
+import shutil
 from pathlib import Path
 import secrets
 import subprocess
@@ -21,12 +23,40 @@ def expect(actual, expected, operation):
 
 
 def exercise(call, allow_missing_entitlement=False):
-    # Values model the protected checkpoints for successive workspace snapshots.
-    first, second = secrets.token_hex(16), secrets.token_hex(16)
-    old, new, control = (secrets.token_bytes(32) for _ in range(3))
+    with TemporaryDirectory() as directory:
+        return exercise_files(call, allow_missing_entitlement, Path(directory))
+
+
+def exercise_files(call, allow_missing_entitlement, root):
+    first, second, key_name = (secrets.token_hex(16) for _ in range(3))
+    control, key = secrets.token_bytes(32), secrets.token_bytes(32)
+    candidate = root / "candidate"
+    backup = root / "backup"
+    candidate.write_bytes(secrets.token_bytes(64))
+    shutil.copyfile(candidate, backup)
+
+    def checkpoint():
+        return hmac.digest(key, candidate.read_bytes(), "sha256")
+
+    def review():
+        # The controller retains an oracle for the synthetic key. Never use
+        # that copy as a fallback when the native entry is unavailable.
+        status = call("read", key_name, key)
+        if status == MISSING:
+            return "key-loss-held"
+        expect(status, 0, "verify fixture key")
+        status = call("read", first, checkpoint())
+        if status == DIFFERENT:
+            return "stale-rejected"
+        expect(status, 0, "verify fixture checkpoint")
+        return "match"
+
+    old = checkpoint()
+    candidate.write_bytes(secrets.token_bytes(64))
+    new = checkpoint()
     owned = []
     try:
-        for name, value in ((first, old), (second, control)):
+        for name, value in ((first, old), (second, control), (key_name, key)):
             status = call("read", name, value)
             if allow_missing_entitlement and not owned and status == NO_ENTITLEMENT:
                 return "missing-entitlement"
@@ -44,20 +74,36 @@ def exercise(call, allow_missing_entitlement=False):
             owned.append((name, value))
             expect(call("read", name, value), 0, "fresh process read")
         expect(call("rotate", first, new), 0, "abrupt writer exit")
+        expect(review(), "match", "current file")
+        shutil.copyfile(backup, candidate)
         for _ in range(2):
             expect(call("read", first, new), 0, "recover latest")
-            expect(call("read", first, old), DIFFERENT, "reject stale snapshot")
+            expect(review(), "stale-rejected", "restored older file")
             expect(call("read", second, control), 0, "independent checkpoint")
-        # Negative control: restore the old value through an authorized writer.
-        # A local equality check now accepts the earlier snapshot again.
+
+        # Negative control: authorized rollback of the checkpoint as well.
         expect(call("rotate", first, old), 0, "restore previous checkpoint")
-        expect(call("read", first, old), 0, "paired rollback")
+        expect(review(), "match", "paired rollback")
         expect(call("read", first, new), DIFFERENT, "rolled back checkpoint")
-        return "rollback-undetectable"
+
+        # Keep matching files and checkpoint, remove only the fixture key.
+        expect(call("delete", key_name, key), 0, "simulate key loss")
+        for _ in range(2):
+            expect(call("read", first, old), 0, "matching checkpoint remains")
+            expect(review(), "key-loss-held", "missing fixture key")
+            expect(call("read", second, control), 0, "unrelated fixture survives")
+        owned.remove((key_name, key))  # Both readers confirmed absence.
+        return "stale-rejected, key-loss-held, rollback-undetectable"
     finally:
         failed = False
         for name, value in reversed(owned):
             try:
+                if name == key_name:
+                    # A lost delete response can leave the key absent.
+                    status = call("read", name, value)
+                    if status == MISSING:
+                        continue
+                    expect(status, 0, "verify key ownership")
                 expect(call("delete", name, value), 0, "remove fixture")
                 expect(call("read", name, value), MISSING, "verify removal")
             except (RuntimeError, subprocess.SubprocessError, OSError):

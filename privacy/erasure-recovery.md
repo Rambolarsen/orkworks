@@ -160,13 +160,21 @@ disposable GitHub-hosted macOS and Windows accounts. Leave these helpers on
 those runners. For a local controller check with fake storage only, run
 `python3 -B scripts/qualification/erasure_native_test.py`.
 
-The helpers use two random fixture names and 32-byte synthetic values sent
-through standard input. They make exact lookups and never list credentials.
-Each call starts a new process. After a successful rotation the writer exits
-immediately without normal shutdown. Two fresh readers must match the new
-value, reject the old one and find the unrelated value unchanged. Cleanup
-deletes the fixtures and verifies absence. The controller also checks a
-timeout after creation against fake storage.
+The controller creates two temporary synthetic file versions. Three random
+native entries hold a checkpoint (HMAC-SHA256 of the selected file), a
+separate fixture key and an unrelated control. Each exact lookup uses a new
+helper process. Values travel over standard input. The controller retains
+the test key in memory to check equality. This cannot demonstrate native
+key isolation or recovery of an actual encryption key.
+
+1. Rotate the checkpoint and exit the writer immediately. Verify the current
+   file, then copy the older backup over the candidate. Two fresh checks
+   must reject this known stale file while the newer checkpoint survives.
+2. Rewrite the checkpoint to its earlier value. The old file now matches,
+   demonstrating that local equality alone misses paired rollback.
+3. Delete only the fixture key. Two fresh checks must hold even with a
+   matching checkpoint and file. Verify the unrelated entry remains intact,
+   then remove the remaining fixtures and check absence.
 
 | Job summary | Interpretation |
 | --- | --- |
@@ -174,9 +182,10 @@ timeout after creation against fake storage.
 | `file-control` | Comparison with a separate temporary macOS file keychain. Success cannot qualify Data Protection Keychain. |
 | `windows` | Windows generic credential with local persistence containing a current-user DPAPI-protected value. |
 
-A result of `rollback-undetectable` means an authorized write of the earlier
-checkpoint made that earlier value acceptable again. This models paired
-rollback. No actual system restore is performed. A passing job can document
+The expected summary is `stale-rejected, key-loss-held, rollback-undetectable`.
+Only the controller makes these decisions. A mismatch outside this controlled
+fixture could also mean corruption or uncertain provenance. Keep uncertain
+copies isolated. No system backup or device restore is performed. A passing job can document
 a limitation. It never enables recovery.
 
 These helpers use test identities. No release signing keys are supplied.
