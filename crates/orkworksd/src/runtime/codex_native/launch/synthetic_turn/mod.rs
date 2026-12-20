@@ -28,6 +28,7 @@ enabled = false
 [agents]
 enabled = false
 [features]
+goals = false
 shell_tool = false
 shell_snapshot = false
 multi_agent_v2 = false
