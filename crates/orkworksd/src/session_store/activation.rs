@@ -18,7 +18,9 @@ use super::org_parity_staging::{
 };
 use super::StoreError;
 use crate::durable_file;
-use crate::workspace_runtime::{WorkspaceIdentity, WorkspaceLease};
+use crate::workspace_runtime::{
+    ensure_single_link_regular_file, WorkspaceIdentity, WorkspaceLease,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read, Write};
@@ -541,16 +543,7 @@ fn write_regular_file_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
                     "temporary target is not a regular non-symlink file",
                 ));
             }
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::MetadataExt;
-                if meta.nlink() > 1 {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "temporary target has multiple hard links",
-                    ));
-                }
-            }
+            ensure_single_link_regular_file(path)?;
             // Unlink any pre-existing regular temp file and create a fresh inode exclusively
             // so a pre-existing hardlink target can never be truncated or overwritten.
             std::fs::remove_file(path)?;
@@ -630,6 +623,8 @@ fn verify_import_only_database_and_inventories(
     let retained = read_retained_import_record(workspace_root, expected_workspace)
         .map_err(|reason| format!("missing or invalid retained import manifest: {reason}"))?;
 
+    ensure_single_link_regular_file(db_path)
+        .map_err(|err| format!("database file ownership check failed: {err}"))?;
     precheck_schema_v3_sqlite_file(db_path)?;
     let (actual_change_counter, actual_db_bytes, actual_db_sha256) =
         fingerprint_sqlite_file(db_path)?;
@@ -2326,5 +2321,101 @@ mod tests {
                 Err(ActivationError::RequiresBackupRestore(_))
             ));
         }
+    }
+
+    #[test]
+    fn hardlinked_staging_or_final_database_fails_closed_during_recovery() {
+        // Case A: hardlinked staging.sqlite before DB publish must not be discardable.
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            populate_legacy_workspace(root);
+            let lease = WorkspaceLease::acquire(root).unwrap();
+            let _ =
+                publish_staged_activation_with_faults(&lease, root, WORKSPACE, ACTIVATED_AT, |b| {
+                    if b == PublishBoundary::BeforePublishDatabase {
+                        Err(ActivationError::FaultInjected(b))
+                    } else {
+                        Ok(())
+                    }
+                });
+            let staging_db = root.join(SESSION_STORE_DIR).join(STAGING_DATABASE_FILE);
+            let alias = root.join("foreign-staging-alias.sqlite");
+            std::fs::hard_link(&staging_db, &alias).unwrap();
+
+            assert!(matches!(
+                assess_maintenance_recovery(root, WORKSPACE),
+                MaintenanceRecoveryAssessment::RequiresBackupRestore { .. }
+            ));
+            assert!(matches!(
+                discard_owned_staging(&lease, root, WORKSPACE),
+                Err(ActivationError::RequiresBackupRestore(_))
+            ));
+            assert!(staging_db.exists());
+            assert!(alias.exists());
+        }
+
+        // Case B: hardlinked v1.sqlite after DB publish must refuse both completion and discard.
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            populate_legacy_workspace(root);
+            let lease = WorkspaceLease::acquire(root).unwrap();
+            let _ =
+                publish_staged_activation_with_faults(&lease, root, WORKSPACE, ACTIVATED_AT, |b| {
+                    if b == PublishBoundary::AfterPublishDatabaseBeforeMarker {
+                        Err(ActivationError::FaultInjected(b))
+                    } else {
+                        Ok(())
+                    }
+                });
+            let final_db = root.join(SESSION_STORE_DIR).join(FINAL_DATABASE_FILE);
+            let alias = root.join("foreign-final-alias.sqlite");
+            std::fs::hard_link(&final_db, &alias).unwrap();
+
+            assert!(matches!(
+                assess_maintenance_recovery(root, WORKSPACE),
+                MaintenanceRecoveryAssessment::RequiresBackupRestore { .. }
+            ));
+            assert!(matches!(
+                complete_interrupted_activation(&lease, root, WORKSPACE, ACTIVATED_AT),
+                Err(ActivationError::RequiresBackupRestore(_))
+            ));
+            assert!(!root.join(ACTIVATION_MARKER_FILE).exists());
+            assert!(matches!(
+                discard_owned_staging(&lease, root, WORKSPACE),
+                Err(ActivationError::RequiresBackupRestore(_))
+            ));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_workspace_lease_rejects_different_directory_with_hardlinked_lock() {
+        let dir_a = tempfile::tempdir().unwrap();
+        let dir_b = tempfile::tempdir().unwrap();
+        let lease_a = WorkspaceLease::acquire(dir_a.path()).unwrap();
+
+        // Hardlinking .sidecar.lock into another directory must never authorize dir_b.
+        std::fs::hard_link(
+            dir_a.path().join(".sidecar.lock"),
+            dir_b.path().join(".sidecar.lock"),
+        )
+        .unwrap();
+
+        let err = lease_a
+            .validate_root_directory(dir_b.path())
+            .expect_err("lease for dir_a must reject dir_b even with hardlinked .sidecar.lock");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+
+        let err_self = lease_a
+            .validate_root_directory(dir_a.path())
+            .expect_err("lease for dir_a must reject multi-linked .sidecar.lock");
+        assert_eq!(err_self.kind(), io::ErrorKind::InvalidData);
+
+        std::fs::remove_file(dir_b.path().join(".sidecar.lock")).unwrap();
+        lease_a
+            .validate_root_directory(dir_a.path())
+            .expect("lease for dir_a should validate once lock is singly linked again");
     }
 }
