@@ -4455,6 +4455,14 @@ impl SessionApplication {
                 status.attention_reason(),
             ),
         );
+        // The driver delivers native status before recording the same PTY chunk.
+        // Recheck that fresh window so a renewed quota row still wins.
+        if profile == crate::runtime::terminal_status::Profile::Antigravity
+            && status == Status::Working
+            && handle.capacity.session_only_latch
+        {
+            handle.capacity.arm_recheck();
+        }
         self.state.updates.output_changed();
         true
     }
@@ -14412,6 +14420,37 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             modified_runtime.terminal_status_request.is_none(),
             "modified --continue argv must be rejected"
         );
+    }
+
+    #[test]
+    fn antigravity_terminal_work_rechecks_only_a_local_cap() {
+        use crate::runtime::terminal_status::Status;
+        let id = "agy-recheck";
+        let (_root, state, generation) = antigravity_terminal_fixture(id);
+        let app = SessionApplication::new(state.clone());
+        let quota =
+            "⚠ Individual quota reached. Please upgrade your subscription to increase your limits.";
+        let patterns = [quota.to_lowercase()];
+        let mut rows = Vec::new();
+        let mut capped_after = |row: &str| {
+            let mut sessions = state.sessions.lock().unwrap();
+            let cap = &mut sessions.get_mut(id).unwrap().capacity;
+            rows.push(row.to_owned());
+            cap.record_output(1, row.len() as u64);
+            let observation = cap.observe(&patterns, &rows, "");
+            cap.apply_observation(&observation);
+            observation.at_usage_limit
+        };
+        assert!(capped_after(quota));
+        assert!(!app.apply_terminal_status(id, generation + 1, Status::Working));
+        assert!(app.apply_terminal_status(id, generation, Status::Idle));
+        assert!(capped_after("idle redraw"));
+        assert!(app.apply_terminal_status(id, generation, Status::Working));
+        assert!(capped_after(quota));
+        assert!(capped_after("redraw"));
+        assert!(app.apply_terminal_status(id, generation, Status::Working));
+        assert!(!capped_after("Running command"));
+        assert!(capped_after(quota));
     }
 
     #[test]
