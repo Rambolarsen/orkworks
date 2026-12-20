@@ -663,10 +663,12 @@ test("capture preload is narrow and production activation remains closed", () =>
   assert.match(rendererTypes, /peonCapture\?: import\("\.\/peonCaptureInspector"\)\.CaptureBridge/);
 });
 
-test("Peon provider recovery and Apply fence capture before changing authority", () => {
+test("Peon provider recovery, Apply and Save fence capture before changing authority", () => {
   assert.match(mainSource, /duringProviderSettingsRestore: duringPeonAuthorityChange/);
   assert.match(mainSource, /await duringPeonAuthorityChange\(\(\) => sidecarSend\(port, "settings\/peon\/test-and-apply"/);
-  assert.match(mainSource, /await duringPeonAuthorityChange\(\(\) => revokePeonBeforePreferenceChange\(context\)\)/);
+  const saveHandler = mainSource.split('ipcMain.handle("save-peon-selection"')[1]?.split("// Compatibility IPC")[0];
+  assert.ok(saveHandler);
+  assert.match(saveHandler, /await duringPeonAuthorityChange\(async \(\) => \{[\s\S]*?await revokePeonBeforePreferenceChange\(context\)[\s\S]*?settingsOwner\.write\(nextSettings\)[\s\S]*?sidecarSend\(context\.port, "settings\/providers"/);
   assert.match(mainSource, /authorityStable: \(\) => peonAuthorityChanges === 0/);
 });
 
