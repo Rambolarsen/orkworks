@@ -601,6 +601,13 @@ root-process proof. Copilot currently declares only bare `/clear` and `/new`;
 prompt-bearing forms and `/reset` remain outside the accepted scope in ADR
 0040 and issue #326.
 
+**Accepted Claude-only exception, inactive pending qualification.**
+When the terminal cannot establish an exact reset, allow an authenticated
+Claude clear pair plus independent verification of the same live root process
+under [ADR 0154](../docs/adr/0154-claude-clear.md). Block exact resume of
+a confirmed retired conversation even if replacement verification fails.
+Keep the existing rules for all other events and harnesses.
+
 These are opt-in per harness and never installed automatically. Generic
 workspace integration routes report status and, only after explicit
 Electron-main confirmation, install/reconcile or uninstall a supported

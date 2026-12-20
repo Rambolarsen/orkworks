@@ -11,6 +11,9 @@ tags: ["orkworks", "architecture"]
 - Deciders: repository owner
 - Date: 2026-10-01
 
+[ADR 0154](0154-claude-clear.md) supersedes only the exact-input requirement
+for qualified Claude clear pairs. Activation remains pending.
+
 ## Context
 
 [ADR 0066](0066-hook-owned-prompt-attention.md) established hook-owned prompt
