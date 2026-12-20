@@ -44,6 +44,7 @@ enum Command {
         input_digest: String,
     },
     OrganizationState(String),
+    CleanupStatus(OpeningIdentity),
     PendingDeletions(Option<DeletionCursor>, usize),
     DeletionRecord(String, String),
     OwnedAttention {
@@ -118,6 +119,7 @@ impl Command {
             Self::OpeningIdentity
             | Self::ValidateObservationSource(_)
             | Self::ValidateObservationEnding { .. }
+            | Self::CleanupStatus(_)
             | Self::ValidateObservationOpening(_)
             | Self::CaptureAssessmentSources(_)
             | Self::ValidateAssessmentSources { .. }
@@ -182,6 +184,7 @@ impl Command {
             Self::OpeningIdentity
             | Self::ValidateObservationSource(_)
             | Self::ValidateObservationEnding { .. }
+            | Self::CleanupStatus(_)
             | Self::ValidateObservationOpening(_) => 64,
             Self::RecordWorkflowCleanup(_) => 64,
             Self::CaptureAssessmentSources(_) => MAX_SOURCE_BYTES,
@@ -259,6 +262,9 @@ impl Command {
             }
             Self::OrganizationState(id) => {
                 Ok(Reply::OrganizationState(db.organization_state(&id)?))
+            }
+            Self::CleanupStatus(original) => {
+                Ok(Reply::CleanupStatus(db.cleanup_status(&original)?))
             }
             Self::PendingDeletions(after, limit) => {
                 Ok(Reply::DeletionPage(db.pending_deletions(after, limit)?))
@@ -350,6 +356,7 @@ enum Reply {
     OwnedAttention(Option<(serde_json::Value, super::AttentionProof)>),
     Detail(Option<serde_json::Value>),
     OrganizationState(Option<super::OrganizationRecord>),
+    CleanupStatus(CleanupStatus),
     DeletionPage(DeletionPage),
     DeletionRecord(Option<DeletionRecord>),
     WorkflowProgress(u8),
@@ -1381,6 +1388,15 @@ impl SessionStore {
         match self.request(Command::OpeningIdentity).await? {
             Reply::OpeningIdentity(identity) => Ok(identity),
             _ => Err(StoreError::Unavailable),
+        }
+    }
+    pub(crate) async fn cleanup_status(&self) -> CleanupStatus {
+        let Some(original) = self.shared.opening.get() else {
+            return CleanupStatus::Unavailable;
+        };
+        match self.request(Command::CleanupStatus(original.clone())).await {
+            Ok(Reply::CleanupStatus(status)) => status,
+            _ => CleanupStatus::Unavailable,
         }
     }
     pub(crate) async fn pending_deletions(
