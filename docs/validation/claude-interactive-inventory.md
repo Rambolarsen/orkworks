@@ -83,6 +83,54 @@ for SessionEnd with reason clear and SessionStart with source clear. The
 test injects process identity and time. It cannot establish installed event
 ordering, root ownership or authenticity.
 
+### Installed clear pairs on macOS
+
+On 2026-12-20, the owner authorized an isolated interactive probe for
+[#3766](https://github.com/Rambolarsen/orkworks/issues/3766). Claude Code
+2.1.352 ran in a disposable PTY with a temporary home, project and config,
+a synthetic invalid key and network access denied. Only local slash commands
+and exit keys were sent. Temporary synchronous user hooks recorded event
+order and identity equality. No model prompt, real account, production
+reporter or running OrkWorks session participated.
+
+The letters below stand for distinct native IDs within one run. Each clear
+row lists the ID on SessionEnd with reason clear, followed by the ID on
+SessionStart with source clear. The final column reports the single
+interactive inventory row for the direct child after the hooks ran.
+
+| Launch | Input | Hook IDs in receipt order | Inventory ID |
+| --- | --- | --- | --- |
+| Fresh | Start | startup A | A |
+| Fresh | Full `/clear` and Enter after a local rename | A → B | B |
+| Fresh | `/clea` and Enter | B → C | C |
+| Exact resume | Relaunch with `--resume` for A | resume A | A |
+| Exact resume | `/clea` and Enter | A → D | D |
+| Exact resume | Full `/clear` and Enter | D → E | E |
+
+Both roots exited with SessionEnd reason prompt_input_exit on their final ID.
+No recorded clear event included agent_id or agent_type. The recorder saw
+no UserPromptSubmit, UserPromptExpansion or Stop events during these clears.
+The abbreviated input reproduces a native clear without the complete typed
+command. It cannot establish what the user typed in the earlier incident.
+
+For each launch, the parent kept the child unreaped and sampled its PID and
+OS start time with `ps` before and after the clears. Both remained stable.
+The [agents JSON inventory](https://code.claude.com/docs/en/agent-view#list-sessions-as-json)
+also retained its startedAt value within each process. Each of six samples
+had one matching row and a unique session ID. All reported idle. The samples
+took 50–69 ms each in this run. This range does not set a timeout or prove
+turn readiness. An initial attempt to run ps inside the test sandbox was
+denied. The successful run measured the child from its parent while keeping
+Claude and the inventory command isolated.
+
+An empty conversation initially failed exact resume. After a local
+`/rename` before the first clear, the old A conversation resumed successfully
+even after two clears. **Resumability cannot certify the current identity.**
+Do not use successful resume as a recovery probe. There was no authenticated
+sidecar transport, concurrent writer, nested agent, delivery failure or
+overlapping clear in this trial. The result qualifies the observed event
+sequence only for this build and setup.
+
 ### Current reporter boundary
 
 On 2026-12-20, a read-only inventory of the observed workspace showed a
@@ -124,8 +172,7 @@ resume unchanged while evaluating independent evidence for these cases.
 crash even when no clear occurred. Before rollout, decide how to preserve
 ordinary resume, fence other metadata writers and cover repeated clears.
 Qualify typed reservation exclusion, prompt tuple clearing, managed hook
-authentication and ordering. Capture redacted end and start fields for
-typed, autocomplete, nested and repeated clears on disposable fresh and
-resumed sessions. Independently validate the root handle and OS start time
-before and after the bounded probe. No installed hooks or live sessions
-change in this experiment.
+authentication and ordering. Exercise nested agents, overlapping clears and delayed
+or missing events through the managed integration. Verify root ownership
+and lifetime in the sidecar on each supported platform. The disposable
+probe did not change installed OrkWorks hooks or live sessions.

@@ -39,8 +39,11 @@ fixture and version/feature evidence are added beside the binding.
 
 [Native inventory comparison](../validation/claude-interactive-inventory.md)
 is test-only evidence under [ADR 0153](../adr/0153-harness-attention.md).
-A live interactive status is available, but the resumed native identity
-did not match. No production polling, new identity binding or attention
+The [disposable macOS probe](../validation/claude-interactive-inventory.md#installed-clear-pairs-on-macos)
+observed paired clear hooks and matching inventory IDs on fresh and
+exact-resumed launches, including abbreviated input. The old ID remained
+resumable after a clear. This explains how the saved and current identities
+can diverge. No production polling, new identity binding or attention
 authority is qualified. Existing hook activation rules above still apply.
 
 ### Antigravity 1.5.18 resume evidence
