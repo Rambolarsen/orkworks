@@ -40,7 +40,7 @@ export function useSessionAttentionAlerts(options: Options): void {
   const autoArchiveState = useRef<AutoArchiveNotificationState | null>(null);
   const activeAutoArchive = useRef(new Map<string, ActiveAlert>());
   const active = useRef(new Map<string, ActiveAttentionAlert>());
-  const deferred = useRef(new Map<string, SessionInfo>());
+  const deferred = useRef(new Set<string>());
   const openSession = useRef(options.openSession);
   const dialogOpenRef = useRef(options.dialogOpen);
   const { scope, sessions, visibleSessionId, desktopEnabled, dialogOpen } = options;
@@ -118,14 +118,16 @@ export function useSessionAttentionAlerts(options: Options): void {
         && (!focused || id !== visibleSessionId));
 
     if (scope === null) return;
-    for (const id of deferred.current.keys()) {
+    for (const id of deferred.current) {
       if (!next.snapshot?.waitingIds.has(id)) deferred.current.delete(id);
     }
     // Retain new waits until a dialog can no longer block navigation.
-    for (const session of next.newWaits) deferred.current.set(session.id, session);
-    if (dialogOpen) return;
+    for (const session of next.newWaits) deferred.current.add(session.id);
+    if (dialogOpen || deferred.current.size === 0) return;
 
-    for (const session of deferred.current.values()) {
+    // A session can be renamed while the dialog is open.
+    for (const session of sessions) {
+      if (!deferred.current.delete(session.id)) continue;
       const delivery = sessionAlertDelivery(session.id, visibleSessionId, focused, desktopEnabled);
       if (!delivery) continue;
       const alert: ActiveAttentionAlert = { scope, delivery, close: () => {} };
@@ -146,6 +148,5 @@ export function useSessionAttentionAlerts(options: Options): void {
           .catch(() => complete(false));
       }
     }
-    deferred.current.clear();
   }, [scope, sessions, visibleSessionId, desktopEnabled, dialogOpen]);
 }
