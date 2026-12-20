@@ -19,12 +19,16 @@ if (process.versions.electron) {
   progress('waiting for app ready');
   app.whenReady().then(async () => {
     progress('creating window');
-    const win = new BrowserWindow({ show: true, width: 500, height: 300 });
+    const win = new BrowserWindow({
+      show: true, width: 500, height: 300,
+      webPreferences: { partition: 'orkworks-terminal-test' },
+    });
     let readyToShow = false;
     const firstPaint = new Promise(resolve => {
       win.once('ready-to-show', () => { readyToShow = true; resolve(); });
     });
     try {
+      assert.equal(win.webContents.session.isPersistent(), false, 'terminal fixtures must use an in-memory renderer session');
       progress('loading fixture');
       await win.loadFile(process.env.ORKWORKS_XTERM_WHEEL_FIXTURE);
       progress('waiting for renderer');

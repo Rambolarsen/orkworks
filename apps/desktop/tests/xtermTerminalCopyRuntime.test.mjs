@@ -12,8 +12,12 @@ if (process.versions.electron) {
   progress('waiting for app ready');
   app.whenReady().then(async () => {
     progress('creating window');
-    const win = new BrowserWindow({ show: false, width: 640, height: 320 });
+    const win = new BrowserWindow({
+      show: false, width: 640, height: 320,
+      webPreferences: { partition: 'orkworks-terminal-test' },
+    });
     try {
+      assert.equal(win.webContents.session.isPersistent(), false, 'terminal fixtures must use an in-memory renderer session');
       progress('loading fixture');
       await win.loadFile(process.env.ORKWORKS_XTERM_COPY_FIXTURE);
       const evaluate = (source) => win.webContents.executeJavaScript(source);

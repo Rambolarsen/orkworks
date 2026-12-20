@@ -25,7 +25,7 @@ if (process.versions.electron) {
       show: false,
       width: 1200,
       height: 800,
-      webPreferences: { backgroundThrottling: false },
+      webPreferences: { backgroundThrottling: false, partition: "orkworks-terminal-test" },
     });
     const evaluate = async (source) => {
       try {
@@ -51,6 +51,7 @@ if (process.versions.electron) {
       evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
 
     try {
+      assert.equal(win.webContents.session.isPersistent(), false, "terminal fixtures must use an in-memory renderer session");
       progress("loading fixture");
       await win.loadFile(join(uiDir, "index.html"));
       progress("waiting for renderer");
