@@ -456,6 +456,23 @@ bodies=[json.loads(line) for line in pathlib.Path(sys.argv[1]).read_text().split
 assert sum('status' in b for b in bodies) == 7, bodies
 CLAUDE
 
+# A clear end is only an observation. It must never fall through to registration.
+end_bodies="$temp_dir/clear-end"
+for payload in \
+  '{"hook_event_name":"SessionEnd","session_id":"claude-native","reason":"clear","cwd":"private"}' \
+  '{"hook_event_name":"SessionEnd","session_id":"claude-native","reason":"resume"}' \
+  '{"hook_event_name":"SessionStart","session_id":"claude-native","reason":"clear"}' \
+  '{"hook_event_name":"SessionEnd","session_id":"claude-native","reason":"clear","agent_id":null}' \
+  '{"hook_event_name":"SessionEnd","session_id":"claude-native","reason":"clear","source":"clear"}'; do
+  printf '%s' "$payload" | TEST_HTTP_STATUS=202 TEST_CURL_BODIES_FILE="$end_bodies" reporter="$script_dir/report-claude-clear-end.sh" run_reporter SessionEnd claude-code
+done
+python3 - "$end_bodies" <<'CLAUDE'
+import json, pathlib, sys
+bodies=[json.loads(line) for line in pathlib.Path(sys.argv[1]).read_text().splitlines()]
+assert bodies == [dict(harnessSessionId="claude-native", source="claude_clear_end", confidence=0.98,
+                      promptHookGeneration="generation-secret")], "invalid clear-end observation"
+CLAUDE
+
 # Native approval transport keeps scalar evidence private; legacy attention is
 # the fallback whenever the owned marker/proof or atomic publish is absent.
 mkdir -p "$temp_dir/native-mailbox"

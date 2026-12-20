@@ -639,6 +639,9 @@ generation, using `Authorization: Bearer <ORKWORKS_REPORT_TOKEN>` on both
 requests, and send attention only after that registration succeeds. This
 ordering applies to the first prompt notification as well as later reports;
 registration failure or rejection stops the reporter from sending attention.
+Explicit installation or reconciliation includes a synchronous Claude
+`SessionEnd` hook scoped to clear for [comparison only](../docs/agents/harness-integration-contracts.md#claude-clear-comparison).
+A matched pair cannot change identity, attention or resume eligibility.
 The owned hook set also reports Claude `SessionStart` and Copilot
 `sessionStart` solely to bind a replacement native ID after an explicit
 recorded reset; those lifecycle events never write attention or activate

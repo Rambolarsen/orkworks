@@ -108,16 +108,26 @@ pub(crate) async fn report_harness_session(
         Some("copilot") => Some("copilot"),
         _ => None,
     };
-    if matches!(req.source.as_str(), "claude_hook" | "copilot_hook") && prompt_harness.is_none() {
+    // A clear end is a comparison signal, never an identity registration.
+    // Reject it on every other harness before any persistence path.
+    let clear_end = req.source == "claude_clear_end";
+    if clear_end
+        && (prompt_harness != Some("claude-code")
+            || req.session_start_event.is_some()
+            || req.session_start_source.is_some()
+            || req.session_start_observed_at.is_some()
+            || req.hook_fingerprint.is_some()
+            || reported_cwd.is_some())
+    {
         return HarnessReportOutcome::BadRequest;
     }
-    if let Some(expected_source) = prompt_harness.map(|harness| match harness {
-        "claude-code" => "claude_hook",
-        _ => "copilot_hook",
-    }) {
-        if req.source != expected_source {
-            return HarnessReportOutcome::BadRequest;
-        }
+    let valid_source = match prompt_harness {
+        Some("claude-code") => clear_end || req.source == "claude_hook",
+        Some("copilot") => req.source == "copilot_hook",
+        _ => !matches!(req.source.as_str(), "claude_hook" | "copilot_hook"),
+    };
+    if !valid_source {
+        return HarnessReportOutcome::BadRequest;
     }
     let native_session_id = req.harness_session_id.clone();
     let report = metadata::HarnessSessionReport {
@@ -213,6 +223,22 @@ pub(crate) async fn report_harness_session(
                 return HarnessReportOutcome::ServiceUnavailable;
             }
             _ => return HarnessReportOutcome::BadRequest,
+        }
+        if clear_end {
+            let declared = SessionApplication::new(state.clone())
+                .is_persisted_harness_label_reset(&id, "/clear");
+            if !declared
+                || !crate::runtime::prompt_authority::registry().observe_claude_clear_end(
+                    &id,
+                    generation.expect("authorized generation exists"),
+                    &native_session_id,
+                    std::time::Instant::now(),
+                )
+            {
+                return HarnessReportOutcome::BadRequest;
+            }
+            // 202 is receipt of an observation only. No reset is acknowledged.
+            return HarnessReportOutcome::Accepted;
         }
         match crate::runtime::prompt_authority::registry().register_native_id(
             &id,

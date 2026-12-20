@@ -21,7 +21,7 @@ failing event before editing any file:
 | Scope | Path | Typical events |
 | --- | --- | --- |
 | `repo-checked-in` | `.claude/settings.json` | `Stop` only (`scripts/doc-check.sh`, `.claude/hooks/worktree-check.sh --current`) |
-| `orkworks-managed` | `.claude/settings.local.json` (marker `orkworks:harness-integration:v2:claude-code`) | `SessionStart`, `Notification`, `UserPromptSubmit`, `PostToolUse` (`Write\|Edit`), plus `statusLine`; `PreToolUse` is legacy-only (removed on reconcile) |
+| `orkworks-managed` | `.claude/settings.local.json` (marker `orkworks:harness-integration:v2:claude-code`) | `SessionStart`, `SessionEnd` (clear observation only), `Notification`, `UserPromptSubmit`, `PostToolUse` (`Write\|Edit`), plus `statusLine`; `PreToolUse` is legacy-only (removed on reconcile) |
 | `external` | Non-OrkWorks entries in `.claude/settings.local.json`, `~/.claude/settings.json`, `~/.claude/settings.local.json`, or enabled Claude plugins | User-configured or plugin-managed hooks (`UserPromptSubmit`, `PreToolUse`, etc.) |
 
 ## First response

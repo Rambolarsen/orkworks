@@ -76,6 +76,8 @@ pub(crate) struct AuthoritySnapshot {
     reset_pending: bool,
 }
 
+const CLAUDE_CLEAR_WINDOW: std::time::Duration = std::time::Duration::from_secs(10);
+
 #[derive(Default)]
 struct SessionAuthority {
     instance: AuthorityInstance,
@@ -86,6 +88,8 @@ struct SessionAuthority {
     active: bool,
     epoch: u64,
     reset: Option<ResetReservation>,
+    // Comparison only. Never included in authority or persistence decisions.
+    claude_clear_end: Option<std::time::Instant>,
     reset_retry_scheduled: bool,
     reset_retry_requested: bool,
 }
@@ -156,6 +160,36 @@ impl PromptAuthorityRegistry {
             .and_then(|entry| {
                 (!entry.revoked).then(|| (entry.harness_id.clone(), entry.generation.clone()))
             })
+    }
+
+    pub(crate) fn observe_claude_clear_end(
+        &self,
+        session_id: &str,
+        generation: &str,
+        native_id: &str,
+        now: std::time::Instant,
+    ) -> bool {
+        let mut sessions = self.sessions.lock().unwrap();
+        let Some(entry) = sessions.get_mut(session_id) else {
+            return false;
+        };
+        if entry.revoked
+            || entry.harness_id != "claude-code"
+            || entry.generation != generation
+            || entry.reset.is_some()
+            || entry.native_session_id.as_deref() != Some(native_id)
+        {
+            return false;
+        }
+        // A duplicate end cannot extend the comparison window. Issuing a
+        // generation replaces this entry and a typed reset invalidates it.
+        if entry
+            .claude_clear_end
+            .is_none_or(|end| now.saturating_duration_since(end) >= CLAUDE_CLEAR_WINDOW)
+        {
+            entry.claude_clear_end = Some(now);
+        }
+        true
     }
 
     pub(crate) fn register_native_id(
@@ -239,6 +273,13 @@ impl PromptAuthorityRegistry {
             }
             Some(_) if lifecycle_reset => {
                 let Some(reset) = entry.reset.as_mut() else {
+                    if entry
+                        .claude_clear_end
+                        .take()
+                        .is_some_and(|end| end.elapsed() < CLAUDE_CLEAR_WINDOW)
+                    {
+                        tracing::debug!("observed Claude clear hook pair without typed reset");
+                    }
                     return BindResult::Rejected;
                 };
                 if entry.harness_id == "copilot"
@@ -297,6 +338,7 @@ impl PromptAuthorityRegistry {
             reset.superseded = None;
             Box::new(reset)
         });
+        entry.claude_clear_end = None;
         entry.reset = Some(ResetReservation {
             retired_native_session_id,
             superseded: previous,
@@ -683,6 +725,7 @@ impl PromptAuthorityRegistry {
         if let Some(entry) = sessions.get_mut(session_id) {
             if entry.generation == generation {
                 entry.revoked = true;
+                entry.claude_clear_end = None;
                 entry.active = false;
                 entry.reset = None;
             }
@@ -721,6 +764,36 @@ pub(crate) fn registry() -> &'static PromptAuthorityRegistry {
 #[cfg(test)]
 mod tests {
     use super::{BindResult, PromptAuthorityRegistry};
+
+    #[test]
+    fn claude_clear_end_is_single_use_and_subordinate_to_typed_resets() {
+        let registry = PromptAuthorityRegistry::default();
+        registry.issue_with_native_id("s", "claude-code", "gen", Some("old"));
+        let now = std::time::Instant::now();
+        let receipt = || registry.sessions.lock().unwrap()["s"].claude_clear_end;
+        let end = |at| registry.observe_claude_clear_end("s", "gen", "old", at);
+        assert!(end(now));
+        assert!(end(now + std::time::Duration::from_secs(1)));
+        assert_eq!(receipt(), Some(now));
+        let next = now + std::time::Duration::from_secs(10);
+        assert!(end(next));
+        assert_eq!(receipt(), Some(next));
+        let start = || registry.register_native_id("s", "claude-code", "gen", "new", true, None);
+        assert_eq!(start(), BindResult::Rejected);
+        assert_eq!(receipt(), None);
+        assert!(end(now));
+        assert!(registry.reserve_reset("s", "claude-code", "/clear"));
+        assert_eq!(receipt(), None);
+        assert!(!end(now));
+        assert_eq!(start(), BindResult::Held);
+        registry.cancel_reset("s");
+        assert_eq!(start(), BindResult::Rejected);
+        assert!(end(now));
+        registry.issue_with_native_id("s", "claude-code", "next", Some("old"));
+        assert_eq!(receipt(), None);
+        assert!(!end(now));
+        assert_eq!(registry.epoch("s"), Some(0));
+    }
 
     #[test]
     fn acknowledged_reset_without_candidate_commits_and_accepts_late_lifecycle_id() {

@@ -46,6 +46,36 @@ resumable after a clear. This explains how the saved and current identities
 can diverge. No production polling, new identity binding or attention
 authority is qualified. Existing hook activation rules above still apply.
 
+### Claude clear comparison
+
+Under [ADR 0154](../adr/0154-claude-clear.md), explicit Claude integration
+installation or reconciliation adds one synchronous `SessionEnd` entry with
+matcher `clear`. A dedicated sidecar-bundled reporter leaves the shared
+notification reporter unchanged. The previous bundle can show drift until
+reconciled while its current notification hook remains eligible at launch.
+New managed worktrees inherit the complete previous bundle without the
+comparison hook until explicit parent setup. Other drift stays ineligible.
+Uninstall removes owned entries and leaves unrelated hooks alone. No
+settings file is changed by checking status. Verify the managed hook with
+the [Claude diagnostics](claude-hook-troubleshooting.md).
+
+The reporter requires `SessionEnd` and reason `clear`, omits agent-scoped or
+conflicting payloads and sends one request with a one-second transport
+timeout. The existing authenticated harness-session route accepts source
+`claude_clear_end`, the bound native ID, confidence and launch generation.
+The reporter omits the directory, command text and hook payload. HTTP 202
+means observation only. It cannot acknowledge retirement or register an ID.
+
+For an active matching Claude generation with declared `/clear` and no
+typed reservation, the sidecar remembers the first end receipt time in
+memory. A different-ID clear start within ten seconds consumes the receipt
+and emits a debug message without IDs. A typed reservation takes precedence
+and discards the observation. The normal identity check still rejects an
+unreserved replacement. No paired observation grants attention authority,
+alters resume availability or starts an inventory process. Restart and
+generation changes discard observations. A receipt alone cannot establish
+root ownership, event causality or durability.
+
 ### Antigravity 1.5.18 resume evidence
 
 The [bounded resume fixtures](../validation/antigravity-resume-identity.md)

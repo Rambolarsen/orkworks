@@ -549,6 +549,12 @@ dismiss a pending clarification. Update an existing Claude integration through
 Settings to add submission reporting. Notification coverage remains limited;
 published installers may have earlier behavior.
 
+In current source builds, installing or updating the Claude integration also
+adds a local check for `/clear`. OrkWorks compares Claude’s session end and
+start reports for up to ten seconds. This check leaves the session status and
+resume target unchanged. An older integration may show that it needs an
+update while its existing notification hook continues to work.
+
 When a coding tool hits its provider's usage limit, its session row shows
 **Capped**, and the detail panel adds any reset hint the tool printed. In current
 source builds, the **New session** coding-tool selector also shows that hint

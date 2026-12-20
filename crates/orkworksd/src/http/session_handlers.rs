@@ -2682,8 +2682,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn claude_reset_registration_waits_for_pty_ack_before_rebinding_metadata() {
+    fn claude_reset_fixture() -> (tempfile::TempDir, Arc<AppState>, String, String, String) {
         let dir = tempfile::tempdir().unwrap();
         let state = test_app_state_with_workspace(dir.path());
         let session_id = format!("claude-reset-{}", uuid::Uuid::new_v4().simple());
@@ -2743,6 +2742,91 @@ mod tests {
             ),
             crate::runtime::prompt_authority::BindResult::Bound
         );
+        (dir, state, session_id, generation, token)
+    }
+
+    #[tokio::test]
+    async fn claude_clear_end_is_observation_only() {
+        let (_dir, state, session_id, generation, token) = claude_reset_fixture();
+        let authority = crate::runtime::prompt_authority::registry();
+        let send = |source: &str, native: &str, credential: &str, launch: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                axum::http::header::AUTHORIZATION,
+                format!("Bearer {credential}").parse().unwrap(),
+            );
+            let clear_start = source == "claude_hook";
+            report_harness_session_with_headers(
+                State(state.clone()),
+                Path(session_id.clone()),
+                headers,
+                Json(HarnessSessionReportRequest {
+                    harness_session_id: native.into(),
+                    source: source.into(),
+                    confidence: 0.98,
+                    hook_fingerprint: None,
+                    session_start_source: clear_start.then(|| "clear".into()),
+                    session_start_event: clear_start.then(|| "SessionStart".into()),
+                    prompt_hook_generation: Some(launch.into()),
+                    session_start_observed_at: None,
+                }),
+            )
+        };
+        let old = "claude-before-clear";
+        let new = "claude-after-clear";
+        let end = "claude_clear_end";
+        let bytes = || {
+            std::fs::read(
+                state
+                    .workspace
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .unwrap()
+                    .metadata
+                    .sessions_dir()
+                    .join(format!("{session_id}.json")),
+            )
+            .unwrap()
+        };
+        let before = bytes();
+        for (native, secret, launch) in [
+            (new, token.as_str(), generation.as_str()),
+            (old, "wrong", &generation),
+            (old, &token, "stale"),
+        ] {
+            assert!(!send(end, native, secret, launch)
+                .await
+                .into_response()
+                .status()
+                .is_success());
+        }
+        assert_eq!(
+            send(end, old, &token, &generation)
+                .await
+                .into_response()
+                .status(),
+            axum::http::StatusCode::ACCEPTED
+        );
+        assert_eq!(
+            send("claude_hook", new, &token, &generation)
+                .await
+                .into_response()
+                .status(),
+            axum::http::StatusCode::BAD_REQUEST
+        );
+        assert_eq!(before, bytes());
+        assert_eq!(authority.epoch(&session_id), Some(0));
+        assert!(authority.native_id_matches(&session_id, "claude-code", &generation, old));
+        assert!(!authority.identity_reset_pending(&session_id));
+        authority.remove(&session_id);
+        crate::runtime::terminal_runtime::clear_workflow_report_token(&session_id);
+    }
+
+    #[tokio::test]
+    async fn claude_reset_registration_waits_for_pty_ack_before_rebinding_metadata() {
+        let (_dir, state, session_id, generation, token) = claude_reset_fixture();
+        let authority = crate::runtime::prompt_authority::registry();
         assert!(authority.reserve_reset(&session_id, "claude-code", "/clear"));
         let mut headers = HeaderMap::new();
         headers.insert(

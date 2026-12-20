@@ -8,12 +8,19 @@ use super::{
 };
 use crate::harness::integration::{IntegrationActivation, IntegrationCoverage, IntegrationError};
 
+const fn clear_asset(platform: ReporterPlatform) -> &'static str {
+    match platform {
+        ReporterPlatform::Posix => "report-claude-clear-end.sh",
+        ReporterPlatform::WindowsPowerShell => "report-claude-clear-end.ps1",
+    }
+}
+
 const MARKER: &str = "orkworks:harness-integration:v2:claude-code";
 
-pub(crate) static HANDLER: JsonHookHandler = JsonHookHandler::new(
+pub(crate) const HANDLER: JsonHookHandler = JsonHookHandler::new(
     ToolHookContract {
         harness_id: "claude-code",
-        additional_reporter_assets: &[],
+        additional_reporter_assets: &[clear_asset(ReporterPlatform::current())],
         tool_name: "Claude Code",
         relative_path: ".claude/settings.local.json",
         ownership_marker: MARKER,
@@ -30,8 +37,22 @@ pub(crate) static HANDLER: JsonHookHandler = JsonHookHandler::new(
     probe,
     merge,
     remove,
-    reconcile_current,
+    |resolver| {
+        resolver.reconcile(clear_asset(ReporterPlatform::current()))?;
+        reconcile_current(resolver)
+    },
 );
+
+// Only for propagation from a parent which passes the complete previous
+// ownership and asset checks. Explicit setup always uses HANDLER.
+pub(super) static PRE_CLEAR_HANDLER: JsonHookHandler = JsonHookHandler {
+    contract: ToolHookContract {
+        additional_reporter_assets: &[],
+        ..HANDLER.contract
+    },
+    reconcile: reconcile_current,
+    ..HANDLER
+};
 
 /// Current turn/path hooks must be synchronous; notification/lifecycle and
 /// legacy-entry ownership scans accept either async setting.
@@ -48,6 +69,7 @@ enum AsyncSpec {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum EventProfile {
     SessionStart,
+    SessionEnd,
     Notification,
     UserPromptSubmit,
     // Retained only to identify and remove owned legacy registration.
@@ -59,6 +81,7 @@ impl EventProfile {
     fn event_name(self) -> &'static str {
         match self {
             Self::SessionStart => "SessionStart",
+            Self::SessionEnd => "SessionEnd",
             Self::Notification => "Notification",
             Self::UserPromptSubmit => "UserPromptSubmit",
             Self::PreToolUse => "PreToolUse",
@@ -68,7 +91,7 @@ impl EventProfile {
 
     fn matcher(self) -> &'static str {
         match self {
-            // Lifecycle and notification events match every occurrence.
+            Self::SessionEnd => "clear",
             Self::SessionStart | Self::Notification | Self::UserPromptSubmit | Self::PreToolUse => {
                 "*"
             }
@@ -82,6 +105,12 @@ impl EventProfile {
 
     fn invocation(self, platform: ReporterPlatform, reporter: &Path) -> ReporterInvocation {
         match self {
+            Self::SessionEnd => event_reporter_invocation_for_platform(
+                platform,
+                &reporter.with_file_name(clear_asset(platform)),
+                MARKER,
+                self.event_name(),
+            ),
             Self::PostToolUse => plan_path_invocation_for_platform(platform, reporter),
             _ => event_reporter_invocation_for_platform(
                 platform,
@@ -96,19 +125,35 @@ impl EventProfile {
         match self {
             Self::SessionStart | Self::Notification => AsyncSpec::Any,
             Self::PreToolUse => AsyncSpec::Any,
-            Self::PostToolUse | Self::UserPromptSubmit => AsyncSpec::SyncMandatory,
+            Self::SessionEnd | Self::PostToolUse | Self::UserPromptSubmit => {
+                AsyncSpec::SyncMandatory
+            }
         }
     }
 }
 
 const LEGACY_EVENTS: [EventProfile; 1] = [EventProfile::PreToolUse];
 
-const EVENTS: [EventProfile; 4] = [
+const EVENTS: [EventProfile; 5] = [
     EventProfile::SessionStart,
     EventProfile::Notification,
     EventProfile::UserPromptSubmit,
     EventProfile::PostToolUse,
+    EventProfile::SessionEnd,
 ];
+
+fn events(include_clear: bool) -> &'static [EventProfile] {
+    if include_clear {
+        &EVENTS
+    } else {
+        &[
+            EventProfile::SessionStart,
+            EventProfile::Notification,
+            EventProfile::UserPromptSubmit,
+            EventProfile::PostToolUse,
+        ]
+    }
+}
 
 /// Builds the reporter invocation shape for the path-only PostToolUse hook:
 /// `--marker <MARKER> --report-plan-path` (POSIX) / `-Marker <MARKER>
@@ -177,8 +222,9 @@ fn has_external_status_line(workspace_root: &Path, user_home: Option<&Path>) -> 
 
 const TOOL_LABEL: &str = "Claude";
 
-const ALL_EVENTS: [EventProfile; 5] = [
+const ALL_EVENTS: [EventProfile; 6] = [
     EventProfile::SessionStart,
+    EventProfile::SessionEnd,
     EventProfile::Notification,
     EventProfile::UserPromptSubmit,
     EventProfile::PostToolUse,
@@ -207,9 +253,9 @@ fn marker_state(
                 // never writes the `async` field for it, and a hook
                 // edited to set `async: true` would just delay the
                 // path report — Drifted so install can converge it back.
-                AsyncSpec::SyncMandatory => {
-                    !hook.get("async").and_then(Value::as_bool).unwrap_or(false)
-                }
+                AsyncSpec::SyncMandatory => hook
+                    .get("async")
+                    .is_none_or(|value| value.as_bool() == Some(false)),
             };
             // A hand-edited matcher must not silently claim Installed.
             // This matters most for PostToolUse: widening its matcher to
@@ -265,9 +311,17 @@ pub(super) fn probe_for_workspace(
     document: &Map<String, Value>,
     reporter: &Path,
     workspace_root: &Path,
+    contract: &ToolHookContract,
 ) -> Result<FragmentState, IntegrationError> {
     let allow_status_line = !has_external_status_line(workspace_root, dirs::home_dir().as_deref());
-    probe_with_status_line(document, reporter, allow_status_line)
+    probe_bundle(
+        document,
+        reporter,
+        allow_status_line,
+        contract
+            .additional_reporter_assets
+            .contains(&clear_asset(ReporterPlatform::current())),
+    )
 }
 
 fn probe_with_status_line(
@@ -275,11 +329,20 @@ fn probe_with_status_line(
     reporter: &Path,
     allow_status_line: bool,
 ) -> Result<FragmentState, IntegrationError> {
+    probe_bundle(document, reporter, allow_status_line, true)
+}
+
+fn probe_bundle(
+    document: &Map<String, Value>,
+    reporter: &Path,
+    allow_status_line: bool,
+    include_clear: bool,
+) -> Result<FragmentState, IntegrationError> {
     let platform = ReporterPlatform::current();
     let hooks_state = hooks_map::probe_event_bundle(
         document,
         TOOL_LABEL,
-        &EVENTS,
+        events(include_clear),
         |profile| profile.event_name(),
         |profile, group| {
             let invocation = profile.invocation(platform, reporter);
@@ -290,7 +353,11 @@ fn probe_with_status_line(
                 profile.async_spec(),
             )
         },
-        &LEGACY_EVENTS,
+        if include_clear {
+            &LEGACY_EVENTS
+        } else {
+            &[EventProfile::PreToolUse, EventProfile::SessionEnd]
+        },
         |_profile, group| marker_state(group, None, None, AsyncSpec::Any),
     )?;
     match hooks_state {
@@ -339,15 +406,32 @@ pub(super) fn merge_for_workspace(
     document: &mut Map<String, Value>,
     reporter: &Path,
     workspace_root: &Path,
+    contract: &ToolHookContract,
 ) -> Result<(), IntegrationError> {
     let allow_status_line = !has_external_status_line(workspace_root, dirs::home_dir().as_deref());
-    merge_with_status_line(document, reporter, allow_status_line)
+    merge_bundle(
+        document,
+        reporter,
+        allow_status_line,
+        contract
+            .additional_reporter_assets
+            .contains(&clear_asset(ReporterPlatform::current())),
+    )
 }
 
 fn merge_with_status_line(
     document: &mut Map<String, Value>,
     reporter: &Path,
     allow_status_line: bool,
+) -> Result<(), IntegrationError> {
+    merge_bundle(document, reporter, allow_status_line, true)
+}
+
+fn merge_bundle(
+    document: &mut Map<String, Value>,
+    reporter: &Path,
+    allow_status_line: bool,
+    include_clear: bool,
 ) -> Result<(), IntegrationError> {
     if remove(document)? == FragmentState::Ambiguous {
         return Err(IntegrationError::OwnershipAmbiguous);
@@ -356,7 +440,7 @@ fn merge_with_status_line(
     hooks_map::append_event_entries(
         document,
         TOOL_LABEL,
-        EVENTS.into_iter().map(|profile| {
+        events(include_clear).iter().copied().map(|profile| {
             let invocation = profile.invocation(platform, reporter);
             let hook = json!({
                 "type": "command",
@@ -409,6 +493,36 @@ mod tests {
         IntegrationContext, IntegrationRegistration, ReporterAssetResolver,
     };
     use crate::harness::integrations::handler;
+
+    #[test]
+    fn claude_clear_end_reconcile_is_selective_synchronous_and_reversible() {
+        let reporter = Path::new("/tmp/report-harness-event.sh");
+        let mut doc = Map::new();
+        let foreign = json!({"matcher":"resume","hooks":[{"type":"command","command":"other"}]});
+        doc.insert("hooks".into(), json!({"SessionEnd":[foreign.clone()]}));
+        merge(&mut doc, reporter).unwrap();
+        merge(&mut doc, reporter).unwrap();
+        let groups = doc["hooks"]["SessionEnd"].as_array().unwrap();
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0], foreign);
+        assert_eq!(groups[1]["matcher"], "clear");
+        let hook = &groups[1]["hooks"][0];
+        assert!(hook.get("async").is_none());
+        assert!(hook.to_string().contains("report-claude-clear-end"));
+        assert!(hook["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|arg| arg == "SessionEnd"));
+        assert_eq!(probe(&doc, reporter).unwrap(), FragmentState::Installed);
+        doc["hooks"]["SessionEnd"][1]["hooks"][0]["async"] = json!(true);
+        assert_eq!(probe(&doc, reporter).unwrap(), FragmentState::Drifted);
+        doc["hooks"]["SessionEnd"][1]["hooks"][0]["async"] = json!(false);
+        doc["hooks"]["SessionEnd"][1]["matcher"] = json!("*");
+        assert_eq!(probe(&doc, reporter).unwrap(), FragmentState::Drifted);
+        remove(&mut doc).unwrap();
+        assert_eq!(doc["hooks"]["SessionEnd"], json!([foreign]));
+    }
 
     #[test]
     fn merge_installs_a_working_pre_tool_hook() {
@@ -525,7 +639,7 @@ mod tests {
         );
     }
 
-    /// probe() reports Installed only when all four owned events (SessionStart,
+    /// probe() reports Installed only when all five owned events (SessionStart, SessionEnd,
     /// Notification, UserPromptSubmit, PostToolUse) match the exact installed shape.
     /// A missing event is Drifted — install must converge it.
     #[test]
@@ -623,6 +737,29 @@ mod tests {
             persisted["hooks"]["PostToolUse"][0]["matcher"], "Write|Edit",
             "PostToolUse entry must land on disk"
         );
+
+        // Older installations lack the optional comparison hook and its asset.
+        let claude = handler(&IntegrationBinding::Claude);
+        let mut legacy = persisted.clone();
+        legacy["hooks"]
+            .as_object_mut()
+            .unwrap()
+            .remove("SessionEnd");
+        std::fs::write(&target, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let clear = reporter
+            .stable_path(clear_asset(ReporterPlatform::current()))
+            .unwrap();
+        std::fs::remove_file(&clear).unwrap();
+        assert!(claude.prompt_attention_ready(&ctx));
+        assert_eq!(
+            claude.status(&ctx).unwrap().registration,
+            IntegrationRegistration::Drifted
+        );
+        assert_eq!(
+            claude.install(&ctx).unwrap().registration,
+            IntegrationRegistration::Installed
+        );
+        assert!(clear.is_file());
 
         let removed = handler(&IntegrationBinding::Claude)
             .uninstall(&ctx)
