@@ -58,6 +58,11 @@ rust:
   - 'apps/desktop/scripts/setup-electron.mjs'
   - 'tests/fixtures/taskmaster-knowledge/**'
 windows_docs:
+  - 'scripts/verify-windows.ps1'
+  - 'scripts/verify-windows.test.mjs'
+  - 'scripts/verify-repo.sh'
+  - 'scripts/verify-prerequisites.cjs'
+  - 'scripts/sync-repo-skills.mjs'
   - '.gitattributes'
   - '.nvmrc'
   - '.github/ci-paths.yml'

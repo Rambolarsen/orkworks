@@ -56,24 +56,33 @@ ambiguous ID even when only one copy is running.
 
 ### Local repository verification
 
-Run `bash scripts/verify-repo.sh` from an owned checkout. In Windows PowerShell,
-put the Git for Windows `bin` directory first in the current process's `PATH`
-before running the verifier or its fixtures. For a default installation:
+Run `bash scripts/verify-repo.sh` from an owned checkout. On Windows, use the
+PowerShell entry point to select installed tools for the verification process.
 
 ```powershell
-$gitBin = Join-Path $env:ProgramFiles 'Git\bin'
-$env:Path = "$gitBin;$env:Path"
-bash scripts/verify-repo.sh --dry-run
+.\scripts\verify-windows.ps1 -Surface docs -PrerequisitesOnly
+.\scripts\verify-windows.ps1 -NodeDirectory 'C:\tools\node22' -PrepareDependencies -PrerequisitesOnly
 ```
 
-Use your installation's `bin` directory if Git is installed elsewhere.
+The first command checks the existing docs environment. The second selects
+an example installed Node distribution, prepares dependencies for all
+surfaces, and checks prerequisites without running the full verifier.
+Use your actual pinned Node installation. The launcher uses Git for Windows
+from its default installation, or a bin directory supplied with
+`-GitBinDirectory`. Use `-PythonDirectory` and `-PnpmDirectory` to select
+specific installed tools as needed. It checks the Node pin in the actual
+Git Bash process and supplies a temporary `python3` command backed by Windows
+`python.exe` for Rust reporter fixtures. Python 3 and the pinned pnpm must
+already be installed. These selections apply only to the invocation.
 
-The full verifier needs a working `python3` command in the Bash shell.
-The reporter tests invoke that command. On Windows, confirm that
-`python3 --version` runs in Git Bash. Whenever docs verification is selected, the
-verifier checks the Python 3 command used by `pnpm --dir docs docs:check`
-fixtures (`python` on Windows and `python3` elsewhere). A full Windows run
-therefore needs both command names on PATH.
+Use `-Surface rust`, `-Surface desktop`, or `-Surface docs` for targeted
+verification (default: all). Explicit `-PrepareDependencies` runs frozen
+pnpm installs for the required surfaces, rebuilds the desktop host `fs-ext`
+addon when needed by the scope, and synchronizes the checkout's generated
+skills. Without that switch, prerequisite-only verification performs no
+dependency installation or repair. Omit `-PrerequisitesOnly` to run the
+selected full verification. The Bash verifier remains available for
+advanced options such as `--changed` and `--dry-run`.
 
 The verifier's read-only first step checks the Node major from `.nvmrc`, `pnpm`
 availability and its `packageManager` pin (`apps/desktop/package.json` for

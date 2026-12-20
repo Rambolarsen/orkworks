@@ -370,8 +370,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: pnpm install --frozen-lockfile
-        working-directory: docs
+      - name: Test Windows verification launcher
+        run: node --test scripts/verify-windows.test.mjs
+      - name: Prepare and check Windows documentation prerequisites
+        shell: pwsh
+        run: |
+          ./scripts/verify-windows.ps1 -Surface docs -PrepareDependencies -PrerequisitesOnly
+          exit $LASTEXITCODE
       - name: Test OKF validator
         run: node --test docs/.vitepress/okf.test.mjs
       - name: Run documentation fixtures with Windows encoding
