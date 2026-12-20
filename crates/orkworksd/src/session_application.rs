@@ -234,6 +234,7 @@ pub(crate) enum SessionError {
     ConflictWithMessage(&'static str),
     ConflictOwned(String),
     NotFound,
+    CleanupIncomplete { record_removed: bool },
     Internal(&'static str),
 }
 
@@ -5405,7 +5406,9 @@ impl SessionApplication {
                 self.state.sessions.lock().unwrap().remove(id);
                 self.clear_forgotten_session_tracking(id);
             }
-            return Err(SessionError::Internal("application operation failed"));
+            return Err(SessionError::CleanupIncomplete {
+                record_removed: error.record_removed,
+            });
         }
         drop(workspace_guard);
 

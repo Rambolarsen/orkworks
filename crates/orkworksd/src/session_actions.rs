@@ -626,7 +626,7 @@ impl SessionApplication {
             ));
         }
         let mut deleted = false;
-        let mut deletion_failed = false;
+        let mut deletion_error = None;
         match action {
             SessionAction::Close | SessionAction::Favorite | SessionAction::Unfavorite => {}
             SessionAction::Archive => ws
@@ -660,7 +660,9 @@ impl SessionApplication {
                 }
                 if let Err(error) = result {
                     tracing::error!(session_id = %id, %error, "session action: evidence cleanup failed");
-                    deletion_failed = true;
+                    deletion_error = Some(SessionError::CleanupIncomplete {
+                        record_removed: error.record_removed,
+                    });
                 }
             }
         }
@@ -669,8 +671,8 @@ impl SessionApplication {
         if deleted {
             self.clear_forgotten_session_tracking(id);
         }
-        if deletion_failed {
-            return Err(SessionError::Internal("Could not delete session evidence"));
+        if let Some(error) = deletion_error {
+            return Err(error);
         }
         Ok(true)
     }
@@ -1050,13 +1052,16 @@ mod tests {
                 .metadata
                 .root_path()
                 .join("recommendations");
-            std::fs::remove_dir_all(&root).unwrap();
-            std::fs::write(root, "unavailable recommendation store").unwrap();
+            std::fs::write(root.join("private.json"), "{").unwrap();
         }
-        assert!(SessionApplication::new(state.clone())
-            .session_action("one", request)
-            .await
-            .is_err());
+        assert!(matches!(
+            SessionApplication::new(state.clone())
+                .session_action("one", request)
+                .await,
+            Err(SessionError::CleanupIncomplete {
+                record_removed: true
+            })
+        ));
         assert!(!state
             .workspace
             .lock()

@@ -1013,6 +1013,14 @@ pub(super) fn application_error_response(
         crate::session_application::SessionError::NotFound => {
             axum::http::StatusCode::NOT_FOUND.into_response()
         }
+        crate::session_application::SessionError::CleanupIncomplete { record_removed } => {
+            let message = if record_removed {
+                "The session record was removed, but cleanup is incomplete. Review remaining local data before restoring any backup."
+            } else {
+                "Session deletion could not be confirmed. Check the session and remaining local data before taking further action."
+            };
+            (axum::http::StatusCode::INTERNAL_SERVER_ERROR, message).into_response()
+        }
         crate::session_application::SessionError::Internal(_) => {
             axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
@@ -8226,6 +8234,59 @@ mod tests {
             vec!["retained history"]
         );
         assert!(!corrupt_path.exists());
+    }
+
+    #[tokio::test]
+    async fn cleanup_failure_messages_require_positive_removal_evidence() {
+        let response = application_error_response(
+            crate::session_application::SessionError::CleanupIncomplete {
+                record_removed: false,
+            },
+        );
+        assert_eq!(
+            response.status(),
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR
+        );
+        let body = axum::body::to_bytes(response.into_body(), 512)
+            .await
+            .unwrap();
+        assert_eq!(&body[..], b"Session deletion could not be confirmed. Check the session and remaining local data before taking further action.");
+    }
+
+    #[tokio::test]
+    async fn forget_reports_incomplete_cleanup_after_record_removal() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_app_state_with_workspace(dir.path());
+        {
+            let guard = state.workspace.lock().unwrap();
+            let store = &guard.as_ref().unwrap().metadata;
+            store.write_session(&test_session_metadata(
+                "target",
+                "target",
+                dir.path().display().to_string(),
+                "ended",
+                "2024-01-01T00:00:00Z",
+                "2024-01-01T00:00:00Z",
+            ));
+            std::fs::write(store.root_path().join("recommendations/private.json"), "{").unwrap();
+        }
+        let response = forget_session(State(state.clone()), Path("target".into())).await;
+        assert_eq!(
+            response.status(),
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR
+        );
+        assert!(!state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .session_file_exists("target"));
+        let body = axum::body::to_bytes(response.into_body(), 512)
+            .await
+            .unwrap();
+        assert_eq!(&body[..], b"The session record was removed, but cleanup is incomplete. Review remaining local data before restoring any backup.");
     }
 
     #[tokio::test]

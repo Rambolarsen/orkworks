@@ -749,6 +749,31 @@ test("App routes a scoped active-harness save through the single-row immediate-e
 });
 
 
+test("delete distinguishes incomplete cleanup from an unknown outcome without suggesting a retry", async () => {
+  const original = globalThis.fetch;
+  const incomplete = "The session record was removed, but cleanup is incomplete. Review remaining local data before restoring any backup.";
+  const uncertain = "Session deletion could not be confirmed. Check the session and remaining local data before taking further action.";
+  try {
+    for (const [response, expected] of [
+      [new Response(incomplete, { status: 500 }), incomplete],
+      [new Response(null, { status: 500 }), uncertain],
+      [new Response(null, { status: 404 }), uncertain],
+      [new Response("Close is still finishing", { status: 409 }), "Close is still finishing"],
+      [null, uncertain],
+    ] as const) {
+      let calls = 0;
+      globalThis.fetch = async () => {
+        calls++;
+        if (!response) throw new TypeError("lost connection");
+        return response;
+      };
+      await assert.rejects(sessionAction("http://backend", "one", "delete", "token"),
+        error => error instanceof Error && error.message === expected);
+      assert.equal(calls, 1);
+    }
+  } finally { globalThis.fetch = original; }
+});
+
 test("session actions send captured intent and token and retain conflict diagnostics", async () => {
   const original = globalThis.fetch;
   try {

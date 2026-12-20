@@ -579,19 +579,30 @@ export async function listSessions(
   return resp.json();
 }
 
+const deletionUnconfirmed = "Session deletion could not be confirmed. Check the session and remaining local data before taking further action.";
+
 export async function sessionAction(
   baseUrl: string,
   id: string,
   action: SessionAction,
   token: string,
 ): Promise<PreservedWorktreeNotice | void> {
-  const resp = await backendFetch(`${baseUrl}/sessions/${encodeURIComponent(id)}/state`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ action, token }),
-  });
+  let resp: Response;
+  try {
+    resp = await backendFetch(`${baseUrl}/sessions/${encodeURIComponent(id)}/state`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action, token }),
+    });
+  } catch (error) {
+    // The sidecar may have committed a removal before the connection failed.
+    if (action === "delete") throw new Error(deletionUnconfirmed);
+    throw error;
+  }
   if (!resp.ok) {
-    const fallback = `Session action failed (${resp.status}); refresh and try again.`;
+    const fallback = action === "delete"
+      ? deletionUnconfirmed
+      : `Session action failed (${resp.status}); refresh and try again.`;
     const text = (await resp.text().catch(() => "")).trim();
     let message = text || fallback;
     try {

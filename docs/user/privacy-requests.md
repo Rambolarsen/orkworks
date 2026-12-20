@@ -121,12 +121,21 @@ For an eligible whole local session:
    `DELETE /sessions/:id`, which stops the live runtime and marks the session
    `killed` while keeping saved metadata and replay on disk; see
    [Follow your sessions](sessions.md#close-archive-favorite-or-delete-a-session)).
-2. **Run Delete / Forget on the live workspace** from the session menu (backed
-   by `DELETE /sessions/:id/forget`). Unlike Close (`DELETE /sessions/:id`),
-   a successful Forget removes the closed session's metadata, `session-state/`
-   organization record, events, saved replay, and owned `session-images/<id>/`
-   bundle, and attempts removal of a clean managed worktree.
+2. **Choose Delete in the session menu.** In current source builds, the
+   desktop sends a Delete action to `POST /sessions/:id/state`. It attempts
+   to remove a clean managed worktree. The separate sidecar operation
+   `DELETE /sessions/:id/forget` requires a closed session and skips the
+   managed worktree step. Both paths remove the session record, organization
+   state, events, replay and owned image bundle on success.
 3. **Handle exceptions explicitly.**
+   - If the record was removed but cleanup is incomplete, the session can
+     disappear from the list while other data remains. If the outcome is
+     unknown, some steps may already have run. Check the remaining data
+     before taking further action. Do not repeat Delete based solely on
+     an error or a missing row.
+   - Record unresolved work privately before closing the app. The current
+     warning does not persist across restarts. Automatic expiry has no
+     equivalent desktop warning yet.
    - Dirty or failed managed worktrees and all Git branches remain preserved;
      inspect the preserved-path notice and remove them explicitly if within the
      authorized scope.
