@@ -25,6 +25,33 @@ fn id(value: &Value) -> Result<&str> {
         .ok_or("turn-id")
 }
 
+// Receipt reasons must never interpolate peer-controlled strings.
+fn correlation_reason(method: &str, started: bool, turn_id: Option<&str>) -> &'static str {
+    macro_rules! reason {
+        ($event:literal) => {
+            if !started {
+                concat!("turn-before-start:", $event)
+            } else if turn_id.is_none() {
+                concat!("turn-missing-id:", $event)
+            } else {
+                concat!("turn-wrong-id:", $event)
+            }
+        };
+    }
+    match method {
+        "turn/started" => reason!("turn-started"),
+        "turn/completed" => reason!("turn-completed"),
+        "thread/status/changed" => reason!("thread-status"),
+        "thread/tokenUsage/updated" => reason!("token-usage"),
+        "item/started" => reason!("item-started"),
+        "item/completed" => reason!("item-completed"),
+        "item/agentMessage/delta" => reason!("agent-delta"),
+        "warning" => reason!("warning"),
+        "error" => reason!("error"),
+        _ => reason!("unknown"),
+    }
+}
+
 fn allowed_status(status: &Value) -> bool {
     status == &json!({"type":"idle"}) || status == &json!({"type":"active","activeFlags":[]})
 }
@@ -123,9 +150,9 @@ impl<'a> Trace<'a> {
                 self.done = true;
                 Ok(())
             }
-            _ if !self.started || self.turn.as_deref() != p["turnId"].as_str() => {
-                Err("turn-correlation")
-            }
+            _ if !self.started || self.turn.as_deref() != p["turnId"].as_str() => Err(
+                correlation_reason(method, self.started, p["turnId"].as_str()),
+            ),
             "thread/tokenUsage/updated" if p["tokenUsage"].is_object() => Ok(()),
             "item/started" | "item/completed" if !self.answer => {
                 self.item(&p["item"], method == "item/completed")
@@ -219,4 +246,41 @@ pub(super) async fn read_trace(
         }
     }
     Err("turn-count")
+}
+
+#[test]
+fn correlation_rejections_use_only_fixed_categories() {
+    let mut trace = Trace::new("p");
+    let event = |method: &str, params: Value| json!({"method":method,"params":params});
+    assert_eq!(
+        trace.observe(event(
+            "item/started",
+            json!({"threadId":"p","turnId":"private"})
+        )),
+        Err("turn-before-start:item-started")
+    );
+    trace
+        .observe(event(
+            "turn/started",
+            json!({"threadId":"p","turn":{"id":"t","status":"inProgress","items":[]}}),
+        ))
+        .unwrap();
+    assert_eq!(
+        trace.observe(event(
+            "private-method",
+            json!({"threadId":"p","text":"private"})
+        )),
+        Err("turn-missing-id:unknown")
+    );
+    assert_eq!(
+        trace.observe(event(
+            "thread/tokenUsage/updated",
+            json!({"threadId":"p","turnId":"private"})
+        )),
+        Err("turn-wrong-id:token-usage")
+    );
+    assert_eq!(
+        trace.observe(event("item/completed", json!({"threadId":"other"}))),
+        Err("turn-thread")
+    );
 }
