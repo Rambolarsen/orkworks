@@ -25,9 +25,12 @@ COMMAND_PHASE_RECORD = re.compile(
     r'remaining_ms=-?[0-9]+\.[0-9]{3})\]'
 )
 FAKE = r'''#!/usr/bin/env python3
-import io,json,os,pathlib,sys,tarfile,time
+import sys
+print('[fake-engine event=entered]', file=sys.stderr, flush=True)
+import io,json,os,pathlib,tarfile,time
 args=sys.argv[1:]; mode=os.environ.get('FAKE_MODE','ok'); state=pathlib.Path(os.environ['FAKE_STATE'])
 with (state/'calls').open('a') as f: f.write(json.dumps(args)+'\n')
+print('[fake-engine event=recorded]', file=sys.stderr, flush=True)
 cmd=args[0]
 if cmd=='info': print(json.dumps({'host':{'arch':'amd64','security':{'rootless':True}}}));sys.exit(0)
 if cmd=='image': print(json.dumps(['HOME=/tmp/orkworks-home']));sys.exit(0)
@@ -91,7 +94,11 @@ def command_phase_evidence(log_paths):
             lines = path.read_text(encoding='utf-8', errors='replace').splitlines()
         except OSError:
             continue
-        records.extend(line for line in lines if COMMAND_PHASE_RECORD.fullmatch(line))
+        for line in lines:
+            if COMMAND_PHASE_RECORD.fullmatch(line) or line in (
+                '[fake-engine event=entered]', '[fake-engine event=recorded]'
+            ):
+                records.append(line)
     return '\n'.join(records) or 'No command lifecycle records were available.'
 
 
@@ -136,7 +143,10 @@ class ReplayTests(unittest.TestCase):
             self.fail('Expected exact CID removal.\n' + phases)
 
     def test_success_uses_fixed_isolation_and_cleans_exact_cid(self):
-        self.assertEqual(self.run_fixture(),0)
+        code = self.run_fixture()
+        phases = command_phase_evidence([self.out/'run.log'])
+        self.assertEqual(code, 0, phases)
+        self.assertIn('[fake-engine event=entered]\n[fake-engine event=recorded]', phases)
         calls=self.calls();create=next(c for c in calls if c[0]=='create')
         for value in ['--network=none','--cap-drop=ALL','--security-opt=no-new-privileges','--user=1000:1000','--init','--memory=2g','--pids-limit=256','--shm-size=256m']:
             self.assertIn(value,create)
@@ -252,6 +262,19 @@ class ReplayTests(unittest.TestCase):
         self.assertIn('[command=info event=spawned', message)
         self.assertIn('[command=info event=finished status=7', message)
         self.assertNotIn('private-phase-sentinel', message)
+        self.assertNotIn('[fake-engine event=entered]', message)
+
+    def test_import_failure_reports_entry_without_a_call_record(self):
+        (self.bin/'tarfile.py').write_text('raise SystemExit("private-import-sentinel")\n')
+        self.assertNotEqual(self.run_fixture(), 0)
+        self.assertEqual(self.calls(), [])
+        self.assertIn('private-import-sentinel', (self.out/'run.log').read_text())
+        with self.assertRaises(AssertionError) as failure:
+            self.assert_removed_with_phase_evidence()
+        message = str(failure.exception)
+        self.assertIn('[fake-engine event=entered]', message)
+        self.assertNotIn('[fake-engine event=recorded]', message)
+        self.assertNotIn('private-import-sentinel', message)
 
     def test_test_failure_exports_evidence_and_removes_container(self):
         self.assertNotEqual(self.run_fixture('test-fail'),0)
