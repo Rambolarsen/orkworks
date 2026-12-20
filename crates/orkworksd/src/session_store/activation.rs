@@ -36,7 +36,11 @@ pub(crate) const STAGING_DATABASE_FILE: &str = "staging.sqlite";
 pub(crate) const IMPORT_MANIFEST_FILE: &str = "import-manifest.json";
 pub(crate) const IMPORT_MANIFEST_TMP_FILE: &str = "import-manifest.json.tmp";
 pub(crate) const MAX_ACTIVATION_MARKER_BYTES: usize = 16 * 1024;
-pub(crate) const MAX_RETAINED_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
+/// Upper bound on `session-store/import-manifest.json`. A 100,000-record workspace
+/// with sessions, organization rows, and 300k external event/replay payloads serializes
+/// to ~82 MB; 256 MiB provides >3x headroom for 100k+ workspaces including images while
+/// retaining a hard finite memory cap on untrusted/corrupted reads.
+pub(crate) const MAX_RETAINED_MANIFEST_BYTES: u64 = 256 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -941,6 +945,121 @@ pub(crate) fn publish_staged_activation_with_faults<F>(
     workspace_root: &Path,
     expected_workspace: &str,
     activated_at: &str,
+    on_boundary: F,
+) -> std::result::Result<FormatActivationMarker, ActivationError>
+where
+    F: FnMut(PublishBoundary) -> std::result::Result<(), ActivationError>,
+{
+    publish_staged_activation_with_faults_and_manifest_limit(
+        lease,
+        workspace_root,
+        expected_workspace,
+        activated_at,
+        MAX_RETAINED_MANIFEST_BYTES,
+        on_boundary,
+    )
+}
+
+fn cleanup_uncommitted_pre_manifest_staging(
+    lease: &WorkspaceLease,
+    identity: &WorkspaceIdentity,
+    workspace_root: &Path,
+) {
+    // Only clean up owned pre-manifest staging if this caller still holds the exact
+    // workspace directory identity and .sidecar.lock lease.
+    if revalidate_lease_and_root(
+        lease,
+        identity,
+        workspace_root,
+        "before pre-manifest staging cleanup",
+    )
+    .is_err()
+    {
+        return;
+    }
+    let store_dir = workspace_root.join(SESSION_STORE_DIR);
+    match probe_no_follow(&store_dir) {
+        PathPresence::Present(meta) if !meta.file_type().is_symlink() && meta.is_dir() => {}
+        _ => return,
+    }
+    for owned in [
+        STAGING_DATABASE_FILE,
+        "staging.sqlite-wal",
+        "staging.sqlite-shm",
+        "staging.sqlite-journal",
+        IMPORT_MANIFEST_TMP_FILE,
+        IMPORT_MANIFEST_FILE,
+    ] {
+        let path = store_dir.join(owned);
+        if ensure_single_link_regular_file(&path).is_ok() {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+    // Non-recursive remove_dir leaves session-store/ intact (failing closed to
+    // BlockedNeedsMaintenance) if any foreign or non-single-link entry remains.
+    if std::fs::remove_dir(&store_dir).is_ok() {
+        let _ = durable_file::sync_directory(workspace_root);
+    }
+}
+
+fn stage_and_persist_retained_manifest(
+    workspace_root: &Path,
+    store_dir: &Path,
+    staging_db: &Path,
+    expected_workspace: &str,
+    max_retained_manifest_bytes: u64,
+) -> std::result::Result<StagingImportManifest, ActivationError> {
+    let manifest = stage_import_from_legacy(workspace_root, staging_db, expected_workspace)?;
+
+    ensure_single_link_regular_file(staging_db).map_err(|err| {
+        ActivationError::InvalidMarker(format!("staging database ownership check failed: {err}"))
+    })?;
+    precheck_schema_v3_sqlite_file(staging_db).map_err(ActivationError::InvalidMarker)?;
+    let initial_generation = {
+        let store = SchemaV3ParityStore::open_read_only(staging_db, expected_workspace)?;
+        let header = store.header_snapshot()?;
+        if header.schema_version != ORDINARY_ORG_PARITY_SCHEMA_VERSION
+            || header.workspace != expected_workspace
+            || header.epoch != manifest.epoch
+            || header.import_digest.as_deref() != Some(manifest.import_digest.as_str())
+        {
+            return Err(ActivationError::Store(StoreError::Corrupt));
+        }
+        header.generation
+    };
+    let (initial_sqlite_change_counter, initial_database_bytes, initial_database_sha256) =
+        fingerprint_sqlite_file(staging_db).map_err(ActivationError::InvalidMarker)?;
+
+    let retained = RetainedImportRecord {
+        manifest: manifest.clone(),
+        initial_generation,
+        initial_sqlite_change_counter,
+        initial_database_bytes,
+        initial_database_sha256,
+    };
+    validate_retained_import_record(&retained, expected_workspace)
+        .map_err(ActivationError::InvalidMarker)?;
+    let manifest_bytes = serde_json::to_vec(&retained)
+        .map_err(|err| ActivationError::InvalidMarker(err.to_string()))?;
+    if manifest_bytes.len() as u64 > max_retained_manifest_bytes {
+        return Err(ActivationError::InvalidMarker(format!(
+            "retained import manifest exceeds {max_retained_manifest_bytes}-byte limit"
+        )));
+    }
+    let manifest_tmp = store_dir.join(IMPORT_MANIFEST_TMP_FILE);
+    let manifest_final = store_dir.join(IMPORT_MANIFEST_FILE);
+    write_regular_file_synced(&manifest_tmp, &manifest_bytes)?;
+    durable_file::replace(&manifest_tmp, &manifest_final)?;
+    durable_file::sync_directory(store_dir)?;
+    Ok(manifest)
+}
+
+fn publish_staged_activation_with_faults_and_manifest_limit<F>(
+    lease: &WorkspaceLease,
+    workspace_root: &Path,
+    expected_workspace: &str,
+    activated_at: &str,
+    max_retained_manifest_bytes: u64,
     mut on_boundary: F,
 ) -> std::result::Result<FormatActivationMarker, ActivationError>
 where
@@ -967,48 +1086,19 @@ where
     durable_file::sync_directory(workspace_root)?;
 
     let staging_db = store_dir.join(STAGING_DATABASE_FILE);
-    let manifest = stage_import_from_legacy(workspace_root, &staging_db, expected_workspace)?;
-
-    ensure_single_link_regular_file(&staging_db).map_err(|err| {
-        ActivationError::InvalidMarker(format!("staging database ownership check failed: {err}"))
-    })?;
-    precheck_schema_v3_sqlite_file(&staging_db).map_err(ActivationError::InvalidMarker)?;
-    let initial_generation = {
-        let store = SchemaV3ParityStore::open_read_only(&staging_db, expected_workspace)?;
-        let header = store.header_snapshot()?;
-        if header.schema_version != ORDINARY_ORG_PARITY_SCHEMA_VERSION
-            || header.workspace != expected_workspace
-            || header.epoch != manifest.epoch
-            || header.import_digest.as_deref() != Some(manifest.import_digest.as_str())
-        {
-            return Err(ActivationError::Store(StoreError::Corrupt));
+    let manifest = match stage_and_persist_retained_manifest(
+        workspace_root,
+        &store_dir,
+        &staging_db,
+        expected_workspace,
+        max_retained_manifest_bytes,
+    ) {
+        Ok(manifest) => manifest,
+        Err(err) => {
+            cleanup_uncommitted_pre_manifest_staging(lease, &identity, workspace_root);
+            return Err(err);
         }
-        header.generation
     };
-    let (initial_sqlite_change_counter, initial_database_bytes, initial_database_sha256) =
-        fingerprint_sqlite_file(&staging_db).map_err(ActivationError::InvalidMarker)?;
-
-    let retained = RetainedImportRecord {
-        manifest: manifest.clone(),
-        initial_generation,
-        initial_sqlite_change_counter,
-        initial_database_bytes,
-        initial_database_sha256,
-    };
-    validate_retained_import_record(&retained, expected_workspace)
-        .map_err(ActivationError::InvalidMarker)?;
-    let manifest_bytes = serde_json::to_vec(&retained)
-        .map_err(|err| ActivationError::InvalidMarker(err.to_string()))?;
-    if manifest_bytes.len() as u64 > MAX_RETAINED_MANIFEST_BYTES {
-        return Err(ActivationError::InvalidMarker(format!(
-            "retained import manifest exceeds {MAX_RETAINED_MANIFEST_BYTES}-byte limit"
-        )));
-    }
-    let manifest_tmp = store_dir.join(IMPORT_MANIFEST_TMP_FILE);
-    let manifest_final = store_dir.join(IMPORT_MANIFEST_FILE);
-    write_regular_file_synced(&manifest_tmp, &manifest_bytes)?;
-    durable_file::replace(&manifest_tmp, &manifest_final)?;
-    durable_file::sync_directory(&store_dir)?;
 
     on_boundary(PublishBoundary::BeforePublishDatabase)?;
 
@@ -2506,6 +2596,230 @@ mod tests {
                 !root.join(ACTIVATION_MARKER_FILE).exists(),
                 "boundary={boundary:?}: format.json must not be published after lock replacement"
             );
+        }
+    }
+
+    #[test]
+    fn retained_manifest_bound_accommodates_100k_record_workspace_with_external_payloads() {
+        const RECORD_COUNT: usize = 100_000;
+        let digest = "a".repeat(64);
+        let mut source_files = Vec::with_capacity(RECORD_COUNT * 2);
+        let mut external_files = Vec::with_capacity(RECORD_COUNT * 3);
+
+        // Build strictly sorted UUID-length relative paths matching 100k sessions,
+        // 100k organization rows, and 300k event/replay/terminal-size payloads.
+        for i in 0..RECORD_COUNT {
+            let uuid = format!("00000000-0000-4000-8000-{i:012x}");
+            source_files.push(InventoryFileEntry {
+                relative_path: format!("session-state/{uuid}.json"),
+                byte_len: 320,
+                sha256: digest.clone(),
+            });
+        }
+        for i in 0..RECORD_COUNT {
+            let uuid = format!("00000000-0000-4000-8000-{i:012x}");
+            source_files.push(InventoryFileEntry {
+                relative_path: format!("sessions/{uuid}.json"),
+                byte_len: 2_048,
+                sha256: digest.clone(),
+            });
+        }
+        for i in 0..RECORD_COUNT {
+            let uuid = format!("00000000-0000-4000-8000-{i:012x}");
+            external_files.push(InventoryFileEntry {
+                relative_path: format!("events/{uuid}.ndjson"),
+                byte_len: 4_096,
+                sha256: digest.clone(),
+            });
+            external_files.push(InventoryFileEntry {
+                relative_path: format!("events/{uuid}.terminal"),
+                byte_len: 16_384,
+                sha256: digest.clone(),
+            });
+            external_files.push(InventoryFileEntry {
+                relative_path: format!("events/{uuid}.terminal-size"),
+                byte_len: 64,
+                sha256: digest.clone(),
+            });
+        }
+
+        let import_digest =
+            compute_staging_import_digest(WORKSPACE, &source_files, &external_files);
+        let retained = RetainedImportRecord {
+            manifest: StagingImportManifest {
+                manifest_version: STAGING_MANIFEST_VERSION,
+                schema_version: ORDINARY_ORG_PARITY_SCHEMA_VERSION,
+                workspace: WORKSPACE.into(),
+                epoch: uuid::Uuid::new_v4().to_string(),
+                import_digest,
+                imported_sessions: RECORD_COUNT,
+                imported_organization_rows: RECORD_COUNT,
+                proven_absent_sessions: 0,
+                source_files,
+                external_files,
+                orphan_organization_records: Vec::new(),
+            },
+            initial_generation: (RECORD_COUNT * 2) as i64,
+            initial_sqlite_change_counter: 1,
+            initial_database_bytes: 64 * 1024 * 1024,
+            initial_database_sha256: digest,
+        };
+
+        validate_retained_import_record(&retained, WORKSPACE).unwrap();
+        let serialized = serde_json::to_vec(&retained).unwrap();
+        assert!(
+            serialized.len() as u64 > 16 * 1024 * 1024,
+            "100k inventory fixture should exceed old 16 MiB cap (got {} bytes)",
+            serialized.len()
+        );
+        assert!(
+            serialized.len() as u64 <= MAX_RETAINED_MANIFEST_BYTES,
+            "100k inventory ({} bytes) must fit within MAX_RETAINED_MANIFEST_BYTES ({MAX_RETAINED_MANIFEST_BYTES})",
+            serialized.len()
+        );
+    }
+
+    #[test]
+    fn failed_staging_import_cleans_up_empty_session_store_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        populate_legacy_workspace(root);
+        std::fs::write(root.join("sessions/corrupt.json"), b"{not valid json").unwrap();
+        let lease = WorkspaceLease::acquire(root).unwrap();
+
+        let err = publish_staged_activation(&lease, root, WORKSPACE, ACTIVATED_AT);
+        assert!(matches!(
+            err,
+            Err(ActivationError::StagingImport(
+                StagingImportError::Rejected { .. }
+            ))
+        ));
+        assert!(
+            !root.join(SESSION_STORE_DIR).exists(),
+            "rejected staging import must not leave empty session-store/ behind"
+        );
+        assert_eq!(
+            inspect_workspace_storage_format(root, WORKSPACE),
+            WorkspaceStorageInspection::LegacyFormat1Clean
+        );
+    }
+
+    #[test]
+    fn pre_manifest_limit_rejection_cleans_up_staging_and_preserves_clean_legacy_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        populate_legacy_workspace(root);
+        let lease = WorkspaceLease::acquire(root).unwrap();
+
+        let err = publish_staged_activation_with_faults_and_manifest_limit(
+            &lease,
+            root,
+            WORKSPACE,
+            ACTIVATED_AT,
+            64,
+            |_| Ok(()),
+        );
+        assert!(
+            matches!(err, Err(ActivationError::InvalidMarker(_))),
+            "expected InvalidMarker when manifest exceeds configured byte limit, got {err:?}"
+        );
+        assert!(
+            !root.join(SESSION_STORE_DIR).exists(),
+            "oversized manifest rejection must clean up staging.sqlite and session-store/"
+        );
+        assert_eq!(
+            inspect_workspace_storage_format(root, WORKSPACE),
+            WorkspaceStorageInspection::LegacyFormat1Clean
+        );
+
+        // Subsequent normal activation with the default 100k-capable bound must succeed cleanly.
+        let marker = publish_staged_activation(&lease, root, WORKSPACE, ACTIVATED_AT).unwrap();
+        assert!(matches!(
+            inspect_workspace_storage_format(root, WORKSPACE),
+            WorkspaceStorageInspection::Format2SqliteReady { marker: seen, .. } if seen == marker
+        ));
+    }
+
+    #[test]
+    fn pre_manifest_cleanup_preserves_foreign_files_hardlinks_and_aborts_on_stale_lease() {
+        // Case A: foreign file and hardlinked staging.sqlite are left intact (non-recursive).
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            populate_legacy_workspace(root);
+            let lease = WorkspaceLease::acquire(root).unwrap();
+            let identity = verify_lease_and_root(&lease, root).unwrap();
+            let store_dir = root.join(SESSION_STORE_DIR);
+            std::fs::create_dir(&store_dir).unwrap();
+            let foreign = store_dir.join("foreign.bin");
+            std::fs::write(&foreign, b"keep-me").unwrap();
+            let target = root.join("external.sqlite");
+            std::fs::write(&target, b"target-bytes").unwrap();
+            let hardlinked_staging = store_dir.join(STAGING_DATABASE_FILE);
+            std::fs::hard_link(&target, &hardlinked_staging).unwrap();
+
+            cleanup_uncommitted_pre_manifest_staging(&lease, &identity, root);
+
+            assert!(foreign.exists(), "foreign file must never be removed");
+            assert!(
+                hardlinked_staging.exists(),
+                "hardlinked staging.sqlite must never be removed"
+            );
+            assert!(
+                store_dir.exists(),
+                "non-empty session-store/ must remain blocked for maintenance"
+            );
+        }
+
+        // Case B (Unix): replaced .sidecar.lock aborts cleanup before touching any file.
+        #[cfg(unix)]
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            populate_legacy_workspace(root);
+            let lease = WorkspaceLease::acquire(root).unwrap();
+            let identity = verify_lease_and_root(&lease, root).unwrap();
+            let store_dir = root.join(SESSION_STORE_DIR);
+            std::fs::create_dir(&store_dir).unwrap();
+            let staging = store_dir.join(STAGING_DATABASE_FILE);
+            std::fs::write(&staging, b"staging-bytes").unwrap();
+
+            let lock_path = root.join(".sidecar.lock");
+            std::fs::remove_file(&lock_path).unwrap();
+            std::fs::write(&lock_path, b"").unwrap();
+
+            cleanup_uncommitted_pre_manifest_staging(&lease, &identity, root);
+
+            assert!(
+                staging.exists(),
+                "stale lease must abort pre-manifest cleanup without deleting staging.sqlite"
+            );
+            assert!(store_dir.exists());
+        }
+
+        // Case C (Unix): symlinked session-store directory aborts cleanup without touching target.
+        #[cfg(unix)]
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            populate_legacy_workspace(root);
+            let lease = WorkspaceLease::acquire(root).unwrap();
+            let identity = verify_lease_and_root(&lease, root).unwrap();
+            let external_dir = tempfile::tempdir().unwrap();
+            let external_file = external_dir.path().join(STAGING_DATABASE_FILE);
+            std::fs::write(&external_file, b"external-do-not-delete").unwrap();
+            std::os::unix::fs::symlink(external_dir.path(), root.join(SESSION_STORE_DIR)).unwrap();
+
+            cleanup_uncommitted_pre_manifest_staging(&lease, &identity, root);
+
+            assert!(
+                external_file.exists(),
+                "cleanup must never follow symlinked session-store/"
+            );
+            assert!(std::fs::symlink_metadata(root.join(SESSION_STORE_DIR))
+                .unwrap()
+                .file_type()
+                .is_symlink());
         }
     }
 }
