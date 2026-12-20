@@ -1,3 +1,4 @@
+const { spawnSync } = require('node:child_process');
 const { existsSync, readFileSync } = require('node:fs');
 const { createRequire } = require('node:module');
 const { join, resolve } = require('node:path');
@@ -97,5 +98,15 @@ if (needDesktop) {
     desktopRequire('fs-ext');
   } catch (error) {
     fail(`fs-ext cannot load in host Node ${process.versions.node} (${error.code || 'load error'}). After selecting Node from .nvmrc, run pnpm --dir apps/desktop rebuild fs-ext. No dependencies were rebuilt by this check.`);
+  }
+}
+
+if (needDocs) {
+  const { pythonCommand } = require('../docs/validation/python-command.mjs');
+  const probe = spawnSync(pythonCommand, ['-B', '-c', 'import sys; print(sys.version_info[0])'], {
+    encoding: 'utf8', timeout: 5000, windowsHide: true,
+  });
+  if (probe.status !== 0 || probe.stdout.trim() !== '3') {
+    fail(`Python 3 is required for docs fixtures. Add ${pythonCommand} to PATH and confirm ${pythonCommand} --version in the same shell.`);
   }
 }
