@@ -1,4 +1,7 @@
 use super::*;
+fn authenticate(bytes: &[u8], key: &VerifyingKey) -> Result<Catalog, ()> {
+    authenticate_for(bytes, key, Product::Codex)
+}
 use ed25519_dalek::{Signer, SigningKey};
 use serde_json::json;
 
@@ -15,27 +18,42 @@ fn only_fresh_exact_measurements_survive_refresh() {
     let key = SigningKey::from_bytes(&[7; 32]).verifying_key();
     let entries = json!([[[0, 177, 4], "ab".repeat(32)]]);
     let valid = signed(NOW, entries.clone());
-    let initial = verify(&valid, &key, NOW, None).unwrap();
+    let initial = verify(Product::Codex, &valid, &key, NOW, None).unwrap();
     assert!(initial.matches([0, 177, 4], &[0xab; 32], NOW));
     assert!(!initial.matches([0, 177, 4], &[0xac; 32], NOW));
     assert!(!initial.matches([0, 177, 3], &[0xab; 32], NOW));
     assert!(!initial.matches([0, 177, 4], &[0xab; 32], NOW + TTL));
-    assert!(verify(&valid, &key, NOW + TTL, None).is_err());
-    assert!(verify(&valid, &key, NOW - 1, None).is_err());
-    assert!(verify(&valid, &key, NOW, Some(&initial)).is_ok());
-    assert!(verify(&signed(NOW - 1, entries), &key, NOW, Some(&initial)).is_err());
+    assert!(verify(Product::Codex, &valid, &key, NOW + TTL, None).is_err());
+    assert!(verify(Product::Codex, &valid, &key, NOW - 1, None).is_err());
+    assert!(verify(Product::Codex, &valid, &key, NOW, Some(&initial)).is_ok());
+    assert!(verify(
+        Product::Codex,
+        &signed(NOW - 1, entries),
+        &key,
+        NOW,
+        Some(&initial)
+    )
+    .is_err());
     let changed = json!([[[0, 177, 4], "aa".repeat(32)]]);
     for ts in [NOW, NOW + 1] {
-        assert!(verify(&signed(ts, changed.clone()), &key, NOW + 1, Some(&initial)).is_err());
+        assert!(verify(
+            Product::Codex,
+            &signed(ts, changed.clone()),
+            &key,
+            NOW + 1,
+            Some(&initial)
+        )
+        .is_err());
     }
     assert!(verify(
+        Product::Codex,
         &valid,
         &SigningKey::from_bytes(&[8; 32]).verifying_key(),
         NOW,
         None
     )
     .is_err());
-    assert!(verify(&vec![0; MAX_BYTES + 1], &key, NOW, None).is_err());
+    assert!(verify(Product::Codex, &vec![0; MAX_BYTES + 1], &key, NOW, None).is_err());
 }
 
 #[test]
@@ -50,7 +68,7 @@ fn reject_ambiguous_or_invalid_entries_even_with_valid_signature() {
         json!([[[0, 1, 0], "bad"]]),
         json!([[[0, 0, 1], "AA".repeat(32)]]),
     ] {
-        assert!(verify(&signed(NOW, entries), &key, NOW, None).is_err());
+        assert!(verify(Product::Codex, &signed(NOW, entries), &key, NOW, None).is_err());
     }
 }
 
@@ -75,11 +93,11 @@ fn node_signed_feed_reaches_cache_and_failed_refresh_keeps_the_last_good_list() 
     let key = VerifyingKey::from_public_key_der(&STANDARD.decode(pin).unwrap()).unwrap();
     let home = tempfile::tempdir().unwrap();
     let dir = home.path().join("catalog");
-    let accepted = publish(&dir, &key, bytes.as_bytes(), NOW).unwrap();
+    let accepted = publish(Product::Codex, &dir, &key, bytes.as_bytes(), NOW).unwrap();
     assert!(accepted.matches([0, 177, 4], &[0xab; 32], NOW));
-    assert!(publish(&dir, &key, b"invalid", NOW + 1).is_err());
+    assert!(publish(Product::Codex, &dir, &key, b"invalid", NOW + 1).is_err());
     assert_eq!(
-        cached(&Owner::acquire(&dir).unwrap(), &key).unwrap(),
+        cached(Product::Codex, &Owner::acquire(&dir).unwrap(), &key).unwrap(),
         Some(accepted)
     );
 }
@@ -93,28 +111,31 @@ async fn repeated_refreshes_reuse_valid_cache_and_never_extend_expiry() {
     let entries = json!([[[0, 177, 4], "ab".repeat(32)]]);
     let bytes = signed(now - 86400, entries.clone());
     let mut retry = None;
-    refresh_with(&dir, &key, &mut retry, async { Ok(bytes) })
+    refresh_with(Product::Codex, &dir, &key, &mut retry, async { Ok(bytes) })
         .await
         .unwrap();
-    refresh_with(&dir, &key, &mut retry, async {
+    refresh_with(Product::Codex, &dir, &key, &mut retry, async {
         panic!("redundant download")
     })
     .await
     .unwrap();
     retry = None;
-    refresh_with(&dir, &key, &mut retry, async { Err(()) })
+    refresh_with(Product::Codex, &dir, &key, &mut retry, async { Err(()) })
         .await
         .unwrap();
     let owner = Owner::acquire(&dir).unwrap();
     owner
-        .write(&cache_name(&key), &signed(now - TTL, entries))
+        .write(
+            &cache_name(Product::Codex, &key),
+            &signed(now - TTL, entries),
+        )
         .unwrap();
     drop(owner);
-    assert!(
-        refresh_with(&dir, &key, &mut retry, async { panic!("retry too early") })
-            .await
-            .is_err()
-    );
+    assert!(refresh_with(Product::Codex, &dir, &key, &mut retry, async {
+        panic!("retry too early")
+    })
+    .await
+    .is_err());
 }
 
 #[test]
@@ -124,10 +145,13 @@ fn reviewed_key_rotation_starts_a_separate_cache() {
     let original = SigningKey::from_bytes(&[7; 32]).verifying_key();
     let rotated = SigningKey::from_bytes(&[8; 32]).verifying_key();
     let bytes = signed(NOW, json!([[[0, 177, 4], "ab".repeat(32)]]));
-    let first = publish(&dir, &original, &bytes, NOW).unwrap();
+    let first = publish(Product::Codex, &dir, &original, &bytes, NOW).unwrap();
     let owner = Owner::acquire(&dir).unwrap();
-    assert_eq!(cached(&owner, &rotated).unwrap(), None);
-    assert_eq!(cached(&owner, &original).unwrap(), Some(first));
+    assert_eq!(cached(Product::Codex, &owner, &rotated).unwrap(), None);
+    assert_eq!(
+        cached(Product::Codex, &owner, &original).unwrap(),
+        Some(first)
+    );
     assert!(authenticate(&bytes, &rotated).is_err());
 }
 
@@ -135,6 +159,7 @@ pub(in crate::privacy_authority) fn fixture_catalog(version: [u32; 3], byte: u8)
     let key = SigningKey::from_bytes(&[7; 32]).verifying_key();
     let now = time().unwrap();
     verify(
+        Product::Codex,
         &signed(now, json!([[version, hex::encode([byte; 32])]])),
         &key,
         now,
@@ -157,4 +182,39 @@ fn admission_requires_current_signed_measurements() {
     );
     let expired = authenticate(&old, &SigningKey::from_bytes(&[7; 32]).verifying_key()).unwrap();
     assert!(Candidate::checked(&expired, Prefix::Homebrew, version, &[7; 32]).is_none());
+}
+
+#[test]
+fn claude_requires_own_scope_exact_size_digest_and_freshness() {
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let public = key.verifying_key();
+    let entries = json!([[[2, 1, 352], "ab".repeat(32), 332306800]]);
+    let make = |entries: serde_json::Value| {
+        let payload = serde_json::to_vec(
+            &json!({"scope":CLAUDE_SCOPE,"issuedAt":time().unwrap(),"entries":entries}),
+        )
+        .unwrap();
+        serde_json::to_vec(&json!({"payload":STANDARD.encode(&payload),"signature":STANDARD.encode(key.sign(&payload).to_bytes())})).unwrap()
+    };
+    let data = make(entries);
+    let list = authenticate_for(&data, &public, Product::Claude).unwrap();
+    assert!(authenticate(&data, &public).is_err());
+    assert!(list
+        .claude_window([2, 1, 352], &[0xab; 32], 332306800)
+        .is_some());
+    assert!(list.claude_window([2, 1, 352], &[0xab; 32], 1).is_none());
+    assert!(
+        list.claude_window([2, 1, 352], &[0xab; 32], 332306800)
+            .unwrap()
+            .end
+            <= SystemTime::now() + Duration::from_secs(TTL)
+    );
+    assert!(list.admission_window([2, 1, 352], &[0xab; 32]).is_none());
+    for bad in [
+        json!([[[2, 1, 352], "ab".repeat(32)]]),
+        json!([[[2, 1, 352], "ab".repeat(32), 0]]),
+        json!([[[2, 1, 352], "ab".repeat(32), u64::MAX]]),
+    ] {
+        assert!(authenticate_for(&make(bad), &public, Product::Claude).is_err());
+    }
 }

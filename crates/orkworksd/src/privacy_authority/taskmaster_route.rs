@@ -330,7 +330,7 @@ impl PreparedTaskmasterCliRoute {
                 command,
                 invocation_path: invocation_text,
                 resolved_executable: if verified {
-                    super::codex_policy::PRODUCT
+                    super::codex_policy::product(profile.id())
                 } else {
                     canonical_text
                 },
@@ -986,7 +986,16 @@ fn preview_taskmaster_with_runtime(
                 });
             preview[field] = status.into();
             if let Some(policy) = policy {
-                preview[policy_field] = policy.into();
+                let key = if route.provider() == "claude-code" {
+                    if field == "manualAuthorization" {
+                        "manualClaudePolicy"
+                    } else {
+                        "backgroundClaudePolicy"
+                    }
+                } else {
+                    policy_field
+                };
+                preview[key] = policy.into();
             }
         }
     }
@@ -1008,13 +1017,13 @@ pub(crate) fn prepare_taskmaster_review(
     state: &AppState,
     purpose: Purpose,
 ) -> Result<serde_json::Value, Error> {
-    review_taskmaster_policy(state, purpose, false)
+    review_taskmaster_policy(state, purpose, None)
 }
 
 pub(crate) fn review_taskmaster_policy(
     state: &AppState,
     purpose: Purpose,
-    updates: bool,
+    updates: Option<&str>,
 ) -> Result<serde_json::Value, Error> {
     if !matches!(
         purpose,
@@ -1036,7 +1045,10 @@ pub(crate) fn review_taskmaster_policy(
     };
     let runtime = taskmaster_runtime_for_privacy(state)?;
     let mut route = PreparedTaskmasterRoute::capture(state, &runtime, purpose)?;
-    if updates {
+    if let Some(provider) = updates {
+        if route.provider() != provider {
+            return Err(Error::Conflict);
+        }
         route.verify_updates(state, &store)?;
     }
     let binding = route.binding()?;
@@ -1053,6 +1065,7 @@ pub(crate) fn review_taskmaster_policy(
     super::codex_policy::describe(
         &mut view,
         &route.policy,
+        route.provider(),
         route.eligible(state),
         binding.disclosure_version,
     )?;

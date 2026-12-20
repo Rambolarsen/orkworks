@@ -210,9 +210,9 @@ declare global {
       peonCapture?: import("./peonCaptureInspector").CaptureBridge;
       getPrivacyAuthority: () => Promise<import("./privacyAuthority").PrivacyAuthorityView>;
       getPeonDisclosure: () => Promise<import("./privacyAuthority").PeonDisclosurePreview>;
-      preparePeonDisclosureReview: (updates?: boolean) => Promise<import("./privacyAuthority").PeonDisclosureReview>;
+      preparePeonDisclosureReview: (updates?: import("./privacyAuthority").UpdateRequest) => Promise<import("./privacyAuthority").PeonDisclosureReview>;
       getTaskmasterDisclosure: () => Promise<import("./privacyAuthority").TaskmasterDisclosurePreview>;
-      prepareTaskmasterDisclosureReview: (purpose: import("./privacyAuthority").TaskmasterReviewPurpose, updates?: boolean) => Promise<import("./privacyAuthority").TaskmasterDisclosureReview>;
+      prepareTaskmasterDisclosureReview: (purpose: import("./privacyAuthority").TaskmasterReviewPurpose, updates?: import("./privacyAuthority").UpdateRequest) => Promise<import("./privacyAuthority").TaskmasterDisclosureReview>;
       mutatePrivacyAuthority: (request: import("./privacyAuthority").PrivacyAuthorityMutation) => Promise<import("./privacyAuthority").PrivacyAuthorityView>;
     saveTaskmasterSettings: (settings: import("./taskmasterSettings").TaskmasterSettings) => Promise<import("./taskmasterSettings").TaskmasterSettingsStatus>;
       verifyPeonProvider: (provider: string, ollamaBaseUrl?: string) => Promise<PeonProviderVerificationResponse>;

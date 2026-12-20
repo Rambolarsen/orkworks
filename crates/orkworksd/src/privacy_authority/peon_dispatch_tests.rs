@@ -2918,12 +2918,36 @@ fn peon_cli_symlinked_dispatcher_preserves_argv0_and_invalidates_on_retarget() {
 #[test]
 #[ignore = "requires supported Homebrew Codex first on PATH and public signed list, never starts a turn"]
 fn verified_homebrew_review_for_peon() {
+    check_homebrew_peon(
+        "codex",
+        "gpt-5.4",
+        "canTrustCodexUpdates",
+        "verifiedCodexVersion",
+        "codexPolicy",
+    )
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+#[ignore = "requires Homebrew Claude Code and public catalog, never starts a turn"]
+fn verified_homebrew_claude_peon() {
+    check_homebrew_peon(
+        "claude-code",
+        "claude-sonnet-4-6",
+        "canTrustClaudeUpdates",
+        "verifiedClaudeVersion",
+        "claudePolicy",
+    )
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn check_homebrew_peon(provider: &str, model: &str, offer: &str, version: &str, policy: &str) {
     use crate::providers::PeonAppliedState;
     let temp = tempfile::tempdir().unwrap();
     let (state, store) = setup_adopted_state(temp.path(), "http://127.0.0.1:11434", "example");
     let applied = PeonAppliedState {
-        provider: Some("codex".into()),
-        model: Some("gpt-5.4".into()),
+        provider: Some(provider.into()),
+        model: Some(model.into()),
         reasoning_effort: None,
         ollama_base_url: None,
         applied_at: Some("2026-12-07T00:00:00Z".into()),
@@ -2932,16 +2956,16 @@ fn verified_homebrew_review_for_peon() {
     let status = state.providers.apply_settings(ProviderSettingsPayload {
         revision: 2,
         peon_selection: Some(PeonSelection {
-            provider: "codex".into(),
-            model: "gpt-5.4".into(),
+            provider: provider.into(),
+            model: model.into(),
             reasoning_effort: None,
             ollama_base_url: None,
         }),
         providers: vec![ProviderSettingsEntry {
-            id: "codex".into(),
+            id: provider.into(),
             enabled: true,
             fallback_order: 0,
-            model: Some("gpt-5.4".into()),
+            model: Some(model.into()),
             default_state: ProviderCapacityState::Healthy,
             override_state: None,
         }],
@@ -2953,10 +2977,10 @@ fn verified_homebrew_review_for_peon() {
         .set_peon_applied_for_privacy_tests(applied.clone());
 
     let exact = super::peon_route::prepare_peon_review(&state).unwrap();
-    assert_eq!(exact["canTrustCodexUpdates"], true);
-    let review = super::review_peon_policy(&state, true).unwrap();
+    assert_eq!(exact[offer], true);
+    let review = super::review_peon_policy(&state, Some(provider)).unwrap();
     assert_eq!(review["disclosureVersion"], 2);
-    assert!(review["verifiedCodexVersion"].is_string());
+    assert!(review[version].is_string());
     let revision = serde_json::from_value(review["expectedRevision"].clone()).unwrap();
     let token = serde_json::from_value(review["reviewToken"].clone()).unwrap();
     let snapshot = super::approve_peon_review(&state, revision, token).unwrap();
@@ -2966,7 +2990,7 @@ fn verified_homebrew_review_for_peon() {
     let grant = route.policy.capture(&store, &binding).unwrap().unwrap();
     let preview = super::preview_peon(&state).unwrap();
     assert_eq!(preview["authorization"], "authorized");
-    assert_eq!(preview["codexPolicy"], "verified");
+    assert_eq!(preview[policy], "verified");
     let exact = super::peon_route::PreparedPeonRoute::capture(&state)
         .unwrap()
         .binding()
@@ -2997,7 +3021,7 @@ fn verified_homebrew_review_for_peon() {
     state
         .harness_store
         .mutate(&state.harness_catalog, |doc| {
-            doc.overrides.entry("codex".into()).or_default().name = Some("Custom name".into());
+            doc.overrides.entry(provider.into()).or_default().name = Some("Custom name".into());
             Ok(())
         })
         .unwrap();

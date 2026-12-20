@@ -188,7 +188,7 @@ async function fixture(t, view=stored, fail=false, pending=null, previewOpts={},
   getPrivacyAuthority:async()=>{if (view instanceof Error) throw view; return structuredClone(nextView);},
   mutatePrivacyAuthority:async request=>{calls.push(structuredClone(request));if(mutateFail)throw Error("conflict");if(pending)await pending;if(request.action==="approvePeon")return {...stored,revision:revision.map((v,i)=>i===0?55:v),grants:[...stored.grants,approvedGrant]};if(request.action==="approveTaskmasterManual")return {...stored,revision:revision.map((v,i)=>i===0?56:v),grants:[...stored.grants,approvedTaskmasterManualGrant]};if(request.action==="approveTaskmasterBackground")return {...stored,revision:revision.map((v,i)=>i===0?57:v),grants:[...stored.grants,approvedTaskmasterBackgroundGrant]};return {...stored,grants:request.action==="revokeGrant"?stored.grants.filter(g=>JSON.stringify(g.grantRevision)!==JSON.stringify(request.grantRevision)):[]};},
   getPeonDisclosure:async()=>{previewCalls.push(1);if(previewPending)await previewPending;if(previewErr)throw previewErr;return structuredClone(previewNext);},
-  preparePeonDisclosureReview:async()=>{reviewCalls.push(1);if(reviewPending)await reviewPending;if(reviewErr)throw reviewErr;return structuredClone(reviewNext);},
+  preparePeonDisclosureReview:async updates=>{reviewCalls.push(updates === "claude-code" ? "claude-code" : 1);if(reviewPending)await reviewPending;if(reviewErr)throw reviewErr;return structuredClone(reviewNext);},
   getTaskmasterDisclosure:async()=>{tmPreviewCalls.push(1);if(tmPreviewPending)await tmPreviewPending;if(tmPreviewErr)throw tmPreviewErr;return structuredClone(tmPreviewNext);},
   prepareTaskmasterDisclosureReview:async purpose=>{tmReviewCalls.push(purpose);if(tmReviewPending)await tmReviewPending;if(tmReviewErr)throw tmReviewErr;return structuredClone(tmReviewNext ?? (purpose==="taskmaster_background"?taskmasterBackgroundReview:taskmasterManualReview));},
  }};
@@ -841,4 +841,22 @@ test("Taskmaster preview retry sits beside the error and only reads that preview
   assert.equal(f.tmPreviewCalls.length,2);
   assert.equal(f.previewCalls.length,1);
   assert.deepEqual(f.calls,[]);
+});
+
+test("Claude updates start unchecked and approval uses only the refreshed token",async t=>{
+  const base={...peonReview,provider:"claude-code",endpoint:null};
+  const f=await fixture(t,stored,false,null,{}, {review:{...base,canTrustClaudeUpdates:true}});
+  await f.click("Review Peon disclosure for approval");
+  const option=()=>nodes(f.render()).find(x=>x.type==="input"&&x.props.type==="checkbox");
+  assert.equal(option().props.checked,false);
+  const nextToken=[...reviewToken].reverse();
+  f.setReview({...base,disclosureVersion:2,verifiedClaudeVersion:"2.1.352",reviewToken:nextToken});
+  option().props.onChange({currentTarget:{checked:true}});
+  await new Promise(setImmediate);
+  assert.equal(option().props.checked,true);
+  assert.equal(f.reviewCalls.at(-1),"claude-code");
+  assert.match(text(f.render()),/Verified Anthropic Claude Code 2.1.352/);
+  assert.match(text(f.render()),/before downgrading/);
+  await f.click("Confirm Peon approval");
+  assert.deepEqual(f.calls,[{action:"approvePeon",expectedRevision:revision,reviewToken:nextToken}]);
 });

@@ -586,7 +586,7 @@ test("taskmaster disclosure preview uses fixed desktop-main route, validates exa
   assert.equal(f.calls[0].init?.redirect, "error");
   assert.equal(f.calls[0].init?.cache, "no-store");
   assert.deepEqual(f.calls[0].init?.headers, {
-    "x-orkworks-open-plan-token": "synthetic-desktop-token", "x-orkworks-codex-policy": "1",
+    "x-orkworks-open-plan-token": "synthetic-desktop-token", "x-orkworks-codex-policy": "1", "x-orkworks-claude-policy": "1",
   });
 
   // Background disabled (background: null) and session_observations (zero repo/catalog bounds) are valid.
@@ -924,4 +924,40 @@ test("Taskmaster preview allows two sequential checks while retaining sidecar ca
   tm.abort.abort();
   assert.equal(tm.calls[0].init?.signal?.aborted,true);
   assert.equal(tm.calls.length,1);
+});
+
+test("Claude review requests cannot authorize Codex or mix product evidence", async () => {
+  const raw={...peonReview,provider:"claude-code",endpoint:null,execution:"unknown",disclosureVersion:2,verifiedClaudeVersion:"2.1.352"};
+  const name="prepare-peon-disclosure-review";
+  const f=fixture(raw);
+  assert.deepEqual(await f.invoke(name,"claude-code"),raw);
+  assert.deepEqual(JSON.parse(f.calls[0].init?.body as string),{trustVerifiedClaudeUpdates:true});
+  await assert.rejects(fixture(raw).invoke(name,true));
+  await assert.rejects(fixture(raw).invoke(name));
+  await assert.rejects(fixture({...raw,provider:"codex"}).invoke(name,"claude-code"));
+  await assert.rejects(fixture({...raw,verifiedCodexVersion:"1.2.3"}).invoke(name,"claude-code"));
+  for (const item of [taskmasterCliManualDisclosure,taskmasterCliBackgroundDisclosure]) {
+    const review={...item,provider:"claude-code",state:"review-ready",dispatchIntegration:"active",workspace:"/work",
+      expectedRevision:revision,reviewToken:recoveryToken,disclosureVersion:3,verifiedClaudeVersion:"2.1.352"};
+    const tm=fixture(review);
+    assert.deepEqual(await tm.invoke("prepare-taskmaster-disclosure-review",item.purpose,"claude-code"),review);
+    assert.deepEqual(JSON.parse(tm.calls[0].init?.body as string),{purpose:item.purpose,trustVerifiedClaudeUpdates:true});
+    await assert.rejects(fixture(review).invoke("prepare-taskmaster-disclosure-review",item.purpose,true));
+  }
+});
+
+test("Claude update verification failures direct affected uses to Settings",async()=>{
+  const {permissionNotice}=await import("../src/privacyAuthority.ts");
+  const peon={...peonPreview,provider:"claude-code",endpoint:null,execution:"unknown",authorization:"verification_failed"};
+  const f=fixture(peon);
+  assert.deepEqual(await f.invoke("get-peon-disclosure"),peon);
+  assert.equal(new Headers(f.calls[0].init?.headers).get("x-orkworks-claude-policy"),"1");
+  await assert.rejects(fixture({...peon,provider:"codex"}).invoke("get-peon-disclosure"));
+  const tm={...taskmasterPreview,manual:{...taskmasterCliManualDisclosure,provider:"claude-code"},background:null,
+    manualAuthorization:"verification_failed"};
+  assert.deepEqual(await fixture(tm).invoke("get-taskmaster-disclosure"),tm);
+  assert.match(permissionNotice(peon,tm)!,/Claude Code.*Peon and Taskmaster on request/);
+  const ready={...tm,manualAuthorization:"authorized",manualClaudePolicy:"verified"};
+  assert.deepEqual(await fixture(ready).invoke("get-taskmaster-disclosure"),ready);
+  await assert.rejects(fixture({...ready,manualCodexPolicy:"exact"}).invoke("get-taskmaster-disclosure"));
 });

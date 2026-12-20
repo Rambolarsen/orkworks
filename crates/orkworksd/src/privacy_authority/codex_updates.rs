@@ -18,6 +18,8 @@ pub(super) enum Prefix {
 enum Policy {
     #[serde(rename = "verified_codex_darwin_arm64_v1")]
     VerifiedCodex,
+    #[serde(rename = "verified_claude_darwin_arm64_v1")]
+    VerifiedClaude,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,6 +84,23 @@ impl Candidate {
         })
     }
 
+    #[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
+    pub(super) fn claude(
+        list: &super::codex_catalog::Catalog,
+        version: [u32; 3],
+        measurement: &[u8; 32],
+        size: u64,
+    ) -> Option<Self> {
+        Some(Self {
+            window: list.claude_window(version, measurement, size)?,
+            update: CodexUpdate {
+                policy: Policy::VerifiedClaude,
+                prefix: Prefix::Homebrew,
+                version,
+                digest: hex::encode(measurement),
+            },
+        })
+    }
     pub(super) fn window(&self) -> Range<SystemTime> {
         self.window.clone()
     }
@@ -97,7 +116,12 @@ impl CodexUpdate {
     }
     pub(super) fn valid_for(&self, b: &Binding) -> bool {
         digest(&self.digest)
-            && b.provider == "codex"
+            && match self.policy {
+                Policy::VerifiedCodex => b.provider == "codex",
+                Policy::VerifiedClaude => {
+                    b.provider == "claude-code" && self.prefix == Prefix::Homebrew
+                }
+            }
             && b.endpoint.is_none()
             && b.execution == Execution::Unknown
             && b.exclusions.is_empty()
@@ -110,7 +134,9 @@ impl CodexUpdate {
     }
 
     fn accepts(&self, next: &Self) -> bool {
-        self.prefix == next.prefix && (self.version < next.version || self == next)
+        self.policy == next.policy
+            && self.prefix == next.prefix
+            && (self.version < next.version || self == next)
     }
 }
 

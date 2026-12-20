@@ -20,11 +20,22 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use uuid::Uuid;
 
+fn update_provider(codex: bool, claude: bool) -> Result<Option<&'static str>, Error> {
+    match (codex, claude) {
+        (true, true) => Err(Error::Invalid),
+        (true, false) => Ok(Some("codex")),
+        (false, true) => Ok(Some("claude-code")),
+        (false, false) => Ok(None),
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PeonReviewRequest {
     #[serde(default, rename = "trustVerifiedCodexUpdates")]
     updates: bool,
+    #[serde(default, rename = "trustVerifiedClaudeUpdates")]
+    claude_updates: bool,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -49,6 +60,8 @@ impl TaskmasterReviewPurpose {
 struct TaskmasterReviewRequest {
     #[serde(default, rename = "trustVerifiedCodexUpdates")]
     updates: bool,
+    #[serde(default, rename = "trustVerifiedClaudeUpdates")]
+    claude_updates: bool,
     purpose: TaskmasterReviewPurpose,
 }
 
@@ -190,10 +203,13 @@ pub(crate) async fn post_peon_disclosure_review(
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let updates = if body.is_empty() {
-        false
+        None
     } else {
         match crate::harness::definition::parse_strict_json::<PeonReviewRequest>(&body, 8 * 1024) {
-            Ok(req) => req.updates,
+            Ok(req) => match update_provider(req.updates, req.claude_updates) {
+                Ok(choice) => choice,
+                Err(err) => return failure(err),
+            },
             Err(_) => return failure(Error::Invalid),
         }
     };
@@ -237,7 +253,7 @@ pub(crate) async fn post_taskmaster_disclosure_review(
         };
     let purpose = request.purpose.into_purpose();
     match tokio::task::spawn_blocking(move || {
-        crate::privacy_authority::review_taskmaster_policy(&state,purpose,request.updates)
+        crate::privacy_authority::review_taskmaster_policy(&state,purpose,update_provider(request.updates,request.claude_updates)?)
     })
     .await
     {
@@ -355,7 +371,7 @@ fn view(store: &Store, snapshot: Snapshot) -> Value {
         .grants
         .into_iter()
         .map(|grant| {
-            let version = grant.verified_codex_version();
+            let version = grant.verified_release_version();
             let binding = grant.binding;
             let mut view = json!({
                 "grantRevision": grant.revision,
@@ -370,7 +386,11 @@ fn view(store: &Store, snapshot: Snapshot) -> Value {
                 "disclosureVersion": binding.disclosure_version,
             });
             if let Some(version) = version {
-                view["verifiedCodexVersion"] = version.into();
+                view[if binding.provider == "claude-code" {
+                    "verifiedClaudeVersion"
+                } else {
+                    "verifiedCodexVersion"
+                }] = version.into();
             }
             view
         })
@@ -386,6 +406,29 @@ fn view(store: &Store, snapshot: Snapshot) -> Value {
 
 // Older desktops validate the Taskmaster preview against a closed set of keys.
 fn preview_fields(headers: &HeaderMap, mut view: Value) -> Value {
+    if !headers
+        .get("x-orkworks-claude-policy")
+        .is_some_and(|v| v == "1")
+    {
+        if let Some(fields) = view.as_object_mut() {
+            for key in [
+                "authorization",
+                "manualAuthorization",
+                "backgroundAuthorization",
+            ] {
+                if fields.get(key).and_then(Value::as_str) == Some("verification_failed") {
+                    fields.insert(key.into(), json!("unavailable"));
+                }
+            }
+            for key in [
+                "claudePolicy",
+                "manualClaudePolicy",
+                "backgroundClaudePolicy",
+            ] {
+                fields.remove(key);
+            }
+        }
+    }
     if !headers
         .get("x-orkworks-codex-policy")
         .is_some_and(|v| v == "1")
@@ -437,4 +480,18 @@ fn failure(error: Error) -> Response {
         }),
     )
         .into_response()
+}
+
+#[test]
+fn claude_preview_negotiation_and_conflicting_requests() {
+    assert!(update_provider(true, true).is_err());
+    assert_eq!(update_provider(false, true).unwrap(), Some("claude-code"));
+    let view = json!({"manualAuthorization":"verification_failed","backgroundClaudePolicy":"verified","backgroundAuthorization":"authorized"});
+    let mut headers = HeaderMap::new();
+    assert_eq!(
+        preview_fields(&headers, view.clone()),
+        json!({"manualAuthorization":"unavailable","backgroundAuthorization":"authorized"})
+    );
+    headers.insert("x-orkworks-claude-policy", "1".parse().unwrap());
+    assert_eq!(preview_fields(&headers, view.clone()), view);
 }

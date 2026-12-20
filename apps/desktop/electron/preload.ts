@@ -154,9 +154,9 @@ contextBridge.exposeInMainWorld("orkworks", {
     ipcRenderer.invoke("apply-debug-attention", id, attention, message),
   getPrivacyAuthority: (): Promise<import("./privacyAuthority").PrivacyAuthorityView> => ipcRenderer.invoke("get-privacy-authority"),
   getPeonDisclosure: (): Promise<import("./privacyAuthority").PeonDisclosurePreview> => ipcRenderer.invoke("get-peon-disclosure"),
-  preparePeonDisclosureReview: (updates?: boolean): Promise<import("./privacyAuthority").PeonDisclosureReview> => ipcRenderer.invoke("prepare-peon-disclosure-review", updates),
+  preparePeonDisclosureReview: (updates?: import("./privacyAuthority").UpdateRequest): Promise<import("./privacyAuthority").PeonDisclosureReview> => ipcRenderer.invoke("prepare-peon-disclosure-review", updates),
   getTaskmasterDisclosure: (): Promise<import("./privacyAuthority").TaskmasterDisclosurePreview> => ipcRenderer.invoke("get-taskmaster-disclosure"),
-  prepareTaskmasterDisclosureReview: (purpose: import("./privacyAuthority").TaskmasterReviewPurpose, updates?: boolean): Promise<import("./privacyAuthority").TaskmasterDisclosureReview> => ipcRenderer.invoke("prepare-taskmaster-disclosure-review", purpose, updates),
+  prepareTaskmasterDisclosureReview: (purpose: import("./privacyAuthority").TaskmasterReviewPurpose, updates?: import("./privacyAuthority").UpdateRequest): Promise<import("./privacyAuthority").TaskmasterDisclosureReview> => ipcRenderer.invoke("prepare-taskmaster-disclosure-review", purpose, updates),
   mutatePrivacyAuthority: (request: import("./privacyAuthority").PrivacyAuthorityMutation): Promise<import("./privacyAuthority").PrivacyAuthorityView> => ipcRenderer.invoke("mutate-privacy-authority", request),
   saveTaskmasterSettings: (settings: unknown): Promise<unknown> => ipcRenderer.invoke("save-taskmaster-settings", settings),
   verifyPeonProvider: (provider: string, ollamaBaseUrl?: string): Promise<unknown> =>

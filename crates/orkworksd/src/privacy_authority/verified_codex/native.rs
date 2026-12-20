@@ -103,7 +103,10 @@ fn measure(root: &Path) -> io::Result<[u8; 32]> {
     Ok(package.finalize().into())
 }
 
-async fn probe(cmd: &mut Command, limit: usize) -> io::Result<Vec<u8>> {
+pub(in crate::privacy_authority) async fn probe(
+    cmd: &mut Command,
+    limit: usize,
+) -> io::Result<Vec<u8>> {
     probe_in(cmd, limit, private_dir()?.path()).await
 }
 
@@ -159,16 +162,19 @@ async fn signature(path: &Path, product: &str) -> io::Result<()> {
 
 // Keep the directory descriptor locked until after TempDir has removed it.
 // A second sidecar can recover a crashed owner's copy without a PID test.
-struct SnapshotDir {
+pub(in crate::privacy_authority) struct SnapshotDir {
     dir: TempDir,
     _lock: File,
 }
 
 impl SnapshotDir {
     fn create() -> io::Result<Self> {
+        Self::for_product("codex")
+    }
+    pub(in crate::privacy_authority) fn for_product(product: &str) -> io::Result<Self> {
         use std::os::unix::fs::DirBuilderExt;
         // SAFETY: geteuid takes no arguments.
-        let root = PathBuf::from(format!("/private/tmp/orkworks-codex-{}", unsafe {
+        let root = PathBuf::from(format!("/private/tmp/orkworks-{product}-{}", unsafe {
             libc::geteuid()
         }));
         match fs::DirBuilder::new().mode(0o700).create(&root) {
@@ -222,7 +228,7 @@ impl SnapshotDir {
         Ok(Self { dir, _lock: lock })
     }
 
-    fn path(&self) -> &Path {
+    pub(in crate::privacy_authority) fn path(&self) -> &Path {
         self.dir.path()
     }
 }
