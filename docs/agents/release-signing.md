@@ -396,12 +396,30 @@ a failed scan leaves the session usable with Git context unavailable.
 Check repository discovery still performed in the parent separately.
 Splitting the scan does not sandbox all Git operations.
 
-Run `python3 -B crates/orkworksd/tests/git_scanner_test.py` from the
-repository root. Build a disposable Cargo example from the scanner source,
-compare it with the current sidecar on synthetic repositories and check its
-argument handling. This checks executable separation and output compatibility
-only. The example is excluded from the release layout. It cannot verify the
-production parent launch, a macOS signature or a Keychain access denial.
+[ADR 0155](../adr/0155-git-scanner.md) selects the split only for
+qualification. The normal packaging command and installers remain unchanged.
+Use these checks from the repository root.
+
+- Run `python3 -B crates/orkworksd/tests/git_scanner_test.py` to build
+  `orkworks-git-scanner` with the `git-scanner-worker` feature. Compare it
+  with the ordinary sidecar on synthetic repositories and check argument
+  handling.
+- On macOS run `python3 -B crates/orkworksd/tests/git_scanner_parent_test.py`.
+  The drill uses a dedicated Cargo profile and disposable nested layout.
+  It builds the sidecar with `pinned-git-scanner` and passes the scanner's
+  SHA-256 hex digest as `ORKWORKS_GIT_SCANNER_SHA256` **at build time**.
+  The selected sidecar must reject the old mode. A test driver uses the same
+  parent code to verify dispatch and unavailable results, including a
+  separately pinned synthetic worker for descriptor and timeout checks.
+  Never supply that test pin to a release build.
+
+The parent accepts a single-link executable up to 128 MiB and permits at
+most four concurrent scans including cleanup. An absent or malformed pin, a mismatched
+helper or exhausted validation capacity leaves Git context unavailable.
+A late launch must not resume the worker. These checks do not prove signed
+identity, prevent concurrent path replacement or demonstrate Keychain denial.
+Keep release activation blocked until the signed app excludes replacement
+during launch and passes the tests below.
 
 For the signed test, create a unique synthetic item using the provisioned
 sidecar. Require a successful read before and after the worker check.

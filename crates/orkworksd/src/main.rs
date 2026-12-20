@@ -303,10 +303,17 @@ fn main() {
     if peon_evaluation_capture::export_worker::run_if_requested() {
         return;
     }
+    #[cfg(all(target_os = "macos", feature = "pinned-git-scanner"))]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(git::SCAN_ARGUMENT)) {
+        std::process::exit(2);
+    }
+    #[cfg(not(all(target_os = "macos", feature = "pinned-git-scanner")))]
     if git::run_scan_worker() {
         return;
     }
     run_sidecar_runtime(run_sidecar());
+    #[cfg(all(target_os = "macos", feature = "pinned-git-scanner", not(test)))]
+    git::shutdown_scanner();
 }
 
 fn run_sidecar_runtime(main: impl std::future::Future<Output = ()>) {

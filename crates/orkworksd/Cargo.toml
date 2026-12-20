@@ -2,8 +2,18 @@
 name = "orkworksd"
 version = "0.3.0"
 edition = "2021"
+default-run = "orkworksd"
+
+[[bin]]
+name = "orkworks-git-scanner"
+path = "src/scanner_main.rs"
+required-features = ["git-scanner-worker"]
+test = false
+bench = false
 
 [features]
+git-scanner-worker = []
+pinned-git-scanner = []
 windows-brain-qualification = []
 vendored-git = ["git2/vendored-libgit2", "git2/vendored-openssl"]
 
@@ -66,3 +76,9 @@ cc = "1"
 # Hash the native package within the desktop review deadline in debug builds.
 [profile.dev.package.sha2]
 opt-level = 3
+
+# Keep scanner qualification from replacing the ordinary development sidecar.
+[profile.scanner-qualification]
+inherits = "dev"
+debug = 0
+incremental = false
