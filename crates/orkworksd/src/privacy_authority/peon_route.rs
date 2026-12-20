@@ -314,7 +314,7 @@ fn cli_transport_fingerprint(
         command,
         invocation_path: invocation_text,
         resolved_executable: if verified {
-            super::codex_policy::PRODUCT
+            super::codex_policy::product(provider)
         } else {
             resolved_text
         },
@@ -684,7 +684,7 @@ impl PreparedPeonRoute {
         state
             .harness_store
             .with_locked_snapshot(|s| {
-                if !super::codex_policy::stock(&s) {
+                if !super::codex_policy::stock(&s, self.provider()) {
                     return Err(Error::Conflict);
                 }
                 run()
@@ -829,7 +829,11 @@ pub(crate) fn preview_peon(state: &AppState) -> Result<serde_json::Value, Error>
         });
     preview["authorization"] = status.into();
     if let Some(policy) = policy {
-        preview["codexPolicy"] = policy.into();
+        preview[if route.provider() == "claude-code" {
+            "claudePolicy"
+        } else {
+            "codexPolicy"
+        }] = policy.into();
     }
     route.revalidate(state)?;
     Ok(preview)
@@ -839,12 +843,12 @@ pub(crate) fn preview_peon(state: &AppState) -> Result<serde_json::Value, Error>
 /// to the current adopted workspace, qualified Ollama route, and authority
 /// document revision. Does not create a grant or activate live dispatch.
 pub(crate) fn prepare_peon_review(state: &AppState) -> Result<serde_json::Value, Error> {
-    review_peon_policy(state, false)
+    review_peon_policy(state, None)
 }
 
 pub(crate) fn review_peon_policy(
     state: &AppState,
-    updates: bool,
+    updates: Option<&str>,
 ) -> Result<serde_json::Value, Error> {
     let store = state
         .providers
@@ -859,7 +863,10 @@ pub(crate) fn review_peon_policy(
         Err(error) => return Err(error),
     };
     let mut route = PreparedPeonRoute::capture(state)?;
-    if updates {
+    if let Some(provider) = updates {
+        if route.provider() != provider {
+            return Err(Error::Conflict);
+        }
         route.verify_updates(state, &store)?;
     }
     let binding = route.binding()?;
@@ -873,6 +880,7 @@ pub(crate) fn review_peon_policy(
     super::codex_policy::describe(
         &mut view,
         &route.policy,
+        route.provider(),
         route.eligible(state),
         binding.disclosure_version,
     )?;

@@ -1055,26 +1055,50 @@ async fn native_spawn_witness_retirement_releases_custody_before_child_handoff()
 #[test]
 #[ignore = "requires supported Homebrew Codex and public signed list, never starts a turn"]
 fn verified_homebrew_review_for_both_brain_purposes() {
-    let fixture = BrainPrivacyFixture::new("codex", "gpt-5.4", Some("medium"), true);
+    check_homebrew_brain("codex", "codex", "gpt-5.4", Some("medium"), "Codex");
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+#[ignore = "requires Homebrew Claude Code and public catalog, never starts a turn"]
+fn verified_homebrew_claude_brain() {
+    check_homebrew_brain("claude-code", "claude", "claude-sonnet-4-6", None, "Claude");
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn check_homebrew_brain(
+    provider: &str,
+    command: &str,
+    model: &str,
+    effort: Option<&str>,
+    product: &str,
+) {
+    let fixture = BrainPrivacyFixture::new(provider, model, effort, true);
     let state = &fixture.state;
     state
         .brain_analysis
-        .set_test_executable("codex", "/opt/homebrew/bin/codex".into());
+        .set_test_executable(provider, format!("/opt/homebrew/bin/{command}").into());
     let runtime = TaskmasterRuntime::open_fixture(fixture.runtime_root.clone());
     for purpose in [Purpose::TaskmasterManual, Purpose::TaskmasterBackground] {
         let exact = prepare_taskmaster_review(state, purpose).unwrap();
-        assert_eq!(exact["canTrustCodexUpdates"], true);
-        let review = super::review_taskmaster_policy(state, purpose, true).unwrap();
-        assert!(review["verifiedCodexVersion"].is_string());
+        assert_eq!(exact[format!("canTrust{product}Updates")], true);
+        let review = super::review_taskmaster_policy(state, purpose, Some(provider)).unwrap();
+        assert!(review[format!("verified{product}Version")].is_string());
         assert_eq!(review["disclosureVersion"], 3);
         let revision = serde_json::from_value(review["expectedRevision"].clone()).unwrap();
         let token = serde_json::from_value(review["reviewToken"].clone()).unwrap();
         let snapshot = approve_taskmaster_review(state, purpose, revision, token).unwrap();
         let preview = super::preview_taskmaster(state).unwrap();
         let (active, other) = if purpose == Purpose::TaskmasterManual {
-            ("manualCodexPolicy", "backgroundCodexPolicy")
+            (
+                format!("manual{product}Policy"),
+                format!("background{product}Policy"),
+            )
         } else {
-            ("backgroundCodexPolicy", "manualCodexPolicy")
+            (
+                format!("background{product}Policy"),
+                format!("manual{product}Policy"),
+            )
         };
         assert_eq!(preview[active], "verified");
         assert!(preview.get(other).is_none());
@@ -1116,7 +1140,7 @@ fn verified_homebrew_preview_shares_one_package() {
     for purpose in [Purpose::TaskmasterManual, Purpose::TaskmasterBackground] {
         let exact = prepare_taskmaster_review(state, purpose).unwrap();
         assert_eq!(exact["canTrustCodexUpdates"], true);
-        let review = super::review_taskmaster_policy(state, purpose, true).unwrap();
+        let review = super::review_taskmaster_policy(state, purpose, Some("codex")).unwrap();
         assert!(review["verifiedCodexVersion"].is_string());
         assert_eq!(review["disclosureVersion"], 3);
         let revision = serde_json::from_value(review["expectedRevision"].clone()).unwrap();

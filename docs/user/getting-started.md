@@ -104,8 +104,11 @@ choose **Retry Taskmaster check** to read them again without approving
 or revoking either permission.
 
 On Apple silicon, current source builds offer **Trust verified Codex updates**
-during review for the built-in Homebrew Codex route. An authorized row
-shows **Verified Codex updates enabled** or **Current Codex path only**.
+or **Trust verified Claude Code updates** during review for eligible built-in
+Homebrew installations. For Claude Code use the standard `claude-code` cask
+at `/opt/homebrew/bin/claude`. Wrappers, overrides and alternate channels
+require a separate exact-path review. An authorized row shows the saved choice,
+such as **Verified Claude Code updates enabled** or **Current Codex path only**.
 The checkbox starts unchecked on every new review, even
 when updates are enabled. Cancel to keep your saved choice. Confirming
 with the box unchecked replaces it with approval for the current path.
@@ -116,7 +119,12 @@ a downgrade or an unverified build still needs review. Before downgrading
 OrkWorks, revoke each update permission or review it with the box unchecked.
 Older builds cannot read a permission file containing update grants.
 
-If a coding tool update changes the executable path, choose **Review
+If a notice says Claude Code could not be verified, check the installation
+and connectivity, then refresh permissions. A new release may take time to
+appear in the signed list. You can wait or review the current path only.
+An unavailable proof never grants permission.
+
+If a coding tool update changes an exact-approved executable path, choose **Review
 permissions** in the workspace notice and review the affected uses again.
 You can approve Peon independently of Taskmaster. There is no need to revoke
 all grants first. If a selection change is blocked by a failed revocation,

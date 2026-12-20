@@ -2,6 +2,7 @@
 export type PrivacyRevision = number[];
 export interface PrivacyGrantView {
   verifiedCodexVersion?: string;
+  verifiedClaudeVersion?: string;
   grantRevision: PrivacyRevision;
   workspace: string;
   purpose: "peon" | "taskmaster_manual" | "taskmaster_background";
@@ -40,12 +41,14 @@ export interface PeonDisclosureContextLimits {
   titleIncludesContextualRefinementFlag: true;
 }
 
-export type CodexPolicy = "verified" | "exact";
-export type AuthorizationStatus = "authorized" | "missing" | "changed" | "unavailable";
+export type UpdateRequest = boolean | "claude-code";
+export type UpdatePolicy = "verified" | "exact";
+export type AuthorizationStatus = "authorized" | "missing" | "changed" | "unavailable" | "verification_failed";
 
 export interface PeonDisclosurePreview {
   authorization?: AuthorizationStatus;
-  codexPolicy?: CodexPolicy;
+  codexPolicy?: UpdatePolicy;
+  claudePolicy?: UpdatePolicy;
   state: "preview-only";
   dispatchIntegration: "active";
   workspace: string;
@@ -63,7 +66,9 @@ export interface PeonDisclosurePreview {
 
 export interface PeonDisclosureReview {
   verifiedCodexVersion?: string;
+  verifiedClaudeVersion?: string;
   canTrustCodexUpdates?: true;
+  canTrustClaudeUpdates?: true;
   state: "review-ready";
   dispatchIntegration: "active";
   workspace: string;
@@ -131,8 +136,10 @@ export interface TaskmasterPurposeDisclosure {
 }
 
 export interface TaskmasterDisclosurePreview {
-  manualCodexPolicy?: CodexPolicy;
-  backgroundCodexPolicy?: CodexPolicy;
+  manualCodexPolicy?: UpdatePolicy;
+  manualClaudePolicy?: UpdatePolicy;
+  backgroundCodexPolicy?: UpdatePolicy;
+  backgroundClaudePolicy?: UpdatePolicy;
   manualAuthorization?: AuthorizationStatus;
   backgroundAuthorization?: AuthorizationStatus;
   state: "preview-only";
@@ -144,7 +151,9 @@ export interface TaskmasterDisclosurePreview {
 
 export interface TaskmasterDisclosureReview extends TaskmasterPurposeDisclosure {
   verifiedCodexVersion?: string;
+  verifiedClaudeVersion?: string;
   canTrustCodexUpdates?: true;
+  canTrustClaudeUpdates?: true;
   state: "review-ready";
   dispatchIntegration: "active";
   workspace: string;
@@ -153,14 +162,20 @@ export interface TaskmasterDisclosureReview extends TaskmasterPurposeDisclosure 
 }
 
 export function permissionNotice(peon: PeonDisclosurePreview | null, taskmaster: TaskmasterDisclosurePreview | null): string | null {
-  const needsReview = (state?: AuthorizationStatus) => state === "missing" || state === "changed";
-  const names: string[] = [];
-  if (needsReview(peon?.authorization)) names.push("Peon");
-  if (taskmaster?.manual && needsReview(taskmaster.manualAuthorization)) names.push("Taskmaster on request");
-  if (taskmaster?.background && needsReview(taskmaster.backgroundAuthorization)) names.push("automatic Taskmaster");
-  if (!names.length) return null;
-  const list = new Intl.ListFormat("en-GB").format(names);
-  return `Provider approval needed for ${list}.`;
+  const missing: string[] = [];
+  const failed: string[] = [];
+  function collect(name: string, state?: AuthorizationStatus) {
+    if (state === "missing" || state === "changed") missing.push(name);
+    if (state === "verification_failed") failed.push(name);
+  }
+  collect("Peon", peon?.authorization);
+  if (taskmaster?.manual) collect("Taskmaster on request", taskmaster.manualAuthorization);
+  if (taskmaster?.background) collect("automatic Taskmaster", taskmaster.backgroundAuthorization);
+  const format = new Intl.ListFormat("en-GB");
+  const messages: string[] = [];
+  if (missing.length) messages.push(`Provider approval needed for ${format.format(missing)}.`);
+  if (failed.length) messages.push(`Could not verify Claude Code updates for ${format.format(failed)}.`);
+  return messages.join(" ") || null;
 }
 
 // Display only. Never retain a disclosure, review token, or authorization capability.

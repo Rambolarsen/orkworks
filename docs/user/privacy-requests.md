@@ -45,7 +45,7 @@ make a request.
 ## In-scope OrkWorks-owned local stores
 
 Current Apple silicon source builds can retain an optional verified Codex
-permission, its Homebrew prefix, highest admitted version and package digest
+or Claude Code permission, its Homebrew prefix, highest admitted version and package digest
 in the local authority. The review and later permission checks can refresh a
 cached signed list from GitHub. GitHub receives IP and request metadata.
 The fixed request omits workspace details, grants and the installed version.

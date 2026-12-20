@@ -188,7 +188,7 @@ async function fixture(t, view=stored, fail=false, pending=null, previewOpts={},
   getPrivacyAuthority:async()=>{if (view instanceof Error) throw view; return structuredClone(nextView);},
   mutatePrivacyAuthority:async request=>{calls.push(structuredClone(request));if(mutateFail)throw Error("conflict");if(pending)await pending;if(request.action==="approvePeon")return {...stored,revision:revision.map((v,i)=>i===0?55:v),grants:[...stored.grants,approvedGrant]};if(request.action==="approveTaskmasterManual")return {...stored,revision:revision.map((v,i)=>i===0?56:v),grants:[...stored.grants,approvedTaskmasterManualGrant]};if(request.action==="approveTaskmasterBackground")return {...stored,revision:revision.map((v,i)=>i===0?57:v),grants:[...stored.grants,approvedTaskmasterBackgroundGrant]};return {...stored,grants:request.action==="revokeGrant"?stored.grants.filter(g=>JSON.stringify(g.grantRevision)!==JSON.stringify(request.grantRevision)):[]};},
   getPeonDisclosure:async()=>{previewCalls.push(1);if(previewPending)await previewPending;if(previewErr)throw previewErr;return structuredClone(previewNext);},
-  preparePeonDisclosureReview:async()=>{reviewCalls.push(1);if(reviewPending)await reviewPending;if(reviewErr)throw reviewErr;return structuredClone(reviewNext);},
+  preparePeonDisclosureReview:async updates=>{reviewCalls.push(updates === "claude-code" ? "claude-code" : 1);if(reviewPending)await reviewPending;if(reviewErr)throw reviewErr;return structuredClone(reviewNext);},
   getTaskmasterDisclosure:async()=>{tmPreviewCalls.push(1);if(tmPreviewPending)await tmPreviewPending;if(tmPreviewErr)throw tmPreviewErr;return structuredClone(tmPreviewNext);},
   prepareTaskmasterDisclosureReview:async purpose=>{tmReviewCalls.push(purpose);if(tmReviewPending)await tmReviewPending;if(tmReviewErr)throw tmReviewErr;return structuredClone(tmReviewNext ?? (purpose==="taskmaster_background"?taskmasterBackgroundReview:taskmasterManualReview));},
  }};
@@ -851,6 +851,24 @@ test("Taskmaster preview retry sits beside the error and only reads that preview
   assert.deepEqual(f.calls,[]);
 });
 
+test("Claude updates start unchecked and approval uses only the refreshed token",async t=>{
+  const base={...peonReview,provider:"claude-code",endpoint:null};
+  const f=await fixture(t,stored,false,null,{}, {review:{...base,canTrustClaudeUpdates:true}});
+  await f.click("Review Peon disclosure for approval");
+  const option=()=>nodes(f.render()).find(x=>x.type==="input"&&x.props.type==="checkbox");
+  assert.equal(option().props.checked,false);
+  const nextToken=[...reviewToken].reverse();
+  f.setReview({...base,disclosureVersion:2,verifiedClaudeVersion:"2.1.352",reviewToken:nextToken});
+  option().props.onChange({currentTarget:{checked:true}});
+  await new Promise(setImmediate);
+  assert.equal(option().props.checked,true);
+  assert.equal(f.reviewCalls.at(-1),"claude-code");
+  assert.match(text(f.render()),/Verified Anthropic Claude Code 2.1.352/);
+  assert.match(text(f.render()),/before downgrading/);
+  await f.click("Confirm Peon approval");
+  assert.deepEqual(f.calls,[{action:"approvePeon",expectedRevision:revision,reviewToken:nextToken}]);
+});
+
 test("a pending Taskmaster read shows only historical labels until fresh results arrive", async t => {
   const { createTaskmasterHistory } = await import("../src/privacyAuthority.ts");
   const history = createTaskmasterHistory(taskmasterPreview.workspace);
@@ -912,4 +930,28 @@ test("a manual preview cannot restore old history during revocation", async t =>
   finish();
   await new Promise(setImmediate);
   assert.equal(history.last.manual, "missing");
+});
+
+test("a previous Claude verification failure gives way to fresh Taskmaster update policies", async t => {
+  const { createTaskmasterHistory } = await import("../src/privacyAuthority.ts");
+  const history = createTaskmasterHistory(taskmasterPreview.workspace);
+  const preview = {
+    ...taskmasterPreview,
+    manual: {...taskmasterPreview.manual, provider:"claude-code", endpoint:null},
+    background: {...taskmasterPreview.background, provider:"claude-code", endpoint:null},
+    manualAuthorization:"authorized", backgroundAuthorization:"authorized",
+    manualClaudePolicy:"verified", backgroundClaudePolicy:"exact",
+  };
+  history.record({...preview, manualAuthorization:"verification_failed"});
+  let finish;
+  const pending = new Promise(resolve => { finish = resolve; });
+  const f = await fixture(t, stored, false, null, {}, {}, { history, pending, preview });
+  assert.match(text(f.render()), /Claude Code verification previously failed/);
+  assert.doesNotMatch(text(f.render()), /Verified Claude Code updates enabled/);
+  finish();
+  await new Promise(setImmediate);
+  const refreshed = text(f.render());
+  assert.doesNotMatch(refreshed, /previously failed/);
+  assert.match(refreshed, /Verified Claude Code updates enabled/);
+  assert.match(refreshed, /Current Claude Code path only/);
 });

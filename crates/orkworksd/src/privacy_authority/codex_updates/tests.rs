@@ -400,3 +400,30 @@ fn publication_tracks_the_admitted_grant_across_unrelated_edits() {
         assert!(matches!(publish(&current), Err(Error::RecoveryRequired(id)) if id == pending));
     }
 }
+
+#[test]
+fn claude_floors_survive_restart_and_never_admit_codex() {
+    let (_home, store, _, _) = fixture();
+    let mut b = route(Purpose::Peon);
+    b.provider = "claude-code".into();
+    let mut old = release(1, 7);
+    let mut new = release(2, 8);
+    old.update.policy = Policy::VerifiedClaude;
+    new.update.policy = Policy::VerifiedClaude;
+    assert!(store
+        .approve_codex(None, route(Purpose::Peon), &old)
+        .is_err());
+    store.approve_codex(None, b.clone(), &old).unwrap();
+    let store = Store::new(store.root.parent().unwrap().to_owned());
+    assert!(store.prepare_codex(&b, &release(2, 8)).unwrap().is_none());
+    assert!(store.capture(&b).unwrap().is_none());
+    store
+        .prepare_codex(&b, &new)
+        .unwrap()
+        .unwrap()
+        .commit()
+        .unwrap();
+    assert!(store.prepare_codex(&b, &old).unwrap().is_none());
+    new.update.digest = "ff".repeat(32);
+    assert!(store.prepare_codex(&b, &new).unwrap().is_none());
+}

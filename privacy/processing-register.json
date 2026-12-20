@@ -209,8 +209,8 @@
     "settings": {
       "purpose": "Remember selections and access",
       "people": "Operators and people referenced in workspace data",
-      "fields": "Workspace paths, provider choices and grants, including opt-in Codex update policy, install prefix, release version and package digest in version 2",
-      "trigger": "Configuration and startup. Explicit verified Codex reviews can create version 2 grants. Approved launches can advance the release floor",
+      "fields": "Workspace paths, provider choices and grants, including opt-in Codex or Claude Code update policy, install prefix, release version and package digest in version 2",
+      "trigger": "Configuration and startup. Explicit verified Codex or Claude Code reviews can create version 2 grants. Approved launches can advance the release floor",
       "route": "Electron userData, local provider authority and Taskmaster settings",
       "access": "Device user and authorized local processes",
       "recipient": "local",
@@ -313,6 +313,18 @@
       "retention": "hosting",
       "review": "service",
       "evidence": "docs/adr/0142-signed-codex-catalog.md"
+    },
+    "claude-catalog": {
+      "purpose": "Authenticate verified Homebrew Claude Code updates",
+      "people": "Users of the optional verified update policy",
+      "fields": "IP and request metadata without installed release, workspace or grant identifiers",
+      "trigger": "Explicit verified review or checking a saved update permission when the signed list needs refresh",
+      "route": "Fixed public GitHub raw content URL for the signed Claude Code catalog",
+      "access": "Hosting service",
+      "recipient": "github",
+      "retention": "hosting",
+      "review": "service",
+      "evidence": "docs/adr/0151-claude-catalog.md"
     },
     "updates": {
       "purpose": "Check and download app releases",

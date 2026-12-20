@@ -1,7 +1,9 @@
-//! Offline qualification only. No permission, provider or session is created.
+//! Claude Code native evidence. Production releases must come from the signed list.
 use std::{io, path::Path};
 
+#[cfg(test)]
 const FIRST: &str = "2.1.351";
+#[cfg(test)]
 const NEXT: &str = "2.1.352";
 
 #[test]
@@ -40,17 +42,18 @@ fn only_exact_homebrew_layout_and_forward_releases() {
 fn invalid() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
-        "unqualified Claude Code fixture",
+        "unqualified Claude Code release",
     )
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Release {
     version: [u32; 3],
     digest: [u8; 32],
     size: u64,
 }
 
+#[cfg(test)]
 impl Release {
     fn accepts(&self, next: &Self) -> bool {
         self.version < next.version
@@ -61,6 +64,7 @@ impl Release {
 }
 
 // ADR 0150 pins two independently authenticated manifests for offline tests only.
+#[cfg(test)]
 fn release(prefix: &Path, target: &Path) -> io::Result<Release> {
     for (label, version, size, hash) in [
         (
@@ -94,20 +98,26 @@ fn release(prefix: &Path, target: &Path) -> io::Result<Release> {
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-mod native {
+pub(super) mod native {
     use super::*;
+    use crate::privacy_authority::{
+        codex_catalog::Catalog,
+        codex_updates,
+        verified_codex::native::{probe, SnapshotDir},
+    };
     use crate::probe_process::{run, ProbePolicy};
     use sha2::{Digest, Sha256};
     use std::{
-        fs::{self, OpenOptions, Permissions},
-        os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+        fs::{self, OpenOptions},
+        os::unix::fs::{MetadataExt, OpenOptionsExt},
         path::PathBuf,
         process::Command,
         time::Duration,
     };
+    #[cfg(test)]
     use tempfile::TempDir;
 
-    #[derive(PartialEq, Eq)]
+    #[derive(Clone, PartialEq, Eq)]
     struct Stamp(u64, u64, i64, i64);
 
     fn stamp(meta: fs::Metadata) -> Stamp {
@@ -118,7 +128,7 @@ mod native {
         release: Release,
         launcher: PathBuf,
         source: PathBuf,
-        dir: TempDir,
+        dir: SnapshotDir,
         link: Stamp,
         original: Stamp,
         image: Stamp,
@@ -139,14 +149,22 @@ mod native {
         }
     }
 
+    #[cfg(test)]
     async fn snapshot(prefix: &Path) -> io::Result<Snapshot> {
+        capture(prefix, |target| release(prefix, target)).await
+    }
+
+    async fn capture(
+        prefix: &Path,
+        lookup: impl FnOnce(&Path) -> io::Result<Release>,
+    ) -> io::Result<Snapshot> {
         let launcher = prefix.join("bin/claude");
         if prefix.join("bin").canonicalize()? != prefix.join("bin") {
             return Err(invalid());
         }
         let link = stamp(launcher.symlink_metadata()?);
         let source = fs::read_link(&launcher)?;
-        let release = release(prefix, &source)?;
+        let release = lookup(&source)?;
         if source.canonicalize()?.as_os_str() != source.as_os_str() {
             return Err(invalid());
         }
@@ -159,9 +177,7 @@ mod native {
             return Err(invalid());
         }
         let original = stamp(meta);
-        let dir = tempfile::Builder::new()
-            .permissions(Permissions::from_mode(0o700))
-            .tempdir_in("/private/tmp")?;
+        let dir = SnapshotDir::for_product("claude")?;
         let copy = dir.path().join("claude");
         let mut output = OpenOptions::new()
             .create_new(true)
@@ -175,8 +191,8 @@ mod native {
         {
             return Err(invalid());
         }
-        let image = stamp(output.metadata()?);
         drop(output);
+        let image = stamp(copy.symlink_metadata()?);
         let candidate = Snapshot {
             release,
             launcher,
@@ -192,7 +208,7 @@ mod native {
         if sha.finalize()[..] != release.digest {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Claude Code fixture digest mismatch",
+                "Claude Code digest mismatch",
             ));
         }
         const RULE: &str = r#"-R=anchor apple generic and identifier "com.anthropic.claude-code" and certificate leaf[subject.OU] = "Q6L2SF6YDW" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate 1[field.1.2.840.113635.100.6.2.6] exists"#;
@@ -216,6 +232,107 @@ mod native {
         }
         candidate.current()?;
         Ok(candidate)
+    }
+
+    #[derive(PartialEq, Eq)]
+    pub(in crate::privacy_authority) struct ReviewIdentity {
+        launcher: PathBuf,
+        source: PathBuf,
+        link: Stamp,
+        original: Stamp,
+        release: Release,
+    }
+    impl ReviewIdentity {
+        pub(in crate::privacy_authority) fn current(&self) -> bool {
+            self.launcher
+                .symlink_metadata()
+                .is_ok_and(|m| stamp(m) == self.link)
+                && self
+                    .launcher
+                    .canonicalize()
+                    .is_ok_and(|p| p.as_os_str() == self.source.as_os_str())
+                && self
+                    .source
+                    .symlink_metadata()
+                    .is_ok_and(|m| stamp(m) == self.original)
+        }
+    }
+
+    pub(in crate::privacy_authority) struct VerifiedImage {
+        snapshot: Snapshot,
+        evidence: codex_updates::Candidate,
+    }
+
+    impl VerifiedImage {
+        pub(in crate::privacy_authority) async fn prepare(catalog: &Catalog) -> io::Result<Self> {
+            let prefix = Path::new("/opt/homebrew");
+            let snapshot = capture(prefix, |target| {
+                let label = target
+                    .parent()
+                    .and_then(Path::file_name)
+                    .and_then(|s| s.to_str())
+                    .ok_or_else(invalid)?;
+                let mut parts = label.split('.');
+                let mut version = [0; 3];
+                for n in &mut version {
+                    *n = parts
+                        .next()
+                        .ok_or_else(invalid)?
+                        .parse()
+                        .map_err(|_| invalid())?;
+                }
+                let [a, b, c] = version;
+                let expected = prefix.join(format!("Caskroom/claude-code/{a}.{b}.{c}/claude"));
+                if target.as_os_str() != expected.as_os_str() {
+                    return Err(invalid());
+                }
+                let (digest, size) = catalog.claude_release(version).ok_or_else(invalid)?;
+                Ok(Release {
+                    version,
+                    digest,
+                    size,
+                })
+            })
+            .await?;
+            let Release {
+                version,
+                digest,
+                size,
+            } = snapshot.release;
+            let evidence = codex_updates::Candidate::claude(catalog, version, &digest, size)
+                .ok_or_else(invalid)?;
+            let verified = Self { snapshot, evidence };
+            verified.evidence()?;
+            let [a, b, c] = version;
+            let output = probe(Command::new(verified.executable()).arg("--version"), 128).await?;
+            if output != format!("{a}.{b}.{c} (Claude Code)\n").as_bytes() {
+                return Err(invalid());
+            }
+            verified.evidence()?;
+            Ok(verified)
+        }
+        pub(in crate::privacy_authority) fn review_identity(&self) -> ReviewIdentity {
+            let s = &self.snapshot;
+            ReviewIdentity {
+                launcher: s.launcher.clone(),
+                source: s.source.clone(),
+                link: s.link.clone(),
+                original: s.original.clone(),
+                release: s.release,
+            }
+        }
+        pub(in crate::privacy_authority) fn executable(&self) -> PathBuf {
+            self.snapshot.dir.path().join("claude")
+        }
+        pub(in crate::privacy_authority) fn evidence(
+            &self,
+        ) -> io::Result<&codex_updates::Candidate> {
+            self.snapshot.current()?;
+            self.evidence
+                .fresh()
+                .then_some(&self.evidence)
+                .ok_or_else(invalid)
+        }
     }
 
     #[tokio::test]
@@ -245,7 +362,7 @@ mod native {
         assert!(old.release.accepts(&new.release));
         assert!(!new.release.accepts(&old.release));
         // A same-length change must fail the digest check before codesign.
-        use std::io::Write;
+        use std::{fs::Permissions, io::Write, os::unix::fs::PermissionsExt};
         let changed = target(NEXT);
         fs::set_permissions(&changed, Permissions::from_mode(0o600))?;
         OpenOptions::new()
@@ -254,7 +371,7 @@ mod native {
             .write_all(&[0])?;
         assert!(new.current().is_err());
         let mismatch = snapshot(prefix).await.err().expect("same-size tampering");
-        assert_eq!(mismatch.to_string(), "Claude Code fixture digest mismatch");
+        assert_eq!(mismatch.to_string(), "Claude Code digest mismatch");
         fs::remove_file(target(NEXT))?;
         fs::copy(target(FIRST), target(NEXT))?;
         assert!(new.current().is_err());

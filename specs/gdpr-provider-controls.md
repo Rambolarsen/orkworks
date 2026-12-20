@@ -817,7 +817,7 @@ rollback remains a documented custody limitation, not a solved guarantee.
 
 Owner-approved design for [#3717](https://github.com/Rambolarsen/orkworks/issues/3717).
 [ADR 0150](../docs/adr/0150-verified-claude-code.md) covers native qualification.
-Runtime activation remains pending. Existing permissions stay exact unless
+Current Apple silicon source builds implement this opt-in. Existing permissions stay exact unless
 the owner explicitly opts in during a new review.
 
 - Restrict eligibility to the built-in Apple silicon Homebrew launcher

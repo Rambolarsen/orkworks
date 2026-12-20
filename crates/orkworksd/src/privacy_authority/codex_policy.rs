@@ -1,7 +1,48 @@
 //! Cross-route policy. Only explicit review or an existing verified grant
 //! can request package evidence. Ordinary previews never opt a user in.
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-use super::verified_codex::native::{ReviewIdentity, VerifiedImage};
+use super::{verified_claude::native as claude, verified_codex::native as codex};
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+enum VerifiedImage {
+    Codex(codex::VerifiedImage),
+    Claude(claude::VerifiedImage),
+}
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[derive(PartialEq, Eq)]
+enum ReviewIdentity {
+    Codex(codex::ReviewIdentity),
+    Claude(claude::ReviewIdentity),
+}
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+impl ReviewIdentity {
+    fn current(&self) -> bool {
+        match self {
+            Self::Codex(i) => i.current(),
+            Self::Claude(i) => i.current(),
+        }
+    }
+}
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+impl VerifiedImage {
+    fn executable(&self) -> PathBuf {
+        match self {
+            Self::Codex(i) => i.executable(),
+            Self::Claude(i) => i.executable(),
+        }
+    }
+    fn evidence(&self) -> std::io::Result<&super::codex_updates::Candidate> {
+        match self {
+            Self::Codex(i) => i.evidence(),
+            Self::Claude(i) => i.evidence(),
+        }
+    }
+    fn review_identity(&self) -> ReviewIdentity {
+        match self {
+            Self::Codex(i) => ReviewIdentity::Codex(i.review_identity()),
+            Self::Claude(i) => ReviewIdentity::Claude(i.review_identity()),
+        }
+    }
+}
 use super::{codex_updates::Observed, Binding, Error, Revision, Snapshot, Store};
 use crate::{harness::definition::DefinitionOrigin, AppState};
 use std::{
@@ -32,22 +73,33 @@ impl VerifiedImage {
     }
 }
 
-pub(super) const PRODUCT: &str = "apple-developer-id:2DC432GLL2:codex:darwin-arm64:v1";
+pub(super) fn product(provider: &str) -> &'static str {
+    match provider {
+        "claude-code" => "apple-developer-id:Q6L2SF6YDW:com.anthropic.claude-code:darwin-arm64:v1",
+        "codex" => "apple-developer-id:2DC432GLL2:codex:darwin-arm64:v1",
+        _ => "unsupported",
+    }
+}
 
 pub(super) fn eligible(state: &AppState, provider: &str, command: &str, launcher: &Path) -> bool {
     cfg!(all(target_os = "macos", target_arch = "aarch64"))
-        && provider == "codex"
-        && command == "codex"
         && matches!(
-            launcher.to_str(),
-            Some("/opt/homebrew/bin/codex" | "/usr/local/bin/codex")
+            (provider, command, launcher.to_str()),
+            (
+                "codex",
+                "codex",
+                Some("/opt/homebrew/bin/codex" | "/usr/local/bin/codex")
+            ) | ("claude-code", "claude", Some("/opt/homebrew/bin/claude"))
         )
-        && state.harness_store.snapshot().is_ok_and(|s| stock(&s))
+        && state
+            .harness_store
+            .snapshot()
+            .is_ok_and(|s| stock(&s, provider))
 }
 
-pub(super) fn stock(s: &crate::harness::store::HarnessSnapshot) -> bool {
-    matches!(s.origins.get("codex"), Some(DefinitionOrigin::Builtin))
-        && !s.stored_patches.contains_key("codex")
+pub(super) fn stock(s: &crate::harness::store::HarnessSnapshot, provider: &str) -> bool {
+    matches!(s.origins.get(provider), Some(DefinitionOrigin::Builtin))
+        && !s.stored_patches.contains_key(provider)
 }
 
 #[cfg(all(test, target_os = "macos", target_arch = "aarch64"))]
@@ -110,13 +162,29 @@ impl Policy {
                             .build()
                             .map_err(|_| Error::Unavailable)?;
                         driver.block_on(async {
-                            let catalog =
-                                super::codex_catalog::refresh(&store.root, &store.catalog_refresh)
-                                    .await
-                                    .map_err(|_| Error::Unavailable)?;
-                            VerifiedImage::prepare(launcher, catalog)
+                            use super::codex_catalog::{self, Product};
+                            if launcher.as_os_str() == "/opt/homebrew/bin/claude" {
+                                let catalog = codex_catalog::refresh_product(
+                                    &store.root,
+                                    &store.claude_refresh,
+                                    Product::Claude,
+                                )
                                 .await
-                                .map_err(|_| Error::Unavailable)
+                                .map_err(|_| Error::Unavailable)?;
+                                claude::VerifiedImage::prepare(&catalog)
+                                    .await
+                                    .map(VerifiedImage::Claude)
+                                    .map_err(|_| Error::Unavailable)
+                            } else {
+                                let catalog =
+                                    codex_catalog::refresh(&store.root, &store.catalog_refresh)
+                                        .await
+                                        .map_err(|_| Error::Unavailable)?;
+                                codex::VerifiedImage::prepare(launcher, catalog)
+                                    .await
+                                    .map(VerifiedImage::Codex)
+                                    .map_err(|_| Error::Unavailable)
+                            }
                         })
                     })
                     .join()
@@ -291,28 +359,35 @@ impl Store {
     }
 
     pub(super) fn wants_updates(&self, b: &Binding) -> Result<bool, Error> {
-        if b.provider != "codex" {
+        if !matches!(b.provider.as_str(), "codex" | "claude-code") {
             return Ok(false);
         }
-        Ok(self
-            .inspect()?
-            .grants
-            .iter()
-            .any(|g| g.binding.key() == b.key() && g.update.is_some()))
+        Ok(self.inspect()?.grants.iter().any(|g| {
+            g.binding.key() == b.key() && g.binding.provider == b.provider && g.update.is_some()
+        }))
     }
 }
 
 pub(super) fn describe(
     view: &mut serde_json::Value,
     policy: &Policy,
+    provider: &str,
     eligible: bool,
     version: u32,
 ) -> Result<(), Error> {
     if let Some(release) = policy.version()? {
-        view["verifiedCodexVersion"] = release.into();
+        view[if provider == "claude-code" {
+            "verifiedClaudeVersion"
+        } else {
+            "verifiedCodexVersion"
+        }] = release.into();
         view["disclosureVersion"] = version.into();
     } else if eligible {
-        view["canTrustCodexUpdates"] = true.into();
+        view[if provider == "claude-code" {
+            "canTrustClaudeUpdates"
+        } else {
+            "canTrustCodexUpdates"
+        }] = true.into();
     }
     Ok(())
 }
@@ -328,12 +403,17 @@ pub(super) fn preview(
     match store.wants_updates(exact) {
         Ok(false) => {
             let status = super::preview_status(Some(store), exact);
-            let policy = (status == "authorized" && exact.provider == "codex").then_some("exact");
+            let policy = (status == "authorized"
+                && matches!(exact.provider.as_str(), "codex" | "claude-code"))
+            .then_some("exact");
             (status, policy)
         }
         Ok(true) => match verify(store) {
             Ok(true) => ("authorized", Some("verified")),
             Ok(false) | Err(Error::Conflict) => ("changed", None),
+            Err(Error::Unavailable) if exact.provider == "claude-code" => {
+                ("verification_failed", None)
+            }
             Err(_) => ("unavailable", None),
         },
         Err(_) => ("unavailable", None),

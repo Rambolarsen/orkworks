@@ -2367,7 +2367,7 @@ if (process.versions.electron) {
         await waitFor('!!document.querySelector(".settings-nav")');
         await evaluate('fixture.setAttention("other", "needs_you")');
         await waitFor('document.querySelector("[data-session-id=other]")?.textContent.includes("Needs you")');
-        await evaluate('fixture.sessionList = fixture.sessionList.map(s => s.id === "other" ? {...s, label: "Renamed session"} : s)');
+        await evaluate('fixture.patchAlertSession("other", {label: "Renamed session"})');
         await waitFor('document.querySelector("[data-session-id=other]")?.textContent.includes("Renamed session")');
         assert.equal(await evaluate(`!!${toast}`), false, 'settings defers the toast');
         await evaluate(`document.querySelector('[aria-label="Close settings"]').click()`);

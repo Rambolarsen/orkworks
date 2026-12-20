@@ -9,7 +9,7 @@ mod catalog_revocation;
 mod codex_catalog;
 mod codex_policy;
 mod codex_updates;
-#[cfg(all(test, unix))]
+#[cfg(any(all(test, unix), all(target_os = "macos", target_arch = "aarch64")))]
 mod verified_claude;
 #[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
 mod verified_codex;
@@ -327,6 +327,8 @@ enum Marker {
 
 pub(crate) struct Store {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    claude_refresh: tokio::sync::Mutex<Option<std::time::Instant>>,
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     catalog_refresh: tokio::sync::Mutex<Option<std::time::Instant>>,
     status_cache: Mutex<std::collections::HashMap<Purpose, codex_policy::Status>>,
     root: PathBuf,
@@ -346,7 +348,7 @@ pub(crate) struct Store {
 }
 
 impl Grant {
-    pub(crate) fn verified_codex_version(&self) -> Option<String> {
+    pub(crate) fn verified_release_version(&self) -> Option<String> {
         self.update.as_ref().map(|u| u.version())
     }
 }
@@ -355,6 +357,8 @@ impl Store {
     pub(crate) fn new(user_data_root: PathBuf) -> Self {
         Self {
             root: user_data_root.join("privacy"),
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            claude_refresh: Default::default(),
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             catalog_refresh: Default::default(),
             status_cache: Default::default(),

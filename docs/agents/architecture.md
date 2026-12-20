@@ -301,6 +301,18 @@ under `HarnessStore -> PersistenceGuard -> innermost Store` before writing
 `inference-trust.json` (preserving `Peon`), and
 `ProviderManager::reconcile_harness_provider_settings` revokes `Peon` before
 mutating an established saved selection or selected-provider availability.
+[Verified Claude Code updates](../adr/0150-verified-claude-code.md)
+share the per-purpose admission and publication checks below. The dedicated
+[release catalog](../adr/0151-claude-catalog.md) has its own URL, key, scope,
+cache and retry clock. Match byte count and SHA-256, verify the Apple product
+on a private copy and check its version before accepting a review or launch.
+Only the stock Apple silicon Homebrew Claude launcher can qualify.
+Both review endpoints accept `trustVerifiedClaudeUpdates`. Reject simultaneous
+Codex and Claude choices or a change of provider during review. Previews
+negotiating `x-orkworks-claude-policy: 1` receive matched Claude policies and
+a distinct verification failure when a saved update permission cannot be
+verified. Older clients see unavailable for that failure.
+
 [Verified Codex updates](../adr/0148-verified-codex-grants.md) are an
 optional alternative for the stock Homebrew CLI on Apple silicon. Each
 private review endpoint accepts `trustVerifiedCodexUpdates`. A fresh checked
