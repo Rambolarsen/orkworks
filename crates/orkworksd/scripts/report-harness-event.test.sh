@@ -364,9 +364,13 @@ from pathlib import Path
 import sys
 
 source = Path(sys.argv[1]).read_text()
-source_guard = '(Test-SafeHookString $data.source) -and $data.source -ceq'
-if source.count(source_guard) != 2:
-    raise SystemExit("PowerShell reporter must reject array-valued lifecycle sources for Claude and Copilot")
+claude_guard = '$data.source -is [string] -and'
+claude_clear = '[string]::Equals($data.source, "clear", [StringComparison]::Ordinal)'
+copilot_guard = '(Test-SafeHookString $data.source) -and $data.source -ceq "new"'
+if not 0 <= source.find(claude_guard) < source.find(claude_clear):
+    raise SystemExit("PowerShell must check the Claude source type before comparing it exactly")
+if copilot_guard not in source:
+    raise SystemExit("PowerShell must reject array-valued Copilot lifecycle sources")
 PY
 
 printf 'Codex hook reporter diagnostic tests passed.\n'

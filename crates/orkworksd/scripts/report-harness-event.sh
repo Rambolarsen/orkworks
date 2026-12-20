@@ -211,7 +211,21 @@ case "$marker" in
     # is non-whitespace, so `read` preserves empty fields correctly.
     claude_fields="$(
       printf '%s' "$payload" |
-      python3 -c 'import json,sys; data=json.load(sys.stdin); event=sys.argv[1]; safe=lambda value: value if isinstance(value,str) and not any(ord(char) < 32 or 127 <= ord(char) <= 159 for char in value) else ""; source=safe(data.get("source")) if event == "SessionStart" else ""; valid=data.get("hook_event_name") == event and event in ("Notification", "UserPromptSubmit"); notification=safe(data.get("notification_type")) if event == "Notification" and valid else ""; session_id=safe(data.get("session_id")).strip(); print("%s\x1f%s\x1f%s\x1f%s\x1f%s" % (safe(data.get("cwd")), session_id, source if source == "clear" else "", notification, "yes" if valid else "no"))' "$event" 2>/dev/null
+      python3 -c '
+import json, sys
+data = json.load(sys.stdin)
+event = sys.argv[1]
+def safe(value):
+    return value if isinstance(value, str) and not any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in value) else ""
+matches = data.get("hook_event_name") == event
+# Registration and permission to replace a binding have different requirements.
+clear = (matches and event == "SessionStart" and data.get("source") == "clear"
+         and not any(key in data for key in ("agent_id", "agent_type", "reason")))
+valid = matches and event in ("Notification", "UserPromptSubmit")
+notification = safe(data.get("notification_type")) if event == "Notification" and valid else ""
+print("\x1f".join((safe(data.get("cwd")), safe(data.get("session_id")).strip(),
+                   "clear" if clear else "", notification, "yes" if valid else "no")))
+' "$event" 2>/dev/null
     )" || true
     IFS=$'\x1f' read -r reported_cwd harness_session_id session_start_source prompt_notification_type claude_prompt_event_valid <<< "$claude_fields"
     if [ "$event" = "SessionStart" ] && [ "$session_start_source" = "clear" ]; then

@@ -583,6 +583,14 @@ recorded reset; those lifecycle events never write attention or activate
 prompt authority by themselves. Their registration request carries the event
 name and `source` in `sessionStartEvent` and `sessionStartSource`, and the
 sidecar accepts only the harness-specific pair matching the recorded reset.
+For a Claude clear claim, both the configured event and the payload
+`hook_event_name` must equal `SessionStart`, with string `source` equal to
+`clear`. The managed reporters withhold the replacement fields if
+`agent_id`, `agent_type` or `reason` is present, including explicit nulls.
+This conservative rule also excludes a named main agent carrying
+`agent_type`. Ordinary identity registration retains its existing rules.
+The absence of these fields cannot prove process ownership.
+
 The first successful registration binds the current conversation epoch to one
 native ID. A different ID can rebind only for an exact reset command declared
 in the persisted harness definition: Claude `SessionStart(source=clear)` or

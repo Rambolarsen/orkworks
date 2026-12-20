@@ -83,6 +83,20 @@ for SessionEnd with reason clear and SessionStart with source clear. The
 test injects process identity and time. It cannot establish installed event
 ordering, root ownership or authenticity.
 
+### Current reporter boundary
+
+On 2026-12-20, a read-only inventory of the observed workspace showed a
+managed SessionStart registration and no SessionEnd registration. This
+matches the [Claude installer](https://github.com/Rambolarsen/orkworks/blob/main/crates/orkworksd/src/harness/integrations/claude.rs).
+Reinstalling that event set cannot supply an authenticated end.
+
+A synthetic SessionStart invocation with a fake HTTP transport reproduced
+the POSIX reporter forwarding a clear claim for a mismatched event name.
+The POSIX and PowerShell regression cases now require the
+[reporter checks](../agents/harness-integration-contracts.md) before
+forwarding replacement fields. They exercise the reporters without
+launching Claude or changing the installed integration.
+
 ### Recovery experiment
 
 With a verified live binding, persist unavailable resume state and disable
@@ -97,6 +111,14 @@ during retirement before file sync and, on Unix, after replacement before
 directory sync. The parent reopens the record, applies orphan recovery and
 checks automatic and explicit resume. These are process exits on a live
 filesystem. They do not simulate power loss.
+
+The record immediately after preparation can be identical in two histories.
+One process exits before any clear. Another clears and exits before the
+retirement write publishes. Reading that record alone cannot safely recover
+the first case while rejecting the second. Claude documents that
+[SessionEnd cannot block termination](https://code.claude.com/docs/en/hooks#sessionend).
+A missing end receipt cannot establish that no clear occurred. Keep ordinary
+resume unchanged while evaluating independent evidence for these cases.
 
 **Activation remains blocked.** The experiment can disable resume after a
 crash even when no clear occurred. Before rollout, decide how to preserve

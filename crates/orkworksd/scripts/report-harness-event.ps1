@@ -157,7 +157,17 @@ if ($Marker -clike "*:claude-code") {
             if ((Test-SafeHookString $data.cwd) -and $data.cwd) {
                 $reportedCwd = ([string]$data.cwd).Trim()
             }
-            if ($Event -eq "SessionStart" -and (Test-SafeHookString $data.source) -and $data.source -ceq "clear") {
+            # Check presence even for null values. Only a matching root
+            # SessionStart may add reset evidence to ordinary registration.
+            $keys = [string[]]$data.PSObject.Properties.Name
+            if ([string]::Equals($Event, "SessionStart", [StringComparison]::Ordinal) -and
+                $data.hook_event_name -is [string] -and $data.source -is [string] -and
+                [string]::Equals($data.hook_event_name, "SessionStart", [StringComparison]::Ordinal) -and
+                [string]::Equals($data.source, "clear", [StringComparison]::Ordinal) -and
+                [array]::IndexOf($keys, "hook_event_name") -ge 0 -and
+                [array]::IndexOf($keys, "source") -ge 0 -and
+                $keys -notcontains "agent_id" -and $keys -notcontains "agent_type" -and
+                $keys -notcontains "reason") {
                 $sessionStartSource = "clear"
                 $sessionStartEvent = "SessionStart"
             }
