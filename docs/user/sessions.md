@@ -563,6 +563,13 @@ in that session's Details when available. While Antigravity is capped, the
 session list uses the detection time when available. Switching to the session
 and redrawing the warning leaves that time unchanged.
 
+In current source builds, open **Details** on a Capped session to find
+**Continue in fresh session** first in the session menu when available.
+Review the handover and choose a different coding tool if you want to switch.
+The new session starts only when you select **Start session** or **Start in
+new worktree**. The original session stays open. This option is unavailable
+for plain shells and sessions with a managed or bound worktree.
+
 A resumed session whose limit status is not yet known shows a muted **Checking
 capacity** note instead of presenting its prior attention as verified; the
 note disappears when the state settles. Published installers may summarize or

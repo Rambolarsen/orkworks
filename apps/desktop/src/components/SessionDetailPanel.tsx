@@ -255,6 +255,26 @@ function SessionDetailPanel({ sessions, visibleSessionId, captureSelectionId, ha
   const waitReason = liveAttentionReason(active, attn);
   const badgeText = attentionBadgeText(active, attn, waitReason, now);
 
+  const continuationBlock = ordinaryContinuationBlockReason(active);
+  const promoteContinuation = attn === "capped" && !continuationBlock;
+  const continuationButton = onContinueInFreshSession && (
+    <button key="continue-fresh" type="button" className="session-menu-item" data-continue-fresh-session
+      disabled={!actionsEnabled || !!continuationBlock}
+      title={continuationBlock || "Open an editable handover for a fresh session"}
+      onClick={() => onContinueInFreshSession(active)}>
+      <span className="session-menu-icon"><History size={16} aria-hidden="true" /></span>
+      <span className="session-menu-text">
+        <span className="session-menu-label">Continue in fresh session</span>
+        <span className="session-menu-description">
+          {continuationBlock ? "Unavailable for this session" : promoteContinuation
+            ? "Review the handover and choose another coding tool before starting."
+            : "Open Start with a compact handover (≤ 8 KiB)"}
+        </span>
+      </span>
+      <ChevronRight size={14} aria-hidden="true" />
+    </button>
+  );
+
   const provenanceItems: ReactNode[] = [];
   if (sourceTag) {
     provenanceItems.push(
@@ -340,6 +360,7 @@ function SessionDetailPanel({ sessions, visibleSessionId, captureSelectionId, ha
         </button>
       ) : (
         <nav className="session-menu" aria-label="Session navigation">
+          {promoteContinuation && continuationButton}
           {(!showDocumentSteps || (active.hasOpenablePlan && !active.planDocuments?.steps.some(step => step.available))) && <button type="button" className="session-menu-item" data-session-plan
             disabled={!active.hasOpenablePlan || !onReviewPlan}
             title={active.hasOpenablePlan ? "Review this session's plan" : "No available plan for this session"}
@@ -366,20 +387,7 @@ function SessionDetailPanel({ sessions, visibleSessionId, captureSelectionId, ha
               <span className="session-menu-description">Recent session checkpoints · {activityText}</span></span>
             <ChevronRight size={14} aria-hidden="true" />
           </button>
-          {onContinueInFreshSession && (() => {
-            const blockReason = ordinaryContinuationBlockReason(active);
-            return (
-              <button type="button" className="session-menu-item" data-continue-fresh-session
-                disabled={!actionsEnabled || !!blockReason}
-                title={blockReason || "Start a fresh session with a compact editable handover from this session"}
-                onClick={() => onContinueInFreshSession(active)}>
-                <span className="session-menu-icon"><History size={16} aria-hidden="true" /></span>
-                <span className="session-menu-text"><span className="session-menu-label">Continue in fresh session</span>
-                  <span className="session-menu-description">{blockReason ? "Unavailable for this session" : "Open Start with a compact handover (≤ 8 KiB)"}</span></span>
-                <ChevronRight size={14} aria-hidden="true" />
-              </button>
-            );
-          })()}
+          {!promoteContinuation && continuationButton}
         </nav>
       )}
       {!showingActivity && active.enrichment && active.enrichment.state !== "ready" && (
