@@ -40,6 +40,40 @@ recovery or silently initialize an empty ledger. Local software cannot
 promise to notice an undisclosed full rollback. Document this limitation
 in the [operator procedure](../../../privacy/erasure-recovery.md).
 
+## Decisions before launch
+
+The [Windows probe](https://github.com/Rambolarsen/orkworks/actions/runs/50623949562/job/156207589910)
+and [macOS file-keychain control](https://github.com/Rambolarsen/orkworks/actions/runs/50623949562/job/156207589582)
+rejected a known old file while the newer checkpoint remained. Both
+accepted that same file after the checkpoint was rewritten too. Removing
+the test key caused two fresh checks to hold even when file and checkpoint
+matched. The controller retained a synthetic test key for comparison.
+This exercised file replacement and authorized writes only. The macOS
+Data Protection Keychain still requires [separate qualification](../../agents/release-signing.md#macos-erasure-checkpoint-qualification).
+
+| Evidence available before ordinary access | Decision |
+| --- | --- |
+| Known workspace-only replacement with an independent current authority and an authenticated earlier erasure decision in the candidate | Reject the candidate. Leave a verified healthy destination untouched. A generic mismatch alone requires isolation. |
+| Suspected whole-profile restore on a default installation, even with valid signatures and matching local records | Keep the affected scope isolated. Do not reconstruct a current decision from the restored keychain, SQL queue or backup. |
+| Protected installation with missing launch policy, unavailable witness, lost key or uncertain enrollment | Deny ordinary access, preserve both slots and outstanding work, and permit a restricted recheck. Never enroll over existing evidence. |
+| Fresh independent commitment matches the exact selected checkpoint and no transition is pending | Continue to owner, suppression and complete-set validation. Matching alone grants no permission to open or delete. |
+
+For a protected installation, the launch policy **and** the witness must
+survive outside the set being restored. Require the independently managed
+launcher to deny an older binary, direct sidecar launch or alternate profile
+that could bypass the check. Restoring the application and its local policy
+together must not turn protection off. If the platform cannot enforce that
+boundary, leave protected mode unavailable. No shipped launcher has proved it.
+
+In an isolated qualification environment, capture a complete pre-deletion
+image, complete a synthetic deletion, then restore the image including
+local keys, policy and binaries while retaining the independent decision.
+Require zero normal reads, cleanup calls, evaluations and exports through
+two restarts. Repeat with the witness disconnected, a replacement witness
+and a previous signed installer. A current clean image with the original
+witness must reach validation. Keep a separate control where all evidence
+rolls back together and explicitly record that detection is unsupported.
+
 ## Optional offline protection to investigate
 
 For an operator who requires detection of paired rollback, evaluate one
