@@ -2,7 +2,7 @@ import { backendFetch, openBackendSocket } from "./backendAccess.ts";
 import {
   createPagedSessionStream, decodeHistoryPage, decodeLiveResponse, HISTORY_BYTES, HISTORY_LIMIT,
   historyErrorForStatus, LIVE_BYTES, readSessionJson, readSessionProtocolRejection,
-  SESSION_READ_PROTOCOL, sessionReadErrorReason,
+  SESSION_READ_PROTOCOL, SESSION_READ_PROTOCOL_HEADER, sessionReadErrorReason,
   type HistoryErrorReason, type HistoryPage, type LiveSummary, type SessionReadProtocolRejection,
 } from "./pagedSessionWire.ts";
 import { browserScheduler, startAbortablePolling, type AbortablePoller, type PollScheduler } from "./sessionPolling.ts";
@@ -100,7 +100,11 @@ export function startPagedSessionReads(options: PagedSessionReadOptions): { disp
   }
 
   async function readFallback(signal: AbortSignal): Promise<void> {
-    const init = { signal, redirect: "error" as const };
+    const init = {
+      signal,
+      redirect: "error" as const,
+      headers: { [SESSION_READ_PROTOCOL_HEADER]: String(SESSION_READ_PROTOCOL) },
+    };
     function onAbort(): void {
       // Retirement clears fallback before stopping it. An active abort is the poll deadline.
       if (!disposed && fallback) options.onEvent({ source: "unavailable" });

@@ -38,7 +38,7 @@ function harness() {
   const updates: PagedSessionsSnapshot[] = [];
   const timers = new Map<number, { callback: () => void; delay: number }>();
   let timer = 0;
-  function start(workspace = "/workspace", sessionReadProtocol: unknown = 2) {
+  function start(workspace = "/workspace", sessionReadProtocol: unknown = 2, onRead?: (init?: RequestInit) => void) {
     return createPagedSessionsController({
       binding: { backendUrl: "http://127.0.0.1:1234", workspaceIdentity: workspace, sessionReadProtocol },
       onChange: snapshot => updates.push(snapshot),
@@ -58,6 +58,7 @@ function harness() {
       },
       fetch(url, init) {
         const path = new URL(url);
+        onRead?.(init);
         return new Promise(resolve => reads.push({ route: path.pathname + path.search, signal: init?.signal!, settle: resolve }));
       },
       scheduler: {
@@ -1550,4 +1551,31 @@ test("controller enters terminal protocol-error state on 426 upgrade-required or
   assert.equal(f3.latest().source, "protocol-error");
   assert.equal(f3.latest().selection?.status, "unavailable");
   controller3.dispose();
+});
+
+test("protocol rejection replaces an already-loaded session detail and every read declares protocol 2", async () => {
+  const declared: Array<string | null> = [];
+  const f = harness();
+  const controller = f.start("/workspace", 2, init => declared.push(new Headers(init?.headers).get("x-orkworks-session-read-protocol")))!;
+  f.receive(0, {
+    version: 2, instance: "opening-4", reset: true, sequence: 0, history_changed: "1",
+    changed: [], removed: [],
+  });
+  f.reads[0].settle(Response.json(page(["closed-1"], null, "1")));
+  await settle();
+  const selected = controller.selectSession({ id: "closed-1", createdAt });
+  f.reads[1].settle(Response.json(detail("closed-1")));
+  await selected;
+  assert.equal(f.latest().selection?.status, "ready");
+
+  const refresh = controller.refreshHistory();
+  f.reads[2].settle(Response.json(
+    { reasonCode: "session_read_protocol_upgrade_required", requiredProtocol: 2, supportedProtocols: [2] },
+    { status: 426 },
+  ));
+  await refresh;
+  await settle();
+  assert.deepEqual(f.latest().selection, { id: "closed-1", createdAt, status: "unavailable" });
+  assert.deepEqual(declared, ["2", "2", "2"]);
+  controller.dispose();
 });

@@ -1,7 +1,6 @@
 // Read DTOs for the approved SQLite session-view protocol.
 export const SESSION_READ_PROTOCOL = 2;
 export const SESSION_READ_PROTOCOL_HEADER = "x-orkworks-session-read-protocol";
-export const SESSION_READ_UPGRADE_HEADER_VALUE = "orkworks-session-read/2";
 export const SESSION_READ_UPGRADE_REQUIRED_REASON = "session_read_protocol_upgrade_required";
 export const SESSION_READ_PROTOCOL_MISMATCH_REASON = "session_read_protocol_mismatch";
 export const INVALID_SESSION_READ_PROTOCOL_REASON = "invalid_session_read_protocol";

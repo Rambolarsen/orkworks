@@ -8,6 +8,7 @@ import {
   DETAIL_BYTES, detailErrorForStatus, formatActionPreconditionToken, HISTORY_BYTES,
   historyErrorForStatus, historyQueryKey, normalizeHistoryQuery, parseSessionReadProtocolRejection,
   readSessionJson, readSessionProtocolRejection, sessionId, sessionReadErrorReason,
+  SESSION_READ_PROTOCOL, SESSION_READ_PROTOCOL_HEADER,
   validateHistoryQuery,
   type DetailErrorReason, type HistoryErrorReason, type HistoryPage, type LiveSummary,
   type PagedHistoryQuery, type PagedHistoryQueryInput, type PagedSessionAction,
@@ -97,6 +98,7 @@ function requestOptions(controller: AbortController): RequestInit & { signal: Ab
   return {
     signal: AbortSignal.any([controller.signal, AbortSignal.timeout(READ_TIMEOUT_MS)]),
     redirect: "error",
+    headers: { [SESSION_READ_PROTOCOL_HEADER]: String(SESSION_READ_PROTOCOL) },
   };
 }
 
@@ -260,7 +262,7 @@ export function createPagedSessionsController(options: Options) {
     retireHistory();
     detailRequest?.abort();
     detailRequest = null;
-    if (selection?.status === "loading") {
+    if (selection) {
       selection = {
         id: selection.id,
         ...(selection.createdAt !== undefined ? { createdAt: selection.createdAt } : {}),

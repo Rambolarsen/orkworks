@@ -444,3 +444,22 @@ test("startPagedSessionReads halts polling and reconnects on 426 upgrade-require
     subscription.dispose();
   }
 });
+
+test("REST fallback reads declare session-read protocol 2", async () => {
+  const declared: Array<string | null> = [];
+  const socket = { onmessage: null, onerror: null, onclose: null as (() => void) | null, close() {} };
+  const subscription = startPagedSessionReads({
+    binding: { backendUrl: "http://127.0.0.1:1234", workspaceIdentity: "/workspace", sessionReadProtocol: 2 },
+    onEvent: () => {},
+    createSocket: () => socket as unknown as WebSocket,
+    fetch: (_url, init) => {
+      declared.push(new Headers(init?.headers).get("x-orkworks-session-read-protocol"));
+      return new Promise(() => {});
+    },
+    scheduler: { set: () => 0, clear: () => {} },
+  });
+  socket.onclose?.();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(declared, ["2"]);
+  subscription?.dispose();
+});
