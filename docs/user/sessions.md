@@ -422,6 +422,12 @@ to the live terminal focuses it without sending any input or answering the
 prompt. Published installers may not include this overview or wait-reason
 display yet.
 
+In current source builds, if Peon mistakenly flags **Needs you**, choose
+**Dismiss Peon alert** (the check mark in the Sessions row). This clears
+only that alert. It leaves the terminal alone and keeps automatic observation
+on. If the alert changes while you click, review the refreshed row. Coding
+tool prompts have no dismiss button. Older installers may lack this control.
+
 In current source builds, you can also override a live session's status from
 **Details → Session info → Status override** (choosing **Working**, **Idle**,
 **Needs you**, **Blocked**, or **Failed**). Your manual status takes priority

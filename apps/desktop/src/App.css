@@ -2115,6 +2115,7 @@ button.settings-config-item {
   height: 12px;
 }
 
+.session-row-actions:has(.session-row-dismiss) { width: auto; }
 .session-row-actions {
   display: flex;
   align-items: center;
@@ -4449,9 +4450,10 @@ button.settings-config-item {
 
 /* Selection and More are sibling buttons in a native list. */
 .session-row-select { display: flex; flex: 1; align-items: center; gap: var(--space-2); min-width: 0; border: 0; padding: 0; background: transparent; color: inherit; text-align: left; cursor: pointer; }
-.session-row-more { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border: 0; border-radius: var(--radius-sm); padding: 4px; background: transparent; color: var(--text-secondary); cursor: pointer; }
+.session-row-dismiss, .session-row-more { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border: 0; border-radius: var(--radius-sm); padding: 4px; background: transparent; color: var(--text-secondary); cursor: pointer; }
+.session-row-dismiss:not(:disabled):is(:hover, :focus-visible),
 .session-row-more:not(:disabled):is(:hover, :focus-visible, [aria-expanded="true"]) { background: var(--surface-active); color: var(--text-primary); }
-.session-row-more:disabled { opacity: 0.5; cursor: default; }
+.session-row-dismiss:disabled, .session-row-more:disabled { opacity: 0.5; cursor: default; }
 /* At narrow Sessions widths, status and title outrank the relative age.
    Keep age text in the accessibility tree and restore it when widened. */
 @container session-list (max-width: 240px) {
@@ -4469,6 +4471,7 @@ button.settings-config-item {
 /* Multiple status/warning messages can exceed even the expanded sidebar.
    Give only those rows a separate title line and let the messages wrap. */
 @container session-list (max-width: 320px) {
+  .session-row:has(.session-row-dismiss) .session-row-select,
   .session-row-select:has(.session-row-secondary > :not(.session-row-meta) + :not(.session-row-meta)) {
     flex-direction: column;
     align-items: stretch;

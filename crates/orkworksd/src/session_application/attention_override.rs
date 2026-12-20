@@ -10,6 +10,7 @@ use crate::{
 pub(crate) enum AttentionOverrideAction {
     Set,
     Automatic,
+    DismissPeon,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -58,6 +59,7 @@ impl SessionApplication {
         expected_workspace: &str,
         action: AttentionOverrideAction,
         attention: Option<ManualAttention>,
+        attention_updated_at: Option<&str>,
     ) -> Result<SessionAttentionOverride, SessionError> {
         if id.is_empty()
             || id.len() > 256
@@ -67,9 +69,14 @@ impl SessionApplication {
         {
             return Err(SessionError::BadRequest("Invalid session ID."));
         }
-        let target = match (action, attention) {
-            (AttentionOverrideAction::Set, Some(choice)) => Some(choice),
-            (AttentionOverrideAction::Automatic, None) => None,
+        let target = match (action, attention, attention_updated_at) {
+            (AttentionOverrideAction::Set, Some(choice), None) => Some(choice),
+            (AttentionOverrideAction::Automatic, None, None) => None,
+            (AttentionOverrideAction::DismissPeon, None, Some(stamp))
+                if stamp.len() <= 64 && chrono::DateTime::parse_from_rfc3339(stamp).is_ok() =>
+            {
+                None
+            }
             _ => {
                 return Err(SessionError::BadRequest(
                     "Choose a valid live session status override.",
@@ -109,6 +116,39 @@ impl SessionApplication {
                 ));
             }
 
+            // The timestamp belongs to the displayed alert. A later prompt may
+            // already own either the runtime or the persisted record.
+            let dismiss = action == AttentionOverrideAction::DismissPeon;
+            let matches_wait = |source: Option<&str>,
+                                stamp: Option<&str>,
+                                attention: Option<&str>,
+                                status: Option<&str>| {
+                source == Some("peon")
+                    && stamp == attention_updated_at
+                    && attention == Some("needs_you")
+                    && status == Some("waiting_for_input")
+            };
+            let info = &handle.info;
+            if dismiss
+                && (!matches_wait(
+                    info.provenance.attention_source.as_deref(),
+                    info.provenance.attention_updated_at.as_deref(),
+                    info.attention.as_deref(),
+                    info.observed_status.as_deref(),
+                ) || info.attention_reason.is_some()
+                    || info.at_usage_limit == Some(true)
+                    || handle.runtime.active_prompt_kind.is_some()
+                    || handle
+                        .runtime
+                        .native_approval
+                        .as_ref()
+                        .is_some_and(|tracker| {
+                            tracker.protects_permission_wait(&handle.runtime.attention_owner, info)
+                        }))
+            {
+                return Err(SessionError::Conflict);
+            }
+
             let mut not_live = false;
             let mut unchanged_attention: Option<String> = None;
             let saved = ws
@@ -131,7 +171,16 @@ impl SessionApplication {
                             Ok(true)
                         }
                         None => {
-                            if meta.attention_source() != "user" {
+                            if dismiss {
+                                if !matches_wait(
+                                    meta.provenance.attention_source.as_deref(),
+                                    meta.provenance.attention_updated_at.as_deref(),
+                                    meta.attention.as_deref(),
+                                    meta.observed_status.as_deref(),
+                                ) {
+                                    return Ok(false);
+                                }
+                            } else if meta.attention_source() != "user" {
                                 unchanged_attention = meta.attention.clone();
                                 return Ok(false);
                             }
@@ -167,9 +216,15 @@ impl SessionApplication {
                     mirror_committed_attention(
                         handle,
                         &committed.metadata,
-                        AttentionMirrorOptions::user_override(),
+                        if dismiss {
+                            AttentionMirrorOptions::prompt_commit(None)
+                        } else {
+                            AttentionMirrorOptions::user_override()
+                        },
                     );
-                    let event_type = if target.is_some() {
+                    let event_type = if dismiss {
+                        "session.peon_alert_dismissed"
+                    } else if target.is_some() {
                         "session.attention_override"
                     } else {
                         "session.attention_automatic"
@@ -193,6 +248,7 @@ impl SessionApplication {
                         automatic,
                     }
                 }
+                None if dismiss => return Err(SessionError::Conflict),
                 None => SessionAttentionOverride {
                     attention: unchanged_attention,
                     automatic: true,
@@ -309,6 +365,7 @@ mod tests {
                 &workspace,
                 AttentionOverrideAction::Set,
                 Some(ManualAttention::Working),
+                None,
             )
             .unwrap();
         assert_eq!(
@@ -387,6 +444,7 @@ mod tests {
                 &workspace,
                 AttentionOverrideAction::Set,
                 Some(ManualAttention::Blocked),
+                None,
             )
             .unwrap();
         assert_eq!(
@@ -403,6 +461,7 @@ mod tests {
                 "override-live",
                 &workspace,
                 AttentionOverrideAction::Automatic,
+                None,
                 None,
             )
             .unwrap();
@@ -444,6 +503,7 @@ mod tests {
                 &workspace,
                 AttentionOverrideAction::Automatic,
                 None,
+                None,
             )
             .unwrap();
         assert_eq!(
@@ -466,6 +526,7 @@ mod tests {
                 "/wrong-workspace",
                 AttentionOverrideAction::Set,
                 Some(ManualAttention::Idle),
+                None,
             ),
             Err(SessionError::Conflict)
         ));
@@ -477,6 +538,7 @@ mod tests {
                 &workspace,
                 AttentionOverrideAction::Set,
                 None,
+                None,
             ),
             Err(SessionError::BadRequest(_))
         ));
@@ -486,6 +548,7 @@ mod tests {
                 &workspace,
                 AttentionOverrideAction::Automatic,
                 Some(ManualAttention::Idle),
+                None,
             ),
             Err(SessionError::BadRequest(_))
         ));
@@ -497,6 +560,7 @@ mod tests {
                 &workspace,
                 AttentionOverrideAction::Set,
                 Some(ManualAttention::Idle),
+                None,
             ),
             Err(SessionError::NotFound)
         ));
@@ -526,6 +590,7 @@ mod tests {
                 &workspace,
                 AttentionOverrideAction::Set,
                 Some(ManualAttention::Working),
+                None,
             ),
             Err(SessionError::ConflictWithMessage(_))
         ));
@@ -545,6 +610,7 @@ mod tests {
                 &workspace,
                 AttentionOverrideAction::Set,
                 Some(ManualAttention::Working),
+                None,
             ),
             Err(SessionError::ConflictWithMessage(_))
         ));
@@ -559,6 +625,7 @@ mod tests {
             &workspace,
             AttentionOverrideAction::Set,
             Some(ManualAttention::Blocked),
+            None,
         )
         .unwrap();
 

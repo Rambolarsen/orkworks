@@ -4,6 +4,7 @@ export type SessionAttentionOverrideRequest = {
   sessionId: string;
   workspaceIdentity: string;
 } & (
+  | { action: "dismiss_peon"; attentionUpdatedAt: string; attention?: never }
   | { action: "automatic"; attention?: never }
   | { action: "set"; attention: ManualAttention }
 );

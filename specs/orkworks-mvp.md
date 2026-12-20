@@ -508,7 +508,7 @@ desktop-authorized `POST /sessions/:id/attention-override` route
 
 ### Dismiss a Peon alert
 
-Proposed in [#3733](https://github.com/Rambolarsen/orkworks/issues/3733).
+Approved in [#3733](https://github.com/Rambolarsen/orkworks/issues/3733).
 The Sessions list offers **Dismiss** beside a live **Needs you** alert
 attributed to Peon. The action is keyboard accessible and leaves the selected
 session and terminal input unchanged. It never answers a question, approves a

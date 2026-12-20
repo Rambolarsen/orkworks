@@ -227,3 +227,4 @@ See [ADR 0001](./0001-record-architecture-decisions.md) for the rationale.
 
 - [Retain a release floor per verified Codex permission](0148-verified-codex-grants.md) — Mixed authority documents and rollback protection for #3467.
 - [Show the matched Codex permission in Settings](0149-codex-permission-display.md) — Purpose-specific update coverage for #3467.
+- [Dismiss only the displayed Peon alert](0150-dismiss-peon-alert.md) — Guarded one-click recovery for #3733.

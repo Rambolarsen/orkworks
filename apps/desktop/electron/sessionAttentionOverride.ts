@@ -4,6 +4,7 @@ export type SessionAttentionOverrideRequest = {
   sessionId: string;
   workspaceIdentity: string;
 } & (
+  | { action: "dismiss_peon"; attentionUpdatedAt: string; attention?: never }
   | { action: "automatic"; attention?: never }
   | { action: "set"; attention: ManualAttention }
 );
@@ -39,6 +40,12 @@ export function validateSessionAttentionOverrideRequest(
   ) {
     throw new Error("Invalid status override request.");
   }
+  if (value.action === "dismiss_peon" && value.attention === undefined &&
+      typeof value.attentionUpdatedAt === "string" && value.attentionUpdatedAt.length <= 64 &&
+      !control.test(value.attentionUpdatedAt) && Number.isFinite(Date.parse(value.attentionUpdatedAt))) {
+    return;
+  }
+  if (value.attentionUpdatedAt !== undefined) throw new Error("Invalid status override request.");
   if (value.action === "automatic" && value.attention === undefined) {
     return;
   }
@@ -71,6 +78,7 @@ export async function requestSessionAttentionOverride(
       body: JSON.stringify({
         workspaceIdentity: input.workspaceIdentity,
         action: input.action,
+        ...(input.action === "dismiss_peon" ? { attentionUpdatedAt: input.attentionUpdatedAt } : {}),
         ...(input.action === "set" ? { attention: input.attention } : {}),
       }),
       signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),

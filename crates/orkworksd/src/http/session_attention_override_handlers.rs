@@ -16,6 +16,7 @@ pub(crate) struct AttentionOverrideRequest {
     workspace_identity: String,
     action: AttentionOverrideAction,
     attention: Option<ManualAttention>,
+    attention_updated_at: Option<String>,
 }
 
 pub(crate) async fn session_attention_override(
@@ -33,6 +34,7 @@ pub(crate) async fn session_attention_override(
             &request.workspace_identity,
             request.action,
             request.attention,
+            request.attention_updated_at.as_deref(),
         )
     })
     .await
@@ -62,6 +64,12 @@ mod tests {
         );
         info.lifecycle = "alive".into();
         info.lifecycle_phase = "active".into();
+        let stamp = "2026-12-20T09:00:00Z";
+        info.attention = Some("needs_you".into());
+        info.observed_status = Some("waiting_for_input".into());
+        info.provenance.attention_source = Some("peon".into());
+        info.provenance.attention_updated_at = Some(stamp.into());
+        info.detected_question = Some("Continue?".into());
         state.sessions.lock().unwrap().insert(
             "override-route".into(),
             crate::SessionHandle {
@@ -87,7 +95,12 @@ mod tests {
         );
         meta.lifecycle = "alive".into();
         meta.lifecycle_phase = "active".into();
-        meta.attention = Some("idle".into());
+        meta.attention = Some("needs_you".into());
+        meta.observed_status = Some("waiting_for_input".into());
+        meta.provenance.attention_updated_at = Some(stamp.into());
+        meta.detected_question = Some("Continue?".into());
+        meta.needs_user_input = Some(true);
+        meta.suggested_options = Some(vec!["Yes".into()]);
         meta.provenance.attention_source = Some("peon".into());
         state
             .workspace
@@ -142,6 +155,93 @@ mod tests {
             .unwrap();
         assert_eq!(invalid.status(), StatusCode::UNPROCESSABLE_ENTITY);
 
+        let dismiss = |timestamp: &str| {
+            client.post(&url)
+            .header("x-orkworks-open-plan-token", "override-test-token")
+            .json(&serde_json::json!({"workspaceIdentity":workspace_id, "action":"dismiss_peon", "attentionUpdatedAt":timestamp}))
+        };
+        assert_eq!(
+            dismiss("2026-12-20T08:00:00Z")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::CONFLICT
+        );
+        state
+            .sessions
+            .lock()
+            .unwrap()
+            .get_mut("override-route")
+            .unwrap()
+            .info
+            .attention_reason = Some(crate::session_types::AttentionReason::Approval);
+        assert_eq!(
+            dismiss(stamp).send().await.unwrap().status(),
+            StatusCode::CONFLICT
+        );
+        state
+            .sessions
+            .lock()
+            .unwrap()
+            .get_mut("override-route")
+            .unwrap()
+            .info
+            .attention_reason = None;
+        // A later owner can have committed before its live projection catches up.
+        let write_stored = |record: &crate::metadata::SessionMetadata| {
+            state
+                .workspace
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .metadata
+                .write_session(record);
+        };
+        let mut newer = meta.clone();
+        newer.provenance.attention_updated_at = Some("2026-12-20T09:01:00Z".into());
+        write_stored(&newer);
+        assert_eq!(
+            dismiss(stamp).send().await.unwrap().status(),
+            StatusCode::CONFLICT
+        );
+        newer.provenance.attention_updated_at = Some(stamp.into());
+        newer.provenance.attention_source = Some("agent".into());
+        write_stored(&newer);
+        assert_eq!(
+            dismiss(stamp).send().await.unwrap().status(),
+            StatusCode::CONFLICT
+        );
+        write_stored(&meta);
+        let cleared = dismiss(stamp).send().await.unwrap();
+        assert_eq!(cleared.status(), StatusCode::OK);
+        assert_eq!(
+            cleared.json::<serde_json::Value>().await.unwrap(),
+            serde_json::json!({"attention":null,"automatic":true})
+        );
+        {
+            let sessions = state.sessions.lock().unwrap();
+            let info = &sessions["override-route"].info;
+            assert!(info.attention.is_none() && info.detected_question.is_none());
+        }
+        let saved = state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .read_session("override-route")
+            .unwrap();
+        assert!(saved.observed_status.is_none() && saved.detected_question.is_none());
+        assert!(saved.needs_user_input.is_none() && saved.suggested_options.is_none());
+        assert_eq!(saved.last_activity, meta.last_activity);
+        assert_eq!(
+            dismiss(stamp).send().await.unwrap().status(),
+            StatusCode::CONFLICT
+        );
+
         // Authorized valid request succeeds and persists user provenance.
         let ok = client
             .post(&url)
@@ -171,6 +271,12 @@ mod tests {
         assert_eq!(stored.observed_status.as_deref(), Some("waiting_for_input"));
         assert_eq!(stored.attention_source(), "user");
         assert_eq!(stored.attention_origin(), "user");
+
+        let manual_stamp = stored.provenance.attention_updated_at.as_deref().unwrap();
+        assert_eq!(
+            dismiss(manual_stamp).send().await.unwrap().status(),
+            StatusCode::CONFLICT
+        );
 
         // Restore automatic via HTTP route.
         let restore = client
