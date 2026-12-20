@@ -1,3 +1,4 @@
+import { harnessIconKey } from "../harnessIcons";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { SessionInfo } from "../api";
 import type { HarnessConfig } from "../harnessTypes";
@@ -42,14 +43,6 @@ function emptyJumpMessage(
   return "No matching sessions in this workspace. Try another search.";
 }
 
-function formatJumpStatusLabel(metadata: ReturnType<typeof sessionJumpStatusMetadata>): string {
-  const parts = metadata.lifecycleBadge
-    ? [metadata.lifecycleBadge, metadata.attentionLabel].filter(Boolean)
-    : [metadata.attentionLabel || "Unknown"];
-  if (metadata.worktreeBadge) parts.push(metadata.worktreeBadge);
-  return parts.join(" | ");
-}
-
 function trapDialogTabKey(event: KeyboardEvent, dialog: HTMLElement): void {
   const controls = Array.from(dialog.querySelectorAll<HTMLElement>("input, button:not(:disabled)"));
   const current = controls.indexOf(document.activeElement as HTMLElement);
@@ -80,14 +73,19 @@ function renderSessionJumpOptionContent(
 ) {
   const { branch, worktrees } = sessionJumpLocation(session);
   const metadata = sessionJumpStatusMetadata(session, harnesses);
-  const statusLabel = formatJumpStatusLabel(metadata);
+  const { toolId, codingTool, lifecycleBadge, attentionLabel, rawStatus, worktreeBadge } = metadata;
 
   return (
     <>
       <span className="session-jump-title">{session.label}</span>
       <span className="session-jump-meta">
-        {metadata.codingTool ? `${metadata.codingTool} | ` : ""}
-        {statusLabel}
+        {codingTool && <><span data-jump-tool={harnessIconKey(toolId ?? codingTool)}>{codingTool}</span> | </>}
+        {lifecycleBadge && <span data-jump-state={lifecycleBadge}>{lifecycleBadge}</span>}
+        {lifecycleBadge && attentionLabel && " | "}
+        {(attentionLabel || !lifecycleBadge) && (
+          <span data-jump-state={rawStatus}>{attentionLabel || "Unknown"}</span>
+        )}
+        {worktreeBadge && <> | <span data-jump-state={worktreeBadge}>{worktreeBadge}</span></>}
         {isRecent && <> | <span className="session-jump-recent">Recent</span></>}
       </span>
       {(branch || worktrees.length > 0) && (

@@ -5031,6 +5031,21 @@ button.settings-config-item {
 .session-jump-dialog li { font: -webkit-small-control; display: flex; flex-direction: column; align-items: flex-start; gap: 3px; padding: 8px 10px; border: 0; border-radius: var(--radius-sm); background: none; color: var(--text-primary); text-align: left; cursor: pointer; transition: var(--transition-control); }
 .session-jump-dialog li:hover { background: var(--surface-2); }
 .session-jump-dialog li[aria-selected="true"] { background: var(--surface-active); box-shadow: inset 2px 0 0 var(--accent); }
+[data-jump-state="working"], [data-jump-state="running"], [data-jump-state="done"] { color: var(--state-ok); }
+[data-jump-state="needs_you"], [data-jump-state="waiting_for_input"], [data-jump-state="blocked"],
+[data-jump-state="capped"], [data-jump-state="Dirty worktree"] { color: var(--state-warn); }
+[data-jump-state="Closed"], [data-jump-state="ended"] { color: var(--state-info); }
+[data-jump-state="Archived"] { color: light-dark(#7541ae, #ceabff); }
+[data-jump-state="failed"], [data-jump-state="error"], [data-jump-state="killed"],
+[data-jump-state="Worktree cleanup failed"] { color: var(--state-error); }
+
+[data-jump-tool="codex"] { color: light-dark(#006862, #67e2cf); }
+[data-jump-tool^="antigravity"] { color: light-dark(#9d3568, #ffaad4); }
+[data-jump-tool^="claude"] { color: light-dark(#99431c, #ffb68c); }
+[data-jump-tool^="gemini"] { color: var(--state-info); }
+[data-jump-tool$="copilot"], [data-jump-tool="github copilot cli"] { color: light-dark(#7043ad, #c5afff); }
+[data-jump-tool="opencode"] { color: var(--text-primary); }
+[data-jump-tool="aider"] { color: var(--state-warn); }
 .session-jump-meta, .session-jump-empty { color: var(--text-secondary); font-size: 12px; }
 .session-jump-empty { display: block; }
 .session-jump-title, .session-jump-meta, .session-jump-shortcut { overflow-wrap: anywhere; }
