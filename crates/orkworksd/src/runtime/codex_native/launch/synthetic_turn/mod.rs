@@ -33,14 +33,45 @@ shell_snapshot = false
 multi_agent_v2 = false
 view_image = false
 image_generation = false
-apply_patch_freeform = false
+sleep_tool = false
 send_message_to_user_async = false
 request_permissions_tool = false
 deferred_executor = false
 "#;
 
-pub(super) fn settings(port: u16) -> String {
-    format!("{CONTEXT}{}{FEATURES}", config(port, Scope::Turn))
+fn catalog() -> Vec<u8> {
+    fixed_bytes(&json!({"models": [{
+        "slug": Scope::Turn.model(),
+        "display_name": "OrkWorks scripted fixture",
+        "visibility": "list",
+        "supported_in_api": true,
+        "priority": 0,
+        "supported_reasoning_levels": [],
+        "support_verbosity": false,
+        "truncation_policy": {"mode": "tokens", "limit": 10000},
+        "model_messages": {"instructions_template": ""},
+        "include_apps_usage_instructions": false,
+        "shell_type": "disabled",
+        "apply_patch_tool_type": null,
+        "experimental_supported_tools": [],
+        "node_repl_disabled": true,
+        "tool_mode": "direct",
+        "use_responses_lite": false
+    }]}))
+}
+
+fn settings(port: u16, catalog_path: &str) -> String {
+    let path = toml::Value::String(catalog_path.to_owned());
+    format!(
+        "model_catalog_json = {path}{CONTEXT}{}{FEATURES}",
+        config(port, Scope::Turn)
+    )
+}
+
+pub(super) fn prepare_settings(port: u16, home: &Path) -> Result<String> {
+    let path = home.join("models.json");
+    create_new(&path, &catalog()).map_err(|_| "private-catalog")?;
+    Ok(settings(port, path.to_str().ok_or("private-root")?))
 }
 
 fn request(thread: &str) -> Value {
@@ -140,7 +171,9 @@ fn packet(dir: &Path) -> Result<Vec<u8>> {
     value["scope"]["toolCatalog"] = json!([]);
     value["scope"]["providerRoute"] = json!("POST http://127.0.0.1:<ephemeral>/v1/responses");
     value["scope"]["codexSource"] = json!("fcff6f6317b59220fa4a928b10c8f75cc706960d");
-    value["scope"]["configurationTemplateSha256"] = json!(sha(settings(0).as_bytes()));
+    value["scope"]["modelCatalogSha256"] = json!(sha(&catalog()));
+    value["scope"]["configurationTemplateSha256"] =
+        json!(sha(settings(0, "/codex-home/models.json").as_bytes()));
     value["scope"]["requestTemplateSha256"] = json!(sha(&fixed_bytes(&request("fixture-parent"))));
     value["scope"]["responseSha256"] = json!(sha(&provider::response()));
     value["sourceSha256s"]["turn"] = json!(sha(include_bytes!("mod.rs")));

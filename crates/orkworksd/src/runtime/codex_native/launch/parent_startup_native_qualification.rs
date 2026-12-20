@@ -395,7 +395,7 @@ impl Scope {
     fn model(self) -> &'static str {
         match self {
             Self::Startup => "gpt-5.4-mini",
-            Self::Turn => "gpt-5.5",
+            Self::Turn => "ork610-scripted",
         }
     }
 }
@@ -424,7 +424,7 @@ async fn live_once(
     let sentinel = Sentinel::start().await?;
     let settings = match scope {
         Scope::Startup => config(sentinel.port, scope),
-        Scope::Turn => synthetic_turn::settings(sentinel.port),
+        Scope::Turn => synthetic_turn::prepare_settings(sentinel.port, &codex)?,
     };
     fs::write(codex.join("config.toml"), settings).map_err(|_| "private-config")?;
     let mut command = Command::new(&binary);
