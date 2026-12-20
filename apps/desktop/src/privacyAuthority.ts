@@ -162,3 +162,24 @@ export function permissionNotice(peon: PeonDisclosurePreview | null, taskmaster:
   const list = new Intl.ListFormat("en-GB").format(names);
   return `Provider approval needed for ${list}.`;
 }
+
+// Display only. Never retain a disclosure, review token, or authorization capability.
+export interface TaskmasterCheck {
+  checkedAt: Date;
+  manual?: AuthorizationStatus;
+  background?: AuthorizationStatus;
+}
+
+export function createTaskmasterHistory(workspace: string) {
+  let last: TaskmasterCheck | null = null;
+  return {
+    get last() { return last; },
+    record(preview: TaskmasterDisclosurePreview | null) {
+      last = preview?.workspace === workspace && (preview.manualAuthorization || preview.backgroundAuthorization)
+        ? { checkedAt: new Date(), manual: preview.manualAuthorization, background: preview.backgroundAuthorization }
+        : null;
+    },
+  };
+}
+
+export type TaskmasterHistory = ReturnType<typeof createTaskmasterHistory>;

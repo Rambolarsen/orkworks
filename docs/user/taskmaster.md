@@ -172,6 +172,10 @@ behavior.
 
 In current source builds, **Settings → Model providers → Workspace permissions**
 shows Peon, Taskmaster on request and automatic Taskmaster separately.
+While Taskmaster refreshes permissions in the background, **Last checked**
+shows the time and results of the previous check for this workspace, when
+available. Wait for the refresh to finish to see current permissions.
+OrkWorks checks permissions independently before sending data.
 **Approval needed** means there is no permission for this workspace and use.
 **Review changed setup** means a permission exists but no longer matches.
 A tool update can cause this even if the model name stays the same. If the
