@@ -359,8 +359,10 @@ recover:
 - **File or directory in use:** identify whether an owned process still holds
   the path. Close only processes you own when safe; ask the owner if another
   process or session is involved. Do not kill unrelated processes.
-- **Filename too long:** report the affected path and the path-length error.
-  Leave system/Git configuration changes and alternate cleanup to the owner.
+- **Filename too long:** `finish-pr.sh` enables Git for Windows long-path
+  support for the single guarded worktree removal invocation. If removal
+  still fails, report the affected path and error. Leave persistent
+  system/Git configuration changes and alternate cleanup to the owner.
 
 From an authorized checkout, recheck `git worktree list --porcelain` and match
 both the exact owned absolute path and branch. Separately check whether that

@@ -201,6 +201,7 @@ workspace_reporting:
   - 'scripts/qualification/pair-*'
   - 'scripts/qualification/ahp_hosted_native*'
   - 'scripts/verify-repo*'
+  - 'scripts/finish-pr*'
   - 'scripts/verify-prerequisites.cjs'
   - 'scripts/doc-check*'
   - 'scripts/test-rust.sh'
