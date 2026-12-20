@@ -97,14 +97,43 @@ pub(super) fn validate_body(body: &Value, instructions: &str) -> Result<()> {
     {
         return Err("provider-settings");
     }
-    let expected = json!([
+    let mut expected = json!([
         {"type":"message","role":"developer","content":[{"type":"input_text","text":instructions}]},
         {"type":"message","role":"user","content":[{"type":"input_text","text":PROMPT}]}
     ]);
-    if instructions.is_empty() || body["input"] != expected {
+    // Codex 0.173 assigns message IDs before serializing Responses input.
+    // Copy only validated IDs into the otherwise closed expected messages.
+    let input = &body["input"];
+    for index in 0..2 {
+        if let Some(id) = input[index].get("id") {
+            let text = id.as_str().ok_or("provider-input")?;
+            if !valid_message_id(text, index == 1) || (index == 1 && id == &expected[0]["id"]) {
+                return Err("provider-input");
+            }
+            expected[index]["id"] = id.clone();
+        }
+    }
+    if instructions.is_empty() || input != &expected {
         return Err("provider-input");
     }
     Ok(())
+}
+
+fn valid_message_id(text: &str, user: bool) -> bool {
+    let Some(message) = text.strip_prefix("msg_") else {
+        return false;
+    };
+    let admitted = message.strip_prefix("input_");
+    if admitted.is_some() && !user {
+        return false;
+    }
+    let suffix = admitted.unwrap_or(message);
+    let Ok(uuid) = uuid::Uuid::parse_str(suffix) else {
+        return false;
+    };
+    uuid.get_variant() == uuid::Variant::RFC4122
+        && (uuid.get_version_num() == 7 || (admitted.is_some() && uuid.get_version_num() == 4))
+        && uuid.hyphenated().to_string() == suffix
 }
 
 pub(super) fn response() -> Vec<u8> {

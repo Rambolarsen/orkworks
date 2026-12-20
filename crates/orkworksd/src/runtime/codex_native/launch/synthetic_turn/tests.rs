@@ -350,3 +350,50 @@ async fn unstarted_phases_have_explicit_null_steps() {
         assert_eq!(receipt.get(field), Some(&Value::Null), "{field}");
     }
 }
+
+#[test]
+fn provider_accepts_only_role_appropriate_message_ids() {
+    let mut request = body();
+    let developer = "msg_019a11a1-1234-7000-8000-000000000001";
+    let user = "msg_019a11a1-1234-7000-8000-000000000002";
+    let admitted = "msg_input_019a11a1-1234-4000-8000-000000000003";
+    request["input"][1]["id"] = json!(user);
+    assert_eq!(validate_body(&request, "rules"), Ok(()));
+    request["input"][0]["id"] = json!(developer);
+    assert_eq!(validate_body(&request, "rules"), Ok(()));
+    request["input"][1]["id"] = json!(admitted);
+    assert_eq!(validate_body(&request, "rules"), Ok(()));
+
+    for (path, value) in [
+        ("/input/0/id", json!(admitted)),
+        ("/input/1/id", json!(developer)),
+        ("/input/1/id", json!("msg_untrusted")),
+        (
+            "/input/1/id",
+            json!("msg_019a11a1-1234-4000-8000-000000000002"),
+        ),
+        (
+            "/input/1/id",
+            json!("msg_019a11a1-1234-7000-0000-000000000002"),
+        ),
+        ("/input/1/id", json!("019a11a1-1234-7000-8000-000000000002")),
+        (
+            "/input/1/id",
+            json!("msg_019A11A1-1234-7000-8000-000000000002"),
+        ),
+        ("/input/1/id", Value::Null),
+        ("/input/1/id", json!(123)),
+        ("/input/0/content/0/text", json!("changed")),
+        ("/input/1/role", json!("developer")),
+    ] {
+        let mut bad = request.clone();
+        *bad.pointer_mut(path).unwrap() = value;
+        assert_eq!(
+            validate_body(&bad, "rules"),
+            Err("provider-input"),
+            "{path}"
+        );
+    }
+    request["input"][0]["extra"] = json!(true);
+    assert_eq!(validate_body(&request, "rules"), Err("provider-input"));
+}
