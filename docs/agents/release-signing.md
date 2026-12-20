@@ -376,6 +376,43 @@ Apply these acceptance rules to the disposable target before enrollment.
   only. It cannot prove OS isolation between invocations of the same binary
   or replace independent launch enforcement for protected installations.
 
+#### Git scanner isolation proposal and drill
+
+Propose a separate `Contents/Helpers/OrkWorksGitScanner` executable signed
+as `ai.orkworks.desktop.git-scanner` with hardened runtime, no entitlement
+to the sidecar group and no recovery or server entry point. Keep the
+sidecar responsible for the five-second deadline, termination, reaping,
+64 KiB response limit and existing unavailable result. Pass only the scan
+mode and working directory. Start with an explicit minimal environment,
+closed stdin and no inherited credentials, listener handles or writable
+recovery channels. Keep Git context advisory. Never accept worker output
+as authority for workspace access or maintenance.
+
+Before activation require the packaged sidecar to launch only the verified
+sibling in the same signed app. Reject substituted, linked, missing or
+wrongly signed workers. Do not fall back to self-execution or in-process
+scanning. Disable the legacy scan entry in the entitled build. Verify
+a failed scan leaves the session usable with Git context unavailable.
+Check repository discovery still performed in the parent separately.
+Splitting the scan does not sandbox all Git operations.
+
+Run `python3 -B crates/orkworksd/tests/git_scanner_test.py` from the
+repository root. Build a disposable Cargo example from the scanner source,
+compare it with the current sidecar on synthetic repositories and check its
+argument handling. This checks executable separation and output compatibility
+only. The example is excluded from the release layout. It cannot verify the
+production parent launch, a macOS signature or a Keychain access denial.
+
+For the signed test, create a unique synthetic item using the provisioned
+sidecar. Require a successful read before and after the worker check.
+From the separately signed worker identity, query the exact service,
+account and explicit sidecar group using the Data Protection Keychain
+without UI. Supply no secret to the worker. Require an observed access
+denial and zero returned bytes. Treat an unexecuted query, missing item,
+locked store, crash or timeout as inconclusive. Verify the test route
+cannot ship enabled. Repeat after upgrade and verify fixture removal.
+Keep the capability blocked until the packaged launch and denial are proved.
+
 #### Migration and rejection checks
 
 Change the following together in a separately approved package revision.
