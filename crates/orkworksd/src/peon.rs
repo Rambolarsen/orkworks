@@ -1249,17 +1249,7 @@ impl PeonInference {
                     let Some((rest, _)) = candidate.split_once('?') else {
                         return false;
                     };
-                    let common: usize = expected
-                        .chars()
-                        .zip(rest.chars())
-                        .take_while(|(a, b)| a == b)
-                        .map(|(c, _)| c.len_utf8())
-                        .sum();
-                    let suffix = &expected[common..expected.len() - 1];
-                    !suffix.is_empty()
-                        && !suffix.starts_with(|c: char| c.is_ascii_digit())
-                        && !rest[common..].starts_with(|c: char| c.is_ascii_digit())
-                        && rest[common..].ends_with(suffix)
+                    Self::matches_claude_redraw(&expected[..expected.len() - 1], rest)
                 })
         };
         if reply.trim().is_empty() || mentions_question(current) || !mentions_question(history) {
@@ -1269,6 +1259,45 @@ impl PeonInference {
         self.needs_user_input = None;
         self.detected_question = None;
         self.suggested_options = None;
+    }
+
+    // Cursor redraws can drop isolated letters before the omitted detail.
+    // Keep the opening anchor exact and never skip a number or punctuation.
+    fn matches_claude_redraw(mut expected: &str, mut drawn: &str) -> bool {
+        for missing in 0..=2 {
+            let common: usize = expected
+                .chars()
+                .zip(drawn.chars())
+                .take_while(|(a, b)| a == b)
+                .map(|(c, _)| c.len_utf8())
+                .sum();
+            let suffix = &expected[common..];
+            drawn = &drawn[common..];
+            if suffix == drawn {
+                return true;
+            }
+            // A single extra span in the terminal may be a worktree name
+            // left out by Peon. Do not extend a numeric identifier.
+            if !suffix.is_empty()
+                && !suffix.starts_with(|c: char| c.is_ascii_digit())
+                && !drawn.starts_with(|c: char| c.is_ascii_digit())
+                && drawn.ends_with(suffix)
+            {
+                return true;
+            }
+            let mut letters = suffix.chars();
+            let dropped = letters.next();
+            let next = letters.next();
+            if missing == 2
+                || !expected[..common].ends_with(|c: char| c.is_ascii_alphabetic())
+                || !dropped.is_some_and(|c| c.is_ascii_alphabetic())
+                || !next.is_some_and(|c| c.is_ascii_alphabetic() && drawn.starts_with(c))
+            {
+                return false;
+            }
+            expected = &suffix[1..];
+        }
+        false
     }
 }
 
@@ -2234,6 +2263,29 @@ mod tests {
                 "{screen}"
             );
         }
+    }
+
+    #[test]
+    fn claude_replay_handles_two_dropped_letters_before_an_omitted_detail() {
+        let question = "Do you want me to squash-merge PR #42 with the admin override, pinned to head abc123, and remove my worktree?";
+        let redraw = "Do you want me to squash-merge PR #42 with the admn override, pinne to head abc123, and remove my feature-42 worktree?";
+        let mut prompt =
+            parse_inference(r#"{"observedStatus":"waiting_for_input","confidence":0.99}"#).unwrap();
+        prompt.detected_question = Some(question.into());
+        let exchange = format!("{redraw}\r❯ continue\r⏺ Running tests");
+        for screen in [
+            redraw.to_owned(),
+            format!("{exchange}\r⏺ {redraw}"),
+            exchange.replace("#42", "#4"),
+            exchange.replace("#42", "#420"),
+            exchange.replace("override", "overrde"),
+        ] {
+            let mut inf = prompt.clone();
+            inf.discard_replayed_claude_prompt(&[screen]);
+            assert_eq!(inf.observed_status.as_deref(), Some("waiting_for_input"));
+        }
+        prompt.discard_replayed_claude_prompt(&[exchange]);
+        assert!(prompt.observed_status.is_none());
     }
 
     #[test]
