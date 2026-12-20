@@ -1,7 +1,9 @@
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Default)]
 pub(crate) struct ClaudeBackground {
+    completed: Vec<u64>,
     seen: Option<(Instant, u32)>,
 }
 
@@ -45,25 +47,43 @@ impl ClaudeBackground {
 
     fn observe_row(&mut self, row: &str, complete: bool, now: Instant) {
         if let Some(count) = footer_count(row) {
+            if !self.active(now) || count == 0 {
+                self.completed.clear();
+            }
             self.seen = (count > 0).then_some((now, count));
             return;
         }
-        // Claude replays completion notices on redraw. With several jobs,
-        // wait for a new count instead of decrementing twice for one job.
+        if complete && row.starts_with("⏵⏵ ") {
+            self.seen = None;
+            return;
+        }
+        let Some((_, count)) = self.seen else { return };
         let message = row.trim_start_matches('⏺').trim_start();
-        let result = message
+        let Some((name, result)) = message
             .strip_prefix("Background command \"")
             .or_else(|| message.strip_prefix("Agent \""))
             .and_then(|job| job.rsplit_once('"'))
-            .map(|(_, result)| result.trim_start());
-        let finished = matches!(self.seen, Some((_, 1)))
-            && result.is_some_and(|result| {
-                ["completed", "failed", "stopped"]
-                    .iter()
-                    .any(|word| result.starts_with(word))
-            });
-        if finished || (complete && row.starts_with("⏵⏵ ")) {
+        else {
+            return;
+        };
+        if !["completed", "failed", "stopped"]
+            .iter()
+            .any(|word| result.trim_start().starts_with(word))
+        {
+            return;
+        }
+        // Redraws can repeat notices after the footer drops to one job.
+        // Keep bounded fingerprints for this wait, never terminal text.
+        let mut hash = DefaultHasher::new();
+        name.hash(&mut hash);
+        let key = hash.finish();
+        if self.completed.contains(&key) {
+            return;
+        }
+        if count == 1 {
             self.seen = None;
+        } else if self.completed.len() < 32 {
+            self.completed.push(key);
         }
     }
 }
@@ -138,6 +158,8 @@ mod tests {
         work.observe("⏺Background command \"first\" completed", now);
         assert!(work.active(now));
         work.observe("1 shell · ↓ to manage", now);
+        work.observe("⏺Background command \"first\" completed", now);
+        assert!(work.active(now));
         work.observe("⏺Background command \"second\" completed", now);
         assert!(!work.active(now));
     }
