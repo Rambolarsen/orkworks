@@ -1063,6 +1063,21 @@ impl Drop for PendingEvaluationCapture {
     }
 }
 
+// Keep the current attention rather than promoting a finished turn from PTY output.
+fn preserve_background_work(inf: &mut peon::PeonInference) {
+    if matches!(
+        inf.observed_status.as_deref(),
+        Some("idle" | "done" | "stale")
+    ) && inf.needs_user_input != Some(true)
+        && inf
+            .detected_question
+            .as_deref()
+            .is_none_or(|q| q.trim().is_empty())
+    {
+        inf.observed_status = None;
+    }
+}
+
 fn spawn_prepared_peon_attempt(
     inference_tasks: &mut tokio::task::JoinSet<()>,
     prepared: PreparedPeonAttempt,
@@ -1273,6 +1288,10 @@ fn spawn_prepared_peon_attempt(
                         &handle.runtime.identity(),
                     ))
                     .then_some((
+                        handle
+                            .runtime
+                            .claude_background
+                            .active(std::time::Instant::now()),
                         handle.active_work_hook || handle.runtime.terminal_status_active,
                         handle
                             .info
@@ -1283,13 +1302,16 @@ fn spawn_prepared_peon_attempt(
                     ))
                 })
             };
-            let Some((active_work_hook, is_claude)) = session_flags else {
+            let Some((background_work, active_work_hook, is_claude)) = session_flags else {
                 return;
             };
             if !post_context.is_current() {
                 return;
             }
-            let inference = provider_result.inference;
+            let mut inference = provider_result.inference;
+            if let Some(inf) = inference.as_mut().filter(|_| is_claude && background_work) {
+                preserve_background_work(inf);
+            }
             let now_iso = iso_now();
 
             // Check terminal status before moving inference below
@@ -1302,7 +1324,6 @@ fn spawn_prepared_peon_attempt(
 
             let mut output_range_completed = false;
             let mut accepted_observation = false;
-            let mut inference = inference;
             if let Some(inf) = inference.as_mut() {
                 if is_claude {
                     inf.discard_replayed_claude_prompt(&output_snapshot);
@@ -1767,6 +1788,10 @@ fn prepare_idle_candidates(
             if handle.info.status != "running"
                 || handle.info.lifecycle_phase != "active"
                 || handle.active_work_hook
+                || handle
+                    .runtime
+                    .claude_background
+                    .active(std::time::Instant::now())
                 || handle.runtime.terminal_status_active
                 || handle
                     .info
@@ -1928,6 +1953,63 @@ mod tests {
     use std::collections::{HashMap, HashSet};
     use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
     use std::sync::{Arc, Barrier, Mutex, RwLock};
+
+    #[test]
+    fn claude_background_ignores_blank_prompt_fields() {
+        let mut inf = peon::parse_inference(r#"{"observedStatus":"idle","needsUserInput":false,"detectedQuestion":"  ","confidence":0.9}"#).unwrap();
+        preserve_background_work(&mut inf);
+        assert_eq!(inf.observed_status, None);
+    }
+
+    #[test]
+    fn claude_background_preserves_prompts_and_errors() {
+        for status in [
+            "idle",
+            "done",
+            "stale",
+            "waiting_for_input",
+            "failed",
+            "blocked",
+        ] {
+            let mut inf = peon::parse_inference(&format!(
+                r#"{{"observedStatus":"{status}","confidence":0.9}}"#
+            ))
+            .unwrap();
+            preserve_background_work(&mut inf);
+            let expected = match status {
+                "idle" | "done" | "stale" => None,
+                _ => Some(status),
+            };
+            assert_eq!(inf.observed_status.as_deref(), expected);
+        }
+    }
+
+    #[test]
+    fn claude_background_delays_silence_timeout_until_completion() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_app_state_with_workspace(dir.path());
+        let id = "claude-background";
+        scheduling_fixture(&state, id, false);
+        state.peon.last_output.write().unwrap().insert(
+            id.into(),
+            tokio::time::Instant::now() - std::time::Duration::from_secs(600),
+        );
+        let observe = |text: &str| {
+            let mut sessions = state.sessions.lock().unwrap();
+            let handle = sessions.get_mut(id).unwrap();
+            handle.info.harness_id = Some("claude-code".into());
+            handle.info.lifecycle_phase = "active".into();
+            handle.info.observed_status = Some("working".into());
+            handle
+                .runtime
+                .claude_background
+                .observe(text, std::time::Instant::now());
+        };
+        observe("⏵⏵ auto mode on · 1 shell · ↓ to manage");
+        assert!(prepare_idle_candidates(&state, || {}).is_empty());
+        observe("⏺Background command \"Build\" completed(exitcode0)");
+        assert_eq!(prepare_idle_candidates(&state, || {}).len(), 1);
+    }
 
     fn scheduling_fixture(state: &Arc<AppState>, id: &str, timer: bool) {
         let (kill_tx, _) = tokio::sync::watch::channel(false);
