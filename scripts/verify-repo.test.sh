@@ -87,8 +87,9 @@ fi
 # final line, preserve child output when present, and stop before downstream steps.
 quiet_repo="$fixture/quiet-fail-repo"
 quiet_bin="$fixture/quiet-bin"
-mkdir -p "$quiet_repo/scripts" "$quiet_repo/docs/node_modules/yaml" "$quiet_bin"
+mkdir -p "$quiet_repo/docs/validation" "$quiet_repo/scripts" "$quiet_repo/docs/node_modules/yaml" "$quiet_bin"
 cp "$repo_root/scripts/verify-repo.sh" "$quiet_repo/scripts/verify-repo.sh"
+cp "$repo_root/docs/validation/python-command.mjs" "$quiet_repo/docs/validation/"
 cp "$repo_root/scripts/verify-prerequisites.cjs" "$quiet_repo/scripts/verify-prerequisites.cjs"
 node -p 'process.versions.node.split(".")[0]' | tr -d '\r' >"$quiet_repo/.nvmrc"
 printf '{"packageManager":"pnpm@12.18.0","devDependencies":{"yaml":"*"}}\n' >"$quiet_repo/docs/package.json"

@@ -20,6 +20,8 @@ function fixture(t) {
   for (const name of ['verify-repo.sh', 'verify-prerequisites.cjs']) {
     if (existsSync(join(scripts, name))) copyFileSync(join(scripts, name), join(root, 'scripts', name));
   }
+  mkdirSync(join(root, 'docs/validation'), { recursive: true });
+  copyFileSync(join(scripts, '../docs/validation/python-command.mjs'), join(root, 'docs/validation/python-command.mjs'));
   write('.nvmrc', process.versions.node.split('.')[0] + '\n');
   for (const [surface, dependencies] of [
     ['apps/desktop', { 'fs-ext': '*', typescript: '*' }],
@@ -43,7 +45,7 @@ function fixture(t) {
     '#!/bin/sh\nif [ "${1:-}" = "--version" ]; then printf "12.18.0\\n"; exit 0; fi\nprintf reached > "$VERIFIER_PNPM_MARKER"\nexit 78\n',
   );
   chmodSync(join(root, 'bin/pnpm'), 0o755);
-  write('bin/python3', '#!/bin/sh\nexit 0\n');
+  write('bin/python3', '#!/bin/sh\necho 3\n');
   chmodSync(join(root, 'bin/python3'), 0o755);
   const result = (...args) => spawnSync('bash', [join(root, 'scripts/verify-repo.sh'), ...args], {
     encoding: 'utf8',
@@ -130,12 +132,39 @@ test('dry-run needs no installed dependencies and performs no expensive work', t
   assert.match(result.stdout, /Docs build/);
 });
 
-test('--docs skips desktop dependency, fs-ext, and python3 prerequisite checks', t => {
+test('docs prerequisites diagnose a missing interpreter without searching the host PATH', t => {
+  const f = fixture(t);
+  const result = spawnSync(process.execPath, ['scripts/verify-prerequisites.cjs', '--surfaces', 'docs'], {
+    cwd: f.root, encoding: 'utf8', env: { PATH: f.root, SystemRoot: process.env.SystemRoot },
+  });
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stderr, /Python 3.*docs/);
+  assert.match(result.stderr, process.platform === 'win32' ? /python --version/ : /python3 --version/);
+});
+
+test('docs prerequisites reject the wrong interpreter before builds', t => {
+  const f = fixture(t);
+  if (process.platform === 'win32') {
+    // Native Windows process lookup needs an executable, not a shell stub.
+    copyFileSync(process.execPath, join(f.root, 'bin/python.exe'));
+  } else {
+    f.write('bin/python3', '#!/bin/sh\necho 2\n');
+  }
+  const result = f.result('--docs', '--prerequisites-only');
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stderr, /Python 3.*docs/);
+  assert.equal(f.pnpmReached(), false);
+  assert.equal(f.reached(), false);
+});
+
+test('--docs checks Python without desktop dependencies or Rust tooling', t => {
   const f = fixture(t);
   rmSync(join(f.root, 'apps'), { recursive: true });
-  f.write('bin/python3', '#!/bin/sh\nexit 49\n');
-  f.write('bin/pnpm', '#!/bin/sh\nif [ "${1:-}" = "--version" ]; then printf "12.18.0\\n"; exit 0; fi\nexit 78\n');
-  chmodSync(join(f.root, 'bin/pnpm'), 0o755);
+  f.write('bin/cargo', '#!/bin/sh\nexit 49\n');
+  const prep = f.result('--docs', '--prerequisites-only');
+  assert.equal(prep.status, 0, prep.stdout + prep.stderr);
+  assert.match(prep.stdout, /prerequisites passed \(docs\)/);
+  assert.equal(f.pnpmReached(), false);
   const result = f.result('--docs');
   assert.equal(result.status, 78, result.stdout + result.stderr);
   assert.equal(f.reached(), false);
@@ -357,8 +386,6 @@ test('--prerequisites-only reuses surface selection including --rust, --docs, an
   rmSync(join(f.root, 'apps/desktop'), { recursive: true });
   f.write('bin/cargo', '#!/bin/sh\nexit 127\n');
   chmodSync(join(f.root, 'bin/cargo'), 0o755);
-  f.write('bin/python3', '#!/bin/sh\nexit 49\n');
-  chmodSync(join(f.root, 'bin/python3'), 0o755);
   f.write('docs/guide.md', '# Guide\n');
   assert.equal(git('add', '-A').status, 0);
   assert.equal(git('commit', '-q', '-m', 'init').status, 0);

@@ -70,9 +70,10 @@ Use your installation's `bin` directory if Git is installed elsewhere.
 
 The full verifier needs a working `python3` command in the Bash shell.
 The reporter tests invoke that command. On Windows, confirm that
-`python3 --version` runs in Git Bash. The standalone
-`pnpm --dir docs docs:check` fixtures use `python` on Windows and
-`python3` elsewhere.
+`python3 --version` runs in Git Bash. Whenever docs verification is selected, the
+verifier checks the Python 3 command used by `pnpm --dir docs docs:check`
+fixtures (`python` on Windows and `python3` elsewhere). A full Windows run
+therefore needs both command names on PATH.
 
 The verifier's read-only first step checks the Node major from `.nvmrc`, `pnpm`
 availability and its `packageManager` pin (`apps/desktop/package.json` for
