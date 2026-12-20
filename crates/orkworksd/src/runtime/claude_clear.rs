@@ -1,7 +1,8 @@
 //! Offline ADR 0154 qualification. Inputs represent already authenticated
 //! clear events, exclusive of typed reservations. Process lifetime evidence
-//! and monotonic time are injected. No CLI, hook or attention writes.
-use super::claude_inventory::decode;
+//! and monotonic time can be injected or sampled from an owned test child.
+//! No Claude CLI, hook or attention writes.
+use super::claude_inventory::observation;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -12,10 +13,41 @@ struct Root {
     os_start: u64,
 }
 
+impl Root {
+    // The handle must still belong to the caller. Bracket the OS lookup
+    // with liveness checks on that handle, never a PID-only lookup.
+    fn sample(child: &mut dyn portable_pty::Child, generation: u64) -> Option<Self> {
+        use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+        if child.try_wait().ok()?.is_some() {
+            return None;
+        }
+        let pid = child.process_id().filter(|pid| *pid != 0)?;
+        let target = Pid::from_u32(pid);
+        let mut system = System::new();
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[target]),
+            true,
+            ProcessRefreshKind::nothing(),
+        );
+        let os_start = system.process(target)?.start_time();
+        if os_start == 0 || child.try_wait().ok()?.is_some() {
+            return None;
+        }
+        Some(Self {
+            generation,
+            pid,
+            os_start,
+        })
+    }
+}
+
+const CLEAR_WINDOW: Duration = Duration::from_secs(10);
+
 // Owned transitions prevent consuming a pending end or probe twice.
 struct Clear {
     root: Root,
     epoch: u64,
+    inventory_start: u64,
     retired: Uuid,
     received: Instant,
 }
@@ -28,6 +60,7 @@ struct Armed<'a> {
     session: &'a str,
     root: Root,
     epoch: u64,
+    inventory_start: u64,
     bound: Uuid,
 }
 
@@ -46,7 +79,8 @@ impl<'a> Armed<'a> {
         if root.os_start == 0 || id.is_nil() || id.to_string() != bound {
             return None;
         }
-        decode(inventory, root.pid, bound).ok()?;
+        // Claude's inventory clock is independent of OS process time.
+        let inventory_start = observation(inventory, root.pid, bound).ok()?.started_at;
         store
             .mutate_session_optional(session, WriteScope::NONE, |meta| {
                 let Some(memory) = meta.resume.as_mut() else {
@@ -71,6 +105,7 @@ impl<'a> Armed<'a> {
             session,
             root,
             epoch,
+            inventory_start,
             bound: id,
         })
     }
@@ -83,6 +118,7 @@ impl<'a> Armed<'a> {
         let clear = Clear {
             root,
             epoch: epoch.checked_add(1)?,
+            inventory_start: self.inventory_start,
             retired: id,
             received: now,
         };
@@ -134,7 +170,7 @@ impl Clear {
             && self.epoch == epoch
             && now
                 .checked_duration_since(self.received)
-                .is_some_and(|age| age < Duration::from_secs(10))
+                .is_some_and(|age| age < CLEAR_WINDOW)
     }
 }
 
@@ -202,12 +238,28 @@ struct Probe {
 }
 
 impl Probe {
+    fn verify_owned(
+        self,
+        child: &mut dyn portable_pty::Child,
+        generation: u64,
+        epoch: u64,
+        inventory: &[u8],
+    ) -> Option<Uuid> {
+        let root = Root::sample(child, generation)?;
+        let expected = self.pending.root;
+        let received = self.pending.received;
+        let candidate = self.verify(root, epoch, Instant::now(), inventory)?;
+        // A child can exit during parsing. Recheck the handle and deadline.
+        (Root::sample(child, generation)? == expected && received.elapsed() < CLEAR_WINDOW)
+            .then_some(candidate)
+    }
+
     fn verify(self, root: Root, epoch: u64, now: Instant, inventory: &[u8]) -> Option<Uuid> {
         if now < self.started || !self.pending.current(root, epoch, now) {
             return None;
         }
-        decode(inventory, root.pid, &self.candidate.to_string()).ok()?;
-        Some(self.candidate)
+        let row = observation(inventory, root.pid, &self.candidate.to_string()).ok()?;
+        (row.started_at == self.pending.inventory_start).then_some(self.candidate)
     }
 }
 #[cfg(test)]
@@ -222,13 +274,18 @@ mod tests {
     };
 
     fn row(id: &str) -> Vec<u8> {
-        serde_json::to_vec(&serde_json::json!([{"kind":"interactive","pid":42,"startedAt":500,"sessionId":id,"status":"idle"}])).unwrap()
+        inventory(42, id)
+    }
+
+    fn inventory(pid: u32, id: &str) -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!([{"kind":"interactive","pid":pid,"startedAt":500,"sessionId":id,"status":"idle"}])).unwrap()
     }
 
     fn pending(now: Instant) -> Retired {
         Retired(Clear {
             root: ROOT,
             epoch: 5,
+            inventory_start: 500,
             retired: Uuid::parse_str(OLD).unwrap(),
             received: now,
         })
@@ -491,6 +548,116 @@ mod tests {
             );
             assert_recovery(&path, false);
         }
+    }
+
+    #[test]
+    fn owned_child_across_repeated_clears_and_exit() {
+        use std::process::{Command, Stdio};
+        const CHILD: &str = "ORKWORKS_CLEAR_LIFETIME_FIXTURE";
+        if std::env::var(CHILD).as_deref() == Ok("1") {
+            // Close the pipe to let the child exit without a timer or signal.
+            std::io::copy(&mut std::io::stdin(), &mut std::io::sink()).unwrap();
+            // Distinguish the child fixture from a filter matching zero tests.
+            std::process::exit(74);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let store = MetadataStore::new(dir.path());
+        seed(&store);
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "runtime::claude_clear::tests::owned_child_across_repeated_clears_and_exit",
+            ])
+            .env_clear()
+            .env(CHILD, "1")
+            .current_dir(dir.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let root = Root::sample(&mut child, 1).expect("live child with OS start time");
+        assert_eq!(root.pid, child.id());
+        let mut previous = Vec::new();
+        const THIRD: &str = "98ab2ac4-d21b-4162-b62f-e75c39847a3e";
+        for (epoch, bound, candidate) in [(4, OLD, NEW), (5, NEW, THIRD)] {
+            let armed = Armed::prepare(
+                &store,
+                SESSION,
+                root,
+                epoch,
+                bound,
+                &inventory(root.pid, bound),
+            )
+            .unwrap();
+            let pending = armed
+                .end(
+                    Root::sample(&mut child, 1).unwrap(),
+                    epoch,
+                    &hook("SessionEnd", bound),
+                    Instant::now(),
+                )
+                .unwrap();
+            assert_recovery(dir.path(), false);
+            let probe = pending
+                .start(
+                    Root::sample(&mut child, 1).unwrap(),
+                    epoch + 1,
+                    &hook("SessionStart", candidate),
+                    Instant::now(),
+                    &previous,
+                )
+                .unwrap();
+            let rows = inventory(root.pid, candidate);
+            let verified = probe.verify_owned(&mut child, 1, epoch + 1, &rows).unwrap();
+            assert_eq!(verified.to_string(), candidate);
+            assert_eq!(
+                save(&store, &verified.to_string()),
+                HarnessSessionMergeResult::Accepted
+            );
+            assert_eq!(reopen(dir.path()).as_deref(), Some(candidate));
+            assert_recovery(dir.path(), true);
+            previous.push(Uuid::parse_str(bound).unwrap());
+        }
+        let pending = Armed::prepare(&store, SESSION, root, 6, THIRD, &inventory(root.pid, THIRD))
+            .unwrap()
+            .end(root, 6, &hook("SessionEnd", THIRD), Instant::now())
+            .unwrap();
+        let fresh = "bd90bd16-a67f-47e3-9135-633e9702bb6d";
+        let probe = pending
+            .start(
+                root,
+                7,
+                &hook("SessionStart", fresh),
+                Instant::now(),
+                &previous,
+            )
+            .unwrap();
+        let rows = inventory(root.pid, fresh);
+        // wait() closes piped stdin before waiting.
+        assert_eq!(child.wait().unwrap().code(), Some(74));
+        assert!(probe.verify_owned(&mut child, 1, 7, &rows).is_none());
+        assert_eq!(reopen(dir.path()), None);
+        assert_recovery(dir.path(), false);
+    }
+
+    #[test]
+    fn changed_inventory_start_keeps_recovery_unavailable() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = MetadataStore::new(dir.path());
+        seed(&store);
+        let now = Instant::now();
+        let probe = Armed::prepare(&store, SESSION, ROOT, 4, OLD, &row(OLD))
+            .unwrap()
+            .end(ROOT, 4, &hook("SessionEnd", OLD), now)
+            .unwrap()
+            .start(ROOT, 5, &hook("SessionStart", NEW), now, &[])
+            .unwrap();
+        let mut changed: serde_json::Value = serde_json::from_slice(&row(NEW)).unwrap();
+        changed[0]["startedAt"] = 501.into();
+        assert!(probe
+            .verify(ROOT, 5, now, &serde_json::to_vec(&changed).unwrap())
+            .is_none());
+        assert_recovery(dir.path(), false);
     }
 
     #[test]
