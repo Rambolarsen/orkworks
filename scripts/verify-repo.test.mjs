@@ -17,9 +17,15 @@ function fixture(t) {
     writeFileSync(target, contents);
   };
   mkdirSync(join(root, 'scripts'));
-  for (const name of ['verify-repo.sh', 'verify-prerequisites.cjs']) {
+  for (const name of ['verify-repo.sh', 'verify-prerequisites.cjs', 'sync-repo-skills.mjs']) {
     if (existsSync(join(scripts, name))) copyFileSync(join(scripts, name), join(root, 'scripts', name));
   }
+  write('skills/sample/SKILL.md', '# Sample\n');
+  const syncSkills = () => {
+    const sync = spawnSync(process.execPath, ['scripts/sync-repo-skills.mjs'], { cwd: root, encoding: 'utf8' });
+    assert.equal(sync.status, 0, sync.stdout + sync.stderr);
+  };
+  syncSkills();
   mkdirSync(join(root, 'docs/validation'), { recursive: true });
   copyFileSync(join(scripts, '../docs/validation/python-command.mjs'), join(root, 'docs/validation/python-command.mjs'));
   write('.nvmrc', process.versions.node.split('.')[0] + '\n');
@@ -58,6 +64,7 @@ function fixture(t) {
   });
   return {
     root,
+    syncSkills,
     write,
     result,
     reached: () => existsSync(join(root, 'cargo-reached')),
@@ -298,12 +305,58 @@ test('--base without --changed is rejected with usage exit 2', t => {
   assert.match(res.stderr, /--base/);
 });
 
+test('missing skill targets stop full verification before Cargo and recover offline', t => {
+  const f = fixture(t);
+  const target = join(f.root, '.agents/skills');
+  rmSync(target, { recursive: true });
+  assert.equal(f.result('--dry-run').status, 0);
+  const failed = f.result();
+  assert.equal(failed.status, 1, failed.stdout + failed.stderr);
+  assert.match(failed.stderr, /target directory does not exist/);
+  assert.match(failed.stderr, /Run `node scripts\/sync-repo-skills\.mjs`/);
+  assert.equal(existsSync(target), false);
+  assert.equal(f.reached(), false);
+  assert.equal(f.pnpmReached(), false);
+
+  f.syncSkills();
+  const recovered = f.result();
+  assert.equal(recovered.status, 77, recovered.stdout + recovered.stderr);
+  assert.equal(f.reached(), true);
+});
+
+test('scoped prerequisites detect stale skills without repairing them', t => {
+  const f = fixture(t);
+  const path = '.github/skills/sample/SKILL.md';
+  f.write(path, 'stale');
+  for (const surface of ['--docs', '--desktop', '--rust']) {
+    const failed = f.result(surface, '--prerequisites-only');
+    assert.equal(failed.status, 1, failed.stdout + failed.stderr);
+    assert.match(failed.stderr, /content drifted/);
+    assert.match(failed.stderr, /Run `node scripts\/sync-repo-skills\.mjs`/);
+    assert.equal(readFileSync(join(f.root, path), 'utf8'), 'stale');
+  }
+  f.syncSkills();
+  const recovered = f.result('--docs', '--prerequisites-only');
+  assert.equal(recovered.status, 0, recovered.stdout + recovered.stderr);
+  assert.equal(f.reached(), false);
+  assert.equal(f.pnpmReached(), false);
+});
+
+test('close-out still detects skill drift introduced during a docs build', t => {
+  const f = fixture(t);
+  f.write('bin/pnpm', `#!/bin/sh
+if [ "$1" = "--version" ]; then echo 12.18.0; exit 0; fi
+echo changed > ../skills/sample/SKILL.md
+`);
+  const result = f.result('--docs');
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stdout, /Docs build[\s\S]*Repo skill sync/);
+  assert.match(result.stderr, /content drifted/);
+  assert.doesNotMatch(result.stdout, /Git diff check/);
+});
+
 test('a quiet failing step reports the step name and exit status and stops downstream steps', t => {
   const f = fixture(t);
-  f.write(
-    'scripts/sync-repo-skills.mjs',
-    "import { writeFileSync } from 'node:fs';\nwriteFileSync(new URL('../downstream-marker', import.meta.url), 'reached');\n",
-  );
   f.write('bin/pnpm', '#!/bin/sh\nif [ "${1:-}" = "--version" ]; then printf "12.18.0\\n"; exit 0; fi\nexit 43\n');
   chmodSync(join(f.root, 'bin/pnpm'), 0o755);
 
@@ -312,22 +365,18 @@ test('a quiet failing step reports the step name and exit status and stops downs
   const stderrLines = res.stderr.trimEnd().split(/\r?\n/);
   assert.equal(stderrLines[stderrLines.length - 1], '[verify] failed: Docs build (exit 43)');
   assert.doesNotMatch(res.stdout, /Repo skill sync/);
-  assert.equal(existsSync(join(f.root, 'downstream-marker')), false);
+  assert.match(res.stdout, /repo skills verified/);
 });
 
 test('--prerequisites-only diagnoses healthy setup and reaches no build, install, or test step', t => {
   const f = fixture(t);
-  f.write(
-    'scripts/sync-repo-skills.mjs',
-    "import { writeFileSync } from 'node:fs';\nwriteFileSync(new URL('../downstream-marker', import.meta.url), 'reached');\n",
-  );
   const res = f.result('--prerequisites-only');
   assert.equal(res.status, 0, res.stdout + res.stderr);
   assert.match(res.stdout, /Verification prerequisites/);
   assert.match(res.stdout, /prerequisites passed \(rust,desktop,docs\)/);
   assert.equal(f.reached(), false);
   assert.equal(f.pnpmReached(), false);
-  assert.equal(existsSync(join(f.root, 'downstream-marker')), false);
+  assert.match(res.stdout, /repo skills verified/);
   assert.doesNotMatch(res.stdout, /Rust formatting|Desktop type-check|Docs build|Repo skill sync|all repository checks passed/);
 });
 

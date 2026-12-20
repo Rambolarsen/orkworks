@@ -13,6 +13,7 @@ output="$(
 
 expected_steps=(
   'Verification prerequisites'
+  'Skill preflight'
   'Rust formatting'
   'Ollama route policy dependency graph'
   'Rust build'
@@ -39,7 +40,7 @@ done
 
 grep -Fq 'cargo build --locked --manifest-path' <<<"$output"
 grep -Fq 'node --test crates/orkworksd/scripts/opencode-session-reporter.test.mjs' <<<"$output"
-grep -Fq 'sync-repo-skills.mjs --check' <<<"$output"
+test "$(grep -Fc 'sync-repo-skills.mjs --check' <<<"$output")" -eq 2
 grep -Fq 'worktree-check.sh --local-only' <<<"$output"
 
 docs_output="$(
@@ -95,10 +96,10 @@ node -p 'process.versions.node.split(".")[0]' | tr -d '\r' >"$quiet_repo/.nvmrc"
 printf '{"packageManager":"pnpm@12.18.0","devDependencies":{"yaml":"*"}}\n' >"$quiet_repo/docs/package.json"
 printf '{"name":"yaml","main":"index.js"}\n' >"$quiet_repo/docs/node_modules/yaml/package.json"
 printf 'module.exports = {};\n' >"$quiet_repo/docs/node_modules/yaml/index.js"
-cat >"$quiet_repo/scripts/sync-repo-skills.mjs" <<'EOF'
-import { writeFileSync } from 'node:fs';
-writeFileSync(new URL('../downstream-marker', import.meta.url), 'reached\n');
-EOF
+cp "$repo_root/scripts/sync-repo-skills.mjs" "$quiet_repo/scripts/"
+mkdir -p "$quiet_repo/skills/sample"
+printf '# Sample\n' >"$quiet_repo/skills/sample/SKILL.md"
+node "$quiet_repo/scripts/sync-repo-skills.mjs" >/dev/null
 cat >"$quiet_bin/pnpm" <<'EOF'
 #!/usr/bin/env bash
 if [ "${1:-}" = "--version" ]; then
@@ -124,7 +125,7 @@ else
 fi
 test "$quiet_status" -eq 43
 test "$(tail -n 1 "$fixture/quiet-output")" = '[verify] failed: Docs build (exit 43)'
-if grep -Fq '[verify] Repo skill sync' "$fixture/quiet-output" || [ -e "$quiet_repo/downstream-marker" ]; then
+if grep -Fq '[verify] Repo skill sync' "$fixture/quiet-output"; then
   echo 'verify-repo ran downstream steps after a quiet failure' >&2
   exit 1
 fi
@@ -141,7 +142,7 @@ test "$noisy_status" -eq 44
 grep -Fq 'child stdout line' "$fixture/noisy-output"
 grep -Fq 'child stderr line' "$fixture/noisy-output"
 test "$(tail -n 1 "$fixture/noisy-output")" = '[verify] failed: Docs build (exit 44)'
-if [ -e "$quiet_repo/downstream-marker" ]; then
+if grep -Fq '[verify] Repo skill sync' "$fixture/noisy-output"; then
   echo 'verify-repo ran downstream steps after a failing step with child output' >&2
   exit 1
 fi

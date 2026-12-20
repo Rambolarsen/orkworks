@@ -267,7 +267,9 @@ run_prerequisites() {
   fi
 }
 
+skill_check=(node "$repo_root/scripts/sync-repo-skills.mjs" --check --root "$repo_root")
 run_step 'Verification prerequisites' run_prerequisites
+run_step 'Skill preflight' "${skill_check[@]}"
 if [ "$prerequisites_only" -eq 1 ]; then
   printf '[verify] prerequisites passed (%s)\n' "$surfaces_csv"
   exit 0
@@ -296,8 +298,7 @@ fi
 if [ "$run_docs" -eq 1 ]; then
   run_step 'Docs build' run_docs_build
 fi
-run_step 'Repo skill sync' \
-  node "$repo_root/scripts/sync-repo-skills.mjs" --check --root "$repo_root"
+run_step 'Repo skill sync' "${skill_check[@]}"
 run_step 'Git diff check' git -C "$repo_root" diff --check
 run_step 'Documentation currency' bash "$repo_root/scripts/doc-check.sh"
 run_step 'Worktree currency' bash "$repo_root/.claude/hooks/worktree-check.sh" --local-only
