@@ -9,6 +9,7 @@ import { useShellPreferences } from "./useShellPreferences";
 import NewSessionDialog from "./components/NewSessionDialog";
 import FixWithAiDialog from "./components/FixWithAiDialog";
 import PeonHealthNotice from "./components/PeonHealthNotice";
+import { createTaskmasterHistory } from "./privacyAuthority";
 import ProviderPermissionNotice from "./components/ProviderPermissionNotice";
 import SettingsModal from "./components/SettingsModal";
 import ModalBackdrop from "./components/ModalBackdrop";
@@ -224,6 +225,13 @@ function App() {
   const draftRecoveryRef = useRef<ReturnType<typeof createCreationDraftRecovery> | null>(null);
   draftRecoveryRef.current ??= createCreationDraftRecovery(bumpRecoveryRevision);
   const draftRecovery = draftRecoveryRef.current;
+  const permissionGeneration = settingsWorkspaceGeneration(
+    backendStatus, isSwitchingWorkspace, sessionAdmissionEnabled, shellNavigation.workspaceGeneration,
+  );
+  const permissionWorkspace = workspace?.workspaceIdentity ?? workspace?.path;
+  const taskmasterHistory = useMemo(() => permissionGeneration !== null && permissionWorkspace
+    ? createTaskmasterHistory(permissionWorkspace)
+    : undefined, [permissionGeneration, permissionWorkspace]);
   const creationScope = useMemo(() => ({
     workspaceIdentity: workspace?.workspaceIdentity ?? "",
     generation: shellNavigation.workspaceGeneration,
@@ -1010,7 +1018,7 @@ function App() {
         />
       )}
       {workspace && backendStatus === "connected" && sessionAdmissionEnabled && !isSwitchingWorkspace && !settingsOpen && (
-        <ProviderPermissionNotice key={shellNavigation.workspaceGeneration} onReview={() => void openSettings("providers")} />
+        <ProviderPermissionNotice taskmasterHistory={taskmasterHistory} key={shellNavigation.workspaceGeneration} onReview={() => void openSettings("providers")} />
       )}
       {!showWorkspacePicker && <ShellPreferencesNotice migrationNotice={shellMigrationNotice} needsRebuild={shellNeedsRebuild}
         dismissMigrationNotice={dismissMigrationNotice} onCommand={requestShellCommand} />}
@@ -1146,7 +1154,8 @@ function App() {
           returnFocusTo={settingsUsageOpener}
           initialSettings={settings}
           currentWorkspacePath={workspace?.workspaceIdentity ?? workspace?.path ?? null}
-          workspaceGeneration={settingsWorkspaceGeneration(backendStatus, isSwitchingWorkspace, sessionAdmissionEnabled, shellNavigation.workspaceGeneration)}
+          workspaceGeneration={permissionGeneration}
+          taskmasterHistory={taskmasterHistory}
           updateStatus={updateState.status}
           updateCurrentVersion={updateState.currentVersion}
           updateChannel={updateState.channel}

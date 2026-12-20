@@ -195,7 +195,7 @@ async function fixture(t, view=stored, fail=false, pending=null, previewOpts={},
  t.after(()=>{cleanup?.();globalThis.window=prev;});
  const hooks={...React,useState(initial){const i=index++;if(!(i in values))values[i]=initial;return [values[i],v=>{values[i]=v;}];},useRef(initial){return hooks.useState({current:initial})[0];},useEffect(fn){if(!effect)effect=fn;}};
  const mod={exports:{}};new Function("require","module","exports",compiled.outputFiles[0].text)(id=>id==="react"?hooks:require(id),mod,mod.exports);
- const render=()=>{index=0;return mod.exports.default({sessions:previewOpts.sessions,appliedPeon:previewOpts.appliedPeon,settingsRecoveryRequired: reviewOpts.settingsRecoveryRequired ?? false});};render();cleanup=effect();await new Promise(setImmediate);
+ const render=()=>{index=0;return mod.exports.default({taskmasterHistory:tmPreviewOpts.history,sessions:previewOpts.sessions,appliedPeon:previewOpts.appliedPeon,settingsRecoveryRequired: reviewOpts.settingsRecoveryRequired ?? false});};render();cleanup=effect();await new Promise(setImmediate);
  const click=async label=>{const btn=nodes(render()).find(x=>x.type==="button"&&text(x)===label);assert.ok(btn,label);assert.equal(!!btn.props.disabled,false);btn.props.onClick();await new Promise(setImmediate);};
  return {
   render,click,calls,previewCalls,reviewCalls,tmPreviewCalls,tmReviewCalls,
@@ -691,10 +691,12 @@ test("permission notice ignores stale focus and unmounted workspace checks", asy
   const previous = globalThis.window;
   t.after(() => { globalThis.window = previous; });
   const pending = [];
+  const tm = [];
+  const recorded = [];
   const listeners = new EventTarget();
   globalThis.window = Object.assign(listeners, {orkworks: {
     getPeonDisclosure: () => new Promise(resolve => pending.push(resolve)),
-    getTaskmasterDisclosure: () => { throw Error("unavailable"); },
+    getTaskmasterDisclosure: () => new Promise(resolve => tm.push(resolve)),
   }});
   const updates = [];
   let cleanup;
@@ -706,18 +708,24 @@ test("permission notice ignores stale focus and unmounted workspace checks", asy
   const mod = {exports:{}};
   new Function("require", "module", "exports", bundle.outputFiles[0].text)(
     id => id === "react" ? hooks : require(id), mod, mod.exports);
-  mod.exports.default({onReview() {}});
+  mod.exports.default({onReview() {}, taskmasterHistory:{record:value => recorded.push(value)}});
   listeners.dispatchEvent(new Event("focus"));
+  tm[1](taskmasterPreview);
+  await new Promise(setImmediate);
+  assert.deepEqual(recorded, [taskmasterPreview], "Taskmaster history does not wait for Peon");
+  tm[0](null);
   pending[1]({...peonPreview, authorization:"changed"});
   await new Promise(setImmediate);
   pending[0]({...peonPreview, authorization:"authorized"});
   await new Promise(setImmediate);
   listeners.dispatchEvent(new Event("focus"));
   cleanup();
+  tm[2](null);
   pending[2]({...peonPreview, authorization:"authorized"});
   listeners.dispatchEvent(new Event("focus"));
   await new Promise(setImmediate);
   assert.equal(pending.length, 3);
+  assert.deepEqual(recorded, [taskmasterPreview]);
   assert.deepEqual(updates, ["Provider approval needed for Peon."]);
 });
 
@@ -841,4 +849,67 @@ test("Taskmaster preview retry sits beside the error and only reads that preview
   assert.equal(f.tmPreviewCalls.length,2);
   assert.equal(f.previewCalls.length,1);
   assert.deepEqual(f.calls,[]);
+});
+
+test("a pending Taskmaster read shows only historical labels until fresh results arrive", async t => {
+  const { createTaskmasterHistory } = await import("../src/privacyAuthority.ts");
+  const history = createTaskmasterHistory(taskmasterPreview.workspace);
+  const old = {...taskmasterPreview, manualAuthorization:"authorized", backgroundAuthorization:"missing"};
+  history.record({...old, workspace:"/other"});
+  assert.equal(history.last, null);
+  history.record(old);
+  let finish;
+  const pending = new Promise(resolve => { finish = resolve; });
+  const f = await fixture(t, stored, false, null, {}, {}, {
+    history, pending, preview:{...old, manualAuthorization:"changed"},
+  });
+  assert.equal(f.tmPreviewCalls.length, 1);
+  const loading = text(f.render());
+  assert.match(loading, /Last checked/);
+  assert.match(loading, /Previously authorized/);
+  assert.match(loading, /Previously needed approval/);
+  assert.doesNotMatch(loading, /Checking…|Verified Codex updates enabled|qwen-tm/);
+  assert.ok(!nodes(f.render()).some(n => n.props?.["data-state"] === "authorized"));
+  finish();
+  await new Promise(setImmediate);
+  assert.doesNotMatch(text(f.render()), /Previously|Last checked/);
+  assert.match(text(f.render()), /Review changed setup/);
+  f.setTmPreviewError(Error("unavailable"));
+  await f.click("Refresh Taskmaster preview");
+  assert.equal(history.last, null);
+  assert.match(text(f.render()), /Retry Taskmaster check/);
+});
+
+test("revoking grants clears Taskmaster history even if a preview is pending", async t => {
+  const { createTaskmasterHistory } = await import("../src/privacyAuthority.ts");
+  const history = createTaskmasterHistory(taskmasterPreview.workspace);
+  history.record({...taskmasterPreview, manualAuthorization:"authorized"});
+  const f = await fixture(t, stored, false, null, {}, {}, { history, pending:new Promise(() => {}) });
+  assert.match(text(f.render()), /Previously authorized/);
+  await f.click("Revoke all stored grants across workspaces");
+  assert.equal(history.last, null);
+  assert.doesNotMatch(text(f.render()), /Previously authorized/);
+});
+
+test("a manual preview cannot restore old history during revocation", async t => {
+  const { createTaskmasterHistory } = await import("../src/privacyAuthority.ts");
+  const history = createTaskmasterHistory(taskmasterPreview.workspace);
+  let finish;
+  const mutation = new Promise(resolve => { finish = resolve; });
+  const f = await fixture(t, stored, false, mutation, {}, {}, {
+    history, preview: {...taskmasterPreview, manualAuthorization:"authorized"},
+  });
+  const refresh = () => nodes(f.render()).find(n => n.type === "button" && text(n) === "Refresh Taskmaster preview");
+  const oldClick = refresh().props.onClick;
+  assert.equal(history.last.manual, "authorized");
+  await f.click("Revoke all stored grants across workspaces");
+  oldClick();
+  await new Promise(setImmediate);
+  assert.equal(history.last, null);
+  assert.equal(refresh().props.disabled, true);
+  assert.equal(f.tmPreviewCalls.length, 1);
+  f.setTmPreview({...taskmasterPreview, manualAuthorization:"missing"});
+  finish();
+  await new Promise(setImmediate);
+  assert.equal(history.last.manual, "missing");
 });
