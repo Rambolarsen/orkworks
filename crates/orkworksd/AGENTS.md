@@ -8,8 +8,8 @@ For Rust implementation changes, run these commands from the repository root.
 Docs-only edits use the root guide's documentation checks:
 
 ```bash
-cargo build --manifest-path crates/orkworksd/Cargo.toml
-cargo test --manifest-path crates/orkworksd/Cargo.toml
+cargo build --locked --manifest-path crates/orkworksd/Cargo.toml
+cargo test --locked --manifest-path crates/orkworksd/Cargo.toml
 cargo fmt --manifest-path crates/orkworksd/Cargo.toml --check
 ```
 
