@@ -614,11 +614,26 @@ impl PreparedTaskmasterRoute {
         state: &AppState,
         store: &super::Store,
     ) -> Result<bool, Error> {
+        self.inspect_preview_updates(state, store, &mut None)
+    }
+
+    fn inspect_preview_updates(
+        &mut self,
+        state: &AppState,
+        store: &super::Store,
+        shared: &mut Option<super::codex_policy::Policy>,
+    ) -> Result<bool, Error> {
         if !self.eligible(state) {
             return Err(Error::Conflict);
         }
         store.verified_status(&self.binding()?, || {
-            self.verify_updates(state, store)?;
+            if let Some(policy) = shared.take() {
+                policy.current()?;
+                self.policy = policy;
+            } else {
+                self.verify_updates(state, store)?;
+                *shared = Some(self.policy.for_preview());
+            }
             let binding = self.binding()?;
             Ok((std::mem::take(&mut self.policy), binding))
         })
@@ -953,6 +968,9 @@ fn preview_taskmaster_with_runtime(
     })
     .map_err(|_| Error::Invalid)?;
     let store = state.providers.privacy_authority();
+    // Both exact transport fingerprints (including launcher and canonical path)
+    // were matched above. Keep reuse local to these two display checks.
+    let mut shared = None;
     for (field, policy_field, route) in [
         ("manualAuthorization", "manualCodexPolicy", &mut manual),
         (
@@ -964,7 +982,7 @@ fn preview_taskmaster_with_runtime(
         if let Some(route) = route {
             let (status, policy) =
                 super::codex_policy::preview(store.as_deref(), &route.binding()?, |store| {
-                    route.inspect_updates(state, store)
+                    route.inspect_preview_updates(state, store, &mut shared)
                 });
             preview[field] = status.into();
             if let Some(policy) = policy {

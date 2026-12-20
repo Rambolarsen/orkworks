@@ -19,7 +19,6 @@ use std::time::Duration;
 
 const BINARY_SHA: &str = "c1b28ffe0db1902e6b4e0c8c7df8c028cd0f4509e248ed13e0008bd3923df6f2";
 const ARCHIVE_SHA: &str = "b86f5558ea21fbbbbd17bab6144484ef22988cc9cefb3e58e2d438b463ad949e";
-const MODEL: &str = "gpt-5.4-mini";
 const PACKET_ENV: &str = "ORKWORKS_PARENT_STARTUP_PACKET_DIR";
 type Result<T> = std::result::Result<T, &'static str>;
 
@@ -107,7 +106,7 @@ fn private_dir(env: &str, prefix: &str) -> Result<PathBuf> {
     }
     Ok(dir)
 }
-fn expected_packet(dir: &Path) -> Result<Vec<u8>> {
+fn expected_packet(dir: &Path, scope: Scope) -> Result<Vec<u8>> {
     let runner = std::env::current_exe().map_err(|_| "runner-identity")?;
     if runner != dir.join("qualification-runner") {
         return Err("runner-identity");
@@ -131,7 +130,7 @@ fn expected_packet(dir: &Path) -> Result<Vec<u8>> {
             "preview": sha(include_bytes!("../../../taskmaster/root_bootstrap/codex_preview.rs")),
             "vectors": sha(include_bytes!("../../../../../../docs/validation/root-bootstrap-vectors.json"))
         },
-        "scope": {"modelLabel": MODEL, "provider": "ork610-local", "privateSyntheticRoot": true,
+        "scope": {"modelLabel": scope.model(), "provider": "ork610-local", "privateSyntheticRoot": true,
             "noProductionData": true, "noHostedModel": true, "noFallback": true},
         "limits": {"nativeInvocations":1,"initialize":1,"threadStart":1,"turns":0,"childLaunches":0,
             "providerConnections":0,"retries":0,"frameBytes":1048576,"initializeSeconds":INITIALIZE_TIMEOUT.as_secs(),
@@ -142,7 +141,7 @@ fn approval_bytes(packet: &[u8]) -> Vec<u8> {
     fixed_bytes(&json!({"decision":"approve-one-parent-startup","packetSha256":sha(packet)}))
 }
 fn consume(dir: &Path) -> Result<()> {
-    consume_checked(dir, &expected_packet(dir)?)
+    consume_checked(dir, &expected_packet(dir, Scope::Startup)?)
 }
 fn consume_checked(dir: &Path, expected: &[u8]) -> Result<()> {
     consume_decision(dir, expected, "approve-one-parent-startup")
@@ -197,7 +196,7 @@ fn native_parent_packet_approval_and_spent_are_exact() {
 #[ignore = "offline packet generator; never starts a native process"]
 fn generate_native_parent_startup_packet() {
     let dir = packet_dir().expect("fixed private packet directory");
-    let bytes = expected_packet(&dir).expect("exact recovered artifact and runner");
+    let bytes = expected_packet(&dir, Scope::Startup).expect("exact recovered artifact and runner");
     create_new(&dir.join("packet.json"), &bytes).expect("new packet only");
     println!("packet_sha256={}", sha(&bytes));
 }
@@ -236,13 +235,14 @@ async fn native_parent_sentinel_detects_queued_connection() {
     assert!(sentinel.pending_connection().await.unwrap());
 }
 
-fn config(port: u16) -> String {
+fn config(port: u16, scope: Scope) -> String {
+    let model = scope.model();
     format!(
         r#"approval_policy = "never"
 sandbox_mode = "read-only"
 web_search = "disabled"
 check_for_update_on_startup = false
-model = "{MODEL}"
+model = "{model}"
 model_provider = "ork610-local"
 [analytics]
 enabled = false
@@ -391,6 +391,15 @@ enum Scope {
     Turn,
 }
 
+impl Scope {
+    fn model(self) -> &'static str {
+        match self {
+            Self::Startup => "gpt-5.4-mini",
+            Self::Turn => "gpt-5.5",
+        }
+    }
+}
+
 async fn live_once(
     scope: Scope,
     dir: &Path,
@@ -411,10 +420,10 @@ async fn live_once(
     }
     fs::set_permissions(&binary, fs::Permissions::from_mode(0o500)).map_err(|_| "artifact-mode")?;
     let transaction =
-        codex_parent_startup_native_fixture(2, cwd.to_str().ok_or("private-root")?, MODEL);
+        codex_parent_startup_native_fixture(2, cwd.to_str().ok_or("private-root")?, scope.model());
     let sentinel = Sentinel::start().await?;
     let settings = match scope {
-        Scope::Startup => config(sentinel.port),
+        Scope::Startup => config(sentinel.port, scope),
         Scope::Turn => synthetic_turn::settings(sentinel.port),
     };
     fs::write(codex.join("config.toml"), settings).map_err(|_| "private-config")?;
@@ -740,7 +749,8 @@ async fn native_parent_initialize_failure_records_fixed_discriminant_receipt() {
         let dir = tempfile::tempdir().unwrap();
         let mut owner = spawn_init_failure_peer(&[mode]);
         let transport = OwnedParentStartupTransport::take(&mut owner).unwrap();
-        let transaction = codex_parent_startup_native_fixture(2, "/fixture/work", MODEL);
+        let transaction =
+            codex_parent_startup_native_fixture(2, "/fixture/work", Scope::Startup.model());
         let mut obs = Observation {
             initialization: None,
             startup: None,
@@ -812,7 +822,8 @@ async fn native_parent_initialize_unavailable_records_fixed_discriminant_receipt
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(exited, "peer must exit before initialize send");
-    let transaction = codex_parent_startup_native_fixture(2, "/fixture/work", MODEL);
+    let transaction =
+        codex_parent_startup_native_fixture(2, "/fixture/work", Scope::Startup.model());
     let mut obs = Observation {
         initialization: None,
         startup: None,

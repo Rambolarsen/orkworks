@@ -1413,7 +1413,11 @@ not identify a shared quota bucket. Reject prose, quoted examples and prompt
 echoes. Use the existing session-only latch and recheck rules. While this
 own cap is displayed, use its valid detection time for session recency so
 redraws and repeated idle observations do not move the row. Terminal focus
-reports alone do not count as user input for quota rechecks. Preserve raw
+reports alone do not count as user input for quota rechecks. For a session-only
+cap, a fresh Working frame accepted from the live Antigravity terminal profile
+also arms a recheck ([#3719](https://github.com/Rambolarsen/orkworks/issues/3719)).
+Scan from that frame onward. A repeated quota row keeps the cap, while clean
+output clears it. Idle redraws and Peon summaries do not arm this check. Preserve raw
 output telemetry and normal recency when the latch clears or lacks a time
 ([#3685](https://github.com/Rambolarsen/orkworks/issues/3685)).
 

@@ -13,7 +13,7 @@ corepack enable
 corepack prepare pnpm@12.18.0 --activate
 
 # Install dependencies
-pnpm install
+pnpm install --frozen-lockfile
 
 # Run Vite + Electron; this builds and auto-launches the Rust sidecar
 pnpm dev
@@ -36,8 +36,8 @@ pnpm build:rust
 pnpm test:native
 
 # Type-check and test
-npx tsc --noEmit
-node --experimental-strip-types --test tests/*.test.ts tests/*.test.mjs
+pnpm typecheck
+pnpm test
 node --experimental-strip-types --test tests/api.test.ts
 ```
 

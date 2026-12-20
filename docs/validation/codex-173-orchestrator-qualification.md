@@ -464,3 +464,22 @@ The [pinned selector](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a9
 checks V2 first, then lets the agent opt-out override the model preference.
 Startup still stops on the first unexpected frame. Whether other warnings
 remain requires a separately approved packet.
+
+### Synthetic turn model metadata — 2026-12-20
+
+The next spent batch validated the startup reply and requested one turn.
+It stopped at `turn-correlation` after 4 ms with zero provider connections
+and zero child launch requests. Cleanup succeeded. The receipt does not
+identify the rejected notification.
+
+The [pinned catalog](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/models-manager/models.json)
+has no matching prefix for `gpt-5.4-mini`. Codex [checks for model warnings before starting work](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/core/src/session/turn_input.rs#L734-L786).
+With [synthetic metadata](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/core/src/session/turn_context.rs#L1519-L1532)
+it can send a [thread warning without a turn ID](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/app-server/src/bespoke_event_handling.rs#L297-L305).
+That would explain the rejection, but the cause remains unconfirmed.
+
+The synthetic turn pins the bundled `gpt-5.5` label for configuration,
+thread startup, packet review and the scripted loopback provider. The
+startup-only fixture retains `gpt-5.4-mini`. Neither fixture uses a hosted
+model. Correlation checks and the empty tool catalog requirement still
+apply. Native execution requires fresh approval of the exact packet.

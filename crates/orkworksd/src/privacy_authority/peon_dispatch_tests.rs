@@ -2984,6 +2984,16 @@ fn verified_homebrew_review_for_peon() {
         Ok(Some(42))
     );
     assert_eq!(store.inspect().unwrap(), snapshot);
+    let snapshot = store
+        .approve(
+            snapshot.revision,
+            super::tests::binding("other", Purpose::TaskmasterManual),
+        )
+        .unwrap();
+    assert_eq!(
+        route.policy.admit(&store, &binding, grant, false, || 43),
+        Ok(Some(43))
+    );
     state
         .harness_store
         .mutate(&state.harness_catalog, |doc| {

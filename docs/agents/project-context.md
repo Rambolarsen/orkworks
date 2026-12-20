@@ -376,9 +376,9 @@ Electron replay fixture uses a dedicated image with Xvfb.
 **Broader optional checks (not run by the Linux Docker smoke job):** For broader Rust checks, reuse the project volumes after installation.
 
 ```bash
-podman compose run --rm dev cargo build  --manifest-path crates/orkworksd/Cargo.toml
-podman compose run --rm dev cargo clippy --manifest-path crates/orkworksd/Cargo.toml
-podman compose run --rm dev cargo test   --manifest-path crates/orkworksd/Cargo.toml
+podman compose run --rm dev cargo build --locked --manifest-path crates/orkworksd/Cargo.toml
+podman compose run --rm dev cargo clippy --locked --manifest-path crates/orkworksd/Cargo.toml
+podman compose run --rm dev cargo test --locked --manifest-path crates/orkworksd/Cargo.toml
 ```
 
 `apps/desktop/node_modules`, `crates/orkworksd/target`, and the Cargo registry

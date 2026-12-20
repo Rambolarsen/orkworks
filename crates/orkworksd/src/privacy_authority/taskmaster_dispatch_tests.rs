@@ -1103,3 +1103,47 @@ fn verified_homebrew_review_for_both_brain_purposes() {
             .is_err());
     }
 }
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+#[ignore = "requires supported Homebrew Codex and public signed list, never starts a turn"]
+fn verified_homebrew_preview_shares_one_package() {
+    let fixture = BrainPrivacyFixture::new("codex", "gpt-5.4", Some("medium"), true);
+    let state = &fixture.state;
+    state
+        .brain_analysis
+        .set_test_executable("codex", "/opt/homebrew/bin/codex".into());
+    for purpose in [Purpose::TaskmasterManual, Purpose::TaskmasterBackground] {
+        let exact = prepare_taskmaster_review(state, purpose).unwrap();
+        assert_eq!(exact["canTrustCodexUpdates"], true);
+        let review = super::review_taskmaster_policy(state, purpose, true).unwrap();
+        assert!(review["verifiedCodexVersion"].is_string());
+        assert_eq!(review["disclosureVersion"], 3);
+        let revision = serde_json::from_value(review["expectedRevision"].clone()).unwrap();
+        let token = serde_json::from_value(review["reviewToken"].clone()).unwrap();
+        approve_taskmaster_review(state, purpose, revision, token).unwrap();
+    }
+    let before = fixture.store.inspect().unwrap();
+    let check = |expected_loads| {
+        super::codex_policy::PACKAGE_LOADS.with(|loads| {
+            loads.set(0);
+            let preview = super::preview_taskmaster(state).unwrap();
+            assert_eq!(loads.get(), expected_loads);
+            preview
+        })
+    };
+    let preview = check(1);
+    assert_eq!(preview["manualAuthorization"], "authorized");
+    assert_eq!(preview["backgroundAuthorization"], "authorized");
+    assert_eq!(check(0), preview);
+    assert_eq!(fixture.store.inspect().unwrap(), before);
+
+    fixture
+        .store
+        .revoke_purpose(before.revision, Purpose::TaskmasterBackground)
+        .unwrap();
+    let remaining = check(0);
+    assert_eq!(remaining["manualAuthorization"], "authorized");
+    assert_eq!(remaining["backgroundAuthorization"], "missing");
+    assert!(remaining.get("backgroundCodexPolicy").is_none());
+}

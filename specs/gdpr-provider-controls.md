@@ -666,6 +666,12 @@ without letting a different tool inherit access to workspace content.
    even if the next attempt could accept the new target. Cover Peon title,
    output, ending scan and capture paths plus manual and background Brain
    analysis. No fallback, budget consumption on denial or stale result reuse.
+5. Keep document and grant revision checks through launch. For a result
+   from an admitted launch, recheck the exact binding, post-upgrade grant
+   revision and exact verified release under the authority lock. A completed
+   edit to another grant alone cannot invalidate that result. Revocation,
+   replacement (including reapproval), pending recovery or denial still
+   blocks publication. Keep all route and executable checks above.
 
 ### Persistence, compatibility and recovery
 
@@ -806,3 +812,34 @@ identity qualification, every live transport and actual provider destination).
 The first slice must qualify storage, recovery and lock order on both native
 platforms before enabling dependent routes. A full out-of-band profile
 rollback remains a documented custody limitation, not a solved guarantee.
+
+## Verified Claude Code updates on macOS
+
+Owner-approved design for [#3717](https://github.com/Rambolarsen/orkworks/issues/3717).
+[ADR 0150](../docs/adr/0150-verified-claude-code.md) covers native qualification.
+Runtime activation remains pending. Existing permissions stay exact unless
+the owner explicitly opts in during a new review.
+
+- Restrict eligibility to the built-in Apple silicon Homebrew launcher
+  `/opt/homebrew/bin/claude` directly linked to
+  `/opt/homebrew/Caskroom/claude-code/MAJOR.MINOR.PATCH/claude`.
+  Exclude overrides, wrappers, alternate channels and indirect paths.
+- Require the pinned Apple product and team, signed Anthropic manifest,
+  matching release, platform, name, size and digest. Reject ambiguous
+  evidence. Verify the private image before use. Never execute a candidate
+  to discover whether it is trustworthy.
+- Apply the Codex admission, publication and recovery invariants above with
+  a distinct Claude identity. Preserve all other route and scope inputs.
+  Record the highest admitted numeric release and digest per grant. Reject
+  rollbacks and same-version replacements. Never silently change policies.
+- Offer **Trust verified Claude Code updates** unchecked separately for Peon,
+  on-request Taskmaster and automatic Taskmaster. Show the matched policy
+  independently of the draft choice. Explain failed verification and direct
+  the user to review the affected purpose. Preserve denial, revocation and
+  exact review even if verified updates are unavailable.
+
+[ADR 0151](../docs/adr/0151-claude-catalog.md) defines the independent
+Claude catalog. A read-only publisher verifies original Anthropic manifests
+every six hours. The dedicated signer retains the latest 128 measurements.
+Clients must verify the separate pin, scope, freshness and release floor
+before using evidence. No per-installation version queries are permitted.

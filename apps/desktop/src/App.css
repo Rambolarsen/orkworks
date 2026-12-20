@@ -5214,6 +5214,25 @@ button.settings-config-item {
   color: var(--text-primary);
 }
 .provider-permissions summary { cursor: pointer; padding-block: var(--space-1); }
+.provider-permissions .recommendation-facts {
+  container-type: inline-size;
+  gap: var(--space-3);
+  line-height: 1.45;
+}
+.provider-permissions .recommendation-facts > div {
+  display: grid;
+  grid-template-columns: 12em minmax(0, 1fr);
+}
+.provider-permissions .recommendation-facts dd {
+  margin: 0;
+  text-align: left;
+}
+@container (max-width: 32em) {
+  .provider-permissions .recommendation-facts > div {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-1);
+  }
+}
 .provider-permissions button {
   justify-self: start;
   padding: var(--space-1) var(--space-2);
