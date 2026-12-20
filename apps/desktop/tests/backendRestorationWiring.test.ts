@@ -432,7 +432,8 @@ test("runReady enforces expectedWorkspacePath, expectedBackendUrl, and custom st
   fixture.runtime.dispose();
 });
 
-test("startup retention push retries transient failures with bounded backoff until acknowledged", async () => {
+test("startup retention push retries transient failures with bounded backoff until acknowledged", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const attempts: unknown[] = [];
   const fixture = createRuntimeFixture({
     retentionRetryDelaysMs: [5, 5, 5],
@@ -444,20 +445,31 @@ test("startup retention push retries transient failures with bounded backoff unt
     },
   });
 
+  t.after(() => fixture.runtime.dispose());
   await fixture.openReady("/ws-retention-retry", 4010);
-  await new Promise((resolve) => setTimeout(resolve, 60));
-
-  assert.equal(attempts.length, 3);
+  await settle();
+  assert.equal(attempts.length, 1);
+  for (const expected of [2, 3]) {
+    t.mock.timers.tick(4);
+    await settle();
+    assert.equal(attempts.length, expected - 1, "retry must wait for the full backoff");
+    t.mock.timers.tick(1);
+    await settle();
+    assert.equal(attempts.length, expected);
+  }
+  t.mock.timers.tick(5);
+  await settle();
+  assert.equal(attempts.length, 3, "acknowledgement must stop further retries");
   assert.deepEqual(attempts[2], {
     version: 2,
     autoArchiveAfterDays: 7,
     autoArchiveActiveSessions: true,
     deleteArchivedAfterDays: 30,
   });
-  fixture.runtime.dispose();
 });
 
-test("startup retention retry aborts cleanly when the sidecar exits", async () => {
+test("startup retention retry aborts cleanly when the sidecar exits", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   let attempts = 0;
   const fixture = createRuntimeFixture({
     retentionRetryDelaysMs: [50, 50, 50],
@@ -467,14 +479,15 @@ test("startup retention retry aborts cleanly when the sidecar exits", async () =
     },
   });
 
+  t.after(() => fixture.runtime.dispose());
   const proc = await fixture.openReady("/ws-retention-abort", 4011);
   await settle();
   assert.equal(attempts, 1);
 
   proc.emitExit(1);
-  await new Promise((resolve) => setTimeout(resolve, 120));
+  t.mock.timers.tick(120);
+  await settle();
   assert.equal(attempts, 1, "aborted generation must stop retrying retention pushes");
-  fixture.runtime.dispose();
 });
 
 test("runReady fences image creation with the ready sidecar's exact workspace identity", async () => {
