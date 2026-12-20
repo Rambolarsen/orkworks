@@ -244,22 +244,34 @@ fn probe_no_follow(path: &Path) -> PathPresence {
     }
 }
 
+#[cfg(unix)]
+fn open_regular_file_nonblocking_no_follow(path: &Path) -> io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "path is not a regular file",
+        ));
+    }
+    Ok(file)
+}
+
 fn open_regular_read_no_follow(path: &Path) -> io::Result<std::fs::File> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "path is not a regular non-symlink file",
+        ));
+    }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::OpenOptionsExt;
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(path)?;
-        let meta = file.metadata()?;
-        if !meta.is_file() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "path is not a regular file",
-            ));
-        }
-        Ok(file)
+        open_regular_file_nonblocking_no_follow(path)
     }
     #[cfg(not(unix))]
     {
@@ -539,7 +551,7 @@ fn write_regular_file_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
             .write(true)
             .create(true)
             .truncate(true)
-            .custom_flags(libc::O_NOFOLLOW)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(path)?;
         if !f.metadata()?.is_file() {
             return Err(io::Error::new(
@@ -670,7 +682,14 @@ pub(crate) fn inspect_workspace_storage_format(
                 reason: format!("unable to inspect format.json: {err}"),
             };
         }
-        (PathPresence::Present(_), _, _) => {}
+        (PathPresence::Present(meta), _, _) => {
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return WorkspaceStorageInspection::BlockedNeedsMaintenance {
+                    kind: MaintenanceBlockKind::InvalidActivationMarker,
+                    reason: "format.json is not a regular non-symlink file".into(),
+                };
+            }
+        }
     }
 
     let marker_bytes =
@@ -1091,18 +1110,35 @@ pub(crate) fn assess_maintenance_recovery(
         };
     }
 
-    match compare_legacy_sources(workspace_root, &retained.manifest.source_files) {
-        Ok(diag) if diag.is_clean() => {
-            MaintenanceRecoveryAssessment::ImportOnlyRecoverable { retained }
-        }
-        Ok(diag) => MaintenanceRecoveryAssessment::RequiresBackupRestore {
+    let source_drift = match compare_legacy_sources(workspace_root, &retained.manifest.source_files)
+    {
+        Ok(diag) => diag,
+        Err(reason) => return MaintenanceRecoveryAssessment::RequiresBackupRestore { reason },
+    };
+    if !source_drift.is_clean() {
+        return MaintenanceRecoveryAssessment::RequiresBackupRestore {
             reason: format!(
                 "legacy sources changed since import (changed/added={:?}, missing={:?})",
-                diag.changed_or_added_paths, diag.missing_paths
+                source_drift.changed_or_added_paths, source_drift.missing_paths
             ),
-        },
-        Err(reason) => MaintenanceRecoveryAssessment::RequiresBackupRestore { reason },
+        };
     }
+
+    let external_drift =
+        match compare_external_inventory(workspace_root, &retained.manifest.external_files) {
+            Ok(diag) => diag,
+            Err(reason) => return MaintenanceRecoveryAssessment::RequiresBackupRestore { reason },
+        };
+    if !external_drift.is_clean() {
+        return MaintenanceRecoveryAssessment::RequiresBackupRestore {
+            reason: format!(
+                "external payloads changed since import (changed/added={:?}, missing={:?})",
+                external_drift.changed_or_added_paths, external_drift.missing_paths
+            ),
+        };
+    }
+
+    MaintenanceRecoveryAssessment::ImportOnlyRecoverable { retained }
 }
 
 pub(crate) fn complete_interrupted_activation(
@@ -1930,5 +1966,177 @@ mod tests {
                 }
             ));
         }
+    }
+
+    #[test]
+    fn external_payload_drift_after_interrupted_db_publish_blocks_recovery_completion() {
+        let cases: &[(&str, fn(&Path))] = &[
+            ("modified event payload", |root: &Path| {
+                std::fs::write(
+                    root.join("events/s1.ndjson"),
+                    b"{\"kind\":\"mutated-during-interruption\"}\n",
+                )
+                .unwrap();
+            }),
+            ("deleted event payload", |root: &Path| {
+                std::fs::remove_file(root.join("events/s1.ndjson")).unwrap();
+            }),
+            ("added session-image payload", |root: &Path| {
+                std::fs::create_dir_all(root.join("session-images")).unwrap();
+                std::fs::write(root.join("session-images/s1-extra.png"), b"png-bytes").unwrap();
+            }),
+        ];
+
+        for (label, mutate) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            populate_legacy_workspace(root);
+            let lease = WorkspaceLease::acquire(root).unwrap();
+            let err =
+                publish_staged_activation_with_faults(&lease, root, WORKSPACE, ACTIVATED_AT, |b| {
+                    if b == PublishBoundary::AfterPublishDatabaseBeforeMarker {
+                        Err(ActivationError::FaultInjected(b))
+                    } else {
+                        Ok(())
+                    }
+                });
+            assert!(
+                matches!(
+                    err,
+                    Err(ActivationError::FaultInjected(
+                        PublishBoundary::AfterPublishDatabaseBeforeMarker
+                    ))
+                ),
+                "case={label}: expected injected fault"
+            );
+
+            mutate(root);
+
+            assert!(
+                matches!(
+                    assess_maintenance_recovery(root, WORKSPACE),
+                    MaintenanceRecoveryAssessment::RequiresBackupRestore { .. }
+                ),
+                "case={label}: expected RequiresBackupRestore on external payload drift"
+            );
+            assert!(
+                matches!(
+                    complete_interrupted_activation(&lease, root, WORKSPACE, ACTIVATED_AT),
+                    Err(ActivationError::RequiresBackupRestore(_))
+                ),
+                "case={label}: complete_interrupted_activation must reject external payload drift"
+            );
+            assert!(
+                !root.join(ACTIVATION_MARKER_FILE).exists(),
+                "case={label}: format.json must not be published after external payload drift"
+            );
+            assert!(
+                matches!(
+                    discard_owned_staging(&lease, root, WORKSPACE),
+                    Err(ActivationError::RequiresBackupRestore(_))
+                ),
+                "case={label}: discard_owned_staging must fail closed on external payload drift"
+            );
+        }
+    }
+
+    #[test]
+    fn nonregular_directory_marker_is_rejected_without_opening() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        populate_legacy_workspace(root);
+        std::fs::create_dir(root.join(ACTIVATION_MARKER_FILE)).unwrap();
+
+        assert!(matches!(
+            inspect_workspace_storage_format(root, WORKSPACE),
+            WorkspaceStorageInspection::BlockedNeedsMaintenance {
+                kind: MaintenanceBlockKind::InvalidActivationMarker,
+                ..
+            }
+        ));
+        assert!(matches!(
+            assess_maintenance_recovery(root, WORKSPACE),
+            MaintenanceRecoveryAssessment::RequiresBackupRestore { .. }
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nonregular_fifo_marker_is_rejected_without_blocking() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        populate_legacy_workspace(root);
+        let fifo_path = root.join(ACTIVATION_MARKER_FILE);
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo_path)
+            .status()
+            .expect("mkfifo should execute on Unix");
+        assert!(
+            status.success(),
+            "mkfifo failed for {}",
+            fifo_path.display()
+        );
+
+        let run_bounded = |f: Box<dyn FnOnce() + Send>| {
+            let (tx, rx) = mpsc::channel();
+            let handle = std::thread::spawn(move || {
+                f();
+                let _ = tx.send(());
+            });
+            match rx.recv_timeout(Duration::from_secs(2)) {
+                Ok(()) => handle.join().expect("bounded test thread should succeed"),
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    let _ = handle.join();
+                    panic!("bounded test thread panicked");
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    // Unblock any hung O_RDONLY FIFO open before failing the test.
+                    use std::os::unix::fs::OpenOptionsExt;
+                    let _ = std::fs::OpenOptions::new()
+                        .write(true)
+                        .custom_flags(libc::O_NONBLOCK)
+                        .open(&fifo_path);
+                    panic!("operation blocked on FIFO marker {}", fifo_path.display());
+                }
+            }
+        };
+
+        let root_inspect = root.to_path_buf();
+        run_bounded(Box::new(move || {
+            assert!(matches!(
+                inspect_workspace_storage_format(&root_inspect, WORKSPACE),
+                WorkspaceStorageInspection::BlockedNeedsMaintenance {
+                    kind: MaintenanceBlockKind::InvalidActivationMarker,
+                    ..
+                }
+            ));
+        }));
+
+        let root_recover = root.to_path_buf();
+        run_bounded(Box::new(move || {
+            assert!(matches!(
+                assess_maintenance_recovery(&root_recover, WORKSPACE),
+                MaintenanceRecoveryAssessment::RequiresBackupRestore { .. }
+            ));
+        }));
+
+        let fifo_open = fifo_path.clone();
+        run_bounded(Box::new(move || {
+            let err = open_regular_read_no_follow(&fifo_open)
+                .expect_err("FIFO must be rejected by open_regular_read_no_follow");
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        }));
+
+        // Exercise the Unix nonblocking open + descriptor validation directly to prove a
+        // TOCTOU replacement with a FIFO after symlink_metadata still fails without blocking.
+        let fifo_direct = fifo_path.clone();
+        run_bounded(Box::new(move || {
+            let err = open_regular_file_nonblocking_no_follow(&fifo_direct)
+                .expect_err("FIFO must be rejected by nonblocking descriptor validation");
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        }));
     }
 }
