@@ -1,16 +1,23 @@
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
-import { assertShellSubprocess, runShellSubprocess } from "./fixtures/shellSubprocess.mjs";
+import { progress, runComposerSubprocess, trackComposerExit } from "./fixtures/composerSubprocess.mjs";
 
 const longBranchName = "origin/feature/prepare-a-separate-worktree-for-session-navigation-and-workspace-setup-improvements";
 const longBranchRef = `refs/remotes/${longBranchName}`;
 
 if (process.versions.electron) {
+  progress("importing Electron");
   const { app, BrowserWindow } = await import("electron");
+  trackComposerExit(app);
   app.disableHardwareAcceleration();
   app.setPath("userData", `${process.env.ORKWORKS_WT_UI_DIR}/profile`);
+  progress("waiting for app ready");
   app.whenReady().then(async () => {
-    const win = new BrowserWindow({ show: false, width: 1200, height: 860 });
+    progress("creating window");
+    const win = new BrowserWindow({
+      show: false, width: 1200, height: 860,
+      webPreferences: { partition: "orkworks-composer-test" },
+    });
     const evaluate = async (source) => {
       try {
         return await win.webContents.executeJavaScript(source);
@@ -36,8 +43,12 @@ if (process.versions.electron) {
       writeFileSync(join(folder, name + ".png"), (await win.webContents.capturePage()).toPNG());
     };
     try {
+      assert.equal(win.webContents.session.isPersistent(), false, "composer fixture must use an in-memory renderer session");
+      progress("loading fixture");
       await win.loadFile(`${process.env.ORKWORKS_WT_UI_DIR}/index.html`);
+      progress("waiting for renderer");
       const eligibleBranches = await evaluate("fixture.branchResponse");
+      progress("evaluate: worktree defaults");
       // 1) Eligible repo: defaults to Current workspace, reveals base branch on New worktree.
       const location = 'document.querySelector("#nsd-location")';
       const staticLocation = '[...document.querySelectorAll(".new-session-introduction span")].find(span=>span.textContent==="working in the current workspace.")';
@@ -72,6 +83,7 @@ if (process.versions.electron) {
       assert.equal(await evaluate('!!document.querySelector("#nsd-base-ref")'), false);
       assert.equal(await evaluate(startButton + '.textContent.trim()'), "Start session");
 
+      progress("evaluate: delete warning");
       // Check the managed worktree Delete warning before resizing, which dismisses the menu.
       await evaluate('document.querySelector("[data-session-id=wt-session] .session-row-more").click()');
       await wait('document.querySelector("[role=menu]")');
@@ -121,6 +133,7 @@ if (process.versions.electron) {
           workspaceSecondary: parseFloat(getComputedStyle(workspace).fontSize) < parseFloat(getComputedStyle(controls[0]).fontSize),
         };
       })()`), { controlCount: 4, consistent: true, workspaceSecondary: true });
+      progress("evaluate: worktree appearance");
       // Hidden Electron windows may omit :focus-visible; force only its paint state.
       const debuggerClient = win.webContents.debugger;
       debuggerClient.attach("1.3");
@@ -196,6 +209,7 @@ if (process.versions.electron) {
       await evaluate('fixture.choose("#nsd-base-ref", "refs/heads/origin/main")');
       await evaluate('fixture.setPrompt("Investigate bug in isolated worktree")');
 
+      progress("evaluate: launch failure and retry");
       // 2) Failed launch keeps the draft and returns focus unless the user moved it.
       const prompt = 'document.querySelector("#nsd-prompt")';
       const cancelButton = 'document.querySelector(".new-session-cancel")';
@@ -229,6 +243,7 @@ if (process.versions.electron) {
       assert.equal(await evaluate("fixture.submitted[0].expectedWorkspacePath"), "/tmp/wt-workspace");
       assert.equal(await evaluate("fixture.submitted[0].initialPrompt"), "Investigate bug in isolated worktree");
 
+      progress("evaluate: reset and repository eligibility");
       // 3) Reopening composer resets to Current workspace (non-sticky!).
       await evaluate("fixture.reopen()");
       await wait('document.querySelector("[data-worktree-controls]")');
@@ -252,6 +267,7 @@ if (process.versions.electron) {
         await assertCurrentWorkspaceText();
       }
 
+      progress("evaluate: branch lookup and draft preservation");
       // 6) A failed branch lookup explains the missing worktree choice and preserves the draft.
       await evaluate('fixture.deferBranchResponse = true; fixture.reopen()');
       await wait('typeof fixture.finishBranchResponse === "function"');
@@ -286,6 +302,7 @@ if (process.versions.electron) {
       assert.equal(await evaluate('!!' + retryBranches), false);
       assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'), "Investigate from the current workspace");
 
+      progress("evaluate: focus and base branch selection");
       // 7) A lookup finishing during Start moves focus to an enabled control.
       await evaluate('fixture.finishBranchResponse = null; fixture.reopen()');
       await wait('typeof fixture.finishBranchResponse === "function"');
@@ -325,12 +342,16 @@ if (process.versions.electron) {
       assert.deepEqual(await evaluate("fixture.errors"), []);
     } catch (error) {
       console.error(error);
+      progress("exiting app: 1");
       app.exit(1);
       return;
     }
+    progress("composer assertions passed");
+    progress("exiting app: 0");
     app.exit(0);
   }).catch((error) => {
     console.error(error);
+    progress("exiting app: 1");
     app.exit(1);
   });
 } else {
@@ -484,8 +505,7 @@ if (process.versions.electron) {
       const args = [fileURLToPath(import.meta.url)];
       if (process.platform === "linux") args.unshift("--no-sandbox");
       if (headless) args.unshift("-a", electron);
-      const result = await runShellSubprocess(headless ? "xvfb-run" : electron, args, { env, timeout: 30000, logDir: directory });
-      assertShellSubprocess(result);
+      await runComposerSubprocess(headless ? "xvfb-run" : electron, args, env, directory);
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }

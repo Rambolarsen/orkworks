@@ -1,19 +1,30 @@
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
+import { progress, runComposerSubprocess, trackComposerExit } from './fixtures/composerSubprocess.mjs';
 const longModelId = "claude-opus-5-5-preview-with-an-extended-context-window-and-fine-tuned-reasoning";
 const resetHint = "resets Friday, December 4 at 8:00 AM Central European Time";
 
 if (process.versions.electron) {
+  progress("importing Electron");
   const {app, BrowserWindow} = await import('electron');
+  trackComposerExit(app);
   app.disableHardwareAcceleration();
   app.setPath('userData',process.env.ORKWORKS_IMAGE_UI_DIR+'/profile');
+  progress("waiting for app ready");
   app.whenReady().then(async()=>{
-    const win = new BrowserWindow({show:false,width:1280,height:900});
+    progress("creating window");
+    const win = new BrowserWindow({
+      show: false, width: 1280, height: 900,
+      webPreferences: { partition: "orkworks-composer-test" },
+    });
     const evaluate = async source => { try { return await win.webContents.executeJavaScript(source); } catch(error) { throw new Error("Renderer evaluation failed: "+source, {cause:error}); } };
     win.webContents.on("console-message", event => { if (event.level === "error") console.error(event.message); });
     const wait = async source => {const deadline=Date.now()+6000;while(Date.now()<deadline){if(await evaluate(source))return;await new Promise(resolve=>setTimeout(resolve,20));}throw new Error('Timed out '+source+'\n'+await evaluate('document.body.innerText'));};
     try {
+      assert.equal(win.webContents.session.isPersistent(), false, "composer fixture must use an in-memory renderer session");
+      progress("loading fixture");
       await win.loadFile(process.env.ORKWORKS_IMAGE_UI_DIR+'/index.html');
+      progress("waiting for renderer");
       await wait('window.fixture && document.querySelector("#nsd-harness").value==="codex"');
       assert.equal(await evaluate('document.querySelector("#nsd-harness").getAttribute("aria-label")'),'Coding tool','the inline tool selector has an accessible product name');
       assert.equal(await evaluate('document.querySelector("#nsd-model").getAttribute("aria-label")'),'Model','the inline model selector remains named');
@@ -31,6 +42,7 @@ if (process.versions.electron) {
       await evaluate('fixture.finishDetection({ok:true,status:{toolDetected:true}})');
       await wait('Array.from(document.querySelector("#nsd-harness").options).some(option=>option.value==="other")');
       assert.equal(await evaluate('document.querySelector("#nsd-harness").value'),'codex','late detection preserves the selected tool');
+      progress("evaluate: model selection");
       // The coding tool owns the catalog, including deferred and failed discovery.
       await wait('document.querySelector("#nsd-model")?.tagName==="SELECT"');
       await wait('document.querySelector("#nsd-model").options.length===4');
@@ -216,6 +228,7 @@ if (process.versions.electron) {
       const appearance = await evaluate('[document.documentElement.getAttribute("data-theme"), document.documentElement.getAttribute("data-palette")]');
       const outlineSelectors = ['#nsd-model', '.new-session-cancel', '.new-session-confirm'];
       const borderSelectors = ['.new-session-body', '.new-session-custom-model'];
+      progress("evaluate: composer appearance");
       // Apply only the paint states explicitly in the hidden fixture window.
       win.webContents.debugger.attach('1.3');
       try {
@@ -322,6 +335,7 @@ if (process.versions.electron) {
       assert.equal(await evaluate('fixture.submitted[0].model'),customModelId);
       assert.equal(await evaluate('localStorage.getItem("orkworks-new-session-model-custom")'),'1');
       await evaluate('fixture.submitted.pop();localStorage.removeItem("orkworks-new-session-model-custom");fixture.choose("#nsd-model","codex-fast")');
+      progress("evaluate: image drop, paste and picker");
       // Drop, paste (including mixed text), and picker all use real browser File/Blob decoding.
       const drag = (type, selector, file = true) => evaluate(`(() => {
         const data = new DataTransfer();
@@ -426,6 +440,7 @@ if (process.versions.electron) {
       assert.equal(await evaluate(remove + '.hasAttribute("aria-disabled")'),false);
       await evaluate('document.querySelector(\'[aria-label="Remove late.png"]\').click()');
       await wait('document.querySelectorAll(".new-session-image-list li").length===3');
+      progress("evaluate: attachment validation and removal");
       // Invalid batches must not partially append a valid item.
       await evaluate('fixture.drop([fixture.file("valid.png"),new File(["broken"],"bad.png",{type:"image/png"})])');
       await wait('!!document.querySelector("[role=alert]")');
@@ -477,6 +492,7 @@ if (process.versions.electron) {
       await evaluate('document.querySelector(".new-session-cancel").click()');
       await wait('!document.querySelector(".new-session-composer")');
       assert.ok(await evaluate('fixture.revoked>=4'));
+      progress("evaluate: cancellation and remount");
       // A pending ingestion must not publish into a remounted composer/workspace.
       await evaluate('fixture.show();');
       await wait('!!document.querySelector(".new-session-composer")');
@@ -494,6 +510,7 @@ if (process.versions.electron) {
       await wait('!!document.querySelector(".new-session-composer")');
       await new Promise(resolve=>setTimeout(resolve,200));
       assert.equal(await evaluate('document.querySelectorAll(".new-session-image-list li").length'),0);
+      progress("evaluate: capability recovery");
       // Pending, failed, and unverified /session-image-context responses distinguish loading from unsupported and allow in-place retry/recheck without losing the draft.
       await evaluate('fixture.capabilityMode="hold";fixture.hide();fixture.show()');
       await wait('!!document.querySelector(".new-session-composer")');
@@ -552,15 +569,28 @@ if (process.versions.electron) {
       assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'), 'keep across recheck');
       assert.equal(await evaluate('document.querySelectorAll(".new-session-image-list li").length'), 1);
       assert.deepEqual(await evaluate('fixture.errors'),[]);
-    } catch(error) {console.error(error);app.exit(1);return;}
-    win.destroy();app.quit();
-  }).catch(error=>{console.error(error);app.exit(1)});
+    } catch (error) {
+      console.error(error);
+      progress("exiting app: 1");
+      app.exit(1);
+      return;
+    }
+    progress("composer assertions passed");
+    progress("destroying window");
+    win.destroy();
+    progress("exiting app: 0");
+    app.quit();
+  }).catch(error => {
+    console.error(error);
+    progress("exiting app: 1");
+    app.exit(1);
+  });
 } else {
   const {default:test}=await import('node:test');
   test('image composer: paste, drop, picker, removal, retries, and cancellation',async()=>{
     const {mkdtempSync,readFileSync,writeFileSync,rmSync}=await import('node:fs');
     const {tmpdir}=await import('node:os');const {join}=await import('node:path');
-    const {spawnSync}=await import('node:child_process');const {createRequire}=await import('node:module');
+    const {createRequire}=await import('node:module');
     const {build}=await import('esbuild');const require=createRequire(import.meta.url);
     const directory=mkdtempSync(join(tmpdir(),'orkworks-image-ui-'));
     try {
@@ -636,8 +666,7 @@ if (process.versions.electron) {
       const env={...process.env,ORKWORKS_IMAGE_UI_DIR:directory};delete env.ELECTRON_RUN_AS_NODE;
       const electron=require('electron');const headless=process.platform==='linux'&&!env.DISPLAY;
       const args=[fileURLToPath(import.meta.url)];if(process.platform==='linux')args.unshift('--no-sandbox');if(headless)args.unshift('-a',electron);
-      const result=spawnSync(headless?'xvfb-run':electron,args,{env,encoding:'utf8',timeout:30000});
-      assert.ifError(result.error);assert.equal(result.status,0,result.stdout+result.stderr);
+      await runComposerSubprocess(headless ? 'xvfb-run' : electron, args, env, directory);
     } finally {rmSync(directory,{recursive:true,force:true});}
   });
 }
