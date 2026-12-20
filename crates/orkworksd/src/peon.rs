@@ -180,7 +180,7 @@ pub(crate) struct PeonOutputCapture {
 
 /// Strips ANSI CSI escape sequences (e.g. \x1b[31m) so pattern matching works on raw PTY output.
 pub fn strip_ansi(s: &str) -> String {
-    strip_ansi_with_cursor_mode(s, false)
+    strip_ansi_with_cursor_mode(s, CursorMode::Spaces)
 }
 
 /// Strips ANSI sequences while preserving cursor-positioning transitions as
@@ -188,17 +188,28 @@ pub fn strip_ansi(s: &str) -> String {
 /// keeps its space-separator behavior because other inference paths rely on
 /// cursor-split words remaining searchable.
 pub(crate) fn strip_ansi_for_usage_limit(s: &str) -> String {
-    strip_ansi_with_cursor_mode(s, true)
+    strip_ansi_with_cursor_mode(s, CursorMode::Rows)
 }
 
-fn strip_ansi_with_cursor_mode(s: &str, cursor_row_boundaries: bool) -> String {
+#[derive(Clone, Copy, PartialEq)]
+enum CursorMode {
+    Spaces,
+    Rows,
+    Redraws,
+}
+
+pub(crate) fn strip_ansi_for_redraws(s: &str) -> String {
+    strip_ansi_with_cursor_mode(s, CursorMode::Redraws)
+}
+
+fn strip_ansi_with_cursor_mode(s: &str, mode: CursorMode) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();
     while let Some(c) = chars.next() {
         if c != '\x1b' {
             out.push(c);
         } else {
-            strip_ansi_escape(&mut chars, &mut out, cursor_row_boundaries);
+            strip_ansi_escape(&mut chars, &mut out, mode);
         }
     }
     out
@@ -210,7 +221,7 @@ fn strip_ansi_with_cursor_mode(s: &str, cursor_row_boundaries: bool) -> String {
 fn strip_ansi_escape<I: Iterator<Item = char>>(
     chars: &mut std::iter::Peekable<I>,
     out: &mut String,
-    cursor_row_boundaries: bool,
+    mode: CursorMode,
 ) {
     match chars.peek().copied() {
         Some('[') => {
@@ -225,8 +236,9 @@ fn strip_ansi_escape<I: Iterator<Item = char>>(
             }
             // Cursor-positioning finals: insert a space so adjacent screen
             // regions don't merge into a single token after stripping.
-            if cursor_row_boundaries
-                && matches!(final_byte, 'A' | 'B' | 'E' | 'F' | 'H' | 'd' | 'f')
+            if mode == CursorMode::Redraws && matches!(final_byte, 'G' | 'J' | 'K')
+                || mode != CursorMode::Spaces
+                    && matches!(final_byte, 'A' | 'B' | 'E' | 'F' | 'H' | 'd' | 'f')
             {
                 out.push('\n');
             } else if matches!(
@@ -249,7 +261,7 @@ fn strip_ansi_escape<I: Iterator<Item = char>>(
                             // Bare ESC terminates OSC and starts a new sequence;
                             // recurse so the new sequence is handled correctly
                             // (e.g. a cursor-move CSI still emits its space).
-                            strip_ansi_escape(chars, out, cursor_row_boundaries);
+                            strip_ansi_escape(chars, out, mode);
                         }
                         break;
                     }
@@ -267,7 +279,7 @@ fn strip_ansi_escape<I: Iterator<Item = char>>(
                         if chars.peek() == Some(&'\\') {
                             chars.next();
                         } else {
-                            strip_ansi_escape(chars, out, cursor_row_boundaries);
+                            strip_ansi_escape(chars, out, mode);
                         }
                         break;
                     }

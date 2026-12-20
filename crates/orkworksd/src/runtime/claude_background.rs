@@ -17,26 +17,23 @@ impl ClaudeBackground {
 
     // A PTY read can split the footer or its ANSI sequences. Reuse the
     // existing bounded raw scan buffer only for the row spanning the read.
-    pub(crate) fn observe_chunk(
-        &mut self,
-        previous: &str,
-        raw: &str,
-        stripped: &str,
-        now: Instant,
-    ) {
+    pub(crate) fn observe_chunk(&mut self, previous: &str, raw: &str, now: Instant) {
         let tail = previous.rsplit(['\r', '\n']).next().unwrap_or_default();
-        if !tail.is_empty() && !raw.starts_with(['\r', '\n']) {
-            let first = raw.split(['\r', '\n']).next().unwrap_or_default();
-            if tail.len() + first.len() <= 1024 {
-                let row = crate::peon::strip_ansi(&format!("{tail}{first}"));
-                self.observe_row(row.trim(), first.len() < raw.len(), now);
-                if let Some(index) = stripped.find(['\r', '\n']) {
-                    self.observe(&stripped[index..], now);
-                }
-                return;
+        if tail.is_empty() || tail.len() > 1024 || raw.starts_with(['\r', '\n']) {
+            self.observe(&crate::peon::strip_ansi_for_redraws(raw), now);
+            return;
+        }
+        let prefix = crate::peon::strip_ansi_for_redraws(tail);
+        let text = crate::peon::strip_ansi_for_redraws(&format!("{tail}{raw}"));
+        let mut end = 0;
+        for row in text.split_inclusive(['\r', '\n']) {
+            end += row.len();
+            // A cursor-only redraw may terminate an old row but cannot
+            // supply new evidence for a job count or completion.
+            if end - row.len() + row.trim_end().len() > prefix.len() {
+                self.observe_row(row.trim(), row.ends_with(['\r', '\n']), now);
             }
         }
-        self.observe(stripped, now);
     }
 
     pub(crate) fn observe(&mut self, text: &str, now: Instant) {
@@ -113,7 +110,7 @@ mod tests {
             for (i, _) in row.char_indices() {
                 let (before, after) = row.split_at(i);
                 work.seen = (!row.starts_with('⏵')).then_some((now, 1));
-                work.observe_chunk(before, after, &crate::peon::strip_ansi(after), now);
+                work.observe_chunk(before, after, now);
                 assert_eq!(work.active(now), row.starts_with('⏵'));
             }
         }
@@ -127,6 +124,19 @@ mod tests {
         work.observe("✻Worked for 7s · done 8:28 AM", now);
         assert!(work.active(now + Duration::from_secs(600)));
         work.observe("⏺Background command \"Build\" completed(exitcode0)", now);
+        assert!(!work.active(now));
+    }
+
+    #[test]
+    fn cursor_redraw_does_not_refresh_a_previous_footer() {
+        let mut work = ClaudeBackground::default();
+        let now = Instant::now();
+        let footer = "1 shell · ↓ to manage";
+        work.observe(footer, now);
+        let redraw = "\x1b[1G\x1b[2K⏺Background command \"Build\" completed(exitcode0)\r";
+        work.observe_chunk(footer, redraw, now);
+        assert!(!work.active(now));
+        work.observe_chunk(footer, "\x1b[1G", now);
         assert!(!work.active(now));
     }
 

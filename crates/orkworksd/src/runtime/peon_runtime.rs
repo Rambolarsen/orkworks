@@ -1069,7 +1069,10 @@ fn preserve_background_work(inf: &mut peon::PeonInference) {
         inf.observed_status.as_deref(),
         Some("idle" | "done" | "stale")
     ) && inf.needs_user_input != Some(true)
-        && inf.detected_question.is_none()
+        && inf
+            .detected_question
+            .as_deref()
+            .is_none_or(|q| q.trim().is_empty())
     {
         inf.observed_status = None;
     }
@@ -1950,6 +1953,13 @@ mod tests {
     use std::collections::{HashMap, HashSet};
     use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
     use std::sync::{Arc, Barrier, Mutex, RwLock};
+
+    #[test]
+    fn claude_background_ignores_blank_prompt_fields() {
+        let mut inf = peon::parse_inference(r#"{"observedStatus":"idle","needsUserInput":false,"detectedQuestion":"  ","confidence":0.9}"#).unwrap();
+        preserve_background_work(&mut inf);
+        assert_eq!(inf.observed_status, None);
+    }
 
     #[test]
     fn claude_background_preserves_prompts_and_errors() {

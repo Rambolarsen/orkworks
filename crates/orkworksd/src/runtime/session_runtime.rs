@@ -4508,7 +4508,6 @@ impl SessionDriver {
             handle.runtime.claude_background.observe_chunk(
                 &handle.scan_buf,
                 text,
-                stripped,
                 std::time::Instant::now(),
             );
         }
