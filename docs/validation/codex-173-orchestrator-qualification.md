@@ -528,3 +528,31 @@ the provider counts entries labeled as functions named `get_goal`,
 `provider-tools-nonempty`, respectively. These labels describe the request
 shape only. Receipts retain no tool definitions or peer-provided names.
 A new native trial requires separate approval of a fresh packet.
+
+### Synthetic turn input diagnostics — 2026-12-20
+
+The [goal-disabled trial](https://github.com/Rambolarsen/orkworks/issues/610#issuecomment-7887391604)
+passed the empty tool list and previous-response checks. It stopped at
+`provider-input` before a reply. The receipt cannot identify the mismatch.
+
+Codex 0.173 [enables skill instructions by default](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/core/src/config/mod.rs#L4477-L4481).
+It can [install bundled skills in a fresh home](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/ext/skills/src/host_service.rs#L292-L309)
+and [add a developer fragment](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/ext/skills/src/world_state.rs#L180-L199).
+The synthetic turn sets both `skills.include_instructions` and
+`skills.bundled.enabled` to false. Startup-only settings stay unchanged.
+
+The provider requires exactly one developer message followed by one user
+message. It checks optional IDs before comparing each complete message.
+The first failed check yields a fixed reason.
+
+| Reason | Failed check |
+| --- | --- |
+| `provider-instructions-empty` | The fixture supplied no expected instructions. |
+| `provider-input-invalid` | Input is missing or is not an array. |
+| `provider-input-count` | The array does not contain exactly two messages. |
+| `provider-input-id` | An ID is invalid for its role or repeated. |
+| `provider-input-developer` | The first message differs from the expected developer message. |
+| `provider-input-user` | The second message differs from the expected user message. |
+
+No message text or IDs enter the receipt. Confirming the cause requires
+a separately approved trial with a fresh packet.

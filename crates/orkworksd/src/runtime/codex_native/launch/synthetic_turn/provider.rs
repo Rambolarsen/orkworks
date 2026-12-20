@@ -128,24 +128,33 @@ pub(super) fn validate_body(body: &Value, instructions: &str) -> Result<()> {
     if !body["previous_response_id"].is_null() {
         return Err("provider-previous-response");
     }
+    if instructions.is_empty() {
+        return Err("provider-instructions-empty");
+    }
+    let input = body["input"].as_array().ok_or("provider-input-invalid")?;
+    if input.len() != 2 {
+        return Err("provider-input-count");
+    }
     let mut expected = json!([
         {"type":"message","role":"developer","content":[{"type":"input_text","text":instructions}]},
         {"type":"message","role":"user","content":[{"type":"input_text","text":PROMPT}]}
     ]);
     // Codex 0.173 assigns message IDs before serializing Responses input.
     // Copy only validated IDs into the otherwise closed expected messages.
-    let input = &body["input"];
     for index in 0..2 {
         if let Some(id) = input[index].get("id") {
-            let text = id.as_str().ok_or("provider-input")?;
+            let text = id.as_str().ok_or("provider-input-id")?;
             if !valid_message_id(text, index == 1) || (index == 1 && id == &expected[0]["id"]) {
-                return Err("provider-input");
+                return Err("provider-input-id");
             }
             expected[index]["id"] = id.clone();
         }
     }
-    if instructions.is_empty() || input != &expected {
-        return Err("provider-input");
+    if input[0] != expected[0] {
+        return Err("provider-input-developer");
+    }
+    if input[1] != expected[1] {
+        return Err("provider-input-user");
     }
     Ok(())
 }
