@@ -6,7 +6,7 @@ The public site refreshes coding-tool and release facts automatically;
 [site maintenance](docs/agents/site-maintenance.md) describes publishing and
 reviewed documentation updates.
 
-Local-first mission control for AI coding sessions. Peons observe individual sessions; Taskmaster recommends what should happen next across harnesses, models, reviews, capacity, and Git context. OrkWorks observes and recommends before it controls — it does not replace Claude Code, Codex, OpenCode, Antigravity CLI, or Aider.
+Local-first mission control for AI coding sessions. Peons observe individual sessions; Taskmaster recommends what should happen next across harnesses, models, reviews, capacity, and Git context. OrkWorks observes and recommends before it controls — it does not replace Claude Code, Codex, OpenCode, GitHub Copilot CLI, or Antigravity CLI.
 
 **Documentation:** https://rambolarsen.github.io/orkworks/
 
@@ -159,7 +159,6 @@ All metadata lives under `~/.orkworks/` (see [ADR 0018](docs/adr/0018-global-met
 - `~/.orkworks/workspaces/<hash>/workspace.json` — workspace memory, including the last active session
 - `~/.orkworks/workspaces/<hash>/.sidecar.lock` — retained lock file whose OS advisory lock identifies the sidecar currently owning workspace metadata (see [ADR 0052](docs/adr/0052-single-writer-workspace-lease.md))
 - `~/.orkworks/workspaces/<hash>/codex-hook-observation.json` — last observed Codex hook fingerprint; the Settings status becomes active only when it matches the installed hook definition
-- `~/.orkworks/workspaces/<hash>/integrations/aider.json` — versioned OrkWorks-owned Aider notification-command preference
 - `~/.orkworks/harnesses.json` — version-3 global harness definitions, sparse overrides, and sidecar-owned compatibility-profile assignments; harness mutations use an opaque document revision for optimistic concurrency
 - `~/.orkworks/hook-scripts/` — stable copies of harness reporter scripts, so installed hooks survive app updates and packaging path changes
 - Priority: user > agent > peon > backend_inference > process > unknown > debug (see [ADR 0005](docs/adr/0005-metadata-source-priority.md))

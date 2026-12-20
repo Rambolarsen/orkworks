@@ -555,11 +555,41 @@ test("settings memory seeds default provider settings", () => {
         { id: "opencode", enabled: true, fallbackOrder: 0, defaultState: "healthy", overrideState: null, model: null },
         { id: "claude-code", enabled: true, fallbackOrder: 1, defaultState: "unknown", overrideState: null, model: null },
         { id: "codex", enabled: true, fallbackOrder: 2, defaultState: "unknown", overrideState: null, model: null },
-        { id: "aider", enabled: true, fallbackOrder: 3, defaultState: "unknown", overrideState: null, model: null },
-        { id: "copilot", enabled: true, fallbackOrder: 4, defaultState: "unknown", overrideState: null, model: null },
-        { id: "ollama", enabled: true, fallbackOrder: 5, defaultState: "unknown", overrideState: null, model: null },
+        { id: "copilot", enabled: true, fallbackOrder: 3, defaultState: "unknown", overrideState: null, model: null },
+        { id: "ollama", enabled: true, fallbackOrder: 4, defaultState: "unknown", overrideState: null, model: null },
       ],
     } satisfies ProviderSettings);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("retired Aider selection is cleared without selecting another provider or losing custom settings", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "orkworks-settings-"));
+  try {
+    const original = JSON.stringify({
+      ...DEFAULT_SETTINGS,
+      providers: {
+        ...DEFAULT_SETTINGS.providers,
+        revision: 8,
+        peonSelection: { provider: "aider", model: "old-model" },
+        providers: [
+          { id: "aider", harnessId: "aider", origin: "override", model: "old-model" },
+          { id: "local-tool", harnessId: "local-tool", origin: "custom", model: "keep-me" },
+        ],
+      },
+    });
+    writeFileSync(settingsPath(dir), original);
+    const loaded = readSettingsWithMigration(dir);
+    assert.equal(loaded.migrated, true);
+    assert.equal(loaded.settings.providers.peonSelection, null);
+    assert.equal(readFileSync(settingsPath(dir), "utf8"), original);
+
+    const { providers } = await recoverSettingsForTest(dir);
+    assert.equal(providers.revision, 8);
+    assert.equal(providers.providers.some(({ id }) => id === "aider"), false);
+    assert.equal(providers.providers.find(({ id }) => id === "local-tool")?.model, "keep-me");
+    assert.equal(readSettingsWithMigration(dir).migrated, false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -715,7 +745,7 @@ test("settings memory normalizes malformed provider payloads", () => {
     const settings = readSettings(dir);
     assert.equal(settings.providers.version, 2);
     assert.equal(settings.providers.revision, 4);
-    assert.deepEqual(settings.providers.providers.map((entry) => entry.id), ["claude-code", "opencode", "codex", "aider", "copilot", "ollama"]);
+    assert.deepEqual(settings.providers.providers.map((entry) => entry.id), ["claude-code", "opencode", "codex", "copilot", "ollama"]);
     assert.equal(settings.providers.providers[0].enabled, true);
     assert.equal(settings.providers.providers[0].fallbackOrder, 0);
     assert.equal(settings.providers.providers[0].defaultState, "unknown");
@@ -737,7 +767,7 @@ test("settings memory normalizes persisted provider models", () => {
           providers: [
             { id: "claude-code", enabled: false, fallbackOrder: 4, defaultState: "healthy", overrideState: "capped", model: "  llama3  " },
             { id: "codex", model: "   " },
-            { id: "aider", model: 42 },
+            { id: "copilot", model: 42 },
           ],
         },
       }),
@@ -761,8 +791,8 @@ test("settings memory normalizes persisted provider models", () => {
       overrideState: null,
       model: null,
     });
-    assert.deepEqual(settings.providers.providers.find((entry) => entry.id === "aider"), {
-      id: "aider",
+    assert.deepEqual(settings.providers.providers.find((entry) => entry.id === "copilot"), {
+      id: "copilot",
       enabled: true,
       fallbackOrder: 2,
       defaultState: "unknown",
@@ -792,7 +822,7 @@ test("settings memory preserves normalized provider model through save then read
     assert.deepEqual(settings.providers.providers.find((entry) => entry.id === "ollama"), {
       id: "ollama",
       enabled: true,
-      fallbackOrder: 5,
+      fallbackOrder: 4,
       defaultState: "unknown",
       overrideState: null,
       model: "llama3",
@@ -913,16 +943,16 @@ test("startup migration writes normalized v2 selections only once and preserves 
     assert.equal(writes, 1);
     assert.deepEqual(first.providers.peonSelection, { provider: "copilot", model: "gpt-5" });
     assert.deepEqual(first.providers.providers.find(({ id }) => id === "copilot"), {
-      id: "copilot", model: "gpt-5", enabled: false, fallbackOrder: 4,
+      id: "copilot", model: "gpt-5", enabled: false, fallbackOrder: 3,
       defaultState: "capped", overrideState: "degraded",
     });
     assert.deepEqual(first.providers.providers.find(({ id }) => id === "ollama"), {
-      id: "ollama", model: null, enabled: true, fallbackOrder: 5,
+      id: "ollama", model: null, enabled: true, fallbackOrder: 4,
       defaultState: "healthy", overrideState: "capped",
     });
     const persisted = JSON.parse(readFileSync(settingsPath(dir), "utf8"));
     assert.deepEqual(persisted.providers.providers.find(({ id }: { id: string }) => id === "ollama"), {
-      id: "ollama", model: null, enabled: true, fallbackOrder: 5,
+      id: "ollama", model: null, enabled: true, fallbackOrder: 4,
       defaultState: "healthy", overrideState: "capped",
     });
     await recoverSettingsForTest(dir, persist);
@@ -1004,7 +1034,7 @@ test("settings memory preserves provider revisions and canonical fallback order 
     assert.equal(persisted.providers.revision, 7);
     assert.deepEqual(
       persisted.providers.providers.map((entry: { id: string; fallbackOrder: number }) => [entry.id, entry.fallbackOrder]),
-      [["codex", 0], ["opencode", 1], ["aider", 2], ["copilot", 3], ["ollama", 4], ["claude-code", 5]],
+      [["codex", 0], ["opencode", 1], ["copilot", 2], ["ollama", 3], ["claude-code", 4]],
     );
   } finally {
     rmSync(dir, { recursive: true, force: true });

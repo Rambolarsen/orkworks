@@ -13,7 +13,6 @@ export type { ActiveHarnessIntegrationResult, ActiveHarnessSaveResult, Integrati
 // hooks report working/idle turn boundaries (issue #1937).
 export function isAttentionSignal(harnessId: string): boolean {
   switch (harnessId) {
-    case "aider":
     case "antigravity":
     case "claude-code":
     case "codex":
@@ -36,7 +35,7 @@ export function shouldShowInstalledConfirmation(
 // rather than something actionable — the backend attaches these
 // unconditionally alongside an otherwise-healthy status, so they must not
 // force the "needs-you" display state.
-const INFORMATIONAL_DIAGNOSTIC_CODES = new Set(["no_native_session_id", "no_deterministic_integration"]);
+const INFORMATIONAL_DIAGNOSTIC_CODES = new Set(["no_deterministic_integration"]);
 const NON_ACTIONABLE_DRIFT_DIAGNOSTIC_CODES = new Set([
   ...INFORMATIONAL_DIAGNOSTIC_CODES, "owned_fragment_drifted", "reporter_asset_drifted",
 ]);

@@ -111,7 +111,8 @@ fn resolve_allowlisted_tool(
             _ => ("custom".to_owned(), "Custom coding tool".to_owned()),
         };
         let command = resolved.launch_command();
-        let probe = (!command.is_empty()).then_some((resolved.definition.id, command));
+        let probe = (!resolved.definition.retired && !command.is_empty())
+            .then_some((resolved.definition.id, command));
         return (Some(tool_id), Some(tool_name), probe);
     }
     if let Some(name) = builtin_coding_tool_name(harness_id) {
@@ -172,6 +173,16 @@ mod tests {
     use crate::harness::registry::resolve_document;
     #[cfg(unix)]
     use crate::startup_failure::{StartupFailureCode, StartupOperation};
+
+    #[test]
+    fn retired_aider_diagnostics_keep_the_historical_name_without_a_probe() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(dir.path());
+        assert_eq!(
+            resolve_allowlisted_tool(&state, Some("aider")),
+            (Some("aider".into()), Some("Aider".into()), None)
+        );
+    }
 
     #[test]
     fn builtin_coding_tool_allowlist_covers_every_embedded_builtin() {

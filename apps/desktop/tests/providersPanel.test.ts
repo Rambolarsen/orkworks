@@ -30,7 +30,7 @@ test("SettingsModal mounts a per-harness command path control for command-templa
 test("SettingsModal keeps integration participation capability-derived without gating command-path controls on hook support", () => {
   const source = readFileSync(new URL("../src/components/SettingsModal.tsx", import.meta.url), "utf8");
   assert.match(source, /integrationKeyForHarness/);
-  assert.doesNotMatch(source, /h\.id === "codex"|h\.id === "aider"|h\.id === "claude-code"/);
+  assert.doesNotMatch(source, /h\.id === "codex"|h\.id === "copilot"|h\.id === "claude-code"/);
   assert.doesNotMatch(source, /h\.integration !== null[\s\S]{0,160}<HarnessCommandPathControl/);
 });
 

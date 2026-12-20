@@ -282,7 +282,6 @@ mod tests {
             "claude-code",
             "copilot",
             "opencode",
-            "aider",
             "unknown",
         ] {
             let mut settings = TaskmasterSettings::default();

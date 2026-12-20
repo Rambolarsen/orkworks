@@ -38,7 +38,7 @@ The probe keeps `rootScope: unverified` even when IDs compare equal.
 | Codex 0.166.0 | An ephemeral, read-only run completed exactly two shell calls with B then A as tool directories. Three item-completed and one turn-completed events were counted. No configured fixture hook records were received. | Hook execution/discovery/trust was not established. No trust bypass or persisted trust mutation was used. This result cannot qualify native directory semantics. Existing explicit helper reporting is independently observed in the owning session. |
 | Copilot CLI 1.0.90 | Capped fixtures produced no hook record. The owner subsequently approved exactly one no-tool request without the credit cap, bounded to 90 seconds; it exited 1 after 8.7 seconds with derived `401` and `quota` diagnostics and no hook record or acknowledgement. | Live delivery remains unverified pending external authentication/usage resolution. The one approved uncapped invocation was consumed; no credential change or further retry occurred. |
 | OpenCode 2.2.5 | A model-free private-server fixture observed independent root B / child C locations and persistence. A separate fixture observed a root-only marker pass from the native context hook to the serialized request, with no child marker and zero transport attempts. | Context serialization is established only for an explicitly fixture-pinned root. Production root capture, native child-tool spawning, async ordering, model comprehension and automatic task-location authority remain unqualified. Plugin-instance location remains insufficient. |
-| Aider | Executable unavailable. | No live qualification. |
+| Aider (now retired) | Executable unavailable. | No live qualification. |
 | Antigravity 1.1.22 | Version available. | No qualified hook/schema was identified; no live location run. |
 | Generic shell / retired Gemini / custom | Existing fallback policy retained. | No new native source or universal hook claim. |
 
@@ -68,7 +68,7 @@ Existing sessions receive new instructions only when the normal native startup
 or resume event runs with the updated installed reporter; the app does not
 restart or inject into an existing session automatically.
 
-OpenCode, Aider and Antigravity do not gain an unqualified instruction channel.
+OpenCode and Antigravity do not gain an unqualified instruction channel.
 Their agents may still invoke the same helper explicitly where their tool
 context supports it. Process/launch fallback remains labeled. No event can
 replace an explicit task binding, and no location update changes attention,

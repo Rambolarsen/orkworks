@@ -65,8 +65,13 @@ class WorkspaceProbeTests(unittest.TestCase):
         self.assertEqual(record["identityMatches"], {"data.sessionID": True, "data.info.id": False})
         self.assertEqual(record["authority"], "diagnostic-only")
 
+    def test_retired_aider_is_not_a_qualification_target(self):
+        result = self.invoke({}, harness="aider")
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, "")
+
     def test_unknown_payloads_and_hookless_harnesses_do_not_invent_evidence(self):
-        for harness in ("aider", "antigravity", "generic-shell", "gemini", "custom"):
+        for harness in ("antigravity", "generic-shell", "gemini", "custom"):
             with self.subTest(harness=harness):
                 record = self.record({"unrecognized": {"cwd": str(self.roots[1])}}, harness=harness)
                 self.assertEqual(record["locations"], {})

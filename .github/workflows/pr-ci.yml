@@ -681,7 +681,7 @@ jobs:
             "harness_integration_application::tests::grouped_listing_projects_one_shared_target_to_its_active_consumers",
             "harness_integration_application::tests::workspace_switch_after_probe_rejects_the_old_target",
             "harness_integration_application::tests::harness_definition_change_after_probe_is_rejected",
-            "harness_integration_application::tests::unsupported_and_limited_integrations_keep_their_declared_coverage",
+            "harness_integration_application::tests::retired_aider_has_no_integration_and_shell_remains_unsupported",
             "http::integration_handlers::tests::legacy_adapter_failure_is_http_error_and_grouped_failure_is_status",
             "http::integration_handlers::tests::antigravity_grouped_routes_list_inspect_and_install_hooks",
             "http::harness_handlers::tests::removing_a_profile_keeps_selection_and_cleans_its_shared_integration",
@@ -982,7 +982,7 @@ jobs:
           harness_integration_application::tests::grouped_listing_projects_one_shared_target_to_its_active_consumers
           harness_integration_application::tests::workspace_switch_after_probe_rejects_the_old_target
           harness_integration_application::tests::harness_definition_change_after_probe_is_rejected
-          harness_integration_application::tests::unsupported_and_limited_integrations_keep_their_declared_coverage
+          harness_integration_application::tests::retired_aider_has_no_integration_and_shell_remains_unsupported
       - name: Test isolated HTTP integration handler fixtures
         run: >-
           cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd

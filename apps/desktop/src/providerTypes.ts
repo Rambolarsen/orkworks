@@ -87,9 +87,8 @@ export function normalizeProviderSettings(
     ["opencode", { id: "opencode", model: null, enabled: true, fallbackOrder: 0, defaultState: "healthy", overrideState: null }],
     ["claude-code", { id: "claude-code", model: null, enabled: true, fallbackOrder: 1, defaultState: "unknown", overrideState: null }],
     ["codex", { id: "codex", model: null, enabled: true, fallbackOrder: 2, defaultState: "unknown", overrideState: null }],
-    ["aider", { id: "aider", model: null, enabled: true, fallbackOrder: 3, defaultState: "unknown", overrideState: null }],
-    ["copilot", { id: "copilot", model: null, enabled: true, fallbackOrder: 4, defaultState: "unknown", overrideState: null }],
-    ["ollama", { id: "ollama", model: null, enabled: true, fallbackOrder: 5, defaultState: "unknown", overrideState: null }],
+    ["copilot", { id: "copilot", model: null, enabled: true, fallbackOrder: 3, defaultState: "unknown", overrideState: null }],
+    ["ollama", { id: "ollama", model: null, enabled: true, fallbackOrder: 4, defaultState: "unknown", overrideState: null }],
   ]);
   const entries = new Map<string, ProviderSettingsEntry>();
 

@@ -4,7 +4,6 @@
 //! exact marker.  It never searches recursively and never deletes broad hook
 //! arrays.
 
-mod aider;
 mod antigravity;
 mod claude;
 mod codex;
@@ -65,7 +64,6 @@ pub(crate) fn handler(binding: &IntegrationBinding) -> &'static dyn IntegrationH
         IntegrationBinding::OpenCode => &opencode::HANDLER,
         IntegrationBinding::Gemini => &gemini::HANDLER,
         IntegrationBinding::Copilot => &copilot::HANDLER,
-        IntegrationBinding::Aider => &aider::HANDLER,
         IntegrationBinding::Antigravity => &antigravity::HANDLER,
     }
 }
@@ -3172,77 +3170,6 @@ function Invoke-RestMethod {
         assert_eq!(status.ownership, IntegrationOwnership::None);
     }
 
-    #[test]
-    fn aider_launch_persists_enablement_without_replacing_native_notifications() {
-        let workspace = tempfile::tempdir().unwrap();
-        let metadata = tempfile::tempdir().unwrap();
-        let store = MetadataStore::new(metadata.path());
-        let assets = tempfile::tempdir().unwrap();
-        fs::write(
-            assets.path().join("session-metadata.py"),
-            include_str!("../../../scripts/session-metadata.py"),
-        )
-        .unwrap();
-        fs::write(
-            assets.path().join(ReporterPlatform::current().asset_name()),
-            "#!/bin/sh\n",
-        )
-        .unwrap();
-        let stable = tempfile::tempdir().unwrap();
-        let reporter = ReporterAssetResolver {
-            source_dir: assets.path().to_path_buf(),
-            stable_dir: stable.path().join("hook-scripts"),
-        };
-        let context = IntegrationContext {
-            workspace: workspace.path(),
-            workspace_metadata: Some(store.integration_metadata()),
-            orkworks_root: stable.path(),
-            enabled: true,
-            detected_tool: None,
-            reporter_assets: &reporter,
-        };
-        assert_eq!(
-            handler(&IntegrationBinding::Aider)
-                .install(&context)
-                .unwrap()
-                .registration,
-            IntegrationRegistration::Installed
-        );
-        let preference: Value = serde_json::from_slice(
-            &fs::read(metadata.path().join("integrations/aider.json")).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(preference["version"], 1);
-        assert_eq!(preference["enabled"], true);
-
-        let builtins = BuiltinDocument::parse(EMBEDDED_BUILTINS).unwrap();
-        let registry =
-            crate::harness::registry::resolve_document(&builtins, &Default::default()).unwrap();
-        let aider = registry.get("aider").unwrap();
-        let path = reporter
-            .stable_path(ReporterPlatform::current().asset_name())
-            .unwrap();
-        let mut command = aider.build_launch("/workspace", None);
-        let original_args = command.args.clone();
-        aider
-            .augment_launch_for_integration(&mut command, true, Some(&path))
-            .unwrap();
-        aider
-            .augment_launch_for_integration(&mut command, true, Some(&path))
-            .unwrap();
-        assert_eq!(
-            command.args, original_args,
-            "Aider owns its notification defaults"
-        );
-        assert_eq!(
-            handler(&IntegrationBinding::Aider)
-                .uninstall(&context)
-                .unwrap()
-                .ownership,
-            IntegrationOwnership::None
-        );
-    }
-
     #[cfg(unix)]
     async fn portable_reporter_fixture_home(test: &str) -> Option<PathBuf> {
         let exact = format!("harness::integrations::tests::{test}");
@@ -3378,113 +3305,6 @@ function Invoke-RestMethod {
             status.success(),
             "shell_command is not valid shell syntax: {}",
             invocation.shell_command
-        );
-    }
-
-    #[test]
-    fn aider_fallback_preference_does_not_require_an_unused_reporter() {
-        let workspace = tempfile::tempdir().unwrap();
-        let metadata = tempfile::tempdir().unwrap();
-        let store = MetadataStore::new(metadata.path());
-        let assets = tempfile::tempdir().unwrap();
-        fs::write(
-            assets.path().join("session-metadata.py"),
-            include_str!("../../../scripts/session-metadata.py"),
-        )
-        .unwrap();
-        let stable = tempfile::tempdir().unwrap();
-        let reporter = ReporterAssetResolver {
-            source_dir: assets.path().to_path_buf(),
-            stable_dir: stable.path().join("hook-scripts"),
-        };
-        let context = IntegrationContext {
-            workspace: workspace.path(),
-            workspace_metadata: Some(store.integration_metadata()),
-            orkworks_root: stable.path(),
-            enabled: true,
-            detected_tool: None,
-            reporter_assets: &reporter,
-        };
-        assert_eq!(
-            handler(&IntegrationBinding::Aider)
-                .install(&context)
-                .unwrap()
-                .registration,
-            IntegrationRegistration::Installed
-        );
-        assert!(metadata.path().join("integrations/aider.json").exists());
-        assert!(!stable.path().join("hook-scripts").exists());
-    }
-
-    #[test]
-    fn aider_refuses_malformed_preference_without_overwriting_it() {
-        let workspace = tempfile::tempdir().unwrap();
-        let metadata = tempfile::tempdir().unwrap();
-        fs::create_dir_all(metadata.path().join("integrations")).unwrap();
-        let preference = metadata.path().join("integrations/aider.json");
-        fs::write(&preference, "{bad json").unwrap();
-        let store = MetadataStore::new(metadata.path());
-        let assets = tempfile::tempdir().unwrap();
-        fs::write(
-            assets.path().join("session-metadata.py"),
-            include_str!("../../../scripts/session-metadata.py"),
-        )
-        .unwrap();
-        fs::write(
-            assets.path().join(ReporterPlatform::current().asset_name()),
-            "#!/bin/sh\n",
-        )
-        .unwrap();
-        let stable = tempfile::tempdir().unwrap();
-        let reporter = ReporterAssetResolver {
-            source_dir: assets.path().to_path_buf(),
-            stable_dir: stable.path().join("hook-scripts"),
-        };
-        let context = IntegrationContext {
-            workspace: workspace.path(),
-            workspace_metadata: Some(store.integration_metadata()),
-            orkworks_root: stable.path(),
-            enabled: true,
-            detected_tool: None,
-            reporter_assets: &reporter,
-        };
-        let status = handler(&IntegrationBinding::Aider)
-            .status(&context)
-            .unwrap();
-        assert_eq!(status.registration, IntegrationRegistration::Error);
-        assert!(status.confirmation.is_none());
-        assert!(handler(&IntegrationBinding::Aider)
-            .uninstall(&context)
-            .is_err());
-        assert_eq!(fs::read_to_string(preference).unwrap(), "{bad json");
-    }
-
-    #[test]
-    fn aider_launch_preserves_user_notification_command_without_conflict() {
-        let builtins = BuiltinDocument::parse(EMBEDDED_BUILTINS).unwrap();
-        let registry =
-            crate::harness::registry::resolve_document(&builtins, &Default::default()).unwrap();
-        let aider = registry.get("aider").unwrap();
-        let mut command = aider.build_launch("/workspace", None);
-        command
-            .args
-            .extend(["--notifications-command".into(), "user-command".into()]);
-        let original_args = command.args.clone();
-        aider
-            .augment_launch_for_integration(
-                &mut command,
-                true,
-                Some(Path::new("/stable/report-harness-event.sh")),
-            )
-            .unwrap();
-        assert_eq!(command.args, original_args);
-        assert_eq!(
-            command
-                .args
-                .windows(2)
-                .filter(|pair| pair[0] == "--notifications-command")
-                .count(),
-            1
         );
     }
 

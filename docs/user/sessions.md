@@ -416,7 +416,7 @@ GitHub Copilot CLI notification hooks, or OpenCode V2 permission/question
 events), current source builds show **Needs approval** or **Question** in the
 sessions list and **Actions** overview (and **Needs you · Approval** or **Needs
 you · Question** in **Details**). When only the wait state is known — including
-auth prompts, mixed waits, legacy Codex hooks, Aider, Peon inference, or
+auth prompts, mixed waits, legacy Codex hooks, Peon inference, or
 remembered sessions — OrkWorks keeps the generic **Needs you** label. Switching
 to the live terminal focuses it without sending any input or answering the
 prompt. Published installers may not include this overview or wait-reason
@@ -590,13 +590,6 @@ omit these marks.
 Use a signal such as waiting for input as a reason to inspect the session.
 An inferred summary can be wrong; it is not proof that tests passed or work
 is complete. Integration coverage varies by coding tool.
-
-In current source builds, Aider keeps its own completion notifications and any
-custom notification command. OrkWorks uses Peon and terminal input for Aider's
-attention state, so completing a response alone does not assert **Needs You**.
-Relaunch an existing Aider session after updating to receive the notification
-change. Coverage remains limited; the live Aider integration check is still
-outstanding, and older installers may retain the previous launch behavior.
 
 The session details keep its working directory and Git context near the
 conversation. OrkWorks shows context; your existing tools still create

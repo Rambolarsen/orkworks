@@ -8,7 +8,7 @@ test("legacy empty HTTP failures retain their established invalid-response messa
   await assert.rejects(taskmasterRequest(4321, "token", "knowledge", {}, { fetcher: async () => new Response(null, {status:401}) }), /Invalid Taskmaster response/);
 });
 test("Taskmaster selection allows declared inactive adapters but not unavailable providers", () => {
-  for (const id of ["ollama", "codex", "claude-code", "copilot", "opencode", "aider", "custom"]) {
+  for (const id of ["ollama", "codex", "claude-code", "copilot", "opencode", "custom"]) {
     for (const state of ["ready", "approval_required", "execution_inactive"] as const) {
       assert.equal(supportsTaskmasterAnalysis({ id, state }), true, `${id}: ${state}`);
     }

@@ -30,7 +30,7 @@ The app should help the user understand:
 
 OrkWorks should not own the user’s development workflow by default.
 
-It should observe and recommend before it controls. It does not replace Claude Code, Codex, OpenCode, GitHub Copilot CLI, Antigravity CLI, or Aider.
+It should observe and recommend before it controls. It does not replace Claude Code, Codex, OpenCode, GitHub Copilot CLI, or Antigravity CLI.
 
 ## Revised Product Principle
 
@@ -504,7 +504,7 @@ sidecar projects an optional, live-only `attentionReason` (`"approval"` or
 - **OpenCode V2** (owned plugin): permission-only waits project `"approval"`;
   question/form-only waits project `"question"`; mixed simultaneous permission
   and question waits keep generic **Needs You**.
-- **Aider, Generic Shell, Peon, direct agent patches, user overrides, debug
+- **Generic Shell, Peon, direct agent patches, user overrides, debug
   injection, and remembered/historical sessions** always keep generic
   **Needs You** (`attentionReason` omitted).
 
@@ -700,7 +700,7 @@ unregistered, or mismatched values are rejected without changing authority or
 attention. Codex and OpenCode
 retain their accepted nonprompt-only fallback: before activation, Peon may
 supply nonprompt status and descriptive metadata; conversational text cannot
-establish prompt attention before or after hook activation. Aider and hookless
+establish prompt attention before or after hook activation. Hookless
 tools retain their existing Peon and terminal fallback.
 
 For Codex and OpenCode, an accepted direct signal owns that session's attention
@@ -753,7 +753,6 @@ The proposed signal contract is harness-specific:
 | --- | --- | --- | --- |
 | Claude Code | `Notification` with `notification_type` `permission_prompt`, `elicitation_dialog`, or `elicitation_url_dialog` means an explicit prompt is awaiting the user. Do not treat `PermissionRequest` alone as proof that a user-facing prompt appeared; it runs before the permission flow and may end without a visible prompt. | After authority activates, `UserPromptSubmit` clears an earlier wait and reports `working`. Do not clear permission waits from generic successful `PostToolUse`: its `tool_use_id` cannot be matched to `PermissionRequest`, which has no such ID. `Stop` is not a completion signal: another configured Stop hook can block stopping, so it must not report `idle` or clear a wait ([Claude Stop contract](https://code.claude.com/docs/en/hooks#stop-decision-control)). `idle_prompt` may report `idle` after its documented delay but does not clear an elicitation. `elicitation_response` and `elicitation_complete` clear an unambiguous outstanding elicitation after activation; without a request ID they must not clear a permission wait or an ambiguous parallel elicitation. `PreToolUse` must not write attention or clear a prompt. Before authority activates, turn events do not write attention. | Only an accepted prompt `Notification` report for the captured native session activates authority; turn events before activation are attention no-ops. A different native ID can bind only for an exact declared reset. The sidecar reserves before PTY dispatch, holds an early lifecycle report, and binds only after successful delivery acknowledgement. Claude has no event timestamp, so a delayed report from an earlier clear may arrive during a later reservation. The launch generation is unchanged. The report does not prove root-process origin. Reconcile detected removal or drift of the owned notification hook by revoking its report generation, demoting, and clearing its fields. Permission notifications may be delayed about six seconds and have no timestamp or turn ID; a late event may reopen stale Needs You. `idle_prompt` arrives about 60 seconds after a response only if the user has not typed. |
 | GitHub Copilot CLI | `notification` with `notification_type` `permission_prompt` or `elicitation_dialog` means an explicit user prompt. `agent_idle`, `agent_completed`, and shell-completion notifications describe background work, not a prompt for the owning OrkWorks session. | After authority activates, `userPromptSubmitted` clears prior waits and reports `working`. Do not clear permission waits from generic successful `postToolUse`, whose payload has no invocation ID to correlate with the prompt. `agentStop` can be blocked by another configured hook and force continuation, so it does not report `idle` or clear a wait. Elicitation clears on accepted input or session end. The documented contract has no matching notification for a rejected permission decision. Before authority activates, turn events do not write attention. | Only a recognized prompt `notification` report for the matching native session activates authority; turn events before activation are attention no-ops. A different native ID can bind only for an exact declared reset. The sidecar reserves before PTY dispatch, holds an early lifecycle report, and binds only after successful delivery acknowledgement; Copilot's timestamp must be later than reservation creation. Only bare `/clear` and `/new` are declared; prompt-bearing forms and `/reset` remain outside the accepted scope in ADR 0040 and issue #326. The launch generation is unchanged. The report does not prove root-process origin. `agent_idle` and `agent_completed` are background-subagent notifications; with `agentStop` non-final, the documented hooks provide no safe root-turn idle signal. After `userPromptSubmitted`, `working` may persist until another authorized status event or session end. Treat reliable root-idle reporting as a separate signal-design gap. Reconcile detected removal or drift of the owned notification hook by revoking its report generation, demoting, and clearing its fields. Order timestamped reports against accepted reports and committed terminal input; reject older or invalid/missing timestamps. |
-| Aider | No supported event identifies an explicit user question or permission request. Its notification command runs when a response finishes and Aider is ready for another input; that is ordinary turn completion, not proof of Needs You. | The callback is correlated to the owning OrkWorks session through launch environment, but carries no structured Aider event payload or paired prompt lifecycle. Do not write `waiting_for_input` or `idle`: either agent-priority status can suppress Peon's ability to recognize a concrete question. | Aider notifications never activate prompt authority or write attention state. Remove its launch-time static hook flag so Peon and terminal fallback remain available even when the callback is installed. This can miss a question Peon does not recognize, but avoids speculative waits and suppressing Peon with an idle report. |
 
 **Accepted Codex approval design (#690; implementation and version-specific rollout gated).** The serial
 ADR 0051 capture gate passed, and live OSC 7501 terminal status ([ADR 0093](../docs/adr/0093-codex-terminal-program-status.md)) now supersedes hook attention for emitting Codex runtimes, while legacy non-emitting runtimes retain the PermissionRequest automatic-review false-positive gap. The
@@ -782,9 +781,7 @@ same session environment can submit matching values. This protocol does not
 claim to prevent same-session process spoofing or prove that the harness itself
 emitted an event. Validate the allowlisted harness/event/status and native-ID
 binding as report consistency checks, not as cryptographic proof of event
-origin. Aider lacks native identity, so its callback is correlated only to the
-OrkWorks session that launched it and must not be treated as proof of an
-explicit prompt.
+origin.
 Copilot events carry timestamps and must be rejected when older than a newer
 accepted event or committed terminal input. Claude notifications have no
 documented event timestamp or turn ID; process them in receipt order and retain
@@ -1393,8 +1390,7 @@ Sessions should be prioritized:
   - Codex
   - GitHub Copilot CLI
   - Antigravity CLI
-  - Aider
-  - Shell (with legacy Gemini CLI retained read-only as retired)
+  - Shell
 - harness/model labels in UI
 - initial prompt/instruction injection or display
 - small compiled bindings only for verified tool-specific protocols
@@ -1771,7 +1767,7 @@ The MVP is not:
 - an automatic merge system
 - a cloud sync service
 - a universal billing tracker
-- a replacement for OpenCode, Claude Code, Codex CLI, GitHub Copilot CLI, Antigravity CLI, or Aider
+- a replacement for OpenCode, Claude Code, Codex CLI, GitHub Copilot CLI, or Antigravity CLI
 
 The separately gated ordinary-child orchestration extension is limited to
 UI-created runs with explicit exact-plan approvals, ordered batches, declared
@@ -1779,6 +1775,11 @@ dependencies and bounded live-child capacity. It does not make the MVP a
 general-purpose multi-agent planner or Git worktree manager. Its proposed
 scope, detailed contracts, capability evidence and scoped implementation plans
 must pass their review gates before runtime work.
+
+Aider is retired. Keep the legacy `aider` identity for session history and
+stored overrides. Do not launch, resume, probe, or offer it as a coding tool
+or model provider. Ignore the former workspace notification preference and
+leave it and user files untouched. Do not redirect old sessions to another tool.
 
 Gemini CLI is retired for new sessions because its individual Code Assist tier
 is no longer supported. Its legacy `gemini` harness definition remains readable

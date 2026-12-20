@@ -78,3 +78,10 @@ overrides may replace it or clear it with `null`.
   test rather than a terminal-text heuristic.
 - Label inference has an explicit generation check, avoiding a stale async
   write at the cost of carrying one small per-session counter.
+
+## Amendment 2026-12-20 for Aider retirement
+
+The Aider command list above describes earlier builds. The retired registry
+entry declares no label resets. Other tools keep their declared commands.
+See the [current MVP scope](../../specs/orkworks-mvp.md) and
+[#3789](https://github.com/Rambolarsen/orkworks/issues/3789).

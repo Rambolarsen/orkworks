@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 
 MAX_INPUT = 64 * 1024
-HARNESSES = ("claude-code", "codex", "copilot", "opencode", "aider",
+HARNESSES = ("claude-code", "codex", "copilot", "opencode",
              "antigravity", "generic-shell", "gemini", "custom")
 LOCATION_FIELDS = ("cwd", "old_cwd", "new_cwd", "tool_input.cwd", "tool_input.workdir",
                    "tool_input.working_directory", "toolArgs.cwd", "toolArgs.workdir",

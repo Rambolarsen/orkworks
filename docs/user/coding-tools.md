@@ -24,6 +24,15 @@ An older installer may contain a different set. Built-in launch support does
 not imply identical support for resume, model selection, capacity signals,
 native voice, or integrations.
 
+Current source builds have retired Aider. You can still read saved sessions,
+but you cannot launch or resume them with Aider. If you used Aider for Peon,
+choose another provider and model in **Settings**. OrkWorks leaves your
+Aider installation and configuration alone.
+
+If your saved provider list includes Aider, even as an unused default,
+[settings recovery](./getting-started.md) removes it when you open a
+workspace. Review Peon permissions again before using Peon.
+
 ## Before your first session
 
 1. Install and sign in to your chosen coding tool using its own instructions.
@@ -37,7 +46,6 @@ Official installation and sign-in guides:
 - [Codex](https://github.com/openai/codex#installation-and-setup)
 - [OpenCode](https://opencode.ai/docs/)
 - [GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli)
-- [Aider](https://aider.chat/docs/install.html)
 - [Antigravity CLI](https://www.antigravity.google/docs/cli/install/)
 
 Integrations are optional and installed explicitly from Settings where
