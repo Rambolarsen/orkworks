@@ -187,3 +187,51 @@ test('does not exclude nested authored directories named like root tooling', t =
   const errors = validateBundle(fixture(t, { 'nested/.vitepress/guide.md': '# Missing metadata' }))
   assert.ok(errors.some(e => e.startsWith(`${join('nested', '.vitepress', 'guide.md')}: `) && /frontmatter/.test(e)))
 })
+
+function adrBundle(t, ...records) {
+  const links = records.map(name => `- [${name.slice(0, 4)}](${name}.md) — Decision.\n`).join('')
+  return fixture(t, {
+    'index.md': index + '- [Decisions](adr/) — Architecture.\n',
+    'adr/index.md': '# Decisions\n\n- [Guide](README.md) — Index.\n' + links,
+    'adr/README.md': concept + links,
+    ...Object.fromEntries(records.map(name => [`adr/${name}.md`, concept])),
+  })
+}
+
+test('independent ADR additions collide only when combined and pass after renumbering', t => {
+  const a = '0155-first'
+  const b = '0155-second'
+  for (const name of [a, b]) assert.deepEqual(validateBundle(adrBundle(t, name)), [])
+  const collision = validateBundle(adrBundle(t, a, b)).join('\n')
+  assert.match(collision, /duplicate ADR 0155/)
+  assert.match(collision, /0155-first/)
+  assert.match(collision, /0155-second/)
+  assert.deepEqual(validateBundle(adrBundle(t, a, '0156-second')), [])
+})
+
+test('only the two published 0102 paths may share their identifier', t => {
+  const pair = ['0102-branch-document-association', '0102-terminal-projection-input-fence']
+  assert.deepEqual(validateBundle(adrBundle(t, ...pair)), [])
+  assert.match(validateBundle(adrBundle(t, ...pair, '0102-third')).join('\n'), /duplicate ADR 0102/)
+  assert.match(validateBundle(adrBundle(t, pair[0], '0102-other')).join('\n'), /duplicate ADR 0102/)
+})
+
+test('ADR indexes must agree with primary links, ignoring secondary status references', t => {
+  const root = adrBundle(t, '0001-first', '0002-second')
+  const table = '| [0001](./0001-first.md) | First | superseded by [0002](0002-second.md) |\n'
+  writeFileSync(join(root, 'adr/README.md'), concept + table + '- [ADR 0002](0002-second.md) — Second.\n')
+  assert.deepEqual(validateBundle(root), [])
+  writeFileSync(join(root, 'adr/README.md'), concept + table + '- [0002](0003-gone.md) — Stale.\n')
+  const errors = validateBundle(root).join('\n')
+  assert.match(errors, /missing.*0002-second/)
+  assert.match(errors, /0003-gone/)
+  assert.match(errors, /label.*0002.*0003/)
+})
+
+for (const file of ['README.md', 'index.md']) {
+  test(`duplicate primary ADR entries in ${file} fail`, t => {
+    const root = adrBundle(t, '0001-first')
+    writeFileSync(join(root, 'adr', file), concept + '- [First](0001-first.md) — Decision.\n'.repeat(2))
+    assert.match(validateBundle(root).join('\n'), /duplicate.*0001-first/)
+  })
+}
