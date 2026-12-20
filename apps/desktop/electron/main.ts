@@ -1146,12 +1146,38 @@ async function startDesktopApp(): Promise<void> {
         assertPeonSettingsRestored();
         const baseSettings = currentSettings ?? settingsOwner.read();
         const nextSettings = settingsWithPeonSelection(baseSettings, selection);
-        if (JSON.stringify(baseSettings.providers.peonSelection ?? null) !== JSON.stringify(nextSettings.providers.peonSelection ?? null)) {
-          await duringPeonAuthorityChange(() => revokePeonBeforePreferenceChange(context));
-        }
-        context.assertCurrent();
-        settingsOwner.write(nextSettings);
-        currentSettings = nextSettings;
+        await duringPeonAuthorityChange(async () => {
+          if (JSON.stringify(baseSettings.providers.peonSelection ?? null) !== JSON.stringify(nextSettings.providers.peonSelection ?? null)) {
+            await revokePeonBeforePreferenceChange(context);
+          }
+          context.assertCurrent();
+          settingsOwner.write(nextSettings);
+          currentSettings = nextSettings;
+
+          // The privacy route requires the sidecar's saved selection to agree
+          // with the already-tested applied selection. Push the durable
+          // snapshot before reporting success, including retries after a
+          // previous sync failed.
+          try {
+            const response = await sidecarSend(context.port, "settings/providers", {
+              method: "POST",
+              jsonBody: nextSettings.providers,
+              signal: context.signal,
+              timeoutMs: 15_000,
+            });
+            if (!response.ok) throw new Error(`settings push failed: ${response.status}`);
+            const status = await response.json() as ProviderApplyStatus;
+            if (status.lastApplyError) throw new Error(status.lastApplyError);
+            if (status.appliedRevision !== nextSettings.providers.revision || status.lastApplyError !== null) {
+              throw new Error("sidecar did not confirm the saved revision");
+            }
+          } catch (error) {
+            context.assertCurrent();
+            const detail = error instanceof Error ? error.message : "settings push failed";
+            throw new Error(`Peon selection saved locally; sidecar synchronization failed: ${detail}. Retry Save.`);
+          }
+          context.assertCurrent();
+        });
       });
     return runtime.runReady(async context => {
       const result = await peonTransaction.save(selection, () => persist(context));
