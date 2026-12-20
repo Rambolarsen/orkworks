@@ -21,6 +21,10 @@ include_collaboration_mode_instructions = false
 include_apps_instructions = false
 "#;
 const FEATURES: &str = r#"
+[skills]
+include_instructions = false
+[skills.bundled]
+enabled = false
 [tools.update_plan]
 enabled = false
 [tools.experimental_request_user_input]

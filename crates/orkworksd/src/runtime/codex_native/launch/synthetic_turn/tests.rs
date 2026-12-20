@@ -333,13 +333,19 @@ fn extra_messages_and_content_are_not_the_fixture() {
         .as_array_mut()
         .unwrap()
         .insert(1, json!({"type":"message","role":"user","content":[extra]}));
-    assert!(validate_body(&additional, "rules").is_err());
+    assert_eq!(
+        validate_body(&additional, "rules"),
+        Err("provider-input-count")
+    );
     let mut additional = body();
     additional["input"][0]["content"]
         .as_array_mut()
         .unwrap()
         .push(extra);
-    assert!(validate_body(&additional, "rules").is_err());
+    assert_eq!(
+        validate_body(&additional, "rules"),
+        Err("provider-input-developer")
+    );
 }
 
 #[tokio::test]
@@ -373,6 +379,16 @@ fn synthetic_turn_disables_subagents_without_deprecated_multi_agent_key() {
     assert!(cfg["features"].get("multi_agent").is_none());
     assert_eq!(cfg["agents"]["enabled"].as_bool(), Some(false));
     assert_eq!(cfg["features"]["multi_agent_v2"].as_bool(), Some(false));
+}
+
+#[test]
+fn synthetic_turn_omits_skill_instructions_and_bundled_skills() {
+    let cfg: toml::Value = toml::from_str(&settings(1234, "/fixture/models.json")).unwrap();
+    let skills = cfg.get("skills").expect("synthetic skill settings");
+    assert_eq!(skills["include_instructions"].as_bool(), Some(false));
+    assert_eq!(skills["bundled"]["enabled"].as_bool(), Some(false));
+    let startup: toml::Value = toml::from_str(&config(1234, Scope::Startup)).unwrap();
+    assert!(startup.get("skills").is_none());
 }
 
 #[test]
@@ -465,17 +481,45 @@ fn provider_accepts_only_role_appropriate_message_ids() {
         ),
         ("/input/1/id", Value::Null),
         ("/input/1/id", json!(123)),
-        ("/input/0/content/0/text", json!("changed")),
-        ("/input/1/role", json!("developer")),
     ] {
         let mut bad = request.clone();
         *bad.pointer_mut(path).unwrap() = value;
         assert_eq!(
             validate_body(&bad, "rules"),
-            Err("provider-input"),
+            Err("provider-input-id"),
             "{path}"
         );
     }
     request["input"][0]["extra"] = json!(true);
-    assert_eq!(validate_body(&request, "rules"), Err("provider-input"));
+    assert_eq!(
+        validate_body(&request, "rules"),
+        Err("provider-input-developer")
+    );
+}
+
+#[test]
+fn provider_distinguishes_input_failures_without_echoing_values() {
+    assert_eq!(
+        validate_body(&body(), ""),
+        Err("provider-instructions-empty")
+    );
+    for (path, value, reason) in [
+        ("/input", Value::Null, "provider-input-invalid"),
+        ("/input", json!([]), "provider-input-count"),
+        (
+            "/input/0/content/0/text",
+            json!("changed"),
+            "provider-input-developer",
+        ),
+        ("/input/1/role", json!("developer"), "provider-input-user"),
+        (
+            "/input/1/content/0/text",
+            json!("private"),
+            "provider-input-user",
+        ),
+    ] {
+        let mut request = body();
+        *request.pointer_mut(path).unwrap() = value;
+        assert_eq!(validate_body(&request, "rules"), Err(reason), "{path}");
+    }
 }
