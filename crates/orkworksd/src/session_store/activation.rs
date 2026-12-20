@@ -533,6 +533,23 @@ fn verify_lease_and_root(
     Ok(identity)
 }
 
+fn revalidate_lease_and_root(
+    lease: &WorkspaceLease,
+    identity: &WorkspaceIdentity,
+    workspace_root: &Path,
+    stage: &str,
+) -> std::result::Result<(), ActivationError> {
+    identity.revalidate().map_err(|err| {
+        ActivationError::LeaseMismatch(format!("workspace identity changed {stage}: {err}"))
+    })?;
+    lease
+        .validate_root_directory(workspace_root)
+        .map_err(|err| {
+            ActivationError::LeaseMismatch(format!("workspace lease changed {stage}: {err}"))
+        })?;
+    Ok(())
+}
+
 fn write_regular_file_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
     match probe_no_follow(path) {
         PathPresence::Absent => {}
@@ -688,6 +705,8 @@ fn remove_if_present_no_follow(path: &Path) -> io::Result<()> {
 }
 
 fn publish_marker_atomic<F>(
+    lease: &WorkspaceLease,
+    identity: &WorkspaceIdentity,
     workspace_root: &Path,
     marker: &FormatActivationMarker,
     mut on_boundary: F,
@@ -700,6 +719,7 @@ where
     let final_path = workspace_root.join(ACTIVATION_MARKER_FILE);
     write_regular_file_synced(&tmp_path, &marker_bytes)?;
     on_boundary(PublishBoundary::AfterMarkerTempBeforeRename)?;
+    revalidate_lease_and_root(lease, identity, workspace_root, "before marker rename")?;
     durable_file::replace(&tmp_path, &final_path)?;
     on_boundary(PublishBoundary::AfterMarkerRenameBeforeDirSync)?;
     durable_file::sync_directory(workspace_root)?;
@@ -852,6 +872,12 @@ pub(crate) fn inspect_workspace_storage_format(
     }
 
     let db_path = store_dir.join(FINAL_DATABASE_FILE);
+    if let Err(err) = ensure_single_link_regular_file(&db_path) {
+        return WorkspaceStorageInspection::BlockedNeedsMaintenance {
+            kind: MaintenanceBlockKind::DatabaseCorruptOrUnsupported,
+            reason: format!("session-store/v1.sqlite ownership check failed: {err}"),
+        };
+    }
     if let Err(reason) = precheck_schema_v3_sqlite_file(&db_path) {
         return WorkspaceStorageInspection::BlockedNeedsMaintenance {
             kind: MaintenanceBlockKind::DatabaseCorruptOrUnsupported,
@@ -943,6 +969,9 @@ where
     let staging_db = store_dir.join(STAGING_DATABASE_FILE);
     let manifest = stage_import_from_legacy(workspace_root, &staging_db, expected_workspace)?;
 
+    ensure_single_link_regular_file(&staging_db).map_err(|err| {
+        ActivationError::InvalidMarker(format!("staging database ownership check failed: {err}"))
+    })?;
     precheck_schema_v3_sqlite_file(&staging_db).map_err(ActivationError::InvalidMarker)?;
     let initial_generation = {
         let store = SchemaV3ParityStore::open_read_only(&staging_db, expected_workspace)?;
@@ -983,10 +1012,8 @@ where
 
     on_boundary(PublishBoundary::BeforePublishDatabase)?;
 
-    // Recheck legacy source and external-payload manifests and directory identity before publishing v1.sqlite.
-    identity.revalidate().map_err(|err| {
-        ActivationError::LeaseMismatch(format!("workspace identity changed before publish: {err}"))
-    })?;
+    // Recheck lease, directory identity, and legacy source/external-payload manifests before publishing v1.sqlite.
+    revalidate_lease_and_root(lease, &identity, workspace_root, "before publish")?;
     verify_inventories_clean(workspace_root, &manifest)?;
 
     let final_db = store_dir.join(FINAL_DATABASE_FILE);
@@ -995,12 +1022,8 @@ where
 
     on_boundary(PublishBoundary::AfterPublishDatabaseBeforeMarker)?;
 
-    // Revalidate workspace identity and both inventories again immediately before admitting format.json.
-    identity.revalidate().map_err(|err| {
-        ActivationError::LeaseMismatch(format!(
-            "workspace identity changed before marker publish: {err}"
-        ))
-    })?;
+    // Revalidate lease, workspace identity, and both inventories again immediately before admitting format.json.
+    revalidate_lease_and_root(lease, &identity, workspace_root, "before marker publish")?;
     verify_inventories_clean(workspace_root, &manifest)?;
 
     let marker = FormatActivationMarker {
@@ -1011,7 +1034,7 @@ where
         import_digest: manifest.import_digest,
         activated_at: activated_at.to_owned(),
     };
-    publish_marker_atomic(workspace_root, &marker, on_boundary)?;
+    publish_marker_atomic(lease, &identity, workspace_root, &marker, on_boundary)?;
 
     match inspect_workspace_storage_format(workspace_root, expected_workspace) {
         WorkspaceStorageInspection::Format2SqliteReady { marker: seen, .. } if seen == marker => {
@@ -1183,9 +1206,7 @@ pub(crate) fn complete_interrupted_activation(
         }
     };
 
-    identity.revalidate().map_err(|err| {
-        ActivationError::LeaseMismatch(format!("workspace identity changed before recovery: {err}"))
-    })?;
+    revalidate_lease_and_root(lease, &identity, workspace_root, "before recovery")?;
     let marker = FormatActivationMarker {
         format_version: FORMAT_VERSION_SQLITE,
         schema_version: ORDINARY_ORG_PARITY_SCHEMA_VERSION,
@@ -1194,7 +1215,7 @@ pub(crate) fn complete_interrupted_activation(
         import_digest: retained.manifest.import_digest,
         activated_at: activated_at.to_owned(),
     };
-    publish_marker_atomic(workspace_root, &marker, |_| Ok(()))?;
+    publish_marker_atomic(lease, &identity, workspace_root, &marker, |_| Ok(()))?;
 
     match inspect_workspace_storage_format(workspace_root, expected_workspace) {
         WorkspaceStorageInspection::Format2SqliteReady { marker: seen, .. } if seen == marker => {
@@ -1231,9 +1252,7 @@ pub(crate) fn discard_owned_staging(
         }
     }
 
-    identity.revalidate().map_err(|err| {
-        ActivationError::LeaseMismatch(format!("workspace identity changed before discard: {err}"))
-    })?;
+    revalidate_lease_and_root(lease, &identity, workspace_root, "before discard")?;
 
     remove_if_present_no_follow(&workspace_root.join(ACTIVATION_MARKER_TMP_FILE))?;
 
@@ -2417,5 +2436,76 @@ mod tests {
         lease_a
             .validate_root_directory(dir_a.path())
             .expect("lease for dir_a should validate once lock is singly linked again");
+    }
+
+    #[test]
+    fn startup_guard_rejects_hardlinked_final_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        populate_legacy_workspace(root);
+        let lease = WorkspaceLease::acquire(root).unwrap();
+        let _ = publish_staged_activation(&lease, root, WORKSPACE, ACTIVATED_AT).unwrap();
+
+        let db_path = root.join(SESSION_STORE_DIR).join(FINAL_DATABASE_FILE);
+        let alias = root.join("foreign-active-alias.sqlite");
+        std::fs::hard_link(&db_path, &alias).unwrap();
+
+        assert!(matches!(
+            inspect_workspace_storage_format(root, WORKSPACE),
+            WorkspaceStorageInspection::BlockedNeedsMaintenance {
+                kind: MaintenanceBlockKind::DatabaseCorruptOrUnsupported,
+                ..
+            }
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replaced_sidecar_lock_before_publish_or_marker_aborts_with_lease_mismatch() {
+        let replace_lock = |root: &Path| {
+            let lock_path = root.join(".sidecar.lock");
+            std::fs::remove_file(&lock_path).unwrap();
+            std::fs::write(&lock_path, b"").unwrap();
+        };
+
+        for (boundary, expect_final_db) in [
+            (PublishBoundary::BeforePublishDatabase, false),
+            (PublishBoundary::AfterPublishDatabaseBeforeMarker, true),
+            (PublishBoundary::AfterMarkerTempBeforeRename, true),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            populate_legacy_workspace(root);
+            let lease = WorkspaceLease::acquire(root).unwrap();
+            let root_owned = root.to_path_buf();
+
+            let err = publish_staged_activation_with_faults(
+                &lease,
+                root,
+                WORKSPACE,
+                ACTIVATED_AT,
+                move |b| {
+                    if b == boundary {
+                        replace_lock(&root_owned);
+                    }
+                    Ok(())
+                },
+            );
+            assert!(
+                matches!(err, Err(ActivationError::LeaseMismatch(_))),
+                "boundary={boundary:?}: expected LeaseMismatch after .sidecar.lock replacement, got {err:?}"
+            );
+            assert_eq!(
+                root.join(SESSION_STORE_DIR)
+                    .join(FINAL_DATABASE_FILE)
+                    .exists(),
+                expect_final_db,
+                "boundary={boundary:?}: unexpected v1.sqlite presence"
+            );
+            assert!(
+                !root.join(ACTIVATION_MARKER_FILE).exists(),
+                "boundary={boundary:?}: format.json must not be published after lock replacement"
+            );
+        }
     }
 }
