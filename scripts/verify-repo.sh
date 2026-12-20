@@ -166,15 +166,17 @@ detect_changed_surfaces() {
         run_docs=1
         run_desktop=1
         ;;
+      crates/orkworksd/tests/fixtures/parent-continuation/*| \
+      crates/orkworksd/tests/fixtures/parent-native-packet/*| \
+      docs/validation/*)
+        run_docs=1
+        run_rust=1
+        ;;
       crates/*)
         run_rust=1
         ;;
       apps/desktop/*)
         run_desktop=1
-        ;;
-      docs/validation/*)
-        run_docs=1
-        run_rust=1
         ;;
       docs/*|specs/*|skills/*|*.md)
         run_docs=1

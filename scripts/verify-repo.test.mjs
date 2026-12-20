@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, dirname, join } from 'node:path';
+import { delimiter, dirname, join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
@@ -229,42 +229,86 @@ test('--changed selects only matching surfaces in a git checkout', t => {
   assert.doesNotMatch(docsAndDesktop.stdout, /Rust build/);
 });
 
-test('--changed includes shared inputs from the hosted CI filters', t => {
-  const f = fixture(t);
-  const git = (...args) => spawnSync('git', ['-C', f.root, ...args], { encoding: 'utf8' });
-  assert.equal(git('init', '-q', '-b', 'main').status, 0);
-  assert.equal(git('add', '-A').status, 0);
-  assert.equal(git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'init').status, 0);
-
-  const check = (path, expected) => {
-    const target = join(f.root, path);
-    const original = existsSync(target) ? readFileSync(target) : null;
-    f.write(path, 'changed\n');
-    const result = f.result('--changed', '--dry-run');
-    if (original) f.write(path, original);
-    else rmSync(target);
-    assert.equal(result.status, 0, path + result.stderr);
-    const builds = ['Rust', 'Desktop', 'Docs'].filter(name => result.stdout.includes(name + ' build'));
-    assert.deepEqual(builds, expected, path);
-  };
-  check('apps/desktop/src/demo.ts', ['Desktop']);
-  check('crates/orkworksd/src/demo.rs', ['Rust']);
-
-  // Read the simple path lists directly so dry-run fixtures need no installed YAML package.
-  const ci = readFileSync(join(scripts, '../.github/ci-paths.yml'), 'utf8');
-  const shared = (surface, prefix) => {
-    const section = ci.split(new RegExp('^' + surface + ':\\s*$', 'm'))[1].split(/^\w/m)[0];
-    const paths = section.split('\n').filter(line => line.includes(prefix));
-    assert.ok(paths.length, surface + ' inputs under ' + prefix);
-    for (const line of paths) {
-      const [, pattern] = line.match(/^\s*- ['"]?([^'"\s]+)['"]?\s*$/);
-      const path = pattern.replaceAll('**', 'nested/input.json').replaceAll('*', 'Example');
-      check(path, prefix === 'docs/' ? ['Desktop', 'Docs'] : ['Rust', 'Desktop']);
+// Keep verifier fixtures independent of installed packages. Reject unfamiliar CI
+// syntax instead of silently losing coverage when the flat path lists change.
+function ciFilters() {
+  const filters = new Map();
+  let paths;
+  for (const line of readFileSync(join(scripts, '../.github/ci-paths.yml'), 'utf8').split(/\r?\n/)) {
+    if (/^\s*(#|$)/.test(line)) continue;
+    const header = /^(\w+):$/.exec(line);
+    if (header) {
+      assert.ok(!filters.has(header[1]), 'duplicate filter: ' + line);
+      paths = [];
+      filters.set(header[1], paths);
+      continue;
     }
-  };
-  shared('rust', 'apps/desktop/');
-  shared('desktop', 'crates/');
-  shared('desktop', 'docs/');
+    const entry = /^  - (['"])([\w./*-]+)\1$/.exec(line);
+    assert.ok(paths && entry, 'unsupported CI path entry: ' + line);
+    paths.push(entry[2]);
+  }
+  return filters;
+}
+
+test('shared CI filters are connected to workflow conditions', () => {
+  const filters = ciFilters();
+  for (const workflow of ['pr', 'main']) {
+    const yaml = readFileSync(join(scripts, '../.github/workflows/' + workflow + '-ci.yml'), 'utf8');
+    assert.match(yaml, /^ +filters: \.github\/ci-paths\.yml\s*$/m);
+    const routes = workflow === 'pr' ? filters.keys() : ['desktop', 'rust'];
+    for (const route of routes) {
+      assert.ok(filters.get(route)?.length, 'empty CI filter: ' + route);
+      assert.match(yaml, new RegExp('^ +' + route + '_changed: .*steps\\.filter\\.outputs\\.' + route + '\\b', 'm'));
+      assert.match(yaml, new RegExp('^ +if: .*needs\\.changes\\.outputs\\.' + route + "_changed == 'true'", 'm'));
+    }
+  }
+});
+
+test('--changed covers every CI input with a corresponding local build', t => {
+  const f = fixture(t);
+  // These jobs exercise platform or tooling checks outside the three local builds.
+  const hostedOnly = [
+    'windows_brain_candidate', 'windows_brain_lifecycle', 'windows_ownership',
+    'review_diagnostics', 'local_analysis', 'claude_harmless', 'native_session_app',
+    'packaged_privacy', 'sdk_controller_fixture', 'workspace_reporting',
+  ];
+  const local = { desktop: 'Desktop', rust: 'Rust', windows_docs: 'Docs', windows_inference: 'Rust' };
+  const filters = ciFilters();
+  assert.deepEqual([...filters.keys()].sort(), [...Object.keys(local), ...hostedOnly].sort(),
+    'classify each new CI filter by its local build or mark it hosted-only');
+
+  // Exercise each representative path separately so broader changes cannot mask omissions.
+  const inputs = new Set([...filters.values()].flat().map(pattern =>
+    pattern.replaceAll('**', 'nested/input.json').replaceAll('*', 'Example')));
+
+  // Feed one untracked path to the actual verifier without writing CI paths to disk.
+  f.write('bin/git', `#!/bin/sh
+case "$3" in
+  rev-parse) echo main ;;
+  diff) ;;
+  ls-files) cat "$2/input" ;;
+  *) exit 1 ;;
+esac
+`);
+  chmodSync(join(f.root, 'bin/git'), 0o755);
+  for (const path of inputs) {
+    const expected = new Set();
+    for (const [route, build] of Object.entries(local)) {
+      if (filters.get(route).some(pattern => posix.matchesGlob(path, pattern))) expected.add(build);
+    }
+    // Local directory defaults include dotfiles such as apps/desktop/.npmrc.
+    if (path.startsWith('apps/desktop/')) expected.add('Desktop');
+    if (path.startsWith('docs/')) expected.add('Docs');
+    if (path.startsWith('crates/')) expected.add('Rust');
+    if (path.startsWith('docs/validation/')) expected.add('Rust');
+    f.write('input', path + '\n');
+    const result = f.result('--changed', '--dry-run');
+    assert.equal(result.status, 0, path + result.stderr);
+    assert.doesNotMatch(result.stderr, /fallback/, path);
+    const builds = ['Rust', 'Desktop', 'Docs'].filter(name => result.stdout.includes(name + ' build'));
+    if (/^(apps\/desktop|crates|docs)\//.test(path)) assert.deepEqual(new Set(builds), expected, path);
+    else assert.deepEqual(builds, ['Rust', 'Desktop', 'Docs'], path);
+  }
 });
 
 test('--changed on detached HEAD falls back to all surfaces unless --base supplies the full diff', t => {
