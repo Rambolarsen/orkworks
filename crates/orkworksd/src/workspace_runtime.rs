@@ -223,6 +223,63 @@ fn require_identity_part<T>(value: Option<T>, message: &'static str) -> io::Resu
     value.ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, message))
 }
 
+/// Validates that `path` refers to a singly linked, regular, non-symlink/non-reparse file.
+pub(crate) fn ensure_single_link_regular_file(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::symlink_metadata(path)?;
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "path is not a regular non-symlink file",
+            ));
+        }
+        if meta.nlink() != 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "path has multiple hard links",
+            ));
+        }
+        Ok(())
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
+            FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+        let file = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        let info = windows_file_information(&file)?;
+        if info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY) != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "path is not an ordinary non-reparse file",
+            ));
+        }
+        if info.nNumberOfLinks != 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "path has multiple hard links",
+            ));
+        }
+        Ok(())
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = path;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "single-link file ownership validation is unsupported on this platform",
+        ))
+    }
+}
+
 /// Exclusive OS-level ownership of one workspace's metadata directory.
 ///
 /// The lock file is intentionally retained on disk. File existence is not the
@@ -230,17 +287,32 @@ fn require_identity_part<T>(value: Option<T>, message: &'static str) -> io::Resu
 /// crashed sidecar cannot leave a stale PID marker blocking the next owner.
 pub(crate) struct WorkspaceLease {
     file: File,
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(any(unix, windows))]
     cleanup_directory: Option<DirectoryIdentity>,
 }
 
 impl WorkspaceLease {
     /// Read-only, blocking validation of a captured directory against the exact
-    /// advisory-lock inode. A copied path alone is not lease identity.
+    /// workspace directory identity and advisory-lock inode. A copied path or
+    /// hardlinked lock alone is not lease identity.
     #[cfg(unix)]
     pub(crate) fn validate_directory(&self, directory: &File) -> io::Result<()> {
         use std::os::fd::AsRawFd;
         use std::os::unix::fs::MetadataExt;
+        let dir_meta = directory.metadata()?;
+        if !dir_meta.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "workspace directory handle is not a directory",
+            ));
+        }
+        let dir_identity = native_directory_identity(directory, &dir_meta)?;
+        if self.cleanup_directory != Some(dir_identity) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "workspace directory does not match captured lease",
+            ));
+        }
         let expected = self.file.metadata()?;
         let name = std::ffi::CString::new(".sidecar.lock").unwrap();
         let mut found = std::mem::MaybeUninit::<libc::stat>::uninit();
@@ -259,7 +331,11 @@ impl WorkspaceLease {
         }
         // SAFETY: successful fstatat initialized the complete stat structure.
         let found = unsafe { found.assume_init() };
-        if expected.dev() != found.st_dev as u64 || expected.ino() != found.st_ino as u64 {
+        if expected.nlink() != 1
+            || (found.st_nlink as u64) != 1
+            || expected.dev() != found.st_dev as u64
+            || expected.ino() != found.st_ino as u64
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "workspace directory does not match captured lease",
@@ -267,7 +343,29 @@ impl WorkspaceLease {
         }
         Ok(())
     }
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    /// Cross-platform validation that `root` matches the exact directory and
+    /// `.sidecar.lock` identity owned by this lease.
+    pub(crate) fn validate_root_directory(&self, root: &Path) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            let dir = File::open(root)?;
+            self.validate_directory(&dir)
+        }
+        #[cfg(windows)]
+        {
+            self.pin_cleanup_lock(root).map(|_| ())
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = root;
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "workspace lease validation is unsupported on this platform",
+            ))
+        }
+    }
+
+    #[cfg(windows)]
     fn pin_cleanup_lock(&self, root: &Path) -> io::Result<File> {
         use std::os::windows::fs::OpenOptionsExt;
         use windows_sys::Win32::Storage::FileSystem::{
@@ -312,7 +410,7 @@ impl WorkspaceLease {
 
     pub(crate) fn acquire(global_dir: &std::path::Path) -> io::Result<Self> {
         std::fs::create_dir_all(global_dir)?;
-        #[cfg(all(windows, target_arch = "x86_64"))]
+        #[cfg(any(unix, windows))]
         let captured = WorkspaceIdentity::resolve(global_dir).ok();
         let file = OpenOptions::new()
             .create(true)
@@ -333,7 +431,7 @@ impl WorkspaceLease {
         })?;
         Ok(Self {
             file,
-            #[cfg(all(windows, target_arch = "x86_64"))]
+            #[cfg(any(unix, windows))]
             cleanup_directory: captured
                 .filter(|directory| directory.revalidate().is_ok())
                 .map(|directory| directory.directory_identity),

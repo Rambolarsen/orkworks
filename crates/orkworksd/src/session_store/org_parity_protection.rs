@@ -441,7 +441,7 @@ pub(crate) fn classify_stage2_auto_delete(
     Ok(report)
 }
 
-fn precheck_gc_sqlite_file(store_path: &Path) -> std::result::Result<(), String> {
+pub(super) fn precheck_schema_v3_sqlite_file(store_path: &Path) -> std::result::Result<(), String> {
     let meta = std::fs::symlink_metadata(store_path)
         .map_err(|err| format!("schema-3 store unavailable: {err}"))?;
     if meta.file_type().is_symlink() || !meta.is_file() {
@@ -490,7 +490,7 @@ pub(crate) fn evaluate_workspace_gc_protection(
     store_path: &Path,
     workspace: &str,
 ) -> WorkspaceGcProtectionDecision {
-    if let Err(reason) = precheck_gc_sqlite_file(store_path) {
+    if let Err(reason) = precheck_schema_v3_sqlite_file(store_path) {
         return WorkspaceGcProtectionDecision::BlockedUnknown { reason };
     }
 

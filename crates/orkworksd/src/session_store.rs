@@ -16,6 +16,7 @@ pub(crate) use internal_inventory::{
 };
 #[allow(unused_imports)] // Internal API becomes a production path only at qualified cutover.
 pub(crate) use internal_mutations::InternalMutationResult;
+mod activation;
 mod assessment_sources;
 mod deletion_recovery;
 mod detail;

@@ -202,7 +202,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
-fn is_safe_relative_path(rel: &str) -> bool {
+pub(super) fn is_safe_relative_path(rel: &str) -> bool {
     if rel.is_empty()
         || rel.starts_with('/')
         || rel.contains('\\')
@@ -288,7 +288,9 @@ enum BoundedFileRead {
     TooLarge { byte_len: u64 },
 }
 
-fn hash_file_streaming_with_prefix(path: &Path) -> std::io::Result<(u64, String, Vec<u8>)> {
+pub(super) fn hash_file_streaming_with_prefix(
+    path: &Path,
+) -> std::io::Result<(u64, String, Vec<u8>)> {
     let meta = ensure_regular_non_symlink(path)?;
     let mut file = std::fs::File::open(path)?;
     let mut hasher = Sha256::new();
@@ -316,7 +318,7 @@ fn hash_file_streaming_with_prefix(path: &Path) -> std::io::Result<(u64, String,
     Ok((total, hex::encode(hasher.finalize()), prefix))
 }
 
-fn hash_regular_file_entry(
+pub(super) fn hash_regular_file_entry(
     base_dir: &Path,
     relative_path: &str,
 ) -> std::io::Result<InventoryFileEntry> {
@@ -367,7 +369,7 @@ fn read_bounded_file(
     ))
 }
 
-fn collect_sorted_dir_files(
+pub(super) fn collect_sorted_dir_files(
     root: &Path,
     subdir: &str,
     skip_excluded: bool,
@@ -439,7 +441,7 @@ fn collect_recursive(
     Ok(())
 }
 
-fn compute_staging_import_digest(
+pub(super) fn compute_staging_import_digest(
     workspace: &str,
     source_files: &[InventoryFileEntry],
     external_files: &[InventoryFileEntry],
