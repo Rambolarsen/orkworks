@@ -8,6 +8,8 @@ Capability research, validation results, and evidence fixtures.
 
 ## Documents
 
+- [Claude interactive inventory comparison](claude-interactive-inventory.md) — Test-only comparison with Peon and the resume identity gate.
+
 - [Matched session handover trial](matched-session-handover.md) — Offline diagnostic controls and a manual comparison of continuation and fresh conversations.
 
 - [Routine diagnostic retention producer qualification](routine-diagnostic-retention-qualification.md) — Source and isolated synthetic evidence that the shared reporter trace has no workspace-owned completed segment.

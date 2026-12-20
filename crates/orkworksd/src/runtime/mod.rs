@@ -1,4 +1,8 @@
 mod claude_background;
+#[cfg(test)]
+mod claude_comparison;
+#[cfg(test)]
+mod claude_inventory;
 pub(crate) mod codex_approval;
 pub(crate) mod codex_approval_application;
 // Dormant until installed stream/configuration and #789 producer gates qualify.
