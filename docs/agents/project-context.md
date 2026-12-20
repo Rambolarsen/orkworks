@@ -83,7 +83,7 @@ dependencies of the selected surfaces (`apps/desktop/` for `--rust`/`--desktop`,
 Node when `apps/desktop/` is checked, and whether Bash can execute `cargo` and
 Python 3 when Rust verification is selected. Pass `--prerequisites-only` (alone
 or combined with `--rust`, `--desktop`, `--docs`, or `--changed [--base <ref>]`)
-to run only those read-only prerequisite probes and exit after diagnostics
+to run these probes and the read-only skill check, then exit after diagnostics
 without installing dependencies or running builds or tests. Pass `--rust`,
 `--desktop`, `--docs`, or `--changed` (with optional `--base <ref>` for detached
 checkouts) to scope local runs (default: all surfaces). When `--changed` encounters
@@ -96,9 +96,14 @@ scope. Select the pinned Node version, then prepare the needed surfaces with
 Electron or another Node ABI (for example after `pnpm dev`), use the pinned
 host Node and run `pnpm --dir apps/desktop rebuild fs-ext` before verification.
 
-The prerequisite check reports failures before Rust/build/test work and does not
-install or rebuild dependencies. When any verification step fails, the script
-preserves the child's output, emits a final stderr summary line naming the
+Every verification scope checks generated repository skills
+with `node scripts/sync-repo-skills.mjs --check` before builds or tests. If the
+copies are missing or stale, run `node scripts/sync-repo-skills.mjs` from the
+repository root and retry. Preflight never repairs skills or dependencies.
+The verifier repeats the skill check at close-out to catch drift during the run.
+
+When any verification step fails, the script preserves the child's output,
+emits a final stderr summary line naming the
 failing step and its original exit status (`[verify] failed: <step> (exit <n>)`),
 and stops immediately with that exit status without running downstream steps.
 `--dry-run` lists the verification sequence
@@ -107,9 +112,7 @@ establish GUI or loopback-socket access: sandbox restrictions remain visible tes
 failures and require an authorized execution environment. Desktop verification
 runs `pnpm typecheck`, `pnpm test`, and `pnpm build` before `pnpm test:native`
 so the native ABI repair cleanup leaves `fs-ext` loadable in host Node for
-repeat runs and `cargo test`. Close-out steps also verify repo-skill sync
-(`node scripts/sync-repo-skills.mjs --check`) and run worktree checks locally
-(`--local-only`).
+repeat runs and `cargo test`. Close-out runs worktree checks locally (`--local-only`).
 
 Because `.nvmrc` pins Node by major (read by native Desktop/Rust CI and
 validated by Compose smoke via `--check-node`) and `rust-toolchain.toml`
