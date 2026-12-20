@@ -9,6 +9,8 @@ mod catalog_revocation;
 mod codex_catalog;
 mod codex_policy;
 mod codex_updates;
+#[cfg(all(test, unix))]
+mod verified_claude;
 #[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
 mod verified_codex;
 pub(crate) use catalog_revocation::{

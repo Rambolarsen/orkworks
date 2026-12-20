@@ -223,3 +223,4 @@ Decision records and their original rationale and consequences.
 
 - [Retain a release floor per verified Codex permission](0148-verified-codex-grants.md) — Mixed authority documents and rollback protection for #3467.
 - [Show the matched Codex permission in Settings](0149-codex-permission-display.md) — Purpose-specific update coverage for #3467.
+- [Qualify Claude Code releases independently of Codex](0150-verified-claude-code.md) — Apple silicon Homebrew release checks for #3717.

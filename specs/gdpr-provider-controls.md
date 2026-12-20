@@ -806,3 +806,28 @@ identity qualification, every live transport and actual provider destination).
 The first slice must qualify storage, recovery and lock order on both native
 platforms before enabling dependent routes. A full out-of-band profile
 rollback remains a documented custody limitation, not a solved guarantee.
+
+## Verified Claude Code updates on macOS
+
+Owner-approved design for [#3717](https://github.com/Rambolarsen/orkworks/issues/3717).
+[ADR 0150](../docs/adr/0150-verified-claude-code.md) covers native qualification.
+Runtime activation remains pending. Existing permissions stay exact unless
+the owner explicitly opts in during a new review.
+
+- Restrict eligibility to the built-in Apple silicon Homebrew launcher
+  `/opt/homebrew/bin/claude` directly linked to
+  `/opt/homebrew/Caskroom/claude-code/MAJOR.MINOR.PATCH/claude`.
+  Exclude overrides, wrappers, alternate channels and indirect paths.
+- Require the pinned Apple product and team, signed Anthropic manifest,
+  matching release, platform, name, size and digest. Reject ambiguous
+  evidence. Verify the private image before use. Never execute a candidate
+  to discover whether it is trustworthy.
+- Apply the Codex admission, publication and recovery invariants above with
+  a distinct Claude identity. Preserve all other route and scope inputs.
+  Record the highest admitted numeric release and digest per grant. Reject
+  rollbacks and same-version replacements. Never silently change policies.
+- Offer **Trust verified Claude Code updates** unchecked separately for Peon,
+  on-request Taskmaster and automatic Taskmaster. Show the matched policy
+  independently of the draft choice. Explain failed verification and direct
+  the user to review the affected purpose. Preserve denial, revocation and
+  exact review even if verified updates are unavailable.
