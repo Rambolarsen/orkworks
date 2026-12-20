@@ -8,6 +8,8 @@ Dated design records; these do not establish current product behavior.
 
 ## Documents
 
+- [Report incomplete session cleanup across restarts](2026-12-20-session-cleanup-status.md) — Proposed status and evidence requirements for #2173.
+
 - [Detect stale erasure checkpoints after local rollback](2026-12-19-erasure-checkpoint-freshness.md) — Proposed independent offline verification and failure cases for #2173.
 
 - [Continuation provenance for #742 report streams and #744 assignment evaluations](2026-12-16-continuation-provenance-contracts-design.md) — Proposed v2 #742 report stream keys, #744 result provenance, rotation superseding, predecessor fencing, v1 compatibility, and #745 descriptive continuationCount for #3532.
