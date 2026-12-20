@@ -55,7 +55,7 @@ pub(super) struct Policy {
     image: Option<VerifiedImage>,
     review: Option<ReviewIdentity>,
     observed: OnceLock<Observed>,
-    admitted: OnceLock<Observed>,
+    admitted_grant: OnceLock<Revision>,
 }
 
 impl Policy {
@@ -187,21 +187,29 @@ impl Policy {
         if observed.grant != expected {
             return Ok(None);
         }
-        let Some(attempt) =
-            store.prepare_codex(b, image.evidence().map_err(|_| Error::Conflict)?)?
-        else {
+        let candidate = image.evidence().map_err(|_| Error::Conflict)?;
+        if !spawn {
+            if let Some(grant) = self.admitted_grant.get() {
+                return store.with_codex_publication(b, *grant, candidate, operation);
+            }
+        }
+        let Some(attempt) = store.prepare_codex(b, candidate)? else {
             return Ok(None);
         };
         if spawn {
             let admitted = attempt.commit_observed(observed)?;
-            self.admitted
-                .set(admitted.observed())
-                .map_err(|_| Error::Conflict)?;
             self.current()?;
-            admitted.with_admission(operation)
+            admitted
+                .with_admission(|| {
+                    self.admitted_grant
+                        .set(admitted.observed().grant)
+                        .map_err(|_| Error::Conflict)?;
+                    Ok(operation())
+                })?
+                .transpose()
         } else {
-            let required = self.admitted.get().copied().unwrap_or(observed);
-            if attempt.observed() != required {
+            // Capture reservation has no admitted launch. Keep both revision checks.
+            if attempt.observed() != observed {
                 return Ok(None);
             }
             attempt.inspect(operation)

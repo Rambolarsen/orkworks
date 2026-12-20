@@ -138,6 +138,23 @@ impl Store {
         self.replace_grant(expected, binding, Some(candidate.update.clone()))
     }
 
+    /// A completed edit to another grant does not invalidate a running process.
+    /// Require the exact release admitted at launch, even after a floor advance.
+    pub(super) fn with_codex_publication<T>(
+        &self,
+        binding: &Binding,
+        admitted_grant: Revision,
+        candidate: &Candidate,
+        publish: impl FnOnce() -> T,
+    ) -> Result<Option<T>, Error> {
+        self.with_current(binding, |grant, _| {
+            (grant.revision == admitted_grant
+                && grant.update.as_ref() == Some(&candidate.update)
+                && candidate.fresh())
+            .then(publish)
+        })
+    }
+
     /// Read-only even when a newer release is eligible. An exact grant never
     /// supplies an attempt, even for an otherwise identical binding.
     pub(super) fn prepare_codex<'a>(

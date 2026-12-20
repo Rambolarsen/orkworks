@@ -352,3 +352,51 @@ fn verified_previews_distinguish_outages_from_changed_routes() {
     assert_eq!(preview(Err(Error::Unavailable)), ("unavailable", None));
     assert_eq!(preview(Err(Error::Conflict)), ("changed", None));
 }
+
+#[test]
+fn publication_tracks_the_admitted_grant_across_unrelated_edits() {
+    for purpose in [
+        Purpose::Peon,
+        Purpose::TaskmasterManual,
+        Purpose::TaskmasterBackground,
+    ] {
+        let (_home, store, other, _) = fixture();
+        let binding = route(purpose);
+        let old = release(3, 1);
+        let current = release(4, 2);
+        store.approve_codex(None, binding.clone(), &old).unwrap();
+        let attempt = store.prepare_codex(&binding, &current).unwrap().unwrap();
+        let before = attempt.observed();
+        let admission = attempt.commit_observed(before).unwrap();
+        let grant = admission.observed().grant;
+        assert_ne!(grant, before.grant);
+        assert_eq!(admission.with_admission(|| ()), Ok(Some(())));
+
+        let changed = store
+            .approve(store.inspect().unwrap().revision, other)
+            .unwrap();
+        assert_eq!(
+            admission.with_admission(|| panic!("stale launch")),
+            Ok(None::<()>)
+        );
+        let publish =
+            |candidate: &Candidate| store.with_codex_publication(&binding, grant, candidate, || 42);
+        assert_eq!(publish(&current), Ok(Some(42)));
+        assert_eq!(publish(&old), Ok(None));
+        assert_eq!(publish(&release(4, 3)), Ok(None));
+        let mut expired = release(4, 2);
+        expired.window.end = expired.window.start;
+        assert_eq!(publish(&expired), Ok(None));
+        assert_eq!(store.inspect().unwrap(), changed);
+
+        let replaced = store
+            .approve_codex(changed.revision, binding.clone(), &current)
+            .unwrap();
+        assert_eq!(publish(&current), Ok(None));
+        store.revoke_all(replaced.revision).unwrap();
+        assert_eq!(publish(&current), Ok(None));
+        let pending = Uuid::new_v4();
+        store.simulate_pending(pending).unwrap();
+        assert!(matches!(publish(&current), Err(Error::RecoveryRequired(id)) if id == pending));
+    }
+}
