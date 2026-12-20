@@ -312,7 +312,13 @@ The private previews report the [matched policy](../adr/0149-codex-permission-di
 for each authorized Codex use when requested. Settings keeps that saved
 policy separate from the unchecked choice in a new review.
 `privacy_authority/codex_policy.rs` can reuse a recent status for display
-only. At launch it verifies a private package, compares the document and
+only. Within one Taskmaster preview, matching manual and automatic routes
+can share a verified private Codex package. Each purpose still checks its
+own eligibility, binding and grant revision. Reuse requires current source
+and snapshot identities and fresh catalog evidence. The preview releases
+the package before returning and never advances trust.
+
+At launch the sidecar verifies a private package, compares the document and
 grant revisions and commits any release advance before spawning. Both
 launch and publication use the verified admission with the authority owner
 innermost. The exact admission paths below remain the default.
