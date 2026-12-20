@@ -40,7 +40,7 @@ deferred_executor = false
 "#;
 
 pub(super) fn settings(port: u16) -> String {
-    format!("{CONTEXT}{}{FEATURES}", config(port))
+    format!("{CONTEXT}{}{FEATURES}", config(port, Scope::Turn))
 }
 
 fn request(thread: &str) -> Value {
@@ -135,7 +135,7 @@ pub(super) fn receipt(dir: &Path, result: Result<()>, obs: &Observation) -> Resu
 
 fn packet(dir: &Path) -> Result<Vec<u8>> {
     let mut value: Value =
-        serde_json::from_slice(&expected_packet(dir)?).map_err(|_| "packet-shape")?;
+        serde_json::from_slice(&expected_packet(dir, Scope::Turn)?).map_err(|_| "packet-shape")?;
     value["candidate"] = json!("codex-0.173.0-macos-arm64-parent-synthetic-turn");
     value["scope"]["toolCatalog"] = json!([]);
     value["scope"]["providerRoute"] = json!("POST http://127.0.0.1:<ephemeral>/v1/responses");

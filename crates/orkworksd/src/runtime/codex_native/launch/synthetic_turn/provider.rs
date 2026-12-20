@@ -90,7 +90,7 @@ pub(super) async fn read_request(
 }
 
 pub(super) fn validate_body(body: &Value, instructions: &str) -> Result<()> {
-    if body["model"] != MODEL
+    if body["model"] != Scope::Turn.model()
         || body["stream"] != true
         || body["tools"] != json!([])
         || !body["previous_response_id"].is_null()
