@@ -1085,9 +1085,23 @@ pub(crate) fn reconcile_worktree_hooks(
         }
         Err(_) => return Ok(WorktreeHookReconciliation::empty()),
     };
-    if !is_installed_orkworks_integration(&parent_status) {
+    let handler = if is_installed_orkworks_integration(&parent_status) {
+        handler
+    } else if matches!(binding, IntegrationBinding::Claude)
+        && parent_status.registration == IntegrationRegistration::Drifted
+    {
+        // Never opt a parent into clear comparison by creating a worktree.
+        let previous = crate::harness::integrations::previous_claude_worktree_handler();
+        if !previous
+            .status(&parent_ctx)
+            .is_ok_and(|status| is_installed_orkworks_integration(&status))
+        {
+            return Ok(WorktreeHookReconciliation::empty());
+        }
+        previous
+    } else {
         return Ok(WorktreeHookReconciliation::empty());
-    }
+    };
 
     let target = match ValidatedWorkspaceTarget::new(managed_worktree, Path::new(relative_path)) {
         Ok(target) => target,
@@ -2909,6 +2923,42 @@ mod tests {
                 .unwrap();
         assert_eq!(provisioned.base_oid, ignored_oid.to_string());
         let wt_path = PathBuf::from(&provisioned.record.root);
+
+        let settings = ".claude/settings.local.json";
+        let parent = workspace.join(settings);
+        let current = fs::read(&parent).unwrap();
+        let mut previous: serde_json::Value = serde_json::from_slice(&current).unwrap();
+        previous["hooks"]
+            .as_object_mut()
+            .unwrap()
+            .remove("SessionEnd");
+        let propagate = || {
+            reconcile_worktree_hooks(
+                &workspace,
+                &wt_path,
+                &IntegrationBinding::Claude,
+                true,
+                parent_ctx.orkworks_root,
+                &assets,
+            )
+            .unwrap()
+        };
+        let mut incomplete = previous.clone();
+        incomplete["hooks"]
+            .as_object_mut()
+            .unwrap()
+            .remove("Notification");
+        fs::write(&parent, serde_json::to_vec(&incomplete).unwrap()).unwrap();
+        assert!(propagate().managed_hook_files.is_empty());
+        assert!(!wt_path.join(settings).exists());
+
+        fs::write(&parent, serde_json::to_vec(&previous).unwrap()).unwrap();
+        assert_eq!(propagate().managed_hook_files.len(), 1);
+        let inherited: serde_json::Value =
+            serde_json::from_slice(&fs::read(wt_path.join(settings)).unwrap()).unwrap();
+        assert_eq!(inherited["hooks"], previous["hooks"]);
+        fs::remove_file(wt_path.join(settings)).unwrap();
+        fs::write(&parent, current).unwrap();
         let reconciled = reconcile_worktree_hooks(
             &workspace,
             &wt_path,

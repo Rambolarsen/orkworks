@@ -31,7 +31,7 @@ pub(crate) enum ReporterPlatform {
 }
 
 impl ReporterPlatform {
-    pub(crate) fn current() -> Self {
+    pub(crate) const fn current() -> Self {
         if cfg!(windows) {
             Self::WindowsPowerShell
         } else {
@@ -52,6 +52,10 @@ pub(crate) struct ReporterInvocation {
     pub program: String,
     pub args: Vec<String>,
     pub shell_command: String,
+}
+
+pub(crate) fn previous_claude_worktree_handler() -> &'static dyn IntegrationHandler {
+    &claude::PRE_CLEAR_HANDLER
 }
 
 pub(crate) fn handler(binding: &IntegrationBinding) -> &'static dyn IntegrationHandler {
@@ -250,7 +254,7 @@ impl JsonHookHandler {
         reporter: &Path,
     ) -> Result<FragmentState, IntegrationError> {
         if self.contract.harness_id == "claude-code" {
-            claude::probe_for_workspace(document, reporter, ctx.workspace)
+            claude::probe_for_workspace(document, reporter, ctx.workspace, &self.contract)
         } else {
             (self.probe)(document, reporter)
         }
@@ -263,7 +267,7 @@ impl JsonHookHandler {
         reporter: &Path,
     ) -> Result<(), IntegrationError> {
         if self.contract.harness_id == "claude-code" {
-            claude::merge_for_workspace(document, reporter, ctx.workspace)
+            claude::merge_for_workspace(document, reporter, ctx.workspace, &self.contract)
         } else {
             (self.merge)(document, reporter)
         }
@@ -412,7 +416,8 @@ impl IntegrationHandler for JsonHookHandler {
             copilot::prompt_attention_probe(&document, &reporter)
         };
         probe.is_ok_and(|state| state == FragmentState::Installed)
-            && self.reporter_assets_current(ctx).unwrap_or(false)
+            // Only Notification's own reporter affects attention readiness.
+            && ctx.reporter_assets.is_current(ReporterPlatform::current().asset_name()).unwrap_or(false)
     }
 
     fn status(&self, ctx: &IntegrationContext<'_>) -> Result<IntegrationStatus, IntegrationError> {
@@ -1659,7 +1664,38 @@ function Invoke-RestMethod {
                 r#"{"sessionId":"copilot-native","source":["new"]}"#,
                 false,
             )]);
+        let ends = [
+            (
+                r#"{"hook_event_name":"SessionEnd","session_id":"claude-native","reason":"clear","cwd":"private"}"#,
+                true,
+            ),
+            (
+                r#"{"hook_event_name":"SessionEnd","session_id":"claude-native","reason":"resume"}"#,
+                false,
+            ),
+            (
+                r#"{"hook_event_name":"SessionEnd","session_id":"claude-native","reason":"clear","agent_id":null}"#,
+                false,
+            ),
+            (
+                r#"{"hook_event_name":"SessionStart","session_id":"claude-native","reason":"clear"}"#,
+                false,
+            ),
+        ];
+        let cases = cases.chain(ends.into_iter().map(|(payload, valid)| {
+            (
+                "orkworks:harness-integration:v2:claude-code",
+                "SessionEnd",
+                payload,
+                valid,
+            )
+        }));
         for (marker, event, payload, expected) in cases {
+            let script_path = if event == "SessionEnd" {
+                script_path.with_file_name("report-claude-clear-end.ps1")
+            } else {
+                script_path.clone()
+            };
             let mut child = Command::new("powershell.exe")
                 .args([
                     "-NoProfile",
@@ -1688,9 +1724,21 @@ function Invoke-RestMethod {
                 .unwrap();
             let output = child.wait_with_output().unwrap();
             assert!(output.status.success(), "{output:?}");
+            if event == "SessionEnd" && !expected {
+                assert!(!capture.exists(), "{payload}");
+                continue;
+            }
             let requests = std::fs::read_to_string(&capture).unwrap();
             assert_eq!(requests.lines().count(), 1, "{payload}");
             let body: serde_json::Value = serde_json::from_str(&requests).unwrap();
+            if event == "SessionEnd" {
+                assert_eq!(
+                    body,
+                    serde_json::json!({"source":"claude_clear_end","harnessSessionId":"claude-native","confidence":0.98,"promptHookGeneration":"test-generation"})
+                );
+                std::fs::remove_file(&capture).unwrap();
+                continue;
+            }
             assert!(body.get("harnessSessionId").is_some());
             assert_eq!(
                 body.get("sessionStartSource"),

@@ -757,14 +757,27 @@ impl ReporterAssetResolver {
         Ok(self.stable_dir.join(asset_name))
     }
 
+    // Ship the optional Claude comparison hook with the sidecar so existing
+    // installations retain byte-identical shared notification reporters.
+    fn source_bytes(&self, asset_name: &str) -> std::io::Result<Vec<u8>> {
+        match asset_name {
+            "report-claude-clear-end.sh" => {
+                Ok(include_bytes!("../../scripts/report-claude-clear-end.sh").to_vec())
+            }
+            "report-claude-clear-end.ps1" => {
+                Ok(include_bytes!("../../scripts/report-claude-clear-end.ps1").to_vec())
+            }
+            _ => fs::read(self.source_dir.join(asset_name)),
+        }
+    }
+
     /// Copies a code-owned reporter asset to the stable OrkWorks directory.
     ///
     /// Asset names must be a single safe file name; tool handlers cannot use
     /// this resolver to choose arbitrary source or destination paths.
     pub(crate) fn reconcile(&self, asset_name: &str) -> Result<PathBuf, IntegrationError> {
         self.stable_path(asset_name)?;
-        let source = self.source_dir.join(asset_name);
-        let bytes = fs::read(&source)?;
+        let bytes = self.source_bytes(asset_name)?;
         fs::create_dir_all(&self.stable_dir)?;
         let destination = self.stable_path(asset_name)?;
         if fs::read(&destination).ok().as_deref() != Some(bytes.as_slice()) {
@@ -788,9 +801,8 @@ impl ReporterAssetResolver {
 
     pub(crate) fn is_current(&self, asset_name: &str) -> Result<bool, IntegrationError> {
         self.stable_path(asset_name)?;
-        let source = self.source_dir.join(asset_name);
         let destination = self.stable_path(asset_name)?;
-        let source_bytes = fs::read(source)?;
+        let source_bytes = self.source_bytes(asset_name)?;
         Ok(fs::read(destination).ok().as_deref() == Some(source_bytes.as_slice()))
     }
 }

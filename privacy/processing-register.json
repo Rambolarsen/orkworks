@@ -197,8 +197,8 @@
     "hooks": {
       "purpose": "Link native activity",
       "people": "Operators and people referenced in workspace data",
-      "fields": "Session IDs, plan paths and transient report capability",
-      "trigger": "Supported hook reports",
+      "fields": "Session IDs, plan paths, transient report capability and launch generation. Claude clear observation retains only a monotonic receipt time in the live authority record",
+      "trigger": "Supported hook reports, including clear-only Claude SessionEnd after explicit installation or reconciliation",
       "route": "Temporary mailbox and local metadata endpoint",
       "access": "Device user and authorized local processes",
       "recipient": "local",
@@ -233,8 +233,8 @@
     "diagnostics": {
       "purpose": "Troubleshoot startup and runtime",
       "people": "Operators and people referenced in workspace data",
-      "fields": "Failure details, paths and bounded output",
-      "trigger": "Startup, errors and optional health sampling",
+      "fields": "Failure details, paths, bounded output and a fixed Claude clear pair debug message without identifiers",
+      "trigger": "Startup, errors, optional health sampling and debug-level comparison of Claude clear events",
       "route": "Process memory and console streams",
       "access": "Device user and authorized local processes",
       "recipient": "local",

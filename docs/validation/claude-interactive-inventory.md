@@ -135,8 +135,10 @@ sequence only for this build and setup.
 
 On 2026-12-20, a read-only inventory of the observed workspace showed a
 managed SessionStart registration and no SessionEnd registration. This
-matches the [Claude installer](https://github.com/Rambolarsen/orkworks/blob/main/crates/orkworksd/src/harness/integrations/claude.rs).
-Reinstalling that event set cannot supply an authenticated end.
+was the previous behavior of the [Claude installer](https://github.com/Rambolarsen/orkworks/blob/main/crates/orkworksd/src/harness/integrations/claude.rs).
+The source now offers a synchronous clear-only end hook on explicit
+installation or reconciliation. See the [comparison contract](../agents/harness-integration-contracts.md#claude-clear-comparison).
+The observed workspace was left unchanged.
 
 A synthetic SessionStart invocation with a fake HTTP transport reproduced
 the POSIX reporter forwarding a clear claim for a mismatched event name.
@@ -168,7 +170,7 @@ the first case while rejecting the second. Claude documents that
 A missing end receipt cannot establish that no clear occurred. Keep ordinary
 resume unchanged while evaluating independent evidence for these cases.
 
-**Activation remains blocked.** The experiment can disable resume after a
+**Automatic replacement remains blocked.** The experiment can disable resume after a
 crash even when no clear occurred. Before rollout, decide how to preserve
 ordinary resume, fence other metadata writers and cover repeated clears.
 Qualify typed reservation exclusion, prompt tuple clearing, managed hook
