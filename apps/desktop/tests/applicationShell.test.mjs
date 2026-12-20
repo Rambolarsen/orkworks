@@ -2360,8 +2360,16 @@ if (process.versions.electron) {
 
         await evaluate('fixture.setAttention("other", "working")');
         await waitFor('document.querySelector("[data-session-id=other]")?.dataset.attention === "working"');
+        await evaluate('document.querySelector("[data-shell-settings]").click()');
+        await waitFor('!!document.querySelector(".settings-nav")');
         await evaluate('fixture.setAttention("other", "needs_you")');
+        await waitFor('document.querySelector("[data-session-id=other]")?.textContent.includes("Needs you")');
+        await evaluate('fixture.sessionList = fixture.sessionList.map(s => s.id === "other" ? {...s, label: "Renamed session"} : s)');
+        await waitFor('document.querySelector("[data-session-id=other]")?.textContent.includes("Renamed session")');
+        assert.equal(await evaluate(`!!${toast}`), false, 'settings defers the toast');
+        await evaluate(`document.querySelector('[aria-label="Close settings"]').click()`);
         await waitFor(`${toast}?.textContent === "Open session"`);
+        assert.match(await evaluate(`${toast}.closest(".toast").textContent`), /Renamed session needs you/);
         await evaluate(`${toast}.click()`);
         await waitFor(selected('other'));
 
