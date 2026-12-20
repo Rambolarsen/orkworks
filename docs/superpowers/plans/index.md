@@ -4,6 +4,8 @@ Dated implementation plans; consult authoritative specs and issues for current s
 
 ## Documents
 
+- [Migrate live attention one harness at a time](2026-12-20-harness-attention.md) — Approved rollout and recovery for #3749.
+
 - [Check local restores before opening session data](2026-12-19-default-restore-admission.md) — Proposed admission checks for Forget and default archived expiry under #2173.
 
 - [Qualify persistent session erasure evidence](2026-12-15-session-erasure-custody.md) — Proposed fault tests and platform gates for #2173.
