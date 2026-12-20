@@ -680,6 +680,27 @@ async function peonFixture(t) {
   return { ...view, button };
 }
 
+test("Peon explains an invalid model reply and allows retry without re-verification", async (t) => {
+  const view = await peonFixture(t);
+  const retry = window.orkworks.testAndApplyPeonProvider;
+  window.orkworks.testAndApplyPeonProvider = async () => {
+    throw new Error("Error invoking remote method 'test-and-apply-peon-provider': Error: provider returned invalid Peon inference JSON");
+  };
+  view.button("Apply").props.onClick();
+  await view.settle();
+  assert.doesNotMatch(text(view.render()), /Provider verified|remote method|inference JSON/);
+  assert.ok(nodes(view.render()).some(node => node.props?.role === "alert" && /expected Peon format.*Try Apply again/.test(text(node))));
+  assert.equal(view.button("Save").props.disabled, true);
+  assert.ok(!view.button("Apply").props.disabled);
+
+  window.orkworks.testAndApplyPeonProvider = retry;
+  view.button("Apply").props.onClick();
+  await view.settle();
+  assert.match(text(view.render()), /Provider verified/);
+  assert.doesNotMatch(text(view.render()), /expected Peon format/);
+  assert.ok(!view.button("Save").props.disabled);
+});
+
 test("Peon feedback distinguishes Apply, Save failure, and an edited selection", async (t) => {
   const view = await peonFixture(t);
   assert.match(text(view.render()), /No staged configuration applied/);

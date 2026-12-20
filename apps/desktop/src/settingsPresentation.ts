@@ -74,9 +74,18 @@ export function boundRetentionDays(value: number | null): number {
   return value === null ? 0 : Math.max(0, Math.min(999, value));
 }
 
+export function peonApplyError(error: unknown): string {
+  if (!(error instanceof Error)) return "Peon Apply failed.";
+  // Electron may prefix the sidecar error with the IPC method name.
+  if (error.message.endsWith("provider returned invalid Peon inference JSON")) {
+    return "Settings unchanged. The model’s reply didn’t match the expected Peon format. Try Apply again or choose another model.";
+  }
+  return error.message;
+}
+
 /** Status text shown when no verification is running. */
 export function providerVerifyIdleLabel(state: { readonly verified: boolean; readonly failed: boolean }): string {
-  if (state.verified) return "Provider verified.";
+  if (state.verified) return state.failed ? "" : "Provider verified.";
   return state.failed ? "Provider not verified." : "Choose a provider to verify it.";
 }
 
