@@ -2001,9 +2001,22 @@ if (process.versions.electron) {
         await evaluate('document.querySelector(".session-info summary").click()');
         await waitFor('document.querySelector(".detail-badge")?.textContent.includes("inherited from another session")');
         assert.match(await evaluate('document.querySelector(".detail-badge").textContent'), /Capped · resets 3pm · inherited from another session/);
+        const continuation = 'nav.session-menu [data-continue-fresh-session]';
+        const promoted = 'nav.session-menu > [data-continue-fresh-session]:first-child';
+        assert.equal(await evaluate(`document.querySelectorAll('${continuation}').length`), 1);
+        assert.match(await evaluate(`document.querySelector('${promoted}')?.textContent`), /choose another coding tool/i);
+        await evaluate(`document.querySelector('${promoted}').click()`);
+        assert.equal(await evaluate('fixture.continuationSource'), 'coding');
+        assert.deepEqual(await evaluate('fixture.resumed'), []);
         await evaluate('fixture.setSessionState({attention:"capped",usageLimitResetHint:"resets 3pm"})');
         await waitFor('!document.querySelector(".detail-badge")?.textContent.includes("inherited")');
         assert.match(await evaluate('document.querySelector(".detail-badge").textContent'), /Capped · resets 3pm/);
+        assert.equal(await evaluate(`document.querySelector('${promoted}')?.disabled`), false);
+        await evaluate('fixture.setSessionState({attention:"capped",worktreeBinding:{root:"/tmp/bound"}})');
+        await waitFor(`document.querySelector('${continuation}:last-child')?.disabled`);
+        await evaluate('fixture.setSessionState({attention:"idle"})');
+        await waitFor(`document.querySelector('${continuation}:last-child')?.disabled === false`);
+        assert.doesNotMatch(await evaluate(`document.querySelector('${continuation}').textContent`), /choose another coding tool/i);
         assert.deepEqual(await evaluate('fixture.errors'), []);
         return;
       } else if (scenario === 'session-capacity-checking') {
@@ -8119,6 +8132,8 @@ if (process.versions.electron) {
                 resumeTick:0,
                 resumingIds:resumingSessionIds,
                 onSelect:id=>{fixture.selections++;if(${javascriptLiteral(scenario)}.endsWith('-main'))setInspector(null);setActiveSessionId(id)},
+                onContinueInFreshSession:${javascriptLiteral(scenario)}==='session-capacity-inherited'
+                  ? session => { fixture.continuationSource = session.id; } : undefined,
                 onResume:(id,strategy)=>fixture.resumed.push({id,strategy}),
                 onAction:()=>{},
                 onApplyDebugAttention:()=>{},
