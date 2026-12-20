@@ -22,6 +22,9 @@ REC_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{2,127}$")
 CLAIM_TASK_RE = re.compile(r"(?im)^[ \t]*task claim:\s*`?([A-Za-z0-9._/-]+)`?")
 CLAIM_ISSUE_RE = re.compile(r"(?im)^[ \t]*claiming\s+#\d+\b")
 CLAIM_BRANCH_RE = re.compile(r"(?i)\bon branch\s+`?([A-Za-z0-9._/-]+)`?")
+HANDOFF_RELEASE_RE = re.compile(
+    r"Handoff and release of ([A-Za-z0-9._/-]+) \(#issuecomment-([0-9]+)\)\.(?=\s|$)"
+)
 RELEASE_RE = re.compile(
     r"(?i)\b("
     r"releasing the linked task claim"
@@ -181,12 +184,22 @@ def extract_claims(comments: list[dict[str, Any]]) -> tuple[list[dict[str, Any]]
         body = comment.get("body") or ""
         if not isinstance(body, str) or not body.strip():
             continue
-        is_release = bool(active and RELEASE_RE.search(body))
-        if is_release:
+        handoff = HANDOFF_RELEASE_RE.match(body)
+        if active and (handoff or RELEASE_RE.search(body)):
             remaining: list[dict[str, Any]] = []
             matched_any = False
             for claim in active:
-                if _release_matches_claim(body, claim, len(active)):
+                if handoff:
+                    # Later sentences can cite other claims that remain active.
+                    matches = (
+                        handoff.group(1) == claim["branch"]
+                        and handoff.group(2) == str(claim["id"])
+                        and bool(claim["author"])
+                        and claim["author"] == (comment.get("user") or {}).get("login")
+                    )
+                else:
+                    matches = _release_matches_claim(body, claim, len(active))
+                if matches:
                     matched_any = True
                     released.append(
                         {

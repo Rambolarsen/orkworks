@@ -213,6 +213,14 @@ different checkout or an empty local worktree list does not establish that
 the logical task is available across hosts. The skill also defines checkout
 ownership and isolation.
 
+For a handoff without a terminal PR, the claimant can start an issue comment
+with `Handoff and release of <branch> (#issuecomment-<id>).` Use the exact
+branch and the numeric ID from the original claim URL. Describe the remaining
+work and any new owner after the period. The advisory helper matches that
+opening sentence against the claim and its GitHub author. Other claims
+mentioned in the explanation stay active. Coordinate overlapping work with
+its owner even when the helper reports no conflict.
+
 **Don't stack commits on branches you don't own.** This rule exists to prevent two writers on one branch: an agent silently adding commits to a branch another agent or person is actively working on causes lost work, confusing history, and clobbered checkouts. It is not a ban on landing legitimate changes — if the branch owner explicitly asks you to push to their branch (e.g. applying review fixes to their PR), do so. Absent that permission: if the primary checkout is on a branch someone else created, do not add commits to it — open a worktree on your own branch instead. If you find yourself on a foreign branch in a worktree, stop and create a new one.
 
 **Every change requires a branch + PR.** This includes docs-only changes (`docs/`, `specs/`, ADRs, `README.md`, `AGENTS.md`, `CLAUDE.md`, and other `*.md` outside `apps/`/`crates/`) and trivial code fixes under ~20 lines (typos, comment edits, single-line config tweaks). There are no direct-to-`main` pushes. Branch protection requires one approving review plus the required status checks for all PRs; GitHub blocks self-approval, and this repo has a single maintainer, so `enforce_admins` is disabled and the maintainer lands PRs via explicit admin override (`gh pr merge --admin`) — a deliberate, per-merge act, not a general exemption (policy decision, 2026-08-30). Required status checks still gate non-admin actors, and `main-ci.yml` re-validates affected product surfaces on `main` after merges, with full daily, manual and release validation. The code-review gate below still applies only to PRs touching code, not to docs-only PRs.
