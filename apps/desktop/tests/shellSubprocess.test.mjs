@@ -332,6 +332,9 @@ async function runPostQuitFixture(t, dir, pidFile, markers, options = {}) {
   const ready = existsSync(pidFile);
   // Fire even on setup failure so the watchdog cleans up the owned group.
   t.mock.timers.tick(timeout);
+  // Without a marker, sampling is skipped and the force fallback can already
+  // be queued on the test clock. Drain it before restoring real timers.
+  if (!ready) t.mock.timers.runAll();
   t.mock.timers.reset();
   const result = await pending;
   assert.ok(ready, 'post-quit fixture did not publish its descendant PID within 5s');
