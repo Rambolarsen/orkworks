@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { assertPagedSubprocess, trackPagedExit } from "./fixtures/pagedElectronLifecycle.mjs";
 
 if (process.versions.electron) {
   const { app, BrowserWindow, ipcMain } = await import("electron");
@@ -6,6 +7,7 @@ if (process.versions.electron) {
   app.disableHardwareAcceleration();
   const mode = process.env.ORKWORKS_SESSION_READ_MODE || "basic";
   const progress = stage => console.error("[shell-fixture]", JSON.stringify({ scenario: `paged-session-reads-${mode}`, stage }));
+  const exit = trackPagedExit(app, progress);
   progress("waiting for app ready");
   app.whenReady().then(async () => {
     if (mode === "fenced-ipc") {
@@ -77,7 +79,7 @@ if (process.versions.electron) {
         { source: "stream", live: ["b-reconnected"], generation: "9007199254740994" },
         { source: "stream", live: ["b-reconnected", "b-delta"] },
       ]);
-      app.exit(0);
+      exit(0);
       return;
     }
     progress("creating window");
@@ -92,10 +94,10 @@ if (process.versions.electron) {
       live: ["fallback-live"],
       history: ["closed"],
     });
-    app.exit(0);
+    exit(0);
   }).catch(error => {
     console.error(error);
-    app.exit(1);
+    exit(1);
   });
 } else {
   const { default: test } = await import("node:test");
@@ -108,7 +110,7 @@ if (process.versions.electron) {
   const { join } = await import("node:path");
   const { fileURLToPath } = await import("node:url");
   const { build } = await import("esbuild");
-  const { assertShellSubprocess, runShellSubprocess } = await import("./fixtures/shellSubprocess.mjs");
+  const { runShellSubprocess } = await import("./fixtures/shellSubprocess.mjs");
 
   const token = "fixture-renderer";
   const generation = "9007199254740993";
@@ -220,7 +222,7 @@ if (process.versions.electron) {
       delete env.ELECTRON_RUN_AS_NODE;
       const result = await runShellSubprocess(headless ? "xvfb-run" : electron,
         headless ? ["-a", electron, ...launch] : launch, { env, logDir: directory, timeout: 30_000 });
-      assertShellSubprocess(result);
+      assertPagedSubprocess(result);
       assert.deepEqual(upgrades[0], {
         url: "/workspace/updates?workspace=%2Ffixture&sessionReadProtocol=2",
         protocols: `orkworks.v1, orkworks.token.${token}`,
@@ -487,7 +489,7 @@ if (process.versions.electron) {
       delete env.ELECTRON_RUN_AS_NODE;
       const result = await runShellSubprocess(headless ? "xvfb-run" : electron,
         headless ? ["-a", electron, ...launch] : launch, { env, logDir: directory, timeout: 30_000 });
-      assertShellSubprocess(result);
+      assertPagedSubprocess(result);
 
       assert.equal(burstWritten, true, "Server A must write buffered trailing frames into socketA");
       assert.deepEqual(upgradesA, [{
