@@ -29,6 +29,21 @@ preflight refusals. A missing row after refresh proves nothing about remaining
 copies. A response alone cannot provide restart recovery or notify the user
 about background expiry.
 
+## Evidence available from private SQLite storage
+
+The internal `SessionStore::cleanup_status` read checks the workspace and
+opening epoch in the same snapshot as the first deletion job. A matching
+tombstone establishes pending work even when ordinary reads hide the session
+and all progress bits are set. A failed read, changed opening or invalid first
+job makes the status unavailable. The check reads no session document and
+cannot advance cleanup.
+
+An empty queue means only that no job was recorded in this snapshot. The
+journal can disappear with the database or roll back with a restore. This
+check cannot detect that rollback, establish historical completion or cover
+the default JSON backend. It has no startup, API or Desktop caller. The
+independent evidence and activation requirements below still apply.
+
 ## Proposed durable status
 
 Project the existing [proposed maintenance record](../../adr/0145-session-erasure-custody.md)

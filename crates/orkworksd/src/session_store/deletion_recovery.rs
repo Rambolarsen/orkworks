@@ -74,7 +74,46 @@ fn valid_identity(id: &str, created: &str) -> bool {
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
 }
+/// Workspace journal evidence only. No variant certifies erasure or permits retry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CleanupStatus {
+    NoRecordedJob,
+    Pending,
+    Unavailable,
+}
+
 impl Database {
+    pub(super) fn cleanup_status(&self, original: &OpeningIdentity) -> Result<CleanupStatus> {
+        let _budget = queries::ReadBudget::new(&self.conn);
+        let tx = self.conn.unchecked_transaction()?;
+        if self.opening_identity()? != *original {
+            return Err(StoreError::Conflict);
+        }
+        // A single bound job establishes pending work. Do not load a session
+        // document, enumerate the queue or infer completion from progress bits.
+        let first: Option<(String, String, u8, Option<i64>)> = tx
+            .query_row(
+                "SELECT j.id,j.created_at,j.progress,s.deleted FROM deletion_jobs j
+             LEFT JOIN sessions s ON s.id=j.id AND s.created_at=j.created_at
+             ORDER BY j.id LIMIT 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()?;
+        let status = match first {
+            None => CleanupStatus::NoRecordedJob,
+            Some((id, created, progress, Some(1)))
+                if valid_identity(&id, &created)
+                    && progress & !org_parity_protection::DELETE_PROGRESS_ALL_REQUIRED == 0 =>
+            {
+                CleanupStatus::Pending
+            }
+            _ => return Err(StoreError::Corrupt),
+        };
+        tx.commit()?;
+        Ok(status)
+    }
+
     /// Mark only Workflow completion, against the original scope and exact job.
     /// Read-modify-write preserves any same-job stage bits advanced meanwhile.
     pub(super) fn record_workflow_cleanup(&mut self, original: &SqlDeletionIdentity) -> Result<u8> {
@@ -262,6 +301,95 @@ mod tests {
     fn tombstone(db: &mut Database, id: &str) {
         db.insert(closed_document(id)).unwrap();
         db.begin_delete(id, CREATED, "0", "0").unwrap();
+    }
+
+    #[tokio::test]
+    async fn cleanup_status_survives_hidden_session_and_two_restarts_without_advancing() {
+        use super::CleanupStatus::*;
+        use org_parity_protection::{
+            DELETE_PROGRESS_ALL_REQUIRED, DELETE_PROGRESS_WORKTREE_SETTLED,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = SessionStore::initialize(dir.path().into(), "/workspace".into())
+            .await
+            .unwrap();
+        assert_eq!(store.cleanup_status().await, NoRecordedJob);
+        store.create(closed_document("pending")).await.unwrap();
+        store
+            .begin_delete("pending".into(), CREATED.into(), "1".into(), "0".into())
+            .await
+            .unwrap();
+        assert_eq!(store.cleanup_status().await, Pending);
+        store
+            .deletion_progress(
+                "pending".into(),
+                CREATED.into(),
+                DELETE_PROGRESS_WORKTREE_SETTLED,
+                false,
+            )
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            store.close().await.unwrap();
+            assert_eq!(store.cleanup_status().await, Unavailable);
+            store = SessionStore::open(dir.path().into(), "/workspace".into())
+                .await
+                .unwrap();
+            assert!(store.get("pending".into()).await.unwrap().is_none());
+            assert_eq!(store.cleanup_status().await, Pending);
+            let page = store.pending_deletions(None, 1).await.unwrap();
+            assert_eq!(page.jobs[0].progress, DELETE_PROGRESS_WORKTREE_SETTLED);
+        }
+        store
+            .deletion_progress(
+                "pending".into(),
+                CREATED.into(),
+                DELETE_PROGRESS_ALL_REQUIRED,
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(store.cleanup_status().await, Pending);
+        store
+            .deletion_progress(
+                "pending".into(),
+                CREATED.into(),
+                DELETE_PROGRESS_ALL_REQUIRED,
+                true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(store.cleanup_status().await, NoRecordedJob);
+        store.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn cleanup_status_rejects_unbound_jobs_and_changed_empty_store() {
+        use super::CleanupStatus::*;
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::initialize(dir.path().into(), "/workspace".into())
+            .await
+            .unwrap();
+        store.create(closed_document("pending")).await.unwrap();
+        store
+            .begin_delete("pending".into(), CREATED.into(), "1".into(), "0".into())
+            .await
+            .unwrap();
+        let conn = rusqlite::Connection::open(dir.path().join("session-store/v1.sqlite")).unwrap();
+        conn.execute("UPDATE deletion_jobs SET progress=128", [])
+            .unwrap();
+        assert_eq!(store.cleanup_status().await, Unavailable);
+        conn.execute_batch("UPDATE deletion_jobs SET progress=0; UPDATE sessions SET deleted=0;")
+            .unwrap();
+        assert_eq!(store.cleanup_status().await, Unavailable);
+        conn.execute_batch(
+            "DELETE FROM deletion_jobs; UPDATE store_header SET workspace='/other';",
+        )
+        .unwrap();
+        assert_eq!(store.cleanup_status().await, Unavailable);
+        conn.execute("UPDATE store_header SET workspace='/workspace',epoch='12345678-1234-4234-8234-123456789abc'", []).unwrap();
+        assert_eq!(store.cleanup_status().await, Unavailable);
+        store.close().await.unwrap();
     }
 
     #[test]

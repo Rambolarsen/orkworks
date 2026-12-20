@@ -27,7 +27,7 @@ mod org_parity_staging;
 mod queries;
 #[allow(unused_imports)] // Source-only recovery interface until qualified cutover.
 pub(crate) use deletion_recovery::{
-    DeletionCursor, DeletionPage, DeletionRecord, SqlDeletionIdentity,
+    CleanupStatus, DeletionCursor, DeletionPage, DeletionRecord, SqlDeletionIdentity,
 };
 #[allow(unused_imports)] // Detail projection becomes production path at qualified cutover.
 pub(crate) use detail::{
