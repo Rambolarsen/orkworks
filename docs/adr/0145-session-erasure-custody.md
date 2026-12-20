@@ -124,9 +124,13 @@ fall back to plaintext.
    the largest counter. No automatic fallback to the older slot.
 4. For each owner, first commit intent with the exact allowed preimage and
    postimage. After durable settlement, commit its acknowledgment using the
-   same slot protocol. On retry, an exact preimage allows the same action
-   after revalidation. A proven postimage with matching owner evidence
-   permits acknowledgment. Missing bytes alone prove nothing. Hold any
+   same slot protocol. An exact preimage may have been restored after the
+   effect. Require independent proof of non-execution for this exact intent
+   before retrying. Recheck authorization, protections and owner state under
+   exclusion. Consume the proof durably before dispatch. A crash after
+   consumption can require indefinite isolation even if no effect ran.
+   Never recreate the proof from restored files. A proven postimage with
+   matching owner evidence permits acknowledgment without replay. Hold any
    third state or changed protection. Preserve unrelated and mixed records.
    A transactional owner must commit a receipt in the same transaction as
    the effect, binding operation, generation, step and both state digests.

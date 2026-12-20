@@ -220,6 +220,35 @@ class PersistenceTests(unittest.TestCase):
             self.restart()
         self.assertEqual(self.os.effects, 0)
 
+    def assert_held_without_writes(self):
+        def snapshot():
+            return (self.os.head, self.os.undispatched, self.os.effects,
+                    {path.name: path.read_bytes() for path in self.root.iterdir()})
+
+        before = snapshot()
+        with patch("os.replace", side_effect=AssertionError("unexpected publication")):
+            for _ in range(2):
+                with self.assertRaises(Hold):
+                    self.restart()
+                with self.assertRaises(Hold):
+                    self.store.read("a")
+                self.assertEqual(snapshot(), before)
+
+    def test_restored_preimage_cannot_repeat_an_unacknowledged_effect(self):
+        for operation, options in (("forget", {}), ("forget", {"transactional": False}),
+                                   ("retire", {})):
+            with self.subTest(operation=operation, options=options):
+                self.fresh()
+                owner = self.root / "a"
+                before = owner.read_bytes()
+                self.os.stop = "effect.publish.after"
+                with self.assertRaises(Interrupted):
+                    getattr(self.store, operation)(**options)
+                self.assertEqual(self.os.effects, 1)
+                self.assertNotEqual(owner.read_bytes(), before)
+                owner.write_bytes(before)
+                self.assert_held_without_writes()
+
     def test_crash_matrix(self):
         for operation in ("forget", "retire"):
             self.fresh()
@@ -244,6 +273,10 @@ class PersistenceTests(unittest.TestCase):
                     self.os.stop = stage
                     with self.assertRaises(Interrupted):
                         getattr(self.store, operation)()
+                    if stage == "effect.dispatch.after":
+                        self.assertEqual(self.os.effects, effects)
+                        self.assert_held_without_writes()
+                        continue
                     self.restart()
                     self.restart()
                     self.store.admit("b", other)
@@ -329,18 +362,51 @@ class PersistenceTests(unittest.TestCase):
         self.check_clean()
         self.assertEqual(self.os.effects, 1)
 
-    def test_filesystem_full_during_replace_keeps_recovery_possible(self):
+    def test_missing_or_wrong_dispatch_evidence_holds_before_staging(self):
         self.os.stop = "intent.anchor.after"
         with self.assertRaises(Interrupted):
             self.store.forget()
-        with patch("os.replace", side_effect=OSError(errno.ENOSPC, "no space")):
+        for proof in (None, "other-intent"):
+            self.os.undispatched = proof
+            self.assert_held_without_writes()
+
+    def test_dispatch_proof_rechecked_after_staging(self):
+        original = self.os.event
+
+        def revoke(name):
+            original(name)
+            if name == "effect.publish.before":
+                self.os.undispatched = None
+
+        self.os.event = revoke
+        with self.assertRaises(Hold):
+            self.store.forget()
+        self.assertEqual(self.os.effects, 0)
+        self.assert_held_without_writes()
+
+    def test_disk_full_during_acknowledgment_retries_only_the_acknowledgment(self):
+        self.os.stop = "effect.publish.after"
+        with self.assertRaises(Interrupted):
+            self.store.forget()
+        with patch("os.replace", side_effect=OSError(errno.ENOSPC, "no space")) as replace:
             with self.assertRaises(Hold):
                 self.restart()
-        self.assertEqual(self.os.effects, 0)
+            replace.assert_called_once()
         self.restart()
         self.restart()
         self.check_clean()
         self.assertEqual(self.os.effects, 1)
+
+    def test_filesystem_full_at_owner_dispatch_does_not_rearm_intent(self):
+        self.os.stop = "intent.anchor.after"
+        with self.assertRaises(Interrupted):
+            self.store.forget()
+        with patch("os.replace", side_effect=OSError(errno.ENOSPC, "no space")) as replace:
+            with self.assertRaises(Hold):
+                self.restart()
+            replace.assert_called_once()
+        self.assertEqual(self.os.effects, 0)
+        self.assert_held_without_writes()
 
     def test_checkpoint_readback_failure_stops_effect(self):
         original = self.os.event
