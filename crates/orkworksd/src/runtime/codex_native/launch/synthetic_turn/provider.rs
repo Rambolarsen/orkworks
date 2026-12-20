@@ -90,12 +90,17 @@ pub(super) async fn read_request(
 }
 
 pub(super) fn validate_body(body: &Value, instructions: &str) -> Result<()> {
-    if body["model"] != Scope::Turn.model()
-        || body["stream"] != true
-        || body["tools"] != json!([])
-        || !body["previous_response_id"].is_null()
-    {
-        return Err("provider-settings");
+    if body["model"] != Scope::Turn.model() {
+        return Err("provider-model");
+    }
+    if body["stream"] != true {
+        return Err("provider-stream");
+    }
+    if body["tools"] != json!([]) {
+        return Err("provider-tools");
+    }
+    if !body["previous_response_id"].is_null() {
+        return Err("provider-previous-response");
     }
     let expected = json!([
         {"type":"message","role":"developer","content":[{"type":"input_text","text":instructions}]},

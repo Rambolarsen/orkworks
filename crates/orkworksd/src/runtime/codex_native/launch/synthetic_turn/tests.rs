@@ -54,28 +54,65 @@ fn body() -> Value {
 }
 
 #[test]
-fn synthetic_turn_pins_bundled_model_for_local_provider() {
-    let cfg: toml::Value = toml::from_str(&settings(1234)).unwrap();
-    assert_eq!(cfg["model"].as_str(), Some("gpt-5.5"));
+fn provider_uses_scripted_model_without_bundled_fallback() {
+    let home = tempfile::Builder::new()
+        .prefix("catalog 'quoted' ")
+        .tempdir()
+        .unwrap();
+    let cfg: toml::Value = toml::from_str(&prepare_settings(1234, home.path()).unwrap()).unwrap();
+    assert_eq!(cfg["model"].as_str(), Some("ork610-scripted"));
     assert_eq!(cfg["model_provider"].as_str(), Some("ork610-local"));
+    let path = home.path().join("models.json");
+    assert_eq!(cfg["model_catalog_json"].as_str(), path.to_str());
+    let bytes = fs::read(&path).unwrap();
+    assert_eq!(bytes, catalog());
+    let data: Value = serde_json::from_slice(&bytes).unwrap();
+    let [model] = data["models"].as_array().unwrap().as_slice() else {
+        panic!("expected one scripted model");
+    };
+    assert_eq!(model["slug"], "ork610-scripted");
+    assert_eq!(model["model_messages"]["instructions_template"], "");
+    assert_eq!(model["shell_type"], "disabled");
+    assert_eq!(model["tool_mode"], "direct");
+    assert_eq!(model.get("apply_patch_tool_type"), Some(&Value::Null));
+    assert_eq!(model["experimental_supported_tools"], json!([]));
+    assert_eq!(model["use_responses_lite"], false);
+    assert!(prepare_settings(1234, home.path()).is_err());
+    assert!(!config(1234, Scope::Startup).contains("model_catalog_json"));
 
     let mut request = body();
-    request["model"] = json!("gpt-5.5");
+    request["model"] = json!("ork610-scripted");
     assert!(validate_body(&request, "rules").is_ok());
-    request["model"] = json!("gpt-5.4-mini");
-    assert!(validate_body(&request, "rules").is_err());
+    request["model"] = json!("gpt-5.5");
+    assert_eq!(validate_body(&request, "rules"), Err("provider-model"));
 }
 
 #[test]
-fn provider_requires_exact_instructions_prompt_and_empty_catalog() {
+fn provider_reports_only_fixed_setting_failures() {
+    for (key, value, reason) in [
+        ("model", json!("untrusted"), "provider-model"),
+        ("stream", json!(false), "provider-stream"),
+        ("tools", json!([{"name":"untrusted"}]), "provider-tools"),
+        ("tools", Value::Null, "provider-tools"),
+        (
+            "previous_response_id",
+            json!("untrusted"),
+            "provider-previous-response",
+        ),
+    ] {
+        let mut request = body();
+        request[key] = value;
+        assert_eq!(validate_body(&request, "rules"), Err(reason));
+    }
+}
+
+#[test]
+fn provider_requires_exact_instructions_and_prompt() {
     assert!(validate_body(&body(), "rules").is_ok());
     for (path, value) in [
-        ("/model", json!("other")),
-        ("/stream", json!(false)),
         ("/input/0/content/0/text", json!("prefix rules")),
         ("/input/1/content/0/text", json!("other")),
         ("/input/0/role", json!("user")),
-        ("/tools", json!([{"name":"shell"}])),
     ] {
         let mut bad = body();
         *bad.pointer_mut(path).unwrap() = value;
@@ -286,7 +323,7 @@ async fn cannot_claim_answer_before_provider_write() {
 
 #[test]
 fn synthetic_turn_disables_subagents_without_deprecated_multi_agent_key() {
-    let cfg: toml::Value = toml::from_str(&settings(1234)).unwrap();
+    let cfg: toml::Value = toml::from_str(&settings(1234, "/fixture/models.json")).unwrap();
 
     assert!(cfg["features"].get("multi_agent").is_none());
     assert_eq!(cfg["agents"]["enabled"].as_bool(), Some(false));
@@ -295,7 +332,7 @@ fn synthetic_turn_disables_subagents_without_deprecated_multi_agent_key() {
 
 #[test]
 fn context_switches_are_top_level_and_only_affect_the_turn() {
-    let cfg: toml::Value = toml::from_str(&settings(1234)).unwrap();
+    let cfg: toml::Value = toml::from_str(&settings(1234, "/fixture/models.json")).unwrap();
     for key in [
         "include_environment_context",
         "include_permissions_instructions",

@@ -478,8 +478,31 @@ With [synthetic metadata](https://github.com/openai/codex/blob/fcff6f6317b59220f
 it can send a [thread warning without a turn ID](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/app-server/src/bespoke_event_handling.rs#L297-L305).
 That would explain the rejection, but the cause remains unconfirmed.
 
-The synthetic turn pins the bundled `gpt-5.5` label for configuration,
+That batch used the bundled `gpt-5.5` label for configuration,
 thread startup, packet review and the scripted loopback provider. The
 startup-only fixture retains `gpt-5.4-mini`. Neither fixture uses a hosted
 model. Correlation checks and the empty tool catalog requirement still
 apply. Native execution requires fresh approval of the exact packet.
+
+### Scripted model catalog and provider checks — 2026-12-20
+
+The batch with the bundled label validated startup and reached the scripted
+provider once. It stopped at `provider-settings` without a reply or child
+launch request. Cleanup succeeded. The receipt cannot distinguish which
+setting failed. The [bundled catalog](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/models-manager/models.json)
+advertises patch support for that label. The [tool registry](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/core/src/tools/spec_plan.rs#L1388-L1391)
+can add a patch handler even though the [removed feature flag](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/features/src/lib.rs#L1544-L1549)
+was set to false.
+
+For synthetic turns only, the fixture supplies one `ork610-scripted` entry
+through the [static catalog](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/model-provider/src/provider.rs#L725-L736).
+Its [empty instruction template](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/prompts/src/model_instructions.rs#L1-L16)
+avoids adding a model prompt. The packet binds the exact catalog bytes
+and the configuration template. The runner creates the catalog in the
+private Codex home before launch and removes it with the disposable root.
+
+The first failed check yields `provider-model`, `provider-stream`,
+`provider-tools` or `provider-previous-response`, in that order. The
+provider still requires an explicit empty tool list, no previous response
+state and the exact two input messages. Receipts omit request values.
+Only a separately approved native run can establish what Codex sends.
