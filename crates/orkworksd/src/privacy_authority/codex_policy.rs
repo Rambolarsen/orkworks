@@ -6,7 +6,7 @@ use super::{codex_updates::Observed, Binding, Error, Revision, Snapshot, Store};
 use crate::{harness::definition::DefinitionOrigin, AppState};
 use std::{
     path::{Path, PathBuf},
-    sync::OnceLock,
+    sync::{Arc, OnceLock},
 };
 #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 enum VerifiedImage {}
@@ -50,15 +50,29 @@ pub(super) fn stock(s: &crate::harness::store::HarnessSnapshot) -> bool {
         && !s.stored_patches.contains_key("codex")
 }
 
+#[cfg(all(test, target_os = "macos", target_arch = "aarch64"))]
+thread_local! {
+    pub(super) static PACKAGE_LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 #[derive(Default)]
 pub(super) struct Policy {
-    image: Option<VerifiedImage>,
+    image: Option<Arc<VerifiedImage>>,
     review: Option<ReviewIdentity>,
     observed: OnceLock<Observed>,
     admitted_grant: OnceLock<Revision>,
 }
 
 impl Policy {
+    // Only the immutable package is common to matching preview routes.
+    // Observation, admission and reviewed identity belong to one purpose.
+    pub(super) fn for_preview(&self) -> Self {
+        Self {
+            image: self.image.clone(),
+            ..Self::default()
+        }
+    }
+
     pub(super) fn park_review(&mut self) {
         self.review = self.image.take().map(|i| i.review_identity());
     }
@@ -86,6 +100,8 @@ impl Policy {
         {
             // The synchronous admission owners run on blocking workers. Isolate
             // the async network/probe driver from an ambient Tokio runtime.
+            #[cfg(test)]
+            PACKAGE_LOADS.with(|count| count.set(count.get() + 1));
             let image = std::thread::scope(|scope| {
                 scope
                     .spawn(|| {
@@ -116,13 +132,13 @@ impl Policy {
             {
                 return Err(Error::Conflict);
             }
-            self.image = Some(image);
+            self.image = Some(Arc::new(image));
             Ok(())
         }
     }
 
     pub(super) fn executable(&self) -> Option<PathBuf> {
-        self.image.as_ref().map(VerifiedImage::executable)
+        self.image.as_deref().map(VerifiedImage::executable)
     }
     pub(super) fn current(&self) -> Result<(), Error> {
         if let Some(image) = &self.image {
