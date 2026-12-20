@@ -258,7 +258,7 @@ test('--changed includes shared inputs from the hosted CI filters', t => {
     assert.ok(paths.length, surface + ' inputs under ' + prefix);
     for (const line of paths) {
       const [, pattern] = line.match(/^\s*- ['"]?([^'"\s]+)['"]?\s*$/);
-      const path = pattern.replace('**', 'nested/input.json').replace('*', 'Example');
+      const path = pattern.replaceAll('**', 'nested/input.json').replaceAll('*', 'Example');
       check(path, prefix === 'docs/' ? ['Desktop', 'Docs'] : ['Rust', 'Desktop']);
     }
   };
