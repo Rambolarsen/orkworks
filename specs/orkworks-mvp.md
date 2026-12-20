@@ -506,6 +506,28 @@ desktop-authorized `POST /sessions/:id/attention-override` route
   a no-op if the session is already automatic.
 - Dead, ending, or remembered sessions reject status overrides (`409 Conflict`).
 
+### Dismiss a Peon alert
+
+Proposed in [#3733](https://github.com/Rambolarsen/orkworks/issues/3733).
+The Sessions list offers **Dismiss** beside a live **Needs you** alert
+attributed to Peon. The action is keyboard accessible and leaves the selected
+session and terminal input unchanged. It never answers a question, approves a
+request, changes a manual override or silences future observations.
+
+The desktop sends one authorized `dismiss_peon` action to the existing
+attention-override route with the workspace identity, session ID and displayed
+`attentionUpdatedAt`. The sidecar checks the active workspace, live session,
+Peon source, waiting status and exact attention timestamp in both the live and
+stored state before committing. A changed alert or protected wait returns
+`409 Conflict` without mutation. Missing or invalid identity data disables
+dismissal. The desktop refreshes on conflict and never retries against a newer
+alert. Older sidecars reject the unknown action without a fallback override.
+
+Success clears only the wait and its prompt fields, leaving observation
+automatic and preserving activity timestamps and descriptive metadata.
+Native approval and question prompts, user overrides, capacity alerts and
+ended or remembered sessions are ineligible.
+
 ### Proposed external Agent Host observation
 
 [#2495](https://github.com/Rambolarsen/orkworks/issues/2495) proposes a
