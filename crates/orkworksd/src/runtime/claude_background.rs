@@ -19,7 +19,7 @@ impl ClaudeBackground {
     // existing bounded raw scan buffer only for the row spanning the read.
     pub(crate) fn observe_chunk(&mut self, previous: &str, raw: &str, now: Instant) {
         let tail = previous.rsplit(['\r', '\n']).next().unwrap_or_default();
-        if tail.is_empty() || tail.len() > 1024 || raw.starts_with(['\r', '\n']) {
+        if tail.is_empty() || tail.len() > 1024 {
             self.observe(&crate::peon::strip_ansi_for_redraws(raw), now);
             return;
         }
@@ -30,8 +30,14 @@ impl ClaudeBackground {
             end += row.len();
             // A cursor-only redraw may terminate an old row but cannot
             // supply new evidence for a job count or completion.
-            if end - row.len() + row.trim_end().len() > prefix.len() {
-                self.observe_row(row.trim(), row.ends_with(['\r', '\n']), now);
+            let complete = row.ends_with(['\r', '\n']);
+            let new_text = end - row.len() + row.trim_end().len() > prefix.len();
+            let newly_cleared = complete
+                && end > prefix.len()
+                && row.trim().starts_with("⏵⏵ ")
+                && footer_count(row.trim()).is_none();
+            if new_text || newly_cleared {
+                self.observe_row(row.trim(), complete, now);
             }
         }
     }
@@ -149,6 +155,19 @@ mod tests {
         assert!(work.active(now));
         work.observe("⏺Agent \"Review failed tests\" completed", now);
         assert!(!work.active(now));
+    }
+
+    #[test]
+    fn split_terminator_can_clear_but_not_refresh_a_footer() {
+        let now = Instant::now();
+        for end in ["\r", "\x1b[1G"] {
+            let mut work = ClaudeBackground::default();
+            work.observe("1 shell · ↓ to manage", now);
+            work.observe_chunk("⏵⏵ auto mode on", end, now);
+            assert!(!work.active(now));
+            work.observe_chunk("⏵⏵ auto mode on · 1 shell · ↓ to manage", end, now);
+            assert!(!work.active(now));
+        }
     }
 
     #[test]
