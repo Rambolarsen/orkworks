@@ -2,7 +2,7 @@
 //! This module is absent from production and does not run in the default suite.
 use super::{
     parent_startup_transport::{
-        InitializeStep, OwnedParentStartupTransport, StartupStep, INITIALIZE_TIMEOUT,
+        InitializeStep, OwnedParentStartupTransport, Scope, StartupStep, INITIALIZE_TIMEOUT,
         STARTUP_TIMEOUT,
     },
     process_group_exists, NativeError, OwnedProcess,
@@ -339,12 +339,15 @@ fn native_startup_reason(error: NativeError) -> &'static str {
 
 async fn run_startup_transport<'a>(
     mut transport: OwnedParentStartupTransport<'a>,
+    scope: Scope,
     codex_home: &str,
     transaction: CodexParentStartup,
     observation: &mut Observation,
 ) -> Result<(OwnedParentStartupTransport<'a>, String)> {
     let start = tokio::time::Instant::now();
-    let result = transport.initialize_for_qualification(codex_home).await;
+    let result = transport
+        .initialize_for_qualification(codex_home, scope)
+        .await;
     observation.initialization = Some((start.elapsed(), transport.initialize_step()));
     result.map_err(native_initialize_reason)?;
     let mut step = StartupStep::Started;
@@ -383,12 +386,6 @@ fn write_receipt(dir: &Path, result: Result<()>, obs: &Observation) -> Result<&'
     }));
     create_new(&dir.join("receipt.json"), &receipt)?;
     Ok(outcome)
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Scope {
-    Startup,
-    Turn,
 }
 
 impl Scope {
@@ -454,6 +451,7 @@ async fn live_once(
             OwnedParentStartupTransport::take(&mut owner).map_err(|_| "native-pipes")?;
         run_startup_transport(
             transport,
+            scope,
             codex.to_str().ok_or("private-root")?,
             transaction,
             observation,
@@ -698,9 +696,15 @@ async fn scripted_parent_receipt_distinguishes_startup_failures() {
         let transport = OwnedParentStartupTransport::take(&mut owner).unwrap();
         let transaction = crate::taskmaster::codex_parent_startup_test_fixture(7);
         let mut obs = Observation::default();
-        let result = run_startup_transport(transport, "/fixture/home", transaction, &mut obs)
-            .await
-            .map(drop);
+        let result = run_startup_transport(
+            transport,
+            Scope::Startup,
+            "/fixture/home",
+            transaction,
+            &mut obs,
+        )
+        .await
+        .map(drop);
         owner.shutdown().await;
         assert_eq!(result.err(), reason, "{mode}");
         obs.roots_removed = true;
@@ -761,9 +765,15 @@ async fn native_parent_initialize_failure_records_fixed_discriminant_receipt() {
             roots_removed: true,
             ..Default::default()
         };
-        let result = run_startup_transport(transport, "/fixture/home", transaction, &mut obs)
-            .await
-            .map(drop);
+        let result = run_startup_transport(
+            transport,
+            Scope::Startup,
+            "/fixture/home",
+            transaction,
+            &mut obs,
+        )
+        .await
+        .map(drop);
         owner.shutdown().await;
         let outcome = write_receipt(dir.path(), result, &obs).unwrap();
         assert_eq!(outcome, "stopped-unverified", "{mode}");
@@ -834,9 +844,15 @@ async fn native_parent_initialize_unavailable_records_fixed_discriminant_receipt
         roots_removed: true,
         ..Default::default()
     };
-    let result = run_startup_transport(transport, "/fixture/home", transaction, &mut obs)
-        .await
-        .map(drop);
+    let result = run_startup_transport(
+        transport,
+        Scope::Startup,
+        "/fixture/home",
+        transaction,
+        &mut obs,
+    )
+    .await
+    .map(drop);
     owner.shutdown().await;
     let outcome = write_receipt(dir.path(), result, &obs).unwrap();
     assert_eq!(outcome, "stopped-unverified");

@@ -1,6 +1,6 @@
 use super::{
     parent_startup_transport::{
-        InitializeStep, OwnedParentStartupTransport, StartupStep, INITIALIZE_TIMEOUT,
+        InitializeStep, OwnedParentStartupTransport, Scope, StartupStep, INITIALIZE_TIMEOUT,
         STARTUP_TIMEOUT,
     },
     NativeError, OwnedProcess,
@@ -16,9 +16,13 @@ if mode=='init' or mode.startswith('init-'):
     initialize=json.loads(sys.stdin.readline())
     assert initialize['id']==1 and initialize['method']=='initialize'
     assert initialize['params']['clientInfo']['name']=='codex_app_server_daemon'
+    excluded=['remoteControl/status/changed']
+    if mode=='init-turn':
+        excluded.append('account/rateLimits/updated')
+        mode='init'
     assert initialize['params']['capabilities']=={
         'experimentalApi':False,
-        'optOutNotificationMethods':['remoteControl/status/changed']
+        'optOutNotificationMethods':excluded
     }
     if mode=='init-delayed':
         import time
@@ -151,7 +155,7 @@ async fn parent_startup_owned_pipe_initialization_is_fixed_and_uses_same_pipes()
     let mut owner = peer("init-delayed");
     let mut transport = OwnedParentStartupTransport::take(&mut owner).unwrap();
     transport
-        .initialize_for_qualification("/fixture/home")
+        .initialize_for_qualification("/fixture/home", Scope::Startup)
         .await
         .unwrap();
     assert_eq!(transport.initialize_step(), InitializeStep::InitializedSent);
@@ -182,14 +186,14 @@ async fn parent_startup_owned_pipe_rejects_invalid_or_repeated_initialization() 
         let mut transport = OwnedParentStartupTransport::take(&mut owner).unwrap();
         assert_eq!(
             transport
-                .initialize_for_qualification("/fixture/home")
+                .initialize_for_qualification("/fixture/home", Scope::Startup)
                 .await,
             Err(NativeError::Shape),
             "{mode}"
         );
         assert_eq!(
             transport
-                .initialize_for_qualification("/fixture/home")
+                .initialize_for_qualification("/fixture/home", Scope::Startup)
                 .await,
             Err(NativeError::Shape),
             "{mode} repeated"
@@ -206,12 +210,12 @@ async fn parent_startup_owned_pipe_rejects_invalid_or_repeated_initialization() 
     let mut owner = peer("init");
     let mut transport = OwnedParentStartupTransport::take(&mut owner).unwrap();
     transport
-        .initialize_for_qualification("/fixture/home")
+        .initialize_for_qualification("/fixture/home", Scope::Startup)
         .await
         .unwrap();
     assert_eq!(
         transport
-            .initialize_for_qualification("/fixture/home")
+            .initialize_for_qualification("/fixture/home", Scope::Startup)
             .await,
         Err(NativeError::Shape)
     );
@@ -220,6 +224,17 @@ async fn parent_startup_owned_pipe_rejects_invalid_or_repeated_initialization() 
             codex_parent_startup_test_fixture(7),
             &mut StartupStep::Started,
         )
+        .await
+        .unwrap();
+    owner.shutdown().await;
+}
+
+#[tokio::test]
+async fn synthetic_turn_excludes_only_remote_status_and_account_rate_limits() {
+    let mut owner = peer("init-turn");
+    let mut transport = OwnedParentStartupTransport::take(&mut owner).unwrap();
+    transport
+        .initialize_for_qualification("/fixture/home", Scope::Turn)
         .await
         .unwrap();
     owner.shutdown().await;
