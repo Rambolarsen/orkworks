@@ -1,5 +1,7 @@
 mod claude_background;
 #[cfg(test)]
+mod claude_clear;
+#[cfg(test)]
 mod claude_comparison;
 #[cfg(test)]
 mod claude_inventory;

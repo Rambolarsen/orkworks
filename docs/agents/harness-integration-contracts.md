@@ -603,6 +603,9 @@ does not fall back to the prior conversation. Failed or canceled delivery closes
 reservation, discards its candidate reports, and leaves the existing binding,
 epoch, and tuple unchanged. Only one reset delivery may be pending per
 session; a later exact reset supersedes an unmatched committed reservation.
+[ADR 0154](../adr/0154-claude-clear.md) defines a Claude-only exception
+requiring a verified prior binding, paired clear hooks and a fresh root
+identity check. It remains inactive pending installed qualification.
 Ordinary registration and attention reports cannot rebind; startup, resume,
 fork, and unrecorded reset events cannot rebind either. Copilot's event
 timestamp must be later than reservation creation, and successful delivery

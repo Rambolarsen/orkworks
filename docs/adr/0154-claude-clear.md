@@ -3,13 +3,13 @@ type: Architecture Decision
 title: Verify Claude conversation changes after clear
 description: Require a matched pair of clear hooks and independent root identity evidence when terminal input cannot establish a Claude reset.
 tags: [orkworks, sessions, claude]
-status: draft
+status: stable
 ---
 
 # Verify Claude conversation changes after clear
 
-- Status: proposed
-- Deciders: Repository owner (pending)
+- Status: accepted
+- Deciders: Repository owner
 - Date: 2026-12-20
 
 ## Context
@@ -30,7 +30,7 @@ already rejects mismatched IDs. Its process check alone is insufficient.
 
 ## Decision
 
-Propose one exception to the exact-input rule in
+Allow one exception to the exact-input rule in
 [ADR 0073](0073-other-harness-prompt-attention-authority.md) for qualified
 interactive Claude launches. Keep [ADR 0153](0153-harness-attention.md)
 attention activation separate. Require explicit integration reconciliation
