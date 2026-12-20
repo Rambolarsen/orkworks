@@ -302,6 +302,7 @@ test("startPagedSessionReads halts polling and reconnects on 426 upgrade-require
     {
       name: "426 on /sessions/live",
       failLive: true,
+      historyQuery: undefined,
       response: () => new Response(
         JSON.stringify({
           reasonCode: "session_read_protocol_upgrade_required",
@@ -321,6 +322,7 @@ test("startPagedSessionReads halts polling and reconnects on 426 upgrade-require
     {
       name: "409 protocol-mismatch on /sessions/history",
       failLive: false,
+      historyQuery: undefined,
       response: () => Response.json(
         {
           reasonCode: "session_read_protocol_mismatch",
@@ -336,6 +338,26 @@ test("startPagedSessionReads halts polling and reconnects on 426 upgrade-require
         supportedProtocols: [1],
       },
     },
+    {
+      name: "426 on dynamic filtered /sessions/history",
+      failLive: false,
+      historyQuery: () => ({ key: "archived", params: new URLSearchParams({ limit: "50", state: "archived" }) }),
+      response: () => new Response(
+        JSON.stringify({
+          reasonCode: "session_read_protocol_upgrade_required",
+          requiredProtocol: 2,
+          supportedProtocols: [2],
+        }),
+        { status: 426, headers: { "Content-Type": "application/json", Upgrade: "orkworks-session-read/2" } },
+      ),
+      expected: {
+        kind: "upgrade-required",
+        reasonCode: "session_read_protocol_upgrade_required",
+        requiredProtocol: 2,
+        supportedProtocols: [2],
+        upgradeHeader: "orkworks-session-read/2",
+      },
+    },
   ]) {
     const events: SessionReadEvent[] = [];
     const sockets: Array<{ closed: boolean; onclose: (() => void) | null; onerror: (() => void) | null; onmessage: ((e: { data: string }) => void) | null; close(): void }> = [];
@@ -346,6 +368,7 @@ test("startPagedSessionReads halts polling and reconnects on 426 upgrade-require
     const subscription = startPagedSessionReads({
       binding: { backendUrl: origin, workspaceIdentity: "/workspace", sessionReadProtocol: 2 },
       onEvent: event => events.push(event),
+      ...(scenario.historyQuery ? { historyQuery: scenario.historyQuery } : {}),
       createSocket: () => {
         const socket = { closed: false, onmessage: null, onerror: null, onclose: null, close() { this.closed = true; } };
         sockets.push(socket);

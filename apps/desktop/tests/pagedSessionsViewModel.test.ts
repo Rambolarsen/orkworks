@@ -505,4 +505,20 @@ test("storage error classifier and list projection surface non-retryable 426 upg
   assert.equal(view.canLoadOlder, false);
   assert.equal(view.historyNotice?.category, "upgrade-required");
   assert.equal(view.historyNotice?.retryable, false);
+
+  const detailView = projectSelectedSessionDetail(baseSnapshot({
+    source: "protocol-error",
+    protocolError: {
+      kind: "protocol-mismatch",
+      reasonCode: "session_read_protocol_mismatch",
+      storageFormat: 1,
+      supportedProtocols: [1],
+    },
+    selection: { id: "closed-1", createdAt: CREATED, status: "unavailable" },
+  }));
+  assert.equal(detailView?.status, "unavailable");
+  if (detailView?.status === "unavailable") {
+    assert.equal(detailView.notice.category, "protocol-mismatch");
+    assert.equal(detailView.canRetry, false);
+  }
 });

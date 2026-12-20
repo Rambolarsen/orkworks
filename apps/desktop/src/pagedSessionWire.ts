@@ -578,10 +578,13 @@ function readStorageErrorMeta(input: unknown): { rawReason: string | undefined; 
 
 export function classifyPagedStorageError(input: unknown): PagedStorageNotice {
   const { rawReason, status } = readStorageErrorMeta(input);
-  const matched = STORAGE_ERROR_RULES.find((rule) =>
-    (rawReason !== undefined && rule.reasons.includes(rawReason))
-    || (rule.status !== undefined && status === rule.status),
-  ) ?? DEFAULT_STORAGE_ERROR;
+  const matched = (rawReason !== undefined
+    ? STORAGE_ERROR_RULES.find((rule) => rule.reasons.includes(rawReason))
+    : undefined)
+    ?? (status !== undefined
+      ? STORAGE_ERROR_RULES.find((rule) => rule.status === status)
+      : undefined)
+    ?? DEFAULT_STORAGE_ERROR;
   return {
     category: matched.category,
     retryable: matched.retryable,

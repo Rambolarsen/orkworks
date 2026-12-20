@@ -260,6 +260,13 @@ export function createPagedSessionsController(options: Options) {
     retireHistory();
     detailRequest?.abort();
     detailRequest = null;
+    if (selection?.status === "loading") {
+      selection = {
+        id: selection.id,
+        ...(selection.createdAt !== undefined ? { createdAt: selection.createdAt } : {}),
+        status: "unavailable",
+      };
+    }
     const retiredSub = subscription;
     subscription = null;
     retiredSub?.dispose();
@@ -443,6 +450,11 @@ export function createPagedSessionsController(options: Options) {
       return Promise.resolve();
     }
     historyErrorReason = undefined;
+    if (source === "protocol-error") {
+      historyStatus = "unavailable";
+      publish();
+      return Promise.resolve();
+    }
     if (query.state === "active") {
       historyStatus = source === "unavailable" ? "unavailable" : "ready";
       publish();
@@ -450,11 +462,6 @@ export function createPagedSessionsController(options: Options) {
     }
     if (source === "connecting") {
       historyStatus = "loading";
-      publish();
-      return Promise.resolve();
-    }
-    if (source === "protocol-error") {
-      historyStatus = "unavailable";
       publish();
       return Promise.resolve();
     }
@@ -860,6 +867,7 @@ export function createPagedSessionsController(options: Options) {
   }
 
   function assertResumeAllowed(identity: SelectedIdentity): boolean {
+    if (source === "protocol-error") throw new Error("Session read protocol upgrade or workspace reopen required.");
     if (!options.executeResume) throw new Error("Session resume is not configured.");
     if (!sessionId(identity.id)) throw new Error("Invalid session identity.");
     if (pendingResumes.has(identity.id)) return false;
@@ -901,6 +909,10 @@ export function createPagedSessionsController(options: Options) {
     }
   }
 
+  function isSubscriptionRetired(): boolean {
+    return disposed || source === "protocol-error";
+  }
+
   subscription = startPagedSessionReads({
     ...options,
     onEvent: accept,
@@ -909,6 +921,10 @@ export function createPagedSessionsController(options: Options) {
       return { key: currentQueryKey, params: buildHistorySearchParams(query) };
     },
   });
+  if (isSubscriptionRetired()) {
+    subscription?.dispose();
+    subscription = null;
+  }
   publish();
 
   return {
