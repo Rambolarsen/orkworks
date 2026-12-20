@@ -1,8 +1,8 @@
 use std::time::{Duration, Instant};
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(crate) struct ClaudeBackground {
-    seen: Option<Instant>,
+    seen: Option<(Instant, u32)>,
 }
 
 impl ClaudeBackground {
@@ -10,7 +10,7 @@ impl ClaudeBackground {
     // if a redraw or a lost completion leaves us without a clearing signal.
     pub(crate) fn active(&self, now: Instant) -> bool {
         self.seen
-            .is_some_and(|seen| now.duration_since(seen) < Duration::from_secs(30 * 60))
+            .is_some_and(|(seen, _)| now.duration_since(seen) < Duration::from_secs(30 * 60))
     }
 
     // A PTY read can split the footer or its ANSI sequences. Reuse the
@@ -27,7 +27,7 @@ impl ClaudeBackground {
             let first = raw.split(['\r', '\n']).next().unwrap_or_default();
             if tail.len() + first.len() <= 1024 {
                 let row = crate::peon::strip_ansi(&format!("{tail}{first}"));
-                self.observe(&row, now);
+                self.observe_row(row.trim(), first.len() < raw.len(), now);
                 if let Some(index) = stripped.find(['\r', '\n']) {
                     self.observe(&stripped[index..], now);
                 }
@@ -38,31 +38,37 @@ impl ClaudeBackground {
     }
 
     pub(crate) fn observe(&mut self, text: &str, now: Instant) {
-        for row in text.split(['\r', '\n']).map(str::trim) {
-            if let Some((prefix, _)) = row.split_once(" · ↓ to manage") {
-                let count = prefix.rsplit_once(" · ").map_or(prefix, |(_, count)| count);
-                let mut words = count.split_whitespace().rev();
-                if matches!(words.next(), Some("shell" | "shells" | "agent" | "agents"))
-                    && words
-                        .next()
-                        .and_then(|n| n.parse::<u32>().ok())
-                        .is_some_and(|n| n > 0)
-                    && words.next().is_none()
-                {
-                    self.seen = Some(now);
-                    continue;
-                }
-            }
-            let message = row.trim_start_matches('⏺').trim_start();
-            if row.starts_with("⏵⏵ ")
-                || (message.starts_with("Background command ") || message.starts_with("Agent \""))
-                    && ["completed", "failed", "stopped"]
-                        .iter()
-                        .any(|s| message.contains(s))
-            {
-                self.seen = None;
-            }
+        for row in text.split_inclusive(['\r', '\n']) {
+            self.observe_row(row.trim(), row.ends_with(['\r', '\n']), now);
         }
+    }
+
+    fn observe_row(&mut self, row: &str, complete: bool, now: Instant) {
+        if let Some(count) = footer_count(row) {
+            self.seen = (count > 0).then_some((now, count));
+            return;
+        }
+        // Claude replays completion notices on redraw. With several jobs,
+        // wait for a new count instead of decrementing twice for one job.
+        let message = row.trim_start_matches('⏺').trim_start();
+        let finished = matches!(self.seen, Some((_, 1)))
+            && (message.starts_with("Background command ") || message.starts_with("Agent \""))
+            && ["completed", "failed", "stopped"]
+                .iter()
+                .any(|s| message.contains(s));
+        if finished || (complete && row.starts_with("⏵⏵ ")) {
+            self.seen = None;
+        }
+    }
+}
+
+fn footer_count(row: &str) -> Option<u32> {
+    let (prefix, _) = row.split_once(" · ↓ to manage")?;
+    let count = prefix.rsplit_once(" · ").map_or(prefix, |(_, count)| count);
+    let (number, unit) = count.split_once(' ')?;
+    match unit {
+        "shell" | "shells" | "agent" | "agents" => number.parse().ok(),
+        _ => None,
     }
 }
 
@@ -80,7 +86,7 @@ mod tests {
         ] {
             for (i, _) in row.char_indices() {
                 let (before, after) = row.split_at(i);
-                work.seen = (!row.starts_with('⏵')).then_some(now);
+                work.seen = (!row.starts_with('⏵')).then_some((now, 1));
                 work.observe_chunk(before, after, &crate::peon::strip_ansi(after), now);
                 assert_eq!(work.active(now), row.starts_with('⏵'));
             }
@@ -95,6 +101,27 @@ mod tests {
         work.observe("✻Worked for 7s · done 8:28 AM", now);
         assert!(work.active(now + Duration::from_secs(600)));
         work.observe("⏺Background command \"Build\" completed(exitcode0)", now);
+        assert!(!work.active(now));
+    }
+
+    #[test]
+    fn incomplete_footer_cannot_clear_work() {
+        let mut work = ClaudeBackground::default();
+        let now = Instant::now();
+        work.observe("1 shell · ↓ to manage", now);
+        work.observe("⏵⏵ auto mode on · ", now);
+        assert!(work.active(now));
+    }
+
+    #[test]
+    fn one_completion_cannot_clear_multiple_jobs() {
+        let mut work = ClaudeBackground::default();
+        let now = Instant::now();
+        work.observe("2 shells · ↓ to manage", now);
+        work.observe("⏺Background command \"first\" completed", now);
+        assert!(work.active(now));
+        work.observe("1 shell · ↓ to manage", now);
+        work.observe("⏺Background command \"second\" completed", now);
         assert!(!work.active(now));
     }
 
