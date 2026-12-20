@@ -154,6 +154,13 @@ native_session_app:
   - '.github/workflows/pr-ci.yml'
   - '.github/ci-paths.yml'
 packaged_privacy:
+  - 'crates/orkworksd/Cargo.toml'
+  - 'crates/orkworksd/src/main.rs'
+  - 'crates/orkworksd/src/git.rs'
+  - 'crates/orkworksd/src/git_pinned.rs'
+  - 'crates/orkworksd/src/scanner_main.rs'
+  - 'crates/orkworksd/examples/git_scanner_parent.rs'
+  - 'crates/orkworksd/tests/git_scanner*_test.py'
   - 'crates/orkworksd/src/taskmaster/brain_analysis/windows_candidate.rs'
   - 'crates/orkworksd/src/taskmaster/brain_analysis/windows_candidate/**'
   - 'crates/orkworksd/src/taskmaster/brain_analysis/windows_candidate_fixtures.rs'

@@ -14,8 +14,10 @@ PREFIX = "ORKWORKS_GIT_CONTEXT "
 
 def build():
     output = subprocess.check_output([
-        "cargo", "build", "--locked", "--manifest-path", str(MANIFEST),
-        "--bin", "orkworksd", "--example", "git_context_scanner",
+        "cargo", "build", "--locked", "--profile", "scanner-qualification",
+        "--manifest-path", str(MANIFEST),
+        "--bin", "orkworksd", "--bin", "orkworks-git-scanner",
+        "--features", "git-scanner-worker",
         "--message-format=json-render-diagnostics",
     ], text=True)
     artifacts = {}
@@ -23,7 +25,7 @@ def build():
         event = json.loads(line)
         if event["reason"] == "compiler-artifact" and event.get("executable"):
             artifacts[event["target"]["name"]] = Path(event["executable"])
-    return artifacts["orkworksd"], artifacts["git_context_scanner"]
+    return artifacts["orkworksd"], artifacts["orkworks-git-scanner"]
 
 
 class Scanner(unittest.TestCase):

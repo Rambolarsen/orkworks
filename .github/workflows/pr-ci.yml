@@ -1099,6 +1099,10 @@ jobs:
         working-directory: apps/desktop
         run: pnpm install --frozen-lockfile
 
+      - name: Verify pinned Git scanner launch in an isolated bundle
+        if: matrix.target == 'mac'
+        run: python3 -B crates/orkworksd/tests/git_scanner_parent_test.py
+
       - name: Build release sidecar
         run: cargo build --locked --release --manifest-path crates/orkworksd/Cargo.toml
 

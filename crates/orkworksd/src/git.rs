@@ -18,7 +18,16 @@ pub struct GitContext {
     pub unavailable_reason: Option<String>,
 }
 
-const SCAN_ARGUMENT: &str = "--git-context-scan";
+#[cfg(all(target_os = "macos", any(feature = "pinned-git-scanner", test)))]
+#[cfg_attr(test, allow(dead_code))]
+#[path = "git_pinned.rs"]
+mod pinned;
+#[cfg(all(target_os = "macos", feature = "pinned-git-scanner", not(test)))]
+use pinned::scan;
+#[cfg(all(target_os = "macos", feature = "pinned-git-scanner", not(test)))]
+pub(crate) use pinned::shutdown_scanner;
+
+pub(crate) const SCAN_ARGUMENT: &str = "--git-context-scan";
 const SCAN_PREFIX: &str = "ORKWORKS_GIT_CONTEXT ";
 const SCAN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -67,6 +76,7 @@ pub fn detect(cwd: &Path) -> GitContext {
     })
 }
 
+#[cfg(not(all(target_os = "macos", feature = "pinned-git-scanner", not(test))))]
 fn scan(cwd: &Path) -> Result<GitContext, &'static str> {
     use std::{
         io::Read,
@@ -153,10 +163,14 @@ fn scan(cwd: &Path) -> Result<GitContext, &'static str> {
         .take(65537)
         .read_to_end(&mut bytes)
         .map_err(|_| "scanner output unavailable.")?;
+    parse_scan(&bytes)
+}
+
+fn parse_scan(bytes: &[u8]) -> Result<GitContext, &'static str> {
     if bytes.len() > 65536 {
         return Err("scanner output exceeded its budget.");
     }
-    std::str::from_utf8(&bytes)
+    std::str::from_utf8(bytes)
         .ok()
         .and_then(|text| text.lines().find_map(|line| line.strip_prefix(SCAN_PREFIX)))
         .and_then(|json| serde_json::from_str(json).ok())
