@@ -314,6 +314,37 @@ detailed component review, capability evidence and scoped execution-plan
 approval remain required.
 It enables no runtime API and does not change v1's per-action approvals.
 
+#### First milestone — one Codex research round trip
+
+Prioritize one observable round trip before parallel batches, execution tasks,
+parent rotation or production recovery qualification. Use a disposable fixture
+and a pinned Codex build. Keep the approval, identity, isolation, evidence and
+cleanup rules below. This milestone grants no native run or production authority.
+
+1. Verify one scripted parent turn first. On a correlation rejection, distinguish
+   an event before turn start, a missing turn ID and a mismatched ID. Record only
+   fixed reason and event categories, with an unknown fallback. Keep strict
+   rejection and omit raw frames, identifiers and message content.
+2. In a separately approved trial, the parent proposes one read-only research
+   task. After exact-plan approval, OrkWorks launches one ordinary child with
+   a live-child ceiling of one. Ask it to read a fresh value from a fixture file
+   in its assigned worktree. Keep the value out of both prompts.
+3. Verify the child report belongs to that assignment and the same parent
+   receives it through the verified event channel. Require the parent to return
+   the value in its version-bound result. Compare it with the fixture and check
+   that the worktree is unchanged. Show the child under its parent in OrkWorks
+   with the matching result state. Finish through the research-only UI action.
+4. Repeat in a fresh approved run with a different value. Require both runs to
+   succeed with one child each. In offline controls, deny approval and verify
+   zero launches, then replay a stale report and verify no result advances.
+
+A parent-only probe, simulated child or terminal transcript cannot satisfy this
+milestone. Record the last verified step on failure and stop without automatic
+retry. Passing demonstrates this path only. The remaining #610 release criteria
+still apply.
+
+#### Run and plan authority
+
 A user explicitly creates an orchestrator run with an immutable reviewed
 bootstrap, goal and live-child ceiling. The parent coordinates; investigation,
 implementation, review and verification are delegated to ordinary sessions in
