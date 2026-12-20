@@ -35,11 +35,13 @@ disconnect establishes neither exit nor readiness.
 ## Reproduce offline
 
 From the repository root with the [Rust test prerequisites](https://github.com/Rambolarsen/orkworks/blob/main/crates/orkworksd/AGENTS.md)
-installed, run both filters.
+installed, run these filters. The clear fixture needs permission to read the
+OS start time of a child it launches.
 
 ```sh
 cargo test --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd runtime::claude_inventory::
 cargo test --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd runtime::claude_comparison::
+cargo test --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd runtime::claude_clear::
 ```
 
 | Synthetic input | Expected observation |
@@ -146,6 +148,24 @@ The POSIX and PowerShell regression cases now require the
 [reporter checks](../agents/harness-integration-contracts.md) before
 forwarding replacement fields. They exercise the reporters without
 launching Claude or changing the installed integration.
+
+### Owned child and repeated clears
+
+The offline clear fixture starts a copy of the Rust test binary with a pipe
+and an isolated environment. It holds the same child handle through two
+synthetic clears. Each OS lookup targets the child PID and checks the handle
+for exit before and after reading the start time. The inventory timestamp
+must remain unchanged across each clear. Its clock is independent of the OS
+start time. Neither timestamp alone proves ownership.
+
+The fixture reopens temporary metadata after each retirement and verified
+replacement. It also checks that a changed inventory timestamp or child exit
+before verification leaves exact resume unavailable. The inventory rows and
+hook payloads are synthetic. This exercises the standard process child
+through the portable PTY child interface. It does not exercise a real PTY
+or Claude. The live runtime moves its child handle into a blocking exit
+waiter. Production use still needs a way to check that same process without
+racing the waiter or delaying exit handling.
 
 ### Recovery experiment
 

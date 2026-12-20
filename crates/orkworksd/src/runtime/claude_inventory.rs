@@ -32,6 +32,19 @@ struct Row {
 }
 
 pub(super) fn decode(bytes: &[u8], pid: u32, session: &str) -> Result<Signal, Unavailable> {
+    observation(bytes, pid, session).map(|row| row.signal)
+}
+
+pub(super) struct Observation {
+    pub(super) signal: Signal,
+    pub(super) started_at: u64,
+}
+
+pub(super) fn observation(
+    bytes: &[u8],
+    pid: u32,
+    session: &str,
+) -> Result<Observation, Unavailable> {
     use Unavailable::*;
     const MAX_BYTES: usize = 256 * 1024;
     if bytes.len() > MAX_BYTES || pid == 0 || uuid::Uuid::try_parse(session).is_err() {
@@ -52,13 +65,17 @@ pub(super) fn decode(bytes: &[u8], pid: u32, session: &str) -> Result<Signal, Un
     if row.kind != "interactive" || row.state.is_some() || row.started_at == 0 {
         return Err(Unsupported);
     }
-    match (row.status.as_deref(), row.waiting_for.as_deref()) {
+    let signal = match (row.status.as_deref(), row.waiting_for.as_deref()) {
         (Some("busy"), None) => Ok(Signal::Busy),
         (Some("idle"), None) => Ok(Signal::Idle),
         (Some("waiting"), Some("permission prompt")) => Ok(Signal::Permission),
         (Some("waiting"), Some("input needed")) => Ok(Signal::Question),
         _ => Err(Unsupported),
-    }
+    }?;
+    Ok(Observation {
+        signal,
+        started_at: row.started_at,
+    })
 }
 
 #[derive(Debug, PartialEq, Eq)]
