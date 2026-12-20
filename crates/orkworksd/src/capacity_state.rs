@@ -122,7 +122,7 @@ impl CapacityState {
     }
 
     /// Arms the first capacity recheck after a latched session receives
-    /// accepted input. No-op (returns `false`) unless the session is
+    /// accepted input or a qualified native work signal. No-op (returns `false`) unless the session is
     /// currently latched with no pending check and no already-armed origin.
     pub(crate) fn arm_recheck(&mut self) -> bool {
         if !self.at_usage_limit_latched
@@ -294,7 +294,7 @@ impl CapacityState {
             }
         }
         // A local cap consumes the scan origin on first detection or
-        // reconfirmation. Only accepted input may arm its next recheck.
+        // reconfirmation. A new input or qualified work signal must rearm it.
         if self.session_only_latch
             && !self.capacity_check_pending
             && (newly_latched || observation.origin_update.is_some())
