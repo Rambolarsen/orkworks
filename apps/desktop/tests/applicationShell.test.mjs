@@ -2358,6 +2358,9 @@ if (process.versions.electron) {
         await waitFor(selected('created'));
         assert.equal(await evaluate(`!!${toast}`), false, 'existing waits stay quiet on load');
 
+        await waitFor('fixture.workspaceSocket?.onmessage');
+        await evaluate('fixture.workspaceFrame({type:"snapshot", sequence:0, sessions:fixture.sessionList})');
+        const initialPolls = await evaluate('fixture.sessionPolls');
         await evaluate('fixture.setAttention("other", "working")');
         await waitFor('document.querySelector("[data-session-id=other]")?.dataset.attention === "working"');
         await evaluate('document.querySelector("[data-shell-settings]").click()');
@@ -2406,13 +2409,14 @@ if (process.versions.electron) {
 
         await evaluate('fixture.setAttention("other", "needs_you")');
         await waitFor('fixture.desktopAlerts.length === 3');
-        await evaluate('fixture.sessionList=fixture.sessionList.map(s=>s.id==="other"?{...s,lifecycle:"dead"}:s)');
+        await evaluate('fixture.patchAlertSession("other",{lifecycle:"dead"})');
         await waitFor('fixture.closedAlerts.includes(fixture.desktopAlerts[2].id)');
         await evaluate('fixture.desktopAlerts[2].complete(true)');
         assert.equal(await evaluate(selected('created')), true, 'ended sessions cannot navigate');
 
-        await evaluate('fixture.sessionList=fixture.sessionList.map(s=>s.id==="other"?{...s,lifecycle:"alive",attention:"needs_you"}:s)');
+        await evaluate('fixture.patchAlertSession("other",{lifecycle:"alive",attention:"needs_you"})');
         await waitFor('fixture.desktopAlerts.length === 4');
+        assert.equal(await evaluate('fixture.sessionPolls'), initialPolls, 'alert transitions use workspace updates without fallback polls');
         await evaluate('fixture.lifecycle({state:"ready",workspace:{path:"/tmp/other",workspaceIdentity:"/tmp/other",lastActiveSessionId:"created",activeHarnessIds:["generic-shell"]},historyDiagnostic:null})');
         await waitFor('fixture.closedAlerts.includes(fixture.desktopAlerts[3].id) && document.querySelector(".shell-workspace .titlebar-text")?.textContent === "other"');
         await evaluate('fixture.desktopAlerts[3].complete(true)');
@@ -7414,7 +7418,7 @@ if (process.versions.electron) {
             input=[];
             constructor(url){
               if(String(url).includes("/workspace/updates")){
-                if(${javascriptLiteral(scenario)}.startsWith('app-review-pending-enrichment')){
+                if(${javascriptLiteral(scenario)}.startsWith('app-review-pending-enrichment') || ${scenario === 'app-session-attention-alerts'}){
                   fixture.workspaceSocket=this;
                   fixture.workspaceFrame=frame=>this.onmessage({data:JSON.stringify({version:1,instance:"fixture",
                     generation:1,workspace:"/tmp/test",...frame})});
@@ -7586,7 +7590,16 @@ if (process.versions.electron) {
               Object.defineProperty(document, "visibilityState", {get:()=>"visible"});
               document.hasFocus=()=>fixture.focused;
               fixture.sessionList=[{...reviewSession("created"),attention:"working"},{...reviewSession("other"),attention:"needs_you"}];
-              fixture.setAttention=(id, attention)=>{fixture.sessionList=fixture.sessionList.map(s=>s.id===id?{...s,attention}:s)};
+              let alertSequence=0;
+              fixture.patchAlertSession=(id, patch)=>{
+                const changed={...fixture.sessionList.find(s=>s.id===id),...patch};
+                fixture.sessionList=fixture.sessionList.map(s=>s.id===id?changed:s);
+                if (fixture.workspaceFrame) {
+                  const base=alertSequence++;
+                  fixture.workspaceFrame({type:"sessions-delta",base,sequence:alertSequence,changed:[changed],removed:[]});
+                }
+              };
+              fixture.setAttention=(id, attention)=>fixture.patchAlertSession(id,{attention});
               fixture.desktopAlerts=[];fixture.closedAlerts=[];fixture.desktopEnabled=${scenario === 'app-session-auto-archive-alerts'};
             }
             fixture.documentResets=[];
