@@ -11,6 +11,8 @@ import type {
   PrivacyAuthorityMutation,
   PrivacyAuthorityView,
   PrivacyGrantView,
+  TaskmasterCheck,
+  TaskmasterHistory,
   TaskmasterCliContextLimits,
   TaskmasterDisclosurePreview,
   TaskmasterDisclosureReview,
@@ -307,7 +309,23 @@ function renderPeonConsentFieldset({
   </fieldset>;
 }
 
+const historicalLabels: Record<AuthorizationStatus, string> = {
+  authorized: "Previously authorized",
+  missing: "Previously needed approval",
+  changed: "Previously required review",
+  unavailable: "Previously unavailable",
+  verification_failed: "Claude Code verification previously failed",
+};
+
+function previousPermission(label: string, status?: AuthorizationStatus) {
+  return <div className="permission-line">
+    <strong>{label}</strong>
+    <span>{status ? historicalLabels[status] : "No previous result"}</span>
+  </div>;
+}
+
 type TaskmasterConsentFieldsetProps = Readonly<{
+  previous: TaskmasterCheck | null;
   view: PrivacyAuthorityView | null;
   busy: boolean;
   tmPreview: TaskmasterDisclosurePreview | null;
@@ -324,7 +342,7 @@ type TaskmasterConsentFieldsetProps = Readonly<{
 }>;
 
 function renderTaskmasterConsentFieldset({
-  view, busy, tmPreview, tmPreviewBusy, tmPreviewError, tmReview, tmReviewBusy, tmReviewError,
+  previous, view, busy, tmPreview, tmPreviewBusy, tmPreviewError, tmReview, tmReviewBusy, tmReviewError,
   canStartTaskmasterReview, onApprove, onClearReview, onStartReview, onRetryPreview,
 }: TaskmasterConsentFieldsetProps) {
   const isBackgroundReview = tmReview?.purpose === "taskmaster_background";
@@ -353,10 +371,14 @@ function renderTaskmasterConsentFieldset({
         <p role="status">{tmPreviewError}</p>
         <button type="button" disabled={busy || tmPreviewBusy || tmReviewBusy} onClick={onRetryPreview}>Retry Taskmaster check</button>
       </>}
-      {renderPermissionLine({ view, busy, route: tmPreview?.manual, status: tmPreview?.manualAuthorization, policy: tmPreview?.manualCodexPolicy ?? tmPreview?.manualClaudePolicy, loading: tmPreviewBusy, recovery: false, label: "On request" })}
+      {previous && <p role="status" className="settings-section-copy">
+        Last checked {previous.checkedAt.toLocaleString()}. Refreshing permissions in the background…
+      </p>}
+      {previous ? previousPermission("On request", previous.manual) :
+        renderPermissionLine({ view, busy, route: tmPreview?.manual, status: tmPreview?.manualAuthorization, policy: tmPreview?.manualCodexPolicy ?? tmPreview?.manualClaudePolicy, loading: tmPreviewBusy, recovery: false, label: "On request" })}
       {tmReviewError && <p role="alert">{tmReviewError}</p>}
       <button type="button" disabled={!canStartTaskmasterReview} onClick={() => onStartReview("taskmaster_manual")}>{tmReviewBusy ? "Preparing Taskmaster review…" : "Review Taskmaster explicit analysis"}</button>
-      {tmPreview && !tmPreview.background ? <p>Automatic analysis is off.</p> :
+      {previous ? previousPermission("Automatic", previous.background) : tmPreview && !tmPreview.background ? <p>Automatic analysis is off.</p> :
         renderPermissionLine({ view, busy, route: tmPreview?.background, status: tmPreview?.backgroundAuthorization, policy: tmPreview?.backgroundCodexPolicy ?? tmPreview?.backgroundClaudePolicy, loading: tmPreviewBusy, recovery: false, label: "Automatic" })}
       <button type="button" disabled={!canStartTaskmasterReview || (!!tmPreview && !tmPreview.background)} onClick={() => onStartReview("taskmaster_background")}>{tmReviewBusy ? "Preparing Taskmaster review…" : "Review Taskmaster automatic analysis"}</button>
     </>}
@@ -393,12 +415,13 @@ function renderStoredGrantsDetails({ view, busy, onUpdate }: StoredGrantsDetails
 }
 
 type PrivacyAuthoritySettingsProps = Readonly<{
+  taskmasterHistory?: TaskmasterHistory;
   settingsRecoveryRequired?: boolean;
   sessions: readonly SessionInfo[] | null;
   appliedPeon: PeonAppliedState | null;
 }>;
 
-export default function PrivacyAuthoritySettings({ settingsRecoveryRequired = false, sessions, appliedPeon }: PrivacyAuthoritySettingsProps) {
+export default function PrivacyAuthoritySettings({ taskmasterHistory, settingsRecoveryRequired = false, sessions, appliedPeon }: PrivacyAuthoritySettingsProps) {
   const [view, setView] = useState<PrivacyAuthorityView | null>(null);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -445,6 +468,11 @@ export default function PrivacyAuthoritySettings({ settingsRecoveryRequired = fa
   async function update(request?: PrivacyAuthorityMutation) {
     if (inFlight.current) return;
     inFlight.current = true;
+    if (request) {
+      tmPreviewGeneration.current += 1;
+      taskmasterHistory?.record(null);
+      setTmPreview(null);
+    }
     clearReview();
     clearTaskmasterReview();
     const current = ++generation.current;
@@ -509,7 +537,7 @@ export default function PrivacyAuthoritySettings({ settingsRecoveryRequired = fa
     }
   }
   async function refreshTaskmasterPreview() {
-    if (tmPreviewInFlight.current) return;
+    if (inFlight.current || tmPreviewInFlight.current) return;
     tmPreviewInFlight.current = true;
     clearTaskmasterReview();
     const current = ++tmPreviewGeneration.current;
@@ -517,9 +545,11 @@ export default function PrivacyAuthoritySettings({ settingsRecoveryRequired = fa
     try {
       const next = await window.orkworks.getTaskmasterDisclosure();
       if (tmPreviewGeneration.current !== current) return;
+      taskmasterHistory?.record(next);
       setTmPreview(next);
     } catch (err) {
       if (tmPreviewGeneration.current !== current) return;
+      taskmasterHistory?.record(null);
       setTmPreview(null);
       setTmPreviewError(taskmasterPreviewFailureMessage(err));
     } finally {
@@ -585,6 +615,8 @@ export default function PrivacyAuthoritySettings({ settingsRecoveryRequired = fa
     })}
 
     {renderTaskmasterConsentFieldset({
+      previous: tmPreviewBusy && !busy && view?.state === "stored" && !view.locallyDenied
+        ? taskmasterHistory?.last ?? null : null,
       view,
       busy,
       tmPreview,
@@ -617,7 +649,7 @@ export default function PrivacyAuthoritySettings({ settingsRecoveryRequired = fa
             ? renderTaskmasterDisclosureFacts(tmPreview.background, tmPreview.workspace)
             : <p>Background automatic analysis is currently disabled for this workspace.</p>}
         </>}
-        <button type="button" disabled={tmPreviewBusy} onClick={() => void refreshTaskmasterPreview()}>{tmPreviewBusy ? "Loading Taskmaster preview…" : "Refresh Taskmaster preview"}</button>
+        <button type="button" disabled={busy || tmPreviewBusy} onClick={() => void refreshTaskmasterPreview()}>{tmPreviewBusy ? "Loading Taskmaster preview…" : "Refresh Taskmaster preview"}</button>
       </fieldset>
     </details>
     {view?.state === "stored" && renderStoredGrantsDetails({ view, busy, onUpdate: (request) => void update(request) })}

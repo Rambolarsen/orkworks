@@ -13,7 +13,11 @@ if (process.versions.electron) {
   app.whenReady().then(async () => {
     try {
       console.error('[webgl-font] creating window');
-      const win = new BrowserWindow({ show: false, width: 800, height: 600 });
+      const win = new BrowserWindow({
+        show: false, width: 800, height: 600,
+        webPreferences: { partition: 'orkworks-terminal-test' },
+      });
+      assert.equal(win.webContents.session.isPersistent(), false, 'terminal fixtures must use an in-memory renderer session');
       await win.loadFile(process.env.ORKWORKS_FONT_FIXTURE);
       console.error('[webgl-font] waiting for glyph samples');
       const samples = await win.webContents.executeJavaScript(`new Promise(resolve => {

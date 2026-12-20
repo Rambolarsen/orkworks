@@ -40,6 +40,7 @@ import Toggle, { ToggleStatusText } from "./Toggle";
 import Button from "./Button";
 import Input from "./Input";
 import TaskmasterSettings from "./TaskmasterSettings";
+import type { TaskmasterHistory } from "../privacyAuthority";
 import PrivacyAuthoritySettings from "./PrivacyAuthoritySettings";
 import BrainRetentionPreview from "./BrainRetentionPreview";
 import AppearanceSettingsSection from "./AppearanceSettingsSection";
@@ -74,6 +75,7 @@ interface SettingsModalProps {
   initialSettings: AppSettings;
   currentWorkspacePath: string | null;
   workspaceGeneration: number | null;
+  taskmasterHistory?: TaskmasterHistory;
   updateStatus: UpdateStatus | null;
   updateCurrentVersion: string | null;
   updateChannel: "latest" | "nightly" | null;
@@ -149,7 +151,7 @@ function editableHarnessDefinition(harness: HarnessConfigEntry): unknown {
   return stripDerivedHarnessFields(harness);
 }
 
-export default function SettingsModal({ sessions, sessionsSourceStatus, initialSection = "tools", focusUsage, returnFocusTo, initialSettings, currentWorkspacePath, workspaceGeneration, updateStatus, updateCurrentVersion, updateChannel, onCheckForUpdates, onDownloadUpdate, harnesses, documentRevision, onRefreshHarnesses, activeHarnessIds, providerRuntime, onSectionChange, onClose, onSaved, onSaveActiveHarnesses, onSaveDesktopSessionNotifications }: Readonly<SettingsModalProps>) {
+export default function SettingsModal({ sessions, sessionsSourceStatus, initialSection = "tools", focusUsage, returnFocusTo, initialSettings, currentWorkspacePath, workspaceGeneration, taskmasterHistory, updateStatus, updateCurrentVersion, updateChannel, onCheckForUpdates, onDownloadUpdate, harnesses, documentRevision, onRefreshHarnesses, activeHarnessIds, providerRuntime, onSectionChange, onClose, onSaved, onSaveActiveHarnesses, onSaveDesktopSessionNotifications }: Readonly<SettingsModalProps>) {
   const savedSettingsRef = useRef<AppSettings>(clone(initialSettings));
   const [recoveryBusy, setRecoveryBusy] = useState(false);
   const [recoveryError, setRecoveryError] = useState<string | null>(null);
@@ -1049,6 +1051,7 @@ export default function SettingsModal({ sessions, sessionsSourceStatus, initialS
           <div className="settings-content">
             {activeSection === "providers" && (
               <PrivacyAuthoritySettings
+                taskmasterHistory={taskmasterHistory}
                 key={JSON.stringify([currentWorkspacePath, workspaceGeneration, providerDraft.revision, peonApplied])}
                 sessions={workspaceGeneration !== null && currentWorkspacePath && sessionsSourceStatus === "ready" ? sessions : null}
                 appliedPeon={peonApplied}
