@@ -892,7 +892,7 @@ pub(crate) fn inspect_workspace_storage_format(
         };
     }
 
-    let store = match SchemaV3ParityStore::open_read_only(&db_path, expected_workspace) {
+    let store = match SchemaV3ParityStore::open_read_only_immutable(&db_path, expected_workspace) {
         Ok(s) => s,
         Err(err) => {
             return WorkspaceStorageInspection::BlockedNeedsMaintenance {

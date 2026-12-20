@@ -37,6 +37,7 @@ pub(crate) const WORKSPACE_BACKUP_BUNDLE_VERSION: &str = "orkworks.workspace-bac
 pub(crate) const RESTORE_FENCE_VERSION: u32 = 1;
 const RESTORE_FENCE_TMP_FILE: &str = "restore-fence.json.tmp";
 const CODEX_HOOK_OBSERVATION_FILE: &str = "codex-hook-observation.json";
+const ORIGIN_FILE: &str = "origin.json";
 const IMAGE_STORE_LOCK_REL: &str = "session-images/.lock";
 const ROLLUP_TRANSACTION_DIR: &str = ".rollup-transactions";
 const MAX_HOOK_OBSERVATION_BYTES: u64 = 16 * 1024;
@@ -53,15 +54,17 @@ pub(crate) const EXTERNAL_EXCLUSION_CLASSES: [&str; 3] = [
     "repository_and_worktree_content",
 ];
 
-const OPTIONAL_DURABLE_NAMESPACES: [&str; 5] = [
+const OPTIONAL_DURABLE_NAMESPACES: [&str; 7] = [
     "events",
     "session-images",
     "recommendations",
     "workflow-observations",
     "branch-documents",
+    "capacity",
+    "skills",
 ];
 
-const KNOWN_DURABLE_DIRS: [&str; 8] = [
+const KNOWN_DURABLE_DIRS: [&str; 10] = [
     SESSION_STORE_DIR,
     "sessions",
     "session-state",
@@ -70,6 +73,8 @@ const KNOWN_DURABLE_DIRS: [&str; 8] = [
     "recommendations",
     "workflow-observations",
     "branch-documents",
+    "capacity",
+    "skills",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -708,24 +713,31 @@ fn enumerate_dir_files_checked(
         if meta.is_dir() {
             directories.push(rel.clone());
             if rel_prefix == "recommendations" && name_str == ROLLUP_TRANSACTION_DIR {
-                match purpose {
-                    BackupPurpose::RecoverableWorkspace => {
-                        return Err(WorkspaceBackupError::UnsettledState(format!(
-                            "unsettled recommendation transaction directory present: {rel}"
-                        )));
-                    }
-                    BackupPurpose::RetainedEvidence => {
-                        return Err(WorkspaceBackupError::UnexpectedWorkspaceEntry(format!(
-                            "unexpected directory in retained evidence: {rel}"
-                        )));
-                    }
-                    BackupPurpose::PreservationOnly => {
-                        issues.push(BackupIssue {
-                            relative_path: rel.clone(),
-                            code: "unresolved-work".into(),
-                            disposition: BackupIssueDisposition::RetainedEvidence,
-                            detail: "unsettled recommendation rollup transaction preserved".into(),
-                        });
+                // `commit_replacements` removes the transaction child and leaves an empty
+                // `.rollup-transactions` parent until a later `recover_transactions` sweep.
+                // Only reject when pending child entries remain inside the journal directory.
+                let has_pending_children = std::fs::read_dir(&path)?.next().is_some();
+                if has_pending_children {
+                    match purpose {
+                        BackupPurpose::RecoverableWorkspace => {
+                            return Err(WorkspaceBackupError::UnsettledState(format!(
+                                "unsettled recommendation transaction directory present: {rel}"
+                            )));
+                        }
+                        BackupPurpose::RetainedEvidence => {
+                            return Err(WorkspaceBackupError::UnexpectedWorkspaceEntry(format!(
+                                "unexpected directory in retained evidence: {rel}"
+                            )));
+                        }
+                        BackupPurpose::PreservationOnly => {
+                            issues.push(BackupIssue {
+                                relative_path: rel.clone(),
+                                code: "unresolved-work".into(),
+                                disposition: BackupIssueDisposition::RetainedEvidence,
+                                detail: "unsettled recommendation rollup transaction preserved"
+                                    .into(),
+                            });
+                        }
                     }
                 }
             }
@@ -914,9 +926,14 @@ fn enumerate_workspace_source(
         let allowed_file = match purpose {
             BackupPurpose::RecoverableWorkspace => matches!(
                 name_str.as_str(),
-                ACTIVATION_MARKER_FILE | "workspace.json" | CODEX_HOOK_OBSERVATION_FILE
+                ACTIVATION_MARKER_FILE
+                    | "workspace.json"
+                    | CODEX_HOOK_OBSERVATION_FILE
+                    | ORIGIN_FILE
             ),
-            BackupPurpose::RetainedEvidence => name_str == "workspace.json",
+            BackupPurpose::RetainedEvidence => {
+                matches!(name_str.as_str(), "workspace.json" | ORIGIN_FILE)
+            }
             BackupPurpose::PreservationOnly => true,
         };
         if !allowed_file {
@@ -935,7 +952,10 @@ fn enumerate_workspace_source(
         if purpose == BackupPurpose::PreservationOnly
             && !matches!(
                 name_str.as_str(),
-                ACTIVATION_MARKER_FILE | "workspace.json" | CODEX_HOOK_OBSERVATION_FILE
+                ACTIVATION_MARKER_FILE
+                    | "workspace.json"
+                    | CODEX_HOOK_OBSERVATION_FILE
+                    | ORIGIN_FILE
             )
         {
             let code = if matches!(
@@ -1156,6 +1176,85 @@ fn validate_hook_observation_if_present(
     Ok(())
 }
 
+fn validate_recommendations_if_present(
+    objects_root: &Path,
+    entries: &[InventoryFileEntry],
+    purpose: BackupPurpose,
+    issues: &mut Vec<BackupIssue>,
+) -> std::result::Result<(), WorkspaceBackupError> {
+    let mut parsed_recs = Vec::new();
+    for entry in entries {
+        let Some(file_name) = entry.relative_path.strip_prefix("recommendations/") else {
+            continue;
+        };
+        if file_name.contains('/') || !file_name.ends_with(".json") {
+            continue;
+        }
+        let stem = file_name.trim_end_matches(".json");
+        let full_path = objects_root.join(&entry.relative_path);
+        let parsed = if entry.byte_len > super::MAX_RECORD as u64 {
+            None
+        } else {
+            read_regular_bounded_file(&full_path, super::MAX_RECORD as u64)
+                .ok()
+                .and_then(|bytes| {
+                    serde_json::from_slice::<crate::taskmaster::Recommendation>(&bytes).ok()
+                })
+                .filter(|rec| rec.id == stem)
+        };
+        match parsed {
+            Some(rec) => parsed_recs.push(rec),
+            None => match purpose {
+                BackupPurpose::RecoverableWorkspace => {
+                    return Err(WorkspaceBackupError::CorruptBundle(format!(
+                        "malformed or oversized recommendation record in recoverable backup: {}",
+                        entry.relative_path
+                    )));
+                }
+                BackupPurpose::RetainedEvidence => {
+                    return Err(WorkspaceBackupError::UnexpectedWorkspaceEntry(format!(
+                        "unexpected recommendation record in retained-evidence backup: {}",
+                        entry.relative_path
+                    )));
+                }
+                BackupPurpose::PreservationOnly => {
+                    issues.push(BackupIssue {
+                        relative_path: entry.relative_path.clone(),
+                        code: "malformed".into(),
+                        disposition: BackupIssueDisposition::RetainedEvidence,
+                        detail: "malformed or oversized recommendation record preserved".into(),
+                    });
+                }
+            },
+        }
+    }
+    if !parsed_recs.is_empty() {
+        if let Err(err) = crate::taskmaster::store::validate_graph_records(&parsed_recs) {
+            match purpose {
+                BackupPurpose::RecoverableWorkspace => {
+                    return Err(WorkspaceBackupError::CorruptBundle(format!(
+                        "invalid recommendation graph in recoverable backup: {err:?}"
+                    )));
+                }
+                BackupPurpose::RetainedEvidence => {
+                    return Err(WorkspaceBackupError::UnexpectedWorkspaceEntry(
+                        "unexpected recommendation graph in retained-evidence backup".into(),
+                    ));
+                }
+                BackupPurpose::PreservationOnly => {
+                    issues.push(BackupIssue {
+                        relative_path: "recommendations".into(),
+                        code: "malformed".into(),
+                        disposition: BackupIssueDisposition::RetainedEvidence,
+                        detail: format!("invalid recommendation graph preserved: {err:?}"),
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn inspect_objects_format_and_validate(
     objects_root: &Path,
     directories: &[String],
@@ -1166,6 +1265,7 @@ fn inspect_objects_format_and_validate(
 ) -> std::result::Result<BackupFormatSummary, WorkspaceBackupError> {
     let entry_paths: BTreeSet<&str> = entries.iter().map(|e| e.relative_path.as_str()).collect();
     validate_hook_observation_if_present(objects_root, &entry_paths, purpose, issues)?;
+    validate_recommendations_if_present(objects_root, entries, purpose, issues)?;
     let has_marker = entry_paths.contains(ACTIVATION_MARKER_FILE);
     let has_marker_tmp = entry_paths.contains(ACTIVATION_MARKER_TMP_FILE);
     let has_restore_fence =
@@ -1222,6 +1322,13 @@ fn inspect_objects_format_and_validate(
             return Err(WorkspaceBackupError::CorruptBundle(
                 "format.json present without session-store/v1.sqlite".into(),
             ));
+        }
+        for sql_dir in directories {
+            if sql_dir.starts_with("session-store/") {
+                return Err(WorkspaceBackupError::UnsettledState(format!(
+                    "unexpected child directory inside session-store: {sql_dir}"
+                )));
+            }
         }
         for sql_entry in &session_store_entries {
             if *sql_entry != db_rel && *sql_entry != import_manifest_rel {
@@ -1771,9 +1878,14 @@ pub(crate) fn validate_workspace_backup(
                 match manifest.purpose {
                     BackupPurpose::RecoverableWorkspace => matches!(
                         top,
-                        ACTIVATION_MARKER_FILE | "workspace.json" | CODEX_HOOK_OBSERVATION_FILE
+                        ACTIVATION_MARKER_FILE
+                            | "workspace.json"
+                            | CODEX_HOOK_OBSERVATION_FILE
+                            | ORIGIN_FILE
                     ),
-                    BackupPurpose::RetainedEvidence => top == "workspace.json",
+                    BackupPurpose::RetainedEvidence => {
+                        matches!(top, "workspace.json" | ORIGIN_FILE)
+                    }
                     BackupPurpose::PreservationOnly => true,
                 }
             };
@@ -1864,8 +1976,9 @@ pub(crate) fn validate_workspace_backup(
                     manifest.purpose
                 )));
             }
+            let rollup_tx_child_prefix = format!("{rollup_tx_dir}/");
             if manifest.purpose == BackupPurpose::RecoverableWorkspace
-                && (dir_str == rollup_tx_dir || dir_str.starts_with(&format!("{rollup_tx_dir}/")))
+                && dir_str.starts_with(&rollup_tx_child_prefix)
             {
                 return Err(WorkspaceBackupError::UnsettledState(format!(
                     "unsettled recommendation transaction directory in recoverable backup manifest: {dir_str}"
@@ -2386,6 +2499,74 @@ mod tests {
         doc
     }
 
+    fn valid_recommendation_json(id: &str, session_id: &str) -> Vec<u8> {
+        use crate::taskmaster::{
+            Recommendation, RecommendationConfidence, RecommendationStatus, RecommendationType,
+            TargetSurface, WorkflowImprovement, WorkflowObservationEvidence,
+        };
+        use crate::workflow_observations::{Impact, ObservationKind, ObservationSource};
+        let rec = Recommendation {
+            assessment: None,
+            brain_analysis: None,
+            id: id.into(),
+            workspace_id: WORKSPACE.into(),
+            chain_id: "chain-1".into(),
+            chain_depth: 0,
+            recommendation_type: RecommendationType::ImproveWorkflow,
+            status: RecommendationStatus::Proposed,
+            priority: Impact::High,
+            title: "Improve workflow".into(),
+            summary: "Make the obstacle easier to avoid".into(),
+            reason: vec!["It recurred".into()],
+            evidence: vec![WorkflowObservationEvidence {
+                observation_id: format!("observation-{id}"),
+                sequence: 1,
+                session_id: session_id.into(),
+                kind: ObservationKind::Obstacle,
+                description: "A recurring obstacle".into(),
+                evidence: "Repeated failure".into(),
+                problem_area: None,
+                reported_impact: Impact::High,
+                source: ObservationSource::Peon,
+                confidence: 0.9,
+                observed_at: CHANGED.into(),
+            }],
+            repository_evidence: vec![],
+            knowledge_evidence: vec![],
+            source_session_ids: vec![session_id.into()],
+            target_session_id: None,
+            suggested_harness_id: None,
+            suggested_model: None,
+            suggested_working_directory: None,
+            suggested_prompt: None,
+            confidence: RecommendationConfidence::High,
+            requires_approval: false,
+            dedupe_key: format!("improve_workflow:v1:tooling:v1:obstacle:{id}"),
+            created_at: CREATED.into(),
+            updated_at: CHANGED.into(),
+            expires_at: None,
+            workflow_improvement: WorkflowImprovement {
+                proposed_improvement: "Remove obstacle".into(),
+                target_surface: TargetSurface::Tooling,
+                observation_ids: vec![format!("observation-{id}")],
+                recurrence_count: 1,
+                affected_session_ids: vec![session_id.into()],
+                impact: Impact::High,
+                expected_benefit: "Fewer retries".into(),
+                supersedes_recommendation_id: None,
+                dismissal_watermark: None,
+            },
+            completion_packet: None,
+            audit: None,
+            rollup_member_ids: Vec::new(),
+            rollup_member_dedupe_keys: Vec::new(),
+            rollup_generation: None,
+            rolled_up_by: None,
+            proposed_change: None,
+        };
+        serde_json::to_vec(&rec).unwrap()
+    }
+
     fn seed_format1_workspace(root: &Path, include_optional_stores: bool) {
         std::fs::create_dir_all(root.join("sessions")).unwrap();
         std::fs::create_dir_all(root.join("session-state")).unwrap();
@@ -2444,16 +2625,24 @@ mod tests {
             std::fs::create_dir_all(root.join("session-images/s2")).unwrap();
             std::fs::write(root.join("session-images/s2/shot.png"), b"png-data").unwrap();
             std::fs::write(root.join("session-images/.lock"), b"").unwrap();
-            std::fs::create_dir_all(root.join("recommendations")).unwrap();
+            std::fs::create_dir_all(root.join("recommendations").join(ROLLUP_TRANSACTION_DIR))
+                .unwrap();
             std::fs::write(
                 root.join("recommendations/rec-1.json"),
-                b"{\"id\":\"rec-1\"}",
+                valid_recommendation_json("rec-1", "s2"),
             )
             .unwrap();
             std::fs::create_dir_all(root.join("workflow-observations")).unwrap();
             std::fs::write(
                 root.join("workflow-observations/obs.ndjson"),
                 b"{\"seq\":1}\n",
+            )
+            .unwrap();
+            std::fs::create_dir_all(root.join("capacity")).unwrap();
+            std::fs::create_dir_all(root.join("skills")).unwrap();
+            std::fs::write(
+                root.join(ORIGIN_FILE),
+                serde_json::to_vec(&serde_json::json!({"workspace": WORKSPACE})).unwrap(),
             )
             .unwrap();
             std::fs::write(
@@ -2696,8 +2885,9 @@ mod tests {
         );
         assert_eq!(
             std::fs::read(isolated_dest.join("recommendations/rec-1.json")).unwrap(),
-            b"{\"id\":\"rec-1\"}"
+            valid_recommendation_json("rec-1", "s2")
         );
+        assert!(isolated_dest.join(ORIGIN_FILE).exists());
         assert_eq!(
             std::fs::read(isolated_dest.join("workflow-observations/obs.ndjson")).unwrap(),
             b"{\"seq\":1}\n"
@@ -2784,6 +2974,8 @@ mod tests {
                 "recommendations",
                 "workflow-observations",
                 "branch-documents",
+                "capacity",
+                "skills",
             ]
         );
 
@@ -3795,5 +3987,78 @@ mod tests {
             BackupFormatSummary::Unresolved { .. }
         ));
         assert!(validate_workspace_backup(&bad_sql_preserved.bundle_dir, WORKSPACE).is_ok());
+
+        // 6. Stub recommendation JSON missing required Recommendation fields is rejected for
+        //    RecoverableWorkspace and preserved cleanly in PreservationOnly.
+        let bad_rec_ws = tempfile::tempdir().unwrap();
+        seed_format1_workspace(bad_rec_ws.path(), false);
+        std::fs::create_dir_all(bad_rec_ws.path().join("recommendations")).unwrap();
+        std::fs::write(
+            bad_rec_ws.path().join("recommendations/rec-stub.json"),
+            b"{\"id\":\"rec-stub\"}",
+        )
+        .unwrap();
+        let bad_rec_lease = WorkspaceLease::acquire(bad_rec_ws.path()).unwrap();
+        assert!(matches!(
+            capture_workspace_backup(
+                bad_rec_ws.path(),
+                WORKSPACE,
+                &bad_rec_lease,
+                backup_parent.path(),
+                BackupPurpose::RecoverableWorkspace,
+                BACKUP_AT,
+            ),
+            Err(WorkspaceBackupError::CorruptBundle(_))
+        ));
+        let bad_rec_preserved = capture_workspace_backup(
+            bad_rec_ws.path(),
+            WORKSPACE,
+            &bad_rec_lease,
+            backup_parent.path(),
+            BackupPurpose::PreservationOnly,
+            BACKUP_AT,
+        )
+        .unwrap();
+        assert!(bad_rec_preserved
+            .manifest
+            .issues
+            .iter()
+            .any(|i| i.relative_path == "recommendations/rec-stub.json" && i.code == "malformed"));
+
+        // 7. Empty child directory inside session-store/ (e.g. session-store/staging/) must
+        //    block RecoverableWorkspace Format-2 capture (matching activation.rs) while being
+        //    preserved as Unresolved in PreservationOnly.
+        let child_dir_ws = tempfile::tempdir().unwrap();
+        let child_dir_lease = seed_format2_workspace_with_post_cutover_writes(child_dir_ws.path());
+        std::fs::create_dir(child_dir_ws.path().join(SESSION_STORE_DIR).join("staging")).unwrap();
+        assert!(matches!(
+            capture_workspace_backup(
+                child_dir_ws.path(),
+                WORKSPACE,
+                &child_dir_lease,
+                backup_parent.path(),
+                BackupPurpose::RecoverableWorkspace,
+                BACKUP_AT,
+            ),
+            Err(WorkspaceBackupError::UnsettledState(_))
+        ));
+        let child_dir_preserved = capture_workspace_backup(
+            child_dir_ws.path(),
+            WORKSPACE,
+            &child_dir_lease,
+            backup_parent.path(),
+            BackupPurpose::PreservationOnly,
+            BACKUP_AT,
+        )
+        .unwrap();
+        assert!(child_dir_preserved
+            .manifest
+            .directories
+            .contains(&"session-store/staging".to_owned()));
+        assert!(matches!(
+            child_dir_preserved.manifest.format,
+            BackupFormatSummary::Unresolved { .. }
+        ));
+        assert!(validate_workspace_backup(&child_dir_preserved.bundle_dir, WORKSPACE).is_ok());
     }
 }
