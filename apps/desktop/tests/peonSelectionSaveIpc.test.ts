@@ -19,7 +19,9 @@ function snippet(startMarker: string, endMarker: string): string {
 // Execute the registered production handler, projection and settings queue.
 // The capture invalidation callback records the production fence's entry.
 function saveHarness(directory: string, persist = writeSettings, revoke = async () => {},
-  assertCurrent = () => {}, assertWritable = () => {}, invalidate = () => {}) {
+  assertCurrent = () => {}, assertWritable = () => {}, invalidate = () => {},
+  sync = async (providers: ReturnType<typeof readSettings>["providers"]) =>
+    Response.json({ appliedRevision: providers.revision, appliedAt: "now", lastApplyError: null })) {
   const selection = { provider: "copilot", model: "gpt-5", reasoningEffort: "high" };
   const applied = { ...selection, ollamaBaseUrl: null, appliedAt: "now", connectionRevision: 1 };
   const transaction = createPeonSelectionTransaction({
@@ -41,9 +43,16 @@ function saveHarness(directory: string, persist = writeSettings, revoke = async 
     settingsOwner: { read: () => readSettings(directory), write: (settings: Parameters<typeof writeSettings>[1]) => persist(directory, settings), assertWritable },
     revokePeonBeforePreferenceChange: revoke,
     invalidatePeonCapture: invalidate,
+    sidecarSend: async (port: number, route: string, options: { method: string; jsonBody: ReturnType<typeof readSettings>["providers"]; signal: AbortSignal }) => {
+      assert.equal(port, 1234);
+      assert.equal(route, "settings/providers");
+      assert.equal(options.method, "POST");
+      assert.ok(options.signal instanceof AbortSignal);
+      return sync(options.jsonBody);
+    },
     runtime: {
-      runReady: (operation: (context: { assertCurrent(): void }) => Promise<unknown>) =>
-        operation({ assertCurrent }),
+      runReady: (operation: (context: { port: number; signal: AbortSignal; assertCurrent(): void }) => Promise<unknown>) =>
+        operation({ port: 1234, signal: new AbortController().signal, assertCurrent }),
     },
     persistedOllamaBaseUrl: () => "http://127.0.0.1:11434",
   };
@@ -73,6 +82,49 @@ test("Peon save IPC projects persisted settings and default hotkeys after Apply"
     assert.equal(result.settings.defaultHotkeys.newSession, "CmdOrCtrl+N");
     assert.deepEqual(result.settings, { ...readSettings(directory), defaultHotkeys: DEFAULT_HOTKEYS });
     assert.equal(Object.hasOwn(result, "providerApplyStatus"), false);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("Peon Save synchronizes the persisted changed selection to the running sidecar before success", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "peon-save-ipc-"));
+  try {
+    const before = settingsWithPeonSelection(readSettings(directory), { provider: "copilot", model: "gpt-5", reasoningEffort: "low" });
+    writeSettings(directory, before);
+    let sidecarSettings = before.providers;
+    const { transaction, selection, save } = saveHarness(directory, writeSettings, undefined, undefined, undefined, undefined, async providers => {
+      assert.deepEqual(readSettings(directory).providers, providers);
+      sidecarSettings = providers;
+      return Response.json({ appliedRevision: providers.revision, appliedAt: "now", lastApplyError: null });
+    });
+    await transaction.verify(selection.provider);
+    await transaction.apply(selection);
+    assert.equal((await save()).ok, true);
+    assert.deepEqual(sidecarSettings.peonSelection, selection);
+    assert.deepEqual(sidecarSettings, readSettings(directory).providers);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("Peon Save reports a failed sidecar sync and can retry the persisted selection", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "peon-save-ipc-"));
+  try {
+    const failures = [
+      { response: () => Response.json({ appliedRevision: null, appliedAt: null, lastApplyError: "settings rejected" }), expected: /saved locally.*settings rejected/i },
+      { response: () => new Response(null, { status: 503 }), expected: /saved locally.*503/i },
+      { response: () => Response.json({ appliedRevision: 0, appliedAt: null, lastApplyError: null }), expected: /saved locally.*did not confirm/i },
+    ];
+    const { transaction, selection, save } = saveHarness(directory, writeSettings, undefined, undefined, undefined, undefined, async providers =>
+      failures.shift()?.response() ?? Response.json({ appliedRevision: providers.revision, appliedAt: "now", lastApplyError: null }));
+    await transaction.verify(selection.provider);
+    await transaction.apply(selection);
+    for (const { expected } of [...failures]) {
+      await assert.rejects(save(), expected);
+      assert.deepEqual(readSettings(directory).providers.peonSelection, selection);
+    }
+    assert.equal((await save()).ok, true);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -125,7 +177,7 @@ test("Peon Save durably revokes before writing a changed preference and blocks o
     assert.equal((await save()).ok, true);
     assert.deepEqual(trace, ["invalidate capture", "revoke", "invalidate capture", "revoke", "persist"]);
     assert.equal((await save()).ok, true);
-    assert.deepEqual(trace, ["invalidate capture", "revoke", "invalidate capture", "revoke", "persist", "persist"]);
+    assert.deepEqual(trace, ["invalidate capture", "revoke", "invalidate capture", "revoke", "persist", "invalidate capture", "persist"]);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -142,6 +194,24 @@ test("Peon Save does not persist when the ready generation changes during revoca
     await transaction.apply(selection);
     await assert.rejects(save(), /Sidecar changed/);
     assert.equal(readSettings(directory).providers.peonSelection, null);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("Peon Save cannot report success when the ready generation changes during synchronization", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "peon-save-ipc-"));
+  try {
+    let stale = false;
+    const { transaction, selection, save } = saveHarness(directory, writeSettings, undefined,
+      () => { if (stale) throw Error("Sidecar changed"); }, undefined, undefined, async providers => {
+        stale = true;
+        return Response.json({ appliedRevision: providers.revision, appliedAt: "now", lastApplyError: null });
+      });
+    await transaction.verify(selection.provider);
+    await transaction.apply(selection);
+    await assert.rejects(save(), /Sidecar changed/);
+    assert.deepEqual(readSettings(directory).providers.peonSelection, selection);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
