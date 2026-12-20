@@ -240,6 +240,38 @@ class TaskOwnershipPreflightTests(unittest.TestCase):
         self.assertEqual(rec["matchingIssues"][0]["number"], 3645)
         self.assertEqual(rec["matchingIssues"][0]["status"], "conflict")
 
+    def test_handoff_releases_only_the_claim_named_in_the_opening_sentence(self):
+        owner = {"login": "owner"}
+        active, released = self.mod.extract_claims([
+            {"id": 12, "user": owner, "body": "Task claim: goal-packet-610 — prepare packet"},
+            {"id": 123, "user": owner, "body": "Task claim: parent-input-610 — verify input"},
+            {"id": 124, "user": owner, "body": "Task claim: goal-packet-610 — separate claim"},
+            {"id": 125, "user": owner, "html_url": "https://example.org/release",
+             "body": "Handoff and release of goal-packet-610 (#issuecomment-12). "
+                     "Follow-up remains with parent-input-610 (#issuecomment-123)."},
+        ])
+        self.assertEqual([c["id"] for c in active], [123, 124])
+        self.assertEqual([c["id"] for c in released], [12])
+        self.assertEqual(released[0]["releasedByCommentUrl"], "https://example.org/release")
+
+    def test_handoff_requires_exact_branch_id_and_matching_author(self):
+        claim = {"id": 12, "user": {"login": "owner"}, "body": "Task claim: goal-packet-610"}
+        header = "Handoff and release of goal-packet-610 (#issuecomment-12)."
+        for body, login in [
+            (header.replace("12)", "123)"), "owner"),
+            (header.replace("610", "610-next"), "owner"),
+            (header.replace("goal", "Goal"), "owner"),
+            (header, "other"),
+            (header, None),
+            ("> " + header, "owner"),
+            ("Proposed: " + header, "owner"),
+            (header.replace(" (#issuecomment-12)", ""), "owner"),
+        ]:
+            with self.subTest(body=body, login=login):
+                active, released = self.mod.extract_claims([claim, {"body": body, "user": {"login": login}}])
+                self.assertEqual([c["id"] for c in active], [12])
+                self.assertEqual(released, [])
+
     def test_released_claim_clears_when_later_comment_releases_exact_claim(self):
         claim_url = "https://github.com/Rambolarsen/orkworks/issues/3168#issuecomment-7580423855"
         sources = FakeSources(
