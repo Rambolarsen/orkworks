@@ -25,20 +25,33 @@ fn id(value: &Value) -> Result<&str> {
         .ok_or("turn-id")
 }
 
+enum CorrelationFailure {
+    MissingThread,
+    InvalidThread,
+    WrongThread,
+    BeforeStart,
+    MissingTurn,
+    WrongTurn,
+}
+
 // Receipt reasons must never interpolate peer-controlled strings.
-fn correlation_reason(method: &str, started: bool, turn_id: Option<&str>) -> &'static str {
+fn correlation_reason(method: &str, failure: CorrelationFailure) -> &'static str {
+    use CorrelationFailure::*;
     macro_rules! reason {
         ($event:literal) => {
-            if !started {
-                concat!("turn-before-start:", $event)
-            } else if turn_id.is_none() {
-                concat!("turn-missing-id:", $event)
-            } else {
-                concat!("turn-wrong-id:", $event)
+            match failure {
+                MissingThread => concat!("turn-missing-thread:", $event),
+                InvalidThread => concat!("turn-invalid-thread:", $event),
+                WrongThread => concat!("turn-wrong-thread:", $event),
+                BeforeStart => concat!("turn-before-start:", $event),
+                MissingTurn => concat!("turn-missing-id:", $event),
+                WrongTurn => concat!("turn-wrong-id:", $event),
             }
         };
     }
     match method {
+        "account/rateLimits/updated" => reason!("account-limits"),
+        "thread/started" => reason!("thread-started"),
         "turn/started" => reason!("turn-started"),
         "turn/completed" => reason!("turn-completed"),
         "thread/status/changed" => reason!("thread-status"),
@@ -123,20 +136,31 @@ impl<'a> Trace<'a> {
         }
         let p = &frame["params"];
         let method = id(&frame["method"])?;
-        if method == "thread/started"
-            && !self.thread_seen
-            && !self.started
-            && !self.reply
-            && allowed_status(&p["thread"]["status"])
-            && p["thread"]["id"] == self.thread
-            && p["thread"]["turns"] == json!([])
-            && p["thread"]["modelProvider"] == "ork610-local"
-        {
+        let thread_id = if method == "thread/started" {
+            p["thread"].get("id")
+        } else {
+            p.get("threadId")
+        };
+        if thread_id.and_then(Value::as_str) != Some(self.thread) {
+            let failure = match thread_id {
+                None => CorrelationFailure::MissingThread,
+                Some(value) if id(value).is_err() => CorrelationFailure::InvalidThread,
+                Some(_) => CorrelationFailure::WrongThread,
+            };
+            return Err(correlation_reason(method, failure));
+        }
+        if method == "thread/started" {
+            if self.thread_seen
+                || self.started
+                || self.reply
+                || !allowed_status(&p["thread"]["status"])
+                || p["thread"]["turns"] != json!([])
+                || p["thread"]["modelProvider"] != "ork610-local"
+            {
+                return Err("turn-thread-started-shape");
+            }
             self.thread_seen = true;
             return Ok(());
-        }
-        if p["threadId"] != self.thread {
-            return Err("turn-thread");
         }
         match method {
             "thread/status/changed" if allowed_status(&p["status"]) => Ok(()),
@@ -150,9 +174,13 @@ impl<'a> Trace<'a> {
                 self.done = true;
                 Ok(())
             }
-            _ if !self.started || self.turn.as_deref() != p["turnId"].as_str() => Err(
-                correlation_reason(method, self.started, p["turnId"].as_str()),
-            ),
+            _ if !self.started => Err(correlation_reason(method, CorrelationFailure::BeforeStart)),
+            _ if p["turnId"].as_str().is_none() => {
+                Err(correlation_reason(method, CorrelationFailure::MissingTurn))
+            }
+            _ if self.turn.as_deref() != p["turnId"].as_str() => {
+                Err(correlation_reason(method, CorrelationFailure::WrongTurn))
+            }
             "thread/tokenUsage/updated" if p["tokenUsage"].is_object() => Ok(()),
             "item/started" | "item/completed" if !self.answer => {
                 self.item(&p["item"], method == "item/completed")
@@ -281,6 +309,59 @@ fn correlation_rejections_use_only_fixed_categories() {
     );
     assert_eq!(
         trace.observe(event("item/completed", json!({"threadId":"other"}))),
-        Err("turn-thread")
+        Err("turn-wrong-thread:item-completed")
     );
+}
+
+#[test]
+fn thread_rejections_classify_only_fixed_methods_and_id_shapes() {
+    for (method, params, reason) in [
+        (
+            "account/rateLimits/updated",
+            json!({"rateLimits":{"limitId":"private"}}),
+            "turn-missing-thread:account-limits",
+        ),
+        (
+            "thread/tokenUsage/updated",
+            json!({"threadId":null}),
+            "turn-invalid-thread:token-usage",
+        ),
+        (
+            "turn/completed",
+            json!({"threadId":""}),
+            "turn-invalid-thread:turn-completed",
+        ),
+        (
+            "item/started",
+            json!({"threadId":123}),
+            "turn-invalid-thread:item-started",
+        ),
+        (
+            "private-method",
+            json!({"threadId":"private"}),
+            "turn-wrong-thread:unknown",
+        ),
+        ("private-method", json!({}), "turn-missing-thread:unknown"),
+        (
+            "thread/started",
+            json!({"threadId":"p","thread":{"id":"other"}}),
+            "turn-wrong-thread:thread-started",
+        ),
+        (
+            "thread/started",
+            json!({"threadId":"p","thread":{}}),
+            "turn-missing-thread:thread-started",
+        ),
+        (
+            "thread/started",
+            json!({"thread":{"id":"p"}}),
+            "turn-thread-started-shape",
+        ),
+    ] {
+        let mut trace = Trace::new("p");
+        assert_eq!(
+            trace.observe(json!({"method":method,"params":params})),
+            Err(reason)
+        );
+    }
 }

@@ -8,6 +8,12 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, ChildStdout};
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Scope {
+    Startup,
+    Turn,
+}
+
 const LIMIT: usize = 1024 * 1024;
 pub(super) const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(10);
 pub(super) const STARTUP_TIMEOUT: Duration = Duration::from_secs(2);
@@ -227,14 +233,18 @@ impl<'a> OwnedParentStartupTransport<'a> {
     pub(super) async fn initialize_for_qualification(
         &mut self,
         codex_home: &str,
+        scope: Scope,
     ) -> Result<(), NativeError> {
         if self.step != InitializeStep::NotStarted {
             return Err(NativeError::Shape);
         }
         self.step = InitializeStep::Started;
         tokio::time::timeout(INITIALIZE_TIMEOUT, async {
-            // Suppress the unsolicited status at the source. The first
-            // frame after initialization must still be the startup reply.
+            // Account limits have no thread ID. Keep thread token usage subscribed.
+            let excluded: &[&str] = match scope {
+                Scope::Startup => &["remoteControl/status/changed"],
+                Scope::Turn => &["remoteControl/status/changed", "account/rateLimits/updated"],
+            };
             self.send(json!({
                 "id": 1,
                 "method": "initialize",
@@ -242,7 +252,7 @@ impl<'a> OwnedParentStartupTransport<'a> {
                     "clientInfo": {"name": "codex_app_server_daemon", "version": "0.0.1"},
                     "capabilities": {
                         "experimentalApi": false,
-                        "optOutNotificationMethods": ["remoteControl/status/changed"]
+                        "optOutNotificationMethods": excluded
                     }
                 }
             }))

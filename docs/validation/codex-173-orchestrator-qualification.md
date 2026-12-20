@@ -556,3 +556,27 @@ The first failed check yields a fixed reason.
 
 No message text or IDs enter the receipt. Confirming the cause requires
 a separately approved trial with a fresh packet.
+
+### Synthetic turn thread correlation — 2026-12-20
+
+The [skill-disabled trial](https://github.com/Rambolarsen/orkworks/issues/610#issuecomment-7888868137)
+passed provider validation and wrote one scripted reply. The trace stopped at
+`turn-thread`. The receipt identifies neither the notification nor its thread
+ID, so delivery remains unverified.
+
+Codex 0.173 [creates a default rate-limit snapshot even without rate-limit headers](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/codex-api/src/rate_limits.rs#L371-L381).
+The [app server emits account limits separately from thread token usage](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/app-server/src/bespoke_event_handling.rs#L1666-L1692).
+The account notification has no thread ID. Adding it to an otherwise valid
+offline trace reproduced the rejection.
+
+Only the synthetic turn adds `account/rateLimits/updated` to the
+[connection’s notification opt-outs](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/app-server/src/transport.rs#L106-L128).
+Both fixtures still opt out of `remoteControl/status/changed`. Thread token
+usage remains subject to thread and turn checks. An account update that
+still arrives stops the trace.
+
+Thread ID failures use `turn-missing-thread`, `turn-invalid-thread` or
+`turn-wrong-thread` followed by a fixed event category, with `unknown` for
+unrecognized methods. For example, an account update without a thread ID
+yields `turn-missing-thread:account-limits`. Receipts retain no peer method
+strings, IDs or payloads. A fresh packet requires separate native approval.
