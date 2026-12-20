@@ -106,18 +106,51 @@ class PinnedParent(unittest.TestCase):
         (self.root / "alias").unlink()
         self.unavailable(self.parent)
 
+    def test_suspended_code_identity(self):
+        # Only the temporary launcher and fixture copies participate.
+        launcher = self.root / "check"
+        subprocess.run(["/usr/bin/clang", "-Wall", "-Werror",
+                        Path(__file__).with_name("git_scanner_identity.c"),
+                        "-framework", "Security", "-framework", "CoreFoundation",
+                        "-o", launcher], check=True)
+        info = subprocess.check_output(["/usr/bin/codesign", "-dvvv", self.worker],
+                                       stderr=subprocess.STDOUT, text=True)
+        cdhash, = [line.removeprefix("CDHash=") for line in info.splitlines()
+                   if line.startswith("CDHash=")]
+        self.assertRegex(cdhash, r"^[a-f0-9]{40}$")
+        for mode in ("original", "substitution", "restore"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory(dir=self.root) as work:
+                path = Path(work) / "candidate"
+                shutil.copy2(self.worker, path)
+                self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), self.digest)
+                if mode != "original":
+                    path.rename(Path(work) / "saved")
+                    shutil.copy2(self.sidecar, path)
+                result = subprocess.run([launcher, cdhash, mode], cwd=work, env=self.env,
+                                        capture_output=True, text=True, check=True, timeout=8)
+                status = int(result.stdout)
+                if mode == "original":
+                    self.assertEqual(status, 0)
+                else:
+                    # Require an actual mismatch, not a setup or lookup failure.
+                    self.assertIn(status, (-67050, -67034))
+                if mode == "restore":
+                    self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), self.digest)
+
+        with tempfile.TemporaryDirectory(dir=self.root) as work:
+            shutil.copy2(self.worker, Path(work) / "candidate")
+            result = subprocess.run([launcher, cdhash, "stall"], cwd=work, env=self.env,
+                                    capture_output=True, text=True, timeout=8)
+            # The watchdog exits with 5 only after killing and reaping the child.
+            self.assertEqual(result.returncode, 5)
+            self.assertFalse(result.stdout)
+
     def test_private_launch_and_timeout(self):
         # A known probe replaces only the test driver's expected digest.
         # The actual sidecar stays pinned to the real scanner.
-        self.scanner.write_text("""#!/bin/sh
-test "$#" = 2 && test "$1" = --git-context-scan || exit 1
-test -z "$SCANNER_PRIVATE" && test -z "$HOME" || exit 2
-test ! -e "/dev/fd/$PROBE_FD" || exit 3
-if test -e "$2/stall"; then echo $$ > "$2/pid"; exec /bin/sleep 20; fi
-if test -e "$2/pipe"; then /bin/sleep 10 & exit 0; fi
-printf '%s\\n' 'ORKWORKS_GIT_CONTEXT {"dirty":true,"changed_files":7,"is_worktree":false}'
-""".replace("$PROBE_FD", str(self.descriptor)), encoding="utf-8")
-        self.scanner.chmod(0o700)
+        subprocess.run(["/usr/bin/clang", "-Wall", "-Werror", f"-DPROBE_FD={self.descriptor}",
+                        Path(__file__).with_name("git_scanner_probe.c"), "-o", self.scanner],
+                       check=True)
         digest = hashlib.sha256(self.scanner.read_bytes()).hexdigest()
         probe = compile_parent(digest, include_sidecar=False)["git_scanner_parent"]
         self.binary.unlink()

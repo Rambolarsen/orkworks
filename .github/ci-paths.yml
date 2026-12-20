@@ -166,6 +166,8 @@ packaged_privacy:
   - 'crates/orkworksd/src/scanner_main.rs'
   - 'crates/orkworksd/examples/git_scanner_parent.rs'
   - 'crates/orkworksd/tests/git_scanner*_test.py'
+  - 'crates/orkworksd/tests/git_scanner_identity.c'
+  - 'crates/orkworksd/tests/git_scanner_probe.c'
   - 'crates/orkworksd/src/taskmaster/brain_analysis/windows_candidate.rs'
   - 'crates/orkworksd/src/taskmaster/brain_analysis/windows_candidate/**'
   - 'crates/orkworksd/src/taskmaster/brain_analysis/windows_candidate_fixtures.rs'
