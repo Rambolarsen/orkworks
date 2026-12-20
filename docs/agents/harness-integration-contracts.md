@@ -35,6 +35,14 @@ fixture and version/feature evidence are added beside the binding.
 | Aider (not installed) | [Notifications](https://aider.chat/docs/usage/notifications.html) | `--notifications-command` runs when the LLM finishes a response and Aider is waiting for the next input. The callback has no native Aider session ID or structured event payload and does not distinguish an ordinary completed response from a response containing a question. OrkWorks correlates its reporter to the launched session through its inherited session environment. Current source gives Aider no static attention authority, and both shared reporters leave its callback without attention or identity writes. Source launches leave `--notifications` and `--notifications-command` under Aider/user control; enabling the OrkWorks preference does not inject a callback or reconcile an unused reporter. Bare `/clear` and `/reset` are declared in `labelResetCommands` (ADR 0040, #433; verified 2026-11-29 against [Aider in-chat commands](https://aider.chat/docs/usage/commands.html) and upstream `v0.86.0`/`v0.86.2` `aider/commands.py`, Aider CLI not locally installed) and reset the OrkWorks session label lifecycle only without adding attention, resume, or identity authority. | Limited: [Aider 0.86.0 source](https://github.com/Aider-AI/aider/blob/a4be6ccd87ebaa59b361f3f028d116ce1761b626/aider/io.py#L1049-L1104) pins the completion callback, but the attempted live active/inactive precedence fixture was interrupted and remains unverified in #643. Synthetic reporter fixtures establish no callback attention writes; they do not establish live Peon precedence. No repository Aider config is edited. |
 | Generic shell | No deterministic extension point | None. | Unsupported; all integration mutation requests are no-ops with a conflict response. |
 
+### Claude Code 2.1.352 interactive inventory
+
+[Native inventory comparison](../validation/claude-interactive-inventory.md)
+is test-only evidence under [ADR 0153](../adr/0153-harness-attention.md).
+A live interactive status is available, but the resumed native identity
+did not match. No production polling, new identity binding or attention
+authority is qualified. Existing hook activation rules above still apply.
+
 ### Antigravity 1.5.18 resume evidence
 
 The [bounded resume fixtures](../validation/antigravity-resume-identity.md)
