@@ -476,29 +476,84 @@ fn ensure_dir_all_with_privacy(dir: &Path, private_root: Option<&Path>) -> io::R
     Ok(())
 }
 
+fn create_private_dir_exclusive(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+        std::fs::DirBuilder::new().mode(0o700).create(path)?;
+        let dir = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+            .open(path)?;
+        if !dir.metadata()?.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "private directory target is not a regular directory",
+            ));
+        }
+        dir.set_permissions(std::fs::Permissions::from_mode(0o700))?;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir(path)
+    }
+}
+
 fn create_or_enforce_private_dir(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
         match std::fs::DirBuilder::new().mode(0o700).create(path) {
             Ok(()) => {}
-            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
-                let meta = std::fs::symlink_metadata(path)?;
-                if meta.file_type().is_symlink() || !meta.is_dir() {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "private directory target is not a regular directory",
-                    ));
-                }
-            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
             Err(err) => return Err(err),
         }
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+        // Open with O_NOFOLLOW | O_DIRECTORY and fchmod on the open descriptor to avoid any
+        // symlink-swap TOCTOU between metadata checks and permission enforcement.
+        let dir = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+            .open(path)?;
+        if !dir.metadata()?.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "private directory target is not a regular directory",
+            ));
+        }
+        dir.set_permissions(std::fs::Permissions::from_mode(0o700))?;
         Ok(())
     }
     #[cfg(not(unix))]
     {
         std::fs::create_dir_all(path)
+    }
+}
+
+fn write_private_file_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)?;
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "private file target is not a regular file",
+            ));
+        }
+        file.write_all(bytes)?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        file.sync_all()?;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        write_regular_file_synced(path, bytes)
     }
 }
 
@@ -1220,6 +1275,7 @@ fn inspect_objects_format_and_validate(
                 "SQLite store_header epoch or importDigest does not match format.json".into(),
             ));
         }
+        store.validate_all_canonical_sessions()?;
         let (total_sessions, deletion_job_count) = store.total_session_and_deletion_job_counts()?;
         let org_rows = store.export_all_organization_rows()?;
         let organization_digest = compute_organization_digest(&org_rows)?;
@@ -1355,8 +1411,9 @@ where
 
     let attempt_id = uuid::Uuid::new_v4().to_string();
     let bundle_dir = backup_parent.join(format!("backup-{attempt_id}"));
-    // Exclusive creation: never overwrite an existing bundle directory.
-    std::fs::create_dir(&bundle_dir).map_err(|err| {
+    // Exclusive owner-only creation (0o700 on Unix): never overwrite an existing bundle or
+    // expose private session attachments through a traversable parent directory.
+    create_private_dir_exclusive(&bundle_dir).map_err(|err| {
         if err.kind() == io::ErrorKind::AlreadyExists {
             WorkspaceBackupError::Conflict("backup bundle directory already exists".into())
         } else {
@@ -1364,14 +1421,16 @@ where
         }
     })?;
     let objects_root = bundle_dir.join(BUNDLE_OBJECTS_DIR);
-    std::fs::create_dir(&objects_root)?;
+    create_private_dir_exclusive(&objects_root)?;
 
-    // Copy every included regular file independently into objects/ and verify copy digest.
+    // Copy every included regular file independently into objects/ under owner-only permissions
+    // (0o700 dirs, 0o600 files on Unix) and verify copy digest.
     let mut total_object_bytes = 0u64;
     for entry in &enumerated.entries {
         let src = workspace_root.join(&entry.relative_path);
         let dst = objects_root.join(&entry.relative_path);
-        let (copied_bytes, copied_sha256) = copy_file_single_link_synced(&src, &dst, None)?;
+        let (copied_bytes, copied_sha256) =
+            copy_file_single_link_synced(&src, &dst, Some(bundle_dir.as_path()))?;
         if copied_bytes != entry.byte_len || copied_sha256 != entry.sha256 {
             return Err(WorkspaceBackupError::SourceDrift {
                 changed_paths: vec![entry.relative_path.clone()],
@@ -1423,7 +1482,7 @@ where
         ));
     }
     let manifest_sha256 = sha256_hex(&manifest_bytes);
-    write_regular_file_synced(&bundle_dir.join(BUNDLE_MANIFEST_FILE), &manifest_bytes)?;
+    write_private_file_synced(&bundle_dir.join(BUNDLE_MANIFEST_FILE), &manifest_bytes)?;
 
     on_boundary(CaptureBoundary::AfterCopyBeforeDriftRecheck)?;
 
@@ -1471,7 +1530,7 @@ where
             "serialized backup seal exceeds byte cap".into(),
         ));
     }
-    write_regular_file_synced(&bundle_dir.join(BUNDLE_SEAL_FILE), &seal_bytes)?;
+    write_private_file_synced(&bundle_dir.join(BUNDLE_SEAL_FILE), &seal_bytes)?;
     durable_file::sync_directory(&bundle_dir)?;
     durable_file::sync_directory(backup_parent)?;
 
@@ -1958,6 +2017,7 @@ fn verify_restored_workspace_contents(
     {
         let db_path = dest_root.join(SESSION_STORE_DIR).join(FINAL_DATABASE_FILE);
         let store = SchemaV3ParityStore::open_read_only_immutable(&db_path, expected_workspace)?;
+        store.validate_all_canonical_sessions()?;
         let header = store.header_snapshot()?;
         let (actual_sessions, actual_jobs) = store.total_session_and_deletion_job_counts()?;
         let org_rows = store.export_all_organization_rows()?;
@@ -2004,7 +2064,7 @@ pub(crate) fn restore_workspace_backup_isolated(
     if let Some(parent) = dest_dir.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::create_dir(dest_dir)?;
+    create_private_dir_exclusive(dest_dir)?;
     let mut guard = RemoveDirOnDrop::new(dest_dir.to_path_buf());
 
     let objects_root = backup_dir.join(BUNDLE_OBJECTS_DIR);
@@ -2526,7 +2586,57 @@ mod tests {
             other => panic!("expected Format2Sqlite summary, got {other:?}"),
         }
 
-        // Inert validation leaves zero SQLite sidecars inside the bundle directory.
+        // Inert validation leaves zero SQLite sidecars inside the bundle directory, and
+        // Unix bundles enforce owner-only 0o700 directories / 0o600 files.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&captured.bundle_dir)
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o700
+            );
+            assert_eq!(
+                std::fs::metadata(captured.bundle_dir.join(BUNDLE_OBJECTS_DIR))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o700
+            );
+            assert_eq!(
+                std::fs::metadata(captured.bundle_dir.join(BUNDLE_MANIFEST_FILE))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o600
+            );
+            assert_eq!(
+                std::fs::metadata(captured.bundle_dir.join(BUNDLE_SEAL_FILE))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o600
+            );
+            assert_eq!(
+                std::fs::metadata(
+                    captured
+                        .bundle_dir
+                        .join(BUNDLE_OBJECTS_DIR)
+                        .join("session-images/s2/shot.png")
+                )
+                .unwrap()
+                .permissions()
+                .mode()
+                    & 0o777,
+                0o600
+            );
+        }
         let validated = validate_workspace_backup(&captured.bundle_dir, WORKSPACE).unwrap();
         assert_eq!(validated.seal_sha256, captured.seal_sha256);
         let bundle_sql_dir = captured
@@ -3645,5 +3755,45 @@ mod tests {
             .issues
             .iter()
             .any(|i| i.relative_path == CODEX_HOOK_OBSERVATION_FILE && i.code == "malformed"));
+
+        // 5. Semantically damaged canonical SQLite sessions.metadata ('{}') passes json_valid
+        //    and quick_check, but must be rejected for RecoverableWorkspace capture while still
+        //    being preserved cleanly in PreservationOnly.
+        let bad_sql_ws = tempfile::tempdir().unwrap();
+        let bad_sql_lease = seed_format2_workspace_with_post_cutover_writes(bad_sql_ws.path());
+        {
+            let db_path = bad_sql_ws
+                .path()
+                .join(SESSION_STORE_DIR)
+                .join(FINAL_DATABASE_FILE);
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute("UPDATE sessions SET metadata = '{}' WHERE id = 's1'", [])
+                .unwrap();
+        }
+        assert!(matches!(
+            capture_workspace_backup(
+                bad_sql_ws.path(),
+                WORKSPACE,
+                &bad_sql_lease,
+                backup_parent.path(),
+                BackupPurpose::RecoverableWorkspace,
+                BACKUP_AT,
+            ),
+            Err(WorkspaceBackupError::CorruptBundle(_))
+        ));
+        let bad_sql_preserved = capture_workspace_backup(
+            bad_sql_ws.path(),
+            WORKSPACE,
+            &bad_sql_lease,
+            backup_parent.path(),
+            BackupPurpose::PreservationOnly,
+            BACKUP_AT,
+        )
+        .unwrap();
+        assert!(matches!(
+            bad_sql_preserved.manifest.format,
+            BackupFormatSummary::Unresolved { .. }
+        ));
+        assert!(validate_workspace_backup(&bad_sql_preserved.bundle_dir, WORKSPACE).is_ok());
     }
 }

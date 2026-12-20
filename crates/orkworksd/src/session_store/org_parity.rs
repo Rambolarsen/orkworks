@@ -760,6 +760,44 @@ impl SchemaV3ParityStore {
         Ok((total_sessions, deletion_jobs))
     }
 
+    /// Streams every row in `sessions` (including tombstoned rows) and validates that its
+    /// canonical `metadata` JSON deserializes as a `RevisionedSession` matching the indexed
+    /// identity (`id`, `created_at`) and canonical `revision`.
+    pub(super) fn validate_all_canonical_sessions(&self) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        let mut stmt = tx.prepare(
+            "SELECT id, created_at, revision, metadata, deleted FROM sessions ORDER BY id ASC",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let id: String = row.get(0)?;
+            let created_at: String = row.get(1)?;
+            let revision: String = row.get(2)?;
+            let metadata: String = row.get(3)?;
+            let deleted: i64 = row.get(4)?;
+            if !(deleted == 0 || deleted == 1)
+                || !is_valid_session_id(&id)
+                || created_at.is_empty()
+                || created_at.len() > 256
+                || metadata.len() > super::MAX_RECORD
+            {
+                return Err(StoreError::Corrupt);
+            }
+            let parsed: RevisionedSession =
+                serde_json::from_str(&metadata).map_err(|_| StoreError::Corrupt)?;
+            if parsed.metadata.id != id
+                || parsed.metadata.created_at != created_at
+                || String::from(parsed.revision) != revision
+            {
+                return Err(StoreError::Corrupt);
+            }
+        }
+        drop(rows);
+        drop(stmt);
+        tx.commit()?;
+        Ok(())
+    }
+
     pub(super) fn export_all_organization_rows(&self) -> Result<Vec<OrganizationRecord>> {
         let _budget = super::queries::ReadBudget::new(&self.conn);
         let tx = self.conn.unchecked_transaction()?;
