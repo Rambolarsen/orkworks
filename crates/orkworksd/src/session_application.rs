@@ -2507,6 +2507,10 @@ impl SessionApplication {
                 || handle.info.lifecycle != "alive"
                 || handle.info.lifecycle_phase != "active"
                 || handle.active_work_hook
+                || handle
+                    .runtime
+                    .claude_background
+                    .active(std::time::Instant::now())
                 || handle.runtime.terminal_status_active
                 || handle
                     .info

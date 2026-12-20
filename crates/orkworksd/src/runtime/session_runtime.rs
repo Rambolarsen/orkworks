@@ -935,6 +935,7 @@ pub(crate) struct SessionRuntime {
     pub(crate) prompt_tuple_clear_retry_scheduled: bool,
     pub(crate) usage_limit_latched_at: Option<DateTime<Utc>>,
     pub(crate) usage_limit_evidence: Option<crate::session_types::UsageLimitEvidence>,
+    pub(crate) claude_background: super::claude_background::ClaudeBackground,
     pub(crate) peon_output_revision: u64,
     pub(crate) min_peon_output_revision: u64,
     pub(crate) peon_output_capture: Option<peon::PeonOutputCapture>,
@@ -1171,6 +1172,7 @@ impl SessionRuntime {
                 prompt_tuple_clear_retry_scheduled: false,
                 usage_limit_latched_at: None,
                 usage_limit_evidence: None,
+                claude_background: Default::default(),
                 peon_output_revision: 0,
                 min_peon_output_revision: 0,
                 peon_output_capture: None,
@@ -4496,6 +4498,20 @@ impl SessionDriver {
         handle
             .capacity
             .record_output(raw_persist_lines.len() as u64, text.len() as u64);
+        if handle
+            .info
+            .harness_id
+            .as_deref()
+            .or(handle.info.harness.as_deref())
+            == Some("claude-code")
+        {
+            handle.runtime.claude_background.observe_chunk(
+                &handle.scan_buf,
+                text,
+                stripped,
+                std::time::Instant::now(),
+            );
+        }
         handle.scan_buf.push_str(text);
         const MAX_SCAN: usize = 8192;
         peon::truncate_usage_scan_buffer(&mut handle.scan_buf, MAX_SCAN);
