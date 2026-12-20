@@ -37,14 +37,74 @@ class ControllerTest(TestCase):
 
     def test_round_trip_and_cleanup(self):
         fake = Fake()
-        self.assertEqual(exercise(fake), "rollback-undetectable")
-        self.assertEqual(fake.saved, {})
+        self.assertEqual(exercise(fake), "stale-rejected, key-loss-held, rollback-undetectable")
+        self.assertEqual(len(fake.saved), 0)
 
-    def test_lost_rotation_fails_and_cleans_both_items(self):
+    def test_missing_key_checked_twice_without_reenrollment(self):
+        fake = Fake()
+        created, lost_reads = [], []
+
+        def observed(op, name, value):
+            if op == "create":
+                created.append(name)
+            status = fake(op, name, value)
+            if op == "read" and status == MISSING and len(fake.saved) == 2 and name in created:
+                lost_reads.append(name)
+            return status
+
+        self.assertEqual(exercise(observed), "stale-rejected, key-loss-held, rollback-undetectable")
+        self.assertEqual(len(set(created)), 3)
+        self.assertEqual(lost_reads, [created[2], created[2]])
+        self.assertEqual(len(fake.saved), 0)
+
+    def test_key_reappearing_on_second_read_fails_and_cleans_remaining_entries(self):
+        fake = Fake()
+        lost_reads = 0
+        lost = None
+
+        def track(op, name, value):
+            nonlocal lost, lost_reads
+            if op == "delete" and len(fake.saved) == 3:
+                lost = name
+            status = fake(op, name, value)
+            if op == "read" and name == lost and status == MISSING:
+                lost_reads += 1
+                if lost_reads == 2:
+                    return 0
+            return status
+
+        with self.assertRaises(RuntimeError):
+            exercise(track)
+        self.assertEqual(lost_reads, 3)  # Two probe reads and a cleanup check.
+        self.assertEqual(len(fake.saved), 0)
+
+    def test_false_key_deletion_does_not_leave_fixture_behind(self):
+        fake = Fake()
+        skipped = False
+
+        def missed_delete(op, name, value):
+            nonlocal skipped
+            if op == "delete" and not skipped:
+                skipped = True
+                return 0
+            return fake(op, name, value)
+
+        with self.assertRaisesRegex(RuntimeError, "missing fixture key"):
+            exercise(missed_delete)
+        self.assertEqual(len(fake.saved), 0)
+
+    def test_failed_restore_cannot_count_as_stale_detection(self):
+        fake = Fake()
+        with patch("erasure_native.shutil.copyfile"):
+            with self.assertRaisesRegex(RuntimeError, "restored older file"):
+                exercise(fake)
+        self.assertEqual(len(fake.saved), 0)
+
+    def test_lost_rotation_fails_and_cleans_all_items(self):
         fake = Fake()
         with self.assertRaises(RuntimeError):
             exercise(lambda op, *args: 0 if op == "rotate" else fake(op, *args))
-        self.assertEqual(fake.saved, {})
+        self.assertEqual(len(fake.saved), 0)
 
     def test_missing_entitlement_is_only_an_explicit_probe_result(self):
         def blocked(*args):
@@ -71,7 +131,7 @@ class ControllerTest(TestCase):
         fake = Fake()
         with self.assertRaises(RuntimeError):
             exercise(lambda op, *args: DIFFERENT if op == "read" else fake(op, *args))
-        self.assertEqual(fake.saved, {})
+        self.assertEqual(len(fake.saved), 0)
 
 
 if __name__ == "__main__":
