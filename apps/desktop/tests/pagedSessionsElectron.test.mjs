@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { assertPagedSubprocess, trackPagedExit } from "./fixtures/pagedElectronLifecycle.mjs";
 
 if (process.versions.electron) {
   const { app, BrowserWindow } = await import("electron");
   app.setPath("userData", process.env.ORKWORKS_PAGED_UI_PROFILE);
   app.disableHardwareAcceleration();
   const progress = stage => console.error("[shell-fixture]", JSON.stringify({ scenario: "paged-sessions-ui", stage }));
+  const exit = trackPagedExit(app, progress);
   progress("waiting for app ready");
   app.whenReady().then(async () => {
     progress("creating window");
@@ -46,11 +48,10 @@ if (process.versions.electron) {
     assert.equal(report.reconnectPreservedOffPageSelection, true);
     assert.equal(report.workspaceSwitchIsolated, true);
     assert.equal(report.unconfiguredHandlersDisabledMutations, true);
-    progress("assertions complete");
-    app.exit(0);
+    exit(0);
   }).catch(error => {
     console.error(error);
-    app.exit(1);
+    exit(1);
   });
 } else {
   const { default: test } = await import("node:test");
@@ -63,7 +64,7 @@ if (process.versions.electron) {
   const { join } = await import("node:path");
   const { fileURLToPath } = await import("node:url");
   const { build } = await import("esbuild");
-  const { assertShellSubprocess, runShellSubprocess } = await import("./fixtures/shellSubprocess.mjs");
+  const { runShellSubprocess } = await import("./fixtures/shellSubprocess.mjs");
 
   const TOKEN = "fixture-paged-ui-token";
   const CREATED = "2026-01-01T00:00:00Z";
@@ -808,7 +809,7 @@ if (process.versions.electron) {
         headless ? ["-a", electron, ...launch] : launch,
         { env, logDir: directory, timeout: 30_000 },
       );
-      assertShellSubprocess(result);
+      assertPagedSubprocess(result);
 
       // Verify server-side protocol & security receipts
       assert.ok(upgrades.length >= 3, `expected initial + reconnect + workspace-switch upgrades, saw ${upgrades.length}`);
