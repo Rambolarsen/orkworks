@@ -596,12 +596,16 @@ impl SchemaV3ParityStore {
         encoded.push_str("file:");
         #[cfg(windows)]
         let path_str = {
-            let trimmed = raw.strip_prefix(r"\\?\").unwrap_or(raw);
-            let normalized = trimmed.replace('\\', "/");
-            if !normalized.starts_with('/') {
-                encoded.push('/');
+            if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+                format!("//{}", unc.replace('\\', "/"))
+            } else {
+                let trimmed = raw.strip_prefix(r"\\?\").unwrap_or(raw);
+                let normalized = trimmed.replace('\\', "/");
+                if !normalized.starts_with('/') {
+                    encoded.push('/');
+                }
+                normalized
             }
-            normalized
         };
         #[cfg(not(windows))]
         let path_str = raw;

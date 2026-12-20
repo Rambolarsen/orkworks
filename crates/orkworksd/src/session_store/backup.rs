@@ -364,7 +364,11 @@ fn resolve_non_symlink_logical_path(
                 path.display()
             )));
         };
-        existing = parent.to_path_buf();
+        existing = if parent.as_os_str().is_empty() {
+            PathBuf::from(".")
+        } else {
+            parent.to_path_buf()
+        };
     }
     let meta = std::fs::symlink_metadata(&existing)?;
     if meta.file_type().is_symlink() {
@@ -1183,12 +1187,11 @@ where
         ));
     }
     let root_identity = verify_lease_and_root(lease, workspace_root)?;
-    std::fs::create_dir_all(backup_parent)?;
     ensure_disjoint_paths(workspace_root, backup_parent, "workspace and backup parent")?;
-
-    // Enumerate and classify source BEFORE creating the bundle directory so rejected
-    // pre-capture inputs never leave empty directories in backup_parent.
+    // Enumerate and classify source BEFORE creating backup_parent or the bundle directory
+    // so rejected pre-capture inputs never create directories in backup_parent or workspace_root.
     let mut enumerated = enumerate_workspace_source(workspace_root, purpose)?;
+    std::fs::create_dir_all(backup_parent)?;
 
     let attempt_id = uuid::Uuid::new_v4().to_string();
     let bundle_dir = backup_parent.join(format!("backup-{attempt_id}"));
@@ -1521,6 +1524,41 @@ pub(crate) fn validate_workspace_backup(
             return Err(WorkspaceBackupError::CorruptBundle(format!(
                 "excluded file category present in backup manifest: {rel}"
             )));
+        }
+        if manifest.purpose != BackupPurpose::PreservationOnly {
+            let top = rel.split('/').next().unwrap_or(rel);
+            let allowed = if inside_durable {
+                match manifest.purpose {
+                    BackupPurpose::RecoverableWorkspace => KNOWN_DURABLE_DIRS.contains(&top),
+                    BackupPurpose::RetainedEvidence => matches!(
+                        top,
+                        "sessions" | "session-state" | "events" | "session-images"
+                    ),
+                    BackupPurpose::PreservationOnly => true,
+                }
+            } else {
+                match manifest.purpose {
+                    BackupPurpose::RecoverableWorkspace => {
+                        matches!(top, ACTIVATION_MARKER_FILE | "workspace.json")
+                    }
+                    BackupPurpose::RetainedEvidence => top == "workspace.json",
+                    BackupPurpose::PreservationOnly => true,
+                }
+            };
+            if !allowed {
+                return Err(WorkspaceBackupError::UnexpectedWorkspaceEntry(format!(
+                    "disallowed entry in {:?} backup manifest: {rel}",
+                    manifest.purpose
+                )));
+            }
+            if manifest.purpose == BackupPurpose::RecoverableWorkspace
+                && (rel.starts_with("recommendations/.rollup-tx/")
+                    || (rel.starts_with("recommendations/") && file_name.ends_with(".tmp")))
+            {
+                return Err(WorkspaceBackupError::UnsettledState(format!(
+                    "unsettled recommendation artifact in recoverable backup manifest: {rel}"
+                )));
+            }
         }
         expected_paths.insert(rel.to_owned());
 
@@ -1872,7 +1910,6 @@ where
     let selected_backup = validate_workspace_backup(backup_dir, expected_workspace)?;
     require_recoverable_workspace(&selected_backup)?;
 
-    std::fs::create_dir_all(preservation_parent)?;
     ensure_disjoint_paths(backup_dir, dest_root, "backup bundle and destination")?;
     ensure_disjoint_paths(
         preservation_parent,
@@ -1884,6 +1921,7 @@ where
         backup_dir,
         "preservation parent and selected backup",
     )?;
+    std::fs::create_dir_all(preservation_parent)?;
 
     // Step 1: Preserve current destination bytes (damaged or healthy) BEFORE any replacement.
     let preservation_backup = capture_workspace_backup(
@@ -2499,18 +2537,22 @@ mod tests {
         let backup_parent = tempfile::tempdir().unwrap();
         let lease = seed_format2_workspace_with_post_cutover_writes(work_dir.path());
 
-        // 1. Overlapping backup parent inside workspace root is refused.
+        // 1. Overlapping backup parent inside workspace root is refused without creating it.
+        let nested_parent = work_dir.path().join("nested-backups");
         let overlap_err = capture_workspace_backup(
             work_dir.path(),
             WORKSPACE,
             &lease,
-            &work_dir.path().join("nested-backups"),
+            &nested_parent,
             BackupPurpose::RecoverableWorkspace,
             BACKUP_AT,
         )
         .unwrap_err();
         assert!(matches!(overlap_err, WorkspaceBackupError::Conflict(_)));
-        let _ = std::fs::remove_dir_all(work_dir.path().join("nested-backups"));
+        assert!(
+            !nested_parent.exists(),
+            "rejected overlapping backup_parent must not be created inside workspace_root"
+        );
 
         // 2. Stray SQLite WAL sidecar blocks closed-store recoverable capture.
         let wal_path = work_dir
