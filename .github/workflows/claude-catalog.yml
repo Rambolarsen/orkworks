@@ -1,0 +1,71 @@
+name: Signed Claude catalog
+on:
+  pull_request:
+    paths:
+      - .github/workflows/claude-catalog.yml
+      - scripts/claude-catalog/**
+  schedule:
+    - cron: '43 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      bootstrap:
+        description: Create the first catalog only if the publication branch is absent
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      entries: ${{ steps.measure.outputs.entries }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
+        with:
+          version: 11.7.0
+      - run: pnpm --dir scripts/claude-catalog install --ignore-scripts --frozen-lockfile
+      - run: node --test scripts/claude-catalog/catalog.test.mjs
+      - run: bash scripts/claude-catalog/publish.test.sh
+      - id: measure
+        if: >-
+          github.repository_id == '1270107877' && github.ref == 'refs/heads/main' &&
+          (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+          vars.CLAUDE_CATALOG_ENABLED == 'true'
+        env:
+          BOOTSTRAP: ${{ inputs.bootstrap }}
+        run: |
+          bash scripts/claude-catalog/publish.sh read
+          entries=$(node scripts/claude-catalog/discover.mjs "$(cat "$RUNNER_TEMP/source")")
+          echo "entries=$entries" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: verify
+    if: >-
+      github.repository_id == '1270107877' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+      vars.CLAUDE_CATALOG_ENABLED == 'true' && needs.verify.outputs.entries != ''
+    environment: claude-catalog
+    concurrency: claude-catalog-publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - run: bash scripts/claude-catalog/publish.sh read
+        env:
+          BOOTSTRAP: ${{ inputs.bootstrap }}
+      - run: node scripts/claude-catalog/catalog.mjs "$(cat "$RUNNER_TEMP/source")" "$RUNNER_TEMP/new.json"
+        env:
+          CLAUDE_CATALOG_SIGNING_KEY: ${{ secrets.CLAUDE_CATALOG_SIGNING_KEY }}
+          CANDIDATES: ${{ needs.verify.outputs.entries }}
+      - run: bash scripts/claude-catalog/publish.sh publish
