@@ -117,6 +117,33 @@ test('a discoverable Python launcher that cannot run stops verification before C
   assert.match(result.stderr, /PATH/);
 });
 
+for (const [surface, fault, diagnostic] of [
+  ['--rust', `require('node:net').Server.prototype.listen = function () {
+    this.emit('error', Object.assign(new Error(), { code: 'EPERM' }));
+  };`, /loopback bind denied .*EPERM/],
+  ['--desktop', `require('node:net').Socket.prototype.connect = function () {
+    process.nextTick(() => this.emit('error', Object.assign(new Error(), { code: 'EACCES' })));
+    return this;
+  };`, /loopback connect denied .*EACCES/],
+  ['--rust', `require('node:net').Server.prototype.listen = function () {
+    throw Object.assign(new Error(), { code: 'ERR_ACCESS_DENIED' });
+  };`, /loopback bind denied .*ERR_ACCESS_DENIED/],
+  ['--docs', "require('node:net').Server.prototype.listen = function () {};", /loopback bind timed out/],
+]) {
+  test(surface + ' ' + diagnostic.source + ' stops verification before builds', t => {
+    const f = fixture(t);
+    const script = 'scripts/verify-prerequisites.cjs';
+    f.write(script, fault + '\n' + readFileSync(join(f.root, script), 'utf8'));
+    const result = f.result(surface);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stderr, diagnostic);
+    assert.match(result.stderr, /failed: Verification prerequisites/);
+    assert.doesNotMatch(result.stdout, /prerequisites passed|all repository checks passed|loopback available/);
+    assert.equal(f.reached(), false);
+    assert.equal(f.pnpmReached(), false);
+  });
+}
+
 test('installed prerequisites continue into the unchanged verifier failure path', t => {
   const f = fixture(t);
   const result = f.result();
@@ -455,6 +482,7 @@ test('--prerequisites-only diagnoses healthy setup and reaches no build, install
   const res = f.result('--prerequisites-only');
   assert.equal(res.status, 0, res.stdout + res.stderr);
   assert.match(res.stdout, /Verification prerequisites/);
+  assert.match(res.stdout, /IPv4 loopback available/);
   assert.match(res.stdout, /prerequisites passed \(rust,desktop,docs\)/);
   assert.equal(f.reached(), false);
   assert.equal(f.pnpmReached(), false);
