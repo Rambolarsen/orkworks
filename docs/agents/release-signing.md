@@ -407,7 +407,12 @@ Use these checks from the repository root.
 - On macOS run `python3 -B crates/orkworksd/tests/git_scanner_parent_test.py`.
   The drill uses a dedicated Cargo profile and disposable nested layout.
   It builds the sidecar with `pinned-git-scanner` and passes the scanner's
-  SHA-256 hex digest as `ORKWORKS_GIT_SCANNER_SHA256` **at build time**.
+  SHA-256 hex digest as `ORKWORKS_GIT_SCANNER_SHA256` and the native
+  SHA-256 CodeDirectory's 40-character lowercase CDHash as
+  `ORKWORKS_GIT_SCANNER_CDHASH` **at build time**. Derive both from the
+  same final signed worker for the target architecture. Rebuild the parent
+  if either changes. [ADR 0156](../adr/0156-scanner-identity.md) requires
+  macOS to validate the suspended child against the second pin before resume.
   The selected sidecar must reject the old mode. A test driver uses the same
   parent code to verify dispatch and unavailable results, including a
   separately pinned synthetic worker for descriptor and timeout checks.
@@ -416,8 +421,9 @@ Use these checks from the repository root.
 The parent accepts a single-link executable up to 128 MiB and permits at
 most four concurrent scans including cleanup. An absent or malformed pin, a mismatched
 helper or exhausted validation capacity leaves Git context unavailable.
-A late launch must not resume the worker. These checks do not prove signed
-identity, prevent concurrent path replacement or demonstrate Keychain denial.
+A late launch must not resume the worker. The local drill tests substitution
+with and without restoration of the original path. It does not prove the
+release signer, exclude all concurrent changes or demonstrate Keychain denial.
 Keep release activation blocked until the signed app excludes replacement
 during launch and passes the tests below.
 

@@ -15,13 +15,27 @@ import unittest
 from git_scanner_test import build, MANIFEST, MODE
 
 
-def compile_parent(digest, include_sidecar):
+def code_hash(worker):
+    info = subprocess.check_output(["/usr/bin/codesign", "-dvvv", worker],
+                                   stderr=subprocess.STDOUT, text=True)
+    pin, = [line.removeprefix("CDHash=") for line in info.splitlines()
+            if line.startswith("CDHash=")]
+    if "Hash type=sha256 " not in info or len(pin) != 40 or len(bytes.fromhex(pin)) != 20:
+        raise ValueError("expected a SHA-256 code directory")
+    return pin
+
+
+def compile_parent(digest, cdhash, include_sidecar):
+    env = dict(os.environ, ORKWORKS_GIT_SCANNER_SHA256=digest)
+    env.pop("ORKWORKS_GIT_SCANNER_CDHASH", None)
+    if cdhash is not None:
+        env["ORKWORKS_GIT_SCANNER_CDHASH"] = cdhash
     output = subprocess.check_output([
         "cargo", "build", "--locked", "--profile", "scanner-qualification",
         "--manifest-path", str(MANIFEST),
         "--features", "pinned-git-scanner", *(["--bin", "orkworksd"] if include_sidecar else []),
         "--example", "git_scanner_parent", "--message-format=json-render-diagnostics",
-    ], env=dict(os.environ, ORKWORKS_GIT_SCANNER_SHA256=digest), text=True)
+    ], env=env, text=True)
     binaries = {}
     for line in output.splitlines():
         event = json.loads(line)
@@ -36,7 +50,8 @@ class PinnedParent(unittest.TestCase):
     def setUpClass(cls):
         _, cls.worker = build()
         cls.digest = hashlib.sha256(cls.worker.read_bytes()).hexdigest()
-        binaries = compile_parent(cls.digest, include_sidecar=True)
+        cls.cdhash = code_hash(cls.worker)
+        binaries = compile_parent(cls.digest, cls.cdhash, include_sidecar=True)
         temp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(temp.cleanup)
         cls.parent = Path(temp.name) / "original"
@@ -106,20 +121,64 @@ class PinnedParent(unittest.TestCase):
         (self.root / "alias").unlink()
         self.unavailable(self.parent)
 
-    def test_private_launch_and_timeout(self):
+    def test_suspended_code_identity(self):
+        # Only the temporary launcher and fixture copies participate.
+        launcher = self.root / "check"
+        subprocess.run(["/usr/bin/clang", "-Wall", "-Werror",
+                        Path(__file__).with_name("git_scanner_identity.c"),
+                        MANIFEST.parent / "src/git_scanner_identity.c",
+                        "-framework", "Security", "-framework", "CoreFoundation",
+                        "-o", launcher], check=True)
+        for mode in ("original", "substitution", "restore"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory(dir=self.root) as work:
+                path = Path(work) / "candidate"
+                shutil.copy2(self.worker, path)
+                self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), self.digest)
+                if mode != "original":
+                    path.rename(Path(work) / "saved")
+                    shutil.copy2(self.sidecar, path)
+                result = subprocess.run([launcher, self.cdhash, mode], cwd=work, env=self.env,
+                                        capture_output=True, text=True, check=True, timeout=8)
+                status = int(result.stdout)
+                if mode == "original":
+                    self.assertEqual(status, 0)
+                else:
+                    # Require an actual mismatch, not a setup or lookup failure.
+                    self.assertIn(status, (-67050, -67034))
+                if mode == "restore":
+                    self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), self.digest)
+
+        with tempfile.TemporaryDirectory(dir=self.root) as work:
+            shutil.copy2(self.worker, Path(work) / "candidate")
+            result = subprocess.run([launcher, self.cdhash, "stall"], cwd=work, env=self.env,
+                                    capture_output=True, text=True, timeout=8)
+            # The watchdog exits with 5 only after killing and reaping the child.
+            self.assertEqual(result.returncode, 5)
+            self.assertFalse(result.stdout)
+
+    def build_probe(self):
         # A known probe replaces only the test driver's expected digest.
         # The actual sidecar stays pinned to the real scanner.
-        self.scanner.write_text("""#!/bin/sh
-test "$#" = 2 && test "$1" = --git-context-scan || exit 1
-test -z "$SCANNER_PRIVATE" && test -z "$HOME" || exit 2
-test ! -e "/dev/fd/$PROBE_FD" || exit 3
-if test -e "$2/stall"; then echo $$ > "$2/pid"; exec /bin/sleep 20; fi
-if test -e "$2/pipe"; then /bin/sleep 10 & exit 0; fi
-printf '%s\\n' 'ORKWORKS_GIT_CONTEXT {"dirty":true,"changed_files":7,"is_worktree":false}'
-""".replace("$PROBE_FD", str(self.descriptor)), encoding="utf-8")
-        self.scanner.chmod(0o700)
-        digest = hashlib.sha256(self.scanner.read_bytes()).hexdigest()
-        probe = compile_parent(digest, include_sidecar=False)["git_scanner_parent"]
+        subprocess.run(["/usr/bin/clang", "-Wall", "-Werror", f"-DPROBE_FD={self.descriptor}",
+                        Path(__file__).with_name("git_scanner_probe.c"), "-o", self.scanner],
+                       check=True)
+        return hashlib.sha256(self.scanner.read_bytes()).hexdigest()
+
+    def test_rejects_untrusted_identity_before_resume(self):
+        digest = self.build_probe()
+        self.env["ORKWORKS_GIT_SCANNER_CDHASH"] = code_hash(self.scanner)
+        (self.repo / "record").touch()
+        for pin in (None, "x" * 40, self.cdhash):
+            with self.subTest(pin=pin):
+                driver = compile_parent(digest, pin, include_sidecar=False)["git_scanner_parent"]
+                self.binary.unlink()
+                shutil.copy2(driver, self.binary)
+                self.unavailable()
+                self.assertFalse((self.repo / "ran").exists())
+
+    def test_private_launch_and_timeout(self):
+        digest = self.build_probe()
+        probe = compile_parent(digest, code_hash(self.scanner), include_sidecar=False)["git_scanner_parent"]
         self.binary.unlink()
         shutil.copy2(probe, self.binary)
         self.env["SCANNER_PRIVATE"] = "synthetic"
@@ -135,7 +194,7 @@ printf '%s\\n' 'ORKWORKS_GIT_CONTEXT {"dirty":true,"changed_files":7,"is_worktre
 
     def test_invalid_build_pin_never_selects_a_helper(self):
         shutil.copy2(self.worker, self.scanner)
-        driver = compile_parent("bad-pin", include_sidecar=False)["git_scanner_parent"]
+        driver = compile_parent("bad-pin", self.cdhash, include_sidecar=False)["git_scanner_parent"]
         self.binary.unlink()
         shutil.copy2(driver, self.binary)
         self.env["ORKWORKS_GIT_SCANNER_SHA256"] = self.digest
