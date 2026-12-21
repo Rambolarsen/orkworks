@@ -642,6 +642,103 @@ release only the usage dependency through the owning custody rules. Preserve
 independent replay, correction and lifecycle obligations. Forgetting learning
 cannot purge shared controls or reconstruct forgotten samples from them.
 
+### Measured cost of the proposed finalization limit
+
+[Offline sizing #3859](https://github.com/Rambolarsen/orkworks/issues/3859)
+compares **1,000 records in both cases**. The resumed case fills 15 assignments
+with 64 launches and one with 40. It saved just one 4 KiB index page in this
+fixture. Keep the shared record ceiling for review. Budgeting only the
+1,024,000 payload bytes would miss more than half the database file.
+
+These are logical file lengths in bytes on local SQLite 3.54.0. The
+[storage direction](2026-10-24-hierarchy-storage-contract-design.md) supplies
+DELETE/EXTRA and the [proposed limits](2026-10-23-hierarchy-transaction-storage-design.md#proposed-finite-limits)
+supply the page settings. The row layout, indexes, insertion order and
+`secure_delete=ON` are experiment choices. The latter exercises page clearing
+during deletion and makes no guarantee about physical erasure.
+
+| Measurement | One launch each | Up to 64 each |
+| --- | ---: | ---: |
+| Serialized table records excluding the 1,024,000 payload bytes | 338,872 | 337,936 |
+| Table including payloads, page structure and slack (501 pages) | 2,052,096 | 2,052,096 |
+| Runtime lookup index | 172,032 | 167,936 |
+| Stream lookup index | 86,016 | 86,016 |
+| Schema page | 4,096 | 4,096 |
+| Main file (table, indexes and schema) | 2,314,240 | 2,310,144 |
+| Largest journal sampled just before an insert commit | 41,552 | 41,552 |
+| Journal after deleting all rows before rollback | 2,319,272 | 2,315,168 |
+| Main file plus journal at that deletion sample | 4,633,512 | 4,625,312 |
+
+The first row subtracts the payload bytes from the table's `dbstat.payload`
+sum. It is included in the second row. The synthetic integer binding points
+to an assumed existing assignment. The fixture charges for both generation
+strings, a stream ID, a separate nonce, a boundary and a full payload even
+if fields overlap. It excludes the referenced bindings, producer state,
+receipts outside that payload, membership, replay and other command effects.
+The deletion probes rollback cost only. It grants no deletion authority.
+
+**Adoption remains open.** These samples cannot cap journal growth during
+commit or recovery, filesystem allocation, fragmentation or coupled writes.
+Repeat with the reviewed row and dependency formats, realistic key order,
+churn and instrumented file high-water measurements on each supported
+build before relying on a disk budget. Check the complete command against
+the logical row and byte limits separately.
+
+#### Reproduce the sizing sample
+
+Run with Python 3 and SQLite with `dbstat` enabled. Each case uses a fresh
+temporary database. The first output line for each case gives the grouping
+width, main bytes and largest sampled insert journal. The next two give
+page counts and serialized bytes by object, then main and journal bytes
+during the rolled-back delete.
+
+```python
+import sqlite3, tempfile
+from pathlib import Path
+
+print(sqlite3.sqlite_version)
+for width in (1, 64):
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "size.db"
+        journal = Path(str(path) + "-journal")
+        db = sqlite3.connect(path, isolation_level=None)
+        db.executescript("""
+          PRAGMA page_size=4096;
+          PRAGMA max_page_count=262144;
+          PRAGMA journal_mode=DELETE;
+          PRAGMA synchronous=EXTRA;
+          PRAGMA temp_store=MEMORY;
+          PRAGMA secure_delete=ON;
+          CREATE TABLE f(binding INTEGER, sidecar TEXT, launch TEXT,
+            stream TEXT, nonce TEXT, boundary INTEGER, payload BLOB);
+          CREATE UNIQUE INDEX runtime ON f(binding,sidecar,launch);
+          CREATE UNIQUE INDEX producer ON f(stream);
+        """)
+        for key, expected in dict(page_size=4096, max_page_count=262144,
+                                  journal_mode="delete", synchronous=3,
+                                  temp_store=2, secure_delete=1).items():
+            assert db.execute("PRAGMA " + key).fetchone()[0] == expected
+        peak = 0
+        for i in range(1000):
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("INSERT INTO f VALUES(?,?,?,?,?,?,?)",
+                       (i // width + 1, "a"*64, f"{i:064x}", f"{i:064d}",
+                        f"{i:0128d}", 2147483647, bytes(1024)))
+            peak = max(peak, journal.stat().st_size)
+            db.commit()
+        print(width, path.stat().st_size, peak)
+        print(db.execute("""SELECT name, count(*), sum(payload)
+                            FROM dbstat GROUP BY name ORDER BY name""").fetchall())
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("DELETE FROM f WHERE binding > 0")
+        print("clear", path.stat().st_size, journal.stat().st_size)
+        db.rollback()
+        assert db.execute("SELECT count(*) FROM f").fetchone()[0] == 1000
+        assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert not journal.exists()
+        db.close()
+```
+
 ## Privacy and evidence references
 
 Store only event kind, opaque skill/configuration references, source/coverage,
