@@ -798,6 +798,55 @@ impl SchemaV3ParityStore {
         Ok(())
     }
 
+    /// Streams every row in `deletion_jobs` and validates its binding to an exact
+    /// tombstoned (`deleted = 1`) closed session plus valid progress stage bits,
+    /// matching `org_parity_protection::list_pending_deletions` and
+    /// `deletion_recovery::{cleanup_status, pending_deletions, deletion_record}`.
+    pub(super) fn validate_all_deletion_jobs(&self) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        let mut stmt = tx.prepare(
+            "SELECT j.id, j.created_at, j.progress, s.deleted, s.metadata
+             FROM deletion_jobs j
+             LEFT JOIN sessions s ON s.id = j.id AND s.created_at = j.created_at
+             ORDER BY j.id ASC",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let id: String = row.get(0)?;
+            let created_at: String = row.get(1)?;
+            let progress_raw: i64 = row.get(2)?;
+            let deleted: Option<i64> = row.get(3)?;
+            let metadata: Option<String> = row.get(4)?;
+            let progress = u8::try_from(progress_raw).map_err(|_| StoreError::Corrupt)?;
+            if deleted != Some(1)
+                || !is_valid_session_id(&id)
+                || created_at.is_empty()
+                || created_at.len() > 256
+                || (progress & !super::org_parity_protection::DELETE_PROGRESS_ALL_REQUIRED) != 0
+            {
+                return Err(StoreError::Corrupt);
+            }
+            let Some(metadata_json) = metadata else {
+                return Err(StoreError::Corrupt);
+            };
+            if metadata_json.len() > super::MAX_RECORD {
+                return Err(StoreError::Corrupt);
+            }
+            let parsed: RevisionedSession =
+                serde_json::from_str(&metadata_json).map_err(|_| StoreError::Corrupt)?;
+            if parsed.metadata.id != id
+                || parsed.metadata.created_at != created_at
+                || super::recorded_state(&parsed.metadata) != "closed"
+            {
+                return Err(StoreError::Corrupt);
+            }
+        }
+        drop(rows);
+        drop(stmt);
+        tx.commit()?;
+        Ok(())
+    }
+
     pub(super) fn export_all_organization_rows(&self) -> Result<Vec<OrganizationRecord>> {
         let _budget = super::queries::ReadBudget::new(&self.conn);
         let tx = self.conn.unchecked_transaction()?;

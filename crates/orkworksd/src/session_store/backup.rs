@@ -1296,6 +1296,261 @@ fn validate_workflow_observation_sequence_if_present(
     Ok(())
 }
 
+const IMAGE_OWNER_MANIFEST_FILE: &str = "owner.json";
+const IMAGE_OWNER_TAG: &str = "orkworks-image-context-v1";
+const MAX_IMAGE_OWNER_MANIFEST_BYTES: u64 = 1024;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImageOwnerManifest {
+    owner: String,
+    session: String,
+}
+
+fn validate_image_bundles_if_present(
+    objects_root: &Path,
+    directories: &[String],
+    entries: &[InventoryFileEntry],
+    entry_paths: &BTreeSet<&str>,
+    purpose: BackupPurpose,
+    issues: &mut Vec<BackupIssue>,
+) -> std::result::Result<(), WorkspaceBackupError> {
+    let mut bundle_dirs: BTreeSet<String> = BTreeSet::new();
+    let mut unsettled_dirs: BTreeSet<String> = BTreeSet::new();
+    let mut invalid_dirs: BTreeSet<String> = BTreeSet::new();
+    let mut image_counts: BTreeMap<String, (usize, u64)> = BTreeMap::new();
+
+    for dir in directories {
+        let Some(rest) = dir.strip_prefix("session-images/") else {
+            continue;
+        };
+        if rest.contains('/') {
+            match purpose {
+                BackupPurpose::RecoverableWorkspace => {
+                    return Err(WorkspaceBackupError::CorruptBundle(format!(
+                        "unexpected nested directory under session-images/: {dir}"
+                    )));
+                }
+                BackupPurpose::RetainedEvidence | BackupPurpose::PreservationOnly => {
+                    issues.push(BackupIssue {
+                        relative_path: dir.clone(),
+                        code: "malformed".into(),
+                        disposition: BackupIssueDisposition::RetainedEvidence,
+                        detail: "unexpected nested directory under session-images preserved".into(),
+                    });
+                }
+            }
+            continue;
+        }
+        if rest.starts_with(".staging-")
+            || rest.starts_with(".cleanup-")
+            || rest.starts_with(".cleanup-draft-")
+        {
+            unsettled_dirs.insert(rest.to_owned());
+            match purpose {
+                BackupPurpose::RecoverableWorkspace => {
+                    return Err(WorkspaceBackupError::UnsettledState(format!(
+                        "unsettled image staging/cleanup directory present: {dir}"
+                    )));
+                }
+                BackupPurpose::RetainedEvidence | BackupPurpose::PreservationOnly => {
+                    issues.push(BackupIssue {
+                        relative_path: dir.clone(),
+                        code: "unresolved-work".into(),
+                        disposition: BackupIssueDisposition::RetainedEvidence,
+                        detail: "unsettled image staging/cleanup directory preserved".into(),
+                    });
+                }
+            }
+            continue;
+        }
+        if !crate::image_context::is_canonical_session_id(rest) {
+            invalid_dirs.insert(rest.to_owned());
+            match purpose {
+                BackupPurpose::RecoverableWorkspace => {
+                    return Err(WorkspaceBackupError::CorruptBundle(format!(
+                        "non-canonical session-images bundle directory: {dir}"
+                    )));
+                }
+                BackupPurpose::RetainedEvidence | BackupPurpose::PreservationOnly => {
+                    issues.push(BackupIssue {
+                        relative_path: dir.clone(),
+                        code: "malformed".into(),
+                        disposition: BackupIssueDisposition::RetainedEvidence,
+                        detail: "non-canonical session-images bundle directory preserved".into(),
+                    });
+                }
+            }
+            continue;
+        }
+        bundle_dirs.insert(rest.to_owned());
+    }
+
+    for entry in entries {
+        let Some(rest) = entry.relative_path.strip_prefix("session-images/") else {
+            continue;
+        };
+        let Some((bundle_dir, file_name)) = rest.split_once('/') else {
+            let is_unsettled = rest.starts_with(".staging-")
+                || rest.starts_with(".cleanup-")
+                || rest.starts_with(".cleanup-draft-");
+            match purpose {
+                BackupPurpose::RecoverableWorkspace => {
+                    if is_unsettled {
+                        return Err(WorkspaceBackupError::UnsettledState(format!(
+                            "unsettled image cleanup/staging file present: {}",
+                            entry.relative_path
+                        )));
+                    }
+                    return Err(WorkspaceBackupError::CorruptBundle(format!(
+                        "unexpected top-level file in session-images/: {}",
+                        entry.relative_path
+                    )));
+                }
+                BackupPurpose::RetainedEvidence | BackupPurpose::PreservationOnly => {
+                    issues.push(BackupIssue {
+                        relative_path: entry.relative_path.clone(),
+                        code: if is_unsettled {
+                            "unresolved-work"
+                        } else {
+                            "malformed"
+                        }
+                        .into(),
+                        disposition: BackupIssueDisposition::RetainedEvidence,
+                        detail: "unexpected top-level file in session-images preserved".into(),
+                    });
+                }
+            }
+            continue;
+        };
+        if unsettled_dirs.contains(bundle_dir) || invalid_dirs.contains(bundle_dir) {
+            continue;
+        }
+        if file_name.contains('/') {
+            match purpose {
+                BackupPurpose::RecoverableWorkspace => {
+                    return Err(WorkspaceBackupError::CorruptBundle(format!(
+                        "unexpected nested file under session-images/: {}",
+                        entry.relative_path
+                    )));
+                }
+                BackupPurpose::RetainedEvidence | BackupPurpose::PreservationOnly => {
+                    issues.push(BackupIssue {
+                        relative_path: entry.relative_path.clone(),
+                        code: "malformed".into(),
+                        disposition: BackupIssueDisposition::RetainedEvidence,
+                        detail: "unexpected nested file under session-images preserved".into(),
+                    });
+                }
+            }
+            continue;
+        }
+        if !bundle_dirs.contains(bundle_dir) {
+            if crate::image_context::is_canonical_session_id(bundle_dir) {
+                bundle_dirs.insert(bundle_dir.to_owned());
+            } else {
+                match purpose {
+                    BackupPurpose::RecoverableWorkspace => {
+                        return Err(WorkspaceBackupError::CorruptBundle(format!(
+                            "non-canonical session-images bundle directory for file: {}",
+                            entry.relative_path
+                        )));
+                    }
+                    BackupPurpose::RetainedEvidence | BackupPurpose::PreservationOnly => {
+                        issues.push(BackupIssue {
+                            relative_path: entry.relative_path.clone(),
+                            code: "malformed".into(),
+                            disposition: BackupIssueDisposition::RetainedEvidence,
+                            detail: "non-canonical session-images bundle entry preserved".into(),
+                        });
+                    }
+                }
+                continue;
+            }
+        }
+        if file_name == IMAGE_OWNER_MANIFEST_FILE {
+            continue;
+        }
+        if !crate::image_context::is_valid_bundle_image_name(std::ffi::OsStr::new(file_name)) {
+            match purpose {
+                BackupPurpose::RecoverableWorkspace => {
+                    return Err(WorkspaceBackupError::CorruptBundle(format!(
+                        "unexpected non-image file inside session-images bundle: {}",
+                        entry.relative_path
+                    )));
+                }
+                BackupPurpose::RetainedEvidence | BackupPurpose::PreservationOnly => {
+                    issues.push(BackupIssue {
+                        relative_path: entry.relative_path.clone(),
+                        code: "malformed".into(),
+                        disposition: BackupIssueDisposition::RetainedEvidence,
+                        detail: "unexpected entry inside session-images bundle preserved".into(),
+                    });
+                }
+            }
+            continue;
+        }
+        let stats = image_counts.entry(bundle_dir.to_owned()).or_insert((0, 0));
+        stats.0 += 1;
+        stats.1 = stats.1.saturating_add(entry.byte_len);
+    }
+
+    for bundle_dir in bundle_dirs {
+        let owner_rel = format!("session-images/{bundle_dir}/{IMAGE_OWNER_MANIFEST_FILE}");
+        let owner_valid = entry_paths.contains(owner_rel.as_str())
+            && read_regular_bounded_file(
+                &objects_root.join(&owner_rel),
+                MAX_IMAGE_OWNER_MANIFEST_BYTES,
+            )
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<ImageOwnerManifest>(&bytes).ok())
+            .is_some_and(|manifest| {
+                manifest.owner == IMAGE_OWNER_TAG && manifest.session == bundle_dir
+            });
+        if !owner_valid {
+            match purpose {
+                BackupPurpose::RecoverableWorkspace => {
+                    return Err(WorkspaceBackupError::CorruptBundle(format!(
+                        "missing or invalid image ownership manifest: {owner_rel}"
+                    )));
+                }
+                BackupPurpose::RetainedEvidence | BackupPurpose::PreservationOnly => {
+                    issues.push(BackupIssue {
+                        relative_path: owner_rel,
+                        code: "malformed".into(),
+                        disposition: BackupIssueDisposition::RetainedEvidence,
+                        detail: "missing or invalid image ownership manifest preserved".into(),
+                    });
+                }
+            }
+        }
+        if let Some((count, bytes)) = image_counts.get(&bundle_dir) {
+            if *count > crate::image_context::MAX_SESSION_IMAGES
+                || *bytes > crate::image_context::MAX_SESSION_IMAGE_BYTES
+            {
+                let bundle_rel = format!("session-images/{bundle_dir}");
+                match purpose {
+                    BackupPurpose::RecoverableWorkspace => {
+                        return Err(WorkspaceBackupError::CorruptBundle(format!(
+                            "image bundle exceeds session image count/byte limit: {bundle_rel}"
+                        )));
+                    }
+                    BackupPurpose::RetainedEvidence | BackupPurpose::PreservationOnly => {
+                        issues.push(BackupIssue {
+                            relative_path: bundle_rel,
+                            code: "malformed".into(),
+                            disposition: BackupIssueDisposition::RetainedEvidence,
+                            detail: "oversized session-images bundle preserved".into(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
 fn inspect_objects_format_and_validate(
     objects_root: &Path,
     directories: &[String],
@@ -1308,6 +1563,14 @@ fn inspect_objects_format_and_validate(
     validate_hook_observation_if_present(objects_root, &entry_paths, purpose, issues)?;
     validate_recommendations_if_present(objects_root, entries, purpose, issues)?;
     validate_workflow_observation_sequence_if_present(objects_root, &entry_paths, purpose, issues)?;
+    validate_image_bundles_if_present(
+        objects_root,
+        directories,
+        entries,
+        &entry_paths,
+        purpose,
+        issues,
+    )?;
     let has_marker = entry_paths.contains(ACTIVATION_MARKER_FILE);
     let has_marker_tmp = entry_paths.contains(ACTIVATION_MARKER_TMP_FILE);
     let has_restore_fence =
@@ -1425,6 +1688,7 @@ fn inspect_objects_format_and_validate(
             ));
         }
         store.validate_all_canonical_sessions()?;
+        store.validate_all_deletion_jobs()?;
         let (total_sessions, deletion_job_count) = store.total_session_and_deletion_job_counts()?;
         let org_rows = store.export_all_organization_rows()?;
         let organization_digest = compute_organization_digest(&org_rows)?;
@@ -1505,6 +1769,68 @@ fn diff_source_entries(before: &[InventoryFileEntry], after: &[InventoryFileEntr
         }
     }
     changed.into_iter().collect()
+}
+
+fn diff_source_trees(
+    before_dirs: &[String],
+    before_entries: &[InventoryFileEntry],
+    after_dirs: &[String],
+    after_entries: &[InventoryFileEntry],
+) -> Vec<String> {
+    let mut changed = diff_source_entries(before_entries, after_entries);
+    if before_dirs != after_dirs {
+        let before_set: BTreeSet<&str> = before_dirs.iter().map(String::as_str).collect();
+        let after_set: BTreeSet<&str> = after_dirs.iter().map(String::as_str).collect();
+        for dir in before_set.symmetric_difference(&after_set) {
+            changed.push((*dir).to_owned());
+        }
+        changed.sort();
+        changed.dedup();
+    }
+    changed
+}
+
+fn check_destination_matches_preservation(
+    dest_root: &Path,
+    preservation_dirs: &[String],
+    preservation_entries: &[InventoryFileEntry],
+    published_fence: Option<(u64, &str)>,
+) -> std::result::Result<(), WorkspaceBackupError> {
+    let current = enumerate_workspace_source(dest_root, BackupPurpose::PreservationOnly)?;
+    let changed_paths = match published_fence {
+        None => diff_source_trees(
+            preservation_dirs,
+            preservation_entries,
+            &current.directories,
+            &current.entries,
+        ),
+        Some((fence_len, fence_sha256)) => {
+            let mut expected_entries: Vec<InventoryFileEntry> = preservation_entries
+                .iter()
+                .filter(|entry| {
+                    entry.relative_path != RESTORE_FENCE_FILE
+                        && entry.relative_path != RESTORE_FENCE_TMP_FILE
+                })
+                .cloned()
+                .collect();
+            expected_entries.push(InventoryFileEntry {
+                relative_path: RESTORE_FENCE_FILE.to_owned(),
+                byte_len: fence_len,
+                sha256: fence_sha256.to_owned(),
+            });
+            expected_entries.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+            diff_source_trees(
+                preservation_dirs,
+                &expected_entries,
+                &current.directories,
+                &current.entries,
+            )
+        }
+    };
+    if !changed_paths.is_empty() {
+        return Err(WorkspaceBackupError::SourceDrift { changed_paths });
+    }
+    Ok(())
 }
 
 /// Captures a quiescent complete workspace backup (`orkworks.workspace-backup.v1`)
@@ -1644,17 +1970,12 @@ where
         "before sealing backup",
     )?;
     let rechecked = enumerate_workspace_source(workspace_root, purpose)?;
-    let mut changed_paths = diff_source_entries(&enumerated.entries, &rechecked.entries);
-    if enumerated.directories != rechecked.directories {
-        let before_dirs: BTreeSet<&str> =
-            enumerated.directories.iter().map(String::as_str).collect();
-        let after_dirs: BTreeSet<&str> = rechecked.directories.iter().map(String::as_str).collect();
-        for dir in before_dirs.symmetric_difference(&after_dirs) {
-            changed_paths.push((*dir).to_owned());
-        }
-        changed_paths.sort();
-        changed_paths.dedup();
-    }
+    let changed_paths = diff_source_trees(
+        &enumerated.directories,
+        &enumerated.entries,
+        &rechecked.directories,
+        &rechecked.entries,
+    );
     if !changed_paths.is_empty() {
         return Err(WorkspaceBackupError::SourceDrift { changed_paths });
     }
@@ -2388,6 +2709,12 @@ where
         dest_root,
         "before writing restore fence",
     )?;
+    check_destination_matches_preservation(
+        dest_root,
+        &preservation_backup.manifest.directories,
+        &preservation_backup.manifest.entries,
+        None,
+    )?;
     let fence = RestoreFenceRecord {
         fence_version: RESTORE_FENCE_VERSION,
         attempt_id: restore_attempt_id,
@@ -2405,6 +2732,7 @@ where
             "restore fence exceeds byte cap".into(),
         ));
     }
+    let fence_sha256 = sha256_hex(&fence_bytes);
     let fence_path = dest_root.join(RESTORE_FENCE_FILE);
     let fence_tmp_path = dest_root.join(RESTORE_FENCE_TMP_FILE);
     write_regular_file_synced(&fence_tmp_path, &fence_bytes)?;
@@ -2419,6 +2747,12 @@ where
         &root_identity,
         dest_root,
         "before replacing destination",
+    )?;
+    check_destination_matches_preservation(
+        dest_root,
+        &preservation_backup.manifest.directories,
+        &preservation_backup.manifest.entries,
+        Some((fence_bytes.len() as u64, &fence_sha256)),
     )?;
     clear_destination_durable_entries(dest_root)?;
     materialize_entries_into_dir(
@@ -2609,6 +2943,16 @@ mod tests {
         serde_json::to_vec(&rec).unwrap()
     }
 
+    const IMAGE_SESSION_ID: &str = "11111111-1111-4111-8111-111111111111";
+
+    fn valid_image_owner_json(session_id: &str) -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({
+            "owner": IMAGE_OWNER_TAG,
+            "session": session_id
+        }))
+        .unwrap()
+    }
+
     fn seed_format1_workspace(root: &Path, include_optional_stores: bool) {
         std::fs::create_dir_all(root.join("sessions")).unwrap();
         std::fs::create_dir_all(root.join("session-state")).unwrap();
@@ -2664,8 +3008,14 @@ mod tests {
                 b"{\"event\":\"turn\",\"id\":\"s2\"}\n",
             )
             .unwrap();
-            std::fs::create_dir_all(root.join("session-images/s2")).unwrap();
-            std::fs::write(root.join("session-images/s2/shot.png"), b"png-data").unwrap();
+            let image_bundle = root.join("session-images").join(IMAGE_SESSION_ID);
+            std::fs::create_dir_all(&image_bundle).unwrap();
+            std::fs::write(
+                image_bundle.join(IMAGE_OWNER_MANIFEST_FILE),
+                valid_image_owner_json(IMAGE_SESSION_ID),
+            )
+            .unwrap();
+            std::fs::write(image_bundle.join("0.png"), b"png-data").unwrap();
             std::fs::write(root.join("session-images/.lock"), b"").unwrap();
             std::fs::create_dir_all(root.join("recommendations").join(ROLLUP_TRANSACTION_DIR))
                 .unwrap();
@@ -2860,7 +3210,9 @@ mod tests {
                     captured
                         .bundle_dir
                         .join(BUNDLE_OBJECTS_DIR)
-                        .join("session-images/s2/shot.png")
+                        .join("session-images")
+                        .join(IMAGE_SESSION_ID)
+                        .join("0.png")
                 )
                 .unwrap()
                 .permissions()
@@ -2904,15 +3256,20 @@ mod tests {
                 .unwrap()
                 .permissions()
                 .mode();
-            let bundle_dir_mode = std::fs::metadata(isolated_dest.join("session-images/s2"))
-                .unwrap()
-                .permissions()
-                .mode();
-            let image_file_mode =
-                std::fs::metadata(isolated_dest.join("session-images/s2/shot.png"))
+            let bundle_dir_mode =
+                std::fs::metadata(isolated_dest.join("session-images").join(IMAGE_SESSION_ID))
                     .unwrap()
                     .permissions()
                     .mode();
+            let image_file_mode = std::fs::metadata(
+                isolated_dest
+                    .join("session-images")
+                    .join(IMAGE_SESSION_ID)
+                    .join("0.png"),
+            )
+            .unwrap()
+            .permissions()
+            .mode();
             assert_eq!(images_mode & 0o777, 0o700);
             assert_eq!(bundle_dir_mode & 0o777, 0o700);
             assert_eq!(image_file_mode & 0o777, 0o600);
@@ -2923,7 +3280,13 @@ mod tests {
             b"{\"event\":\"post-cutover\"}\n"
         );
         assert_eq!(
-            std::fs::read(isolated_dest.join("session-images/s2/shot.png")).unwrap(),
+            std::fs::read(
+                isolated_dest
+                    .join("session-images")
+                    .join(IMAGE_SESSION_ID)
+                    .join("0.png")
+            )
+            .unwrap(),
             b"png-data"
         );
         assert_eq!(
@@ -3777,7 +4140,7 @@ mod tests {
                     0o700
                 );
                 assert_eq!(
-                    std::fs::metadata(dest.path().join("session-images/s2"))
+                    std::fs::metadata(dest.path().join("session-images").join(IMAGE_SESSION_ID))
                         .unwrap()
                         .permissions()
                         .mode()
@@ -4168,5 +4531,252 @@ mod tests {
             .issues
             .iter()
             .any(|i| i.relative_path == "workflow-observations/sequence" && i.code == "malformed"));
+    }
+
+    #[test]
+    fn backup_validates_deletion_jobs_image_owners_and_aborts_replacement_on_destination_drift() {
+        let backup_parent = tempfile::tempdir().unwrap();
+
+        // 1. Valid deletion_jobs row bound to a tombstoned closed session passes RecoverableWorkspace;
+        //    a job referencing a live (deleted=0) session or invalid progress bits is rejected,
+        //    while PreservationOnly retains it as Unresolved.
+        let job_ws = tempfile::tempdir().unwrap();
+        let job_lease = seed_format2_workspace_with_post_cutover_writes(job_ws.path());
+        let db_path = job_ws
+            .path()
+            .join(SESSION_STORE_DIR)
+            .join(FINAL_DATABASE_FILE);
+        {
+            let store = SchemaV3ParityStore::open(&db_path, WORKSPACE).unwrap();
+            store
+                .conn()
+                .execute(
+                    "INSERT INTO deletion_jobs (id, created_at, progress) VALUES ('s4-tombstone', ?1, 1)",
+                    [CREATED],
+                )
+                .unwrap();
+        }
+        let valid_job_backup = capture_workspace_backup(
+            job_ws.path(),
+            WORKSPACE,
+            &job_lease,
+            backup_parent.path(),
+            BackupPurpose::RecoverableWorkspace,
+            BACKUP_AT,
+        )
+        .unwrap();
+        assert!(matches!(
+            valid_job_backup.manifest.format,
+            BackupFormatSummary::Format2Sqlite {
+                deletion_job_count: 1,
+                ..
+            }
+        ));
+
+        // Add a corrupt deletion job bound to a non-deleted (deleted=0) session.
+        {
+            let store = SchemaV3ParityStore::open(&db_path, WORKSPACE).unwrap();
+            store
+                .conn()
+                .execute(
+                    "INSERT INTO deletion_jobs (id, created_at, progress) VALUES ('s1', ?1, 1)",
+                    [CREATED],
+                )
+                .unwrap();
+        }
+        assert!(matches!(
+            capture_workspace_backup(
+                job_ws.path(),
+                WORKSPACE,
+                &job_lease,
+                backup_parent.path(),
+                BackupPurpose::RecoverableWorkspace,
+                BACKUP_AT,
+            ),
+            Err(WorkspaceBackupError::CorruptBundle(_))
+        ));
+        let corrupt_job_preserved = capture_workspace_backup(
+            job_ws.path(),
+            WORKSPACE,
+            &job_lease,
+            backup_parent.path(),
+            BackupPurpose::PreservationOnly,
+            BACKUP_AT,
+        )
+        .unwrap();
+        assert!(matches!(
+            corrupt_job_preserved.manifest.format,
+            BackupFormatSummary::Unresolved { .. }
+        ));
+
+        // Replace with an invalid progress bit on the tombstoned row -> also rejected.
+        {
+            let store = SchemaV3ParityStore::open(&db_path, WORKSPACE).unwrap();
+            store
+                .conn()
+                .execute("DELETE FROM deletion_jobs WHERE id = 's1'", [])
+                .unwrap();
+            store
+                .conn()
+                .execute(
+                    "UPDATE deletion_jobs SET progress = 128 WHERE id = 's4-tombstone'",
+                    [],
+                )
+                .unwrap();
+        }
+        assert!(matches!(
+            capture_workspace_backup(
+                job_ws.path(),
+                WORKSPACE,
+                &job_lease,
+                backup_parent.path(),
+                BackupPurpose::RecoverableWorkspace,
+                BACKUP_AT,
+            ),
+            Err(WorkspaceBackupError::CorruptBundle(_))
+        ));
+
+        // 2. Malformed or mismatched session-images/<id>/owner.json and unsettled .staging-*
+        //    directories are rejected for RecoverableWorkspace and preserved for PreservationOnly.
+        let bad_img_ws = tempfile::tempdir().unwrap();
+        seed_format1_workspace(bad_img_ws.path(), true);
+        let bad_img_lease = WorkspaceLease::acquire(bad_img_ws.path()).unwrap();
+        let owner_path = bad_img_ws
+            .path()
+            .join("session-images")
+            .join(IMAGE_SESSION_ID)
+            .join(IMAGE_OWNER_MANIFEST_FILE);
+        // Mismatched session identity in owner.json.
+        std::fs::write(
+            &owner_path,
+            valid_image_owner_json("22222222-2222-4222-8222-222222222222"),
+        )
+        .unwrap();
+        assert!(matches!(
+            capture_workspace_backup(
+                bad_img_ws.path(),
+                WORKSPACE,
+                &bad_img_lease,
+                backup_parent.path(),
+                BackupPurpose::RecoverableWorkspace,
+                BACKUP_AT,
+            ),
+            Err(WorkspaceBackupError::CorruptBundle(_))
+        ));
+        let bad_img_preserved = capture_workspace_backup(
+            bad_img_ws.path(),
+            WORKSPACE,
+            &bad_img_lease,
+            backup_parent.path(),
+            BackupPurpose::PreservationOnly,
+            BACKUP_AT,
+        )
+        .unwrap();
+        assert!(bad_img_preserved.manifest.issues.iter().any(|i| {
+            i.relative_path == format!("session-images/{IMAGE_SESSION_ID}/owner.json")
+                && i.code == "malformed"
+        }));
+
+        // Malformed JSON in owner.json.
+        std::fs::write(&owner_path, b"{not-json").unwrap();
+        assert!(matches!(
+            capture_workspace_backup(
+                bad_img_ws.path(),
+                WORKSPACE,
+                &bad_img_lease,
+                backup_parent.path(),
+                BackupPurpose::RecoverableWorkspace,
+                BACKUP_AT,
+            ),
+            Err(WorkspaceBackupError::CorruptBundle(_))
+        ));
+
+        // Unsettled .staging-* directory blocks RecoverableWorkspace with UnsettledState.
+        std::fs::write(&owner_path, valid_image_owner_json(IMAGE_SESSION_ID)).unwrap();
+        std::fs::create_dir_all(
+            bad_img_ws
+                .path()
+                .join("session-images/.staging-33333333-3333-4333-8333-333333333333"),
+        )
+        .unwrap();
+        assert!(matches!(
+            capture_workspace_backup(
+                bad_img_ws.path(),
+                WORKSPACE,
+                &bad_img_lease,
+                backup_parent.path(),
+                BackupPurpose::RecoverableWorkspace,
+                BACKUP_AT,
+            ),
+            Err(WorkspaceBackupError::UnsettledState(_))
+        ));
+
+        // 3. Destination drift after preservation capture (both before fence and after fence
+        //    before destructive clear) aborts replacement without deleting unpreserved bytes.
+        let dest_before_fence = tempfile::tempdir().unwrap();
+        seed_format1_workspace(dest_before_fence.path(), false);
+        let dest_before_lease = WorkspaceLease::acquire(dest_before_fence.path()).unwrap();
+        let preservation_parent = tempfile::tempdir().unwrap();
+        let drift_before_res = replace_workspace_from_backup_with_hook(
+            &valid_job_backup.bundle_dir,
+            WORKSPACE,
+            dest_before_fence.path(),
+            &dest_before_lease,
+            preservation_parent.path(),
+            RESTORE_AT,
+            |boundary| {
+                if boundary == ReplaceBoundary::AfterPreservationBeforeFence {
+                    std::fs::write(
+                        dest_before_fence.path().join("workspace.json"),
+                        br#"{"schema":1,"notes":"unpreserved-write-before-fence"}"#,
+                    )
+                    .unwrap();
+                }
+                Ok(())
+            },
+        );
+        assert!(matches!(
+            drift_before_res,
+            Err(WorkspaceBackupError::SourceDrift { ref changed_paths })
+                if changed_paths.iter().any(|p| p == "workspace.json")
+        ));
+        assert!(!dest_before_fence.path().join(RESTORE_FENCE_FILE).exists());
+        assert_eq!(
+            std::fs::read(dest_before_fence.path().join("workspace.json")).unwrap(),
+            br#"{"schema":1,"notes":"unpreserved-write-before-fence"}"#
+        );
+
+        let dest_after_fence = tempfile::tempdir().unwrap();
+        seed_format1_workspace(dest_after_fence.path(), false);
+        let dest_after_lease = WorkspaceLease::acquire(dest_after_fence.path()).unwrap();
+        let drift_after_res = replace_workspace_from_backup_with_hook(
+            &valid_job_backup.bundle_dir,
+            WORKSPACE,
+            dest_after_fence.path(),
+            &dest_after_lease,
+            preservation_parent.path(),
+            RESTORE_AT,
+            |boundary| {
+                if boundary == ReplaceBoundary::AfterFenceBeforeReplace {
+                    std::fs::write(
+                        dest_after_fence.path().join("late-write.txt"),
+                        b"unpreserved-write-after-fence",
+                    )
+                    .unwrap();
+                }
+                Ok(())
+            },
+        );
+        assert!(matches!(
+            drift_after_res,
+            Err(WorkspaceBackupError::SourceDrift { ref changed_paths })
+                if changed_paths.iter().any(|p| p == "late-write.txt")
+        ));
+        // Fence remains in place (fail-closed) and the unpreserved file was NOT deleted.
+        assert!(dest_after_fence.path().join(RESTORE_FENCE_FILE).exists());
+        assert_eq!(
+            std::fs::read(dest_after_fence.path().join("late-write.txt")).unwrap(),
+            b"unpreserved-write-after-fence"
+        );
     }
 }
