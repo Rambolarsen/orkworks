@@ -91,12 +91,12 @@ fn seed_format2_external_payloads(
             "workspace": expected_workspace,
             "qualification": "1247"
         }))
-        .unwrap_or_default(),
+        .map_err(std::io::Error::other)?,
     )?;
     std::fs::write(
         workspace_root.join("origin.json"),
         serde_json::to_vec(&serde_json::json!({ "workspace": expected_workspace }))
-            .unwrap_or_default(),
+            .map_err(std::io::Error::other)?,
     )?;
 
     let events_dir = workspace_root.join("events");
@@ -122,7 +122,7 @@ fn seed_format2_external_payloads(
             "owner": IMAGE_OWNER_TAG,
             "session": INTEGRATED_IMAGE_SESSION_ID
         }))
-        .unwrap_or_default(),
+        .map_err(std::io::Error::other)?,
     )?;
     std::fs::write(image_bundle.join("0.png"), b"png-qualification-payload")?;
 
@@ -235,6 +235,17 @@ pub(crate) fn run_integrated_backup_restore_scale_tier(
             "revalidated seal SHA mismatch".into(),
         ));
     }
+    let bundle_sql_dir = captured
+        .bundle_dir
+        .join(super::backup::BUNDLE_OBJECTS_DIR)
+        .join(SESSION_STORE_DIR);
+    if bundle_sql_dir.join("v1.sqlite-wal").exists()
+        || bundle_sql_dir.join("v1.sqlite-shm").exists()
+    {
+        return Err(IntegratedQualificationError::InvalidState(
+            "inert validation unexpectedly created SQLite WAL/SHM sidecars in bundle".into(),
+        ));
+    }
 
     let restore_start = Instant::now();
     let restored = restore_workspace_backup_isolated(
@@ -325,11 +336,10 @@ mod tests {
         explain_history_query_plan, explain_live_lookup_plan, query_history_page,
         read_live_summaries, read_off_page_detail, SchemaV3HistoryQuery,
     };
-    use crate::session_store::{SessionStore, HISTORY_PAGE_MAX_BYTES};
+    use crate::session_store::HISTORY_PAGE_MAX_BYTES;
     use chrono::{DateTime, Utc};
     use std::collections::BTreeSet;
     use std::sync::Arc;
-    use std::time::Duration;
 
     const WORKSPACE: &str = "/workspace/recovery-qualification-1247";
     const CREATED_OLD: &str = "2026-01-01T00:00:00Z";
@@ -913,7 +923,7 @@ mod tests {
         let restore_parent = tempfile::tempdir().unwrap();
 
         init_temp_git_repo(repo_dir.path(), "feat/original-branch");
-        let canonical_repo = std::fs::canonicalize(repo_dir.path()).unwrap();
+        let canonical_repo = crate::session_location::canonical_git_path(repo_dir.path()).unwrap();
         let repo_str = canonical_repo.to_string_lossy().to_string();
 
         // Seed Format-1 workspace with a session referencing the repo, plan, replay, and native ID.
@@ -1072,10 +1082,10 @@ mod tests {
             Arc::new(|_| SavedSessionProbe::Unavailable),
         );
         let after_removed = resolver_unavailable.resolve(&DetailAvailabilityInput {
-            metadata: parsed.metadata,
+            metadata: parsed.metadata.clone(),
             organization_state: "closed".into(),
-            metadata_root: isolated,
-            workspace_root: canonical_repo,
+            metadata_root: isolated.clone(),
+            workspace_root: canonical_repo.clone(),
             managed_worktree_removed: Some(true),
         });
         assert_eq!(after_removed.worktree, ResourceAvailability::Missing);
@@ -1083,6 +1093,25 @@ mod tests {
         assert_eq!(
             after_removed.native_resume,
             ResourceAvailability::Unavailable
+        );
+
+        // Phase D: Physically deleting the repo/worktree directory on disk also resolves
+        // worktree to Missing when managed_worktree_removed is false, without altering recorded facts.
+        drop(repo_dir);
+        let after_disk_delete = resolver_unavailable.resolve(&DetailAvailabilityInput {
+            metadata: parsed.metadata.clone(),
+            organization_state: "closed".into(),
+            metadata_root: isolated,
+            workspace_root: canonical_repo,
+            managed_worktree_removed: Some(false),
+        });
+        assert_eq!(after_disk_delete.worktree, ResourceAvailability::Missing);
+        assert_eq!(after_disk_delete.current_branch, None);
+        assert_eq!(
+            RecordedFacts::from_metadata(&parsed.metadata)
+                .branch
+                .as_deref(),
+            Some("feat/original-branch")
         );
     }
 
@@ -1351,10 +1380,12 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn stalled_storage_worker_surfaces_explicit_errors_while_five_concurrent_ptys_stay_responsive(
     ) {
+        use crate::session_store::SessionStore;
         use std::io::{Read, Write};
+        use std::time::Duration;
 
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(
@@ -1366,10 +1397,12 @@ mod tests {
         // Pause the storage worker so storage requests queue and hit explicit QueueFull / Expired.
         let pause_guard = crate::session_store::test_worker::pause(&store);
 
-        // Saturate the 32-slot mutation queue plus trigger explicit QueueFull on the 33rd write.
-        let mut queued_handles = Vec::new();
-        let mut saw_queue_full = false;
-        for idx in 0..40 {
+        // Saturate all 32 mutation queue slots plus 8 overflow writes, and wait until all 8
+        // immediate QueueFull rejections are observed BEFORE launching the 5 PTYs so the
+        // queue is provably full throughout the entire PTY echo benchmark.
+        let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut queued_handles = Vec::with_capacity(40);
+        for idx in 0..40usize {
             let doc = legacy_session_doc(
                 &format!("stalled-{idx:02}"),
                 "ended",
@@ -1378,16 +1411,38 @@ mod tests {
                 "must fail visibly",
             );
             let store_clone = Arc::clone(&store);
-            let handle = tokio::spawn(async move { store_clone.create(doc).await });
-            queued_handles.push(handle);
+            let tx = done_tx.clone();
+            queued_handles.push(tokio::spawn(async move {
+                let res = store_clone.create(doc).await;
+                let _ = tx.send(res);
+            }));
         }
+        drop(done_tx);
+
+        let mut queue_full_count = 0usize;
+        let mut expired_count = 0usize;
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while queue_full_count < 8 {
+                match done_rx.recv().await {
+                    Some(Err(StoreError::QueueFull)) => queue_full_count += 1,
+                    Some(Err(StoreError::Expired)) => expired_count += 1,
+                    Some(Ok(())) => panic!("stalled storage write unexpectedly succeeded"),
+                    Some(Err(other)) => panic!("unexpected stalled storage error: {other:?}"),
+                    None => break,
+                }
+            }
+        })
+        .await
+        .expect("expected 8 immediate QueueFull rejections once all 32 mutation slots saturated");
+        assert_eq!(queue_full_count, 8);
 
         // Spawn 5 real independent PTYs (matching #1247's fixed-5-active-session workload)
-        // and measure key-to-echo latency while storage is completely stalled and saturated.
+        // via spawn_blocking so Tokio worker threads stay free, and measure key-to-echo latency
+        // while the storage worker is completely stalled with a saturated mutation queue.
         let mut pty_handles = Vec::with_capacity(5);
         for pty_idx in 0..5usize {
             let cwd = dir.path().to_path_buf();
-            pty_handles.push(std::thread::spawn(move || -> Vec<f64> {
+            pty_handles.push(tokio::task::spawn_blocking(move || -> Vec<f64> {
                 let pair = portable_pty::native_pty_system()
                     .openpty(portable_pty::PtySize {
                         rows: 24,
@@ -1449,7 +1504,7 @@ mod tests {
 
         let mut all_latencies_ms = Vec::with_capacity(200);
         for handle in pty_handles {
-            all_latencies_ms.extend(handle.join().unwrap());
+            all_latencies_ms.extend(handle.await.unwrap());
         }
         all_latencies_ms.sort_by(|a, b| a.total_cmp(b));
         let p95 = all_latencies_ms[((all_latencies_ms.len() as f64) * 0.95).ceil() as usize - 1];
@@ -1460,25 +1515,28 @@ mod tests {
             "5-PTY echo p95 unexpectedly stalled during storage outage: p95={p95:.2}ms p99={p99:.2}ms"
         );
 
-        // Wait for at least one queued write to expire or reject with QueueFull while still stalled.
-        let mut saw_expired = false;
-        // Release stall after verifying explicit errors arrive (wait briefly for expiration/QueueFull).
-        tokio::time::sleep(Duration::from_millis(2200)).await;
-        drop(pause_guard);
-
-        for handle in queued_handles {
-            match handle.await.unwrap() {
-                Err(StoreError::QueueFull) => saw_queue_full = true,
-                Err(StoreError::Expired) => saw_expired = true,
-                Ok(()) => {}
-                Err(other) => panic!("unexpected stalled storage error: {other:?}"),
+        // Keep pause_guard held until all 32 remaining queued writes visibly expire (zero silent
+        // writes, zero fixed-sleep race).
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while let Some(res) = done_rx.recv().await {
+                match res {
+                    Err(StoreError::QueueFull) => queue_full_count += 1,
+                    Err(StoreError::Expired) => expired_count += 1,
+                    Ok(()) => panic!("queued write succeeded while worker was paused"),
+                    Err(other) => panic!("unexpected stalled storage error: {other:?}"),
+                }
             }
+        })
+        .await
+        .expect("remaining queued writes must expire while worker stays paused");
+        for handle in queued_handles {
+            handle.await.unwrap();
         }
-        assert!(
-            saw_queue_full || saw_expired,
-            "stalled saturated worker must visibly report QueueFull or Expired (no silent loss)"
-        );
-        // Verify a subsequent write after unpausing succeeds cleanly (worker stayed healthy).
+        assert_eq!(queue_full_count, 8);
+        assert_eq!(expired_count, 32);
+
+        // Release stall and verify the worker stays healthy and accepts subsequent writes.
+        drop(pause_guard);
         store
             .create(legacy_session_doc(
                 "recovered-after-stall",
@@ -1494,6 +1552,7 @@ mod tests {
             .await
             .unwrap()
             .is_some());
+        store.close().await.unwrap();
     }
 
     #[test]
