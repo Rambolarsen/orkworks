@@ -25,9 +25,7 @@ async def post(url, payload, thread=None):
         head, body = (await reader.read()).split(b"\r\n\r\n")
         if not head.startswith(b"HTTP/1.1 200"):
             raise ConnectionError()
-        if thread:
-            return json.loads(body.splitlines()[2][6:])["item"]
-        return json.loads(body)["result"]
+        return json.loads(body.splitlines()[2][6:])["item"]
     finally:
         writer.close()
         await writer.wait_closed()
@@ -36,12 +34,19 @@ async def post(url, payload, thread=None):
 class Peers:
     def __init__(self, fault):
         self.fault = fault
+        self.injected = False
         self.tasks = []
         self.roots = []
         self.calls = []
         self.clients = []
         self.endpoints = []
         self.waiting = asyncio.Event()
+
+    def inject(self, name):
+        if name != self.fault:
+            return False
+        self.injected = True
+        return True
 
     async def connect(self, role, home, cwd):
         self.roots.append(home.parent)
@@ -67,54 +72,43 @@ class Peers:
             assert 'sandbox_mode = "read-only"' in config
             assert json.loads((home / "models.json").read_text())["models"][0]["apply_patch_tool_type"] is None
             provider = re.search(r'^base_url = "([^"]+)"', config, re.M)[1]
-            mcp = re.search(r'^url = "([^"]+)"', config, re.M)[1]
-            self.endpoints.append(urlsplit(mcp))
-            if role == "child" and self.fault == "timeout":
+            assert "[mcp_servers" not in config
+            self.endpoints.append(urlsplit(provider))
+            if role == "child" and self.inject("timeout"):
                 await reader.read()
                 return
             tid = role + "-thread"
             turn = role + "-turn"
             init = await request("initialize")
+            assert init["params"]["capabilities"]["experimentalApi"] is True
             send(id=init["id"], result=dict(userAgent="codex/0.173.0", codexHome=str(home),
                                           platformOs="macos", platformFamily="unix"))
             await request("initialized")
             read = await request("config/read")
-            names = json.loads(re.search(r'^enabled_tools = (.*)$', config, re.M)[1])
             actual = dict(model="ork610-scripted", model_provider="ork610-local", approval_policy="never",
                           sandbox_mode="read-only", web_search="disabled",
                           features=dict(shell_tool=False, multi_agent_v2=False),
                           agents=dict(enabled=False),
                           model_providers={"ork610-local": dict(base_url=provider)},
-                          mcp_servers=dict(ork610=dict(url=mcp, enabled_tools=names,
-                              default_tools_approval_mode="prompt",
-                              tools={n: dict(approval_mode="approve") for n in names})))
-            if self.fault == "effective":
+                          mcp_servers={})
+            if self.inject("effective"):
                 actual["features"]["shell_tool"] = True
-            if self.fault == "server":
+            if self.inject("server"):
                 actual["mcp_servers"]["extra"] = {}
-            if self.fault == "approval":
-                actual["mcp_servers"]["ork610"]["default_tools_approval_mode"] = "approve"
+            if self.inject("approval"):
+                actual["approval_policy"] = "on-request"
             send(id=read["id"], result=dict(config=actual))
             start = await request("thread/start")
             send(id=start["id"], result=dict(thread=dict(id=tid), cwd=str(cwd),
                  model="ork610-scripted", modelProvider="ork610-local", approvalPolicy="never",
-                 sandbox=dict(type="readOnly", networkAccess=self.fault == "network")))
-            seq = 0
-
-            async def rpc(method, **params):
-                nonlocal seq
-                seq += 1
-                return await post(mcp, dict(jsonrpc="2.0", id=seq, method=method, params=params))
-
-            await rpc("initialize", protocolVersion="2025-06-18")
-            tools = (await rpc("tools/list"))["tools"]
+                 sandbox=dict(type="readOnly", networkAccess=self.inject("network"))))
+            tools = start["params"]["dynamicTools"]
+            assert all(t["type"] == "function" and t["deferLoading"] is False for t in tools)
             names = [t["name"] for t in tools]
             assert names == (["wait_for_run_event"] if role == "parent" else
                              ["challenge_read", "context_read", "report_submit", "receipt_read"])
-            catalog = await request("mcpServerStatus/list")
-            send(id=catalog["id"], result=dict(data=[dict(name="ork610", toolsError=None,
-                 tools={tool["name"]: tool for tool in tools}, resources=[], resourceTemplates=[])],
-                 nextCursor=None))
+            if self.inject("legacy"):
+                await post(provider[:-3] + "/mcp", dict(jsonrpc="2.0", method="initialize", id=1))
             req = await request("turn/start")
             prompt = req["params"]["input"][0]["text"]
             send(id=req["id"], result=dict(turn=dict(id=turn, status="inProgress")))
@@ -122,63 +116,110 @@ class Peers:
             inputs = [dict(type="message", role=role_name, content=[dict(type="input_text", text=text)])
                       for role_name, text in [("developer", start["params"]["developerInstructions"]),
                                               ("user", prompt)]]
-            if self.fault == "history":
+            if self.inject("history"):
                 inputs.insert(0, dict(type="function_call", name="shell"))
-            if self.fault == "user":
+            if self.inject("user"):
                 send(method="item/completed", params=dict(threadId=tid, turnId=turn,
                      item=dict(type="userMessage", id="extra", content=[dict(type="text", text="other")])))
-            exposed = [dict(type="function", name="mcp__ork610__" + t["name"],
-                            parameters=t["inputSchema"]) for t in tools]
-            if self.fault == "resource":
+            exposed = [dict(type="function", name=t["name"], description=t["description"],
+                            strict=False, parameters=t["inputSchema"]) for t in tools]
+            if self.inject("schema"):
+                exposed[0]["parameters"]["additionalProperties"] = True
+            if self.inject("numeric-schema"):
+                exposed[0]["parameters"]["additionalProperties"] = 0
+            if self.inject("deferred"):
+                exposed[0]["defer_loading"] = True
+            if role == "child" and self.inject("child-extra"):
+                exposed.append(dict(type="function", name="list_mcp_resources"))
+            if self.inject("resource"):
                 exposed.append(dict(type="function", name="read_mcp_resource"))
-            if self.fault == "shell":
+            if self.inject("shell"):
                 exposed.append(dict(type="function", name="shell"))
+            seq = 0
             while True:
                 item = await post(provider + "/responses", dict(model="ork610-scripted", stream=True,
                                   tools=exposed, input=inputs), tid)
                 if item["type"] == "message":
                     break
-                name = item["name"].split("__")[-1]
+                name = item["name"]
                 args = json.loads(item["arguments"])
                 self.calls.append(name)
                 if role == "parent":
                     self.waiting.set()
                 if name == "challenge_read":
                     await self.waiting.wait()
-                    if self.fault == "path":
+                    if self.inject("path"):
                         args["path"] = "../other"
-                    if self.fault == "swap":
+                    if self.inject("swap"):
                         file = cwd / "challenge.txt"
                         file.rename(cwd / "old")
                         file.write_bytes((cwd / "old").read_bytes())
-                if self.fault == "stale" and name == "report_submit":
+                if name == "report_submit" and self.inject("stale"):
                     args["generation"] = "old"
-                result = await rpc("tools/call", name=name, arguments=args)
-                if self.fault == "retry" and name == "report_submit":
-                    await rpc("tools/call", name=name, arguments=args)
-                evidence = dict(type="mcpToolCall", server="ork610", tool=name,
-                                id=item["call_id"], arguments=args, status="completed", result=result)
-                if self.fault == "tool-error":
-                    result["isError"] = True
-                if self.fault == "turn":
-                    turn = "foreign-turn"
-                if self.fault == "extra-start":
+                seq += 1
+                evidence = dict(type="dynamicToolCall", namespace=None, tool=name, id=item["call_id"],
+                                arguments=args, status="inProgress", contentItems=None, success=None)
+                if self.inject("extra-start"):
                     send(method="item/started", params=dict(threadId=tid, turnId=turn,
-                         item=dict(evidence, id="orphan", status="inProgress", result=None)))
-                if self.fault == "call-id":
+                         item=dict(evidence, id="orphan")))
+                if not self.inject("no-start"):
+                    send(method="item/started", params=dict(threadId=tid, turnId=turn, item=evidence))
+                params = dict(threadId=tid, turnId=turn, callId=item["call_id"],
+                              namespace=None, tool=name, arguments=args)
+                if self.inject("turn"):
+                    params["turnId"] = "foreign-turn"
+                if self.inject("namespace"):
+                    params["namespace"] = "other"
+                if self.inject("role"):
+                    params["tool"] = "challenge_read"
+                if self.inject("foreign-request"):
+                    params["threadId"] = "other"
+                if role == "child" and seq > 1 and self.inject("rpc-reuse"):
+                    seq = 1
+                if self.inject("request-call"):
+                    params["callId"] = "other"
+                method = "item/tool/call" if not self.inject("method") else "item/commandExecution/requestApproval"
+                send(id=seq, method=method, params=params)
+                if role == "parent" and self.inject("pending-replay"):
+                    send(id=seq + 1, method=method, params=params)
+                reply = json.loads(await reader.readline())
+                assert reply["id"] == seq and reply["result"]["success"] is True
+                if name == "report_submit" and self.inject("retry"):
+                    send(id=seq + 10, method=method, params=params)
+                content = reply["result"]["contentItems"]
+                assert len(content) == 1 and content[0]["type"] == "inputText"
+                text = content[0]["text"]
+                evidence.update(status="completed", success=True, contentItems=content, durationMs=1)
+                if self.inject("tool-error"):
+                    evidence["success"] = False
+                if self.inject("completion"):
+                    evidence["contentItems"] = [dict(type="inputText", text="other")]
+                if self.inject("call-id"):
                     evidence["id"] = "unrelated"
-                if self.fault != "missing":
+                if not self.inject("missing"):
                     send(method="item/completed", params=dict(threadId=tid, turnId=turn, item=evidence))
-                text = result["content"][0]["text"]
-                if self.fault == "forged" and role == "parent":
+                if role == "parent" and self.inject("forged"):
                     text = "{}"
-                if self.fault == "replace":
+                if self.inject("replace"):
                     inputs[0]["content"][0]["text"] = "injected"
-                inputs.extend([item, dict(type="function_call_output", call_id=item["call_id"], output=text)])
-            if self.fault == "foreign" and role == "parent":
+                output = dict(type="function_call_output", call_id=item["call_id"], output=text)
+                if role == "child":
+                    # 0.173.0 fills missing item IDs from its thread UUIDv7 allocator.
+                    suffix = f"019a1111-2222-7333-8444-{seq:012d}"
+                    item["id"] = "fc_" + suffix
+                    output["id"] = "fco_" + suffix
+                    if self.inject("bad-id"):
+                        output["id"] = "fco_invalid"
+                    if seq > 1 and self.inject("repeat-id"):
+                        output["id"] = "fco_019a1111-2222-7333-8444-000000000001"
+                    output["output"] = [dict(type="input_text", text=text)]
+                    if self.inject("extra-text"):
+                        output["output"] *= 2
+                inputs.extend([item, output])
+            if role == "parent" and self.inject("foreign"):
                 tid = "replacement"
             answer = item["content"][0]["text"]
-            if self.fault == "answer" and role == "parent":
+            if role == "parent" and self.inject("answer"):
                 answer = "wrong"
             send(method="item/completed", params=dict(threadId=tid, turnId=turn,
                  item=dict(id=item["id"], type="agentMessage", text=answer)))
@@ -196,8 +237,14 @@ class TestRunner(unittest.IsolatedAsyncioTestCase):
             result = await asyncio.wait_for(run(peers.connect), 3)
             self.assertEqual(result, "stopped" if fault else "transport-joined")
             self.assertTrue(peers.roots)
+            if fault:
+                self.assertTrue(peers.injected, "peer stopped before injecting fault")
+            if fault == "pending-replay":
+                self.assertNotIn("challenge_read", peers.calls)
             if fault in ("network", "shell", "effective", "server", "approval", "resource"):
                 self.assertEqual(peers.calls, [])
+            if fault == "child-extra":
+                self.assertEqual(peers.calls, ["wait_for_run_event"])
             if fault == "timeout":
                 self.assertTrue(peers.waiting.is_set())
             self.assertTrue(all(w.is_closing() for w in peers.clients))
@@ -244,6 +291,9 @@ class TestRunner(unittest.IsolatedAsyncioTestCase):
         for fault in ("network", "shell", "path", "swap", "stale", "retry", "call-id",
                       "effective", "server", "approval", "resource", "turn",
                       "missing", "forged", "foreign", "answer", "history", "replace",
-                      "tool-error", "extra-start", "user"):
+                      "tool-error", "extra-start", "user", "schema", "deferred", "child-extra",
+                      "namespace", "role", "foreign-request", "rpc-reuse", "request-call", "method",
+                      "completion", "no-start", "legacy", "numeric-schema", "bad-id", "repeat-id",
+                      "extra-text", "pending-replay"):
             with self.subTest(fault=fault):
                 await self.exercise(fault)

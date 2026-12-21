@@ -1,4 +1,4 @@
-"""Bounded, single-run loopback endpoints for MCP and scripted Responses."""
+"""Bounded, single-run loopback endpoints for scripted Responses."""
 import asyncio
 import secrets
 from research import check, decode, encode
@@ -67,34 +67,20 @@ class Endpoint:
                   "cookie", "content-encoding", "expect"}.intersection(headers))
             root, suffix = path[1:].split("/", 1)
             script = self.routes["/" + root]
-            check(suffix in ("mcp", "v1/responses"))
-            if method == "GET" and suffix == "mcp":
-                writer.write(b"HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
-                await writer.drain()
-                return
+            check(suffix == "v1/responses")
             check(method == "POST" and headers["content-type"].split(";")[0] == "application/json")
             check(headers["content-length"].isdigit())
             size = int(headers["content-length"])
             check(0 < size <= min(self.budget, 1 << 20))
             self.budget -= size
             body = decode((await reader.readexactly(size)).decode("utf8"))
-            status = "200 OK"
-            if suffix == "mcp":
-                result = await script.rpc(body)
-                mime = "application/json"
-                if result is None:
-                    status, data = "202 Accepted", b""
-                else:
-                    data = encode(dict(jsonrpc="2.0", id=body["id"], result=result)).encode()
-            else:
-                item = script.provider(body, headers["thread-id"])
-                response = dict(id="resp_" + secrets.token_hex(8))
-                events = [dict(type="response.created", response=response),
-                          dict(type="response.output_item.done", item=item),
-                          dict(type="response.completed", response=response)]
-                mime = "text/event-stream"
-                data = "".join("data: " + encode(event) + "\n\n" for event in events).encode()
-            writer.write((f"HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nConnection: close\r\n"
+            item = script.provider(body, headers["thread-id"])
+            response = dict(id="resp_" + secrets.token_hex(8))
+            events = [dict(type="response.created", response=response),
+                      dict(type="response.output_item.done", item=item),
+                      dict(type="response.completed", response=response)]
+            data = "".join("data: " + encode(event) + "\n\n" for event in events).encode()
+            writer.write(("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n"
                           f"Content-Length: {len(data)}\r\n\r\n").encode() + data)
             await writer.drain()
         except Exception:

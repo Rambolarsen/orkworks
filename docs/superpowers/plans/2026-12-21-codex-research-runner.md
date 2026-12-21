@@ -17,6 +17,15 @@ The [milestone](../../../specs/taskmaster.md#first-milestone-one-codex-research-
 and [one-file trial conditions](2026-12-21-codex-research-round-trip.md)
 remain separate.
 
+## Approved dynamic tool revision
+
+The owner approved switching this fixture to App Server dynamic tools on
+2026-12-21. [PR #3833](https://github.com/Rambolarsen/orkworks/pull/3833)
+tested the earlier MCP design. Its tool allowlist applied to the server only.
+The pinned [planner](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/core/src/tools/spec_plan.rs#L1234-L1254)
+also registers three resource tools when MCP servers are present.
+Preserve the strict provider catalog and remove the MCP transport.
+
 ## Design and implementation
 
 1. In `docs/validation/research-runner/`, give an external owner the two
@@ -25,12 +34,12 @@ remain separate.
    no launch command. Use private synthetic homes, local scripted Responses
    and separate unguessable loopback routes. Preserve the existing parent-only
    [0.173.0 fixture](../../validation/codex-173-orchestrator-qualification.md).
-2. Restrict the child MCP catalog to a no-argument challenge read and context,
+2. Restrict the child dynamic catalog to a no-argument challenge read and context,
    submit and receipt operations. Bind the fresh challenge to a held private
    directory and file, check identity and digest, and deny substitution.
    Disable shell, patching and delegation. Reject extra tools. Keep the
    parent's event operation separate. Never supply the answer in a prompt.
-3. Require the same thread and turn, correlated successful MCP calls and
+3. Require the same thread and turn, correlated successful dynamic calls and
    matching Responses outputs. Deliver a versioned event only after the child
    finishes. Require the original parent to return the event value. On a gap,
    mismatch, timeout or extra operation, stop the experiment without retry.
@@ -43,7 +52,7 @@ remain separate.
 
 ## Review and disposition
 
-Dependencies 3/5 (pinned App Server, MCP and Responses), blast radius 1/5
+Dependencies 3/5 (experimental App Server types and Responses), blast radius 1/5
 (test fixture only), state 2/5 (temporary files and sockets), reversibility
 1/5 (remove the fixture), uncertainty 5/5 (native wire shapes unobserved).
 The offline scope and rollback are bounded. Exact tool naming, output framing,
@@ -54,7 +63,7 @@ before any real child admission. No fixture receipt establishes those facts.
 
 ## Runner contract and offline result
 
-**Ready for offline regression testing. Investigate native catalog compatibility
+**Ready for offline regression testing. Investigate native dynamic tool compatibility
 before preparing a launch packet.** The driver in `docs/validation/research-runner/runner.py`
 takes an asynchronous `connect(role, home, cwd)` function that supplies a dedicated
 App Server reader and writer. Its only shipped implementation uses simulated
@@ -65,7 +74,7 @@ session. Neither directory permissions nor loopback URLs isolate a hostile
 process running under the same user.
 
 The parent requests `wait_for_run_event` before the child connects. The child
-uses the following short MCP names only in this fixture.
+uses the following plain function names only in this fixture.
 
 | Wire name | Synthetic operation |
 | --- | --- |
@@ -85,14 +94,29 @@ concurrent handlers, 8 MiB aggregate request bodies and a 1 MiB per-request
 limit. Each App Server stream permits 128 frames and 4 MiB total. These are
 fixture limits. Process resources and storage require separate bounds.
 
-Tests exercised a successful transport join, 21 rejection cases and a timeout
-with the parent waiting. They check closed streams, listener shutdown and
-temporary directory removal. The POSIX fixture skips Windows. No native
-process was started.
+## Verification and recovery
 
-The pinned [Codex tool planner](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/core/src/tools/spec_plan.rs#L1234-L1254)
-registers resource discovery and reading when MCP servers are present.
-The [host tool policy](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/ext/extension-api/src/tool_policy.rs)
-defaults to no allowlist. The server's own four-tool list cannot establish the
-full provider catalog. An extra resource tool stops the fixture. Verify a
-supported way to restrict the native catalog before spending a trial approval.
+Enable the experimental capability only on the isolated streams and declare
+non-deferred functions in [thread/start](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/app-server-protocol/src/protocol/v2/thread.rs#L154-L160).
+Check the effective configuration and every provider catalog. Allow no MCP
+servers or resource tools. Require the [start, request, response and completion](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/app-server/tests/suite/v2/dynamic_tools.rs#L448-L536)
+to agree on thread, turn, call, plain tool name and arguments. Reply to the
+original RPC ID once. Require successful matching text in both the completion
+and the subsequent provider input. Stop on foreign, missing, widened or
+replayed evidence. Keep only the Responses endpoint on loopback.
+
+Ready for offline testing. Exercise both roles, the former MCP endpoint,
+catalog and event drift, timeout and cleanup with synthetic peers. The POSIX
+fixture skips Windows. Roll back by reverting the fixture revision. Never
+fall back to the MCP route on rejection. Native delivery, actual catalog
+contents and process cleanup remain unverified.
+
+### Offline evidence on 2026-12-21
+
+The simulated peers joined all five calls. All 38 rejection cases reached
+their intended fault and stopped. A second parent request while the child
+was starting stopped the exchange before the challenge read. The tests
+also covered timeout and socket cleanup. For provider history the driver
+accepts plain text or one structured text item and checks optional
+[generated item IDs](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/thread-context-ids/src/lib.rs#L25-L29)
+separately from the required call ID. No native process ran.
