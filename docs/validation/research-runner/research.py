@@ -27,7 +27,7 @@ def decode(data):
 
 
 def tool(name, *keys):
-    return dict(name=name, description="Offline research fixture " + name,
+    return dict(type="function", deferLoading=False, name=name, description="Offline research fixture " + name,
                 inputSchema=dict(type="object", additionalProperties=False, required=list(keys),
                                  properties={key: {"type": "string"} for key in keys}))
 
@@ -78,10 +78,12 @@ class Assignment:
 
 
 def output_text(output):
+    # Codex can serialize one plain text result as a string or an input_text item.
     if isinstance(output, list):
-        check(len(output) in (1, 2) and all(i["type"] == "input_text" for i in output))
-        output = "".join(i["text"] for i in output)
-    return re.sub(r"\AWall time: [0-9]+(?:\.[0-9]+)? seconds\s*Output:\s*", "", output)
+        item, = output
+        check(item == dict(type="input_text", text=item["text"]))
+        return item["text"]
+    return output
 
 
 class Script:
@@ -94,31 +96,15 @@ class Script:
         self.thread = self.turn = self.pending = self.answer = None
         self.calls = {}
         self.history = []
+        self.item_ids = set()
         self.value = None
-        self.initialized = False
-        self.listed = False
 
-    async def rpc(self, msg):
-        check(msg["jsonrpc"] == "2.0")
-        method = msg["method"]
-        if method == "initialize":
-            check(not self.initialized)
-            self.initialized = True
-            return dict(protocolVersion="2025-06-18", capabilities={"tools": {}},
-                        serverInfo=dict(name="ork610", version="1"))
-        check(self.initialized)
-        if method == "notifications/initialized":
-            check("id" not in msg)
-            return None
-        if method == "tools/list":
-            check(not msg.get("params", {}).get("cursor"))
-            self.listed = True
-            return dict(tools=list(self.tools.values()))
-        check(method == "tools/call" and self.listed and self.pending)
+    async def invoke(self, params):
         call = self.pending
-        args = msg["params"].get("arguments", {})
-        check(msg["params"]["name"] == call["name"] and args == call["args"])
-        check(not call["claimed"])
+        check(call and not call["claimed"])
+        check(params == dict(threadId=self.thread, turnId=self.turn, callId=call["id"],
+                             namespace=None, tool=call["name"], arguments=call["args"]))
+        args = call["args"]
         call["claimed"] = True
         a = self.assignment
         if call["name"] == "wait_for_run_event":
@@ -137,24 +123,39 @@ class Script:
             check(a.report is not None)
             result = dict(version=1)
         call["text"] = encode(result)
-        return dict(content=[dict(type="text", text=call["text"])])
+        return dict(success=True, contentItems=[dict(type="inputText", text=call["text"])])
 
-    def completion(self, item):
+    def observe(self, item, started):
         call = self.calls[item["id"]]
-        check(item["server"] == "ork610" and item["tool"] == call["name"])
-        check(item["arguments"] == call["args"] and item["status"] == "completed")
-        check(item.get("error") is None and not call["seen"] and "text" in call)
-        check(item["result"].get("isError", False) is False)
-        check(item["result"]["content"] == [dict(type="text", text=call["text"])])
+        check(item["namespace"] is None and item["tool"] == call["name"])
+        check(item["arguments"] == call["args"] and item.get("error") is None)
+        if started:
+            check(call is self.pending and not call["claimed"] and item["status"] == "inProgress")
+            check(item.get("contentItems") is None and item.get("success") is None)
+            return
+        check(call["claimed"] and not call["seen"] and item["status"] == "completed")
+        check(item["success"] is True and item["contentItems"] == [dict(type="inputText", text=call["text"])])
         call["seen"] = True
+
+    def match_history_item(self, item, expected, prefix):
+        # Codex assigns missing wire IDs with ThreadContextIds::next_item.
+        if "id" in item:
+            key = item["id"]
+            check(re.fullmatch(prefix + r"_[a-f0-9]{8}-[a-f0-9]{4}-7[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}", key))
+            check(key not in self.item_ids)
+            self.item_ids.add(key)
+            expected = dict(expected, id=key)
+        check(item == expected)
 
     def provider(self, body, thread):
         check(self.turn and thread == self.thread and self.answer is None)
         check(body["model"] == "ork610-scripted" and body["stream"] is True)
-        expected = {"mcp__ork610__" + n: t["inputSchema"] for n, t in self.tools.items()}
+        expected = {name: dict(type="function", name=name, description=t["description"],
+                               strict=False, parameters=t["inputSchema"]) for name, t in self.tools.items()}
         check(len(body["tools"]) == len(expected))
         for entry in body["tools"]:
-            check(entry["type"] == "function" and expected.pop(entry["name"]) == entry["parameters"])
+            # Python considers zero equal to False. Compare typed JSON values.
+            check(json.dumps(entry, sort_keys=True) == json.dumps(expected.pop(entry["name"]), sort_keys=True))
         check(body.get("previous_response_id") is None)
         inputs = body["input"]
         if not self.pending:
@@ -167,9 +168,11 @@ class Script:
                 check(entry == expected_message)
         else:
             call = self.pending
-            check(inputs[:-2] == self.history and inputs[-2] == call["issued"])
+            check(inputs[:-2] == self.history)
+            self.match_history_item(inputs[-2], call["issued"], "fc")
             last = inputs[-1]
-            check(last == dict(type="function_call_output", call_id=call["id"], output=last["output"]))
+            output = dict(type="function_call_output", call_id=call["id"], output=last["output"])
+            self.match_history_item(last, output, "fco")
             text = output_text(last["output"])
             check(text == call["text"])
             payload = decode(text)
@@ -191,5 +194,5 @@ class Script:
         key = "call_" + secrets.token_hex(12)
         self.pending = self.calls[key] = dict(id=key, name=name, args=args, claimed=False, seen=False)
         self.pending["issued"] = dict(type="function_call", call_id=key,
-                                      name="mcp__ork610__" + name, arguments=encode(args))
+                                      name=name, arguments=encode(args))
         return self.pending["issued"]
