@@ -1,0 +1,207 @@
+"""POSIX process lifetime for the isolated research transport only."""
+import asyncio
+from contextlib import ExitStack
+import os
+import shutil
+import signal
+import stat
+
+from research import Assignment, check
+from runner import exchange, TIMEOUT
+
+
+GRACE = 2
+STDERR = 256 * 1024
+STDOUT = 4 << 20
+STORAGE = 32 << 20
+
+
+def check_storage(root):
+    # Observational limits, not a filesystem quota. Never follow symlinks.
+    pending = [root]
+    remaining = STORAGE
+    entries = 1024
+    while pending:
+        with os.scandir(pending.pop()) as listing:
+            for entry in listing:
+                entries -= 1
+                check(entries >= 0)
+                info = entry.stat(follow_symlinks=False)
+                if stat.S_ISDIR(info.st_mode):
+                    pending.append(entry.path)
+                    continue
+                check(stat.S_ISREG(info.st_mode) and info.st_nlink == 1)
+                remaining -= info.st_size
+                check(remaining >= 0 and info.st_size <= 8 << 20)
+
+
+def gone(pid):
+    try:
+        os.killpg(pid, 0)
+    except ProcessLookupError:
+        return True
+    return False
+
+
+async def settle(process):
+    deadline = asyncio.get_running_loop().time() + GRACE
+    while process.returncode is None or not gone(process.pid):
+        if asyncio.get_running_loop().time() >= deadline:
+            return False
+        await asyncio.sleep(0.025)
+    return True
+
+
+async def shutdown(process):
+    process.stdin.close()
+    if await settle(process):
+        return True, process.returncode == 0
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(process.pid, sig)
+        except ProcessLookupError:
+            pass
+        if await settle(process):
+            # Forced cleanup is never evidence of a successful exchange.
+            return True, False
+    return False, False
+
+
+class Owner:
+    def __init__(self, root, validate, stop):
+        self.root = root
+        self.validate = validate
+        self.work = root / "work"
+        self.work_fd = None
+        self.children = []
+        self.readers = []
+        self.failed = stop if stop is not None else asyncio.Event()
+
+    def owns_work(self):
+        return self.work_fd is not None and os.path.samestat(
+            os.fstat(self.work_fd), self.work.lstat())
+
+    async def pump(self, source, remaining, target=None):
+        try:
+            while True:
+                block = await source.read(65536)
+                if not block:
+                    break
+                remaining -= len(block)
+                check(remaining >= 0)
+                if target is not None:
+                    target.feed_data(block)
+        except Exception:
+            self.failed.set()
+        finally:
+            if target is not None:
+                target.feed_eof()
+
+    async def connect(self, role, home, cwd):
+        check((len(self.children), role) in ((0, "parent"), (1, "child")))
+        check(cwd == self.work / role and home == self.work / (role + "-home"))
+        user = self.work / (role + "-user")
+        temp = self.work / (role + "-tmp")
+        user.mkdir(mode=0o700)
+        temp.mkdir(mode=0o700)
+        env = dict(HOME=str(user), CODEX_HOME=str(home), TMPDIR=str(temp),
+                   PATH="/usr/bin:/bin", LANG="C", LC_ALL="C")
+        check_storage(self.work)
+        self.validate()
+        check(self.owns_work() and not self.failed.is_set())
+        pipe = asyncio.subprocess.PIPE
+        spawn = asyncio.create_task(asyncio.create_subprocess_exec(
+            str(self.root / "codex"), "app-server", "--stdio", "--strict-config",
+            cwd=cwd, env=env, stdin=pipe, stdout=pipe, stderr=pipe,
+            close_fds=True, start_new_session=True))
+        try:
+            process = await asyncio.shield(spawn)
+        except asyncio.CancelledError:
+            # A timeout during creation must still transfer ownership to cleanup.
+            self.children.append(await spawn)
+            raise
+        self.children.append(process)
+        reader = asyncio.StreamReader(limit=1 << 20)
+        self.readers.extend((asyncio.create_task(self.pump(process.stdout, STDOUT, reader)),
+                             asyncio.create_task(self.pump(process.stderr, STDERR))))
+        return reader, process.stdin
+
+    async def guard(self):
+        while not self.failed.is_set():
+            check_storage(self.work)
+            await asyncio.sleep(0.05)
+        check(False)
+
+    async def drive(self):
+        self.work.mkdir(mode=0o700)
+        self.work_fd = os.open(self.work, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        self.validate()
+        check(not self.failed.is_set())
+        for role in ("parent", "child"):
+            (self.work / role).mkdir(mode=0o700)
+        with ExitStack() as stack:
+            assignment = Assignment(stack, self.work / "child")
+            check_storage(self.work)
+            trial = asyncio.create_task(exchange(self.connect, self.work, assignment))
+            guard = asyncio.create_task(self.guard())
+            try:
+                done, _ = await asyncio.wait([trial, guard], timeout=TIMEOUT,
+                                             return_when=asyncio.FIRST_COMPLETED)
+                check(done == {trial})
+                await trial
+                check(len(self.children) == 2)
+            finally:
+                for task in (trial, guard):
+                    task.cancel()
+                await asyncio.gather(trial, guard, return_exceptions=True)
+
+    async def cleanup(self, joined):
+        results = await asyncio.gather(*(shutdown(p) for p in self.children), return_exceptions=True)
+        groups_gone = all(isinstance(r, tuple) and r[0] for r in results)
+        clean = groups_gone and all(r[1] for r in results)
+        if self.readers:
+            _, pending = await asyncio.wait(self.readers, timeout=GRACE)
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*self.readers, return_exceptions=True)
+            clean = clean and not pending
+        removed = False
+        try:
+            removable = groups_gone and self.owns_work()
+        except OSError:
+            removable = False
+        if removable:
+            try:
+                check_storage(self.work)
+            except (OSError, ValueError):
+                clean = False
+            try:
+                check(self.owns_work())
+                shutil.rmtree(self.work)
+                removed = not os.path.lexists(self.work)
+            except (OSError, ValueError):
+                pass
+        ok = joined and clean and removed and not self.failed.is_set()
+        return dict(outcome="transport-joined" if ok else "stopped",
+                    processes=len(self.children), groupsGone=groups_gone, rootsRemoved=removed)
+
+
+async def qualify(root, validate, stop=None):
+    owner = Owner(root, validate, stop)
+    joined = False
+    try:
+        await owner.drive()
+        joined = True
+    except Exception:
+        pass
+    finally:
+        cleanup = asyncio.create_task(owner.cleanup(joined))
+        try:
+            receipt = await asyncio.shield(cleanup)
+        except asyncio.CancelledError:
+            await cleanup
+            raise
+        finally:
+            if owner.work_fd is not None:
+                os.close(owner.work_fd)
+    return receipt
