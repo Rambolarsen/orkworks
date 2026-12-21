@@ -427,6 +427,14 @@ release signer, exclude all concurrent changes or demonstrate Keychain denial.
 Keep release activation blocked until the signed app excludes replacement
 during launch and passes the tests below.
 
+Run `python3 -B scripts/qualification/scanner_denial_test.py` to rehearse
+the sequence offline. The privacy review job runs the same tests. Synthetic
+actors exercise the exact query options, sidecar reads around each worker
+query, continuity of the original value across a simulated upgrade and
+verified cleanup. Only an explicit denial with zero bytes satisfies the
+simulated challenge. The result is always simulation-only. It supplies no
+evidence of signing, process isolation or macOS authorization.
+
 For the signed test, create a unique synthetic item using the provisioned
 sidecar. Require a successful read before and after the worker check.
 From the separately signed worker identity, query the exact service,
