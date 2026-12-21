@@ -427,6 +427,35 @@ release signer, exclude all concurrent changes or demonstrate Keychain denial.
 Keep release activation blocked until the signed app excludes replacement
 during launch and passes the tests below.
 
+For a disposable test app with the proposed layout, run the read-only
+diagnostic on a private macOS host. Keep the settings file outside the
+checkout. Obtain the expected values independently from the signing
+operator. Provide only the team, App ID prefix, disposable sidecar bundle
+ID and scanner signing identifier. The example uses fictional values.
+
+```json
+{"team":"TESTTEAM","prefix":"TESTPREFIX","sidecar":"test.example.sidecar","scanner":"test.example.scanner"}
+```
+
+```bash
+python3 -I -B scripts/qualification/scanner_package.py "$TEST_APP" < "$PRIVATE_SETTINGS"
+```
+
+A nonzero exit blocks this diagnostic. Investigate the indicated category
+privately. The tool checks the layout, matching version fields, strict
+signatures, native identity metadata, hardened runtime flags, the sidecar
+leaf certificate against the decoded profile, expiry and exact claims.
+It expects an explicit disposable App ID and an entitlement-free scanner.
+It rejects the proposed production sidecar ID. It never launches the inspected
+executables. Temporary certificate copies are removed when the check exits.
+
+`metadata-consistent-only` means those comparisons passed on this host.
+It cannot establish operator approval, profile trust, certificate revocation
+status, notarization, other architectures, access by other helpers or actual
+Keychain behavior. Keep the independent signing review and the signed test
+below. Never use the diagnostic exit status to authorize release. The privacy
+workflow runs only synthetic package tests and receives no signing material.
+
 Run `python3 -B scripts/qualification/scanner_denial_test.py` to rehearse
 the sequence offline. The privacy review job runs the same tests. Synthetic
 actors exercise the exact query options, sidecar reads around each worker
