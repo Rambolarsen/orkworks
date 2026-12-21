@@ -4072,11 +4072,31 @@ impl SessionApplication {
             .opencode_authority
             .as_ref()
             .map(|authority| authority.harness);
-        if let Some(stop) = suppress_antigravity_hook_terminal(handle, hook_harness)
-            .or_else(|| suppress_active_work_opencode(handle, &signal))
+        if let Some(stop) = suppress_active_work_opencode(handle, &signal)
             .or_else(|| reject_stale_hook_observation(handle, &signal))
         {
             return Ok(stop);
+        }
+        if hook_harness == Some("antigravity") {
+            if let Some(handle) = sessions.get_mut(&signal.session_id) {
+                // Only authenticated PreInvocation can report Working. A new
+                // invocation can occur without another native Working frame.
+                if signal.observed_status == "working"
+                    && handle.capacity.session_only_latch
+                    && signal
+                        .observed_at
+                        .zip(handle.runtime.usage_limit_latched_at)
+                        .is_some_and(|(observed, capped)| observed > capped)
+                {
+                    handle.capacity.arm_recheck();
+                }
+                if terminal_status_active_for(
+                    Some(handle),
+                    crate::runtime::terminal_status::Profile::Antigravity,
+                ) {
+                    return Ok(metadata::AttentionMergeResult::Ignored);
+                }
+            }
         }
         let (result, plan_changed) = workspace.metadata.merge_agent_attention_with_plan_effect(
             &signal.session_id,
@@ -6066,20 +6086,6 @@ fn suppress_codex_hook_terminal(
 ) -> Option<metadata::AttentionMergeResult> {
     (signal.source == "codex_hook"
         && terminal_status_active_for(handle, crate::runtime::terminal_status::Profile::Codex))
-    .then_some(metadata::AttentionMergeResult::Ignored)
-}
-
-/// Authenticated Antigravity hook merges yield while native Antigravity
-/// terminal-status recording owns live attention.
-fn suppress_antigravity_hook_terminal(
-    handle: Option<&SessionHandle>,
-    hook_harness: Option<&str>,
-) -> Option<metadata::AttentionMergeResult> {
-    (hook_harness == Some("antigravity")
-        && terminal_status_active_for(
-            handle,
-            crate::runtime::terminal_status::Profile::Antigravity,
-        ))
     .then_some(metadata::AttentionMergeResult::Ignored)
 }
 
@@ -14430,8 +14436,8 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
         );
     }
 
-    #[test]
-    fn antigravity_terminal_work_rechecks_only_a_local_cap() {
+    #[tokio::test]
+    async fn antigravity_terminal_work_rechecks_only_a_local_cap() {
         use crate::runtime::terminal_status::Status;
         let id = "agy-recheck";
         let (_root, state, generation) = antigravity_terminal_fixture(id);
@@ -14459,6 +14465,52 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
         assert!(app.apply_terminal_status(id, generation, Status::Working));
         assert!(!capped_after("Running command"));
         assert!(capped_after(quota));
+
+        // A long turn may stay Working across multiple model invocations.
+        crate::runtime::terminal_runtime::set_workflow_report_token(
+            id,
+            "antigravity-test-token".into(),
+        );
+        let invocation = || antigravity_attention_signal("PreInvocation", "working");
+        let at = invocation()
+            .observed_at
+            .unwrap()
+            .parse::<chrono::DateTime<chrono::Utc>>()
+            .unwrap();
+        state
+            .sessions
+            .lock()
+            .unwrap()
+            .get_mut(id)
+            .unwrap()
+            .runtime
+            .usage_limit_latched_at = Some(at);
+        app.report_attention(id, invocation()).await.unwrap();
+        assert!(capped_after("redraw after stale hook"));
+        let fresh = |time: &str| {
+            let mut signal = invocation();
+            signal.observed_at = Some(time.into());
+            signal
+        };
+        app.report_attention(id, fresh("2026-11-20T12:00:01.123456Z"))
+            .await
+            .unwrap();
+        assert!(capped_after(quota));
+        assert!(capped_after("idle redraw"));
+        app.report_attention(id, fresh("2026-11-20T12:00:02.123456Z"))
+            .await
+            .unwrap();
+        assert!(
+            state.sessions.lock().unwrap()[id]
+                .capacity
+                .at_usage_limit_latched
+        );
+        assert!(!capped_after("Running next command"));
+        assert_eq!(
+            state.sessions.lock().unwrap()[id].info.attention_origin(),
+            Some("antigravity_terminal")
+        );
+        crate::runtime::terminal_runtime::clear_workflow_report_token(id);
     }
 
     #[test]

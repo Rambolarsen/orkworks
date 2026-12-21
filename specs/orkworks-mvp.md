@@ -1458,7 +1458,11 @@ redraws and repeated idle observations do not move the row. Terminal focus
 reports alone do not count as user input for quota rechecks. For a session-only
 cap, a fresh Working frame accepted from the live Antigravity terminal profile
 also arms a recheck ([#3719](https://github.com/Rambolarsen/orkworks/issues/3719)).
-Scan from that frame onward. A repeated quota row keeps the cap, while clean
+An authenticated Antigravity `PreInvocation` observed strictly after the
+session's quota detection also arms a recheck, even when the terminal already
+owns attention and stays Working ([#3831](https://github.com/Rambolarsen/orkworks/issues/3831)).
+The hook leaves native attention unchanged. Scan from the frame or hook
+onward. A repeated quota row keeps the cap, while clean
 output clears it. Idle redraws and Peon summaries do not arm this check. Preserve raw
 output telemetry and normal recency when the latch clears or lacks a time
 ([#3685](https://github.com/Rambolarsen/orkworks/issues/3685)).
