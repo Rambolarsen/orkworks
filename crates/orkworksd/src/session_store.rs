@@ -26,6 +26,7 @@ mod org_parity_protection;
 mod org_parity_qualification;
 mod org_parity_staging;
 mod queries;
+mod recovery_qualification;
 #[allow(unused_imports)] // Source-only recovery interface until qualified cutover.
 pub(crate) use deletion_recovery::{
     CleanupStatus, DeletionCursor, DeletionPage, DeletionRecord, SqlDeletionIdentity,
