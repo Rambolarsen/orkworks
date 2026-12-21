@@ -161,6 +161,22 @@ pub(crate) async fn report_harness_session(
         .session_start_observed_at
         .as_deref()
         .and_then(|raw| crate::workspace_runtime::parse_hook_observed_at(raw).ok());
+    // No OS queries under the prompt fence. Revalidate capability, launch,
+    // epoch and waiter ownership below before using the diagnostic sample.
+    let claude_sample = if prompt_harness == Some("claude-code")
+        && (clear_end || req.session_start_event.is_some())
+        && auth_token
+            .as_deref()
+            .is_some_and(|token| verify_workflow_report_token(&id, token))
+    {
+        req.prompt_hook_generation
+            .as_deref()
+            .and_then(|generation| {
+                crate::runtime::prompt_authority::registry().sample_claude_root(&id, generation)
+            })
+    } else {
+        None
+    };
     let _prompt_transition = prompt_harness.map(|_| state.prompt_transition_lock.lock().unwrap());
     let private_lookup_authorized = is_codex_hook
         && auth_token
@@ -233,12 +249,28 @@ pub(crate) async fn report_harness_session(
                     generation.expect("authorized generation exists"),
                     &native_session_id,
                     std::time::Instant::now(),
+                    claude_sample,
                 )
             {
                 return HarnessReportOutcome::BadRequest;
             }
             // 202 is receipt of an observation only. No reset is acknowledged.
             return HarnessReportOutcome::Accepted;
+        }
+        if expected_harness == "claude-code" && req.session_start_event.is_some() {
+            if let Some(root_matched) = crate::runtime::prompt_authority::registry()
+                .observe_claude_clear_start(
+                    &id,
+                    generation.expect("authorized generation exists"),
+                    &native_session_id,
+                    claude_sample,
+                )
+            {
+                tracing::debug!(
+                    root_matched,
+                    "observed Claude clear hook pair without typed reset"
+                );
+            }
         }
         match crate::runtime::prompt_authority::registry().register_native_id(
             &id,
