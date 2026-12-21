@@ -110,3 +110,42 @@ if (needDocs) {
     fail(`Python 3 is required for docs fixtures. Add ${pythonCommand} to PATH and confirm ${pythonCommand} --version in the same shell.`);
   }
 }
+
+// All three suites use IPv4 loopback. Probe once without sending application
+// data or relying on a fixed port or an external service.
+async function checkLoopback() {
+  const net = require('node:net');
+  const host = '127.0.0.1';
+  const server = net.createServer(socket => socket.destroy());
+  const client = new net.Socket();
+  let stage = 'bind';
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(Object.assign(new Error(), { code: 'ETIMEDOUT' })), 3000);
+  });
+  try {
+    await Promise.race([deadline, new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, host, resolve);
+    })]);
+    stage = 'connect';
+    await Promise.race([deadline, new Promise((resolve, reject) => {
+      client.once('error', reject);
+      client.connect(server.address().port, host, resolve);
+    })]);
+  } catch (error) {
+    const denied = ['EPERM', 'EACCES', 'ERR_ACCESS_DENIED'].includes(error.code);
+    const reason = denied ? 'denied' : error.code === 'ETIMEDOUT' ? 'timed out' : 'failed';
+    throw new Error(`IPv4 loopback ${stage} ${reason} (${error.code || 'socket error'}). ` +
+      `Verification requires local sockets. Retry in an authorized environment that permits TCP on ${host}.`);
+  } finally {
+    clearTimeout(timer);
+    client.destroy();
+    server.close();
+  }
+}
+
+checkLoopback().then(
+  () => console.log('[verify] IPv4 loopback available (bind and connect).'),
+  error => fail(error.message),
+);

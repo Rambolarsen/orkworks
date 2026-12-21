@@ -116,9 +116,14 @@ emits a final stderr summary line naming the
 failing step and its original exit status (`[verify] failed: <step> (exit <n>)`),
 and stops immediately with that exit status without running downstream steps.
 `--dry-run` lists the verification sequence
-without requiring dependencies. A passing prerequisite check does not
-establish GUI or loopback-socket access: sandbox restrictions remain visible test
-failures and require an authorized execution environment. Desktop verification
+without requiring dependencies or opening sockets. All three suites use TCP
+loopback. Normal and prerequisite-only runs bind an ephemeral port on
+`127.0.0.1`, connect from the same Node process, and close the sockets.
+The probe has a three-second deadline. Denial, timeout, or another socket
+failure stops verification before builds. Retry in an authorized environment
+that permits loopback. Success confirms only this Node probe. GUI access,
+child-process permissions, and test outcomes remain unverified.
+Desktop verification
 runs `pnpm typecheck`, `pnpm test`, and `pnpm build` before `pnpm test:native`
 so the native ABI repair cleanup leaves `fs-ext` loadable in host Node for
 repeat runs and `cargo test`. Close-out runs worktree checks locally (`--local-only`).
