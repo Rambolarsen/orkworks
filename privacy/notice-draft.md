@@ -27,6 +27,12 @@ Settings, temporary files, diagnostics and recovery copies can also contain
 information about your workspace. The [local data guide](../docs/user/privacy-requests.md)
 describes where to inspect these records.
 
+With the Claude integration installed, current source builds on Apple
+silicon can check Claude’s local session list during a clear. The listing
+may include other sessions’ names, paths, IDs and status. The check blocks
+network access and writes, discards the listing and records only match
+flags in debug logs. Remove the integration to stop future hook checks.
+
 In **Settings → Session retention**, the source defaults archive inactive
 sessions after seven days and delete eligible sessions after 30 days in the
 archive. Idle active sessions get a warning. You can change or disable both

@@ -10,7 +10,9 @@ status: stable
 
 **Limited to comparison.** [#3758](https://github.com/Rambolarsen/orkworks/issues/3758)
 exercises the first Claude adapter in the [rollout plan](../superpowers/plans/2026-12-20-harness-attention.md).
-The sidecar compiles the decoder and comparison harness only in tests.
+Foreground status projection remains test-only. The decoder also checks
+[authenticated clear events](../agents/harness-integration-contracts.md#claude-clear-comparison)
+in eligible source builds.
 The macOS command fixture runs a temporary script with synthetic rows.
 It does not launch Claude, change a binding, publish attention or trigger
 cleanup.
@@ -75,8 +77,24 @@ supply a positive match. The comparison leaves the original binding intact.
 
 This test does not read a real account, verify a CLI executable or prove
 when a real inventory changes relative to SessionEnd. A newer row already
-visible at the end cannot establish the old binding. The live process
-diagnostic still reports only child continuity.
+visible at the end cannot establish the old binding. A failed comparison leaves the existing identity and attention rules intact.
+
+## Signed executable check on 2026-12-21
+
+On Apple silicon with Homebrew 2.1.352, a fresh private copy took about
+2.3 seconds to launch. Repeat listings took about 53 ms. A 500 ms cold
+probe timed out. Preparing the verified copy with a sandboxed version
+check in an empty home let the listing find a synthetic session within
+500 ms. Recheck with fresh signed evidence and the qualified installation:
+
+```sh
+cargo test --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd claude_sandbox_inventory_smoke -- --ignored
+```
+
+This exercises the signed command against disposable data. It does not
+establish that a live Claude session still lists the old ID during the end
+hook. An untyped start admitted for comparison stays rejected even if a
+typed reset begins during the read.
 
 ## Before activation
 

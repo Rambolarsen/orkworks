@@ -551,7 +551,11 @@ published installers may have earlier behavior.
 
 In current source builds, installing or updating the Claude integration also
 adds a local check for `/clear`. OrkWorks compares Claude’s session end and
-start reports for up to ten seconds. This check leaves the session status and
+start reports for up to ten seconds. On Apple silicon with a verified
+Homebrew Claude Code 2.1.352 build, OrkWorks may run `claude agents --json`
+locally with network and writes blocked. The listing can briefly include
+names and paths from other sessions. OrkWorks discards it and logs only
+whether the checks matched at debug level. This check leaves the session status and
 resume target unchanged. An older integration may show that it needs an
 update while its existing notification hook continues to work.
 

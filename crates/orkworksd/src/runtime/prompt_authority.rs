@@ -79,6 +79,19 @@ pub(crate) struct AuthoritySnapshot {
 
 pub(super) const CLAUDE_CLEAR_WINDOW: std::time::Duration = std::time::Duration::from_secs(10);
 
+#[derive(Clone, Copy)]
+struct ClearEnd {
+    at: std::time::Instant,
+    root_matched: bool,
+    inventory_start: Option<u64>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ClearComparison {
+    pub(crate) root_matched: bool,
+    pub(crate) inventory_matched: bool,
+}
+
 #[derive(Default)]
 struct SessionAuthority {
     instance: AuthorityInstance,
@@ -91,7 +104,7 @@ struct SessionAuthority {
     reset: Option<ResetReservation>,
     // Comparison only. Never included in authority or persistence decisions.
     claude_root: Option<Root>,
-    claude_clear_end: Option<(std::time::Instant, bool)>,
+    claude_clear_end: Option<ClearEnd>,
     reset_retry_scheduled: bool,
     reset_retry_requested: bool,
 }
@@ -206,13 +219,48 @@ impl PromptAuthorityRegistry {
         root.sample(epoch)
     }
 
+    #[cfg(all(target_os = "macos", any(test, target_arch = "aarch64")))]
+    pub(super) fn inventory_eligible(
+        &self,
+        session: &str,
+        generation: &str,
+        native: &str,
+        end: bool,
+        sample: &Sample,
+    ) -> bool {
+        let sessions = self.sessions.lock().unwrap();
+        let Some(entry) = sessions.get(session) else {
+            return false;
+        };
+        if entry.revoked
+            || entry.generation != generation
+            || entry.harness_id != "claude-code"
+            || entry.reset.is_some()
+            || !entry.matches_root(sample)
+        {
+            return false;
+        }
+        let pending = entry
+            .claude_clear_end
+            .filter(|receipt| receipt.at.elapsed() < CLAUDE_CLEAR_WINDOW);
+        let Some(bound) = entry.native_session_id.as_deref() else {
+            return false;
+        };
+        if end {
+            native == bound && pending.is_none()
+        } else {
+            native != bound
+                && pending.is_some_and(|r| r.inventory_start.is_some() && sample.at >= r.at)
+        }
+    }
+
     pub(crate) fn observe_claude_clear_start(
         &self,
         session_id: &str,
         generation: &str,
         native_id: &str,
         sample: Option<Sample>,
-    ) -> Option<bool> {
+    ) -> Option<ClearComparison> {
         let mut sessions = self.sessions.lock().unwrap();
         let entry = sessions.get_mut(session_id)?;
         if entry.revoked
@@ -223,11 +271,17 @@ impl PromptAuthorityRegistry {
         {
             return None;
         }
-        let (end, matched) = entry.claude_clear_end.take()?;
-        if end.elapsed() >= CLAUDE_CLEAR_WINDOW {
+        let end = entry.claude_clear_end.take()?;
+        if end.at.elapsed() >= CLAUDE_CLEAR_WINDOW {
             return None;
         }
-        Some(matched && sample.is_some_and(|s| s.at >= end && entry.matches_root(&s)))
+        let matched =
+            sample.filter(|s| end.root_matched && s.at >= end.at && entry.matches_root(s));
+        Some(ClearComparison {
+            root_matched: matched.is_some(),
+            inventory_matched: end.inventory_start.is_some()
+                && matched.and_then(|s| s.inventory_start) == end.inventory_start,
+        })
     }
 
     pub(crate) fn observe_claude_clear_end(
@@ -254,9 +308,14 @@ impl PromptAuthorityRegistry {
         // generation replaces this entry and a typed reset invalidates it.
         if entry
             .claude_clear_end
-            .is_none_or(|(end, _)| now.saturating_duration_since(end) >= CLAUDE_CLEAR_WINDOW)
+            .is_none_or(|end| now.saturating_duration_since(end.at) >= CLAUDE_CLEAR_WINDOW)
         {
-            entry.claude_clear_end = Some((now, sample.is_some_and(|s| entry.matches_root(&s))));
+            let matched = sample.filter(|s| entry.matches_root(s));
+            entry.claude_clear_end = Some(ClearEnd {
+                at: now,
+                root_matched: matched.is_some(),
+                inventory_start: matched.and_then(|s| s.inventory_start),
+            });
         }
         true
     }
@@ -836,7 +895,7 @@ mod tests {
         let receipt = || {
             registry.sessions.lock().unwrap()["s"]
                 .claude_clear_end
-                .map(|(at, _)| at)
+                .map(|end| end.at)
         };
         let end = |at| registry.observe_claude_clear_end("s", "gen", "old", at, None);
         assert!(end(now));
@@ -847,7 +906,9 @@ mod tests {
         assert_eq!(receipt(), Some(next));
         let start = || registry.register_native_id("s", "claude-code", "gen", "new", true, None);
         assert_eq!(
-            registry.observe_claude_clear_start("s", "gen", "new", None),
+            registry
+                .observe_claude_clear_start("s", "gen", "new", None)
+                .map(|pair| pair.root_matched),
             Some(false)
         );
         assert_eq!(start(), BindResult::Rejected);

@@ -38,7 +38,7 @@ fixture and version/feature evidence are added beside the binding.
 ### Claude Code 2.1.352 interactive inventory
 
 [Native inventory comparison](../validation/claude-interactive-inventory.md)
-is test-only evidence under [ADR 0153](../adr/0153-harness-attention.md).
+has no attention authority under [ADR 0153](../adr/0153-harness-attention.md).
 The [disposable macOS probe](../validation/claude-interactive-inventory.md#installed-clear-pairs-on-macos)
 observed paired clear hooks and matching inventory IDs on fresh and
 exact-resumed launches, including abbreviated input. The old ID remained
@@ -71,8 +71,8 @@ typed reservation, the sidecar remembers the first end receipt time in
 memory. A different-ID clear start within ten seconds consumes the receipt
 and emits a debug message without IDs. A typed reservation takes precedence
 and discards the observation. The normal identity check still rejects an
-unreserved replacement. No paired observation grants attention authority,
-alters resume availability or starts an inventory process. Restart and
+unreserved replacement. No paired observation grants attention authority
+or alters resume availability. Restart and
 generation changes discard observations. A receipt alone cannot establish
 root ownership, event causality or durability.
 
@@ -84,8 +84,26 @@ only when both samples match the launch, generation and epoch, the start
 sample follows the end receipt, and the waiter still holds its marker.
 An unavailable sample, including on other platforms, yields false. A match
 does not tie either native conversation ID to a particular process. A
-wrapper process can remain alive while its descendants change. No polling,
-additional wait, signal or inventory command is involved.
+wrapper process can remain alive while its descendants change. The PTY waiter remains the only reaper.
+
+On Apple silicon, launches of the direct Homebrew Claude Code 2.1.352
+executable can prepare a private image outside the hook deadline. Verify
+the exact launcher and target, SHA-256, size, Apple signature and product
+requirement. Run a sandboxed `--version` check with an empty private
+configuration during preparation. Use the signed Claude catalog bundled from the release-list
+branch or a compatible newer local cache, with the same seven-day freshness
+limit and no download. Reject invalid evidence. The bundled list expires
+2026-12-27 at 08:58:51 UTC. An unavailable image skips comparison.
+
+For an eligible bound end and then a different-ID start with a matching
+baseline, run only `agents --json` outside the prompt fence. Allow one
+probe at a time, 500 ms and 256 KiB per stream. Clear the environment,
+use a private working directory, deny network and writes, and restrict
+user data reads to the default Claude sessions directory. Discard output.
+The debug flag `inventory_matched` requires root continuity around both
+probes, unique interactive rows for the exact PID and respective UUIDs,
+and equal positive inventory start times. False includes unavailable
+evidence. There is no periodic polling.
 
 ### Antigravity 1.5.18 resume evidence
 
