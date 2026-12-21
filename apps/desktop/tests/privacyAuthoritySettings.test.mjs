@@ -765,6 +765,7 @@ test("permission rows show matched Codex policy independently of historical gran
   const f = await fixture(t, {...stored, grants:[old]}, false, null, {preview:peon}, {}, {preview:tm});
   const rows = () => nodes(f.render()).filter(n=>n.props.className==="permission-line").map(n=>text(n));
   assert.match(rows()[0], /Verified Codex updates enabled/);
+  assert.ok(nodes(f.render()).some(n => n.type === "button" && text(n) === "Review disclosure"));
   assert.match(rows()[1], /Current Codex path only/);
   assert.match(rows()[2], /Verified Codex updates enabled/);
   for (const authorization of ["authorized","unavailable","changed"]) {
@@ -796,7 +797,9 @@ test("Peon health separates current permission from last success and mixed attem
   };
   const f = await fixture(t, stored, false, null, opts);
   const page = text(f.render());
-  assert.match(page, /Peon health/);
+  const health = () => nodes(f.render()).find(n => n.type === "details" && n.props.className === "peon-health");
+  assert.equal(health().props.open, true);
+  assert.match(text(nodes(health()).find(n => n.type === "summary")), /4 active sessions.*1 failed.*1 blocked/);
   assert.match(page, /Last successful inference/);
   assert.equal(nodes(f.render()).find(n=>n.type==="time").props.dateTime,last);
   assert.match(page, /1 failed/);
@@ -806,6 +809,8 @@ test("Peon health separates current permission from last success and mixed attem
   assert.match(page, /changed/i);
   assert.doesNotMatch(page, /PRIVATE_DETAIL/);
   opts.sessions = [livePeon("completed", {lastSuccessfulInferenceAt:last})];
+  assert.equal(health().props.open, false);
+  assert.match(text(nodes(health()).find(n => n.type === "summary")), /1 active session.*Last success/);
   assert.doesNotMatch(text(f.render()), /timed out|1 failed|1 blocked|1 in progress/i);
   assert.equal(f.previewCalls.length,1);
   assert.deepEqual(f.calls,[]);
