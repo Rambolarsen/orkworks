@@ -54,7 +54,7 @@ const REQUIRED_SESSIONS_COLUMNS: [&str; 18] = [
     "title",
 ];
 
-const SCHEMA_V3: &str = r#"
+pub(super) const SCHEMA_V3: &str = r#"
 CREATE TABLE store_header (
  singleton INTEGER PRIMARY KEY CHECK(singleton=1), schema_version INTEGER NOT NULL,
  workspace TEXT NOT NULL, epoch TEXT NOT NULL, generation INTEGER NOT NULL CHECK(generation>=0),
@@ -111,7 +111,7 @@ pub(crate) enum OrganizationLookup {
     SessionMissing,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub(crate) enum OrganizationMutationIntent {
     Archive {
         cleanup: Option<(ManagedWorktreeCleanupStatus, Option<String>)>,
@@ -129,7 +129,7 @@ pub(crate) enum OrganizationMutationIntent {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub(crate) struct OrganizationMutation {
     pub(crate) id: String,
     pub(crate) created_at: String,
@@ -634,7 +634,7 @@ impl SchemaV3ParityStore {
         })
     }
 
-    fn validate_opened_connection(conn: &Connection, workspace: &str) -> Result<()> {
+    pub(super) fn validate_opened_connection(conn: &Connection, workspace: &str) -> Result<()> {
         conn.busy_timeout(Duration::from_millis(100))?;
         let app: i64 = conn.pragma_query_value(None, "application_id", |r| r.get(0))?;
         let user_version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
@@ -1176,214 +1176,7 @@ impl SchemaV3ParityStore {
         &mut self,
         mutation: OrganizationMutation,
     ) -> Result<OrganizationRecord> {
-        if !is_valid_session_id(&mutation.id)
-            || mutation.created_at.is_empty()
-            || !is_valid_rfc3339_timestamp(&mutation.now)
-        {
-            return Err(StoreError::Invalid(
-                "invalid organization mutation request".into(),
-            ));
-        }
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let metadata_json: Option<String> = tx
-            .query_row(
-                "SELECT metadata FROM sessions WHERE id=?1 AND created_at=?2 AND deleted=0",
-                rusqlite::params![mutation.id, mutation.created_at],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let Some(metadata_json) = metadata_json else {
-            return Err(StoreError::Conflict);
-        };
-        let recorded_lifecycle =
-            parse_recorded_lifecycle(&metadata_json, &mutation.id, &mutation.created_at)?;
-        let existing = decode_organization_row_on_conn(&tx, &mutation.id, &mutation.created_at)?;
-        let current_revision = existing.as_ref().map_or(0, |r| r.revision);
-        if current_revision != mutation.expected_revision {
-            return Err(StoreError::Conflict);
-        }
-        let next_revision = checked_next_revision(current_revision)?;
-
-        let next_record = match mutation.intent {
-            OrganizationMutationIntent::Archive { cleanup } => {
-                if recorded_lifecycle != "closed"
-                    || existing.as_ref().map(|r| r.state) == Some(SessionState::Archived)
-                {
-                    return Err(StoreError::Conflict);
-                }
-                let mut managed_worktree =
-                    existing.as_ref().and_then(|r| r.managed_worktree.clone());
-                if let Some((cleanup_status, cleanup_note)) = cleanup {
-                    let Some(wt) = managed_worktree.as_mut() else {
-                        return Err(StoreError::Invalid(
-                            "archive cleanup requires an attached managed worktree".into(),
-                        ));
-                    };
-                    wt.cleanup_status = cleanup_status;
-                    wt.cleanup_note = cleanup_note;
-                }
-                OrganizationRecord {
-                    version: 2,
-                    session_id: mutation.id.clone(),
-                    created_at: mutation.created_at.clone(),
-                    state: SessionState::Archived,
-                    favorited: existing.as_ref().is_some_and(|r| r.favorited),
-                    archived_at: Some(mutation.now.clone()),
-                    restored_at: None,
-                    managed_worktree,
-                    revision: next_revision,
-                    changed_at: mutation.now,
-                }
-            }
-            OrganizationMutationIntent::Restore => {
-                if recorded_lifecycle != "closed"
-                    || existing.as_ref().map(|r| r.state) != Some(SessionState::Archived)
-                {
-                    return Err(StoreError::Conflict);
-                }
-                let prev = existing.as_ref().ok_or(StoreError::Conflict)?;
-                OrganizationRecord {
-                    version: 2,
-                    session_id: mutation.id.clone(),
-                    created_at: mutation.created_at.clone(),
-                    state: SessionState::Closed,
-                    favorited: prev.favorited,
-                    archived_at: None,
-                    restored_at: Some(mutation.now.clone()),
-                    managed_worktree: prev.managed_worktree.clone(),
-                    revision: next_revision,
-                    changed_at: mutation.now,
-                }
-            }
-            OrganizationMutationIntent::SetFavorited { favorited } => {
-                let stored_state = existing.as_ref().map_or(SessionState::Closed, |r| r.state);
-                let archived_at = match stored_state {
-                    SessionState::Archived => {
-                        if !favorited {
-                            // Unfavoriting an already-Archived session grants a fresh full
-                            // archived-deletion grace window (ADR 0124).
-                            Some(mutation.now.clone())
-                        } else {
-                            existing
-                                .as_ref()
-                                .and_then(|r| r.archived_at.clone())
-                                .or_else(|| Some(mutation.now.clone()))
-                        }
-                    }
-                    SessionState::Closed | SessionState::Active => None,
-                };
-                OrganizationRecord {
-                    version: 2,
-                    session_id: mutation.id.clone(),
-                    created_at: mutation.created_at.clone(),
-                    state: stored_state,
-                    favorited,
-                    archived_at,
-                    restored_at: existing.as_ref().and_then(|r| r.restored_at.clone()),
-                    managed_worktree: existing.as_ref().and_then(|r| r.managed_worktree.clone()),
-                    revision: next_revision,
-                    changed_at: mutation.now,
-                }
-            }
-            OrganizationMutationIntent::AttachManagedWorktree { worktree } => OrganizationRecord {
-                version: 2,
-                session_id: mutation.id.clone(),
-                created_at: mutation.created_at.clone(),
-                state: existing.as_ref().map_or(SessionState::Closed, |r| r.state),
-                favorited: existing.as_ref().is_some_and(|r| r.favorited),
-                archived_at: existing.as_ref().and_then(|r| r.archived_at.clone()),
-                restored_at: existing.as_ref().and_then(|r| r.restored_at.clone()),
-                managed_worktree: Some(worktree),
-                revision: next_revision,
-                changed_at: mutation.now,
-            },
-            OrganizationMutationIntent::UpdateManagedWorktreeCleanup {
-                cleanup_status,
-                cleanup_note,
-            } => {
-                let Some(prev) = existing.as_ref() else {
-                    return Err(StoreError::Missing);
-                };
-                let Some(mut wt) = prev.managed_worktree.clone() else {
-                    return Err(StoreError::Missing);
-                };
-                wt.cleanup_status = cleanup_status;
-                wt.cleanup_note = cleanup_note;
-                OrganizationRecord {
-                    version: 2,
-                    session_id: mutation.id.clone(),
-                    created_at: mutation.created_at.clone(),
-                    state: prev.state,
-                    favorited: prev.favorited,
-                    archived_at: prev.archived_at.clone(),
-                    restored_at: prev.restored_at.clone(),
-                    managed_worktree: Some(wt),
-                    revision: next_revision,
-                    changed_at: mutation.now,
-                }
-            }
-        };
-
-        let worktree_json = validate_record_for_schema_v3(&next_record)?;
-        let choice = choice_str(next_record.state)?;
-        if existing.is_none() {
-            tx.execute(
-                "INSERT INTO organization (id, created_at, choice, revision, changed_at, favorited, archived_at, restored_at, managed_worktree)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                rusqlite::params![
-                    next_record.session_id,
-                    next_record.created_at,
-                    choice,
-                    next_record.revision.to_string(),
-                    next_record.changed_at,
-                    i64::from(next_record.favorited),
-                    next_record.archived_at,
-                    next_record.restored_at,
-                    worktree_json,
-                ],
-            )?;
-        } else {
-            let updated = tx.execute(
-                "UPDATE organization
-                 SET choice=?3, revision=?4, changed_at=?5, favorited=?6, archived_at=?7, restored_at=?8, managed_worktree=?9
-                 WHERE id=?1 AND created_at=?2 AND revision=?10",
-                rusqlite::params![
-                    next_record.session_id,
-                    next_record.created_at,
-                    choice,
-                    next_record.revision.to_string(),
-                    next_record.changed_at,
-                    i64::from(next_record.favorited),
-                    next_record.archived_at,
-                    next_record.restored_at,
-                    worktree_json,
-                    current_revision.to_string(),
-                ],
-            )?;
-            if updated != 1 {
-                return Err(StoreError::Conflict);
-            }
-        }
-
-        let next_session_state = if next_record.state == SessionState::Archived {
-            "archived"
-        } else {
-            recorded_lifecycle
-        };
-        tx.execute(
-            "UPDATE sessions SET state=?3, favorited=?4 WHERE id=?1 AND created_at=?2",
-            rusqlite::params![
-                next_record.session_id,
-                next_record.created_at,
-                next_session_state,
-                i64::from(next_record.favorited),
-            ],
-        )?;
-        bump_generation(&tx)?;
-        tx.commit()?;
-        Ok(next_record)
+        apply_organization_mutation_on_conn(&mut self.conn, mutation)
     }
 
     /// Projects canonical stored organization state together with runtime-derived effective
@@ -1394,32 +1187,7 @@ impl SchemaV3ParityStore {
         created_at: &str,
         runtime_active: bool,
     ) -> Result<EffectiveOrganizationLookup> {
-        if !is_valid_session_id(id) || created_at.is_empty() {
-            return Err(StoreError::Invalid("invalid session identity".into()));
-        }
-        let _budget = super::queries::ReadBudget::new(&self.conn);
-        let tx = self.conn.unchecked_transaction()?;
-        let metadata_json: Option<String> = tx
-            .query_row(
-                "SELECT metadata FROM sessions WHERE id=?1 AND created_at=?2 AND deleted=0",
-                rusqlite::params![id, created_at],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let Some(metadata_json) = metadata_json else {
-            tx.commit()?;
-            return Ok(EffectiveOrganizationLookup::SessionMissing);
-        };
-        let recorded_lifecycle = parse_recorded_lifecycle(&metadata_json, id, created_at)?;
-        let view = project_effective_organization_on_conn(
-            &tx,
-            id,
-            created_at,
-            recorded_lifecycle,
-            runtime_active,
-        )?;
-        tx.commit()?;
-        Ok(EffectiveOrganizationLookup::Known(view))
+        read_effective_organization_on_conn(&self.conn, id, created_at, runtime_active)
     }
 
     /// Bounded cross-state Favorites query (`1..=100` rows, ordered by `recency DESC, id DESC`).
@@ -1589,6 +1357,296 @@ impl SchemaV3ParityStore {
     }
 }
 
+pub(super) fn apply_organization_mutation_on_conn(
+    conn: &mut Connection,
+    mutation: OrganizationMutation,
+) -> Result<OrganizationRecord> {
+    if !is_valid_session_id(&mutation.id)
+        || mutation.created_at.is_empty()
+        || !is_valid_rfc3339_timestamp(&mutation.now)
+    {
+        return Err(StoreError::Invalid(
+            "invalid organization mutation request".into(),
+        ));
+    }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let metadata_json: Option<String> = tx
+        .query_row(
+            "SELECT metadata FROM sessions WHERE id=?1 AND created_at=?2 AND deleted=0",
+            rusqlite::params![mutation.id, mutation.created_at],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(metadata_json) = metadata_json else {
+        return Err(StoreError::Conflict);
+    };
+    let recorded_lifecycle =
+        parse_recorded_lifecycle(&metadata_json, &mutation.id, &mutation.created_at)?;
+    let existing = decode_organization_row_on_conn(&tx, &mutation.id, &mutation.created_at)?;
+    let current_revision = existing.as_ref().map_or(0, |r| r.revision);
+    if current_revision != mutation.expected_revision {
+        return Err(StoreError::Conflict);
+    }
+    let next_revision = checked_next_revision(current_revision)?;
+
+    let next_record = match mutation.intent {
+        OrganizationMutationIntent::Archive { cleanup } => {
+            if recorded_lifecycle != "closed"
+                || existing.as_ref().map(|r| r.state) == Some(SessionState::Archived)
+            {
+                return Err(StoreError::Conflict);
+            }
+            let mut managed_worktree = existing.as_ref().and_then(|r| r.managed_worktree.clone());
+            if let Some((cleanup_status, cleanup_note)) = cleanup {
+                let Some(wt) = managed_worktree.as_mut() else {
+                    return Err(StoreError::Invalid(
+                        "archive cleanup requires an attached managed worktree".into(),
+                    ));
+                };
+                wt.cleanup_status = cleanup_status;
+                wt.cleanup_note = cleanup_note;
+            }
+            OrganizationRecord {
+                version: 2,
+                session_id: mutation.id.clone(),
+                created_at: mutation.created_at.clone(),
+                state: SessionState::Archived,
+                favorited: existing.as_ref().is_some_and(|r| r.favorited),
+                archived_at: Some(mutation.now.clone()),
+                restored_at: None,
+                managed_worktree,
+                revision: next_revision,
+                changed_at: mutation.now,
+            }
+        }
+        OrganizationMutationIntent::Restore => {
+            if recorded_lifecycle != "closed"
+                || existing.as_ref().map(|r| r.state) != Some(SessionState::Archived)
+            {
+                return Err(StoreError::Conflict);
+            }
+            let prev = existing.as_ref().ok_or(StoreError::Conflict)?;
+            OrganizationRecord {
+                version: 2,
+                session_id: mutation.id.clone(),
+                created_at: mutation.created_at.clone(),
+                state: SessionState::Closed,
+                favorited: prev.favorited,
+                archived_at: None,
+                restored_at: Some(mutation.now.clone()),
+                managed_worktree: prev.managed_worktree.clone(),
+                revision: next_revision,
+                changed_at: mutation.now,
+            }
+        }
+        OrganizationMutationIntent::SetFavorited { favorited } => {
+            let stored_state = existing.as_ref().map_or(SessionState::Closed, |r| r.state);
+            let archived_at = match stored_state {
+                SessionState::Archived => {
+                    if !favorited {
+                        // Unfavoriting an already-Archived session grants a fresh full
+                        // archived-deletion grace window (ADR 0124).
+                        Some(mutation.now.clone())
+                    } else {
+                        existing
+                            .as_ref()
+                            .and_then(|r| r.archived_at.clone())
+                            .or_else(|| Some(mutation.now.clone()))
+                    }
+                }
+                SessionState::Closed | SessionState::Active => None,
+            };
+            OrganizationRecord {
+                version: 2,
+                session_id: mutation.id.clone(),
+                created_at: mutation.created_at.clone(),
+                state: stored_state,
+                favorited,
+                archived_at,
+                restored_at: existing.as_ref().and_then(|r| r.restored_at.clone()),
+                managed_worktree: existing.as_ref().and_then(|r| r.managed_worktree.clone()),
+                revision: next_revision,
+                changed_at: mutation.now,
+            }
+        }
+        OrganizationMutationIntent::AttachManagedWorktree { worktree } => OrganizationRecord {
+            version: 2,
+            session_id: mutation.id.clone(),
+            created_at: mutation.created_at.clone(),
+            state: existing.as_ref().map_or(SessionState::Closed, |r| r.state),
+            favorited: existing.as_ref().is_some_and(|r| r.favorited),
+            archived_at: existing.as_ref().and_then(|r| r.archived_at.clone()),
+            restored_at: existing.as_ref().and_then(|r| r.restored_at.clone()),
+            managed_worktree: Some(worktree),
+            revision: next_revision,
+            changed_at: mutation.now,
+        },
+        OrganizationMutationIntent::UpdateManagedWorktreeCleanup {
+            cleanup_status,
+            cleanup_note,
+        } => {
+            let Some(prev) = existing.as_ref() else {
+                return Err(StoreError::Missing);
+            };
+            let Some(mut wt) = prev.managed_worktree.clone() else {
+                return Err(StoreError::Missing);
+            };
+            wt.cleanup_status = cleanup_status;
+            wt.cleanup_note = cleanup_note;
+            OrganizationRecord {
+                version: 2,
+                session_id: mutation.id.clone(),
+                created_at: mutation.created_at.clone(),
+                state: prev.state,
+                favorited: prev.favorited,
+                archived_at: prev.archived_at.clone(),
+                restored_at: prev.restored_at.clone(),
+                managed_worktree: Some(wt),
+                revision: next_revision,
+                changed_at: mutation.now,
+            }
+        }
+    };
+
+    let worktree_json = validate_record_for_schema_v3(&next_record)?;
+    let choice = choice_str(next_record.state)?;
+    if existing.is_none() {
+        tx.execute(
+            "INSERT INTO organization (id, created_at, choice, revision, changed_at, favorited, archived_at, restored_at, managed_worktree)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            rusqlite::params![
+                next_record.session_id,
+                next_record.created_at,
+                choice,
+                next_record.revision.to_string(),
+                next_record.changed_at,
+                i64::from(next_record.favorited),
+                next_record.archived_at,
+                next_record.restored_at,
+                worktree_json,
+            ],
+        )?;
+    } else {
+        let updated = tx.execute(
+            "UPDATE organization
+             SET choice=?3, revision=?4, changed_at=?5, favorited=?6, archived_at=?7, restored_at=?8, managed_worktree=?9
+             WHERE id=?1 AND created_at=?2 AND revision=?10",
+            rusqlite::params![
+                next_record.session_id,
+                next_record.created_at,
+                choice,
+                next_record.revision.to_string(),
+                next_record.changed_at,
+                i64::from(next_record.favorited),
+                next_record.archived_at,
+                next_record.restored_at,
+                worktree_json,
+                current_revision.to_string(),
+            ],
+        )?;
+        if updated != 1 {
+            return Err(StoreError::Conflict);
+        }
+    }
+
+    let next_session_state = if next_record.state == SessionState::Archived {
+        "archived"
+    } else {
+        recorded_lifecycle
+    };
+    tx.execute(
+        "UPDATE sessions SET state=?3, favorited=?4 WHERE id=?1 AND created_at=?2",
+        rusqlite::params![
+            next_record.session_id,
+            next_record.created_at,
+            next_session_state,
+            i64::from(next_record.favorited),
+        ],
+    )?;
+    bump_generation(&tx)?;
+    tx.commit()?;
+    Ok(next_record)
+}
+
+pub(super) fn read_effective_organization_on_conn(
+    conn: &Connection,
+    id: &str,
+    created_at: &str,
+    runtime_active: bool,
+) -> Result<EffectiveOrganizationLookup> {
+    if !is_valid_session_id(id) || created_at.is_empty() {
+        return Err(StoreError::Invalid("invalid session identity".into()));
+    }
+    let _budget = super::queries::ReadBudget::new(conn);
+    let tx = conn.unchecked_transaction()?;
+    let metadata_json: Option<String> = tx
+        .query_row(
+            "SELECT metadata FROM sessions WHERE id=?1 AND created_at=?2 AND deleted=0",
+            rusqlite::params![id, created_at],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(metadata_json) = metadata_json else {
+        tx.commit()?;
+        return Ok(EffectiveOrganizationLookup::SessionMissing);
+    };
+    let recorded_lifecycle = parse_recorded_lifecycle(&metadata_json, id, created_at)?;
+    let view = project_effective_organization_on_conn(
+        &tx,
+        id,
+        created_at,
+        recorded_lifecycle,
+        runtime_active,
+    )?;
+    tx.commit()?;
+    Ok(EffectiveOrganizationLookup::Known(view))
+}
+
+#[cfg(test)]
+pub(super) fn create_legacy_schema_v1_fixture(path: &Path, workspace: &str) {
+    let mut conn = Connection::open(path).unwrap();
+    Database::configure(&conn).unwrap();
+    let tx = conn.transaction().unwrap();
+    tx.execute_batch(
+        "CREATE TABLE store_header (
+            singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+            schema_version INTEGER NOT NULL,
+            workspace TEXT NOT NULL,
+            epoch TEXT NOT NULL,
+            generation INTEGER NOT NULL CHECK(generation>=0),
+            import_digest TEXT
+        ) STRICT;
+        CREATE TABLE sessions (
+            id TEXT PRIMARY KEY, created_at TEXT NOT NULL, revision TEXT NOT NULL,
+            search_rowid INTEGER NOT NULL UNIQUE CHECK(search_rowid>0), retention_at INTEGER,
+            metadata TEXT NOT NULL, state TEXT NOT NULL, harness TEXT NOT NULL,
+            model TEXT NOT NULL, repository TEXT, branch TEXT, native_id TEXT,
+            outcome TEXT, recency INTEGER NOT NULL, title TEXT NOT NULL, summary TEXT,
+            deleted INTEGER NOT NULL DEFAULT 0 CHECK(deleted IN (0,1)), UNIQUE(id,created_at)
+        ) STRICT;
+        CREATE TABLE organization (
+            id TEXT PRIMARY KEY, created_at TEXT NOT NULL,
+            choice TEXT NOT NULL CHECK(choice IN ('closed','archived')),
+            revision TEXT NOT NULL, changed_at TEXT NOT NULL,
+            FOREIGN KEY(id,created_at) REFERENCES sessions(id,created_at) ON DELETE CASCADE
+        ) STRICT;
+        CREATE VIRTUAL TABLE metadata_search USING fts5(id UNINDEXED,title,summary,repository,branch,native_id,tokenize='unicode61');
+        CREATE TABLE deletion_jobs (
+            id TEXT PRIMARY KEY, created_at TEXT NOT NULL, progress INTEGER NOT NULL CHECK(progress BETWEEN 0 AND 255),
+            FOREIGN KEY(id,created_at) REFERENCES sessions(id,created_at) ON DELETE CASCADE
+        ) STRICT;",
+    )
+    .unwrap();
+    tx.execute(
+        "INSERT INTO store_header VALUES (1, 1, ?1, ?2, 0, NULL)",
+        rusqlite::params![workspace, uuid::Uuid::new_v4().to_string()],
+    )
+    .unwrap();
+    tx.pragma_update(None, "application_id", APP_ID).unwrap();
+    tx.pragma_update(None, "user_version", 1_i64).unwrap();
+    tx.commit().unwrap();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1642,11 +1700,10 @@ mod tests {
         let epoch = store.opening_identity().unwrap().epoch().to_owned();
         drop(store);
 
-        // Old schema 1 opener refuses schema 3.
-        assert!(matches!(
-            Database::open(&v3_path, WORKSPACE),
-            Err(StoreError::Unsupported)
-        ));
+        // Unified Database::open succeeds on schema-3 stores and matches epoch.
+        let unified = Database::open(&v3_path, WORKSPACE).unwrap();
+        assert_eq!(unified.opening_identity().unwrap().epoch(), epoch);
+        drop(unified);
 
         // Reopen succeeds with same epoch, rejects foreign workspace.
         let reopened = SchemaV3ParityStore::open(&v3_path, WORKSPACE).unwrap();
@@ -1657,16 +1714,20 @@ mod tests {
             Err(StoreError::Conflict)
         ));
 
-        // Schema 3 opener refuses genuine schema 1 DB.
+        // Both schema-3 openers refuse a legacy schema 1 DB (5-column organization, no favorited).
         let v1_path = dir.path().join("v1.sqlite");
-        drop(Database::create(&v1_path, WORKSPACE).unwrap());
+        create_legacy_schema_v1_fixture(&v1_path, WORKSPACE);
         assert!(matches!(
             SchemaV3ParityStore::open(&v1_path, WORKSPACE),
             Err(StoreError::Unsupported)
         ));
+        assert!(matches!(
+            Database::open(&v1_path, WORKSPACE),
+            Err(StoreError::Unsupported)
+        ));
 
         // Even if someone manually bumps user_version + store_header on a v1 DB,
-        // missing parity columns in `organization` are refused.
+        // missing parity columns in `organization` are refused by both openers.
         {
             let conn = Connection::open(&v1_path).unwrap();
             conn.pragma_update(None, "user_version", ORDINARY_ORG_PARITY_SCHEMA_VERSION)
@@ -1679,6 +1740,10 @@ mod tests {
         }
         assert!(matches!(
             SchemaV3ParityStore::open(&v1_path, WORKSPACE),
+            Err(StoreError::Unsupported)
+        ));
+        assert!(matches!(
+            Database::open(&v1_path, WORKSPACE),
             Err(StoreError::Unsupported)
         ));
 

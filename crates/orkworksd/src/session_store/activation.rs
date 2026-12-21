@@ -1400,7 +1400,6 @@ pub(crate) fn detect_unexpected_legacy_writes(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session_store::Database;
     use rusqlite::Connection;
     use sha2::{Digest, Sha256};
 
@@ -1589,7 +1588,7 @@ mod tests {
         // Schema-1 DB under valid format.json -> DatabaseCorruptOrUnsupported.
         std::fs::create_dir_all(root.join(SESSION_STORE_DIR)).unwrap();
         let db_path = root.join(SESSION_STORE_DIR).join(FINAL_DATABASE_FILE);
-        drop(Database::create(&db_path, WORKSPACE).unwrap());
+        crate::session_store::org_parity::create_legacy_schema_v1_fixture(&db_path, WORKSPACE);
         assert!(matches!(
             inspect_workspace_storage_format(root, WORKSPACE),
             WorkspaceStorageInspection::BlockedNeedsMaintenance {

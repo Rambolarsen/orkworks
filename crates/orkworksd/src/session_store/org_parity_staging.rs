@@ -1212,7 +1212,6 @@ mod tests {
     use crate::session_archive::{
         ManagedHookFileRecord, ManagedWorktreeCleanupStatus, SessionState,
     };
-    use crate::session_store::Database;
     use rusqlite::Connection;
 
     const WORKSPACE: &str = "/workspace/org-parity-staging";
@@ -1783,7 +1782,7 @@ mod tests {
             let b = dir.path().join("b-schema1");
             std::fs::create_dir_all(&b).unwrap();
             let v1_db = b.join("session-store.sqlite");
-            drop(Database::create(&v1_db, WORKSPACE).unwrap());
+            crate::session_store::org_parity::create_legacy_schema_v1_fixture(&v1_db, WORKSPACE);
             let mut m = manifest.clone();
             m.database_bytes = std::fs::metadata(&v1_db).unwrap().len();
             m.database_sha256 = sha256_file(&v1_db);

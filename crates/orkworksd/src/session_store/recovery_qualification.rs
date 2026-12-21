@@ -1629,4 +1629,317 @@ mod tests {
         }
         println!("{}", serde_json::to_string_pretty(&reports).unwrap());
     }
+
+    #[tokio::test]
+    async fn unified_cutover_worker_protocol2_http_backup_restore_reopen_e2e() {
+        use crate::http::session_history_handlers::{
+            get_session_detail_with_availability, list_history, DetailHandlerState,
+        };
+        use crate::session_store::org_parity::EffectiveOrganizationLookup;
+        use crate::session_store::SessionStore;
+        use axum::{body::Body, http::Request, routing::get, Router};
+        use http_body_util::BodyExt;
+        use tower::ServiceExt;
+
+        let ws_dir = tempfile::tempdir().unwrap();
+        let backup_parent = tempfile::tempdir().unwrap();
+        let restore_parent = tempfile::tempdir().unwrap();
+
+        // 1. Seed Format-1 workspace and atomically activate Format-2 (schema-3).
+        seed_rich_format1_workspace(ws_dir.path());
+        let lease = Arc::new(WorkspaceLease::acquire(ws_dir.path()).unwrap());
+        publish_staged_activation(&lease, ws_dir.path(), WORKSPACE, ACTIVATED_AT).unwrap();
+
+        // 2. Open the activated Format-2 workspace directly through the unified schema-3 SessionStore worker.
+        let store = Arc::new(
+            SessionStore::open_activated_workspace(
+                ws_dir.path().to_path_buf(),
+                WORKSPACE.into(),
+                Arc::clone(&lease),
+            )
+            .await
+            .unwrap(),
+        );
+
+        // 3. Serve staged protocol-2 HTTP routes backed by the unified schema-3 SessionStore worker.
+        let catalog: HarnessCatalog = {
+            let builtins = crate::harness::definition::BuiltinDocument::parse(
+                crate::harness::definition::EMBEDDED_BUILTINS,
+            )
+            .unwrap();
+            let user = crate::harness::definition::HarnessUserDocument::default();
+            let registry = crate::harness::registry::resolve_document(&builtins, &user).unwrap();
+            Arc::new(std::sync::RwLock::new(Arc::new(registry)))
+        };
+        let resolver: Arc<dyn DetailAvailabilityResolver> =
+            Arc::new(LocalDetailAvailabilityResolver::with_codex_probe(
+                catalog.clone(),
+                None,
+                Arc::new(|_| SavedSessionProbe::Missing),
+            ));
+        let router = Router::new()
+            .route("/sessions/history", get(list_history))
+            .route("/sessions/:id", get(get_session_detail_with_availability))
+            .with_state(DetailHandlerState {
+                store: Arc::clone(&store),
+                resolver,
+            });
+
+        let hist_resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/sessions/history?state=archived")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(hist_resp.status(), axum::http::StatusCode::OK);
+        let hist_bytes = hist_resp.into_body().collect().await.unwrap().to_bytes();
+        let hist_json: serde_json::Value = serde_json::from_slice(&hist_bytes).unwrap();
+        let hist_ids: BTreeSet<String> = hist_json["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(
+            hist_ids,
+            BTreeSet::from(["s-fav-archived".into(), "s-old-archived".into()])
+        );
+
+        let detail_resp = router
+            .oneshot(
+                Request::builder()
+                    .uri("/sessions/s-fav-archived")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(detail_resp.status(), axum::http::StatusCode::OK);
+        let detail_bytes = detail_resp.into_body().collect().await.unwrap().to_bytes();
+        let detail_json: serde_json::Value = serde_json::from_slice(&detail_bytes).unwrap();
+        assert_eq!(detail_json["organization"]["state"], "archived");
+        assert_eq!(detail_json["organization"]["revision"], "3");
+        assert_eq!(detail_json["recorded"]["branch"], "feat/historical-branch");
+        assert_eq!(detail_json["availability"]["replay"], "available");
+
+        // 4. Exercise schema-3 worker mutations: Favorite, Restore, new session create, and
+        //    backward-compatible Archive (preserving Favorite set earlier).
+        let fav_rec = store
+            .apply_organization_mutation(OrganizationMutation {
+                id: "s-old-closed".into(),
+                created_at: CREATED_OLD.into(),
+                expected_revision: 0,
+                now: BACKUP_AT.into(),
+                intent: OrganizationMutationIntent::SetFavorited { favorited: true },
+            })
+            .await
+            .unwrap();
+        assert_eq!(fav_rec.revision, 1);
+        assert!(fav_rec.favorited);
+
+        // Legacy prepare_organization Archive on s-old-closed must preserve favorited=true.
+        let prepared = store
+            .prepare_organization(
+                "s-old-closed".into(),
+                CREATED_OLD.into(),
+                "1".into(),
+                "archived".into(),
+            )
+            .unwrap();
+        let lane = prepared.lane().unwrap().lock_owned().await;
+        let (ticket, request) = prepared
+            .enqueue(crate::session_store::RuntimeWriteResources::new(
+                lane,
+                Some(Arc::clone(&lease)),
+            ))
+            .unwrap();
+        request.await.unwrap().grant().unwrap().execute().unwrap();
+        let completion = ticket.finish().await.unwrap();
+        assert!(matches!(
+            completion.change,
+            crate::session_store::OrganizationChange::Revision(ref rev) if rev == "2"
+        ));
+
+        // Verify effective_organization through worker preserves Favorite + archived state + worktree custody.
+        let eff_closed = store
+            .effective_organization("s-old-closed".into(), CREATED_OLD.into(), false)
+            .await
+            .unwrap();
+        match eff_closed {
+            EffectiveOrganizationLookup::Known(view) => {
+                assert!(view.favorited);
+                assert_eq!(view.revision, 2);
+                assert_eq!(
+                    view.effective_state,
+                    crate::session_archive::SessionState::Archived
+                );
+                assert!(view.stored_archived_at.is_some());
+            }
+            other => panic!("expected Known effective org, got {other:?}"),
+        }
+
+        let eff_fav = store
+            .effective_organization("s-fav-archived".into(), CREATED_OLD.into(), false)
+            .await
+            .unwrap();
+        match eff_fav {
+            EffectiveOrganizationLookup::Known(view) => {
+                assert!(view.favorited);
+                assert_eq!(view.revision, 3);
+                assert!(view.managed_worktree_custody.is_some());
+            }
+            other => panic!("expected Known effective org, got {other:?}"),
+        }
+
+        // Create a new post-cutover session through the unified schema-3 worker.
+        store
+            .create(legacy_session_doc(
+                "s-worker-created",
+                "ended",
+                ACTIVITY_RECENT,
+                "Worker created session",
+                "needle_worker_schema3_unified",
+            ))
+            .await
+            .unwrap();
+
+        // 5. Close worker cleanly while retaining the workspace lease, capture complete Format-2
+        //    backup, restore into isolated workspace, and reopen via SessionStore::open_activated_workspace.
+        store.close().await.unwrap();
+        let backup = capture_workspace_backup(
+            ws_dir.path(),
+            WORKSPACE,
+            &lease,
+            backup_parent.path(),
+            BackupPurpose::RecoverableWorkspace,
+            BACKUP_AT,
+        )
+        .unwrap();
+        let isolated = restore_parent.path().join("isolated-unified");
+        restore_workspace_backup_isolated(&backup.bundle_dir, WORKSPACE, &isolated).unwrap();
+
+        let restored_lease = Arc::new(WorkspaceLease::acquire(&isolated).unwrap());
+        let reopened = Arc::new(
+            SessionStore::open_activated_workspace(
+                isolated.clone(),
+                WORKSPACE.into(),
+                Arc::clone(&restored_lease),
+            )
+            .await
+            .unwrap(),
+        );
+
+        // Verify worker mutations, Favorite preservation, and HTTP search survived backup + restore.
+        let reopened_router = Router::new()
+            .route("/sessions/history", get(list_history))
+            .with_state(Arc::clone(&reopened));
+        let search_resp = reopened_router
+            .oneshot(
+                Request::builder()
+                    .uri("/sessions/history?q=needle_worker_schema3_unified")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(search_resp.status(), axum::http::StatusCode::OK);
+        let search_bytes = search_resp.into_body().collect().await.unwrap().to_bytes();
+        let search_json: serde_json::Value = serde_json::from_slice(&search_bytes).unwrap();
+        assert_eq!(search_json["rows"].as_array().unwrap().len(), 1);
+        assert_eq!(search_json["rows"][0]["id"], "s-worker-created");
+
+        let reopened_eff = reopened
+            .effective_organization("s-old-closed".into(), CREATED_OLD.into(), false)
+            .await
+            .unwrap();
+        match reopened_eff {
+            EffectiveOrganizationLookup::Known(view) => {
+                assert!(view.favorited);
+                assert_eq!(view.revision, 2);
+                assert_eq!(
+                    view.effective_state,
+                    crate::session_archive::SessionState::Archived
+                );
+            }
+            other => panic!("expected Known effective org after restore, got {other:?}"),
+        }
+        reopened.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn open_activated_workspace_fails_closed_on_unactivated_fenced_foreign_lease_and_bad_schema(
+    ) {
+        use crate::session_store::activation::RESTORE_FENCE_FILE;
+        use crate::session_store::SessionStore;
+
+        // 1. Clean Format-1 workspace is refused (Unavailable), never auto-creating SQLite.
+        let f1_dir = tempfile::tempdir().unwrap();
+        seed_rich_format1_workspace(f1_dir.path());
+        let f1_lease = Arc::new(WorkspaceLease::acquire(f1_dir.path()).unwrap());
+        assert!(matches!(
+            SessionStore::open_activated_workspace(
+                f1_dir.path().to_path_buf(),
+                WORKSPACE.into(),
+                Arc::clone(&f1_lease),
+            )
+            .await,
+            Err(StoreError::Unavailable)
+        ));
+        assert!(!f1_dir.path().join(SESSION_STORE_DIR).exists());
+
+        // 2. Foreign lease (bound to a different directory) is refused with Conflict.
+        let active_dir = tempfile::tempdir().unwrap();
+        seed_rich_format1_workspace(active_dir.path());
+        let active_lease = Arc::new(WorkspaceLease::acquire(active_dir.path()).unwrap());
+        publish_staged_activation(&active_lease, active_dir.path(), WORKSPACE, ACTIVATED_AT)
+            .unwrap();
+        assert!(matches!(
+            SessionStore::open_activated_workspace(
+                active_dir.path().to_path_buf(),
+                WORKSPACE.into(),
+                Arc::clone(&f1_lease),
+            )
+            .await,
+            Err(StoreError::Conflict)
+        ));
+
+        // 3. Active restore-fence.json blocks opening (Unavailable).
+        let fence_path = active_dir.path().join(RESTORE_FENCE_FILE);
+        std::fs::write(&fence_path, b"{\"fenceVersion\":1}").unwrap();
+        assert!(matches!(
+            SessionStore::open_activated_workspace(
+                active_dir.path().to_path_buf(),
+                WORKSPACE.into(),
+                Arc::clone(&active_lease),
+            )
+            .await,
+            Err(StoreError::Unavailable)
+        ));
+        std::fs::remove_file(&fence_path).unwrap();
+
+        // 4. Reserved schema-2 database alongside valid format.json is refused (Corrupt/Unsupported).
+        let db_path = active_dir
+            .path()
+            .join(SESSION_STORE_DIR)
+            .join(FINAL_DATABASE_FILE);
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.pragma_update(None, "user_version", 2_i64).unwrap();
+            conn.execute("UPDATE store_header SET schema_version = 2", [])
+                .unwrap();
+        }
+        assert!(matches!(
+            SessionStore::open_activated_workspace(
+                active_dir.path().to_path_buf(),
+                WORKSPACE.into(),
+                Arc::clone(&active_lease),
+            )
+            .await,
+            Err(StoreError::Corrupt | StoreError::Unsupported)
+        ));
+    }
 }

@@ -962,7 +962,6 @@ mod tests {
         EffectiveOrganizationLookup, OrganizationLookup, OrganizationMutation,
         OrganizationMutationIntent,
     };
-    use crate::session_store::Database;
     use rusqlite::Connection;
     use sha2::{Digest, Sha256};
 
@@ -1407,7 +1406,7 @@ mod tests {
 
         // Schema-1 store -> BlockedUnknown.
         let v1_path = dir.path().join("v1.sqlite");
-        drop(Database::create(&v1_path, WORKSPACE).unwrap());
+        crate::session_store::org_parity::create_legacy_schema_v1_fixture(&v1_path, WORKSPACE);
         assert!(matches!(
             evaluate_workspace_gc_protection(&v1_path, WORKSPACE),
             WorkspaceGcProtectionDecision::BlockedUnknown { .. }
