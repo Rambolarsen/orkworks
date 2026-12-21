@@ -1,10 +1,10 @@
 ---
 type: Implementation Plan
 title: Qualify one Codex research round trip
-description: Proposed offline controls for one assignment-bound file read and evidence needed for a real child report to reach the same parent.
+description: Verified offline controls for one assignment-bound file read and evidence needed for a real child report to reach the same parent.
 tags: [orkworks, taskmaster, codex, validation]
-status: draft
-workflow_status: proposed
+status: stable
+workflow_status: adopted-for-offline-preparation
 ---
 
 # Qualify one Codex research round trip
@@ -14,9 +14,9 @@ passed. The next [#610 milestone](../../../specs/taskmaster.md#first-milestone-o
 requires a child to discover a fresh value in its assigned worktree. A fixed
 reply could pass a test that puts the answer in the prompt.
 
-## Decision for the owner
+## Approved offline scope
 
-Approve an **offline experiment only** with a separate fixture profile. Give
+The owner approved an **offline experiment only** with a separate fixture profile. Give
 the child one argument-free OrkWorks tool that reads only `challenge.txt` from
 its assigned worktree. Keep the three existing report tools. Exclude shell,
 other filesystem access, editing and delegation. No native process, provider,
@@ -28,7 +28,7 @@ supplies bytes at startup and rejects live paths. It cannot demonstrate this
 read. Preserve its codecs and rejection tests. A production tool or change to
 that contract needs separate design review.
 
-## Offline implementation after acceptance
+## Offline implementation
 
 1. In `docs/validation/`, add a self-contained Node test alongside
    `research-startup-components.test.mjs`. Use two temporary fixture roots
@@ -64,6 +64,22 @@ records. They do not count actual launches or prove delivery. The older
 [parent continuation witness](../../validation/parent-codex-continuation.md)
 cannot establish those properties for the pinned build.
 
+## Offline result on 2026-12-21
+
+Run `node --test docs/validation/research-file.test.mjs` alongside the baseline.
+All 13 new tests passed on macOS with Node 22 (368 combined). Denied approval
+produced zero simulated launch requests. Each accepted report advanced the
+simulated result version and event cursor once. A stale report, including
+one with the original retry key, could advance neither.
+
+The test uses private temporary directories and synchronous relative opens
+in an isolated test process. It checks directory and file identity against
+held descriptors, rejects links and validates the bounded bytes. The reader
+is enabled only on macOS and Linux. Other platforms deny admission and skip
+the POSIX cases. The disabled-reader case runs everywhere. This experiment
+does not qualify a concurrent runtime, Git isolation or a native tool channel.
+No provider or child was started.
+
 ## Conditions for a later live trial
 
 Keep the [runtime units](2026-09-26-taskmaster-orchestrated-child-sessions.md#runtime-planning-boundaries)
@@ -93,5 +109,5 @@ For the offline slice, dependencies are 2/5 (Node and local filesystem),
 blast radius 1/5 (isolated tests), state 2/5 (temporary files), reversal
 difficulty 1/5 (remove fixture), and uncertainty 4/5 (safe file opening across
 platforms). Scope and pass criteria are bounded. Coverage ends at simulated
-delivery. Ready for owner review of the experiment. Native isolation and
+delivery. The owner accepted this scope on 2026-12-21. Native isolation and
 recovery remain open investigations.
