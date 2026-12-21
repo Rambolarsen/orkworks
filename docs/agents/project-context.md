@@ -99,7 +99,13 @@ checkouts) to scope local runs (default: all surfaces). When `--changed` encount
 incomplete Git evidence — such as a detached `HEAD` without `--base <ref>`, a
 missing base ref, or a failing Git diff/status query — it prints a fallback
 diagnostic and conservatively selects all surfaces instead of narrowing the check
-scope. Select the pinned Node version, then prepare the needed surfaces with
+scope.
+
+The verifier checks `pnpm --version` inside each selected package so Corepack
+can resolve its pin. The probe disables standalone pnpm’s automatic version
+switch to avoid rewriting the lockfile. If the reported version differs,
+select the pinned pnpm on PATH or use Corepack’s pnpm shim before retrying.
+Select the pinned Node version, then prepare the needed surfaces with
 `pnpm --dir apps/desktop install --frozen-lockfile` and
 `pnpm --dir docs install --frozen-lockfile`. If dependencies were last built for
 Electron or another Node ABI (for example after `pnpm dev`), use the pinned
