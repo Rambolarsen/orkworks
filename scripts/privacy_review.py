@@ -145,6 +145,12 @@ def report_impact(data, declared, paths):
             print("::warning::Base register unavailable or invalid. Compare processing manually.")
             return
     report, warn = register_impact(before, data, declared)
+    publish_report(report)
+    if warn:
+        print("::warning::Review undeclared activity edits or removed IDs in the register comparison.")
+
+
+def publish_report(report):
     if report:
         print(report)
         if os.environ.get("GITHUB_STEP_SUMMARY"):
@@ -153,8 +159,83 @@ def report_impact(data, declared, paths):
                     print(report, file=summary)
             except OSError:
                 print("::warning::Could not write privacy job summary.")
-    if warn:
-        print("::warning::Review undeclared activity edits or removed IDs in the register comparison.")
+
+
+# Review hints for common registration and network call sites, not a parser.
+SOURCE_PATTERNS = {
+    "Handler": re.compile(
+        r"\b(?:ipcMain|ipc|deps)\s*\.\s*(?:handle(?:Once)?|on|once)\s*\("
+        r"|\.\s*(?:route|route_service|nest_service)\s*\("),
+    "Outbound": re.compile(
+        r"\b(?:https?|wss?)://|\b(?:fetch|fetcher|fetchImpl|backendFetch|WebSocket|EventSource|connect_async|urlopen)\s*\("
+        r"|\b(?:TcpStream|UdpSocket)::connect\s*\(|\breqwest::(?:Client|get)\b"
+        r"|\b(?:client|http_client|http|https|net|requests|axios)\s*\.\s*"
+        r"(?:connect|request|get|post|put|patch|delete)\s*\(", re.IGNORECASE),
+}
+
+
+def source_signals(line, previous=""):
+    if line.lstrip().startswith(("//", "# ", "/*")):
+        return []
+    if line.lstrip().startswith("."):
+        receiver = re.search(r"\b([A-Za-z_]\w*)$", previous.rstrip())
+        if receiver:
+            line = receiver[1] + line.lstrip()
+    return [kind for kind, pattern in SOURCE_PATTERNS.items() if pattern.search(line)]
+
+
+def source_report(lines):
+    counts = dict.fromkeys(SOURCE_PATTERNS, 0)
+    samples = {kind: [] for kind in counts}
+    path, number = None, None
+    for line in lines:
+        if line.startswith("diff --git "):
+            path, number = None, None
+        elif line.startswith("+++ ") and number is None:
+            # Never echo quoted Git paths, Markdown, workflow commands or code.
+            match = re.fullmatch(r"\+\+\+ b/([a-zA-Z0-9_./-]{1,200})", line)
+            path = match[1] if match else "path-withheld"
+        elif line.startswith("@@ "):
+            previous = ""
+            hunk = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@", line)
+            number = int(hunk[1]) if hunk else None
+        elif number is not None and line.startswith(("+", " ")):
+            if line.startswith("+"):
+                for kind in source_signals(line[1:], previous):
+                    counts[kind] += 1
+                    if len(samples[kind]) < 10:
+                        samples[kind].append(f"`{path}:{number}`")
+            previous = line[1:]
+            number += 1
+
+    if not any(counts.values()):
+        return ""
+    rows = ["## Potential processing changes", "",
+            "Check these added lines against the declared activities and recipients.",
+            "Counts include tests and local calls. Up to 10 locations per category.", ""]
+    for kind, count in counts.items():
+        if count:
+            rows.append(f"- {kind} ({count}): " + ", ".join(samples[kind]))
+    return "\n".join(rows)
+
+
+def report_source_changes():
+    try:
+        with subprocess.Popen(
+            ["git", "diff", "--no-color", "--no-renames", "--no-ext-diff", "--no-textconv",
+             "--unified=1", "--src-prefix=a/", "--dst-prefix=b/", "HEAD^1", "HEAD", "--",
+             "*.rs", "*.js", "*.mjs", "*.cjs", "*.ts", "*.tsx", "*.jsx", "*.py", "*.vue"],
+            cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as diff:
+            report = source_report(line.decode("utf-8", errors="replace").rstrip("\n")
+                                   for line in diff.stdout)
+            if diff.wait():
+                raise subprocess.CalledProcessError(diff.returncode, "git diff")
+    except (OSError, subprocess.CalledProcessError):
+        print("::warning::Source comparison unavailable. Review handlers and connections manually.")
+        return
+    if report:
+        publish_report(report)
+        print("::warning::Review potential handlers or outbound connections in the privacy summary.")
 
 
 def quarterly_report(data, today):
@@ -220,6 +301,7 @@ def main():
         if review(body, data["activities"], paths, register=data):
             print("::warning::Check the unchanged declaration against runtime, site, tooling "
                   "or configuration edits for new storage, logging or transfers.")
+        report_source_changes()
 
 
 if __name__ == "__main__":
