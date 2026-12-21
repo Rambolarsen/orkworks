@@ -22,7 +22,7 @@ def load_register():
     return json.loads(REGISTER.read_text(encoding="utf-8"), object_pairs_hook=unique_keys)
 
 
-def validate(data):
+def validate(data, *, check_evidence=True):
     sections = {
         "recipients": "destination region",
         "policies": "duration removal",
@@ -47,6 +47,8 @@ def validate(data):
                             ("review", "reviews")):
             if row[key] not in data[target]:
                 raise ValueError(f"{name} has unknown {key}")
+        if not check_evidence:
+            continue
         evidence = (ROOT / row["evidence"]).resolve()
         if ROOT not in evidence.parents or not evidence.is_file() or evidence.suffix != ".md":
             raise ValueError(f"{name} needs repository Markdown evidence")
@@ -67,19 +69,92 @@ def declaration_lines(body):
             yield line.strip()
 
 
-def review(body, activities, paths):
+def declaration(body, activities):
     declarations = list(declaration_lines(body))
     if len(declarations) != 1:
         raise ValueError("Add exactly one Privacy: line as described in privacy/README.md")
     line = declarations[0]
     if re.fullmatch(r"Privacy: unchanged - \S.*", line):
-        return any(path.startswith(("apps/", "crates/", "scripts/", ".github/", "privacy/",
-                                    "docs/.vitepress/", "docs/package.json", "docs/pnpm-lock",
-                                    "opencode.json", ".mcp.json")) for path in paths)
+        return set()
     changed = re.fullmatch(r"Privacy: changed \[([a-z0-9, -]+)\] - \S.*", line)
     if not changed or any(key.strip() not in activities for key in changed[1].split(",")):
         raise ValueError("Supply a reason and valid activity IDs for changed processing. See privacy/README.md")
+    return {key.strip() for key in changed[1].split(",")}
+
+
+def review(body, activities, paths, *, register=None):
+    declared = declaration(body, activities)
+    if register is not None:
+        report_impact(register, declared, paths)
+    if not declared:
+        return any(path.startswith(("apps/", "crates/", "scripts/", ".github/", "privacy/",
+                                    "docs/.vitepress/", "docs/package.json", "docs/pnpm-lock",
+                                    "opencode.json", ".mcp.json")) for path in paths)
     return False
+
+
+def register_impact(before, after, declared):
+    """Compare validated register IDs only. A record edit need not change processing."""
+    lines = []
+
+    def show(label, names):
+        if names:
+            lines.append(f"- {label}: " + ", ".join(f"`{name}`" for name in sorted(names)))
+
+    def changes(section):
+        old, new = before[section], after[section]
+        added = new.keys() - old.keys()
+        edited = {key for key in old.keys() & new.keys() if old[key] != new[key]}
+        removed = old.keys() - new.keys()
+        show(f"Added {section}", added)
+        show(f"Edited {section}", edited)
+        show(f"Removed {section}", removed)
+        return added | edited | removed
+
+    direct = changes("activities")
+    linked = set()
+    for section, field in (("recipients", "recipient"), ("policies", "retention"),
+                           ("reviews", "review")):
+        records = changes(section)
+        linked.update(name for name, row in after["activities"].items() if row[field] in records)
+    show("Additional activities affected by shared records", linked - direct)
+    affected = direct | linked
+    omitted = (affected & after["activities"].keys()) - declared
+    removed = before["activities"].keys() - after["activities"].keys()
+    show("Affected activities not declared", omitted)
+    show("Declared without a register edit", declared - affected)
+    if removed:
+        lines.append("- Check remaining copies and obligations before retiring IDs.")
+    if not lines:
+        return "", False
+    lines.extend(["", "Review the diff against privacy/README.md. Record edits can be administrative."])
+    return "\n".join(["## Processing register comparison", "", *lines]), bool(omitted or removed)
+
+
+def report_impact(data, declared, paths):
+    before = data
+    if "privacy/processing-register.json" in paths:
+        try:
+            base = subprocess.check_output(
+                ["git", "show", "HEAD^1:privacy/processing-register.json"], cwd=ROOT,
+                stderr=subprocess.DEVNULL)
+            before = json.loads(base, object_pairs_hook=unique_keys)
+            # Removed evidence files need not exist in the PR checkout.
+            validate(before, check_evidence=False)
+        except (subprocess.CalledProcessError, ValueError, AttributeError):
+            print("::warning::Base register unavailable or invalid. Compare processing manually.")
+            return
+    report, warn = register_impact(before, data, declared)
+    if report:
+        print(report)
+        if os.environ.get("GITHUB_STEP_SUMMARY"):
+            try:
+                with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+                    print(report, file=summary)
+            except OSError:
+                print("::warning::Could not write privacy job summary.")
+    if warn:
+        print("::warning::Review undeclared activity edits or removed IDs in the register comparison.")
 
 
 def quarterly_report(data, today):
@@ -140,7 +215,9 @@ def main():
         # Checkout uses the PR merge commit. Include both sides of renamed files.
         diff = subprocess.check_output(["git", "diff", "--no-renames", "--name-only",
                                         "-z", "HEAD^1", "HEAD"], cwd=ROOT)
-        if review(event["pull_request"]["body"] or "", data["activities"], os.fsdecode(diff).split("\0")):
+        body = event["pull_request"]["body"] or ""
+        paths = os.fsdecode(diff).split("\0")
+        if review(body, data["activities"], paths, register=data):
             print("::warning::Check the unchanged declaration against runtime, site, tooling "
                   "or configuration edits for new storage, logging or transfers.")
 

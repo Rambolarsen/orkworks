@@ -39,6 +39,18 @@ decision in the PR. If existing entries already cover the change, explain why.
 Maintainers can add declarations to automated PRs. Editing the description
 reruns the check. Check the latest description and run before merging.
 
+The privacy job compares the merged register with the PR base. Its summary
+lists added, edited and removed IDs, including activities linked to changed
+recipients, retention policies or review records. For example, changing a
+recipient shared by two activities while declaring only one flags the other.
+Review undeclared changes and explain any administrative edits. Check remaining
+copies before removing an activity. When a declared activity has no register
+edit, confirm that its existing entry still covers the new behavior.
+
+This comparison is advisory. It prints IDs only and warns if the base register
+cannot be compared. It cannot discover a new handler omitted from both the
+register and the declaration.
+
 Reviewers should trace new reads, storage, logging and transfers through
 defaults, error paths, background work and upgrades, even for an unchanged
 declaration. The workflow warns on broad code and configuration paths.
