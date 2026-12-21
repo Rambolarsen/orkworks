@@ -77,7 +77,7 @@ pub(crate) struct AuthoritySnapshot {
     reset_pending: bool,
 }
 
-const CLAUDE_CLEAR_WINDOW: std::time::Duration = std::time::Duration::from_secs(10);
+pub(super) const CLAUDE_CLEAR_WINDOW: std::time::Duration = std::time::Duration::from_secs(10);
 
 #[derive(Default)]
 struct SessionAuthority {
