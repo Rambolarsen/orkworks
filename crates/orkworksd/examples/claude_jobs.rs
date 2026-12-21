@@ -3,6 +3,8 @@
 //! foreground observation. Output contains no IDs, prompt text or commands.
 #[path = "../src/runtime/claude_jobs.rs"]
 mod claude_jobs;
+#[path = "../src/runtime/claude_membership.rs"]
+mod claude_membership;
 
 use claude_jobs::{Candidate, Jobs};
 use serde::Deserialize;

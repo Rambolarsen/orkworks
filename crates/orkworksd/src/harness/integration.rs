@@ -758,6 +758,9 @@ impl ReporterAssetResolver {
     // installations retain byte-identical shared notification reporters.
     fn source_bytes(&self, asset_name: &str) -> std::io::Result<Vec<u8>> {
         match asset_name {
+            "report-claude-jobs.py" => {
+                Ok(include_bytes!("../../scripts/report-claude-jobs.py").to_vec())
+            }
             "report-claude-clear-end.sh" => {
                 Ok(include_bytes!("../../scripts/report-claude-clear-end.sh").to_vec())
             }

@@ -1087,14 +1087,17 @@ pub(crate) fn reconcile_worktree_hooks(
     } else if matches!(binding, IntegrationBinding::Claude)
         && parent_status.registration == IntegrationRegistration::Drifted
     {
-        // Never opt a parent into clear comparison by creating a worktree.
-        let previous = crate::harness::integrations::previous_claude_worktree_handler();
-        if !previous
-            .status(&parent_ctx)
-            .is_ok_and(|status| is_installed_orkworks_integration(&status))
-        {
+        // Worktree creation must not opt an older parent into new hooks.
+        let Some(previous) = crate::harness::integrations::previous_claude_worktree_handlers()
+            .into_iter()
+            .find(|candidate| {
+                candidate
+                    .status(&parent_ctx)
+                    .is_ok_and(|status| is_installed_orkworks_integration(&status))
+            })
+        else {
             return Ok(WorktreeHookReconciliation::empty());
-        }
+        };
         previous
     } else {
         return Ok(WorktreeHookReconciliation::empty());
@@ -2925,6 +2928,10 @@ mod tests {
         let parent = workspace.join(settings);
         let current = fs::read(&parent).unwrap();
         let mut previous: serde_json::Value = serde_json::from_slice(&current).unwrap();
+        for event in ["SubagentStart", "SubagentStop", "Stop"] {
+            previous["hooks"].as_object_mut().unwrap().remove(event);
+        }
+        let with_clear = previous.clone();
         previous["hooks"]
             .as_object_mut()
             .unwrap()
@@ -2954,6 +2961,12 @@ mod tests {
         let inherited: serde_json::Value =
             serde_json::from_slice(&fs::read(wt_path.join(settings)).unwrap()).unwrap();
         assert_eq!(inherited["hooks"], previous["hooks"]);
+        fs::remove_file(wt_path.join(settings)).unwrap();
+        fs::write(&parent, serde_json::to_vec(&with_clear).unwrap()).unwrap();
+        assert_eq!(propagate().managed_hook_files.len(), 1);
+        let inherited: serde_json::Value =
+            serde_json::from_slice(&fs::read(wt_path.join(settings)).unwrap()).unwrap();
+        assert_eq!(inherited["hooks"], with_clear["hooks"]);
         fs::remove_file(wt_path.join(settings)).unwrap();
         fs::write(&parent, current).unwrap();
         let reconciled = reconcile_worktree_hooks(

@@ -7,6 +7,7 @@ mod claude_comparison;
 mod claude_inventory;
 #[cfg(test)]
 mod claude_jobs;
+mod claude_membership;
 mod claude_process;
 pub(crate) mod codex_approval;
 pub(crate) mod codex_approval_application;

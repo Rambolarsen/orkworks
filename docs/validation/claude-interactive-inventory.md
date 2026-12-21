@@ -77,6 +77,22 @@ stream. These rules compare candidates only. Before activation, qualify
 event ordering, interruption, bypassed hooks, background agent lifetimes,
 and final parent readiness on both fresh and resumed sessions.
 
+## Authenticated reporter check on 2026-12-21
+
+On macOS the Rust test `claude_jobs_reporter_compares_real_http_with_disposable_data`
+executes the bundled Python reporter and routes its request over loopback
+to the report handler. Two synthetic child starts, one completion, a
+rejected nested Stop, a second completion with a shell still active and an
+empty root snapshot exercise the shared membership tracker. The test checks
+that fixture content stays out of the request and that the reporter emits
+no output. The separate authentication test checks the session credential,
+generation, prior binding, reset fence and unchanged session metadata.
+
+This verifies the reporter and receiver with disposable data. It does not
+establish Claude delivery, completeness, final readiness or ordering.
+[The live comparison](../agents/harness-integration-contracts.md#claude-delegated-work-comparison)
+never uses arrival order to publish Idle.
+
 ## Matched foreground check on 2026-12-21
 
 One sidecar-owned Claude Code 2.1.352 process matched the hook-bound UUID.

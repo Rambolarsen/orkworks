@@ -92,6 +92,32 @@ pub(crate) struct ClearComparison {
     pub(crate) inventory_matched: bool,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum TaskPresence {
+    Busy,
+    Empty,
+    Unknown,
+}
+
+impl TaskPresence {
+    fn busy(self) -> Option<bool> {
+        match self {
+            Self::Busy => Some(true),
+            Self::Empty => Some(false),
+            Self::Unknown => None,
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "kind", deny_unknown_fields)]
+pub(crate) enum ClaudeJobs {
+    SubagentStart { agent: String },
+    SubagentStop { agent: String, tasks: TaskPresence },
+    Stop { tasks: TaskPresence },
+}
+
 #[derive(Default)]
 struct SessionAuthority {
     instance: AuthorityInstance,
@@ -103,6 +129,7 @@ struct SessionAuthority {
     epoch: u64,
     reset: Option<ResetReservation>,
     // Comparison only. Never included in authority or persistence decisions.
+    claude_jobs: super::claude_membership::Membership,
     claude_root: Option<Root>,
     claude_clear_end: Option<ClearEnd>,
     reset_retry_scheduled: bool,
@@ -252,6 +279,57 @@ impl PromptAuthorityRegistry {
             native != bound
                 && pending.is_some_and(|r| r.inventory_start.is_some() && sample.at >= r.at)
         }
+    }
+
+    // Arrival order is not a trusted execution sequence. This can only
+    // report positive work evidence, never readiness or a prompt decision.
+    pub(crate) fn observe_claude_jobs(
+        &self,
+        session: &str,
+        generation: &str,
+        native: &str,
+        event: ClaudeJobs,
+    ) -> Option<bool> {
+        let mut sessions = self.sessions.lock().unwrap();
+        let entry = sessions.get_mut(session)?;
+        if entry.revoked
+            || entry.harness_id != "claude-code"
+            || entry.generation != generation
+            || entry.reset.is_some()
+            || entry.native_session_id.as_deref() != Some(native)
+        {
+            return None;
+        }
+        let jobs = &mut entry.claude_jobs;
+        if let ClaudeJobs::SubagentStart { agent } | ClaudeJobs::SubagentStop { agent, .. } = &event
+        {
+            if agent.len() != 64
+                || !agent
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            {
+                return None;
+            }
+        }
+        match event {
+            ClaudeJobs::SubagentStart { agent } => {
+                if !jobs.start(agent) {
+                    return None;
+                }
+            }
+            ClaudeJobs::SubagentStop { agent, tasks } => {
+                if !jobs.finished(&agent) {
+                    jobs.stop(agent, tasks.busy());
+                }
+            }
+            ClaudeJobs::Stop { tasks } => jobs.tasks = tasks.busy(),
+        }
+        Some(jobs.active())
+    }
+
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn claude_jobs_active(&self, id: &str) -> bool {
+        self.sessions.lock().unwrap()[id].claude_jobs.active()
     }
 
     pub(crate) fn observe_claude_clear_start(
@@ -460,6 +538,7 @@ impl PromptAuthorityRegistry {
             Box::new(reset)
         });
         entry.claude_clear_end = None;
+        entry.claude_jobs = Default::default();
         entry.reset = Some(ResetReservation {
             retired_native_session_id,
             superseded: previous,
@@ -848,6 +927,7 @@ impl PromptAuthorityRegistry {
                 entry.revoked = true;
                 entry.claude_root = None;
                 entry.claude_clear_end = None;
+                entry.claude_jobs = Default::default();
                 entry.active = false;
                 entry.reset = None;
             }
