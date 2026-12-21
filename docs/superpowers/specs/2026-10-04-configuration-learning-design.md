@@ -796,8 +796,9 @@ counts with the later proposal so a reviewer can see whether its evidence
 still applies. A newly invalidated source causes the proposal to be rebuilt or
 withdrawn before approval; it never silently keeps the old ranking.
 
-One run can raise a hypothesis to investigate or a one-off configuration
-suggestion to review, explicitly labeled as single-run evidence. Only repeated
+One run can raise a hypothesis to investigate, explicitly labeled as
+single-run evidence. The [early suggestion proposal](#early-suggestions-without-changing-the-default)
+requires repeated evidence to highlight an option. Only repeated
 comparable outcomes meeting the support threshold above can change the
 selection preference. A recurring skill-update card has the stricter
 threshold in the following section. This allows a useful prompt to be
@@ -1313,8 +1314,8 @@ stated assumptions. Real outcomes may be correlated within runs.
 the [scoring review](#scoring-and-history-review-for-738). **Pending owner
 decision.** Keep weak differences visible as counts. Let history break a
 task-fit tie only when the same optional choice clears all checks below.
-If these checks are too restrictive for the available history, show counts
-and retain the ordinary order until the owner reviews further evidence.
+When ordering stays neutral, the [early suggestion rule](#early-suggestions-without-changing-the-default)
+can still explain a stable lead in the comparison details.
 
 This proposal would replace the unique-lead decision in [outcome
 association](#outcome-association-and-sparse-evidence) and [future
@@ -1356,6 +1357,58 @@ check the earlier support floor. The quarter-point margin asks for at least
 one extra Meets outcome per four comparable assignments in the observed
 rates. Both are proposed policy choices. The margin guards against tiny
 leads in large groups, while removing a run checks dependence on one batch.
+
+### Early suggestions without changing the default
+
+A person reviewing a plan can consider a promising optional skill before
+there is enough evidence to reorder choices. This proposed middle ground
+uses the same [eligibility and comparison rules](#decision-procedure).
+A single run can raise a question to investigate. It cannot identify a
+preferred option.
+
+| Evidence | What the reviewer sees | Effect on the plan |
+| --- | --- | --- |
+| Sparse evidence, a tie or a fragile lead | Counts and the reason the comparison is inconclusive | Keep ordinary task-fit order |
+| Stable lead with limited support or a valid exact comparison above the cutoff | One low-confidence suggestion in the requested comparison details | Keep the same order and default |
+| All four ordering checks pass | The stronger preference and its supporting comparisons | May break a task-fit tie in a later proposal, subject to approval |
+
+**Early threshold.** Use the same absent baseline and exact snapshot arms
+as step 2, before applying its five-assignment requirement. The ordinary
+choice must belong to the comparison. Require at least three eligible
+assignments across three distinct runs for every included arm. Apply the
+same 25-percentage-point lead against every rival, both in full and after
+removing each run as in step 3. For this suggestion only, each removal must
+leave at least two eligible assignments across two runs per arm. A rival
+cannot be discarded to get a suggestion.
+
+Evaluate the stronger rule first. If it passes, show only that result. If
+it falls short on support, stability or the exact cutoff, show a suggestion
+only if the early threshold independently passes. Never substitute a
+suggestion for missing evidence, a truncated summary or a failed calculation.
+Early comparisons do not change the pair count or cutoff for ordering.
+
+**Example with one assignment per distinct run**
+
+> Low confidence. Consider skill A for this task. With A, 3 of 3 assignments
+> met requirements. Without A, 1 of 3 did. The default stays unchanged
+> because each option needs at least five assignments for ordering.
+
+At `2/3` versus `1/3`, removing a success from the leader leaves
+`1/2` versus `1/3`, below the margin. Show counts only. At `4/5` versus
+`1/5` the reviewer can see a suggestion even though the exact check fails.
+At `5/5` versus `1/5` with one pair, the stronger result takes precedence.
+If a correction reduces the first example to two eligible assignments with
+A, withdraw the suggestion on revalidation.
+
+For either direction, show the compared snapshots, assignment and run
+counts, exclusions, smallest remaining lead and why ordering stayed
+unchanged. A lead for absence can suggest leaving an optional skill out
+based on outcomes alone. Usage counts never justify removal. Keep the
+suggestion in the bounded comparison details, with no notification,
+recommendation card, preselection or automatic trial. Viewing it adds no
+evidence. A reviewer choosing another configuration still needs a rebuilt
+proposal and ordinary approval. Recheck the same source bindings and
+withdraw stale suggestions before approval.
 
 ### Exact comparison and explanation
 
@@ -1425,9 +1478,30 @@ For a possible winner, test removal of one winner success and one rival
 failure separately. These are the worst single-run removals in this model.
 At five per arm with equal chances, 22 of 1,024 equally likely sequences
 pass all checks. Descriptive-only history would choose neither arm in every
-row. The proposed rule deliberately misses most genuine advantages at the
-smallest sample size. It favors keeping the ordinary choice over acting
+row. The ordering rule deliberately misses most genuine advantages at the
+smallest supported ordering sample size. It favors keeping the ordinary choice over acting
 on a fragile lead.
+
+### How much earlier a signal can appear
+
+Under the same two-arm assumptions, the first opportunity for a suggestion
+is six assignments total. The stronger ordering rule first becomes possible
+at ten. These are minimum counts, not expected waiting times.
+
+| Assignments per arm | Equal chances, either option highlighted | 80% vs 40%, stronger option highlighted | 80% vs 40%, stronger option eligible to lead the order |
+| --- | ---: | ---: | ---: |
+| 3 | 21.88% | 41.47% | 0% |
+| 5 | 34.38% | 65.17% | 14.23% |
+| 10 | 21.14% | 67.89% | 25.27% |
+| 20 | 8.07% | 81.30% | 65.02% |
+
+“Highlighted” includes both suggestions and stronger preferences, counted
+once. Use the enumeration above with the early support floor. At five per
+arm, the stronger option earns a suggestion alone in about 51% of samples.
+Equal options also produce a highlight in about one third of samples. This
+is why early suggestions stay in details. The rates can rise or fall as
+whole outcome counts cross the margin. Each row describes one comparison,
+without estimating how soon a particular user will collect comparable runs.
 
 ## Review and scoped execution handoff
 
