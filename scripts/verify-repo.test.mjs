@@ -577,6 +577,29 @@ test('--dry-run combined with --prerequisites-only is rejected with usage exit 2
   assert.match(res.stderr, /--prerequisites-only/);
 });
 
+test('pnpm version probes prevent self-switching and preserve existing lockfile edits', t => {
+  const f = fixture(t);
+  // Simulate standalone pnpm switching to the project pin and recording it on disk.
+  f.write('bin/pnpm', `#!/bin/sh
+if [ "$1" != --version ]; then exit 78; fi
+if [ "$pnpm_config_pm_on_fail" = ignore ]; then
+  echo 11.7.0
+else
+  echo switched >> pnpm-lock.yaml
+  echo 12.18.0
+fi
+`);
+  chmodSync(join(f.root, 'bin/pnpm'), 0o755);
+  for (const [scope, directory] of [['--docs', 'docs'], ['--desktop', 'apps/desktop']]) {
+    const lock = directory + '/pnpm-lock.yaml';
+    f.write(lock, '# local edit\n');
+    const result = f.result(scope, '--prerequisites-only');
+    assert.equal(readFileSync(join(f.root, lock), 'utf8'), '# local edit\n', scope);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stderr, /pnpm 12\.18\.0 is required.*current pnpm is 11\.7\.0/);
+  }
+});
+
 test('pnpm version probe runs inside each selected package directory for Corepack compatibility', t => {
   const f = fixture(t);
   // Simulate Corepack: repo root resolves global default 10.0.0, while each package directory resolves its pinned 12.18.0.

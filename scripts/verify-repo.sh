@@ -267,7 +267,9 @@ probe_pnpm_version() {
   if [ ! -d "$directory" ]; then
     return 0
   fi
-  if version="$(cd "$directory" && pnpm --version 2>/dev/null)"; then
+  # Keep Corepack's package context, but prevent standalone pnpm from
+  # switching versions and writing packageManagerDependencies during a probe.
+  if version="$(cd "$directory" && pnpm_config_pm_on_fail=ignore pnpm --version 2>/dev/null)"; then
     printf '%s\n' "$version" | tr -d '\r' | awk 'NF { line = $0 } END { print line }'
   fi
 }
