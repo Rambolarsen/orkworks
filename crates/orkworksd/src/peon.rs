@@ -1132,7 +1132,7 @@ pub fn detect_usage_limit_hint<S: AsRef<str>>(patterns: &[S], lines: &[String]) 
 }
 
 const SYSTEM_PROMPT: &str = "\
-You are a terminal output analyzer. Analyze the following terminal session output and return a JSON object describing the session state. Only include fields you are confident about. Return ONLY valid JSON, no other text.
+You are a terminal output analyzer. Analyze the following terminal session output and return a JSON object describing the session state. Always include confidence as a number from 0.0 to 1.0. Include other fields only when confident. Return ONLY valid JSON, no other text.
 
 Available fields:
 - observedStatus: one of \"waiting_for_input\", \"blocked\", \"failed\", \"done\", \"stale\", \"working\", \"idle\"
@@ -1653,7 +1653,13 @@ pub fn build_prompt(output: &[String]) -> String {
         })
         .unwrap_or_default();
 
-    format!("{SYSTEM_PROMPT}\n\nTerminal output:\n```\n{truncated}\n```{required_pr_references}")
+    let empty_instruction = if truncated.is_empty() {
+        "\nThe terminal output is empty. Return only {\"confidence\":0.0}."
+    } else {
+        ""
+    };
+
+    format!("{SYSTEM_PROMPT}{empty_instruction}\n\nTerminal output:\n```\n{truncated}\n```{required_pr_references}")
 }
 
 #[cfg(test)]
@@ -3096,6 +3102,20 @@ mod tests {
             "Review PR #001 and PR #2",
             "Review PR #001 and PR #1 and PR #2"
         ));
+    }
+
+    #[test]
+    fn peon_prompt_requires_confidence_even_for_empty_provider_checks() {
+        let empty = build_prompt(&[]);
+        let live = build_prompt(&["running tests".into()]);
+        for prompt in [&empty, &live] {
+            assert!(prompt.contains("Always include confidence"));
+        }
+        let reply = r#"{"confidence":0.0}"#;
+        assert!(empty.contains(reply));
+        assert!(!live.contains(reply));
+        assert_eq!(parse_inference(reply).unwrap().confidence, 0.0);
+        assert!(parse_inference("{}").is_none());
     }
 
     #[test]
