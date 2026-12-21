@@ -1203,7 +1203,7 @@ pub(crate) fn run_scale_qualification_tier(
     })
 }
 
-fn run_scale_qualification_tier_with_read_budget_clock<C, F>(
+pub(super) fn run_scale_qualification_tier_with_read_budget_clock<C, F>(
     path: &Path,
     workspace: &str,
     fixture: &SyntheticScaleFixture,
