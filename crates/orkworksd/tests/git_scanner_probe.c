@@ -11,6 +11,11 @@ int main(int argc, char **argv) {
     if (getenv("SCANNER_PRIVATE") || getenv("HOME")) return 2;
     if (fcntl(PROBE_FD, F_GETFD) != -1 || errno != EBADF) return 3;
     if (chdir(argv[2]) != 0) return 4;
+    if (access("record", F_OK) == 0) {
+        FILE *marker = fopen("ran", "w");
+        if (!marker) return 7;
+        fclose(marker);
+    }
     if (access("stall", F_OK) == 0) {
         FILE *record = fopen("pid", "w");
         if (!record) return 5;

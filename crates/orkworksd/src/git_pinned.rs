@@ -190,12 +190,55 @@ impl Worker {
     }
 }
 
+// Security.framework may stall. Keep the permit until it returns, but drop
+// the suspended worker inside the scope before joining a late validator.
+fn validate_suspended(
+    child: Worker,
+    start: Instant,
+    check: impl FnOnce(libc::pid_t) -> bool + Send,
+) -> Result<Worker, &'static str> {
+    std::thread::scope(move |scope| {
+        let pid = child.pid;
+        let (send, receive) = mpsc::sync_channel(1);
+        std::thread::Builder::new()
+            .spawn_scoped(scope, move || {
+                let _ = send.send(check(pid));
+            })
+            .map_err(|_| UNAVAILABLE)?;
+        loop {
+            let remaining = SCAN_TIMEOUT.saturating_sub(start.elapsed());
+            if closing() || remaining.is_zero() {
+                drop(child);
+                return Err(TIMEOUT);
+            }
+            match receive.recv_timeout(remaining.min(std::time::Duration::from_millis(10))) {
+                Ok(true) => return Ok(child), // collect rechecks shutdown and deadline
+                Ok(false) | Err(mpsc::RecvTimeoutError::Disconnected) => return Err(UNAVAILABLE),
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            }
+        }
+    })
+}
+
+#[cfg(not(test))]
+fn matches_identity(pid: libc::pid_t, pin: &std::ffi::CStr) -> bool {
+    extern "C" {
+        fn orkworks_scanner_identity(pid: libc::pid_t, pin: *const libc::c_char) -> i32;
+    }
+    // SAFETY: the pin is NUL-terminated and live for this synchronous call.
+    // Only a successful dynamic code check authorizes resuming the child.
+    unsafe { orkworks_scanner_identity(pid, pin.as_ptr()) == 0 }
+}
+
+#[cfg(not(test))]
 pub(super) fn scan(cwd: &Path) -> Result<super::GitContext, &'static str> {
     let start = Instant::now();
     if !cwd.is_absolute() {
         return Err(UNAVAILABLE);
     }
     let pin = option_env!("ORKWORKS_GIT_SCANNER_SHA256").ok_or(UNAVAILABLE)?;
+    let identity = option_env!("ORKWORKS_GIT_SCANNER_CDHASH").ok_or(UNAVAILABLE)?;
+    let identity = CString::new(identity).map_err(|_| UNAVAILABLE)?;
     let cwd = cwd.to_owned();
     bounded_launch(start, move || {
         let parent = std::env::current_exe().map_err(|_| UNAVAILABLE)?;
@@ -203,7 +246,8 @@ pub(super) fn scan(cwd: &Path) -> Result<super::GitContext, &'static str> {
         if closing() || start.elapsed() >= SCAN_TIMEOUT {
             return Err(TIMEOUT);
         }
-        spawn(&path, &cwd)
+        let child = spawn(&path, &cwd)?;
+        validate_suspended(child, start, move |pid| matches_identity(pid, &identity))
     })
 }
 
@@ -284,6 +328,23 @@ fn spawn(path: &Path, cwd: &Path) -> Result<Worker, &'static str> {
 mod tests {
     use super::*;
     use std::{os::unix::fs::PermissionsExt, time::Duration};
+
+    #[test]
+    fn stalled_identity_check_reaps_before_the_verdict() {
+        let root = tempfile::tempdir().unwrap();
+        let child = spawn(Path::new("/usr/bin/true"), root.path()).unwrap();
+        let start = Instant::now() - SCAN_TIMEOUT + Duration::from_millis(100);
+        let result = validate_suspended(child, start, |pid| {
+            let until = Instant::now() + SCAN_TIMEOUT;
+            // SAFETY: signal zero only tests existence of the fixture process.
+            while unsafe { libc::kill(pid, 0) } == 0 {
+                assert!(Instant::now() < until, "validator blocked child cleanup");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            true
+        });
+        assert!(matches!(result, Err(TIMEOUT)));
+    }
 
     #[test]
     fn delayed_launch_never_resumes_and_reaps_the_worker() {

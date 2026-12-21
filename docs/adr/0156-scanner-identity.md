@@ -3,14 +3,14 @@ type: Architecture Decision
 title: Validate the suspended Git scanner before resuming it
 description: Check the selected macOS process against a second compiled identity after path-based verification.
 tags: [orkworks, git, macos, privacy]
-status: draft
+status: stable
 ---
 
 # Validate the suspended Git scanner before resuming it
 
-- Status: proposed for the qualification build only
+- Status: accepted for the qualification build only
 - Deciders: Repository owner
-- Date: 2026-12-20
+- Date: 2026-12-21
 - Tracking: [#2173](https://github.com/Rambolarsen/orkworks/issues/2173)
 
 ## Context
@@ -32,7 +32,9 @@ After suspended launch and before resuming, obtain a dynamic code reference
 for the child the parent still owns. Require [dynamic validation](https://developer.apple.com/documentation/security/seccodecheckvalidity(_:_:_:))
 against the exact compiled code directory hash. Never accept a hash from
 the child, runtime environment or current pathname as the expected value.
-Keep the child unreaped during the check. Treat a missing pin, lookup
+Only accept a result while the parent still owns the unreaped child.
+If validation stalls, kill and reap on timeout or shutdown. Discard any
+late result and keep the concurrency permit until the validator exits. Treat a missing pin, lookup
 failure, invalid code, timeout or mismatch as unavailable. Kill and reap
 without resuming. Recheck the existing deadline and shutdown gate before
 allowing execution. Preserve the original concurrency and cleanup budgets.

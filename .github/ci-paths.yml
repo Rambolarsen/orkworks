@@ -159,6 +159,8 @@ native_session_app:
   - '.github/workflows/pr-ci.yml'
   - '.github/ci-paths.yml'
 packaged_privacy:
+  - 'crates/orkworksd/build.rs'
+  - 'crates/orkworksd/src/git_scanner_identity.c'
   - 'crates/orkworksd/Cargo.toml'
   - 'crates/orkworksd/src/main.rs'
   - 'crates/orkworksd/src/git.rs'
