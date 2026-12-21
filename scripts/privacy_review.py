@@ -161,7 +161,7 @@ def publish_report(report):
                 print("::warning::Could not write privacy job summary.")
 
 
-# Review hints for common registration and network call sites, not a parser.
+# Line-based hints for common data handling APIs.
 SOURCE_PATTERNS = {
     "Handler": re.compile(
         r"\b(?:ipcMain|ipc|deps)\s*\.\s*(?:handle(?:Once)?|on|once)\s*\("
@@ -171,11 +171,30 @@ SOURCE_PATTERNS = {
         r"|\b(?:TcpStream|UdpSocket)::connect\s*\(|\breqwest::(?:Client|get)\b"
         r"|\b(?:client|http_client|http|https|net|requests|axios)\s*\.\s*"
         r"(?:connect|request|get|post|put|patch|delete)\s*\(", re.IGNORECASE),
+    "Storage": re.compile(
+        r"\b(?:fs::write|File::create(?:_new)?|(?:try_)?write_session(?:_file|_owned|_if_owned(?:_when)?)?"
+        r"|atomic_write::(?:stage(?:_private)?|publish)|(?:file|f|tmp|staged|staging)\s*\.\s*write_all"
+        r"|writeFile(?:Sync)?|appendFile(?:Sync)?|createWriteStream|write_text|write_bytes)\s*\("
+        r"|\b(?:(?:localStorage|sessionStorage)\s*\.\s*setItem|indexedDB\s*\.\s*open)\s*\("
+        r"|\bdocument\s*\.\s*cookie\s*=(?!=)"
+        r"""|\bopen\s*\((?:[^,()]*,)?\s*(?:mode\s*=\s*)?['"](?:[wax][+bt]*|r[bt]?[+][bt]?)['"]"""
+        r"|\b(?i:INSERT(?:\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|(?:CREATE|ALTER)\s+TABLE"
+        r'|UPDATE\s+[\w."]+\s+SET)\b'),
+    "Logging": re.compile(
+        r"\b(?:(?:(?:tracing|log)::)?(?:trace|debug|info|warn|error)|e?println)!\s*\("
+        r"|\b(?:console|logger|logging)\s*\.\s*"
+        r"(?:trace|debug|info|log|warn|warning|error|exception|critical)\s*\("),
+    "Telemetry": re.compile(
+        r"\b(?:navigator\s*\.\s*sendBeacon|crashReporter\s*\.\s*start|gtag"
+        r"|metrics::(?:counter|gauge|histogram)!)\s*\("
+        r"|\b(?:analytics|posthog|Sentry|telemetry)\s*\.\s*"
+        r"(?:init|capture|captureException|captureMessage|identify|track|trackEvent|page)\s*\(",
+        re.IGNORECASE),
 }
 
 
 def source_signals(line, previous=""):
-    if line.lstrip().startswith(("//", "# ", "/*")):
+    if line.lstrip().startswith(("//", "# ", "/*", "-- ")):
         return []
     if line.lstrip().startswith("."):
         receiver = re.search(r"\b([A-Za-z_]\w*)$", previous.rstrip())
@@ -224,18 +243,18 @@ def report_source_changes():
         with subprocess.Popen(
             ["git", "diff", "--no-color", "--no-renames", "--no-ext-diff", "--no-textconv",
              "--unified=1", "--src-prefix=a/", "--dst-prefix=b/", "HEAD^1", "HEAD", "--",
-             "*.rs", "*.js", "*.mjs", "*.cjs", "*.ts", "*.tsx", "*.jsx", "*.py", "*.vue"],
+             "*.rs", "*.js", "*.mjs", "*.cjs", "*.ts", "*.tsx", "*.jsx", "*.py", "*.vue", "*.sql"],
             cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as diff:
             report = source_report(line.decode("utf-8", errors="replace").rstrip("\n")
                                    for line in diff.stdout)
             if diff.wait():
                 raise subprocess.CalledProcessError(diff.returncode, "git diff")
     except (OSError, subprocess.CalledProcessError):
-        print("::warning::Source comparison unavailable. Review handlers and connections manually.")
+        print("::warning::Source comparison unavailable. Review potential data flows manually.")
         return
     if report:
         publish_report(report)
-        print("::warning::Review potential handlers or outbound connections in the privacy summary.")
+        print("::warning::Review potential processing changes in the privacy summary.")
 
 
 def quarterly_report(data, today):

@@ -159,6 +159,56 @@ class PrivacyReviewTest(unittest.TestCase):
                      "cache.get(key)", "self.request(Command::History)", "handle.resolve()"):
             self.assertFalse(source_signals(line))
 
+    def test_persistent_writes_and_sql(self):
+        for line in (
+                "std::fs::write(path, data)?", "File::create(path)", "file.write_all(&bytes)", "staged.write_all(contents)",
+                "atomic_write::stage(path, bytes)", "atomic_write::stage_private(path, bytes)",
+                "atomic_write::publish(staged, target)",
+                "store.write_session(meta)", "try_write_session_if_owned_when(id, record)",
+                "open(path, 'r+b')", "writeFileSync(path, json)",
+                "fs.promises.appendFile(file, msg)", "localStorage.setItem(key, value)",
+                "window.sessionStorage.setItem(key, text)", "indexedDB.open(name)",
+                "document.cookie = value", "path.write_text(data)", "path.write_bytes(blob)",
+                "with open(path, 'ab') as f:", 'open(path, mode="w", encoding="utf-8")',
+                "INSERT OR REPLACE INTO sessions", "insert into events values (?)",
+                'UPDATE "sessions" SET body = ?', "CREATE TABLE IF NOT EXISTS prompts (",
+                "ALTER TABLE sessions ADD COLUMN notes TEXT"):
+            with self.subTest(line=line):
+                self.assertIn("Storage", source_signals(line))
+
+    def test_logging_and_telemetry(self):
+        for line in ("warn!(%error, path)", "debug!(?session)", "tracing::warn!(?payload)", "log::error!(msg)", "eprintln!(msg)",
+                     "console.debug(value)", "logger.warn(error)", "logging.exception(error)"):
+            with self.subTest(line=line):
+                self.assertIn("Logging", source_signals(line))
+        for line in ("navigator.sendBeacon(url, data)", "analytics.track(event)",
+                     "posthog.capture(name, properties)", "Sentry.captureException(err)",
+                     "crashReporter.start(options)", "telemetry.trackEvent(event)",
+                     "gtag('event', name)", "metrics::counter!(name)"):
+            with self.subTest(line=line):
+                self.assertIn("Telemetry", source_signals(line))
+
+    def test_reads_in_memory_work_and_comments_stay_quiet(self):
+        for line in ("localStorage.getItem(key)", "map.set(key, value)", "stdin.write_all(&prompt)",
+                     "stream.write_all(payload)", "fs.readFile(path)",
+                     "open(path, 'r')", "open(path, encoding='utf-8')", "console.timeEnd(label)",
+                     "Math.log(value)", "queue.push(record)", "state.update(value)",
+                     "SELECT * FROM prompts", "-- INSERT INTO test", "// logger.info(msg)",
+                     "let copy = document.cookie === value", "client.track_changes()"):
+            with self.subTest(line=line):
+                self.assertFalse(source_signals(line))
+
+    def test_private_sources_with_multiple_categories_and_split_calls(self):
+        report = source_report([
+            "diff --git a/x b/x", "+++ b/service.ts", "@@ -1 +1,3 @@",
+            " window.localStorage", "+    .setItem(key, 'private sentinel')",
+            "+logger.warn(analytics.track('private sentinel'))",
+        ])
+        self.assertIn("Storage (1): `service.ts:2`", report)
+        self.assertIn("Logging (1): `service.ts:3`", report)
+        self.assertIn("Telemetry (1): `service.ts:3`", report)
+        self.assertNotIn("sentinel", report)
+
     def test_diff_only_reports_added_lines_and_safe_locations(self):
         patch_lines = [
             "diff --git a/x b/x", "+++ b/apps/desktop/src/service.ts",
@@ -200,7 +250,7 @@ class PrivacyReviewTest(unittest.TestCase):
         with patch.object(subprocess, "Popen", side_effect=OSError("private sentinel")), \
                 patch("builtins.print") as output:
             report_source_changes()
-        output.assert_called_once_with("::warning::Source comparison unavailable. Review handlers and connections manually.")
+        output.assert_called_once_with("::warning::Source comparison unavailable. Review potential data flows manually.")
 
     def test_pr_compares_first_parent_without_leaking_free_text(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -241,6 +291,9 @@ class PrivacyReviewTest(unittest.TestCase):
             source = root / "apps/desktop/electron/new.ts"
             source.parent.mkdir(parents=True)
             source.write_text("ipcMain.handle('private sentinel', fn)\nfetch('https://private.invalid')\n")
+            (source.parent / "schema.sql").write_text("CREATE TABLE private_data(value TEXT);\n")
+            with source.open("a") as f:
+                f.write("console.warn('private sentinel')\nanalytics.track('private sentinel')\n")
             (root / "notes.md").write_text("fetch('example')\n")
             git("add", "apps", "notes.md")
             git("commit", "-qm", "add source only")
@@ -255,6 +308,10 @@ class PrivacyReviewTest(unittest.TestCase):
                 self.assertIn("Handler (1)", report)
                 self.assertIn("Outbound (1)", report)
                 self.assertIn("apps/desktop/electron/new.ts:2", report)
+                self.assertIn("Storage (1)", report)
+                self.assertIn("Logging (1)", report)
+                self.assertIn("Telemetry (1)", report)
+                self.assertIn("apps/desktop/electron/schema.sql:1", report)
                 self.assertIn("::warning::", result.stdout)
                 self.assertNotIn("private", report + result.stdout + result.stderr)
 

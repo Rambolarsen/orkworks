@@ -56,24 +56,36 @@ declaration. The workflow warns on broad code and configuration paths.
 It cannot determine whether a declaration is honest, a vendor is suitable
 or every new flow has been registered. Branch protection is separate.
 
-### Review new handlers and connections
+### Review potential data flows
 
-The same job checks added source lines against the first parent of the PR
-merge commit, even if the register is untouched or the declaration names an
-existing activity. It flags common Electron IPC and Rust route registrations,
-HTTP calls including `fetcher`, `fetchImpl` and `backendFetch`, socket
-connections and URL literals in Rust, JavaScript,
-TypeScript, Vue and Python files. The summary shows matching line counts
-and up to ten repository locations per category. It omits source text and
-withholds paths outside a restricted character set.
+The privacy job checks added source lines against the first parent of the PR
+merge commit, even when the register is untouched or the declaration names
+an existing activity. It scans Rust, JavaScript, TypeScript, Vue, Python
+and SQL files. Each matching line can appear in multiple categories.
 
-For each candidate, check what data can enter the handler, where it goes,
-who receives it and whether the existing activity covers the new purpose,
-defaults and retention. Update the register and declaration where needed.
-For example, trace an IPC handler that forwards session text through an
-existing model client even when no new URL appears in the diff.
+| Category | Examples to review |
+| --- | --- |
+| Handler | Electron IPC and Rust route registrations |
+| Outbound | HTTP calls including `fetcher`, `fetchImpl` and `backendFetch`, sockets and URL literals |
+| Storage | File and session writes, browser storage, cookies, SQL writes and schema changes |
+| Logging | Rust tracing, console output and logger calls |
+| Telemetry | Analytics events, beacons, crash reports and metrics |
 
-The check is advisory. Local calls, test fixtures,
+The summary shows matching line counts and up to ten repository locations
+per category. It omits source text and withholds paths outside a restricted
+character set. A match identifies a line to inspect. It does not establish
+that data left the device or that an SDK is enabled.
+
+For each candidate, trace the fields, purpose, defaults and recipients.
+Check whether a stored copy is covered by retention, access and erasure
+procedures. Inspect diagnostic fields and error paths for session text,
+paths and identifiers. For a new analytics or crash destination, review
+the recipient and its onward transfers before enabling it. Update the
+register and declaration where needed. An IPC handler can forward session
+text through an existing model client without introducing a URL.
+
+The check is advisory. Rust `write_all` hints use common file variable names.
+Local calls, test fixtures,
 renames and examples can match. Aliases, generated code, changes to existing
 payloads and dynamically selected destinations can escape detection. A clean
 run cannot establish that all processing was declared. If source comparison
