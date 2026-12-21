@@ -935,6 +935,8 @@ pub(crate) struct SessionRuntime {
     pub(crate) prompt_tuple_clear_retry_scheduled: bool,
     pub(crate) usage_limit_latched_at: Option<DateTime<Utc>>,
     pub(crate) usage_limit_evidence: Option<crate::session_types::UsageLimitEvidence>,
+    #[cfg(test)]
+    pub(super) claude_jobs: Option<super::claude_jobs::Jobs>,
     pub(crate) claude_background: super::claude_background::ClaudeBackground,
     pub(crate) peon_output_revision: u64,
     pub(crate) min_peon_output_revision: u64,
@@ -1172,6 +1174,8 @@ impl SessionRuntime {
                 prompt_tuple_clear_retry_scheduled: false,
                 usage_limit_latched_at: None,
                 usage_limit_evidence: None,
+                #[cfg(test)]
+                claude_jobs: None,
                 claude_background: Default::default(),
                 peon_output_revision: 0,
                 min_peon_output_revision: 0,

@@ -46,6 +46,14 @@ resumable after a clear. This explains how the saved and current identities
 can diverge. No production polling, new identity binding or attention
 authority is qualified. Existing hook activation rules above still apply.
 
+### Claude delegated work comparison
+
+The [parent and delegated work replay](../validation/claude-interactive-inventory.md#parent-and-delegated-work)
+checks the documented SubagentStart and SubagentStop identities and
+parent task snapshots from Stop and SubagentStop. The example accepts
+synthetic evidence only. No additional hooks are installed. The installed
+build has no qualified ordering, final stop or job completeness guarantee.
+
 ### Claude clear comparison
 
 Under [ADR 0154](../adr/0154-claude-clear.md), explicit Claude integration

@@ -14,7 +14,7 @@ pub(super) enum Signal {
     Question,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Unavailable {
     Invalid,
     Missing,
@@ -90,13 +90,8 @@ pub(super) fn observation(
     })
 }
 
-#[derive(Debug, PartialEq, Eq)]
 #[cfg(test)]
-pub(super) enum Candidate {
-    Working,
-    Idle,
-    NeedsYou,
-}
+pub(super) use super::claude_jobs::Candidate;
 
 /// A comparison candidate only. An idle foreground cannot certify that
 /// the harness reported every delegated job or authorize automatic cleanup.
