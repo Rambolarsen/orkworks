@@ -471,7 +471,9 @@ The profile accepts only root `app=antigravity` states, discards `msg` without
 interpretation, and rejects IDs, titles, foreign apps and unknown fields. Its
 attention origin is `antigravity_terminal` at `backend_inference` priority.
 The first accepted state suppresses later authenticated attention hooks for that
-runtime, while identity reporting continues. Authenticated Antigravity hooks
+runtime, while identity reporting continues. A validated `PreInvocation`
+newer than the session's own quota detection can still arm a recheck of
+subsequent output without changing native attention. Authenticated Antigravity hooks
 carry `agent` priority with `harness_hook` origin; separate agent reports retain
 `direct_agent` origin. Working resolves a native wait;
 idle/done and error map to Idle and Failed. Clear/unknown withdraws only this
