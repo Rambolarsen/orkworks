@@ -11,7 +11,9 @@ status: stable
 **Limited to comparison.** [#3758](https://github.com/Rambolarsen/orkworks/issues/3758)
 exercises the first Claude adapter in the [rollout plan](../superpowers/plans/2026-12-20-harness-attention.md).
 The sidecar compiles the decoder and comparison harness only in tests.
-Neither can launch a client, bind identity, publish attention or trigger cleanup.
+The macOS command fixture runs a temporary script with synthetic rows.
+It does not launch Claude, change a binding, publish attention or trigger
+cleanup.
 
 ## Installed evidence on 2026-12-20
 
@@ -52,6 +54,29 @@ cargo test --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd runtime::
 | Missing, ambiguous, mismatched or malformed inventory, unsupported wait or input above 256 KiB | Unavailable. No fallback by name or directory |
 | Replaced runtime, changed binding, reset reservation, changed input, output revision or attention write | Discard the pending observation |
 | Peon absent, agreeing or disagreeing | Same candidate. Only the comparison result varies |
+
+## Inventory and the owned process
+
+On macOS, the inventory test starts a disposable child and sends synthetic
+clear events through the prompt registry. A temporary executable stands in
+for [Claude’s JSON listing command](https://code.claude.com/docs/en/agent-view#list-sessions-as-json).
+It runs from a disposable home with a cleared environment, fixed arguments,
+network and file writes denied, a 500 ms execution budget and a 256 KiB
+output limit. A failed command, warning on stderr or invalid result gives
+no match. The budget is a fixture parameter. It does not establish that
+the installed CLI can meet the hook deadline.
+
+The fixture compares the original binding with the unique interactive row
+for the owned PID. It samples the process on both sides of each command.
+The replacement must have a different canonical, nonzero UUID, the same
+inventory start time and the same live launch and epoch. Other spellings
+of a matching UUID make the result ambiguous. A revoked launch cannot
+supply a positive match. The comparison leaves the original binding intact.
+
+This test does not read a real account, verify a CLI executable or prove
+when a real inventory changes relative to SessionEnd. A newer row already
+visible at the end cannot establish the old binding. The live process
+diagnostic still reports only child continuity.
 
 ## Before activation
 

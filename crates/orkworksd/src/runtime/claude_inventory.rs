@@ -1,5 +1,10 @@
 //! Read-only qualification of Claude Code interactive inventory snapshots.
-//! No CLI launch, persistence, attention writes or transcript reads.
+//! No persistence, attention writes or transcript reads.
+
+#[cfg(target_os = "macos")]
+mod probe;
+
+const MAX_BYTES: usize = 256 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Signal {
@@ -46,15 +51,20 @@ pub(super) fn observation(
     session: &str,
 ) -> Result<Observation, Unavailable> {
     use Unavailable::*;
-    const MAX_BYTES: usize = 256 * 1024;
-    if bytes.len() > MAX_BYTES || pid == 0 || uuid::Uuid::try_parse(session).is_err() {
+    let expected = uuid::Uuid::try_parse(session).map_err(|_| Invalid)?;
+    if bytes.len() > MAX_BYTES || pid == 0 || expected.is_nil() || expected.to_string() != session {
         return Err(Invalid);
     }
     let rows: Vec<Row> = serde_json::from_slice(bytes).map_err(|_| Invalid)?;
     // A second row sharing either key makes even an exact match ambiguous.
-    let mut candidates = rows
-        .iter()
-        .filter(|r| r.pid == Some(pid) || r.session_id.as_deref() == Some(session));
+    let mut candidates = rows.iter().filter(|r| {
+        // Aliases can make an exact match ambiguous, but may never win.
+        r.pid == Some(pid)
+            || r.session_id
+                .as_deref()
+                .and_then(|id| uuid::Uuid::try_parse(id).ok())
+                == Some(expected)
+    });
     let row = candidates.next().ok_or(Missing)?;
     if candidates.next().is_some() {
         return Err(Ambiguous);
@@ -126,6 +136,22 @@ mod tests {
                 Err(Unavailable::Ambiguous)
             );
         }
+    }
+
+    #[test]
+    fn native_identity_rejects_aliases_and_nil_even_for_an_exact_pid() {
+        for id in [
+            ID.to_uppercase(),
+            ID.replace('-', ""),
+            uuid::Uuid::nil().to_string(),
+        ] {
+            let bytes = serde_json::to_vec(&[row(42, &id)]).unwrap();
+            assert_eq!(decode(&bytes, 42, &id), Err(Unavailable::Invalid));
+        }
+        assert_eq!(
+            sample(&[row(42, ID), row(43, &ID.to_uppercase())]),
+            Err(Unavailable::Ambiguous)
+        );
     }
 
     #[test]

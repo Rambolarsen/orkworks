@@ -16,9 +16,22 @@ pub(super) struct Root {
 }
 
 pub(crate) struct Sample {
+    #[cfg(all(test, target_os = "macos"))]
+    pub(super) pid: u32,
     owner: Weak<()>,
     pub(super) at: Instant,
     pub(super) epoch: u64,
+}
+
+#[cfg(all(test, target_os = "macos"))]
+impl Sample {
+    pub(super) fn continues(&self, earlier: &Self) -> bool {
+        self.at >= earlier.at
+            && self.epoch == earlier.epoch
+            && self.pid == earlier.pid
+            && self.owner.ptr_eq(&earlier.owner)
+            && self.owner.strong_count() != 0
+    }
 }
 
 impl Root {
@@ -42,6 +55,8 @@ impl Root {
             return None;
         }
         Some(Sample {
+            #[cfg(all(test, target_os = "macos"))]
+            pid: self.pid,
             owner: self.owner.clone(),
             at,
             epoch,
