@@ -580,3 +580,21 @@ Thread ID failures use `turn-missing-thread`, `turn-invalid-thread` or
 unrecognized methods. For example, an account update without a thread ID
 yields `turn-missing-thread:account-limits`. Receipts retain no peer method
 strings, IDs or payloads. A fresh packet requires separate native approval.
+
+### Scripted parent turn completed — 2026-12-21
+
+The [single-use trial record](https://github.com/Rambolarsen/orkworks/issues/610#issuecomment-7903571316)
+at `c51121718bf2b76f6d9c94e580912023fa729675` reports
+`observed-unverified-synthetic-turn` with no stop reason. Initialization took
+2,101 ms, startup 18 ms and the turn 30 ms. One loopback provider connection
+delivered the fixed reply. The thread and turn matched through completion.
+The tool list was empty. The fixture used no hosted model and requested zero
+children. The process group was gone and the temporary raw data was removed.
+
+- Packet SHA-256 `e896c3b75fa221a29b0b00d40299c9b1a1df3603b4570f7aeb34a1584c742e36`
+- Receipt SHA-256 `0799104937ec9701f948ef43a8dc39ee3ebb74212ff8a15684adaadf1fa9e703`
+
+This clears the scripted parent prerequisite only. It leaves tool confinement,
+child launch, report delivery and same-parent continuation unverified. The
+approval is spent. The [research trial proposal](../superpowers/plans/2026-12-21-codex-research-round-trip.md)
+describes how to distinguish a real file read from repeating a scripted answer.
