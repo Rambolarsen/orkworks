@@ -38,7 +38,7 @@ function harness() {
   const updates: PagedSessionsSnapshot[] = [];
   const timers = new Map<number, { callback: () => void; delay: number }>();
   let timer = 0;
-  function start(workspace = "/workspace", sessionReadProtocol: unknown = 2) {
+  function start(workspace = "/workspace", sessionReadProtocol: unknown = 2, onRead?: (init?: RequestInit) => void) {
     return createPagedSessionsController({
       binding: { backendUrl: "http://127.0.0.1:1234", workspaceIdentity: workspace, sessionReadProtocol },
       onChange: snapshot => updates.push(snapshot),
@@ -58,6 +58,7 @@ function harness() {
       },
       fetch(url, init) {
         const path = new URL(url);
+        onRead?.(init);
         return new Promise(resolve => reads.push({ route: path.pathname + path.search, signal: init?.signal!, settle: resolve }));
       },
       scheduler: {
@@ -1426,5 +1427,155 @@ test("detail read preserves typed detail error reasons and failed mutations reco
   settlePendingReads();
   await okResume;
   assert.equal(f.latest().lastMutationError, null);
+  controller.dispose();
+});
+
+test("controller enters terminal protocol-error state on 426 upgrade-required or 409 protocol-mismatch and stops further reads", async () => {
+  const f = harness();
+  const controller = f.start()!;
+  f.receive(0, {
+    version: 2, instance: "opening", reset: true, sequence: 0, history_changed: "7",
+    changed: [{ ...summary("live-1", "active"), lifecyclePhase: "active" }], removed: [],
+  });
+  assert.equal(f.reads[0].route, "/sessions/history?limit=50");
+  f.reads[0].settle(new Response(
+    JSON.stringify({
+      reasonCode: "session_read_protocol_upgrade_required",
+      requiredProtocol: 2,
+      supportedProtocols: [2],
+    }),
+    { status: 426, headers: { "Content-Type": "application/json", Upgrade: "orkworks-session-read/2" } },
+  ));
+  await settle();
+
+  const snap = f.latest();
+  assert.equal(snap.source, "protocol-error");
+  assert.deepEqual(snap.protocolError, {
+    kind: "upgrade-required",
+    reasonCode: "session_read_protocol_upgrade_required",
+    requiredProtocol: 2,
+    supportedProtocols: [2],
+    upgradeHeader: "orkworks-session-read/2",
+  });
+  assert.equal(snap.history.status, "unavailable");
+  assert.equal(controller.getActionPrecondition("live-1"), null);
+
+  // Subsequent refresh, query change (including active filter), resume, or selection must not issue new backend reads.
+  const readsBefore = f.reads.length;
+  await controller.refreshHistory();
+  await controller.setQuery({ state: "archived" });
+  await controller.setQuery({ state: "active" });
+  assert.equal(f.latest().history.status, "unavailable");
+  await assert.rejects(() => controller.runResumeSession({ id: "live-1", createdAt }));
+  await controller.selectSession({ id: "live-1", createdAt });
+  assert.equal(f.reads.length, readsBefore);
+  assert.equal(f.latest().source, "protocol-error");
+  controller.dispose();
+
+  // Verify an in-flight loading selection transitions out of loading when concurrent history 426 arrives,
+  // and 409 protocol-mismatch on cursor continuation terminates cleanly.
+  const f1b = harness();
+  const controller1b = f1b.start()!;
+  f1b.receive(0, {
+    version: 2, instance: "opening-1b", reset: true, sequence: 0, history_changed: "1",
+    changed: [], removed: [],
+  });
+  const pendingSelection = controller1b.selectSession({ id: "closed-9", createdAt });
+  assert.equal(f1b.latest().selection?.status, "loading");
+  f1b.reads[0].settle(new Response(
+    JSON.stringify({
+      reasonCode: "session_read_protocol_upgrade_required",
+      requiredProtocol: 2,
+      supportedProtocols: [2],
+    }),
+    { status: 426, headers: { "Content-Type": "application/json", Upgrade: "orkworks-session-read/2" } },
+  ));
+  await settle();
+  assert.equal(f1b.reads[1].signal.aborted, true);
+  assert.equal(f1b.latest().source, "protocol-error");
+  assert.deepEqual(f1b.latest().selection, { id: "closed-9", createdAt, status: "unavailable" });
+  // A late detail response arriving after enterProtocolError must be discarded without reviving selection.
+  f1b.reads[1].settle(Response.json(detail("closed-9")));
+  await pendingSelection;
+  assert.deepEqual(f1b.latest().selection, { id: "closed-9", createdAt, status: "unavailable" });
+  controller1b.dispose();
+
+  // Also verify 409 protocol-mismatch on /sessions/:id detail triggers terminal protocol-error.
+  const f2 = harness();
+  const controller2 = f2.start()!;
+  f2.receive(0, {
+    version: 2, instance: "opening-2", reset: true, sequence: 0, history_changed: "1",
+    changed: [], removed: [],
+  });
+  f2.reads[0].settle(Response.json(page(["closed-1"], "cursor-1", "1")));
+  await settle();
+
+  const older = controller2.loadOlder();
+  f2.reads[1].settle(Response.json(
+    {
+      reasonCode: "session_read_protocol_mismatch",
+      storageFormat: 1,
+      supportedProtocols: [1],
+    },
+    { status: 409 },
+  ));
+  await older;
+  assert.equal(f2.latest().source, "protocol-error");
+  assert.deepEqual(f2.latest().protocolError, {
+    kind: "protocol-mismatch",
+    reasonCode: "session_read_protocol_mismatch",
+    storageFormat: 1,
+    supportedProtocols: [1],
+  });
+  controller2.dispose();
+
+  const f3 = harness();
+  const controller3 = f3.start()!;
+  f3.receive(0, {
+    version: 2, instance: "opening-3", reset: true, sequence: 0, history_changed: "1",
+    changed: [], removed: [],
+  });
+  f3.reads[0].settle(Response.json(page(["closed-1"], null, "1")));
+  await settle();
+
+  const sel = controller3.selectSession({ id: "closed-1", createdAt });
+  f3.reads[1].settle(Response.json(
+    {
+      reasonCode: "session_read_protocol_mismatch",
+      storageFormat: 1,
+      supportedProtocols: [1],
+    },
+    { status: 409 },
+  ));
+  await sel;
+  assert.equal(f3.latest().source, "protocol-error");
+  assert.equal(f3.latest().selection?.status, "unavailable");
+  controller3.dispose();
+});
+
+test("protocol rejection replaces an already-loaded session detail and every read declares protocol 2", async () => {
+  const declared: Array<string | null> = [];
+  const f = harness();
+  const controller = f.start("/workspace", 2, init => declared.push(new Headers(init?.headers).get("x-orkworks-session-read-protocol")))!;
+  f.receive(0, {
+    version: 2, instance: "opening-4", reset: true, sequence: 0, history_changed: "1",
+    changed: [], removed: [],
+  });
+  f.reads[0].settle(Response.json(page(["closed-1"], null, "1")));
+  await settle();
+  const selected = controller.selectSession({ id: "closed-1", createdAt });
+  f.reads[1].settle(Response.json(detail("closed-1")));
+  await selected;
+  assert.equal(f.latest().selection?.status, "ready");
+
+  const refresh = controller.refreshHistory();
+  f.reads[2].settle(Response.json(
+    { reasonCode: "session_read_protocol_upgrade_required", requiredProtocol: 2, supportedProtocols: [2] },
+    { status: 426 },
+  ));
+  await refresh;
+  await settle();
+  assert.deepEqual(f.latest().selection, { id: "closed-1", createdAt, status: "unavailable" });
+  assert.deepEqual(declared, ["2", "2", "2"]);
   controller.dispose();
 });
