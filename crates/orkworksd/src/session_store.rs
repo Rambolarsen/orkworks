@@ -369,15 +369,25 @@ impl Database {
         }
         let next_rev = org_parity::checked_next_revision(current)?;
         let now = crate::workspace_runtime::iso_now();
+        let was_archived = existing
+            .as_ref()
+            .is_some_and(|r| r.state == crate::session_archive::SessionState::Archived);
         let next_state = if choice == "archived" {
             crate::session_archive::SessionState::Archived
         } else {
             crate::session_archive::SessionState::Closed
         };
-        let (archived_at, restored_at) = if choice == "archived" {
-            (Some(now.clone()), None)
-        } else {
-            (None, Some(now.clone()))
+        let (archived_at, restored_at) = match (was_archived, choice == "archived") {
+            (true, true) => (
+                existing
+                    .as_ref()
+                    .and_then(|r| r.archived_at.clone())
+                    .or_else(|| Some(now.clone())),
+                None,
+            ),
+            (false, true) => (Some(now.clone()), None),
+            (true, false) => (None, Some(now.clone())),
+            (false, false) => (None, existing.as_ref().and_then(|r| r.restored_at.clone())),
         };
         let next_record = crate::session_archive::OrganizationRecord {
             version: 2,
@@ -1092,6 +1102,113 @@ mod tests {
         assert_eq!(header.3, 0);
         assert!(!dir.path().join("format.json").exists());
         assert!(!dir.path().join("sessions").exists());
+    }
+    #[test]
+    fn organize_preserves_retention_timestamps_on_same_choice_calls() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Database::create(&dir.path().join("v1.sqlite"), "/workspace").unwrap();
+        let created = "2026-01-01T00:00:00Z";
+        db.insert(closed_document("retention-org")).unwrap();
+
+        // Redundant closed organize on a never-archived session must not stamp restored_at.
+        let rev1 = db
+            .organize("retention-org", created, "0", "closed")
+            .unwrap();
+        assert_eq!(rev1, "1");
+        let view1 = match db
+            .effective_organization("retention-org", created, false)
+            .unwrap()
+        {
+            org_parity::EffectiveOrganizationLookup::Known(v) => v,
+            org_parity::EffectiveOrganizationLookup::SessionMissing => panic!("session missing"),
+        };
+        assert_eq!(
+            view1.effective_state,
+            crate::session_archive::SessionState::Closed
+        );
+        assert_eq!(view1.stored_archived_at, None);
+        assert_eq!(view1.restored_at, None);
+
+        // Genuine Archive at an earlier timestamp sets archived_at; a redundant archived organize
+        // must preserve that earlier archived_at rather than resetting the deletion clock.
+        let archived_ts = "2026-01-02T00:00:00Z";
+        db.apply_organization_mutation(org_parity::OrganizationMutation {
+            id: "retention-org".into(),
+            created_at: created.into(),
+            expected_revision: 1,
+            now: archived_ts.into(),
+            intent: org_parity::OrganizationMutationIntent::Archive { cleanup: None },
+        })
+        .unwrap();
+        let rev3 = db
+            .organize("retention-org", created, "2", "archived")
+            .unwrap();
+        assert_eq!(rev3, "3");
+        let view3 = match db
+            .effective_organization("retention-org", created, false)
+            .unwrap()
+        {
+            org_parity::EffectiveOrganizationLookup::Known(v) => v,
+            org_parity::EffectiveOrganizationLookup::SessionMissing => panic!("session missing"),
+        };
+        assert_eq!(
+            view3.effective_state,
+            crate::session_archive::SessionState::Archived
+        );
+        assert_eq!(view3.stored_archived_at.as_deref(), Some(archived_ts));
+        assert_eq!(view3.restored_at, None);
+
+        // Genuine Restore via organize clears archived_at and stamps restored_at.
+        let rev4 = db
+            .organize("retention-org", created, "3", "closed")
+            .unwrap();
+        assert_eq!(rev4, "4");
+        let view4 = match db
+            .effective_organization("retention-org", created, false)
+            .unwrap()
+        {
+            org_parity::EffectiveOrganizationLookup::Known(v) => v,
+            org_parity::EffectiveOrganizationLookup::SessionMissing => panic!("session missing"),
+        };
+        assert_eq!(
+            view4.effective_state,
+            crate::session_archive::SessionState::Closed
+        );
+        assert_eq!(view4.stored_archived_at, None);
+        assert!(view4.restored_at.is_some());
+
+        // Archive then Restore at an explicit earlier timestamp, then redundant closed organize:
+        // restored_at must stay pinned to the genuine restore time without re-arming grace.
+        let rev5 = db
+            .organize("retention-org", created, "4", "archived")
+            .unwrap();
+        assert_eq!(rev5, "5");
+        let restored_ts = "2026-01-05T00:00:00Z";
+        db.apply_organization_mutation(org_parity::OrganizationMutation {
+            id: "retention-org".into(),
+            created_at: created.into(),
+            expected_revision: 5,
+            now: restored_ts.into(),
+            intent: org_parity::OrganizationMutationIntent::Restore,
+        })
+        .unwrap();
+        let rev7 = db
+            .organize("retention-org", created, "6", "closed")
+            .unwrap();
+        assert_eq!(rev7, "7");
+        let view7 = match db
+            .effective_organization("retention-org", created, false)
+            .unwrap()
+        {
+            org_parity::EffectiveOrganizationLookup::Known(v) => v,
+            org_parity::EffectiveOrganizationLookup::SessionMissing => panic!("session missing"),
+        };
+        assert_eq!(
+            view7.effective_state,
+            crate::session_archive::SessionState::Closed
+        );
+        assert_eq!(view7.stored_archived_at, None);
+        assert_eq!(view7.restored_at.as_deref(), Some(restored_ts));
     }
 }
 

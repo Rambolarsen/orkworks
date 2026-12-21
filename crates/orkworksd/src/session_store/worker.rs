@@ -864,7 +864,7 @@ impl SessionStore {
                         let lower = reason.to_ascii_lowercase();
                         return Err(match kind {
                             MaintenanceBlockKind::InvalidActivationMarker => {
-                                if lower.contains("workspace") {
+                                if lower.contains("workspace does not match") {
                                     StoreError::Conflict
                                 } else if lower.contains("unsupported") {
                                     StoreError::Unsupported
