@@ -23,17 +23,30 @@ function Set-VerificationPath {
     $env:Path = (@($directories) + @($originalPath)) -join [IO.Path]::PathSeparator
 }
 
+function Get-ManagedNodeDirectory {
+    param([string]$Root, [string]$Major, [string]$Versions, [string]$Prefix, [string]$Bin)
+
+    if ($Root -notmatch '^[A-Za-z]:[\\/][^;]*$') { return }
+    if (![IO.Directory]::Exists($Root)) { return }
+    if ($Versions) { $Root = Join-Path $Root $Versions }
+    Get-ChildItem -LiteralPath $Root -Directory -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -match "^$Prefix$Major\.\d{1,9}\.\d{1,9}$" } |
+        Sort-Object { [version]$_.Name.Substring($Prefix.Length) } -Descending |
+        ForEach-Object {
+            if ($Bin) { Join-Path $_.FullName $Bin } else { $_.FullName }
+        }
+}
+
 function Find-NodeDirectory {
     param([string]$Major)
 
     # Inspect version resources instead of executing every node.exe on PATH.
-    $candidates = @($originalPath -split ';')
-    if ($env:NVM_HOME -match '^[A-Za-z]:[\\/][^;]*$') {
-        $candidates += @(Get-ChildItem -LiteralPath $env:NVM_HOME -Directory -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -match "^v$Major\.\d{1,9}\.\d{1,9}$" } |
-            Sort-Object { [version]$_.Name.Substring(1) } -Descending |
-            Select-Object -ExpandProperty FullName)
-    }
+    $candidates = @(
+        $originalPath -split ';'
+        Get-ManagedNodeDirectory -Root $env:NVM_HOME -Major $Major -Prefix 'v'
+        Get-ManagedNodeDirectory -Root $env:FNM_DIR -Major $Major -Versions 'node-versions' -Prefix 'v' -Bin 'installation'
+        Get-ManagedNodeDirectory -Root $env:VOLTA_HOME -Major $Major -Versions 'tools\image\node'
+    )
     foreach ($directory in $candidates) {
         $directory = $directory.Trim('"')
         if ($directory -notmatch '^[A-Za-z]:[\\/]') { continue }

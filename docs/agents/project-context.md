@@ -71,8 +71,15 @@ The launcher prints the Node version and executable that Git Bash uses.
 An explicit `-NodeDirectory` must match `.nvmrc`. Without it, the launcher
 keeps a compatible active Node. If Node is missing or incompatible, it looks
 for `node.exe` with the pinned major in Windows version metadata. It checks
-absolute drive paths in PATH order, then matching `vMAJOR.MINOR.PATCH`
-directories under `NVM_HOME` in descending version order. Git Bash must
+absolute drive paths in PATH order, then these configured locations in order,
+newest matching stable version first within each manager.
+
+1. nvm-windows under `%NVM_HOME%\vMAJOR.MINOR.PATCH`
+2. fnm under `%FNM_DIR%\node-versions\vMAJOR.MINOR.PATCH\installation`
+3. Volta under `%VOLTA_HOME%\tools\image\node\MAJOR.MINOR.PATCH`
+
+Discovery only reads installed files. It skips unset or relative manager
+roots and never runs a manager to switch or download Node. Git Bash must
 resolve the selected executable and confirm the major before preparation
 or verification starts. For other locations, pass `-NodeDirectory`.
 
