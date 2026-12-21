@@ -2340,8 +2340,12 @@ if (process.versions.electron) {
         await evaluate('document.querySelector(".workspace-alert button").click()');
         await waitFor('document.querySelector(".peon-health")?.textContent.includes("1 failed")');
         assert.equal(await evaluate('!!document.querySelector(".workspace-alert")'), false);
+        assert.equal(await evaluate('document.querySelector(".peon-health").open'), true);
         await evaluate('fixture.sessionList = fixture.sessionList.map(s => ({...s, peonDiagnostics:{schedulerState:"completed", lastSuccessfulInferenceAt:new Date().toISOString()}}))');
-        await waitFor('document.querySelector(".peon-health time")');
+        await waitFor('document.querySelector(".peon-health summary time")');
+        assert.equal(await evaluate('document.querySelector(".peon-health").open'), false);
+        await evaluate('document.querySelector(".peon-health summary").click()');
+        assert.equal(await evaluate('document.querySelector(".peon-health p time").getBoundingClientRect().height > 0'), true);
         await evaluate(`document.querySelector('[aria-label="Close settings"]').click()`);
         await waitFor('!document.querySelector(".settings-nav")');
         assert.equal(await evaluate('!!document.querySelector(".workspace-alert")'), false);

@@ -1,3 +1,4 @@
+import { RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { SessionInfo } from "../api";
 import type { PeonAppliedState } from "../providerTypes";
@@ -218,12 +219,13 @@ function renderPermissionLine({ view, busy, route, status, policy, loading, reco
   const blocked = recovery || view?.state !== "stored" || view.locallyDenied;
   const state = resolvePermissionLineState(busy, loading, blocked, status);
   return <div className="permission-line">
-    <span>{label && <strong>{label} · </strong>}{route && <>{route.provider} / {route.model}</>}</span>
-    <strong role="status" data-state={state}>{permissionLabels[state]}
-      {state === "authorized" && policy && <span className="permission-policy">
-        {policy === "verified" ? `Verified ${product} updates enabled` : `Current ${product} path only`}
-      </span>}
-    </strong>
+    {label ? <strong>{label}</strong> : <h4 id="peon-consent-review-heading">Peon</h4>}
+    <strong role="status" data-state={state}>{permissionLabels[state]}</strong>
+    {!label && <span className="permission-caption">Automatic observation</span>}
+    {route && <span className="permission-route">{route.provider} / <code>{route.model}</code></span>}
+    {state === "authorized" && policy && <span className="permission-policy">
+      {policy === "verified" ? `Verified ${product} updates enabled` : `Current ${product} path only`}
+    </span>}
   </div>;
 }
 
@@ -291,8 +293,7 @@ function renderPeonConsentFieldset({
   const currentRoute = preview ?? (appliedPeon?.provider
     ? { provider: appliedPeon.provider, model: appliedPeon.model ?? "Default model" }
     : null);
-  return <fieldset aria-labelledby="peon-consent-review-heading">
-    <legend id="peon-consent-review-heading">Peon · Automatic observation</legend>
+  return <fieldset className="permission-card" aria-labelledby="peon-consent-review-heading">
     {renderPermissionLine({ view, busy, route: currentRoute, status: preview?.authorization, policy: preview?.codexPolicy ?? preview?.claudePolicy, loading: previewBusy, recovery: settingsRecoveryRequired })}
     {renderPeonHealth(sessions)}
     {previewError && <p role="status">{previewError}</p>}
@@ -304,7 +305,7 @@ function renderPeonConsentFieldset({
       <button type="button" disabled={busy} onClick={onClearReview}>Cancel review</button>
     </> : <>
       {reviewError && <p role="alert">{reviewError}</p>}
-      <button type="button" disabled={!canStartPeonReview} onClick={() => onStartReview()}>{reviewBusy ? "Preparing Peon review…" : "Review Peon disclosure for approval"}</button>
+      <button className="permission-review" type="button" disabled={!canStartPeonReview} onClick={() => onStartReview()}>{reviewBusy ? "Preparing Peon review…" : preview?.authorization === "authorized" ? "Review disclosure" : "Review Peon disclosure for approval"}</button>
     </>}
   </fieldset>;
 }
@@ -346,8 +347,8 @@ function renderTaskmasterConsentFieldset({
   canStartTaskmasterReview, onApprove, onClearReview, onStartReview, onRetryPreview,
 }: TaskmasterConsentFieldsetProps) {
   const isBackgroundReview = tmReview?.purpose === "taskmaster_background";
-  return <fieldset aria-labelledby="taskmaster-consent-review-heading">
-    <legend id="taskmaster-consent-review-heading">Taskmaster</legend>
+  return <fieldset className="permission-card" aria-labelledby="taskmaster-consent-review-heading">
+    <h4 id="taskmaster-consent-review-heading">Taskmaster</h4>
     {tmReview ? <>
       <p className="settings-section-copy">Check the workspace and data below. Approving authorizes this single Taskmaster purpose for this workspace only until revoked or the route or settings change.</p>
       {renderTaskmasterDisclosureFacts(tmReview, tmReview.workspace)}
@@ -377,10 +378,10 @@ function renderTaskmasterConsentFieldset({
       {previous ? previousPermission("On request", previous.manual) :
         renderPermissionLine({ view, busy, route: tmPreview?.manual, status: tmPreview?.manualAuthorization, policy: tmPreview?.manualCodexPolicy ?? tmPreview?.manualClaudePolicy, loading: tmPreviewBusy, recovery: false, label: "On request" })}
       {tmReviewError && <p role="alert">{tmReviewError}</p>}
-      <button type="button" disabled={!canStartTaskmasterReview} onClick={() => onStartReview("taskmaster_manual")}>{tmReviewBusy ? "Preparing Taskmaster review…" : "Review Taskmaster explicit analysis"}</button>
+      <button className="permission-review" type="button" disabled={!canStartTaskmasterReview} onClick={() => onStartReview("taskmaster_manual")}>{tmReviewBusy ? "Preparing Taskmaster review…" : "Review Taskmaster explicit analysis"}</button>
       {previous ? previousPermission("Automatic", previous.background) : tmPreview && !tmPreview.background ? <p>Automatic analysis is off.</p> :
         renderPermissionLine({ view, busy, route: tmPreview?.background, status: tmPreview?.backgroundAuthorization, policy: tmPreview?.backgroundCodexPolicy ?? tmPreview?.backgroundClaudePolicy, loading: tmPreviewBusy, recovery: false, label: "Automatic" })}
-      <button type="button" disabled={!canStartTaskmasterReview || (!!tmPreview && !tmPreview.background)} onClick={() => onStartReview("taskmaster_background")}>{tmReviewBusy ? "Preparing Taskmaster review…" : "Review Taskmaster automatic analysis"}</button>
+      <button className="permission-review" type="button" disabled={!canStartTaskmasterReview || (!!tmPreview && !tmPreview.background)} onClick={() => onStartReview("taskmaster_background")}>{tmReviewBusy ? "Preparing Taskmaster review…" : "Review Taskmaster automatic analysis"}</button>
     </>}
   </fieldset>;
 }
@@ -588,13 +589,18 @@ export default function PrivacyAuthoritySettings({ taskmasterHistory, settingsRe
   const canStartTaskmasterReview = !busy && !tmReviewBusy && view?.state === "stored" && !view.locallyDenied;
 
   return <section aria-labelledby="privacy-authority-heading" className="settings-section provider-permissions">
-    <h3 id="privacy-authority-heading">Workspace permissions</h3>
+    <div className="permission-heading">
+      <h3 id="privacy-authority-heading">Workspace permissions</h3>
+      <button type="button" disabled={busy} onClick={() => void update()} title="Refresh stored authorizations">
+        <RefreshCw aria-hidden="true" size={15} />
+        <span className="sr-only">{busy ? "Loading stored authorizations…" : "Refresh stored authorizations"}</span>
+      </button>
+    </div>
     <p className="settings-section-copy">Live model dispatch requires a matching authorization for each use. Approval is separate from provider sign-in and takes effect immediately. An update can change the tool’s location even when its name stays the same.</p>
     {(preview || tmPreview) && <div className="permission-workspace">{preview?.workspace ?? tmPreview?.workspace}</div>}
     {renderAuthorityRecoveryBanner({ view, busy, onUpdate: (request) => void update(request) })}
     {error && <p role="alert">{error}</p>}
     {message && <p role="status">{message}</p>}
-    <button type="button" disabled={busy} onClick={() => void update()}>{busy ? "Loading stored authorizations…" : "Refresh stored authorizations"}</button>
 
     {renderPeonConsentFieldset({
       sessions,
