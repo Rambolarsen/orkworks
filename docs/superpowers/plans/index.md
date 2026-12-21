@@ -4,6 +4,8 @@ Dated implementation plans; consult authoritative specs and issues for current s
 
 ## Documents
 
+- [Drive the isolated Codex research qualification](2026-12-21-codex-research-runner.md) — Approved test driver for #610 with native execution gated.
+
 - [Qualify one Codex research round trip](2026-12-21-codex-research-round-trip.md) — Verified offline file-read controls and remaining trial gates for #610.
 
 - [Migrate live attention one harness at a time](2026-12-20-harness-attention.md) — Approved rollout and recovery for #3749.
