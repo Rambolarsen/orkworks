@@ -26,6 +26,7 @@ pub(crate) struct HarnessSessionReportRequest {
 }
 
 pub(crate) struct HarnessSessionReportCommand {
+    pub(crate) claude_jobs: Option<crate::runtime::prompt_authority::ClaudeJobs>,
     pub(crate) id: String,
     pub(crate) auth_token: Option<String>,
     pub(crate) req: HarnessSessionReportRequest,
@@ -50,12 +51,18 @@ pub(crate) async fn report_harness_session(
     command: HarnessSessionReportCommand,
 ) -> HarnessReportOutcome {
     let HarnessSessionReportCommand {
+        claude_jobs,
         id,
         auth_token,
         req,
         reported_cwd,
         observation_stamp,
     } = command;
+    if (req.source == "claude_jobs") != claude_jobs.is_some()
+        || (claude_jobs.is_some() && !cfg!(target_os = "macos"))
+    {
+        return HarnessReportOutcome::BadRequest;
+    }
     let observation_state = state.clone();
     let is_codex_hook = req.source == "codex_hook";
     let observation_requested = is_codex_hook
@@ -111,7 +118,7 @@ pub(crate) async fn report_harness_session(
     // A clear end is a comparison signal, never an identity registration.
     // Reject it on every other harness before any persistence path.
     let clear_end = req.source == "claude_clear_end";
-    if clear_end
+    if (clear_end || claude_jobs.is_some())
         && (prompt_harness != Some("claude-code")
             || req.session_start_event.is_some()
             || req.session_start_source.is_some()
@@ -122,7 +129,7 @@ pub(crate) async fn report_harness_session(
         return HarnessReportOutcome::BadRequest;
     }
     let valid_source = match prompt_harness {
-        Some("claude-code") => clear_end || req.source == "claude_hook",
+        Some("claude-code") => clear_end || claude_jobs.is_some() || req.source == "claude_hook",
         Some("copilot") => req.source == "copilot_hook",
         _ => !matches!(req.source.as_str(), "claude_hook" | "copilot_hook"),
     };
@@ -255,11 +262,12 @@ pub(crate) async fn report_harness_session(
                 (
                     handle.info.lifecycle.clone(),
                     handle.info.lifecycle_phase.clone(),
+                    handle.info.attention.as_deref() == Some("idle"),
                 )
             });
         match live_phase
             .as_ref()
-            .map(|(lifecycle, phase)| (lifecycle.as_str(), phase.as_str()))
+            .map(|(lifecycle, phase, _)| (lifecycle.as_str(), phase.as_str()))
         {
             Some(("alive", "active")) => {}
             // No identity or attention mutation before runtime activation.
@@ -268,6 +276,19 @@ pub(crate) async fn report_harness_session(
                 return HarnessReportOutcome::ServiceUnavailable;
             }
             _ => return HarnessReportOutcome::BadRequest,
+        }
+        if let Some(event) = claude_jobs {
+            let Some(active) = crate::runtime::prompt_authority::registry().observe_claude_jobs(
+                &id,
+                generation.expect("authorized generation exists"),
+                &native_session_id,
+                event,
+            ) else {
+                return HarnessReportOutcome::BadRequest;
+            };
+            let idle_conflict = active && live_phase.is_some_and(|(_, _, idle)| idle);
+            tracing::debug!(active, idle_conflict, "observed Claude delegated work");
+            return HarnessReportOutcome::Accepted;
         }
         if clear_end {
             let declared = SessionApplication::new(state.clone())
@@ -454,6 +475,7 @@ pub(crate) async fn report_harness_session_from_local_relay(
             auth_token: Some(report_token.to_owned()),
             req: report,
             reported_cwd: None,
+            claude_jobs: None,
             observation_stamp: observation,
         },
     )

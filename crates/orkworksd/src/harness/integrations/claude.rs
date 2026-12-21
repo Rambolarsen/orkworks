@@ -15,12 +15,20 @@ const fn clear_asset(platform: ReporterPlatform) -> &'static str {
     }
 }
 
+const JOBS: &str = "report-claude-jobs.py";
+const CLEAR_ASSETS: &[&str] = &[clear_asset(ReporterPlatform::current())];
+const CURRENT_ASSETS: &[&str] = if cfg!(target_os = "macos") {
+    &[clear_asset(ReporterPlatform::current()), JOBS]
+} else {
+    CLEAR_ASSETS
+};
+
 const MARKER: &str = "orkworks:harness-integration:v2:claude-code";
 
 pub(crate) const HANDLER: JsonHookHandler = JsonHookHandler::new(
     ToolHookContract {
         harness_id: "claude-code",
-        additional_reporter_assets: &[clear_asset(ReporterPlatform::current())],
+        additional_reporter_assets: CURRENT_ASSETS,
         tool_name: "Claude Code",
         relative_path: ".claude/settings.local.json",
         ownership_marker: MARKER,
@@ -38,13 +46,27 @@ pub(crate) const HANDLER: JsonHookHandler = JsonHookHandler::new(
     merge,
     remove,
     |resolver| {
-        resolver.reconcile(clear_asset(ReporterPlatform::current()))?;
+        for asset in CURRENT_ASSETS {
+            resolver.reconcile(asset)?;
+        }
         reconcile_current(resolver)
     },
 );
 
 // Only for propagation from a parent which passes the complete previous
 // ownership and asset checks. Explicit setup always uses HANDLER.
+pub(super) static PRE_JOBS_HANDLER: JsonHookHandler = JsonHookHandler {
+    contract: ToolHookContract {
+        additional_reporter_assets: CLEAR_ASSETS,
+        ..HANDLER.contract
+    },
+    reconcile: |resolver| {
+        resolver.reconcile(clear_asset(ReporterPlatform::current()))?;
+        reconcile_current(resolver)
+    },
+    ..HANDLER
+};
+
 pub(super) static PRE_CLEAR_HANDLER: JsonHookHandler = JsonHookHandler {
     contract: ToolHookContract {
         additional_reporter_assets: &[],
@@ -70,6 +92,9 @@ enum AsyncSpec {
 enum EventProfile {
     SessionStart,
     SessionEnd,
+    SubagentStart,
+    SubagentStop,
+    Stop,
     Notification,
     UserPromptSubmit,
     // Retained only to identify and remove owned legacy registration.
@@ -82,6 +107,9 @@ impl EventProfile {
         match self {
             Self::SessionStart => "SessionStart",
             Self::SessionEnd => "SessionEnd",
+            Self::SubagentStart => "SubagentStart",
+            Self::SubagentStop => "SubagentStop",
+            Self::Stop => "Stop",
             Self::Notification => "Notification",
             Self::UserPromptSubmit => "UserPromptSubmit",
             Self::PreToolUse => "PreToolUse",
@@ -92,6 +120,7 @@ impl EventProfile {
     fn matcher(self) -> &'static str {
         match self {
             Self::SessionEnd => "clear",
+            Self::SubagentStart | Self::SubagentStop | Self::Stop => "*",
             Self::SessionStart | Self::Notification | Self::UserPromptSubmit | Self::PreToolUse => {
                 "*"
             }
@@ -105,6 +134,14 @@ impl EventProfile {
 
     fn invocation(self, platform: ReporterPlatform, reporter: &Path) -> ReporterInvocation {
         match self {
+            Self::SubagentStart | Self::SubagentStop | Self::Stop => {
+                event_reporter_invocation_for_platform(
+                    platform,
+                    &reporter.with_file_name(JOBS),
+                    MARKER,
+                    self.event_name(),
+                )
+            }
             Self::SessionEnd => event_reporter_invocation_for_platform(
                 platform,
                 &reporter.with_file_name(clear_asset(platform)),
@@ -125,41 +162,42 @@ impl EventProfile {
         match self {
             Self::SessionStart | Self::Notification => AsyncSpec::Any,
             Self::PreToolUse => AsyncSpec::Any,
-            Self::SessionEnd | Self::PostToolUse | Self::UserPromptSubmit => {
-                AsyncSpec::SyncMandatory
-            }
+            Self::SubagentStart
+            | Self::SubagentStop
+            | Self::Stop
+            | Self::SessionEnd
+            | Self::PostToolUse
+            | Self::UserPromptSubmit => AsyncSpec::SyncMandatory,
         }
     }
 }
 
-const LEGACY_EVENTS: [EventProfile; 1] = [EventProfile::PreToolUse];
-
-const EVENTS: [EventProfile; 5] = [
+// Older complete bundles are exact prefixes. The remaining events
+// must have no owned entries for an older bundle to be inherited.
+const ALL_EVENTS: [EventProfile; 9] = [
     EventProfile::SessionStart,
     EventProfile::Notification,
     EventProfile::UserPromptSubmit,
     EventProfile::PostToolUse,
     EventProfile::SessionEnd,
+    EventProfile::SubagentStart,
+    EventProfile::SubagentStop,
+    EventProfile::Stop,
+    EventProfile::PreToolUse,
 ];
 
-fn events(include_clear: bool) -> &'static [EventProfile] {
-    if include_clear {
-        &EVENTS
+fn bundle(assets: &[&str]) -> (&'static [EventProfile], &'static [EventProfile]) {
+    let count = if assets.contains(&JOBS) {
+        8
+    } else if assets.contains(&clear_asset(ReporterPlatform::current())) {
+        5
     } else {
-        &[
-            EventProfile::SessionStart,
-            EventProfile::Notification,
-            EventProfile::UserPromptSubmit,
-            EventProfile::PostToolUse,
-        ]
-    }
+        4
+    };
+    ALL_EVENTS.split_at(count)
 }
 
-/// Builds the reporter invocation shape for the path-only PostToolUse hook:
-/// `--marker <MARKER> --report-plan-path` (POSIX) / `-Marker <MARKER>
-/// -ReportPlanPath` (PowerShell). The shared reporter script then forwards
-/// the hook payload's `tool_input.file_path` to `/sessions/:id/plan-path`
-/// and skips both the generic attention POST and the harness-session POST.
+/// The path-only PostToolUse reporter skips attention and identity reports.
 fn plan_path_invocation_for_platform(
     platform: ReporterPlatform,
     reporter: &Path,
@@ -221,15 +259,6 @@ fn has_external_status_line(workspace_root: &Path, user_home: Option<&Path>) -> 
 }
 
 const TOOL_LABEL: &str = "Claude";
-
-const ALL_EVENTS: [EventProfile; 6] = [
-    EventProfile::SessionStart,
-    EventProfile::SessionEnd,
-    EventProfile::Notification,
-    EventProfile::UserPromptSubmit,
-    EventProfile::PostToolUse,
-    EventProfile::PreToolUse,
-];
 
 fn extract_marker(hook: &Value) -> Option<&str> {
     hook.get("args").and_then(Value::as_array).and_then(|args| {
@@ -318,9 +347,7 @@ pub(super) fn probe_for_workspace(
         document,
         reporter,
         allow_status_line,
-        contract
-            .additional_reporter_assets
-            .contains(&clear_asset(ReporterPlatform::current())),
+        contract.additional_reporter_assets,
     )
 }
 
@@ -329,20 +356,20 @@ fn probe_with_status_line(
     reporter: &Path,
     allow_status_line: bool,
 ) -> Result<FragmentState, IntegrationError> {
-    probe_bundle(document, reporter, allow_status_line, true)
+    probe_bundle(document, reporter, allow_status_line, CURRENT_ASSETS)
 }
 
 fn probe_bundle(
     document: &Map<String, Value>,
     reporter: &Path,
     allow_status_line: bool,
-    include_clear: bool,
+    assets: &[&str],
 ) -> Result<FragmentState, IntegrationError> {
     let platform = ReporterPlatform::current();
     let hooks_state = hooks_map::probe_event_bundle(
         document,
         TOOL_LABEL,
-        events(include_clear),
+        bundle(assets).0,
         |profile| profile.event_name(),
         |profile, group| {
             let invocation = profile.invocation(platform, reporter);
@@ -353,11 +380,7 @@ fn probe_bundle(
                 profile.async_spec(),
             )
         },
-        if include_clear {
-            &LEGACY_EVENTS
-        } else {
-            &[EventProfile::PreToolUse, EventProfile::SessionEnd]
-        },
+        bundle(assets).1,
         |_profile, group| marker_state(group, None, None, AsyncSpec::Any),
     )?;
     match hooks_state {
@@ -413,9 +436,7 @@ pub(super) fn merge_for_workspace(
         document,
         reporter,
         allow_status_line,
-        contract
-            .additional_reporter_assets
-            .contains(&clear_asset(ReporterPlatform::current())),
+        contract.additional_reporter_assets,
     )
 }
 
@@ -424,14 +445,14 @@ fn merge_with_status_line(
     reporter: &Path,
     allow_status_line: bool,
 ) -> Result<(), IntegrationError> {
-    merge_bundle(document, reporter, allow_status_line, true)
+    merge_bundle(document, reporter, allow_status_line, CURRENT_ASSETS)
 }
 
 fn merge_bundle(
     document: &mut Map<String, Value>,
     reporter: &Path,
     allow_status_line: bool,
-    include_clear: bool,
+    assets: &[&str],
 ) -> Result<(), IntegrationError> {
     if remove(document)? == FragmentState::Ambiguous {
         return Err(IntegrationError::OwnershipAmbiguous);
@@ -440,7 +461,7 @@ fn merge_bundle(
     hooks_map::append_event_entries(
         document,
         TOOL_LABEL,
-        events(include_clear).iter().copied().map(|profile| {
+        bundle(assets).0.iter().copied().map(|profile| {
             let invocation = profile.invocation(platform, reporter);
             let hook = json!({
                 "type": "command",
@@ -493,6 +514,30 @@ mod tests {
         IntegrationContext, IntegrationRegistration, ReporterAssetResolver,
     };
     use crate::harness::integrations::handler;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn claude_job_hooks_are_selective_synchronous_and_reversible() {
+        let reporter = Path::new("/tmp/report-harness-event.sh");
+        let mut doc = Map::new();
+        let foreign = json!({"matcher":"*","hooks":[{"type":"command","command":"other"}]});
+        doc.insert("hooks".into(), json!({"Stop":[foreign.clone()]}));
+        merge(&mut doc, reporter).unwrap();
+        merge(&mut doc, reporter).unwrap();
+        for name in ["SubagentStart", "SubagentStop", "Stop"] {
+            let entries = doc["hooks"][name].as_array().unwrap();
+            assert_eq!(entries.len(), if name == "Stop" { 2 } else { 1 });
+            let owned = &entries.last().unwrap()["hooks"][0];
+            assert_eq!(owned["command"], "/tmp/report-claude-jobs.py");
+            assert_eq!(owned["args"], json!(["--marker", MARKER, "--event", name]));
+            assert!(owned.get("async").is_none());
+        }
+        doc["hooks"]["SubagentStart"][0]["hooks"][0]["async"] = json!(true);
+        assert_eq!(probe(&doc, reporter).unwrap(), FragmentState::Drifted);
+        remove(&mut doc).unwrap();
+        assert_eq!(doc["hooks"]["Stop"], json!([foreign]));
+        assert_eq!(probe(&doc, reporter).unwrap(), FragmentState::Absent);
+    }
 
     #[test]
     fn claude_clear_end_reconcile_is_selective_synchronous_and_reversible() {
@@ -567,7 +612,15 @@ mod tests {
             1
         );
         assert!(document["hooks"].get("PreToolUse").is_none());
-        assert!(document["hooks"].get("Stop").is_none());
+        if cfg!(target_os = "macos") {
+            // Stop can compare task presence but must never invoke the
+            // shared attention reporter or send a terminal status.
+            let stop = &document["hooks"]["Stop"][0]["hooks"][0];
+            assert_eq!(stop["command"], "/fixture/report-claude-jobs.py");
+            assert_eq!(stop["args"], json!(["--marker", MARKER, "--event", "Stop"]));
+        } else {
+            assert!(document["hooks"].get("Stop").is_none());
+        }
         assert_ne!(
             document["hooks"]["UserPromptSubmit"][0]["hooks"][0]["async"],
             json!(true)
@@ -639,8 +692,7 @@ mod tests {
         );
     }
 
-    /// probe() reports Installed only when all five owned events (SessionStart, SessionEnd,
-    /// Notification, UserPromptSubmit, PostToolUse) match the exact installed shape.
+    /// probe() reports Installed only when all platform-specific owned events match the exact installed shape.
     /// A missing event is Drifted — install must converge it.
     #[test]
     fn probe_marks_a_missing_post_tool_use_hook_as_drifted() {
@@ -741,6 +793,32 @@ mod tests {
         // Older installations lack the optional comparison hook and its asset.
         let claude = handler(&IntegrationBinding::Claude);
         let mut legacy = persisted.clone();
+        if cfg!(target_os = "macos") {
+            for event in ["SubagentStart", "SubagentStop", "Stop"] {
+                let group = legacy["hooks"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove(event)
+                    .unwrap();
+                assert!(group[0]["hooks"][0]["command"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with(JOBS));
+            }
+            let jobs = reporter.stable_path(JOBS).unwrap();
+            std::fs::remove_file(&jobs).unwrap();
+            std::fs::write(&target, serde_json::to_vec(&legacy).unwrap()).unwrap();
+            assert!(claude.prompt_attention_ready(&ctx));
+            assert_eq!(
+                claude.status(&ctx).unwrap().registration,
+                IntegrationRegistration::Drifted
+            );
+            assert_eq!(
+                claude.install(&ctx).unwrap().registration,
+                IntegrationRegistration::Installed
+            );
+            assert!(jobs.is_file());
+        }
         legacy["hooks"]
             .as_object_mut()
             .unwrap()

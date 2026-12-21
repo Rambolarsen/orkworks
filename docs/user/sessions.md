@@ -559,6 +559,12 @@ whether the checks matched at debug level. This check leaves the session status 
 resume target unchanged. An older integration may show that it needs an
 update while its existing notification hook continues to work.
 
+In current macOS source builds, installing or updating the Claude
+integration adds a local check for delegated work. OrkWorks compares
+subagent events and background task activity with the displayed status.
+Only the comparison flags go to debug logs. The check leaves status and
+automatic cleanup unchanged. Published installers may have earlier behavior.
+
 When a coding tool hits its provider's usage limit, its session row shows
 **Capped**, and the detail panel adds any reset hint the tool printed. In current
 source builds, the **New session** coding-tool selector also shows that hint

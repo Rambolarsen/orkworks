@@ -31,7 +31,7 @@ struct Task {
     status: String,
 }
 
-const MAX_JOBS: usize = 256;
+use super::claude_membership::{Membership, MAX_JOBS};
 
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
@@ -63,9 +63,7 @@ fn busy(tasks: Option<Vec<Task>>) -> Option<bool> {
 
 pub(super) struct Jobs {
     session: String,
-    agents: HashSet<String>,
-    finished: HashSet<String>,
-    tasks: Option<bool>,
+    membership: Membership,
     parent_stopped: bool,
     sequence: u64,
     lost: bool,
@@ -77,7 +75,7 @@ pub(super) struct Jobs {
 impl std::fmt::Debug for Jobs {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Jobs")
-            .field("active_agents", &self.agents.len())
+            .field("active", &self.membership.active())
             .finish_non_exhaustive()
     }
 }
@@ -86,9 +84,7 @@ impl Jobs {
     pub(super) fn new(session: &str) -> Self {
         Self {
             session: session.into(),
-            agents: HashSet::new(),
-            finished: HashSet::new(),
-            tasks: None,
+            membership: Membership::default(),
             parent_stopped: false,
             sequence: 0,
             lost: false,
@@ -139,23 +135,18 @@ impl Jobs {
                     return false;
                 }
                 // A repeated completion cannot replace a newer parent snapshot.
-                if event.hook_event_name == "SubagentStop" && self.finished.contains(&id) {
+                if event.hook_event_name == "SubagentStop" && self.membership.finished(&id) {
                     return true;
                 }
                 self.parent_stopped = false;
                 if event.hook_event_name == "SubagentStart" {
                     // Reuse after completion is ambiguous without an execution ID.
-                    if self.finished.contains(&id)
-                        || (self.agents.len() + self.finished.len() >= MAX_JOBS
-                            && !self.agents.contains(&id))
-                    {
+                    if !self.membership.start(id) {
                         self.lost = true;
                         return false;
                     }
-                    self.agents.insert(id);
-                } else if event.stop_hook_active == Some(false) && self.agents.remove(&id) {
-                    self.finished.insert(id);
-                    self.tasks = busy(event.background_tasks);
+                } else if event.stop_hook_active == Some(false) {
+                    self.membership.stop(id, busy(event.background_tasks));
                 }
             }
             "Stop"
@@ -163,7 +154,7 @@ impl Jobs {
                     && event.agent_type.is_none()
                     && event.stop_hook_active == Some(false) =>
             {
-                self.tasks = busy(event.background_tasks);
+                self.membership.tasks = busy(event.background_tasks);
                 self.parent_stopped = true;
             }
             _ => self.parent_stopped = false,
@@ -178,8 +169,10 @@ impl Jobs {
         match foreground {
             Some(NeedsYou) => Some(NeedsYou),
             Some(Working) => Some(Working),
-            _ if !self.agents.is_empty() || self.tasks == Some(true) => Some(Working),
-            Some(Idle) if !self.lost && self.parent_stopped && self.tasks == Some(false) => {
+            _ if self.membership.active() => Some(Working),
+            Some(Idle)
+                if !self.lost && self.parent_stopped && self.membership.tasks == Some(false) =>
+            {
                 Some(Idle)
             }
             _ => None,

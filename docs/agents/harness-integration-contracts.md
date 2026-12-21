@@ -51,8 +51,28 @@ authority is qualified. Existing hook activation rules above still apply.
 The [parent and delegated work replay](../validation/claude-interactive-inventory.md#parent-and-delegated-work)
 checks the documented SubagentStart and SubagentStop identities and
 parent task snapshots from Stop and SubagentStop. The example accepts
-synthetic evidence only. No additional hooks are installed. The installed
-build has no qualified ordering, final stop or job completeness guarantee.
+synthetic evidence only. Under [ADR 0157](../adr/0157-claude-job-comparison.md)
+explicit integration setup on macOS also installs three synchronous hooks
+with a separate sidecar-bundled Python 3 reporter. The installed build has
+no qualified ordering, final stop or job completeness guarantee.
+
+The reporter checks its configured event against the payload, limits input
+to 256 KiB, rejects duplicate JSON keys and omits nested Stop callbacks,
+blank agent types and stop callbacks marked as continuing. It hashes the
+child ID. It recognizes up to 256 distinct running shell and subagent tasks
+and reduces the list to busy, empty or unknown. It sends no command,
+description, message, transcript, directory or task ID. Delivery is one
+loopback request with a one-second socket timeout.
+
+The `claude_jobs` source requires a matching `claudeJobs` observation.
+Only the active authenticated launch and previously bound native ID can
+contribute. The sidecar retains at most 256 active and completed child
+digests per launch, separately from the parent task snapshot. Reservation
+of a typed reset discards this evidence even on cancellation. Revocation
+and replacement also discard it. HTTP 202 acknowledges comparison only.
+Debug fields `active` and `idle_conflict` describe positive delegated
+evidence and whether it conflicts with displayed Idle. False cannot prove
+readiness. No CLI probe, attention change or identity registration follows.
 
 ### Claude clear comparison
 
@@ -61,8 +81,8 @@ installation or reconciliation adds one synchronous `SessionEnd` entry with
 matcher `clear`. A dedicated sidecar-bundled reporter leaves the shared
 notification reporter unchanged. The previous bundle can show drift until
 reconciled while its current notification hook remains eligible at launch.
-New managed worktrees inherit the complete previous bundle without the
-comparison hook until explicit parent setup. Other drift stays ineligible.
+New managed worktrees inherit the exact complete parent bundle, including
+older configurations without job hooks or without both comparisons. Other drift stays ineligible.
 Uninstall removes owned entries and leaves unrelated hooks alone. No
 settings file is changed by checking status. Verify the managed hook with
 the [Claude diagnostics](claude-hook-troubleshooting.md).

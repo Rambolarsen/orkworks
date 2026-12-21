@@ -234,3 +234,4 @@ See [ADR 0001](./0001-record-architecture-decisions.md) for the rationale.
 - [Verify Claude conversation changes after clear](0154-claude-clear.md) — Accepted native clear evidence for #3766, pending qualification.
 - [Separate packaged Git inspection from the sidecar](0155-git-scanner.md) — Accepted macOS helper qualification boundary for #2173.
 - [Validate the suspended Git scanner before resuming it](0156-scanner-identity.md) — Accepted qualification-only process identity check for #2173.
+- [Compare Claude delegated work through authenticated hooks](0157-claude-job-comparison.md) — Comparison only for #3856.
