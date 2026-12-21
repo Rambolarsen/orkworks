@@ -50,6 +50,29 @@ PID/status/signal and progress markers for startup, renderer operations and
 shutdown. A marker records the start of an operation; combine it with the
 process outcome when diagnosing a timeout. The existing deadlines still apply.
 
+## Rendered Usage panel
+
+From the repository root in Bash or Git Bash, give the Settings scenario its own
+artifact directory so repeated runs keep separate evidence.
+
+```bash
+ORKWORKS_REPLAY_ARTIFACT_DIR="$(mktemp -d)" pnpm --dir apps/desktop exec node --experimental-strip-types --test --test-name-pattern='fixed shell: app-settings-keyboard$' tests/applicationShell.test.mjs
+```
+
+The hidden Electron window opens Settings > Coding tools and activates Refresh
+with Space. The test checks a synthetic Codex five-hour window at 75% remaining,
+its reset and last-checked times, and an unavailable GitHub Copilot row. A
+second refresh checks that the previous Codex allowance disappears.
+
+Look in the printed directory for `settings-usage.png`, `settings-usage.json`
+and `subprocess.log`. An assertion failure also attempts a `failure` PNG/JSON
+pair. Startup failures or timeouts may leave only the log. Without the variable
+the same assertions run without saving snapshots.
+
+This exercises the renderer without locating desktop windows or querying live
+accounts. It does not verify native focus, packaged builds or provider access.
+Linux without a display uses the runner's Xvfb path.
+
 ## Rendered historical replay fixture
 
 From the repository root, run the existing Electron runner's replay scenario:
