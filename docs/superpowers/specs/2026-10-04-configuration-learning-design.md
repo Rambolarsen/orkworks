@@ -631,6 +631,9 @@ into one score.
 
 ## Outcome association and sparse evidence
 
+The [conservative preference proposal](#proposed-conservative-preference-rule)
+compares an alternative with the original ordering rule below. Both await review.
+
 Only the current result revision with a current, validated, non-invalidated
 evaluation can contribute an outcome. One assignment contributes one resolved
 outcome after applying #744's evaluator-disagreement rules. `Meets
@@ -1303,6 +1306,128 @@ stated assumptions. Real outcomes may be correlated within runs.
   distinguish the correction index retained for up to 180 days from the raw
   evidence retained for at most 30 days. Once the required usage source is
   gone, count usage as unknown even if a correction row survives.
+
+## Proposed conservative preference rule
+
+[Design #3828](https://github.com/Rambolarsen/orkworks/issues/3828) follows
+the [scoring review](#scoring-and-history-review-for-738). **Pending owner
+decision.** Keep weak differences visible as counts. Let history break a
+task-fit tie only when the same optional choice clears all checks below.
+If these checks are too restrictive for the available history, show counts
+and retain the ordinary order until the owner reviews further evidence.
+
+This proposal would replace the unique-lead decision in [outcome
+association](#outcome-association-and-sparse-evidence) and [future
+choices](#explainable-future-configuration-choices), including their
+examples and verification cases. Under this proposal the earlier
+`2/3` versus `1/3` example stays neutral. No rule is activated by this review.
+
+### Decision procedure
+
+1. **Fix the comparisons before looking at success counts.** Apply the
+   existing eligibility, current-evidence and [exact cohort](#repository-identity-and-comparison-cohorts)
+   rules. One assignment contributes one resolved Meets or Needs rework
+   outcome. Keep Unassessed and excluded counts visible. Compare absence
+   with exact snapshots of one optional skill, holding every other input
+   fixed. Never override mandatory skills, user choices, permissions,
+   capability limits or a better task fit.
+2. **Require support.** Keep the existing comparison set of arms with at
+   least three eligible assignments across two runs. Require absence and at
+   least one present arm. For ordering, every arm in this set must reach
+   five assignments across three runs. A 3/3 challenger therefore pauses
+   ordering. Arms below the original support floor remain descriptive and
+   cannot be promoted or displaced by history. If the ordinary choice is
+   outside the comparison, leave it alone.
+3. **Require a durable lead.** Compare exact fractions of Meets outcomes.
+   One arm must lead every rival by at least 25 percentage points. Remove
+   each represented run in turn from all arms together, always starting
+   from the full data. The same leader must still clear that margin against
+   every original rival, and each arm must retain at least three assignments
+   across two runs. Losing support blocks the preference. Never drop a
+   rival to rescue a comparison.
+4. **Check how surprising the counts are.** On the full data only, compare
+   the leader with each rival using the two-sided exact calculation below.
+   Each comparison must pass. A tie, a failed check or an unavailable
+   calculation leaves the ordinary order unchanged. Never try the next
+   best arm after a failure.
+
+Five assignments and three runs leave room to remove one run and still
+check the earlier support floor. The quarter-point margin asks for at least
+one extra Meets outcome per four comparable assignments in the observed
+rates. Both are proposed policy choices. The margin guards against tiny
+leads in large groups, while removing a run checks dependence on one batch.
+
+### Exact comparison and explanation
+
+For every comparison set passing step 2 in the same planning decision,
+count all unordered pairs before choosing leaders. Sum these counts as
+`M` (three arms contribute three pairs). Count even pairs whose observed
+gap will fail. If no pairs qualify, stay neutral. This avoids granting a
+fresh allowance for each version tried.
+
+For groups of sizes `n` and `m` with `a` and `b` Meets outcomes, fix
+`s = a + b`. For each feasible count `x` from `max(0, s − m)` to
+`min(n, s)`, the number of allocations is
+`w(x) = choose(n, x) × choose(m, s − x)`. Sum the weights no greater than
+`w(a)`, including equality, to obtain `T`. Pass when
+`20 × M × T ≤ choose(n + m, s)`. This is Fisher's two-sided exact test with
+a Bonferroni cutoff of `0.05 / M`. Use exact integer comparisons, including
+for the margin. Display rounding never decides a boundary.
+
+The calculation screens for chance differences under an exchangeable
+outcome model. Assignments can share run conditions, differ in difficulty
+or reflect earlier selection. Repeated planning decisions also reuse
+history. The cutoff supplies no real-world error guarantee or causal claim.
+
+Explain the first failed check or the winning comparisons with raw counts,
+run support, smallest lead after removing a run, pair count and cutoff.
+Keep the [summary limits and invalidation rules](#versioned-history-and-correction-invalidation).
+If the full decision cannot be represented or checked, use no learned
+ordering. A changed source requires recomputing the entire decision,
+including `M`, before approval. A different skill choice requires its own
+matching comparison with all other inputs fixed. Never combine independent
+wins into an untested configuration. Preserve the existing explicit approval,
+usage, recurrence, dismissal and retention rules. Adoption requires a new
+derivation version and separate implementation review.
+
+### Worked checks
+
+- With one pair and one assignment per distinct run, `5/5` versus `1/5`
+  clears the margin even after removing a run. The exact fraction is
+  `1/21`, which passes for `M = 1` but fails for `M = 3`. The same rule
+  applies if absence leads. A preference for absence never implies non-use.
+- `4/5` versus `1/5` survives the margin check but stays neutral because
+  `13/63` exceeds `0.05`. If three of the five successes in the first
+  example came from one run, removing it leaves two assignments and also
+  forces neutrality.
+- With counts `5/5`, `1/5` and `5/5`, two leaders tie. Never resolve that
+  tie using event frequency, cost, reviewer ratings or iteration order.
+
+### Sensitivity and cost of abstaining
+
+Each row assumes one absent and one present arm, a different run for every
+assignment and independent binary outcomes. The equal case counts either
+winner at equal 50% success chances. The unequal case counts only ordering
+the 80% arm ahead of the 40% arm. Values are percentages of all possible
+samples weighted by their probabilities.
+
+| Assignments per arm | Decision rule | Equal chances, either wins | Unequal chances, stronger wins |
+| --- | --- | ---: | ---: |
+| 5 | Any unique lead | 75.39% | 85.58% |
+| 5 | Support and durable lead only | 34.38% | 65.17% |
+| 5 | All checks | 2.15% | 14.23% |
+| 10 | All checks | 1.28% | 25.27% |
+| 20 | All checks | 2.04% | 65.02% |
+
+To reproduce, enumerate both success counts from zero through the group
+size. Weight each pair by the product of its two binomial probabilities.
+For a possible winner, test removal of one winner success and one rival
+failure separately. These are the worst single-run removals in this model.
+At five per arm with equal chances, 22 of 1,024 equally likely sequences
+pass all checks. Descriptive-only history would choose neither arm in every
+row. The proposed rule deliberately misses most genuine advantages at the
+smallest sample size. It favors keeping the ordinary choice over acting
+on a fragile lead.
 
 ## Review and scoped execution handoff
 
