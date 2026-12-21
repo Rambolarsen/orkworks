@@ -3611,6 +3611,7 @@ fn wrap_test_pty_writer(
 }
 
 struct SpawnedPtyChild {
+    claude_owner: Option<super::claude_process::Owner>,
     master: Box<dyn portable_pty::MasterPty + Send>,
     child: Box<dyn portable_pty::Child + Send + Sync>,
     reader: Box<dyn Read + Send>,
@@ -3713,6 +3714,19 @@ async fn spawn_pty_child_and_io(
             return Err(error);
         }
     };
+    // Capture while the spawn still owns the unreaped child. A missing
+    // process sample never affects launch or notification readiness.
+    let claude_owner = built
+        .prompt_generation
+        .as_ref()
+        .filter(|(harness, _)| harness == "claude-code")
+        .and_then(|(_, generation)| {
+            super::prompt_authority::registry().attach_claude_root(
+                &guard.id,
+                generation,
+                child.as_ref(),
+            )
+        });
     // Publish running only after fallible terminal setup, before any output
     // reader/driver task can classify the first bytes. Pending creation may now
     // treat running as the successful startup boundary.
@@ -3725,6 +3739,7 @@ async fn spawn_pty_child_and_io(
         ));
     }
     Ok(SpawnedPtyChild {
+        claude_owner,
         master: pair.master,
         child,
         reader,
@@ -3862,6 +3877,7 @@ fn spawn_pty_reader_task(
 }
 
 fn spawn_child_exit_waiter(
+    claude_owner: Option<super::claude_process::Owner>,
     waiter: Option<waiter::Waiter>,
     mut child: Box<dyn portable_pty::Child + Send + Sync>,
     #[cfg(all(test, unix))] child_exit_signal: Option<Arc<AtomicBool>>,
@@ -3877,6 +3893,7 @@ fn spawn_child_exit_waiter(
                 child.wait().map_err(|e| e.to_string())
             },
             |result| {
+                drop(claude_owner);
                 let _ = child_exit_tx.send(result);
             },
         );
@@ -5066,6 +5083,7 @@ async fn run_session_runtime(
     );
     let report_guard = waiter::DriverGuard(startup.waiter.as_ref().map(waiter::Waiter::revoker));
     let child_exit_rx = spawn_child_exit_waiter(
+        spawned.claude_owner,
         startup.waiter,
         spawned.child,
         #[cfg(all(test, unix))]
@@ -5173,6 +5191,96 @@ mod tests {
     use std::sync::atomic::AtomicU16;
     use std::sync::{Arc, Mutex, RwLock};
     use std::time::Duration;
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn claude_root_comparison_tracks_waiter_without_reaping() {
+        use crate::runtime::prompt_authority::{BindResult, PromptAuthorityRegistry};
+        use std::time::Instant;
+        let pair = portable_pty::native_pty_system()
+            .openpty(portable_pty::PtySize::default())
+            .unwrap();
+        let mut command = portable_pty::CommandBuilder::new("/bin/sh");
+        command.env_clear();
+        command.args(["-c", r#"/bin/stty raw -echo && printf R && IFS= read -r line && [ "$line" = finish ] && exit 37"#]);
+        let child = pair.slave.spawn_command(command).unwrap();
+        drop(pair.slave);
+        // Wait until the slave has finished configuring the terminal.
+        let mut output = pair.master.try_clone_reader().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            assert!(Instant::now() < deadline, "PTY did not become ready");
+            match poll_pty_fd(pair.master.as_raw_fd(), "clear-fixture") {
+                PtyPollStatus::Ready => break,
+                PtyPollStatus::Continue => continue,
+                PtyPollStatus::Break => panic!("PTY closed before readiness"),
+            }
+        }
+        let mut ready = [0];
+        output.read_exact(&mut ready).unwrap();
+        assert_eq!(ready, *b"R");
+        let mut input = pair.master.take_writer().unwrap();
+        let registry = PromptAuthorityRegistry::default();
+        registry.issue_with_native_id("s", "claude-code", "gen", Some("old"));
+        let owner = registry
+            .attach_claude_root("s", "gen", child.as_ref())
+            .unwrap();
+        assert!(registry
+            .attach_claude_root("s", "gen", child.as_ref())
+            .is_none());
+        let mut exit = spawn_child_exit_waiter(Some(owner), None, child, None);
+        let sample = || registry.sample_claude_root("s", "gen");
+        let end = || {
+            registry.observe_claude_clear_end(
+                "s",
+                "gen",
+                "old",
+                std::time::Instant::now(),
+                sample(),
+            )
+        };
+        let start = |root| registry.observe_claude_clear_start("s", "gen", "new", root);
+        assert!(sample().is_some());
+        assert!(registry.sample_claude_root("s", "wrong").is_none());
+        let early = sample();
+        assert!(end());
+        assert_eq!(start(early), Some(false));
+        assert!(end());
+        assert_eq!(
+            registry.observe_claude_clear_start("s", "gen", "old", sample()),
+            None
+        );
+        assert_eq!(start(sample()), Some(true));
+        assert_eq!(start(sample()), None);
+        assert!(end());
+        assert_eq!(start(None), Some(false));
+        let mut wrong_epoch = sample().unwrap();
+        wrong_epoch.epoch += 1;
+        assert!(registry.observe_claude_clear_end(
+            "s",
+            "gen",
+            "old",
+            std::time::Instant::now(),
+            Some(wrong_epoch)
+        ));
+        assert_eq!(start(sample()), Some(false));
+        assert!(end());
+        let stale = sample();
+        input.write_all(b"finish\n").unwrap();
+        let status = tokio::time::timeout(std::time::Duration::from_secs(5), exit.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(status.exit_code(), 37);
+        assert!(sample().is_none());
+        assert_eq!(start(stale), Some(false));
+        assert_eq!(
+            registry.register_native_id("s", "claude-code", "gen", "new", true, None),
+            BindResult::Rejected
+        );
+        assert_eq!(registry.epoch("s"), Some(0));
+    }
 
     #[cfg(unix)]
     #[test]

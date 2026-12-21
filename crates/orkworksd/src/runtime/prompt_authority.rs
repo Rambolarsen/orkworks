@@ -1,3 +1,4 @@
+use super::claude_process::{Owner, Root, Sample};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -89,7 +90,8 @@ struct SessionAuthority {
     epoch: u64,
     reset: Option<ResetReservation>,
     // Comparison only. Never included in authority or persistence decisions.
-    claude_clear_end: Option<std::time::Instant>,
+    claude_root: Option<Root>,
+    claude_clear_end: Option<(std::time::Instant, bool)>,
     reset_retry_scheduled: bool,
     reset_retry_requested: bool,
 }
@@ -102,6 +104,16 @@ fn reset_commit_pending(entry: &SessionAuthority, reset: &ResetReservation) -> b
                 .candidate_native_session_id
                 .as_ref()
                 .is_some_and(|candidate| entry.native_session_id.as_ref() != Some(candidate)))
+}
+
+impl SessionAuthority {
+    fn matches_root(&self, sample: &Sample) -> bool {
+        sample.epoch == self.epoch
+            && self
+                .claude_root
+                .as_ref()
+                .is_some_and(|root| root.matches(sample))
+    }
 }
 
 /// Process-local prompt authority for Claude Code and GitHub Copilot CLI.
@@ -162,12 +174,69 @@ impl PromptAuthorityRegistry {
             })
     }
 
+    pub(super) fn attach_claude_root(
+        &self,
+        session_id: &str,
+        generation: &str,
+        child: &dyn portable_pty::Child,
+    ) -> Option<Owner> {
+        let (root, owner) = Root::capture(child)?;
+        let mut sessions = self.sessions.lock().unwrap();
+        let entry = sessions.get_mut(session_id)?;
+        if entry.revoked
+            || entry.harness_id != "claude-code"
+            || entry.generation != generation
+            || entry.claude_root.is_some()
+        {
+            return None;
+        }
+        entry.claude_root = Some(root);
+        Some(owner)
+    }
+
+    pub(crate) fn sample_claude_root(&self, session_id: &str, generation: &str) -> Option<Sample> {
+        let (root, epoch) = {
+            let sessions = self.sessions.lock().unwrap();
+            let entry = sessions.get(session_id)?;
+            if entry.revoked || entry.generation != generation || entry.reset.is_some() {
+                return None;
+            }
+            (entry.claude_root.clone()?, entry.epoch)
+        };
+        root.sample(epoch)
+    }
+
+    pub(crate) fn observe_claude_clear_start(
+        &self,
+        session_id: &str,
+        generation: &str,
+        native_id: &str,
+        sample: Option<Sample>,
+    ) -> Option<bool> {
+        let mut sessions = self.sessions.lock().unwrap();
+        let entry = sessions.get_mut(session_id)?;
+        if entry.revoked
+            || entry.harness_id != "claude-code"
+            || entry.generation != generation
+            || entry.reset.is_some()
+            || entry.native_session_id.as_deref()? == native_id
+        {
+            return None;
+        }
+        let (end, matched) = entry.claude_clear_end.take()?;
+        if end.elapsed() >= CLAUDE_CLEAR_WINDOW {
+            return None;
+        }
+        Some(matched && sample.is_some_and(|s| s.at >= end && entry.matches_root(&s)))
+    }
+
     pub(crate) fn observe_claude_clear_end(
         &self,
         session_id: &str,
         generation: &str,
         native_id: &str,
         now: std::time::Instant,
+        sample: Option<Sample>,
     ) -> bool {
         let mut sessions = self.sessions.lock().unwrap();
         let Some(entry) = sessions.get_mut(session_id) else {
@@ -185,9 +254,9 @@ impl PromptAuthorityRegistry {
         // generation replaces this entry and a typed reset invalidates it.
         if entry
             .claude_clear_end
-            .is_none_or(|end| now.saturating_duration_since(end) >= CLAUDE_CLEAR_WINDOW)
+            .is_none_or(|(end, _)| now.saturating_duration_since(end) >= CLAUDE_CLEAR_WINDOW)
         {
-            entry.claude_clear_end = Some(now);
+            entry.claude_clear_end = Some((now, sample.is_some_and(|s| entry.matches_root(&s))));
         }
         true
     }
@@ -273,13 +342,6 @@ impl PromptAuthorityRegistry {
             }
             Some(_) if lifecycle_reset => {
                 let Some(reset) = entry.reset.as_mut() else {
-                    if entry
-                        .claude_clear_end
-                        .take()
-                        .is_some_and(|end| end.elapsed() < CLAUDE_CLEAR_WINDOW)
-                    {
-                        tracing::debug!("observed Claude clear hook pair without typed reset");
-                    }
                     return BindResult::Rejected;
                 };
                 if entry.harness_id == "copilot"
@@ -725,6 +787,7 @@ impl PromptAuthorityRegistry {
         if let Some(entry) = sessions.get_mut(session_id) {
             if entry.generation == generation {
                 entry.revoked = true;
+                entry.claude_root = None;
                 entry.claude_clear_end = None;
                 entry.active = false;
                 entry.reset = None;
@@ -770,8 +833,12 @@ mod tests {
         let registry = PromptAuthorityRegistry::default();
         registry.issue_with_native_id("s", "claude-code", "gen", Some("old"));
         let now = std::time::Instant::now();
-        let receipt = || registry.sessions.lock().unwrap()["s"].claude_clear_end;
-        let end = |at| registry.observe_claude_clear_end("s", "gen", "old", at);
+        let receipt = || {
+            registry.sessions.lock().unwrap()["s"]
+                .claude_clear_end
+                .map(|(at, _)| at)
+        };
+        let end = |at| registry.observe_claude_clear_end("s", "gen", "old", at, None);
         assert!(end(now));
         assert!(end(now + std::time::Duration::from_secs(1)));
         assert_eq!(receipt(), Some(now));
@@ -779,6 +846,10 @@ mod tests {
         assert!(end(next));
         assert_eq!(receipt(), Some(next));
         let start = || registry.register_native_id("s", "claude-code", "gen", "new", true, None);
+        assert_eq!(
+            registry.observe_claude_clear_start("s", "gen", "new", None),
+            Some(false)
+        );
         assert_eq!(start(), BindResult::Rejected);
         assert_eq!(receipt(), None);
         assert!(end(now));

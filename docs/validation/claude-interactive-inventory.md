@@ -163,9 +163,25 @@ replacement. It also checks that a changed inventory timestamp or child exit
 before verification leaves exact resume unavailable. The inventory rows and
 hook payloads are synthetic. This exercises the standard process child
 through the portable PTY child interface. It does not exercise a real PTY
-or Claude. The live runtime moves its child handle into a blocking exit
-waiter. Production use still needs a way to check that same process without
-racing the waiter or delaying exit handling.
+or Claude.
+
+### Live child comparison on macOS
+
+The [clear comparison](../agents/harness-integration-contracts.md#claude-clear-comparison)
+samples the OS process record for the direct child while the existing waiter
+owns the process handle. Only the waiter collects exit status. The macOS
+fixture runs a disposable shell in a PTY with synthetic clear observations
+and verifies that the waiter delivers exit code 37 and that a sample held
+across delivery cannot count as a match. Run it with process visibility.
+
+```sh
+cargo test --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd claude_root_comparison_tracks_waiter_without_reaping
+```
+
+This fixture covers the waiter and comparison logic. It does not exercise
+Claude hook delivery, correlate an inventory row, or establish that a
+wrapper is the interactive Claude process. Other platforms still lack live
+process comparison.
 
 ### Recovery experiment
 

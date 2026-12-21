@@ -76,6 +76,17 @@ alters resume availability or starts an inventory process. Restart and
 generation changes discard observations. A receipt alone cannot establish
 root ownership, event causality or durability.
 
+On macOS a Claude launch with a prompt hook generation also records the
+direct PTY child PID and OS start time in memory. The normal exit waiter
+holds the sole lifetime marker. Authenticated clear reports sample that
+child outside the transition lock. The debug field `root_matched` is true
+only when both samples match the launch, generation and epoch, the start
+sample follows the end receipt, and the waiter still holds its marker.
+An unavailable sample, including on other platforms, yields false. A match
+does not tie either native conversation ID to a particular process. A
+wrapper process can remain alive while its descendants change. No polling,
+additional wait, signal or inventory command is involved.
+
 ### Antigravity 1.5.18 resume evidence
 
 The [bounded resume fixtures](../validation/antigravity-resume-identity.md)
