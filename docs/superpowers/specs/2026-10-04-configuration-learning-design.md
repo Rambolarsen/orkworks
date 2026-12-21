@@ -1355,7 +1355,9 @@ surviving events, which would silently omit a runtime that sent nothing.
 A denied resume adds no launch. A newly approved replacement goes through
 ordinary assignment eligibility separately. If the assignment is known but
 the launch list cannot be verified, show one unknown in each series. A
-dependent plan must identify a bounded source for that list before adoption.
+[bounded lookup proposal](2026-10-04-skill-usage-evidence-design.md#proposed-launch-history-for-usage-rates)
+uses the lifecycle owner's existing attachments. It requires a reviewed
+completeness guarantee and consumer registration before adoption.
 
 Evaluate each series independently. Require confirmed delivery of the exact
 snapshot in every launch for either series.
@@ -1390,6 +1392,12 @@ Recompute support and withdraw dependent claims through the proposed
 A resume, replay or correction adds no new assignment toward a dismissal
 watermark. Preserve independently supported outcomes. If the assignment
 itself is forgotten or excluded, remove it from counts, including unknowns.
+
+The examples assume a future profile that can retain both finalizations.
+Under the [single-record limit](2026-10-04-skill-usage-evidence-design.md#capacity-and-lifetime),
+every observed entry below is unknown. If a third launch between the two
+sent no events, its missing delivery makes both series unknown even when
+the first and last launches have complete receipts.
 
 | One assignment with two launches | Observed | Reported |
 | --- | --- | --- |
