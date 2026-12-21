@@ -574,6 +574,74 @@ rebuild projections from valid event records and their protected compact
 aggregates. Writes remain disabled for the degraded evidence store until a
 reviewed repair path restores a consistent sequence and tombstone set.
 
+## Proposed launch history for usage rates
+
+[Design #3855](https://github.com/Rambolarsen/orkworks/issues/3855) is pending
+owner review. For the selected retained-child profile, derive the
+[historical opportunity](2026-10-04-configuration-learning-design.md#proposed-usage-coverage-across-launches)
+from existing [runtime attachments](2026-11-02-child-launch-control-design.md#runtime-attachment-history).
+Keep no second launch log, session transcript, prompt, native identifier or
+credential in learning history. This lookup grants no execution authority.
+
+### Proving the launch set
+
+1. Resolve the exact assignment, original successful spawn and
+   [ordinary session state](2026-11-02-child-launch-control-design.md#task-launch-and-ordinary-session-controls)
+   together. Require a terminal child for a terminal sample. On ordinary
+   resume, withdraw the previous usage sample before serving another summary.
+2. Require the lifecycle owner to attest complete publication from original
+   spawn through the current producer revision, including recovery of any
+   interrupted start. Enumerate all child runtime attachments for that exact
+   workspace, run, assignment, reservation, attachment and session. Check
+   the original and latest runtime references against the set. Neither those
+   two endpoints nor the revision number prove that no middle launch is missing.
+3. Validate each distinct RuntimeKey and attachment digest and join its
+   sidecar and launch generations to the [full evidence binding](#terms-and-evidence-semantics).
+   Count a silent attachment even when no producer ever reported. Ignore
+   parent rows and proven never-started attempts. An unresolved spawn,
+   conflicting row or incomplete enumeration leaves both series unknown.
+   Never infer a launch from a pending reservation or a usage event.
+4. Recheck the source snapshot and evidence generation before publication
+   and reuse. A concurrent resume or clear invalidates the read. After a
+   crash, require coherent recovery before recomputing. If the store itself
+   is unavailable, preserve that error instead of returning an empty sample.
+
+The [closed membership registry](2026-11-03-child-consumer-membership-design.md#direct-metadata-and-source-group-registry)
+does not yet admit this consumer. Before activation, require a reviewed
+source-owned completeness check, bounded lookup and dependency registration
+covering every attachment, including silent ones. Without that contract
+the lookup is unavailable. Do not scan ordinary session history as a fallback.
+
+### Capacity and lifetime
+
+Inspect at most 64 attachments per child, including the original. Require
+the source to detect overflow without returning a truncated set. At the
+limit, the existing hierarchy attachment fence still applies. If an ordinary
+resume escapes that history, completeness is lost. Never recycle a generation.
+
+The [current proposed limits](#bounds-rate-limits-and-retention) allow only
+one finalization record per assignment. Even two successful launches cannot
+prove two complete adapter streams under that limit. Keep observed coverage
+unknown in that case. Reported coverage still depends on its own streams
+and delivery evidence.
+
+For owner review, a successor could instead allow one finalization per
+attached generation, at most 64 per assignment and 1,000 per workspace.
+At 1 KiB per payload this permits at most 64 KiB per assignment and
+1,000 KiB per workspace, the same workspace payload ceiling as 1,000
+single-launch assignments. This arithmetic excludes keys, nonces, indexes
+and transaction overhead. Require a separate serialized capacity proof before
+adoption. Keep all stream, event and replay limits. At capacity reject new
+evidence under the existing capacity rule, preserve accepted receipts and
+leave unproven coverage unknown. No new restriction on ordinary resumes follows.
+
+Use the existing raw evidence window for any additional historical coverage
+proof, with earlier eviction allowed. A resume or reread cannot refresh an
+expired source. Invalidate dependent usage on expiry or evidence clear and
+release only the usage dependency through the owning custody rules. Preserve
+independent replay, correction and lifecycle obligations. Forgetting learning
+cannot purge shared controls or reconstruct forgotten samples from them.
+
 ## Privacy and evidence references
 
 Store only event kind, opaque skill/configuration references, source/coverage,
