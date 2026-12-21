@@ -30,8 +30,8 @@ Preserve the strict provider catalog and remove the MCP transport.
 
 1. In `docs/validation/research-runner/`, give an external owner the two
    role configurations and consume App Server streams. The owner retains
-   process, binary, approval, lifetime and cleanup responsibility. Provide
-   no launch command. Use private synthetic homes, local scripted Responses
+   process, binary, approval, lifetime and cleanup responsibility.
+   Use private synthetic homes, local scripted Responses
    and separate unguessable loopback routes. Preserve the existing parent-only
    [0.173.0 fixture](../../validation/codex-173-orchestrator-qualification.md).
 2. Restrict the child dynamic catalog to a no-argument challenge read and context,
@@ -63,11 +63,12 @@ before any real child admission. No fixture receipt establishes those facts.
 
 ## Runner contract and offline result
 
-**Ready for offline regression testing. Investigate native dynamic tool compatibility
-before preparing a launch packet.** The driver in `docs/validation/research-runner/runner.py`
+**Ready for offline regression testing and packet preparation. Native
+compatibility remains unverified.** The driver in `docs/validation/research-runner/runner.py`
 takes an asynchronous `connect(role, home, cwd)` function that supplies a dedicated
-App Server reader and writer. Its only shipped implementation uses simulated
-peers over socket pairs. There is no native launcher. The caller must own the
+App Server reader and writer. Default tests use simulated peers. The separate
+process owner below
+requires a newly sealed packet and explicit native approval. The caller must own the
 streams' processes, isolate their environment, honor cancellation and arrange
 shutdown before temporary storage is removed. Do not connect an ordinary user
 session. Neither directory permissions nor loopback URLs isolate a hostile
@@ -120,3 +121,73 @@ also covered timeout and socket cleanup. For provider history the driver
 accepts plain text or one structured text item and checks optional
 [generated item IDs](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/thread-context-ids/src/lib.rs#L25-L29)
 separately from the required call ID. No native process ran.
+
+## Test-only process owner approved 2026-12-21
+
+Build the launcher for the isolated transport check. The [previous input
+seal](https://github.com/Rambolarsen/orkworks/issues/610#issuecomment-7911150574)
+has zero launch authority. This change neither approves an invocation nor
+allocates an ordinary OrkWorks child. The latter still requires the exact UI
+grant and [milestone gates](../../../specs/taskmaster.md#first-milestone-one-codex-research-round-trip).
+
+1. In `launcher.py`, prepare a new private packet for the pinned macOS arm64
+   binary and isolated Python interpreter. Bind the complete driver and
+   process owner, location, budgets and expiry. Reject wrong owners, unsafe
+   permissions, aliases, changed or extra files, stale decisions and retries.
+   Only a separately supplied exact decision may cross the exclusive spent
+   marker before opening sockets or starting processes. Never mint approval.
+2. In `owner.py`, run the existing exchange with fixed stdio arguments, one
+   process group per role and isolated environment, working and temporary
+   directories. Bound the stream, filesystem observations and shutdown.
+   Abort on a failed check. Close stdin, wait, escalate within owned groups
+   and verify disappearance before removing raw state. Preserve uncertain
+   roots for manual recovery. Record only fixed categories and counts.
+3. Use disposable executable stand-ins for admission, real pipe exchange,
+   failed spawn, stuck processes, cancellation, limit and cleanup controls.
+   Run the research runner Node entry and Rust and docs verification.
+   Native execution remains separately gated even after all tests pass.
+
+Review disposition is ready for offline verification. Dependencies 3/5
+(pinned Python and Codex, POSIX groups), blast radius 2/5 (test-only local
+processes), state 2/5 (private packet and temporary roots), reversibility
+2/5 (revert code, retain spent evidence), uncertainty 5/5 (native behavior
+unobserved). An approval file records a trusted operator decision. Neither
+a file nor process-group checks defend against a hostile same-user process.
+Never retry a partial attempt or infer cleanup after a supervisor crash.
+
+### Preparation and recovery
+
+From a trusted checkout, use the pinned macOS arm64 interpreter with
+`-I -B` and the fixture's `launcher.py prepare DIRECTORY BINARY`. Use a fresh
+absolute directory directly under `/private/tmp` named `ork610-research.*`.
+Preparation verifies the binary and interpreter, creates a private directory,
+copies five source files and the binary, and prints the SHA-256 of
+`seal.json`. The seal binds the directory identity and expires after 24 hours.
+Preparation never creates a decision or opens the provider.
+
+An independent check must compare the complete inventory and executable
+identities with the reviewed revision. Only after an explicit decision for
+that exact digest may the trusted operator supply the private, single-link
+`approval.json` (mode 0400, canonical JSON with `decision` equal to
+`approve-once` and `packet` equal to the digest). The trusted checkout's
+`run DIRECTORY DIGEST` action checks the packet again. Exclusive creation of
+`spent` consumes the decision even on failure. The launcher checks the seal
+and approval again before the listener and each process. No operator
+decision or launch is part of repository verification.
+
+The owner uses fixed App Server stdio arguments with strict configuration.
+Each role has a separate home, Codex home, temporary directory, working
+directory and process group. It allows 256 KiB of discarded stderr and
+4 MiB of stdout per process. The work tree is sampled every 50 ms with
+limits of 1,024 entries, 8 MiB per file and 32 MiB total. Sampling is not
+a disk quota. Shutdown allows two seconds each for EOF, TERM and KILL.
+Forced shutdown fails the trial. If group disappearance or directory
+ownership is uncertain, preserve the work tree. Never delete a foreign
+directory. Investigate a missing receipt or unresolved cleanup manually.
+`receipt.json` records the packet digest, outcome, process count, group
+disappearance and removal status only. A new attempt needs a fresh packet.
+
+On 2026-12-21 the 20 launcher tests used synthetic packets and disposable
+Python peers, including a two-process stdio exchange. No native process
+was authorized. A successful transport receipt alone cannot satisfy the
+ordinary-child milestone.
