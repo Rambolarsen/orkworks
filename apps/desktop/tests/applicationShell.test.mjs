@@ -154,13 +154,32 @@ if (process.versions.electron) {
         assert.match(toolGuidance.saveCopy, /Turning off.*draft.*Save.*cleanup.*retries/);
         const healthySwitch = '.settings-modal [role="switch"][aria-label="Codex"].ui-toggle--healthy.ui-toggle--on';
         await waitFor('document.querySelector(' + javascriptLiteral(healthySwitch) + ')');
+        assert.equal(await evaluate('fixture.quotaRefreshes'), undefined, 'opening Coding tools leaves Refresh explicit');
         await evaluate('document.querySelector(".settings-tool-usage button").focus()');
         win.webContents.sendInputEvent({type:'keyDown',keyCode:'Space'});
         win.webContents.sendInputEvent({type:'keyUp',keyCode:'Space'});
-        await waitFor('document.querySelector(".settings-tool-usage")?.textContent.includes("75% remaining")');
+        await waitFor('document.querySelector(".settings-tool-usage-tools")');
+        // Prime the hidden window's compositor before recording the refreshed panel.
+        if (process.env.ORKWORKS_REPLAY_ARTIFACT_DIR) await win.webContents.capturePage();
+        await captureReplay('settings-usage');
         assert.equal(await evaluate('fixture.quotaMethod'), 'POST');
-        assert.equal(await evaluate('document.querySelector(".settings-tool-usage li time").dateTime'), '2027-01-15T08:00:00.000Z');
-        assert.match(await evaluate('document.querySelector(".settings-tool-usage").textContent'), /Last checked/);
+        const usageRows = await evaluate(`[...document.querySelectorAll('.settings-tool-usage-tool')].map(row => ({
+          tool: row.querySelector('strong').innerText,
+          text: row.innerText,
+          remaining: row.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow'),
+          reset: row.querySelector('.settings-tool-usage-reset time')?.dateTime,
+          checked: row.querySelector('.settings-tool-usage-checked time')?.dateTime,
+        }))`);
+        assert.deepEqual(usageRows.map(row => row.tool), ['Codex', 'GitHub Copilot']);
+        const [codex, copilot] = usageRows;
+        assert.match(codex.text, /5-hour window/);
+        assert.match(codex.text, /75% remaining/);
+        assert.equal(codex.remaining, '75');
+        assert.equal(codex.reset, '2027-01-15T08:00:00.000Z');
+        assert.match(codex.text, /Last checked/);
+        assert.equal(codex.checked, '2026-12-14T12:00:00Z');
+        assert.match(copilot.text, /Usage unavailable/);
+        assert.equal(copilot.remaining, undefined);
         win.webContents.debugger.attach('1.3');
         try {
           await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
@@ -234,7 +253,9 @@ if (process.versions.electron) {
         }
         await evaluate('fixture.quotaUnavailable = true; document.querySelector(".settings-tool-usage button").click()');
         await waitFor('fixture.quotaRefreshes === 2 && document.querySelector(".settings-tool-usage button:not([disabled])")');
-        assert.match(await evaluate('document.querySelector(".settings-tool-usage").textContent'), /Usage unavailable/);
+        assert.deepEqual(await evaluate(`[...document.querySelectorAll('.settings-tool-usage-tool')]
+          .filter(row => row.innerText.includes('Usage unavailable')).map(row => row.querySelector('strong').innerText)`),
+          ['Codex', 'GitHub Copilot']);
         assert.doesNotMatch(await evaluate('document.querySelector(".settings-tool-usage").textContent'), /75% remaining/);
 
         const healthyPaint = await evaluate(`(() => {
@@ -7356,6 +7377,17 @@ if (process.versions.electron) {
     const require = createRequire(import.meta.url);
     const root = fileURLToPath(new URL('../', import.meta.url));
     const alertScenario = ['app-session-attention-alerts', 'app-session-auto-archive-alerts', 'app-session-alert-resume-warning'].includes(scenario);
+    const settingsUsage = scenario === 'app-settings-keyboard';
+    const harnesses = [];
+    if (settingsUsage || ['app-creation-draft-selection', 'app-creation-draft-predispatch'].includes(scenario)) {
+      harnesses.push({id:'codex', name:'Codex', retired:false, launch:{kind:'command-template', command:'codex', args:[], modelPrefix:null}, defaultModel:null, integration:settingsUsage ? {kind:'codex'} : null});
+      if (settingsUsage) {
+        harnesses.push({id:'copilot', name:'GitHub Copilot', retired:false, launch:{kind:'command-template', command:'copilot', args:[], modelPrefix:null}, defaultModel:null, integration:null});
+      }
+      harnesses.push({id:'generic-shell', name:'Shell', retired:false, launch:{kind:'platform-shell', login:true}, defaultModel:null, integration:null});
+    }
+    const activeHarnessIds = harnesses.length ? harnesses.map(tool => tool.id)
+      : scenario === 'app-coding-tools-keyboard' ? [] : ['generic-shell'];
     const directory = mkdtempSync(join(tmpdir(), 'orkworks-shell-'));
     const replayArtifacts = ['app-review-replay','app-review-terminal-fill'].includes(scenario)
       || (['jump-to-session','app-settings-keyboard','session-attention-filter','app-creation-draft-selection'].includes(scenario) && !!process.env.ORKWORKS_REPLAY_ARTIFACT_DIR)
@@ -7637,7 +7669,7 @@ if (process.versions.electron) {
             }
             fixture.runtime=()=>getTerminal('created');
             Object.assign(window.orkworks,{
-              onBackendLifecycle:callback=>{fixture.lifecycle=callback;queueMicrotask(()=>callback(${javascriptLiteral(scenario)}==='app-workspace-picker-connecting'?{state:'picker'}:{state:'ready',workspace:${javascriptLiteral(scenario)}==='app-skills-picker'?null:{path:'/tmp/test',workspaceIdentity:'/tmp/test',lastActiveSessionId:${javascriptLiteral(scenario)}.startsWith('app-review') || ${alertScenario}?'created':null,activeHarnessIds:${scenario === 'app-coding-tools-keyboard'}?[]:${['app-creation-draft-selection','app-creation-draft-predispatch','app-settings-keyboard'].includes(scenario)}?['codex','generic-shell']:['generic-shell']},historyDiagnostic:null}));return ()=>{}},
+              onBackendLifecycle:callback=>{fixture.lifecycle=callback;queueMicrotask(()=>callback(${javascriptLiteral(scenario)}==='app-workspace-picker-connecting'?{state:'picker'}:{state:'ready',workspace:${javascriptLiteral(scenario)}==='app-skills-picker'?null:{path:'/tmp/test',workspaceIdentity:'/tmp/test',lastActiveSessionId:${javascriptLiteral(scenario)}.startsWith('app-review') || ${alertScenario}?'created':null,activeHarnessIds:${javascriptLiteral(activeHarnessIds)}},historyDiagnostic:null}));return ()=>{}},
               onUpdateStatus:()=>()=>{},onMenuCommand:callback=>{fixture.menu=callback;return ()=>{}},
               getInitialWorkspace:async()=>({workspace:null,historyDiagnostic:null}),
               openWorkspace:async()=>new Promise(resolve=>{fixture.cancelWorkspacePicker=resolve}),
@@ -7765,7 +7797,7 @@ if (process.versions.electron) {
                   group(state, "copilot", "GitHub Copilot CLI"),
                 ] : [group(state)]);
               }
-              if(path==='/harnesses')return response({harnesses:${['app-creation-draft-selection','app-creation-draft-predispatch','app-settings-keyboard'].includes(scenario)}?[{id:'codex',name:'Codex',retired:false,launch:{kind:'command-template',command:'codex',args:[],modelPrefix:null},defaultModel:null,integration:${scenario === 'app-settings-keyboard'}?{kind:'codex'}:null},{id:'generic-shell',name:'Shell',retired:false,launch:{kind:'platform-shell',login:true},defaultModel:null,integration:null}].map(definition=>({definition,origin:'builtin',compatibility:{profile:null,sessionSignals:null,integration:null}})):[],documentRevision:null});
+              if(path==='/harnesses')return response({harnesses:${javascriptLiteral(harnesses)}.map(definition=>({definition,origin:'builtin',compatibility:{profile:null,sessionSignals:null,integration:null}})),documentRevision:null});
               if(path==='/harnesses/usage/refresh'){
                 fixture.quotaMethod=options.method;
                 fixture.quotaRefreshes=(fixture.quotaRefreshes??0)+1;
