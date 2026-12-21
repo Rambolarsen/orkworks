@@ -560,9 +560,9 @@ The default cohort key requires exact equality on all of the following:
 - role ID/version and role-template snapshot digest;
 - approved task-category value and approved, normalized scope tags from the
   immutable assignment/task snapshot. Current #741 defines `taskCategory` and
-  approved scope bindings but no normalized learning-scope-tag field; until
-  #741 adds that immutable field and a canonical mapping, subjects remain
-  unmatched rather than deriving tags from prose or inventing a mapping;
+  approved scope bindings. Until the [scope mapping](#matching-approved-assignment-scope)
+  is accepted and supported by the source version, keep subjects unmatched.
+  Never derive tags from prose;
 - coding-tool identity from #741's harness/adapter binding, including exact
   executable identity and tool version, and the complete canonical #741
   `ModelBinding`. Only pinned model bindings are comparable; tool-managed,
@@ -596,6 +596,43 @@ separate unless #744 later approves an explicit versioned normalization rule.
 If any required field is absent, the subject remains visible as unmatched and
 cannot influence a ranking. Cohorts never cross repository identities or
 installations.
+
+### Matching approved assignment scope
+
+The [proposed #741 mapping](2026-10-04-agent-role-configuration-design.md#proposed-comparable-assignment-scope)
+would supply the missing category and scope tags for two retained-data child
+shapes. Until adopted, existing records stay unmatched. A matching category
+label on an older record supplies no classification.
+
+Compare the approved category and all four tags byte for byte after source
+validation. The four-token limit and 32-byte maximum per token fit the
+narrower terminal evidence projection even though the general finding
+grammar allows longer slugs. Keep the vocabulary version in every comparison
+and finding. A change in meaning requires a new vocabulary and derivation
+version. Never truncate, translate or pool versions to recover sample size.
+
+Only compare within the same active repository binding and exact cohort
+above. Matching scope is necessary but cannot establish comparable difficulty.
+The item count measures supplied entries, not effort. Other controls such as
+the criteria digest, rubric, role, pinned model and permissions still apply.
+Only the optional candidate and its owned resources may vary as specified
+above. Do not pool a different scope to reach the early suggestion threshold.
+
+| Pair or change | Expected treatment |
+| --- | --- |
+| Two workers with the example scope and different task IDs | Same scope. Continue checking every other cohort dimension and source eligibility. |
+| Same inputs, one checking coverage and one checking conformance | Separate groups, even with the same skill and role. |
+| Two inline entries replaced by one combined entry | Separate groups. Do not inspect the content to recover a count. |
+| Verification worker and verification-role reviewer with identical tags | Different categories. Never pool them. |
+| Same scope but different rubric digest or effective permission profile | No comparison across that difference. |
+| Mixed objective, null scope, legacy record or unknown vocabulary | No contribution to matched counts, early suggestions, ordering or recurring learning findings. |
+| A scope binding no longer validates | Exclude the subject, invalidate dependent summaries and recheck the proposal before approval. Never reuse a cached preference. |
+
+An exact scope match grants no access to the other assignment's inputs.
+Use the existing bounded summaries and evidence references. The
+[early suggestion](#early-suggestions-without-changing-the-default) and
+[ordering](#decision-procedure) checks operate only on the remaining eligible
+assignments. If support falls short, keep ordinary task-fit ordering.
 
 ## Reported/observed rates and unknown denominator
 

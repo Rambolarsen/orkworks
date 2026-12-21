@@ -1479,3 +1479,107 @@ existing permission/rule/skill/model leaves with explicit research specializatio
 These choices await scoped acceptance; old direct-execution/root profiles gain no
 new tool or delivery permission. No source fixture, adapter eligibility, runtime/
 native execution or complete research-control/catalog/publisher is supplied.
+
+## Proposed comparable assignment scope
+
+[Design #3844](https://github.com/Rambolarsen/orkworks/issues/3844) for
+[#738](https://github.com/Rambolarsen/orkworks/issues/738), pending owner
+review. This proposes a future #741 source for the
+[learning comparison](2026-10-04-configuration-learning-design.md#matching-approved-assignment-scope).
+It changes no accepted record or adapter. Only the two
+[retained-data child shapes](2026-10-31-child-review-source-preparation-design.md#outcome-and-selected-slice)
+are candidates. Parent bootstrap, research producers, live worktree tasks
+and other profiles remain outside this proposal.
+
+The existing worker and reviewer examples both have `taskCategory` set to
+`retained-data` and empty worktree path lists. A category alone would group
+different operations. Paths give no useful distinction here. Matching exact
+task IDs would prevent comparison across assignments.
+
+### Source and approval
+
+The orchestrator proposes one subject and one objective while preparing
+the task, before consulting outcomes. A person reviews them with the exact
+plan, alongside the assignment, inputs, criteria and generated scope.
+Use the following closed choices only when the whole assignment fits.
+
+| Dimension | Permitted meanings |
+| --- | --- |
+| Subject | `code` for implementation, `tests` for test cases, `config` for settings or manifests, `docs` for written guidance |
+| Objective | `conformance` for checking a declared requirement, `consistency` for checking agreement between supplied claims, `coverage` for identifying omissions against a declared set |
+
+Classify the work being assessed. For example, checking whether tests cover
+a code change concerns tests even when the supplied context contains code.
+For a reviewer, classify the work under review, not the evaluation artifact.
+If two subjects or objectives independently need assessment, the choice is
+uncertain, or the reviewer cannot confirm it, leave the task unclassified.
+Never guess a default, split one assignment into multiple samples or extract
+tags from paths, instructions, skill names, history or model output after
+execution. No extra approval action is needed beyond exact-plan approval.
+
+### Canonical mapping
+
+For a future separately versioned child configuration, propose a required
+top-level `learningScope`. Its value is either `null` (unclassified) or
+exactly `{schemaVersion:1,tags:[...]}`. Keep the category in the existing
+top-level `taskCategory`. With null scope, retain the ordinary validated
+category label without using it as a learning key. A missing field is invalid
+in the new format. For non-null scope the source owner validates the
+complete selected profile and computes both the category and item count.
+
+| Validated child shape | Exact category | Count for the scope |
+| --- | --- | --- |
+| Verification worker, null review input, inline inputs only, empty output contract | `verify-retained` | Number of inline input entries, 0 through 32 |
+| Eligible reviewer, non-null [retained review input](2026-10-31-child-review-source-preparation-design.md#exact-retained-input-snapshot), one evaluation output | `review-retained` | Number of distinct validated report evidence sources, 0 through 113, excluding the single target result |
+
+A verification-role reviewer follows the reviewer row. All lower profile
+limits and identity checks still apply. Zero denotes a validated empty list.
+A missing list or unresolved source never becomes zero.
+
+Emit exactly four ASCII tokens in byte order. Each token is at most 32 bytes.
+
+1. `items-N` with the exact count in unsigned decimal, no leading zeroes.
+2. `objective-X` with the approved objective.
+3. `scope-v1` to distinguish this vocabulary even in a flat finding record.
+4. `subject-Y` with the approved subject.
+
+For example, a worker checking two supplied test cases for missing coverage
+would have the following fields if the cases arrive as two inline entries.
+
+```json
+{
+  "taskCategory": "verify-retained",
+  "learningScope": {
+    "schemaVersion": 1,
+    "tags": ["items-2", "objective-coverage", "scope-v1", "subject-tests"]
+  }
+}
+```
+
+The approved tokens are the sole stored subject and objective. Validate
+their membership and recompute the structural fields before approval and
+on reload. The approved assignment determines the operation, never the
+reverse. A tag cannot make a worker eligible to review another result. Reject duplicate keys, extra fields, wrong order, aliases,
+case variants and inconsistent counts or categories in a classified record.
+Do not repair a malformed record by treating it as unclassified.
+
+### Compatibility and authority
+
+The [accepted child configuration](2026-10-31-child-review-source-preparation-design.md#selected-child-v3-configuration-and-nested-leaves)
+has a closed field set. Never append this field to v3 or encode it in
+`taskCategory`, prompt text, a manifest or a mutable history annotation.
+A future source version must bind the complete field, including explicit
+null, in its canonical configuration bytes under a new digest domain and
+through the exact plan and approval. Charge those bytes to existing bounds.
+Keep the field out of rendered instructions and permission decisions.
+
+A changed classification requires a new configuration identity, plan
+revision and approval. Never relabel an approved assignment on resume or
+backfill historical records. An unclassified assignment can follow its
+otherwise authorized path without learning. An unsupported configuration
+version cannot be silently downgraded to obtain admission.
+
+Adoption requires owner review, versioned producer and consumer contracts,
+byte and capacity checks, and a separately approved implementation plan.
+This proposal allocates no wire version, grants no authority and changes
+no retention, launch or storage behavior.
