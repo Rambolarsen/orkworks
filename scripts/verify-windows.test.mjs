@@ -44,17 +44,21 @@ function discoveryFixture(t) {
   writeFileSync(join(wrong, 'node'), '#!/bin/sh\necho v0.1.0\n');
   const system = join(process.env.SystemRoot, 'System32');
   for (const key of Object.keys(f.env)) {
-    if (['PATH', 'NVM_HOME'].includes(key.toUpperCase())) delete f.env[key];
+    if (['PATH', 'NVM_HOME', 'FNM_DIR', 'VOLTA_HOME'].includes(key.toUpperCase())) delete f.env[key];
   }
   f.env.PATH = [wrong, system, join(system, 'WindowsPowerShell', 'v1.0')].join(';');
   f.env.NVM_HOME = join(f.root, 'nvm');
-  function install(name) {
-    const dir = join(f.env.NVM_HOME, name);
+  f.env.FNM_DIR = join(f.root, 'fnm');
+  f.env.VOLTA_HOME = join(f.root, 'volta');
+  function install(name, home = f.env.NVM_HOME) {
+    const dir = join(home, name);
     mkdirSync(dir, { recursive: true });
     copyFileSync(process.execPath, join(dir, 'node.exe'));
     return dir;
   }
-  return { ...f, install };
+  const fnm = version => install(join('node-versions', 'v' + version, 'installation'), f.env.FNM_DIR);
+  const volta = version => install(join('tools', 'image', 'node', version), f.env.VOLTA_HOME);
+  return { ...f, install, fnm, volta };
 }
 
 function checkSelection(f, result, dir) {
@@ -84,11 +88,32 @@ test('nvm fallback prefers the highest numeric matching version', { skip: !windo
   const f = discoveryFixture(t);
   f.install('v' + f.expected + '.9.0');
   const latest = f.install('v' + f.expected + '.10.0');
+  f.fnm(f.expected + '.11.0');
+  checkSelection(f, f.auto('-Surface', 'docs', '-PrerequisitesOnly'), latest);
+});
+
+test('fnm uses its newest matching installation before Volta', { skip: !windows }, t => {
+  const f = discoveryFixture(t);
+  f.fnm(f.expected + '.9.0');
+  const latest = f.fnm(f.expected + '.10.0');
+  f.volta(f.expected + '.11.0');
+  checkSelection(f, f.auto('-Surface', 'docs', '-PrerequisitesOnly'), latest);
+});
+
+test('Volta skips incomplete fnm installs and selects the newest matching image', { skip: !windows }, t => {
+  const f = discoveryFixture(t);
+  mkdirSync(join(f.env.FNM_DIR, 'node-versions', 'v' + f.expected + '.1.0'), { recursive: true });
+  f.volta(f.expected + '.9.0');
+  const latest = f.volta(f.expected + '.10.0');
+  f.volta(f.expected + '.11.0-rc.1');
   checkSelection(f, f.auto('-Surface', 'docs', '-PrerequisitesOnly'), latest);
 });
 
 test('no matching installation stops before preparation and suggests an override', { skip: !windows }, t => {
   const f = discoveryFixture(t);
+  f.fnm('0.1.0');
+  f.volta(f.expected + '.1.0');
+  f.env.VOLTA_HOME = 'volta'; // Ignore relative roots even when they resolve inside the checkout.
   const result = f.auto('-Surface', 'docs', '-PrepareDependencies');
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /v0\.1\.0.*-NodeDirectory/);
