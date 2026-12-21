@@ -585,6 +585,55 @@ impl SchemaV3ParityStore {
         })
     }
 
+    /// Opens a closed schema-3 store file via SQLite `immutable=1` URI mode so inert backup
+    /// validation never creates `-shm`/`-wal` sidecars or mutates the bundle directory, even
+    /// when the closed database header carries WAL journal mode `(2, 2)`.
+    pub(super) fn open_read_only_immutable(path: &Path, workspace: &str) -> Result<Self> {
+        let raw = path
+            .to_str()
+            .ok_or_else(|| StoreError::Invalid("non-UTF-8 sqlite path".into()))?;
+        let mut encoded = String::with_capacity(raw.len() + 24);
+        encoded.push_str("file:");
+        #[cfg(windows)]
+        let path_str = {
+            if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+                format!("//{}", unc.replace('\\', "/"))
+            } else {
+                let trimmed = raw.strip_prefix(r"\\?\").unwrap_or(raw);
+                let normalized = trimmed.replace('\\', "/");
+                if !normalized.starts_with('/') {
+                    encoded.push('/');
+                }
+                normalized
+            }
+        };
+        #[cfg(not(windows))]
+        let path_str = raw;
+        for ch in path_str.chars() {
+            match ch {
+                '%' => encoded.push_str("%25"),
+                '?' => encoded.push_str("%3F"),
+                '#' => encoded.push_str("%23"),
+                _ => encoded.push(ch),
+            }
+        }
+        encoded.push_str("?immutable=1");
+        let conn = Connection::open_with_flags(
+            encoded,
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+                | OpenFlags::SQLITE_OPEN_URI
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.pragma_update(None, "query_only", "ON")?;
+        Self::validate_opened_connection(&conn, workspace)?;
+        conn.prepare("SELECT id FROM metadata_search WHERE metadata_search MATCH ?1 LIMIT 1")?;
+        Ok(Self {
+            conn,
+            workspace: workspace.to_owned(),
+            history_cursor_instance: uuid::Uuid::new_v4().to_string(),
+        })
+    }
+
     fn validate_opened_connection(conn: &Connection, workspace: &str) -> Result<()> {
         conn.busy_timeout(Duration::from_millis(100))?;
         let app: i64 = conn.pragma_query_value(None, "application_id", |r| r.get(0))?;
@@ -696,6 +745,106 @@ impl SchemaV3ParityStore {
         drop(stmt);
         tx.commit()?;
         Ok(rows)
+    }
+
+    pub(super) fn total_session_and_deletion_job_counts(&self) -> Result<(usize, usize)> {
+        let _budget = super::queries::ReadBudget::new(&self.conn);
+        let tx = self.conn.unchecked_transaction()?;
+        let total_sessions: i64 =
+            tx.query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))?;
+        let deletion_jobs: i64 =
+            tx.query_row("SELECT COUNT(*) FROM deletion_jobs", [], |r| r.get(0))?;
+        tx.commit()?;
+        let total_sessions = usize::try_from(total_sessions).map_err(|_| StoreError::Corrupt)?;
+        let deletion_jobs = usize::try_from(deletion_jobs).map_err(|_| StoreError::Corrupt)?;
+        Ok((total_sessions, deletion_jobs))
+    }
+
+    /// Streams every row in `sessions` (including tombstoned rows) and validates that its
+    /// canonical `metadata` JSON deserializes as a `RevisionedSession` matching the indexed
+    /// identity (`id`, `created_at`) and canonical `revision`.
+    pub(super) fn validate_all_canonical_sessions(&self) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        let mut stmt = tx.prepare(
+            "SELECT id, created_at, revision, metadata, deleted FROM sessions ORDER BY id ASC",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let id: String = row.get(0)?;
+            let created_at: String = row.get(1)?;
+            let revision: String = row.get(2)?;
+            let metadata: String = row.get(3)?;
+            let deleted: i64 = row.get(4)?;
+            if !(deleted == 0 || deleted == 1)
+                || !is_valid_session_id(&id)
+                || created_at.is_empty()
+                || created_at.len() > 256
+                || metadata.len() > super::MAX_RECORD
+            {
+                return Err(StoreError::Corrupt);
+            }
+            let parsed: RevisionedSession =
+                serde_json::from_str(&metadata).map_err(|_| StoreError::Corrupt)?;
+            if parsed.metadata.id != id
+                || parsed.metadata.created_at != created_at
+                || String::from(parsed.revision) != revision
+            {
+                return Err(StoreError::Corrupt);
+            }
+        }
+        drop(rows);
+        drop(stmt);
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Streams every row in `deletion_jobs` and validates its binding to an exact
+    /// tombstoned (`deleted = 1`) closed session plus valid progress stage bits,
+    /// matching `org_parity_protection::list_pending_deletions` and
+    /// `deletion_recovery::{cleanup_status, pending_deletions, deletion_record}`.
+    pub(super) fn validate_all_deletion_jobs(&self) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        let mut stmt = tx.prepare(
+            "SELECT j.id, j.created_at, j.progress, s.deleted, s.metadata
+             FROM deletion_jobs j
+             LEFT JOIN sessions s ON s.id = j.id AND s.created_at = j.created_at
+             ORDER BY j.id ASC",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let id: String = row.get(0)?;
+            let created_at: String = row.get(1)?;
+            let progress_raw: i64 = row.get(2)?;
+            let deleted: Option<i64> = row.get(3)?;
+            let metadata: Option<String> = row.get(4)?;
+            let progress = u8::try_from(progress_raw).map_err(|_| StoreError::Corrupt)?;
+            if deleted != Some(1)
+                || !is_valid_session_id(&id)
+                || created_at.is_empty()
+                || created_at.len() > 256
+                || (progress & !super::org_parity_protection::DELETE_PROGRESS_ALL_REQUIRED) != 0
+            {
+                return Err(StoreError::Corrupt);
+            }
+            let Some(metadata_json) = metadata else {
+                return Err(StoreError::Corrupt);
+            };
+            if metadata_json.len() > super::MAX_RECORD {
+                return Err(StoreError::Corrupt);
+            }
+            let parsed: RevisionedSession =
+                serde_json::from_str(&metadata_json).map_err(|_| StoreError::Corrupt)?;
+            if parsed.metadata.id != id
+                || parsed.metadata.created_at != created_at
+                || super::recorded_state(&parsed.metadata) != "closed"
+            {
+                return Err(StoreError::Corrupt);
+            }
+        }
+        drop(rows);
+        drop(stmt);
+        tx.commit()?;
+        Ok(())
     }
 
     pub(super) fn export_all_organization_rows(&self) -> Result<Vec<OrganizationRecord>> {

@@ -1782,7 +1782,7 @@ fn validate_manifest_entries(entries: &[RollupTransactionEntry]) -> Result<(), S
     Ok(())
 }
 
-fn recommendation_filename(id: &str) -> String {
+pub(crate) fn recommendation_filename(id: &str) -> String {
     format!("{}.json", filename_component(id))
 }
 
@@ -1876,7 +1876,7 @@ fn filename_component(id: &str) -> String {
     encoded
 }
 
-fn validate_graph_records(records: &[Recommendation]) -> Result<(), StoreError> {
+pub(crate) fn validate_graph_records(records: &[Recommendation]) -> Result<(), StoreError> {
     let by_id = records
         .iter()
         .map(|recommendation| (recommendation.id.as_str(), recommendation))

@@ -470,7 +470,7 @@ pub(super) fn compute_staging_import_digest(
     hex::encode(hasher.finalize())
 }
 
-fn compute_organization_digest(
+pub(super) fn compute_organization_digest(
     records: &[OrganizationRecord],
 ) -> std::result::Result<String, BackupError> {
     let mut hasher = Sha256::new();
