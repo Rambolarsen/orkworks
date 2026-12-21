@@ -1013,11 +1013,12 @@ Examples:
   invocation. Taskmaster may show a single-run hypothesis and its source, but
   selects configurations by task fit because neither outcome arm meets the
   three-assignment threshold.
-- Three assignments with skill A and three with skill B share the exact role,
-  task/scope, tool/model, permission, rubric, criteria, and other-skill
-  snapshots across at least two runs per arm. Current uncontested outcomes may
-  support a later optional-skill preference; the explanation reports both
-  arms' raw outcomes and does not claim the skill caused them.
+- Compare three assignments without optional skill A with three using one
+  exact snapshot of A. Each group spans two runs. All other skills and
+  comparison inputs match. With two Meets results without A and one with A,
+  the proposed rule prefers absence for a later proposal. Swapping A for a
+  different skill B changes two inputs and cannot establish this preference.
+  Two versions of A alone also lack the required absent baseline.
 - Five assignments report use but only two have complete adapter coverage.
   Reported and observed series remain separate; the three unknown adapter
   opportunities are shown separately and excluded from that rate's
@@ -1242,6 +1243,66 @@ Required contract fixtures before implementation eligibility:
   direct-copy/rollback limitations rather than claiming copy resistance.
 - Configuration/bootstrap/plan digests include the binding; mismatched fields,
   missing snapshots and attempted rebind require a newly reviewed run.
+
+## Scoring and history review for #738
+
+Written review on 2026-12-21 against `ed00c796`. **Keep learning-based
+ordering pending.** The [hierarchy proposal](2026-10-04-agent-hierarchy-and-configuration-learning-design.md#configuration-learning)
+discusses changing role settings and task scope. The narrower
+[comparison rule](#outcome-association-and-sparse-evidence) holds both fixed.
+Even a supported preference concerns one optional skill in a later proposal.
+This review leaves the proposed defaults and approval gates unchanged.
+
+### What can enter a comparison
+
+| Case | Review result |
+| --- | --- |
+| One satisfied, one unsatisfied and one unassessed required criterion | Show counts without a percentage. An uncontested failure still establishes Needs rework. An interrupted assignment remains ineligible even with that result. |
+| Two eligible reviewers rate the same current result 1 and 2 | Both establish failure. Preserve the ratings and count at most one Needs rework outcome. At 2 and 3 the threshold is disputed. Without another established failure, exclude the Unassessed result. |
+| Three eligible assignments across two runs become two after a correction invalidates one | Recompute support before approval. If this was the absent group, no present snapshot can win, even one with a perfect record. |
+| Five reported positives across two runs, two complete adapter opportunities and one observed positive | With five eligible report opportunities, display reported 5/5 and observed 1/2 with three unknown. Only the reported series reaches the proposed five-assignment minimum. Neither rate ranks skills. |
+
+These cases apply the [evaluation rules](2026-10-04-assignment-evaluation-design.md#criteria-completeness-and-quality)
+before the [learning exclusions](#outcome-association-and-sparse-evidence).
+Excluding every disagreement between individual reviewers would discard the
+1 versus 2 case. Counting every disagreement as failure would misclassify
+2 versus 3. A [recurring finding](#skill-improvement-drafts-and-rejection-memory)
+has a separate test of three eligible assignments across two runs with the
+same finding and target. Meeting that test alone supplies no comparison group.
+
+### How often the proposed rule chooses a winner
+
+Assume one absent group and one exact snapshot, each with three eligible
+assignments spanning two runs. Give both groups the same independent 50%
+chance of Meets on every assignment. All other outcomes are Needs rework.
+Of the 64 equally likely sequences, 22 favor absence, 22 favor presence and
+20 tie. **The rule selects a winner in 44 of 64 cases even though
+the groups have identical underlying chances.** A preference can agree with
+the existing task-fit order, so this does not count actual configuration changes.
+
+To reproduce, enumerate all six-bit strings and compare the number of ones
+in the first and last three positions. The tie count is
+`1² + 3² + 3² + 1² = 20`. At five assignments per group the same calculation
+gives 252 ties out of 1,024. Raising the minimum alone still allows a single
+extra success to decide the comparison. This is a sensitivity check under
+stated assumptions. Real outcomes may be correlated within runs.
+
+### Decisions before a dependent plan
+
+- **Preference strength.** Decide whether any unique lead should influence
+  ordering or whether weak leads should remain descriptive. The current
+  minimum measures sample availability. It gives no confidence guarantee.
+- **Comparable scope.** The [approved configuration records](2026-10-04-agent-role-configuration-design.md#approved-logical-records)
+  lack the normalized scope tags required by the [cohort key](#repository-identity-and-comparison-cohorts).
+  Keep these assignments unmatched pending a source-owned mapping. A
+  tool-managed model also cannot supply a pinned comparison identity.
+- **Coverage after resume and expiry.** The [usage proposal](2026-10-04-skill-usage-evidence-design.md#terms-and-evidence-semantics)
+  separates launch generations. Specify how a complete first launch and an
+  incomplete resume contribute to one historical assignment opportunity.
+  A prior launch cannot prove use after resume. At [raw event expiry](2026-10-04-skill-usage-evidence-design.md#bounds-rate-limits-and-retention),
+  distinguish the correction index retained for up to 180 days from the raw
+  evidence retained for at most 30 days. Once the required usage source is
+  gone, count usage as unknown even if a correction row survives.
 
 ## Review and scoped execution handoff
 
