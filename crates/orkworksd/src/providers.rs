@@ -7827,7 +7827,7 @@ done
         definition.default_args = vec![
             "-c".into(),
             format!(
-                "cat >/dev/null && printf '%s|%s|%s' \"$1\" \"$2\" \"$3\" > '{}' && printf '%s' '{{\"observedStatus\":\"working\",\"confidence\":0.9}}'",
+                "cat > '{0}.prompt' && printf '%s|%s|%s' \"$1\" \"$2\" \"$3\" > '{0}' && printf '%s' '{{\"confidence\":0.0}}'",
                 capture_path.display()
             ),
             "provider".into(),
@@ -7872,6 +7872,10 @@ done
             })
             .expect("the real provider process should apply");
 
+        assert_eq!(
+            std::fs::read_to_string(capture_path.with_extension("prompt")).unwrap(),
+            peon::build_prompt(&[])
+        );
         assert_eq!(
             std::fs::read_to_string(capture_path).unwrap(),
             "--config|model_reasoning_effort=high|--model=manual-model"
