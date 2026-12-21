@@ -7,6 +7,8 @@ from pathlib import Path
 import re
 import subprocess
 
+from privacy_review_dependencies import dependency_report
+
 ROOT = Path(__file__).resolve().parents[1]
 REGISTER = ROOT / "privacy/processing-register.json"
 
@@ -292,6 +294,11 @@ def quarterly_report(data, today):
     return "\n".join(lines), due
 
 
+def read_blob(revision, path):
+    return subprocess.check_output(["git", "cat-file", "blob", f"{revision}:{path}"],
+                                   cwd=ROOT, stderr=subprocess.DEVNULL)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
@@ -313,14 +320,20 @@ def main():
     if args.pr:
         event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
         # Checkout uses the PR merge commit. Include both sides of renamed files.
-        diff = subprocess.check_output(["git", "diff", "--no-renames", "--name-only",
+        diff = subprocess.check_output(["git", "diff", "--no-renames", "--name-status",
                                         "-z", "HEAD^1", "HEAD"], cwd=ROOT)
         body = event["pull_request"]["body"] or ""
-        paths = os.fsdecode(diff).split("\0")
+        fields = os.fsdecode(diff).split("\0")
+        changes = list(zip(fields[::2], fields[1::2]))
+        paths = [path for _, path in changes]
         if review(body, data["activities"], paths, register=data):
             print("::warning::Check the unchanged declaration against runtime, site, tooling "
                   "or configuration edits for new storage, logging or transfers.")
         report_source_changes()
+        dependencies = dependency_report(changes, read_blob)
+        if dependencies:
+            publish_report(dependencies)
+            print("::warning::Check dependency changes against processing activities and recipients.")
 
 
 if __name__ == "__main__":
