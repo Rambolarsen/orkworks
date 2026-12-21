@@ -24,15 +24,81 @@ function fixture(t) {
     'set -euo pipefail',
     'printf "%s\\n" "$@" > verifier-args',
     'node --version > verifier-node',
+    'node -p process.execPath > verifier-path',
     'exit "${VERIFY_WINDOWS_TEST_EXIT:-0}"',
     '',
   ].join('\n'));
-  const run = (...args) => spawnSync('powershell.exe', [
+  const env = { ...process.env };
+  const auto = (...args) => spawnSync('powershell.exe', [
     '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
-    '-File', entry, '-NodeDirectory', dirname(process.execPath), ...args,
-  ], { cwd: root, encoding: 'utf8', env: { ...process.env } });
-  return { root, expected, run };
+    '-File', entry, ...args,
+  ], { cwd: root, encoding: 'utf8', env });
+  const run = (...args) => auto('-NodeDirectory', dirname(process.execPath), ...args);
+  return { root, expected, run, auto, env };
 }
+
+function discoveryFixture(t) {
+  const f = fixture(t);
+  const wrong = join(f.root, 'wrong node');
+  mkdirSync(wrong);
+  writeFileSync(join(wrong, 'node'), '#!/bin/sh\necho v0.1.0\n');
+  const system = join(process.env.SystemRoot, 'System32');
+  for (const key of Object.keys(f.env)) {
+    if (['PATH', 'NVM_HOME'].includes(key.toUpperCase())) delete f.env[key];
+  }
+  f.env.PATH = [wrong, system, join(system, 'WindowsPowerShell', 'v1.0')].join(';');
+  f.env.NVM_HOME = join(f.root, 'nvm');
+  function install(name) {
+    const dir = join(f.env.NVM_HOME, name);
+    mkdirSync(dir, { recursive: true });
+    copyFileSync(process.execPath, join(dir, 'node.exe'));
+    return dir;
+  }
+  return { ...f, install };
+}
+
+function checkSelection(f, result, dir) {
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const selected = join(dir, 'node.exe');
+  assert.equal(readFileSync(join(f.root, 'verifier-path'), 'utf8').trim(), selected);
+  assert.ok(result.stdout.includes(selected), result.stdout);
+  assert.ok(result.stdout.includes(process.version), result.stdout);
+}
+
+test('an incompatible default falls back in PATH order before nvm', { skip: !windows }, t => {
+  const f = discoveryFixture(t);
+  const first = f.install('path one');
+  f.env.PATH += ';' + first + ';' + dirname(process.execPath);
+  f.install('v' + f.expected + '.99.0');
+  checkSelection(f, f.auto('-Surface', 'docs', '-PrerequisitesOnly'), first);
+});
+
+test('a compatible active Node is kept and reported', { skip: !windows }, t => {
+  const f = discoveryFixture(t);
+  f.env.PATH = dirname(process.execPath) + ';' + f.env.PATH;
+  checkSelection(f, f.auto('-Surface', 'docs', '-PrerequisitesOnly'), dirname(process.execPath));
+});
+
+test('nvm fallback prefers the highest numeric matching version', { skip: !windows }, t => {
+  const f = discoveryFixture(t);
+  f.install('v' + f.expected + '.9.0');
+  const latest = f.install('v' + f.expected + '.10.0');
+  checkSelection(f, f.auto('-Surface', 'docs', '-PrerequisitesOnly'), latest);
+});
+
+test('no matching installation stops before preparation and suggests an override', { skip: !windows }, t => {
+  const f = discoveryFixture(t);
+  const result = f.auto('-Surface', 'docs', '-PrepareDependencies');
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /v0\.1\.0.*-NodeDirectory/);
+  assert.equal(existsSync(join(f.root, 'verifier-args')), false);
+});
+
+test('explicit Node takes priority over compatible PATH and nvm alternatives', { skip: !windows }, t => {
+  const f = discoveryFixture(t);
+  f.env.PATH = f.install('v' + f.expected + '.1.0') + ';' + f.env.PATH;
+  checkSelection(f, f.run('-Surface', 'docs', '-PrerequisitesOnly'), dirname(process.execPath));
+});
 
 test('Windows wrapper selects the pinned Node and forwards the verification scope', { skip: !windows }, t => {
   const f = fixture(t);
@@ -54,12 +120,7 @@ test('Windows wrapper rejects the wrong Node major before running verification',
 
 test('Windows wrapper preserves the verifier exit status', { skip: !windows }, t => {
   const f = fixture(t);
-  const previous = process.env.VERIFY_WINDOWS_TEST_EXIT;
-  process.env.VERIFY_WINDOWS_TEST_EXIT = '73';
-  t.after(() => {
-    if (previous === undefined) delete process.env.VERIFY_WINDOWS_TEST_EXIT;
-    else process.env.VERIFY_WINDOWS_TEST_EXIT = previous;
-  });
+  f.env.VERIFY_WINDOWS_TEST_EXIT = '73';
   const result = f.run('-Surface', 'desktop');
   assert.equal(result.status, 73, result.stdout + result.stderr);
 });

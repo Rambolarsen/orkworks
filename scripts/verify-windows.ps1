@@ -16,6 +16,34 @@ $originalPath = $env:Path
 $shimDirectory = $null
 $exitCode = 1
 
+function Set-VerificationPath {
+    $directories = @($GitBinDirectory, $PnpmDirectory, $NodeDirectory, $PythonDirectory) |
+        Where-Object { $_ } |
+        ForEach-Object { (Resolve-Path -LiteralPath $_).Path }
+    $env:Path = (@($directories) + @($originalPath)) -join [IO.Path]::PathSeparator
+}
+
+function Find-NodeDirectory {
+    param([string]$Major)
+
+    # Inspect version resources instead of executing every node.exe on PATH.
+    $candidates = @($originalPath -split ';')
+    if ($env:NVM_HOME -match '^[A-Za-z]:[\\/][^;]*$') {
+        $candidates += @(Get-ChildItem -LiteralPath $env:NVM_HOME -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match "^v$Major\.\d{1,9}\.\d{1,9}$" } |
+            Sort-Object { [version]$_.Name.Substring(1) } -Descending |
+            Select-Object -ExpandProperty FullName)
+    }
+    foreach ($directory in $candidates) {
+        $directory = $directory.Trim('"')
+        if ($directory -notmatch '^[A-Za-z]:[\\/]') { continue }
+        $candidate = Get-Item -LiteralPath "$directory\node.exe" -ErrorAction SilentlyContinue
+        if ($candidate -and $candidate.VersionInfo.ProductMajorPart -eq $Major) {
+            return $candidate.DirectoryName
+        }
+    }
+}
+
 function Invoke-CheckedBash {
     param([string[]]$Arguments)
     & $bash @Arguments
@@ -56,33 +84,39 @@ try {
     }
     $bash = (Resolve-Path -LiteralPath $bash).Path
 
-    $directories = @($GitBinDirectory, $PnpmDirectory, $NodeDirectory, $PythonDirectory) |
-        Where-Object { $_ } |
-        ForEach-Object { (Resolve-Path -LiteralPath $_).Path }
-    $env:Path = (@($directories) + @($originalPath)) -join [IO.Path]::PathSeparator
+    Set-VerificationPath
 
     $expectedNode = (Get-Content -Raw .nvmrc).Trim()
     if ($expectedNode -notmatch '^\d+$') {
         throw 'Expected a Node major version in .nvmrc.'
     }
     if ($NodeDirectory) {
-        $node = Join-Path $NodeDirectory 'node.exe'
+        $node = Join-Path (Resolve-Path -LiteralPath $NodeDirectory).Path 'node.exe'
         if (!(Test-Path -LiteralPath $node -PathType Leaf)) {
             throw 'The supplied -NodeDirectory must contain node.exe.'
         }
     }
     $actualNode = & $bash -c 'node --version'
+    if (!$NodeDirectory -and ($LASTEXITCODE -ne 0 -or $actualNode -notmatch "^v$expectedNode\.")) {
+        $NodeDirectory = Find-NodeDirectory -Major $expectedNode
+        if ($NodeDirectory) {
+            $node = Join-Path $NodeDirectory 'node.exe'
+            Set-VerificationPath
+            $actualNode = & $bash -c 'node --version'
+        }
+    }
     if ($LASTEXITCODE -ne 0 -or $actualNode -notmatch "^v$expectedNode\.") {
         throw "Node $expectedNode is required by .nvmrc; Git Bash found '$actualNode'. Specify a compatible installation with -NodeDirectory."
     }
 
-    if ($NodeDirectory) {
-        $actualNodePath = & $bash -c 'node -p process.execPath'
-        if ($LASTEXITCODE -ne 0 -or !$actualNodePath -or
-            [IO.Path]::GetFullPath([string]$actualNodePath) -ine [IO.Path]::GetFullPath($node)) {
-            throw 'Git Bash resolved a different Node executable than -NodeDirectory. Check the selected tool directories for conflicting executables.'
-        }
+    $actualNodePath = & $bash -c 'node -p process.execPath'
+    if ($LASTEXITCODE -ne 0 -or !$actualNodePath) {
+        throw 'Cannot determine the Node executable used by Git Bash.'
     }
+    if ($NodeDirectory -and [IO.Path]::GetFullPath([string]$actualNodePath) -ine [IO.Path]::GetFullPath($node)) {
+        throw "Git Bash resolved a different Node executable than '$node'. Check the selected tool directories for conflicting executables."
+    }
+    Write-Host "[verify-windows] Node $actualNode ($actualNodePath)"
     if ($PythonDirectory) {
         $python = Join-Path $PythonDirectory 'python.exe'
         if (!(Test-Path -LiteralPath $python -PathType Leaf)) {

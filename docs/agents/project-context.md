@@ -67,7 +67,16 @@ PowerShell entry point to select installed tools for the verification process.
 The first command checks the existing docs environment. The second selects
 an example installed Node distribution, prepares dependencies for all
 surfaces, and checks prerequisites without running the full verifier.
-Use your actual pinned Node installation. The launcher uses Git for Windows
+The launcher prints the Node version and executable that Git Bash uses.
+An explicit `-NodeDirectory` must match `.nvmrc`. Without it, the launcher
+keeps a compatible active Node. If Node is missing or incompatible, it looks
+for `node.exe` with the pinned major in Windows version metadata. It checks
+absolute drive paths in PATH order, then matching `vMAJOR.MINOR.PATCH`
+directories under `NVM_HOME` in descending version order. Git Bash must
+resolve the selected executable and confirm the major before preparation
+or verification starts. For other locations, pass `-NodeDirectory`.
+
+The launcher uses Git for Windows
 from its default installation, or a bin directory supplied with
 `-GitBinDirectory`. Use `-PythonDirectory` and `-PnpmDirectory` to select
 specific installed tools as needed. It checks the Node pin in the actual
