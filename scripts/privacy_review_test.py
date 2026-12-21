@@ -11,7 +11,8 @@ import unittest
 from unittest.mock import patch
 
 from privacy_review import (load_register, quarterly_report, register_impact, report_impact,
-                            review, unique_keys, validate)
+                            review, unique_keys, validate, source_signals, source_report,
+                            report_source_changes)
 
 
 class PrivacyReviewTest(unittest.TestCase):
@@ -141,6 +142,66 @@ class PrivacyReviewTest(unittest.TestCase):
         git.assert_not_called()
         self.assertIn("Declared without a register edit: `replay`", out.call_args.args[0])
 
+    def test_added_handlers_and_connections(self):
+        for kind, examples in {
+            "Handler": ["ipcMain.handle('read', fn)", "deps.ipc.on('write', fn)",
+                        ".route(", "router.route_service(path, svc)", "deps.handle('save', fn)"],
+            "Outbound": ["await fetcher(sidecarUrl(port, path), options)", "backendFetch(path)",
+                         "fetchImpl(url, opts)", "await deps.fetch(input)", "new WebSocket(url)", "net.request(opts)",
+                         "client.post(&url).json(&body).send()", "reqwest::Client::builder()",
+                         "TcpStream::connect(addr)", "connect_async(request)", "requests.post(url)",
+                         "urllib.request.urlopen(url)", "https://example.invalid/api"],
+        }.items():
+            for line in examples:
+                with self.subTest(line=line):
+                    self.assertIn(kind, source_signals(line))
+        for line in ("// fetch(url)", "  # requests.post(url)", "queue.send(value)",
+                     "cache.get(key)", "self.request(Command::History)", "handle.resolve()"):
+            self.assertFalse(source_signals(line))
+
+    def test_diff_only_reports_added_lines_and_safe_locations(self):
+        patch_lines = [
+            "diff --git a/x b/x", "+++ b/apps/desktop/src/service.ts",
+            "@@ -5,2 +5,0 @@", "-fetch('old')", "-ipc.handle('old')",
+            "@@ -20 +18,3 @@", "-old", "+const other = true;", "+fetch('private sentinel')",
+            "+ipcMain.handle('private sentinel', fn)",
+            "diff --git a/y b/y", "+++ b/scripts/unsafe::warning::private.py",
+            "@@ -0,0 +1 @@", "+requests.post('private sentinel')",
+        ]
+        report = source_report(patch_lines)
+        self.assertIn("apps/desktop/src/service.ts:19", report)
+        self.assertIn("apps/desktop/src/service.ts:20", report)
+        self.assertIn("Outbound (2)", report)
+        self.assertIn("Handler (1)", report)
+        self.assertNotIn("private", report)
+        self.assertNotIn("::", report)
+        self.assertFalse(source_report(patch_lines[:5]))
+
+    def test_multiline_calls_use_context_without_reporting_unchanged_calls(self):
+        report = source_report([
+            "diff --git a/file.rs b/file.rs", "+++ b/file.rs",
+            "@@ -5,2 +5,3 @@", " let response = client", "+    .get(&url)", "     .send();",
+            "@@ -18,2 +19,3 @@", " fetch(old)", "+let value = true;", " other()",
+            "@@ -34 +36,2 @@", " ipcMain", "+    .handle('name', fn)",
+        ])
+        self.assertIn("Outbound (1)", report)
+        self.assertIn("file.rs:6", report)
+        self.assertIn("Handler (1)", report)
+        self.assertIn("file.rs:37", report)
+
+    def test_bounded_samples_keep_total_counts(self):
+        lines = ["diff --git a/x b/x", "+++ b/x", "@@ -0,0 +1,15 @@"]
+        report = source_report(lines + ["+fetch(url)"] * 15)
+        self.assertIn("Outbound (15)", report)
+        self.assertIn("x:10", report)
+        self.assertNotIn("x:11", report)
+
+    def test_source_review_survives_diff_failure(self):
+        with patch.object(subprocess, "Popen", side_effect=OSError("private sentinel")), \
+                patch("builtins.print") as output:
+            report_source_changes()
+        output.assert_called_once_with("::warning::Source comparison unavailable. Review handlers and connections manually.")
+
     def test_pr_compares_first_parent_without_leaking_free_text(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -175,6 +236,27 @@ class PrivacyReviewTest(unittest.TestCase):
             self.assertTrue(summary.exists())
             self.assertIn("Edited activities: `replay`", summary.read_text())
             self.assertNotIn("sentinel", summary.read_text() + result.stdout + result.stderr)
+
+            # New handler and outbound call, unchanged register. Check both declaration modes.
+            source = root / "apps/desktop/electron/new.ts"
+            source.parent.mkdir(parents=True)
+            source.write_text("ipcMain.handle('private sentinel', fn)\nfetch('https://private.invalid')\n")
+            (root / "notes.md").write_text("fetch('example')\n")
+            git("add", "apps", "notes.md")
+            git("commit", "-qm", "add source only")
+            for declaration in ("unchanged", "changed [replay]"):
+                summary.write_text("")
+                event.write_text(json.dumps({"pull_request": {"body": f"Privacy: {declaration} - Reason"}}))
+                result = subprocess.run(
+                    [sys.executable, "-B", script, "--pr"],
+                    env=dict(os.environ, GITHUB_EVENT_PATH=str(event), GITHUB_STEP_SUMMARY=str(summary)),
+                    capture_output=True, text=True, check=True)
+                report = summary.read_text()
+                self.assertIn("Handler (1)", report)
+                self.assertIn("Outbound (1)", report)
+                self.assertIn("apps/desktop/electron/new.ts:2", report)
+                self.assertIn("::warning::", result.stdout)
+                self.assertNotIn("private", report + result.stdout + result.stderr)
 
     def test_quarterly_review_deadlines_and_scope(self):
         for row in self.data["reviews"].values():

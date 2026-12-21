@@ -47,15 +47,37 @@ Review undeclared changes and explain any administrative edits. Check remaining
 copies before removing an activity. When a declared activity has no register
 edit, confirm that its existing entry still covers the new behavior.
 
-This comparison is advisory. It prints IDs only and warns if the base register
-cannot be compared. It cannot discover a new handler omitted from both the
-register and the declaration.
+The register comparison is advisory. It prints IDs only and warns if the base
+register cannot be compared.
 
 Reviewers should trace new reads, storage, logging and transfers through
 defaults, error paths, background work and upgrades, even for an unchanged
 declaration. The workflow warns on broad code and configuration paths.
 It cannot determine whether a declaration is honest, a vendor is suitable
 or every new flow has been registered. Branch protection is separate.
+
+### Review new handlers and connections
+
+The same job checks added source lines against the first parent of the PR
+merge commit, even if the register is untouched or the declaration names an
+existing activity. It flags common Electron IPC and Rust route registrations,
+HTTP calls including `fetcher`, `fetchImpl` and `backendFetch`, socket
+connections and URL literals in Rust, JavaScript,
+TypeScript, Vue and Python files. The summary shows matching line counts
+and up to ten repository locations per category. It omits source text and
+withholds paths outside a restricted character set.
+
+For each candidate, check what data can enter the handler, where it goes,
+who receives it and whether the existing activity covers the new purpose,
+defaults and retention. Update the register and declaration where needed.
+For example, trace an IPC handler that forwards session text through an
+existing model client even when no new URL appears in the diff.
+
+The check is advisory. Local calls, test fixtures,
+renames and examples can match. Aliases, generated code, changes to existing
+payloads and dynamically selected destinations can escape detection. A clean
+run cannot establish that all processing was declared. If source comparison
+is unavailable, inspect the diff manually.
 
 ## Maintain the inventory
 
