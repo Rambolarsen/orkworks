@@ -218,7 +218,7 @@ impl Command {
             Self::Retention(..) => 256 * 1024,
             Self::Organization { .. } => 32,
             Self::ApplyOrganizationMutation(_) => 4096,
-            Self::EffectiveOrganization { .. } => 5120,
+            Self::EffectiveOrganization { .. } => 8 * 1024,
             _ => 0,
         }
     }
@@ -848,31 +848,54 @@ impl SessionStore {
             inspect_workspace_storage_format, revalidate_lease_and_root, verify_lease_and_root,
             MaintenanceBlockKind, WorkspaceStorageInspection,
         };
-        let root_identity =
-            verify_lease_and_root(&lease, &root).map_err(|_| StoreError::Conflict)?;
-        let marker = match inspect_workspace_storage_format(&root, &workspace) {
-            WorkspaceStorageInspection::Format2SqliteReady { marker, .. } => marker,
-            WorkspaceStorageInspection::LegacyFormat1Clean => {
-                return Err(StoreError::Unavailable);
-            }
-            WorkspaceStorageInspection::BlockedNeedsMaintenance { kind, reason } => {
-                return Err(match kind {
-                    MaintenanceBlockKind::InvalidActivationMarker
-                    | MaintenanceBlockKind::DatabaseCorruptOrUnsupported => {
-                        if reason.contains("unsupported") {
-                            StoreError::Unsupported
-                        } else {
-                            StoreError::Corrupt
-                        }
+        let root_for_check = root.clone();
+        let workspace_for_check = workspace.clone();
+        let lease_for_check = Arc::clone(&lease);
+        let (root_identity, marker) = tokio::task::spawn_blocking(move || {
+            let root_identity = verify_lease_and_root(&lease_for_check, &root_for_check)
+                .map_err(|_| StoreError::Conflict)?;
+            let marker =
+                match inspect_workspace_storage_format(&root_for_check, &workspace_for_check) {
+                    WorkspaceStorageInspection::Format2SqliteReady { marker, .. } => marker,
+                    WorkspaceStorageInspection::LegacyFormat1Clean => {
+                        return Err(StoreError::Unavailable);
                     }
-                    MaintenanceBlockKind::DatabaseMarkerMismatch => StoreError::Conflict,
-                    MaintenanceBlockKind::RestoreFencePresent
-                    | MaintenanceBlockKind::MissingActivationMarker
-                    | MaintenanceBlockKind::MissingDatabase
-                    | MaintenanceBlockKind::UnsettledCutoverArtifacts => StoreError::Unavailable,
-                });
-            }
-        };
+                    WorkspaceStorageInspection::BlockedNeedsMaintenance { kind, reason } => {
+                        let lower = reason.to_ascii_lowercase();
+                        return Err(match kind {
+                            MaintenanceBlockKind::InvalidActivationMarker => {
+                                if lower.contains("workspace") {
+                                    StoreError::Conflict
+                                } else if lower.contains("unsupported") {
+                                    StoreError::Unsupported
+                                } else {
+                                    StoreError::Corrupt
+                                }
+                            }
+                            MaintenanceBlockKind::DatabaseCorruptOrUnsupported => {
+                                if lower.contains("unsupported") {
+                                    StoreError::Unsupported
+                                } else if lower.contains("conflict") {
+                                    StoreError::Conflict
+                                } else {
+                                    StoreError::Corrupt
+                                }
+                            }
+                            MaintenanceBlockKind::DatabaseMarkerMismatch => StoreError::Conflict,
+                            MaintenanceBlockKind::RestoreFencePresent
+                            | MaintenanceBlockKind::MissingActivationMarker
+                            | MaintenanceBlockKind::MissingDatabase
+                            | MaintenanceBlockKind::UnsettledCutoverArtifacts => {
+                                StoreError::Unavailable
+                            }
+                        });
+                    }
+                };
+            Ok((root_identity, marker))
+        })
+        .await
+        .map_err(|_| StoreError::Unavailable)??;
+
         let lease_for_recheck = Arc::clone(&lease);
         let store = Self::open_leased(root.clone(), workspace, lease).await?;
         let opened_epoch = match store.opening_identity().await {
@@ -882,15 +905,18 @@ impl SessionStore {
                 return Err(err);
             }
         };
-        if opened_epoch != marker.epoch
-            || revalidate_lease_and_root(
+        let recheck_ok = tokio::task::spawn_blocking(move || {
+            revalidate_lease_and_root(
                 &lease_for_recheck,
                 &root_identity,
                 &root,
                 "after opening activated format-2 worker",
             )
-            .is_err()
-        {
+            .is_ok()
+        })
+        .await
+        .unwrap_or(false);
+        if opened_epoch != marker.epoch || !recheck_ok {
             let _ = store.close().await;
             return Err(StoreError::Conflict);
         }

@@ -1921,7 +1921,18 @@ mod tests {
         ));
         std::fs::remove_file(&fence_path).unwrap();
 
-        // 4. Reserved schema-2 database alongside valid format.json is refused (Corrupt/Unsupported).
+        // 4. Foreign workspace mismatch against valid format.json is refused with Conflict.
+        assert!(matches!(
+            SessionStore::open_activated_workspace(
+                active_dir.path().to_path_buf(),
+                "/foreign/workspace".into(),
+                Arc::clone(&active_lease),
+            )
+            .await,
+            Err(StoreError::Conflict)
+        ));
+
+        // 5. Reserved schema-2 database alongside valid format.json is refused with Unsupported.
         let db_path = active_dir
             .path()
             .join(SESSION_STORE_DIR)
@@ -1939,7 +1950,27 @@ mod tests {
                 Arc::clone(&active_lease),
             )
             .await,
-            Err(StoreError::Corrupt | StoreError::Unsupported)
+            Err(StoreError::Unsupported)
+        ));
+
+        // 6. Legacy schema-1 database whose user_version/schema_version were bumped to 3
+        //    (missing schema-3 organization/favorited columns) is refused with Unsupported.
+        std::fs::remove_file(&db_path).unwrap();
+        crate::session_store::org_parity::create_legacy_schema_v1_fixture(&db_path, WORKSPACE);
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.pragma_update(None, "user_version", 3_i64).unwrap();
+            conn.execute("UPDATE store_header SET schema_version = 3", [])
+                .unwrap();
+        }
+        assert!(matches!(
+            SessionStore::open_activated_workspace(
+                active_dir.path().to_path_buf(),
+                WORKSPACE.into(),
+                Arc::clone(&active_lease),
+            )
+            .await,
+            Err(StoreError::Unsupported)
         ));
     }
 }

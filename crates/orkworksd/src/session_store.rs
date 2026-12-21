@@ -417,8 +417,8 @@ impl Database {
             ],
         )?;
         tx.execute(
-            "UPDATE sessions SET state=?2, favorited=?3 WHERE id=?1",
-            rusqlite::params![id, choice, i64::from(next_record.favorited)],
+            "UPDATE sessions SET state=?2, favorited=?3 WHERE id=?1 AND created_at=?4",
+            rusqlite::params![id, choice, i64::from(next_record.favorited), created],
         )?;
         bump_generation(&tx)?;
         tx.commit()?;
