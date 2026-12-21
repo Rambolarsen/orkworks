@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -216,6 +216,12 @@ test('an explicitly selected Node must be the executable actually used by Git Ba
   assert.equal(existsSync(join(f.root, 'verifier-args')), false);
 });
 
+function pythonDirectory() {
+  const python = spawnSync('python', ['-c', 'import sys; print(sys.executable)'], { encoding: 'utf8' });
+  assert.equal(python.status, 0, python.stderr);
+  return dirname(python.stdout.trim());
+}
+
 test('Rust scope supplies python3 through the selected Windows Python', { skip: !windows }, t => {
   const f = fixture(t);
   writeFileSync(join(f.root, 'scripts', 'verify-repo.sh'), [
@@ -225,10 +231,74 @@ test('Rust scope supplies python3 through the selected Windows Python', { skip: 
     'printf "%s\\n" "$@" > verifier-args',
     '',
   ].join('\n'));
-  const python = spawnSync('python', ['-c', 'import sys; print(sys.executable)'], { encoding: 'utf8' });
-  assert.equal(python.status, 0, python.stderr);
-  const result = f.run('-Surface', 'rust', '-PrerequisitesOnly', '-PythonDirectory', dirname(python.stdout.trim()));
+  const result = f.run('-Surface', 'rust', '-PrerequisitesOnly', '-PythonDirectory', pythonDirectory());
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.equal(readFileSync(join(f.root, 'python-major'), 'utf8').trim(), '3');
   assert.equal(readFileSync(join(f.root, 'verifier-args'), 'utf8').replace(/\r/g, ''), '--rust\n--prerequisites-only\n');
 });
+
+function prerequisiteFixture(t, pnpmVersion) {
+  const f = discoveryFixture(t);
+  const selected = f.fnm(f.expected + '.1.0');
+  f.volta(f.expected + '.2.0');
+  for (const name of ['verify-repo.sh', 'verify-prerequisites.cjs', 'sync-repo-skills.mjs']) {
+    copyFileSync(join(scripts, name), join(f.root, 'scripts', name));
+  }
+  mkdirSync(join(f.root, 'skills', 'sample'), { recursive: true });
+  writeFileSync(join(f.root, 'skills', 'sample', 'SKILL.md'), '# Sample\n');
+  const sync = spawnSync(process.execPath, ['scripts/sync-repo-skills.mjs'], { cwd: f.root, encoding: 'utf8' });
+  assert.equal(sync.status, 0, sync.stdout + sync.stderr);
+
+  const docs = join(f.root, 'docs');
+  mkdirSync(join(docs, 'validation'), { recursive: true });
+  copyFileSync(join(scripts, '../docs/validation/python-command.mjs'), join(docs, 'validation/python-command.mjs'));
+  mkdirSync(join(docs, 'node_modules', 'yaml'), { recursive: true });
+  writeFileSync(join(docs, 'package.json'), JSON.stringify({ packageManager: 'pnpm@12.18.0', dependencies: { yaml: '*' } }));
+  writeFileSync(join(docs, 'node_modules', 'yaml', 'package.json'), '{"name":"yaml"}');
+  writeFileSync(join(docs, 'pnpm-lock.yaml'), '# local edits\n');
+
+  if (pnpmVersion) {
+    // Model standalone pnpm writing the lockfile on an unguarded version probe.
+    writeFileSync(join(f.root, 'pnpm'), [
+      '#!/bin/sh',
+      'if [ "$*" != --version ]; then echo "$*" >> prepared; exit 78; fi',
+      'if [ "$pnpm_config_pm_on_fail" != ignore ]; then echo switched >> pnpm-lock.yaml; fi',
+      'echo ' + pnpmVersion,
+      '',
+    ].join('\n'));
+    f.env.PATH += ';' + f.root;
+  }
+  return { ...f, selected, docs };
+}
+
+for (const [scenario, pnpmVersion, withPython, diagnostic] of [
+  ['compatible tools', '12.18.0', true, null],
+  ['missing Python', '12.18.0', false, /Python 3 is required.*python to PATH.*python --version/],
+  ['missing pnpm', null, true, /working pnpm command.*12\.18\.0.*docs\/package\.json.*PATH/],
+  ['wrong pnpm', '11.0.0', true, /pnpm 12\.18\.0 is required.*current pnpm is 11\.0\.0.*Activate or install/],
+]) {
+  test('Windows prerequisites only with incompatible active Node and ' + scenario, { skip: !windows }, t => {
+    const f = prerequisiteFixture(t, pnpmVersion);
+    const args = ['-Surface', 'docs', '-PrerequisitesOnly'];
+    if (withPython) args.push('-PythonDirectory', pythonDirectory());
+
+    const snapshot = () => new Map(readdirSync(f.docs, { recursive: true, withFileTypes: true })
+      .filter(entry => entry.isFile())
+      .map(entry => join(entry.parentPath, entry.name))
+      .map(path => [path, readFileSync(path)]));
+    const before = snapshot();
+    const result = f.auto(...args);
+    assert.deepEqual(snapshot(), before);
+    const output = result.stdout + result.stderr;
+    const selected = result.stdout.match(/\[verify-windows\] Node \S+ \((.+)\)/);
+    assert.ok(selected, output);
+    assert.equal(realpathSync.native(selected[1]), realpathSync.native(join(f.selected, 'node.exe')));
+    if (diagnostic) {
+      assert.equal(result.status, 1, output);
+      assert.match(result.stderr, diagnostic);
+    } else {
+      assert.equal(result.status, 0, output);
+      assert.match(result.stdout, /prerequisites passed \(docs\)/);
+    }
+  });
+}
