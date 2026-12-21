@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -59,8 +59,9 @@ function discoveryFixture(t) {
 
 function checkSelection(f, result, dir) {
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  const selected = join(dir, 'node.exe');
-  assert.equal(readFileSync(join(f.root, 'verifier-path'), 'utf8').trim(), selected);
+  const selected = readFileSync(join(f.root, 'verifier-path'), 'utf8').trim();
+  // Windows TEMP may use an 8.3 alias while Node reports the long path.
+  assert.equal(realpathSync.native(selected), realpathSync.native(join(dir, 'node.exe')));
   assert.ok(result.stdout.includes(selected), result.stdout);
   assert.ok(result.stdout.includes(process.version), result.stdout);
 }
