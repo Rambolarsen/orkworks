@@ -24,6 +24,7 @@ jobs:
       - run: python3 -B scripts/privacy_review_test.py
       - run: python3 -B scripts/qualification/erasure_native_test.py
       - run: python3 -B scripts/qualification/scanner_denial_test.py
+      - run: python3 -B scripts/qualification/scanner_package_test.py
       - run: python3 -B scripts/erasure_model_test.py
       - run: /usr/bin/python3 -B scripts/erasure_persistence_test.py
       - run: /usr/bin/python3 -B scripts/erasure_witness_test.py
