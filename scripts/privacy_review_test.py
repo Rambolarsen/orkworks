@@ -10,9 +10,104 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from privacy_review_dependencies import compare, dependency_report
 from privacy_review import (load_register, quarterly_report, register_impact, report_impact,
                             review, unique_keys, validate, source_signals, source_report,
                             report_source_changes)
+
+
+class DependencyReviewTest(unittest.TestCase):
+    def test_node_additions_aliases_and_updated_specs(self):
+        before = {"dependencies": {"existing": "1", "stable": "1", "gone": "1"}}
+        after = {"dependencies": {"existing": "https://private.invalid/secret", "stable": "1",
+                                  "alias": "npm:@example/sdk@2"},
+                 "devDependencies": {"tool": "1"}, "optionalDependencies": {"optional": "1"},
+                 "peerDependencies": {"peer": "1"}}
+        report = compare("package.json", json.dumps(before), json.dumps(after))
+        for name in ("existing", "@example/sdk", "tool", "optional", "peer"):
+            self.assertIn(name, report)
+        for name in ("stable", "gone", "secret", "private.invalid"):
+            self.assertNotIn(name, report)
+
+    def test_pnpm_multiple_documents_scopes_and_version_only_churn(self):
+        before = "lockfileVersion: '9.0'\npackages:\n  old@1.0.0:\n"
+        after = before.replace("old@1", "old@2") + (
+            "  '@scope/pkg@1.0.0':\n    resolution: {integrity: private}\n"
+            "---\nlockfileVersion: '9.0'\npackages:\n  indirect@2.0.0: {}\n"
+            "snapshots:\n  ignored@1.0.0: {}\n")
+        report = compare("pnpm-lock.yaml", before, after)
+        self.assertIn("@scope/pkg", report)
+        self.assertIn("indirect", report)
+        for name in ("private", "ignored", "old"):
+            self.assertNotIn(name, report)
+        self.assertFalse(compare("pnpm-lock.yaml", before, before.replace("old@1", "old@2")))
+
+    @unittest.skipUnless(sys.version_info >= (3, 11), "stdlib TOML reader")
+    def test_cargo_targets_renames_features_and_lockfile(self):
+        before = '[dependencies]\nclient = { version = "1", features = ["read"] }\n'
+        after = before.replace("read", "write") + (
+            '[target.\'cfg(windows)\'.dependencies]\nlocal = { package = "real-sdk", version = "1" }\n'
+            '[build-dependencies]\nbuilder = "1"\n[workspace.dependencies]\nshared = "1"\n'
+            '[dev-dependencies]\ntester = "1"\n')
+        report = compare("Cargo.toml", before, after)
+        for name in ("client", "real-sdk", "builder", "shared", "tester"):
+            self.assertIn(name, report)
+        self.assertNotIn("write", report)
+        lock = 'version = 4\n[[package]]\nname = "indirect"\nversion = "1"\nsource = "private"\n'
+        report = compare("Cargo.lock", None, lock)
+        self.assertIn("indirect", report)
+        self.assertNotIn("private", report)
+
+    def test_invalid_or_unavailable_files_do_not_leak_or_hide_other_changes(self):
+        def read(rev, path):
+            if path == "broken/package.json":
+                return b"private invalid"
+            if path == "other/Cargo.toml":
+                raise OSError("private")
+            return b'{"dependencies":{"good":"1","unsafe::private":"1"}}'
+        changes = [("A", "broken/package.json"), ("M", "other/Cargo.toml"),
+                   ("A", "unsafe::private/package.json"), ("D", "removed/package.json")]
+        report = dependency_report(changes, read)
+        self.assertIn("good", report)
+        self.assertIn("manual", report)
+        self.assertNotIn("private", report)
+        self.assertNotIn("removed", report)
+
+    def test_new_sdk_visible_among_version_updates(self):
+        versions = {f"lib-{i}": "1" for i in range(12)}
+        old = json.dumps({"dependencies": versions})
+        updated = dict.fromkeys(versions, "2")
+        updated["new-sdk"] = "1"
+        report = compare("package.json", old, json.dumps({"dependencies": updated}))
+        self.assertIn("new-sdk", report)
+        self.assertIn("Matches (13)", report)
+        self.assertNotIn("lib-9`", report)
+
+    def test_missing_toml_reader_still_checks_node(self):
+        with patch.dict(sys.modules, {"tomllib": None}):
+            report = dependency_report([("A", "Cargo.toml"), ("A", "package.json")],
+                                       lambda *_: b'{"dependencies":{"new-sdk":"1"}}')
+        self.assertIn("review manually", report)
+        self.assertIn("new-sdk", report)
+
+    def test_unsupported_lockfile_needs_manual_review(self):
+        report = dependency_report([("A", "pnpm-lock.yaml")],
+                                   lambda *_: b"lockfileVersion: '10.0'\npackages:\n  example@1: {}")
+        self.assertIn("review manually", report)
+
+    def test_each_pnpm_document_needs_its_own_supported_format(self):
+        first = "---\nlockfileVersion: '9.0'\npackages: {}\n---\n"
+        for second in ("packages:\n  extra@1: {}\n",
+                       "lockfileVersion: '9.0'\npackages: {extra@1: {}}\n",
+                       "lockfileVersion: '9.0'\npackages:\n    extra@1: {}\n"):
+            with self.subTest(second=second):
+                report = dependency_report([("A", "pnpm-lock.yaml")],
+                                           lambda *_: (first + second).encode())
+                self.assertIn("review manually", report)
+
+    def test_no_hint_for_reformat_or_script_only(self):
+        self.assertFalse(compare("package.json", '{"dependencies":{"lib":"1"}}',
+                                 '{"scripts":{"dev":"tool"}, "dependencies": {"lib":"1"}}'))
 
 
 class PrivacyReviewTest(unittest.TestCase):
@@ -258,6 +353,7 @@ class PrivacyReviewTest(unittest.TestCase):
             script = root / "scripts/privacy_review.py"
             script.parent.mkdir()
             shutil.copyfile(Path(__file__).with_name(script.name), script)
+            shutil.copy(Path(__file__).with_name("privacy_review_dependencies.py"), script.parent)
             register = root / "privacy/processing-register.json"
             register.parent.mkdir()
             (root / "source.md").touch()
@@ -286,6 +382,19 @@ class PrivacyReviewTest(unittest.TestCase):
             self.assertTrue(summary.exists())
             self.assertIn("Edited activities: `replay`", summary.read_text())
             self.assertNotIn("sentinel", summary.read_text() + result.stdout + result.stderr)
+
+            # A dependency alone should surface even when no source or register changed.
+            (root / "package.json").write_text('{"dependencies":{"new-sdk":"https://private.invalid"}}')
+            git("add", "package.json")
+            git("commit", "-qm", "dependency only")
+            summary.write_text("")
+            result = subprocess.run(
+                [sys.executable, "-B", script, "--pr"],
+                env=dict(os.environ, GITHUB_EVENT_PATH=str(event), GITHUB_STEP_SUMMARY=str(summary)),
+                capture_output=True, text=True, check=True)
+            self.assertIn("new-sdk", summary.read_text())
+            self.assertIn("::warning::", result.stdout)
+            self.assertNotIn("private", summary.read_text() + result.stdout + result.stderr)
 
             # New handler and outbound call, unchanged register. Check both declaration modes.
             source = root / "apps/desktop/electron/new.ts"
@@ -334,6 +443,7 @@ class PrivacyReviewTest(unittest.TestCase):
             (root / "privacy").mkdir()
             script = root / "scripts/privacy_review.py"
             shutil.copyfile(Path(__file__).with_name(script.name), script)
+            shutil.copy(Path(__file__).with_name("privacy_review_dependencies.py"), script.parent)
             (root / "source.md").write_text("Synthetic evidence")
             for activity in self.ids.values():
                 activity["evidence"] = "source.md"

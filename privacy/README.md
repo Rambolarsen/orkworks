@@ -56,6 +56,31 @@ declaration. The workflow warns on broad code and configuration paths.
 It cannot determine whether a declaration is honest, a vendor is suitable
 or every new flow has been registered. Branch protection is separate.
 
+### Review dependencies and SDKs
+
+The PR job compares committed files with the merge commit's first parent
+even when the author declares processing unchanged. It does not install or
+execute the packages. Look for **Dependency privacy review** in the summary.
+
+- `package.json` and `Cargo.toml` show added or changed direct declarations,
+  including development tools, optional Node dependencies, Cargo features
+  on a dependency, build dependencies and target-specific entries.
+- Generated pnpm v9 lockfiles and `Cargo.lock` show newly appearing package
+  names, including indirect dependencies. A lockfile-only version change
+  under the same name is outside this comparison.
+- The summary samples up to ten matches per file, additions first. Check the
+  full diff for additional entries, versions, source changes and aliases.
+  An unreadable or unsupported input calls for manual review. Cargo parsing
+  uses Python 3.11 or newer. Older interpreters still check Node inputs.
+
+Check whether the SDK runs during development, builds or ordinary use.
+Trace what its default configuration collects, any background connections,
+the fields sent, recipients and retention. Verify how to disable collection
+and remove data. Review provider terms and update the register and notice
+if processing changes. A package match alone does not identify a processor.
+Also review vendored code, plugins, configuration and changes to existing
+dependencies that do not introduce a new name.
+
 ### Review potential data flows
 
 The privacy job checks added source lines against the first parent of the PR
