@@ -223,6 +223,25 @@ fn cached(product: Product, owner: &Owner, key: &VerifyingKey) -> Result<Option<
         .transpose()
 }
 
+// Offline only. Never replace a rejected cache with the bundled baseline.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(super) fn inventory_catalog(dir: &Path) -> Result<Catalog, ()> {
+    let key =
+        VerifyingKey::from_public_key_der(&STANDARD.decode(CLAUDE_PIN.trim()).map_err(|_| ())?)
+            .map_err(|_| ())?;
+    let bundled = authenticate_for(
+        include_bytes!("../../resources/claude-inventory-catalog.json"),
+        &key,
+        Product::Claude,
+    )?;
+    let owner = Owner::acquire(dir).map_err(|_| ())?;
+    match cached(Product::Claude, &owner, &key)? {
+        Some(local) if local.succeeds(&bundled) => Ok(local),
+        Some(local) if !bundled.succeeds(&local) => Err(()),
+        _ => Ok(bundled),
+    }
+}
+
 fn publish(
     product: Product,
     dir: &Path,

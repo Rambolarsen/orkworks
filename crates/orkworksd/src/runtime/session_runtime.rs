@@ -3727,6 +3727,14 @@ async fn spawn_pty_child_and_io(
                 child.as_ref(),
             )
         });
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    if let (Some(owner), Some(pid), Some(store)) = (
+        &claude_owner,
+        child.process_id(),
+        guard.state.providers.privacy_authority(),
+    ) {
+        owner.prepare(pid, store);
+    }
     // Publish running only after fallible terminal setup, before any output
     // reader/driver task can classify the first bytes. Pending creation may now
     // treat running as the successful startup boundary.
@@ -5239,7 +5247,28 @@ mod tests {
                 sample(),
             )
         };
-        let start = |root| registry.observe_claude_clear_start("s", "gen", "new", root);
+        let start = |root| {
+            registry
+                .observe_claude_clear_start("s", "gen", "new", root)
+                .map(|pair| pair.root_matched)
+        };
+        let mut before = sample().unwrap();
+        before.inventory_start = Some(42);
+        assert!(registry.observe_claude_clear_end(
+            "s",
+            "gen",
+            "old",
+            std::time::Instant::now(),
+            Some(before)
+        ));
+        let mut after = sample().unwrap();
+        after.inventory_start = Some(42);
+        assert!(
+            registry
+                .observe_claude_clear_start("s", "gen", "new", Some(after))
+                .unwrap()
+                .inventory_matched
+        );
         assert!(sample().is_some());
         assert!(registry.sample_claude_root("s", "wrong").is_none());
         let early = sample();

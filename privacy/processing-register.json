@@ -197,9 +197,9 @@
     "hooks": {
       "purpose": "Link native activity",
       "people": "Operators and people referenced in workspace data",
-      "fields": "Session IDs, plan paths, transient report capability and launch generation. Claude clear observation retains a monotonic receipt time and match flag. For macOS Claude launches with prompt hooks the sidecar keeps the child PID and OS start time in memory and checks parent PID and process status",
+      "fields": "Session IDs, plan paths, transient report capability and launch generation. Claude clear observation retains a monotonic receipt time and match flag. For macOS Claude launches with prompt hooks the sidecar keeps the child PID and OS start time in memory and checks parent PID and process status. On eligible Apple silicon launches a private verified CLI copy can read local session inventory, including unrelated names, paths, IDs, statuses and timestamps. Output is discarded after comparison. A matching row start time stays in memory for pairing",
       "trigger": "Supported hook reports, macOS Claude launches with a prompt hook generation, and clear-only Claude SessionEnd after explicit installation or reconciliation",
-      "route": "Temporary mailbox and local metadata endpoint",
+      "route": "Temporary mailbox, local metadata endpoint and sandboxed Claude agents listing for eligible clear reports",
       "access": "Device user and authorized local processes",
       "recipient": "local",
       "retention": "temporary",
@@ -233,7 +233,7 @@
     "diagnostics": {
       "purpose": "Troubleshoot startup and runtime",
       "people": "Operators and people referenced in workspace data",
-      "fields": "Failure details, paths, bounded output and a Claude clear pair debug message with a process match flag and no identifiers",
+      "fields": "Failure details, paths, bounded output and a Claude clear pair debug message with process and inventory match flags and no identifiers",
       "trigger": "Startup, errors, optional health sampling and debug-level comparison of Claude clear events",
       "route": "Process memory and console streams",
       "access": "Device user and authorized local processes",

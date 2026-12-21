@@ -36,11 +36,13 @@ struct Row {
     state: Option<serde::de::IgnoredAny>,
 }
 
+#[cfg(test)]
 pub(super) fn decode(bytes: &[u8], pid: u32, session: &str) -> Result<Signal, Unavailable> {
     observation(bytes, pid, session).map(|row| row.signal)
 }
 
 pub(super) struct Observation {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) signal: Signal,
     pub(super) started_at: u64,
 }
@@ -89,6 +91,7 @@ pub(super) fn observation(
 }
 
 #[derive(Debug, PartialEq, Eq)]
+#[cfg(test)]
 pub(super) enum Candidate {
     Working,
     Idle,
@@ -97,6 +100,7 @@ pub(super) enum Candidate {
 
 /// A comparison candidate only. An idle foreground cannot certify that
 /// the harness reported every delegated job or authorize automatic cleanup.
+#[cfg(test)]
 pub(super) fn project(signal: Signal, prompt_pending: bool, background: bool) -> Candidate {
     match signal {
         Signal::Permission | Signal::Question => Candidate::NeedsYou,

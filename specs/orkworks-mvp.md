@@ -607,6 +607,9 @@ Claude clear pair plus independent verification of the same live root process
 under [ADR 0154](../docs/adr/0154-claude-clear.md). Block exact resume of
 a confirmed retired conversation even if replacement verification fails.
 Keep the existing rules for all other events and harnesses.
+During qualification, authenticated Claude clear reports may trigger a
+bounded local inventory comparison on a verified macOS build. Only the
+match flags reach debug logs. Identity and attention rules stay unchanged.
 
 These are opt-in per harness and never installed automatically. Generic
 workspace integration routes report status and, only after explicit

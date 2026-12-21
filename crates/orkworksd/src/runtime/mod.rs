@@ -3,7 +3,7 @@ mod claude_background;
 mod claude_clear;
 #[cfg(test)]
 mod claude_comparison;
-#[cfg(test)]
+#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
 mod claude_inventory;
 mod claude_process;
 pub(crate) mod codex_approval;

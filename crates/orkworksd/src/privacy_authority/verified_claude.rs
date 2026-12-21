@@ -149,6 +149,140 @@ pub(super) mod native {
         }
     }
 
+    const INVENTORY_VERSION: [u32; 3] = [2, 1, 352];
+    const SOURCE: &str = "/opt/homebrew/Caskroom/claude-code/2.1.352/claude";
+
+    pub(crate) struct InventoryImage {
+        snapshot: Snapshot,
+        window: std::ops::Range<std::time::SystemTime>,
+    }
+
+    impl InventoryImage {
+        pub(crate) fn supports(pid: u32) -> bool {
+            let Ok(pid) = i32::try_from(pid) else {
+                return false;
+            };
+            let mut path = [0u8; 4096];
+            // SAFETY: exclusive writable buffer with its actual byte capacity.
+            let written =
+                unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
+            written > 0 && path.split(|b| *b == 0).next() == Some(SOURCE.as_bytes())
+        }
+
+        pub(crate) async fn prepare(store: &crate::privacy_authority::Store) -> Option<Self> {
+            let catalog =
+                crate::privacy_authority::codex_catalog::inventory_catalog(&store.root).ok()?;
+            let version = INVENTORY_VERSION;
+            let (digest, size) = catalog.claude_release(version)?;
+            let window = catalog.claude_window(version, &digest, size)?;
+            let snapshot = capture(Path::new("/opt/homebrew"), |target| {
+                (target.as_os_str() == SOURCE)
+                    .then_some(Release {
+                        version,
+                        digest,
+                        size,
+                    })
+                    .ok_or_else(invalid)
+            })
+            .await
+            .ok()?;
+            // macOS can spend seconds checking a newly copied executable.
+            // Verify its version in an empty private home before any hook.
+            let image = Self { snapshot, window };
+            if !image.current() {
+                return None;
+            }
+            let result = run(
+                image.sandboxed(image.snapshot.dir.path())?.arg("--version"),
+                ProbePolicy {
+                    max_bytes: 128,
+                    reject_overflow: true,
+                    require_success: true,
+                },
+                Duration::from_secs(10),
+            )
+            .await
+            .ok()?;
+            (image.current()
+                && result.stderr.is_empty()
+                && result.stdout == b"2.1.352 (Claude Code)\n")
+                .then_some(image)
+        }
+
+        pub(crate) fn current(&self) -> bool {
+            self.window.contains(&std::time::SystemTime::now()) && self.snapshot.current().is_ok()
+        }
+
+        pub(crate) fn command(&self) -> Option<Command> {
+            if !self.current() || std::env::var_os("CLAUDE_CONFIG_DIR").is_some() {
+                return None;
+            }
+            let mut cmd = self.sandboxed(&dirs::home_dir()?.join(".claude"))?;
+            cmd.args(["agents", "--json"]);
+            Some(cmd)
+        }
+
+        fn sandboxed(&self, config: &Path) -> Option<Command> {
+            let dir = self.snapshot.dir.path();
+            let mut cmd = Command::new("/usr/bin/sandbox-exec");
+            cmd.arg(format!("-DIMAGE={}", dir.to_str()?))
+                .arg(format!("-DSESSIONS={}", config.join("sessions").to_str()?))
+                .args([
+                    "-p",
+                    r#"(version 1)
+                    (deny default)
+                    (allow signal sysctl-read file-read-metadata file-map-executable process-info*)
+                    (allow process-exec (subpath (param "IMAGE")))
+                    (deny network* file-write* mach-lookup)
+                    (import "dyld-support.sb")
+                    (allow file-read-data (subpath (param "IMAGE")) (subpath (param "SESSIONS"))
+                        (subpath "/System/Library") (subpath "/usr/lib")
+                        (literal "/dev/null") (literal "/dev/urandom") (subpath "/private/var/db/timezone"))"#,
+                ])
+                .arg(dir.join("claude"))
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("HOME", dir)
+                .env("CLAUDE_CONFIG_DIR", config)
+                .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
+                .current_dir(dir);
+            Some(cmd)
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the qualified Homebrew Claude release and fresh signed evidence"]
+    async fn claude_sandbox_inventory_smoke() {
+        let home = tempfile::tempdir().unwrap();
+        let store = crate::privacy_authority::Store::new(home.path().to_owned());
+        let image = InventoryImage::prepare(&store).await.expect("signed image");
+        let config = home.path().canonicalize().unwrap().join(".claude");
+        let sessions = config.join("sessions");
+        fs::create_dir_all(&sessions).unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let pid = std::process::id();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let row = serde_json::json!({"kind":"interactive","pid":pid,"sessionId":id,"startedAt":now,"updatedAt":now,"status":"idle","cwd":home.path(),"version":"2.1.352","entrypoint":"cli"});
+        fs::write(sessions.join(format!("{pid}.json")), row.to_string()).unwrap();
+        let result = run(
+            image.sandboxed(&config).unwrap().args(["agents", "--json"]),
+            ProbePolicy {
+                max_bytes: 262144,
+                reject_overflow: true,
+                require_success: true,
+            },
+            Duration::from_millis(500),
+        )
+        .await
+        .unwrap();
+        assert!(result.stderr.is_empty());
+        let rows: Vec<serde_json::Value> = serde_json::from_slice(&result.stdout).unwrap();
+        assert!(rows.iter().any(|r| r["sessionId"] == id && r["pid"] == pid));
+    }
+
     #[cfg(test)]
     async fn snapshot(prefix: &Path) -> io::Result<Snapshot> {
         capture(prefix, |target| release(prefix, target)).await

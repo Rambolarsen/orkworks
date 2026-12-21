@@ -177,6 +177,35 @@ pub(crate) async fn report_harness_session(
     } else {
         None
     };
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    let (claude_sample, reject_registration) = {
+        let mut reject_registration = false;
+        let mut sample = claude_sample;
+        if let (Some(root), Some(generation)) =
+            (sample.as_mut(), req.prompt_hook_generation.as_deref())
+        {
+            let live = state
+                .sessions
+                .lock()
+                .unwrap()
+                .get(&id)
+                .is_some_and(|handle| {
+                    handle.info.lifecycle == "alive"
+                        && handle.info.lifecycle_phase == "active"
+                        && (handle.info.harness_id.as_deref() == Some("claude-code")
+                            || handle.info.harness.as_deref() == Some("claude-code"))
+                });
+            if live
+                && SessionApplication::new(state.clone())
+                    .is_persisted_harness_label_reset(&id, "/clear")
+            {
+                reject_registration = crate::runtime::prompt_authority::registry()
+                    .compare_inventory(&id, generation, &native_session_id, clear_end, root)
+                    .await;
+            }
+        }
+        (sample, reject_registration)
+    };
     let _prompt_transition = prompt_harness.map(|_| state.prompt_transition_lock.lock().unwrap());
     let private_lookup_authorized = is_codex_hook
         && auth_token
@@ -258,7 +287,7 @@ pub(crate) async fn report_harness_session(
             return HarnessReportOutcome::Accepted;
         }
         if expected_harness == "claude-code" && req.session_start_event.is_some() {
-            if let Some(root_matched) = crate::runtime::prompt_authority::registry()
+            if let Some(comparison) = crate::runtime::prompt_authority::registry()
                 .observe_claude_clear_start(
                     &id,
                     generation.expect("authorized generation exists"),
@@ -267,10 +296,17 @@ pub(crate) async fn report_harness_session(
                 )
             {
                 tracing::debug!(
-                    root_matched,
+                    root_matched = comparison.root_matched,
+                    inventory_matched = comparison.inventory_matched,
                     "observed Claude clear hook pair without typed reset"
                 );
             }
+        }
+        // A typed reset reserved while the diagnostic was suspended
+        // cannot adopt the earlier untyped start.
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        if reject_registration {
+            return HarnessReportOutcome::BadRequest;
         }
         match crate::runtime::prompt_authority::registry().register_native_id(
             &id,

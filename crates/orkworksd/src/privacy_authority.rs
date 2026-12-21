@@ -11,6 +11,8 @@ mod codex_policy;
 mod codex_updates;
 #[cfg(any(all(test, unix), all(target_os = "macos", target_arch = "aarch64")))]
 mod verified_claude;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(crate) use verified_claude::native::InventoryImage;
 #[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
 mod verified_codex;
 pub(crate) use catalog_revocation::{
