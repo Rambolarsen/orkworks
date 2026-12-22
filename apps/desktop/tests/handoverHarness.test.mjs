@@ -27,5 +27,6 @@ test('process doubles reject missing, duplicate and stale handovers before apply
   assert.throws(() => deliver([{ ...options, continuationLineage: {
     ...lineage, handoverDigest: '0'.repeat(64),
   }}]), /lineage mismatch/);
+  assert.throws(() => deliver([{ ...options, worktreeMode: 'new' }]), /ordinary workspace/);
   deliver([options]);
 });
