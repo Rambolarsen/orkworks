@@ -60,19 +60,53 @@ export function ordinaryContinuationBlockReason(session: SessionInfo): string | 
   return null;
 }
 
+// Leave header space for field labels and retain a separate budget for the next action.
+function boundedField(value: string, budget: number): string {
+  const buffer = new Uint8Array(budget);
+  const { read } = utf8Encoder.encodeInto(value, buffer);
+  if (read === value.length) return value;
+  const prefix = utf8Encoder.encodeInto(value, buffer.subarray(0, budget - 3));
+  return value.slice(0, prefix.read) + "…";
+}
+
+// These two fields are sticky raw terminal excerpts. Do not copy arbitrary
+// arguments, output or credentials across tools, even in a review draft.
+function historicalExcerpt(value: string | undefined, allowed: RegExp): string {
+  if (!value?.trim()) return "none recorded";
+  return value.length <= 256 && allowed.test(value) ? value : "withheld (review locally)";
+}
+
+const testCommand = /^(?:node --test|pnpm test|npm test|cargo test|pytest|dotnet test)(?: [\w.-]+(?:\/[\w.-]+)*\.(?:js|ts|mjs|cjs|py|csproj))?$/;
+const testFailure = /^(?:[\w.]+(?:\/[\w.-]+)*\.(?:js|ts|mjs|cjs|py|cs)|expected (?:[a-z]+ )?\d+, got \d+)$/i;
+
+function cappedEvidence(session: SessionInfo): string[] {
+  const observed = session.summaryObservedAt;
+  const timestamp = observed && observed.length <= 40 && /^\d{4}-\d\d-\d\dT[\d:.]+(?:Z|[+-]\d\d:\d\d)$/.test(observed)
+    && Number.isFinite(Date.parse(observed)) ? observed : "unknown";
+  return [
+    `Summary observed: ${timestamp}`,
+    `Changed files: ${session.changedFiles ?? "unknown"}`,
+    `Historical command: ${historicalExcerpt(session.failedCommand, testCommand)}`,
+    `Historical failure: ${historicalExcerpt(session.failedTest, testFailure)}`,
+  ];
+}
+
 export function buildOrdinaryContinuationDraft(session: SessionInfo): OrdinaryContinuationDraft {
   const lineageId = session.continuationLineage?.lineageId ?? session.id;
   const continuationIndex = (session.continuationLineage?.continuationIndex ?? 0) + 1;
+  const field = (value: string, bytes: number) => session.atUsageLimit ? boundedField(value, bytes) : value;
   const lines: string[] = [
-    `Task: ${session.label || session.id}`,
-    `Branch: ${session.branch?.trim() || "unknown"}`,
-    `Worktree: ${session.cwd || "unknown"}`,
-    `Completed: ${session.summary?.trim() || "none recorded"}`,
+    `Task: ${field(session.label || session.id, 512)}`,
+    `Branch: ${field(session.branch?.trim() || "unknown", 512)}`,
+    `Worktree: ${field(session.cwd || "unknown", 1024)}`,
+    `${session.atUsageLimit ? "Reported summary" : "Completed"}: ${field(session.summary?.trim() || "none recorded", 2048)}`,
   ];
+  if (session.atUsageLimit) lines.push(...cappedEvidence(session));
   if (session.blockerDescription?.trim()) {
-    lines.push(`Blockers: ${session.blockerDescription.trim()}`);
+    lines.push(`Blockers: ${field(session.blockerDescription.trim(), 1024)}`);
   }
-  lines.push(`Next: ${session.nextAction?.trim() || "Review worktree state and continue the task."}`);
+  const next = session.nextAction?.trim() || "Review worktree state and continue the task.";
+  lines.push(`Next: ${field(next, 1536)}`);
 
   return {
     lineageId,
