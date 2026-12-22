@@ -108,10 +108,10 @@ Implementation notes:
 - `MetadataStore::read_session` and `SessionReader::read` still return `Option`:
   a refusal is logged and yields no record. Callers that act on absence (orphan
   scrub, retention, image recovery, deletion, clearing live attention) get the
-  typed error or preserve state. One exception remains: the final Peon scan still
-  finalizes a session whose record it could not read, because holding back would
-  leave an exited session shown as running. Steps 3 and 4 must move every
-  remaining `Option` caller before step 8.
+  typed error or preserve state. The final Peon scan still finalizes a session
+  whose record it could not read, because holding back would leave an exited
+  session shown as running. Steps 3 and 4 must check what every remaining
+  `Option` caller does without a record, and move them all before step 8.
 
 ### 2. Open an activated workspace
 

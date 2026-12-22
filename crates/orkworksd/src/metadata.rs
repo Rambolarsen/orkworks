@@ -1996,13 +1996,10 @@ impl MetadataStore {
         self.session_reader.read(id)
     }
 
-    /// Whether live attention must be left alone: the user owns it, or the
-    /// refused record cannot show who does.
-    pub(crate) fn must_preserve_attention(&self, id: &str) -> bool {
-        match self.session_reader.try_read(id) {
-            Ok(record) => record.is_some_and(|meta| meta.attention_source() == "user"),
-            Err(_) => true,
-        }
+    /// An error means the owner is unknown, so live attention must not be cleared.
+    pub(crate) fn attention_is_user_owned(&self, id: &str) -> std::io::Result<bool> {
+        let record = self.session_reader.try_read(id)?;
+        Ok(record.is_some_and(|meta| meta.attention_source() == "user"))
     }
 
     pub fn append_event(&self, id: &str, event: &Event) {

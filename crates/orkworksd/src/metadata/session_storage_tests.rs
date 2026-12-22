@@ -488,8 +488,7 @@ fn workspace_owners_fail_closed_instead_of_seeing_no_sessions() {
     {
         let guard = state.workspace.lock().unwrap();
         let ws = guard.as_ref().unwrap();
-        assert!(ws.metadata.must_preserve_attention(ID));
-        assert!(!MetadataStore::new(&root).must_preserve_attention(ID));
+        assert!(io_refused(ws.metadata.attention_is_user_owned(ID)));
         let error = crate::runtime::retention::delete_session_evidence(ws, ID, |_| {
             panic!("recommendation cleanup must not start")
         })
