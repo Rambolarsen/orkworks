@@ -121,6 +121,8 @@ windows_ownership:
 review_diagnostics:
   - 'scripts/pr-review-*'
   - '.github/workflows/pr-review.yml'
+  - 'scripts/quality_audit*'
+  - '.github/workflows/quality-audit.yml'
   - '.github/workflows/pr-ci.yml'
   - '.github/ci-paths.yml'
 local_analysis:

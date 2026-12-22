@@ -3,6 +3,7 @@
 //! never account identifiers or raw CLI responses.
 use serde::Serialize;
 use serde_json::Value;
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -162,15 +163,21 @@ pub(crate) fn parse_antigravity_usage_json(bytes: &[u8]) -> Option<Vec<QuotaWind
     (!windows.is_empty()).then_some(windows)
 }
 
+fn antigravity_usage_command(executable: &Path, directory: &Path) -> Command {
+    let mut command = Command::new(executable);
+    command
+        .args(["usage", "--json"])
+        .current_dir(directory)
+        .stdin(Stdio::null());
+    crate::probe_process::withhold_sidecar_environment(&mut command);
+    command
+}
+
 pub(crate) async fn read_antigravity_allowance() -> Option<Vec<QuotaWindow>> {
     let detected = crate::harness::detect::probe_installed_tool("agy")?.executable;
     let executable = std::path::absolute(&detected).ok()?;
     let directory = tempfile::tempdir().ok()?;
-    let mut command = Command::new(&executable);
-    command
-        .args(["usage", "--json"])
-        .current_dir(directory.path())
-        .stdin(Stdio::null());
+    let mut command = antigravity_usage_command(&executable, directory.path());
     let output = crate::probe_process::run(
         &mut command,
         crate::probe_process::ProbePolicy {
@@ -189,6 +196,15 @@ pub(crate) async fn read_antigravity_allowance() -> Option<Vec<QuotaWindow>> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn antigravity_usage_does_not_receive_sidecar_tokens() {
+        let _token = crate::test_support::open_plan_token::set("quota-secret").await;
+        let command = antigravity_usage_command(Path::new("agy"), Path::new("."));
+        assert!(command
+            .get_envs()
+            .any(|(key, value)| key == "ORKWORKS_OPEN_PLAN_TOKEN" && value.is_none()));
+    }
 
     #[test]
     fn parses_antigravity_usage_groups_and_windows() {

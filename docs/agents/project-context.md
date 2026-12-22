@@ -283,8 +283,11 @@ GitHub Actions separates validation, releases, documentation and audits into wor
   [APM guide](apm.md#dependency-freshness-report) for reporting and watch-list rules.
 - `.github/workflows/quality-audit.yml` runs a weekly rotating quality audit
   from the skills in `skills/`, filing scoped issues under those skills'
-  guardrails. It requires the `CLAUDE_CODE_OAUTH_TOKEN` repository secret;
-  the workflow header documents the `ANTHROPIC_API_KEY` alternative.
+  guardrails. Anyone can write issue text in this public repository, so the
+  agent job has read-only tools, no write token, and a board snapshot limited to
+  the owner, collaborators, and this repository's own bots. It proposes actions
+  that a separate job validates and applies through `scripts/quality_audit.py`.
+  It requires the `CLAUDE_CODE_OAUTH_TOKEN` repository secret; the workflow header documents the `ANTHROPIC_API_KEY` alternative.
 - `.github/workflows/pr-review.yml` posts an informational automated first-pass
   review when a relevant-code pull request is opened, reopened, marked ready
   for review, or synchronized. Relevant code is scoped to changes under
