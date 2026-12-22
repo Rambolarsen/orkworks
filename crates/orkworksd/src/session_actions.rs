@@ -654,7 +654,8 @@ impl SessionApplication {
                 // Evidence cleanup can fail after metadata has already been
                 // removed. Match the legacy deletion owner's partial-failure
                 // behavior: do not let the live mirror resurrect that record.
-                deleted = result.is_ok() || !ws.metadata.session_file_exists(id);
+                deleted =
+                    result.is_ok() || matches!(ws.metadata.session_file_exists(id), Ok(false));
                 if deleted {
                     sessions.remove(id);
                 }
@@ -1026,7 +1027,7 @@ mod tests {
         assert!(app.forget_session("one").await.is_err());
         let ws = state.workspace.lock().unwrap();
         let ws = ws.as_ref().unwrap();
-        assert!(ws.metadata.session_file_exists("one"));
+        assert!(ws.metadata.session_file_exists("one").unwrap());
         assert!(!ws
             .metadata
             .root_path()
@@ -1069,7 +1070,8 @@ mod tests {
             .as_ref()
             .unwrap()
             .metadata
-            .session_file_exists("one"));
+            .session_file_exists("one")
+            .unwrap());
         assert!(!state.sessions.lock().unwrap().contains_key("one"));
         assert!(SessionProjection::new(state).list().unwrap().is_empty());
     }

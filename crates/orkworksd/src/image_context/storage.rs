@@ -496,7 +496,7 @@ mod unix {
             {
                 continue;
             }
-            let sessions = metadata.sessions_dir();
+            let sessions = metadata.session_records_dir()?;
             let absent=[sessions.join(format!("{}.json",manifest.session)),sessions.join(format!("{}.json.corrupt",manifest.session))].iter().all(|path|matches!(fs::symlink_metadata(path),Err(error) if error.kind()==std::io::ErrorKind::NotFound));
             if absent {
                 root.remove(&name)?;

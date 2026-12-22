@@ -21,6 +21,7 @@ mod branch_documents_application;
 pub(crate) mod session_actions;
 
 use crate::metadata::lifecycle_mutations::{TerminalStatus, TransitionStatus};
+use crate::metadata::session_storage::SessionStorage;
 use crate::metadata::session_transactions::{SessionTransactionError, WriteScope};
 use crate::plan_handoff::{
     normalize_reported_plan_path, resolve_openable_plan_reference, resolve_printed_plan_path,
@@ -106,6 +107,11 @@ fn workspace_memory_error(error: std::io::Error) -> SessionError {
         tracing::warn!(%error, "workspace memory operation failed");
         SessionError::Internal("workspace memory operation failed")
     }
+}
+
+fn session_records_unavailable(error: std::io::Error) -> SessionError {
+    tracing::error!(%error, "JSON session records are unavailable");
+    SessionError::Internal("session records are unavailable")
 }
 
 static PENDING_RECOMMENDATION_DELIVERIES: OnceLock<Mutex<HashSet<(PathBuf, String)>>> =
@@ -2290,11 +2296,9 @@ impl SessionApplication {
     pub(crate) fn persist_output_recency(&self, target: OutputRecencyTarget, timestamp: String) {
         use metadata::session_transactions::{SessionTransactionError, StagedOutputRecency};
 
-        let path = target
-            .reader
-            .root()
-            .join("sessions")
-            .join(format!("{}.json", target.id));
+        let Ok(path) = target.reader.record_path(&target.id) else {
+            return;
+        };
         // One fresh attempt after a same-store record conflict. The candidate never
         // reserves the workspace or input fence while its bytes are being synced.
         for _ in 0..2 {
@@ -3609,13 +3613,14 @@ impl SessionApplication {
         let workspace_lease = self.acquire_workspace_lease(&identity, &path, &global_dir)?;
         // Before the first write: later store preflights would refuse some of
         // this evidence, but only after directories and migration had run.
-        crate::session_store::require_no_cutover_evidence(&global_dir).map_err(|error| {
+        let storage = crate::session_store::select_session_storage(&global_dir).map_err(|error| {
             tracing::error!(path = %global_dir.display(), %error, "workspace storage cannot be opened as format-1 JSON");
             SessionError::Internal(
                 "workspace storage requires a compatible OrkWorks version or recovery",
             )
         })?;
-        let store = self.prepare_workspace_metadata_store(&path, &global_dir, &workspace_lease);
+        let store =
+            self.prepare_workspace_metadata_store(&path, &global_dir, storage, &workspace_lease);
         let normalized = self.normalize_workspace_harnesses(
             &path,
             &global_dir,
@@ -3747,9 +3752,13 @@ impl SessionApplication {
         &self,
         path: &Path,
         global_dir: &Path,
+        storage: SessionStorage,
         workspace_lease: &Arc<WorkspaceLease>,
     ) -> metadata::MetadataStore {
         for dir in &["sessions", "events", "capacity", "skills"] {
+            if *dir == "sessions" && storage.require_json().is_err() {
+                continue;
+            }
             if let Err(error) = std::fs::create_dir_all(global_dir.join(dir)) {
                 tracing::warn!(path = %global_dir.display(), dir, %error, "failed to create metadata dir");
             }
@@ -3764,13 +3773,14 @@ impl SessionApplication {
             .filter(|ws| {
                 ws.path == path
                     && ws.metadata.root_path() == global_dir
+                    && ws.metadata.session_storage() == storage
                     && ws
                         .lease
                         .as_ref()
                         .is_some_and(|lease| Arc::ptr_eq(lease, workspace_lease))
             })
             .map(|ws| ws.metadata.reopen_with_shared_workspace_memory())
-            .unwrap_or_else(|| metadata::MetadataStore::new(global_dir))
+            .unwrap_or_else(|| metadata::MetadataStore::with_storage(global_dir, storage))
     }
 
     fn normalize_workspace_harnesses(
@@ -3785,7 +3795,10 @@ impl SessionApplication {
         let memory_edit = store
             .edit_workspace_memory()
             .map_err(workspace_memory_error)?;
-        migration::migrate_if_needed(path, global_dir);
+        // The legacy import copies JSON session records into this workspace.
+        if store.session_storage().require_json().is_ok() {
+            migration::migrate_if_needed(path, global_dir);
+        }
         let harness_snapshot = self.state.harness_store.snapshot().map_err(|error| {
             tracing::error!(
                 ?error,
@@ -3864,6 +3877,7 @@ impl SessionApplication {
             )?;
         let retained_session_ids = store
             .read_all_sessions()
+            .map_err(session_records_unavailable)?
             .into_iter()
             .map(|session| session.id)
             .collect::<std::collections::HashSet<_>>();
@@ -3894,7 +3908,11 @@ impl SessionApplication {
                 handle.info.has_live_runtime().then(|| id.clone())
             })
             .collect();
-        for session in workspace.metadata.read_all_sessions() {
+        for session in workspace
+            .metadata
+            .read_all_sessions()
+            .map_err(session_records_unavailable)?
+        {
             if matches!(session.status.as_str(), "running" | "creating")
                 && !live_ids.contains(&session.id)
             {
@@ -5421,7 +5439,11 @@ impl SessionApplication {
                 .state(id, &record.metadata.created_at, true, false)
                 .map_err(|_| SessionError::ConflictWithMessage("Session state unavailable"))?;
         }
-        if !workspace.metadata.session_file_exists(id) {
+        if !workspace
+            .metadata
+            .session_file_exists(id)
+            .map_err(session_records_unavailable)?
+        {
             return Err(SessionError::NotFound);
         }
         if let Err(error) =
@@ -9242,6 +9264,7 @@ mod tests {
             .unwrap()
             .metadata
             .read_all_sessions()
+            .unwrap()
             .is_empty());
         assert!(state.peon.label_hint.read().unwrap().is_empty());
         assert!(state.peon.label_pending.read().unwrap().is_empty());
@@ -9336,6 +9359,7 @@ mod tests {
             .unwrap()
             .metadata
             .read_all_sessions()
+            .unwrap()
             .is_empty());
         assert!(state.peon.label_hint.read().unwrap().is_empty());
     }
@@ -11821,7 +11845,7 @@ mod tests {
 
         // Reopening reuses the retained lease and leaves the recovered records alone.
         let session_snapshot = || {
-            let mut sessions = store.read_all_sessions();
+            let mut sessions = store.read_all_sessions().unwrap();
             sessions.sort_by(|a, b| a.id.cmp(&b.id));
             serde_json::to_value(sessions).unwrap()
         };
@@ -16614,7 +16638,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
 
         let ws = state.workspace.lock().unwrap();
         let store = &ws.as_ref().unwrap().metadata;
-        assert!(!store.session_file_exists(id));
+        assert!(!store.session_file_exists(id).unwrap());
         assert!(store.read_events(id).is_empty());
         assert_eq!(
             store

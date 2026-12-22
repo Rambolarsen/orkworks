@@ -8559,7 +8559,8 @@ mod tests {
             .as_ref()
             .unwrap()
             .metadata
-            .session_file_exists("target"));
+            .session_file_exists("target")
+            .unwrap());
         let body = axum::body::to_bytes(response.into_body(), 512)
             .await
             .unwrap();

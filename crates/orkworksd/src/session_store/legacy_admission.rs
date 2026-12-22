@@ -9,7 +9,15 @@ use super::activation::{
     ACTIVATION_MARKER_FILE, ACTIVATION_MARKER_TMP_FILE, RESTORE_FENCE_FILE, RESTORE_FENCE_TMP_FILE,
     SESSION_STORE_DIR,
 };
+use crate::metadata::session_storage::SessionStorage;
 use std::{io, path::Path};
+
+/// The one storage choice for a workspace open. This build has no activated
+/// opener, so it selects format-1 JSON or refuses. Call while holding the lease.
+pub(crate) fn select_session_storage(workspace_root: &Path) -> io::Result<SessionStorage> {
+    require_no_cutover_evidence(workspace_root)?;
+    Ok(SessionStorage::LegacyJson)
+}
 
 /// Succeeds only when every evidence name is proven absent. Links are not
 /// followed, so a dangling link counts as evidence, and an unreadable entry is
@@ -53,7 +61,10 @@ mod tests {
         }
         std::fs::write(root.path().join("workspace.json"), "{}").unwrap();
 
-        assert!(require_no_cutover_evidence(root.path()).is_ok());
+        assert_eq!(
+            select_session_storage(root.path()).unwrap(),
+            SessionStorage::LegacyJson
+        );
     }
 
     #[cfg(unix)]
@@ -62,6 +73,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         std::os::unix::fs::symlink("missing", root.path().join(SESSION_STORE_DIR)).unwrap();
         assert!(require_no_cutover_evidence(root.path()).is_err());
+        assert!(select_session_storage(root.path()).is_err());
 
         // A regular file as root makes every probe fail with ENOTDIR, which
         // is not proof of absence.

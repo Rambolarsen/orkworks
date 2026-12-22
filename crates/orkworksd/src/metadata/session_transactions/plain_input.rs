@@ -235,6 +235,9 @@ mod unix {
             lease: &WorkspaceLease,
             eligible: impl FnOnce(&SessionMetadata) -> bool,
         ) -> Result<Option<PlainInputDirectorySync>, SessionTransactionError> {
+            // This path opens the record directory by descriptor. A refusal is
+            // terminal, not a fallback to the ordinary writer.
+            self.session_storage().require_json()?;
             if id.is_empty()
                 || id.len() > 256
                 || !id

@@ -5,9 +5,11 @@ pub(crate) mod internal_mutations;
 pub(crate) mod lifecycle_mutations;
 pub(crate) mod provenance;
 pub(crate) mod session_reader;
+pub(crate) mod session_storage;
 pub(crate) mod session_transactions;
 mod workspace_memory;
 pub(crate) use provenance::MetadataProvenance;
+use session_storage::SessionStorage;
 pub(crate) use workspace_memory::{
     BoundSettingsCleanup, Edit as WorkspaceMemoryEdit, SettingsCleanup,
 };
@@ -1380,15 +1382,27 @@ impl TerminalOutputHandle {
 }
 
 impl MetadataStore {
+    /// Legacy JSON store. Workspace open selects its storage explicitly through
+    /// `with_storage`.
     pub fn new(root: &Path) -> Self {
+        Self::with_storage(root, SessionStorage::LegacyJson)
+    }
+
+    pub(crate) fn with_storage(root: &Path, storage: SessionStorage) -> Self {
         let session_write_locks = Arc::new(Mutex::new(HashMap::new()));
         Self {
             workspace_memory: workspace_memory::Owner::new(root),
-            session_reader: session_reader::SessionReader::new(root, session_write_locks.clone()),
+            session_reader: session_reader::SessionReader::new(
+                root,
+                storage,
+                session_write_locks.clone(),
+            ),
             branch_documents: Arc::new(crate::branch_documents_store::Store::new(root)),
             hook_observations: hook_observation::Store::new(root),
             root: root.to_path_buf(),
-            organization: Arc::new(crate::session_archive::OrganizationStore::new(root)),
+            organization: Arc::new(crate::session_archive::OrganizationStore::with_storage(
+                root, storage,
+            )),
             session_writes: Mutex::new(HashMap::new()),
             summary_writes: Mutex::new(HashMap::new()),
             session_write_locks,
@@ -1404,7 +1418,7 @@ impl MetadataStore {
     // Same-workspace adoption retains its live memory fence even though other
     // metadata readers/owners are rebuilt for the new workspace generation.
     pub(crate) fn reopen_with_shared_workspace_memory(&self) -> Self {
-        let mut reopened = Self::new(&self.root);
+        let mut reopened = Self::with_storage(&self.root, self.session_storage());
         reopened.workspace_memory = self.workspace_memory.clone();
         reopened.terminal_output_locks = self.terminal_output_locks.clone();
         reopened
@@ -1441,8 +1455,23 @@ impl MetadataStore {
         }
     }
 
+    /// Fixture access only. Production code must use `session_records_dir`,
+    /// which refuses once the workspace no longer keeps sessions in JSON.
+    #[cfg(test)]
     pub fn sessions_dir(&self) -> PathBuf {
-        self.root.join("sessions")
+        self.session_reader.records_dir_for_test().to_owned()
+    }
+
+    pub(crate) fn session_records_dir(&self) -> std::io::Result<&Path> {
+        self.session_reader.records_dir()
+    }
+
+    pub(crate) fn session_storage(&self) -> SessionStorage {
+        self.session_reader.storage()
+    }
+
+    fn session_record_path(&self, id: &str) -> std::io::Result<PathBuf> {
+        self.session_reader.record_path(id)
     }
 
     pub fn root_path(&self) -> PathBuf {
@@ -1524,11 +1553,13 @@ impl MetadataStore {
         self.edit_workspace_memory()?.write(memory)
     }
 
-    pub fn read_all_sessions(&self) -> Vec<SessionMetadata> {
-        let dir = self.sessions_dir();
-        let entries = match fs::read_dir(&dir) {
+    /// Fails only when JSON is not this workspace's session storage. Cleanup
+    /// treats IDs missing from this list as deleted, so that refusal must not
+    /// be flattened into an empty list.
+    pub fn read_all_sessions(&self) -> std::io::Result<Vec<SessionMetadata>> {
+        let entries = match fs::read_dir(self.session_records_dir()?) {
             Ok(entries) => entries,
-            Err(_) => return vec![],
+            Err(_) => return Ok(vec![]),
         };
         let mut sessions: Vec<SessionMetadata> = entries
             .filter_map(|entry| entry.ok())
@@ -1536,7 +1567,7 @@ impl MetadataStore {
             .filter_map(|entry| self.session_reader.read_path(&entry.path()))
             .collect();
         sessions.sort_by(|a, b| a.created_at.cmp(&b.created_at));
-        sessions
+        Ok(sessions)
     }
 
     /// Reads and parses one session file. A file that exists but does not
@@ -1643,6 +1674,7 @@ impl MetadataStore {
         mutate: impl FnOnce(&mut SessionMetadata) -> std::io::Result<bool>,
     ) -> std::io::Result<Option<(SessionMetadata, Option<SessionWriteToken>)>> {
         self.with_session_write_lock(id, || {
+            let path = self.session_record_path(id)?;
             if let Some(expected) = expected {
                 let owners = self.session_writes.lock().unwrap();
                 if expected.session != id
@@ -1668,7 +1700,6 @@ impl MetadataStore {
             latest.metadata.provenance.attention_updated_at =
                 Some(crate::workspace_runtime::iso_now());
             latest.revision = latest.revision.next()?;
-            let path = self.sessions_dir().join(format!("{id}.json"));
             let json = serde_json::to_string_pretty(&latest)
                 .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
             let staged = atomic_write::stage(&path, json.as_bytes())?;
@@ -1773,6 +1804,7 @@ impl MetadataStore {
         ready: impl FnOnce() -> bool,
     ) -> std::io::Result<bool> {
         self.with_session_write_lock(&meta.id, || {
+            let path = self.session_record_path(&meta.id)?;
             let owns_write = {
                 let revisions = self.session_writes.lock().unwrap();
                 revisions
@@ -1821,7 +1853,6 @@ impl MetadataStore {
             latest.metadata.last_activity = meta.last_activity.clone();
             latest.metadata.provenance.attention_updated_at =
                 Some(crate::workspace_runtime::iso_now());
-            let path = self.sessions_dir().join(format!("{}.json", meta.id));
             latest.revision = latest.revision.next()?;
             let json = serde_json::to_string_pretty(&latest)
                 .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
@@ -1842,9 +1873,8 @@ impl MetadataStore {
         &self,
         meta: &SessionMetadata,
     ) -> std::io::Result<Option<SessionWriteToken>> {
-        let dir = self.sessions_dir();
-        fs::create_dir_all(&dir)?;
-        let path = dir.join(format!("{}.json", meta.id));
+        fs::create_dir_all(self.session_records_dir()?)?;
+        let path = self.session_record_path(&meta.id)?;
         let json = self.prepare_session_replacement(meta)?;
         let staged = atomic_write::stage(&path, json.as_bytes())?;
         let mut token = None;
@@ -1865,9 +1895,9 @@ impl MetadataStore {
     /// True when a metadata file for this session is present on disk — even
     /// one that no longer parses. Cleanup paths must treat a corrupt-but-
     /// present session as existing, or it becomes undeletable.
-    pub fn session_file_exists(&self, id: &str) -> bool {
-        let path = self.sessions_dir().join(format!("{}.json", id));
-        path.exists() || corrupt_session_path(&path).exists()
+    pub fn session_file_exists(&self, id: &str) -> std::io::Result<bool> {
+        let path = self.session_record_path(id)?;
+        Ok(path.exists() || corrupt_session_path(&path).exists())
     }
 
     pub fn delete_session(&self, id: &str) -> std::io::Result<()> {
@@ -1889,13 +1919,13 @@ impl MetadataStore {
         remove_files: impl FnOnce([PathBuf; 2]) -> std::io::Result<()>,
     ) -> std::io::Result<()> {
         self.with_session_write_lock(id, || {
+            let path = self.session_record_path(id)?;
             {
                 let mut revisions = self.session_writes.lock().unwrap();
                 if let Some(owner) = revisions.get_mut(id) {
                     owner.accepted_write();
                 }
             }
-            let path = self.sessions_dir().join(format!("{}.json", id));
             remove_files([path.clone(), corrupt_session_path(&path)])?;
             self.session_writes.lock().unwrap().remove(id);
             self.summary_writes.lock().unwrap().remove(id);
@@ -5192,7 +5222,7 @@ mod tests {
         });
         store.write_session(&meta);
 
-        let all = store.read_all_sessions();
+        let all = store.read_all_sessions().unwrap();
 
         assert_eq!(all.len(), 1);
         assert_eq!(
@@ -7176,7 +7206,7 @@ mod tests {
         )
         .unwrap();
 
-        let sessions = store.read_all_sessions();
+        let sessions = store.read_all_sessions().unwrap();
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].id, "healthy");
         assert!(!store.sessions_dir().join("mangled.json").exists());
