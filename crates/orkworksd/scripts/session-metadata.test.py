@@ -69,6 +69,46 @@ class ProducerTests(unittest.TestCase):
             arguments += ["--http-proxy", proxy_url]
         return subprocess.run(arguments, input=body, text=True, capture_output=True, env=env, timeout=15)
 
+    def checkpoint(self, **edits):
+        return json.dumps(dict({
+            "sessionId": "session-1", "metadataRevision": "7",
+            "progress": "Reproduced delayed refresh",
+            "decision": "Compare versions", "failed": "Debounce still allowed v1 after v2",
+            "verification": "node --test refresh.test.js failed",
+            "next": "Guard the state update",
+        }, **edits))
+
+    def test_checkpoint_updates_only_summary_and_acknowledges_revision(self):
+        with endpoint(bootstrap_replies() + [ok(dict(RECORD, metadataRevision="8"))]) as (port, requests):
+            result = self.invoke("checkpoint", port, self.checkpoint(), marker=None,
+                                 ORKWORKS_SESSION_STORAGE_PROTOCOL="sidecar-v1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {"metadataRevision": "8"})
+        self.assertEqual(len(requests), 4)
+        self.assertEqual(requests[-1][3], {"metadataRevision": "7", "patch": {"agentMetadata": {
+            "summary": "Progress: Reproduced delayed refresh | Decision: Compare versions | "
+                       "Tried/failed: Debounce still allowed v1 after v2 | "
+                       "Verification: node --test refresh.test.js failed | Next: Guard the state update"}}})
+
+    def test_checkpoint_rejects_bad_input_before_transport(self):
+        for changes in ({"sessionId": "other"}, {"progress": "x" * 2048},
+                        {"next": "line1\nline2"}, {"verification": "curl -H Authorization: Bearer hidden"},
+                        {"failed": "API_KEY=hidden"}, {"decision": TOKEN},
+                        {"transcript": "hidden"}, {"progress": None}, {"next": "\ud800"}):
+            with self.subTest(fields=list(changes)), endpoint([]) as (port, requests):
+                result = self.invoke("checkpoint", port, self.checkpoint(**changes))
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertNotIn("hidden", result.stderr + result.stdout)
+                self.assertNotIn(TOKEN, result.stderr + result.stdout)
+                self.assertEqual(requests, [])
+
+    def test_checkpoint_keeps_reviewed_revision_and_never_retries(self):
+        with endpoint(bootstrap_replies() + [(409, {}, {})]) as (port, requests):
+            result = self.invoke("checkpoint", port, self.checkpoint(metadataRevision="6"))
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertEqual(requests[-1][3]["metadataRevision"], "6")
+        self.assertEqual(len(requests), 4)
+
     def test_ordinary_storage_protocol_bootstraps_without_native_marker(self):
         with endpoint(bootstrap_replies()) as (port, requests):
             result = self.invoke("bootstrap", port, marker=None,
@@ -184,8 +224,8 @@ class ProducerTests(unittest.TestCase):
         expected = "python.exe " if os.name == "nt" else "python3 "
         for mode, marker, ordinary, count in (
             ("worktree-instructions", None, None, 2),
-            ("instructions", "1", None, 5),
-            ("instructions", None, "sidecar-v1", 5),
+            ("instructions", "1", None, 6),
+            ("instructions", None, "sidecar-v1", 6),
         ):
             with self.subTest(mode=mode, marker=marker, ordinary=ordinary):
                 result = self.invoke(mode, marker=marker, **({"ORKWORKS_SESSION_STORAGE_PROTOCOL": ordinary} if ordinary else {}))
