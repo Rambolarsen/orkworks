@@ -13,12 +13,15 @@ pub(crate) struct DeletionCompletion {
 }
 
 /// Result of one resume. Pending jobs keep their progress for a later one.
-#[derive(Debug, Default, PartialEq, Eq)]
+/// `stopped` is a queue read that ended the resume early. It never replaces the
+/// rest: completed jobs already lost their only durable record of a kept path.
+#[derive(Debug, Default)]
 #[must_use]
 pub(crate) struct DeletionRecovery {
     pub(crate) completed: usize,
     pub(crate) pending: usize,
     pub(crate) preserved_worktrees: Vec<PreservedWorktreeNotice>,
+    pub(crate) stopped: Option<StoreError>,
 }
 
 impl SessionWrites {
@@ -78,12 +81,18 @@ impl SessionWrites {
     /// cannot finish yet stays pending and the ones behind it still run. Jobs
     /// ahead of a journal's owner can only finish after it, so passes repeat
     /// while any job advances; progress only grows, which bounds them.
-    pub(crate) async fn resume_pending_deletions(
-        self: &Arc<Self>,
-    ) -> Result<DeletionRecovery, StoreError> {
+    pub(crate) async fn resume_pending_deletions(self: &Arc<Self>) -> DeletionRecovery {
         let mut recovery = DeletionRecovery::default();
-        while self.resume_pass(&mut recovery).await? && recovery.pending > 0 {}
-        Ok(recovery)
+        loop {
+            match self.resume_pass(&mut recovery).await {
+                Ok(true) if recovery.pending > 0 => {}
+                Ok(_) => return recovery,
+                Err(error) => {
+                    recovery.stopped = Some(error);
+                    return recovery;
+                }
+            }
+        }
     }
 
     /// Visit each pending job once. True when any job completed or advanced.

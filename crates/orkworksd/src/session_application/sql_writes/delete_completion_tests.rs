@@ -221,9 +221,13 @@ async fn sql_resume_finishes_partial_jobs_after_reopen_and_skips_past_a_stuck_on
     state.sessions.lock().unwrap().remove(ID);
     let reopened = Arc::new(SessionStore::open(path, workspace).await.unwrap());
     let writes = SessionWrites::bind(state, reopened.clone()).unwrap();
-    let pass = writes.resume_pending_deletions().await.unwrap();
+    let pass = writes.resume_pending_deletions().await;
     assert_eq!((pass.completed, pass.pending), (2, 1));
     let left = reopened.pending_deletions(None, 10).await.unwrap().jobs;
     assert_eq!(left.len(), 1);
     assert_eq!((left[0].id.as_str(), left[0].progress), ("a-stuck", 0x1f));
+    assert!(pass.stopped.is_none());
+    // An unreadable queue is reported beside the counts, never in their place.
+    reopened.close().await.unwrap();
+    assert!(writes.resume_pending_deletions().await.stopped.is_some());
 }

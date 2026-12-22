@@ -1997,7 +1997,8 @@ A failed stage does not skip the job's other stages. `resume_pending_deletions`
 repeats passes over the queue while any job advances, so a job that waited for
 another session's recommendation journal finishes after that journal clears. A
 journal its owner cannot clear still holds up every completion, as the journal
-contract requires. Nothing calls this at startup yet, and stages still refuse on
+contract requires. A queue read that fails stops the resume but still returns
+the paths collected so far. Nothing calls this at startup yet, and stages still refuse on
 platforms other than macOS and Linux.
 
 Real Git fixtures cover a file written while a live session closes, clean

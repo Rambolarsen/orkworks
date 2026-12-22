@@ -334,7 +334,7 @@ async fn sql_resume_finishes_a_job_that_sorts_before_the_pending_journal_owner()
     let _ = std::fs::remove_file(&segment);
     std::fs::create_dir_all(segment.join("occupied")).unwrap();
 
-    let done = writes.resume_pending_deletions().await.unwrap();
+    let done = writes.resume_pending_deletions().await;
     assert_eq!((done.completed, done.pending), (1, 1));
     assert!(!tx.exists());
     let left = store.pending_deletions(None, 10).await.unwrap().jobs;

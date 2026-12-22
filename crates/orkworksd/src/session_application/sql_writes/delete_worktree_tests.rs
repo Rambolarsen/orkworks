@@ -106,7 +106,7 @@ async fn sql_delete_keeps_a_dirty_worktree_and_names_it_after_closing_a_live_ses
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         // The receipt above may never arrive, so completion names the path too.
-        let done = writes.resume_pending_deletions().await.unwrap();
+        let done = writes.resume_pending_deletions().await;
         assert_eq!((done.completed, done.pending), (1, 0));
         assert_eq!(done.preserved_worktrees, [notice]);
         assert!(unsaved.exists(), "completion must not touch the worktree");
