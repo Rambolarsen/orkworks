@@ -221,7 +221,7 @@ fn read_snapshot_scope(
         [],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
     )?;
-    if schema_version != 1 {
+    if schema_version != super::org_parity::ORDINARY_ORG_PARITY_SCHEMA_VERSION {
         return Err(StoreError::Unsupported);
     }
     if stored_workspace != expected_workspace {

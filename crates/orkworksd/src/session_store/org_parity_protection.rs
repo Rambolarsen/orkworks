@@ -20,9 +20,18 @@ use std::collections::BTreeSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-pub(crate) const DELETE_PROGRESS_WORKTREE_SETTLED: u8 = 0x01;
-pub(crate) const DELETE_PROGRESS_EXTERNAL_PAYLOADS: u8 = 0x02;
-pub(crate) const DELETE_PROGRESS_RECOMMENDATIONS: u8 = 0x04;
+// The only definition of `deletion_jobs.progress`. The cleanup owner records one bit per
+// file stage; manual Delete adds worktree settlement and needs every bit to complete.
+pub(crate) const DELETE_PROGRESS_REPLAY: u8 = 0x01;
+pub(crate) const DELETE_PROGRESS_WORKFLOW: u8 = 0x02;
+pub(crate) const DELETE_PROGRESS_IMAGES: u8 = 0x04;
+pub(crate) const DELETE_PROGRESS_SETTINGS: u8 = 0x08;
+pub(crate) const DELETE_PROGRESS_RECOMMENDATIONS: u8 = 0x10;
+pub(crate) const DELETE_PROGRESS_WORKTREE_SETTLED: u8 = 0x20;
+pub(crate) const DELETE_PROGRESS_EXTERNAL_PAYLOADS: u8 = DELETE_PROGRESS_REPLAY
+    | DELETE_PROGRESS_WORKFLOW
+    | DELETE_PROGRESS_IMAGES
+    | DELETE_PROGRESS_SETTINGS;
 pub(crate) const DELETE_PROGRESS_ALL_REQUIRED: u8 = DELETE_PROGRESS_WORKTREE_SETTLED
     | DELETE_PROGRESS_EXTERNAL_PAYLOADS
     | DELETE_PROGRESS_RECOMMENDATIONS;
@@ -962,7 +971,6 @@ mod tests {
         EffectiveOrganizationLookup, OrganizationLookup, OrganizationMutation,
         OrganizationMutationIntent,
     };
-    use crate::session_store::Database;
     use rusqlite::Connection;
     use sha2::{Digest, Sha256};
 
@@ -1407,7 +1415,7 @@ mod tests {
 
         // Schema-1 store -> BlockedUnknown.
         let v1_path = dir.path().join("v1.sqlite");
-        drop(Database::create(&v1_path, WORKSPACE).unwrap());
+        crate::session_store::org_parity::create_legacy_schema_v1_fixture(&v1_path, WORKSPACE);
         assert!(matches!(
             evaluate_workspace_gc_protection(&v1_path, WORKSPACE),
             WorkspaceGcProtectionDecision::BlockedUnknown { .. }

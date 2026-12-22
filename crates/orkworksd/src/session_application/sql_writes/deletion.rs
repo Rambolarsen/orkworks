@@ -14,11 +14,11 @@ enum Stage {
 impl Stage {
     fn bit(self) -> u8 {
         match self {
-            Self::Replay => 0x01,
-            Self::Workflow => 0x02,
-            Self::Images => 0x04,
-            Self::Settings => 0x08,
-            Self::Recommendations => 0x10,
+            Self::Replay => crate::session_store::DELETE_PROGRESS_REPLAY,
+            Self::Workflow => crate::session_store::DELETE_PROGRESS_WORKFLOW,
+            Self::Images => crate::session_store::DELETE_PROGRESS_IMAGES,
+            Self::Settings => crate::session_store::DELETE_PROGRESS_SETTINGS,
+            Self::Recommendations => crate::session_store::DELETE_PROGRESS_RECOMMENDATIONS,
         }
     }
     fn name(self) -> &'static str {

@@ -75,6 +75,12 @@ enum Command {
         revision: String,
         choice: String,
     },
+    ApplyOrganizationMutation(super::org_parity::OrganizationMutation),
+    EffectiveOrganization {
+        id: String,
+        created_at: String,
+        runtime_active: bool,
+    },
     BeginDelete {
         id: String,
         created: String,
@@ -125,6 +131,7 @@ impl Command {
             | Self::ValidateAssessmentSources { .. }
             | Self::Get(_)
             | Self::OrganizationState(_)
+            | Self::EffectiveOrganization { .. }
             | Self::PendingDeletions(..)
             | Self::DeletionRecord(..)
             | Self::OwnedAttention { .. }
@@ -210,6 +217,8 @@ impl Command {
                 .saturating_add(512),
             Self::Retention(..) => 256 * 1024,
             Self::Organization { .. } => 32,
+            Self::ApplyOrganizationMutation(_) => 4096,
+            Self::EffectiveOrganization { .. } => 8 * 1024,
             _ => 0,
         }
     }
@@ -300,6 +309,18 @@ impl Command {
             } => Ok(Reply::Revision(
                 db.organize(&id, &created, &revision, &choice)?,
             )),
+            Self::ApplyOrganizationMutation(mutation) => Ok(Reply::OrganizationRecordV2(
+                db.apply_organization_mutation(mutation)?,
+            )),
+            Self::EffectiveOrganization {
+                id,
+                created_at,
+                runtime_active,
+            } => Ok(Reply::EffectiveOrganization(db.effective_organization(
+                &id,
+                &created_at,
+                runtime_active,
+            )?)),
             Self::BeginDelete {
                 id,
                 created,
@@ -356,6 +377,8 @@ enum Reply {
     OwnedAttention(Option<(serde_json::Value, super::AttentionProof)>),
     Detail(Option<serde_json::Value>),
     OrganizationState(Option<super::OrganizationRecord>),
+    OrganizationRecordV2(crate::session_archive::OrganizationRecord),
+    EffectiveOrganization(super::org_parity::EffectiveOrganizationLookup),
     CleanupStatus(CleanupStatus),
     DeletionPage(DeletionPage),
     DeletionRecord(Option<DeletionRecord>),
@@ -799,18 +822,112 @@ impl SessionStore {
     pub(crate) async fn initialize(root: PathBuf, workspace: String) -> Result<Self> {
         Self::start(root, workspace, true).await
     }
+    /// Test-only: checks neither the activation marker nor the restore fence.
+    #[cfg(test)]
     pub(crate) async fn open(root: PathBuf, workspace: String) -> Result<Self> {
         Self::start(root, workspace, false).await
     }
     async fn start(root: PathBuf, workspace: String, create: bool) -> Result<Self> {
         Self::start_leased(root, workspace, create, None).await
     }
-    pub(crate) async fn open_leased(
+    /// Checks neither the activation marker nor the restore fence, so it stays private
+    /// to `open_activated_workspace`.
+    async fn open_leased(
         root: PathBuf,
         workspace: String,
         lease: Arc<crate::workspace_runtime::WorkspaceLease>,
     ) -> Result<Self> {
         Self::start_leased(root, workspace, false, Some(lease)).await
+    }
+    /// Opens an already-activated Format-2 workspace (`format.json` + schema-3 `v1.sqlite`)
+    /// under the caller's held `WorkspaceLease`. Fails closed on unactivated Format-1 workspaces,
+    /// active `restore-fence.json`, missing/invalid markers, unsupported schema versions, corrupt
+    /// stores, or epoch swaps between inspection and worker open. A transaction interrupted
+    /// by a crash is rolled back first, once the fence and marker checks pass.
+    pub(crate) async fn open_activated_workspace(
+        root: PathBuf,
+        workspace: String,
+        lease: Arc<crate::workspace_runtime::WorkspaceLease>,
+    ) -> Result<Self> {
+        use super::activation::{
+            inspect_workspace_storage_format, revalidate_lease_and_root,
+            settle_interrupted_transaction, verify_lease_and_root, MaintenanceBlockKind,
+            WorkspaceStorageInspection,
+        };
+        let root_for_check = root.clone();
+        let workspace_for_check = workspace.clone();
+        let lease_for_check = Arc::clone(&lease);
+        let (root_identity, marker) = tokio::task::spawn_blocking(move || {
+            let root_identity = verify_lease_and_root(&lease_for_check, &root_for_check)
+                .map_err(|_| StoreError::Conflict)?;
+            settle_interrupted_transaction(&root_for_check, &workspace_for_check);
+            let marker =
+                match inspect_workspace_storage_format(&root_for_check, &workspace_for_check) {
+                    WorkspaceStorageInspection::Format2SqliteReady { marker, .. } => marker,
+                    WorkspaceStorageInspection::LegacyFormat1Clean => {
+                        return Err(StoreError::Unavailable);
+                    }
+                    WorkspaceStorageInspection::BlockedNeedsMaintenance { kind, reason } => {
+                        let lower = reason.to_ascii_lowercase();
+                        return Err(match kind {
+                            MaintenanceBlockKind::InvalidActivationMarker => {
+                                if lower.contains("workspace does not match") {
+                                    StoreError::Conflict
+                                } else if lower.contains("unsupported") {
+                                    StoreError::Unsupported
+                                } else {
+                                    StoreError::Corrupt
+                                }
+                            }
+                            MaintenanceBlockKind::DatabaseCorruptOrUnsupported => {
+                                if lower.contains("unsupported") {
+                                    StoreError::Unsupported
+                                } else if lower.contains("conflict") {
+                                    StoreError::Conflict
+                                } else {
+                                    StoreError::Corrupt
+                                }
+                            }
+                            MaintenanceBlockKind::DatabaseMarkerMismatch => StoreError::Conflict,
+                            MaintenanceBlockKind::RestoreFencePresent
+                            | MaintenanceBlockKind::MissingActivationMarker
+                            | MaintenanceBlockKind::MissingDatabase
+                            | MaintenanceBlockKind::UnsettledCutoverArtifacts => {
+                                StoreError::Unavailable
+                            }
+                        });
+                    }
+                };
+            Ok((root_identity, marker))
+        })
+        .await
+        .map_err(|_| StoreError::Unavailable)??;
+
+        let lease_for_recheck = Arc::clone(&lease);
+        let store = Self::open_leased(root.clone(), workspace, lease).await?;
+        let opened_epoch = match store.opening_identity().await {
+            Ok(identity) => identity.epoch().to_owned(),
+            Err(err) => {
+                let _ = store.close().await;
+                return Err(err);
+            }
+        };
+        let recheck_ok = tokio::task::spawn_blocking(move || {
+            revalidate_lease_and_root(
+                &lease_for_recheck,
+                &root_identity,
+                &root,
+                "after opening activated format-2 worker",
+            )
+            .is_ok()
+        })
+        .await
+        .unwrap_or(false);
+        if opened_epoch != marker.epoch || !recheck_ok {
+            let _ = store.close().await;
+            return Err(StoreError::Conflict);
+        }
+        Ok(store)
     }
     async fn start_leased(
         root: PathBuf,
@@ -1197,6 +1314,36 @@ impl SessionStore {
     ) -> Result<Option<super::OrganizationRecord>> {
         match self.request(Command::OrganizationState(id)).await? {
             Reply::OrganizationState(value) => Ok(value),
+            _ => Err(StoreError::Unavailable),
+        }
+    }
+    pub(crate) async fn apply_organization_mutation(
+        &self,
+        mutation: super::org_parity::OrganizationMutation,
+    ) -> Result<crate::session_archive::OrganizationRecord> {
+        match self
+            .request(Command::ApplyOrganizationMutation(mutation))
+            .await?
+        {
+            Reply::OrganizationRecordV2(value) => Ok(value),
+            _ => Err(StoreError::Unavailable),
+        }
+    }
+    pub(crate) async fn effective_organization(
+        &self,
+        id: String,
+        created_at: String,
+        runtime_active: bool,
+    ) -> Result<super::org_parity::EffectiveOrganizationLookup> {
+        match self
+            .request(Command::EffectiveOrganization {
+                id,
+                created_at,
+                runtime_active,
+            })
+            .await?
+        {
+            Reply::EffectiveOrganization(value) => Ok(value),
             _ => Err(StoreError::Unavailable),
         }
     }

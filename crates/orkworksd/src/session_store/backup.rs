@@ -2843,7 +2843,6 @@ mod tests {
     };
     use crate::session_store::activation::{publish_staged_activation, MaintenanceBlockKind};
     use crate::session_store::org_parity::{OrganizationMutation, OrganizationMutationIntent};
-    use crate::session_store::Database;
 
     const WORKSPACE: &str = "/workspace/backup-restore-1250";
     const CREATED: &str = "2026-01-01T00:00:00Z";
@@ -3733,7 +3732,7 @@ mod tests {
         // Unsupported schema-1 SQLite database substituted even with re-signed manifest/seal rejected.
         let v1_dir = tempfile::tempdir().unwrap();
         let v1_path = v1_dir.path().join("v1.sqlite");
-        let _v1_db = Database::create(&v1_path, WORKSPACE).unwrap();
+        crate::session_store::org_parity::create_legacy_schema_v1_fixture(&v1_path, WORKSPACE);
         let bundle_db = captured
             .bundle_dir
             .join(BUNDLE_OBJECTS_DIR)

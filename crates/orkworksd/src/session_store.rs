@@ -17,6 +17,8 @@ pub(crate) use internal_inventory::{
 #[allow(unused_imports)] // Internal API becomes a production path only at qualified cutover.
 pub(crate) use internal_mutations::InternalMutationResult;
 mod activation;
+#[cfg(test)]
+pub(crate) use activation::activate_store_fixture;
 mod assessment_sources;
 mod backup;
 mod deletion_recovery;
@@ -24,6 +26,10 @@ mod detail;
 mod legacy_admission;
 mod org_parity;
 mod org_parity_protection;
+pub(crate) use org_parity_protection::{
+    DELETE_PROGRESS_IMAGES, DELETE_PROGRESS_RECOMMENDATIONS, DELETE_PROGRESS_REPLAY,
+    DELETE_PROGRESS_SETTINGS, DELETE_PROGRESS_WORKFLOW,
+};
 mod org_parity_qualification;
 mod org_parity_staging;
 mod queries;
@@ -149,55 +155,50 @@ struct Database {
 impl Database {
     // Only explicit staging creation may create a file. Open never recreates it.
     fn create(path: &Path, workspace: &str) -> Result<Self> {
-        std::fs::OpenOptions::new()
+        let file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(path)?;
-        let mut conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        Self::configure(&conn)?;
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute_batch(SCHEMA)?;
-        tx.execute(
-            "INSERT INTO store_header VALUES (1, 1, ?1, ?2, 0, NULL)",
-            rusqlite::params![workspace, uuid::Uuid::new_v4().to_string()],
-        )?;
-        tx.pragma_update(None, "application_id", APP_ID)?;
-        tx.pragma_update(None, "user_version", 1)?;
-        tx.commit()?;
-        Ok(Self {
-            conn,
-            workspace: workspace.to_owned(),
-            history_cursor_instance: uuid::Uuid::new_v4().to_string(),
-            write_sequence: 0,
-            attention_owners: Default::default(),
-        })
+        drop(file);
+        let init = (|| -> Result<Connection> {
+            let mut conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+            Self::configure(&conn)?;
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute_batch(org_parity::SCHEMA_V3)?;
+            tx.execute(
+                "INSERT INTO store_header VALUES (1, ?1, ?2, ?3, 0, NULL)",
+                rusqlite::params![
+                    org_parity::ORDINARY_ORG_PARITY_SCHEMA_VERSION,
+                    workspace,
+                    uuid::Uuid::new_v4().to_string()
+                ],
+            )?;
+            tx.pragma_update(None, "application_id", APP_ID)?;
+            tx.pragma_update(
+                None,
+                "user_version",
+                org_parity::ORDINARY_ORG_PARITY_SCHEMA_VERSION,
+            )?;
+            tx.commit()?;
+            Ok(conn)
+        })();
+        match init {
+            Ok(conn) => Ok(Self {
+                conn,
+                workspace: workspace.to_owned(),
+                history_cursor_instance: uuid::Uuid::new_v4().to_string(),
+                write_sequence: 0,
+                attention_owners: Default::default(),
+            }),
+            Err(err) => {
+                let _ = std::fs::remove_file(path);
+                Err(err)
+            }
+        }
     }
     fn open(path: &Path, workspace: &str) -> Result<Self> {
         let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        conn.busy_timeout(Duration::from_millis(100))?;
-        let app: i64 = conn.pragma_query_value(None, "application_id", |r| r.get(0))?;
-        let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        if app != APP_ID || version != 1 {
-            return Err(StoreError::Unsupported);
-        }
-        let (version, stored, epoch, generation): (i64, String, String, i64) = conn.query_row(
-            "SELECT schema_version,workspace,epoch,generation FROM store_header WHERE singleton=1",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )?;
-        if version != 1 {
-            return Err(StoreError::Unsupported);
-        }
-        if stored != workspace {
-            return Err(StoreError::Conflict);
-        }
-        if uuid::Uuid::parse_str(&epoch).is_err() || generation < 0 {
-            return Err(StoreError::Corrupt);
-        }
-        let integrity: String = conn.pragma_query_value(None, "quick_check", |r| r.get(0))?;
-        if integrity != "ok" {
-            return Err(StoreError::Corrupt);
-        }
+        org_parity::SchemaV3ParityStore::validate_opened_connection(&conn, workspace)?;
         Self::configure(&conn)?;
         // Preparing an actual FTS5 query verifies the bundled capability/schema.
         conn.prepare("SELECT id FROM metadata_search WHERE metadata_search MATCH ?1 LIMIT 1")?;
@@ -220,7 +221,7 @@ impl Database {
             [],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )?;
-        if schema != 1 {
+        if schema != org_parity::ORDINARY_ORG_PARITY_SCHEMA_VERSION {
             return Err(StoreError::Unsupported);
         }
         if workspace != self.workspace {
@@ -369,30 +370,94 @@ impl Database {
             return Err(StoreError::Conflict);
         }
         require_finalized_session(&tx, id, created)?;
-        let current: String = tx
-            .query_row("SELECT revision FROM organization WHERE id=?1", [id], |r| {
-                r.get(0)
-            })
-            .optional()?
-            .unwrap_or_else(|| "0".into());
-        if current != revision {
+        let existing = org_parity::decode_organization_row_on_conn(&tx, id, created)?;
+        let current = existing.as_ref().map_or(0_u64, |r| r.revision);
+        if current.to_string() != revision {
             return Err(StoreError::Conflict);
         }
-        let next = String::from(
-            crate::metadata::session_transactions::MetadataRevision::try_from(current)
-                .map_err(|_| StoreError::Corrupt)?
-                .next()?,
-        );
-        tx.execute("INSERT INTO organization VALUES(?1,?2,?3,?4,?5) ON CONFLICT(id) DO UPDATE SET choice=excluded.choice,revision=excluded.revision,changed_at=excluded.changed_at",
-            rusqlite::params![id,created,choice,next,crate::workspace_runtime::iso_now()])?;
+        let next_rev = org_parity::checked_next_revision(current)?;
+        let now = crate::workspace_runtime::iso_now();
+        let was_archived = existing
+            .as_ref()
+            .is_some_and(|r| r.state == crate::session_archive::SessionState::Archived);
+        let next_state = if choice == "archived" {
+            crate::session_archive::SessionState::Archived
+        } else {
+            crate::session_archive::SessionState::Closed
+        };
+        let (archived_at, restored_at) = match (was_archived, choice == "archived") {
+            (true, true) => (
+                existing
+                    .as_ref()
+                    .and_then(|r| r.archived_at.clone())
+                    .or_else(|| Some(now.clone())),
+                None,
+            ),
+            (false, true) => (Some(now.clone()), None),
+            (true, false) => (None, Some(now.clone())),
+            (false, false) => (None, existing.as_ref().and_then(|r| r.restored_at.clone())),
+        };
+        let next_record = crate::session_archive::OrganizationRecord {
+            version: 2,
+            session_id: id.to_owned(),
+            created_at: created.to_owned(),
+            state: next_state,
+            favorited: existing.as_ref().is_some_and(|r| r.favorited),
+            archived_at,
+            restored_at,
+            managed_worktree: existing.as_ref().and_then(|r| r.managed_worktree.clone()),
+            revision: next_rev,
+            changed_at: now,
+        };
+        let worktree_json = org_parity::validate_record_for_schema_v3(&next_record)?;
+        let next = next_rev.to_string();
         tx.execute(
-            "UPDATE sessions SET state=?2 WHERE id=?1",
-            rusqlite::params![id, choice],
+            "INSERT INTO organization (id, created_at, choice, revision, changed_at, favorited, archived_at, restored_at, managed_worktree)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(id) DO UPDATE SET
+               choice=excluded.choice,
+               revision=excluded.revision,
+               changed_at=excluded.changed_at,
+               favorited=excluded.favorited,
+               archived_at=excluded.archived_at,
+               restored_at=excluded.restored_at,
+               managed_worktree=excluded.managed_worktree",
+            rusqlite::params![
+                id,
+                created,
+                choice,
+                next,
+                next_record.changed_at,
+                i64::from(next_record.favorited),
+                next_record.archived_at,
+                next_record.restored_at,
+                worktree_json,
+            ],
+        )?;
+        tx.execute(
+            "UPDATE sessions SET state=?2, favorited=?3 WHERE id=?1 AND created_at=?4",
+            rusqlite::params![id, choice, i64::from(next_record.favorited), created],
         )?;
         bump_generation(&tx)?;
         tx.commit()?;
         self.record_committed_write();
         Ok(next)
+    }
+    fn apply_organization_mutation(
+        &mut self,
+        mutation: org_parity::OrganizationMutation,
+    ) -> Result<crate::session_archive::OrganizationRecord> {
+        let record = org_parity::apply_organization_mutation_on_conn(&mut self.conn, mutation)?;
+        self.record_committed_write();
+        Ok(record)
+    }
+    fn effective_organization(
+        &self,
+        id: &str,
+        created_at: &str,
+        runtime_active: bool,
+    ) -> Result<org_parity::EffectiveOrganizationLookup> {
+        org_parity::read_effective_organization_on_conn(&self.conn, id, created_at, runtime_active)
     }
     fn begin_delete(
         &mut self,
@@ -423,6 +488,14 @@ impl Database {
             || !row.is_some_and(|(state, r)| {
                 matches!(state.as_str(), "closed" | "archived") && r == revision
             })
+        {
+            return Err(StoreError::Conflict);
+        }
+        // Final deletion cascades the custody record away, and this path cannot carry a
+        // cleanup outcome, so the worktree must already be recorded as removed.
+        if org_parity::decode_organization_row_on_conn(&tx, id, created)?
+            .and_then(|organization| organization.managed_worktree)
+            .is_some_and(|worktree| worktree.cleanup_status.protects_from_deletion())
         {
             return Err(StoreError::Conflict);
         }
@@ -717,37 +790,6 @@ fn bump_generation(conn: &Connection) -> Result<()> {
     }
     Ok(())
 }
-const SCHEMA: &str = r#"
-CREATE TABLE store_header (
- singleton INTEGER PRIMARY KEY CHECK(singleton=1), schema_version INTEGER NOT NULL,
- workspace TEXT NOT NULL, epoch TEXT NOT NULL, generation INTEGER NOT NULL CHECK(generation>=0),
- import_digest TEXT
-) STRICT;
-CREATE TABLE sessions (
- id TEXT PRIMARY KEY, created_at TEXT NOT NULL, revision TEXT NOT NULL,
- search_rowid INTEGER NOT NULL UNIQUE CHECK(search_rowid>0), retention_at INTEGER,
- metadata TEXT NOT NULL CHECK(length(CAST(metadata AS BLOB))<=1048576 AND json_valid(metadata)),
- state TEXT NOT NULL, harness TEXT NOT NULL, model TEXT NOT NULL,
- repository TEXT, branch TEXT, native_id TEXT, outcome TEXT,
- recency INTEGER NOT NULL, title TEXT NOT NULL, summary TEXT,
- deleted INTEGER NOT NULL DEFAULT 0 CHECK(deleted IN (0,1)), UNIQUE(id,created_at)
-) STRICT;
-CREATE INDEX history_state ON sessions(deleted,state,recency DESC,id DESC);
-CREATE INDEX history_all ON sessions(deleted,recency DESC,id DESC);
-CREATE INDEX history_harness ON sessions(deleted,state,harness,recency DESC,id DESC);
-CREATE INDEX session_native ON sessions(harness,native_id);
-CREATE INDEX retention_candidates ON sessions(deleted,state,retention_at,id);
-CREATE TABLE organization (
- id TEXT PRIMARY KEY, created_at TEXT NOT NULL, choice TEXT NOT NULL CHECK(choice IN ('closed','archived')),
- revision TEXT NOT NULL, changed_at TEXT NOT NULL,
- FOREIGN KEY(id,created_at) REFERENCES sessions(id,created_at) ON DELETE CASCADE
-) STRICT;
-CREATE VIRTUAL TABLE metadata_search USING fts5(id UNINDEXED,title,summary,repository,branch,native_id,tokenize='unicode61');
-CREATE TABLE deletion_jobs (
- id TEXT PRIMARY KEY, created_at TEXT NOT NULL, progress INTEGER NOT NULL CHECK(progress BETWEEN 0 AND 255),
- FOREIGN KEY(id,created_at) REFERENCES sessions(id,created_at) ON DELETE CASCADE
-) STRICT;
-"#;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -855,6 +897,59 @@ mod tests {
         value["lifecycle"] = serde_json::json!("dead");
         value["lifecyclePhase"] = serde_json::json!("ended");
         value
+    }
+    pub(super) fn managed_worktree() -> crate::session_archive::ManagedWorktreeRecord {
+        crate::session_archive::ManagedWorktreeRecord {
+            root: "/work/trees/feature".into(),
+            common_dir: "/work/repo/.git".into(),
+            branch: "feature".into(),
+            base_ref: "main".into(),
+            cleanup_status: crate::session_archive::ManagedWorktreeCleanupStatus::Active,
+            cleanup_note: None,
+            hook_note: None,
+            managed_hook_files: vec![],
+        }
+    }
+    #[test]
+    fn delete_refuses_unsettled_managed_worktree_until_it_is_recorded_removed() {
+        use crate::session_archive::ManagedWorktreeCleanupStatus as Status;
+        use org_parity::OrganizationMutationIntent as Intent;
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Database::create(&dir.path().join("v1.sqlite"), "/workspace").unwrap();
+        let created = "2026-01-01T00:00:00Z";
+        db.insert(closed_document("owned")).unwrap();
+        let update = |cleanup_status| Intent::UpdateManagedWorktreeCleanup {
+            cleanup_status,
+            cleanup_note: Some("note".into()),
+        };
+        let steps = [
+            Intent::AttachManagedWorktree {
+                worktree: managed_worktree(),
+            },
+            update(Status::RetainedDirty),
+            update(Status::RemovalFailed),
+            update(Status::Removed),
+        ];
+        let last = steps.len() - 1;
+        for (index, intent) in steps.into_iter().enumerate() {
+            db.apply_organization_mutation(org_parity::OrganizationMutation {
+                id: "owned".into(),
+                created_at: created.into(),
+                expected_revision: index as u64,
+                now: "2026-01-02T00:00:00Z".into(),
+                intent,
+            })
+            .unwrap();
+            let revision = (index + 1).to_string();
+            let result = db.begin_delete("owned", created, "0", &revision);
+            if index == last {
+                result.unwrap();
+            } else {
+                assert!(matches!(result, Err(StoreError::Conflict)));
+                assert!(db.pending_deletions(None, 1).unwrap().jobs.is_empty());
+                assert!(db.get("owned").unwrap().is_some());
+            }
+        }
     }
     #[test]
     fn organization_uses_checked_identity_revision_and_close_first_preconditions() {
@@ -1070,12 +1165,135 @@ mod tests {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .unwrap();
-        assert_eq!(header.0, 1);
+        assert_eq!(header.0, org_parity::ORDINARY_ORG_PARITY_SCHEMA_VERSION);
         assert_eq!(header.1, "/workspace");
         assert!(uuid::Uuid::parse_str(&header.2).is_ok());
         assert_eq!(header.3, 0);
         assert!(!dir.path().join("format.json").exists());
         assert!(!dir.path().join("sessions").exists());
+    }
+    #[test]
+    fn organize_preserves_retention_timestamps_on_same_choice_calls() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Database::create(&dir.path().join("v1.sqlite"), "/workspace").unwrap();
+        let created = "2026-01-01T00:00:00Z";
+        db.insert(closed_document("retention-org")).unwrap();
+
+        // Redundant closed organize on a never-archived session must not stamp restored_at.
+        let rev1 = db
+            .organize("retention-org", created, "0", "closed")
+            .unwrap();
+        assert_eq!(rev1, "1");
+        let view1 = match db
+            .effective_organization("retention-org", created, false)
+            .unwrap()
+        {
+            org_parity::EffectiveOrganizationLookup::Known(v) => v,
+            org_parity::EffectiveOrganizationLookup::SessionMissing => panic!("session missing"),
+        };
+        assert_eq!(
+            view1.effective_state,
+            crate::session_archive::SessionState::Closed
+        );
+        assert_eq!(view1.stored_archived_at, None);
+        assert_eq!(view1.restored_at, None);
+
+        // Genuine Archive at an earlier timestamp sets archived_at; a redundant archived organize
+        // must preserve that earlier archived_at rather than resetting the deletion clock.
+        let archived_ts = "2026-01-02T00:00:00Z";
+        db.apply_organization_mutation(org_parity::OrganizationMutation {
+            id: "retention-org".into(),
+            created_at: created.into(),
+            expected_revision: 1,
+            now: archived_ts.into(),
+            intent: org_parity::OrganizationMutationIntent::Archive { cleanup: None },
+        })
+        .unwrap();
+        let rev3 = db
+            .organize("retention-org", created, "2", "archived")
+            .unwrap();
+        assert_eq!(rev3, "3");
+        let view3 = match db
+            .effective_organization("retention-org", created, false)
+            .unwrap()
+        {
+            org_parity::EffectiveOrganizationLookup::Known(v) => v,
+            org_parity::EffectiveOrganizationLookup::SessionMissing => panic!("session missing"),
+        };
+        assert_eq!(
+            view3.effective_state,
+            crate::session_archive::SessionState::Archived
+        );
+        assert_eq!(view3.stored_archived_at.as_deref(), Some(archived_ts));
+        assert_eq!(view3.restored_at, None);
+
+        // Genuine Restore via organize clears archived_at and stamps restored_at.
+        let rev4 = db
+            .organize("retention-org", created, "3", "closed")
+            .unwrap();
+        assert_eq!(rev4, "4");
+        let view4 = match db
+            .effective_organization("retention-org", created, false)
+            .unwrap()
+        {
+            org_parity::EffectiveOrganizationLookup::Known(v) => v,
+            org_parity::EffectiveOrganizationLookup::SessionMissing => panic!("session missing"),
+        };
+        assert_eq!(
+            view4.effective_state,
+            crate::session_archive::SessionState::Closed
+        );
+        assert_eq!(view4.stored_archived_at, None);
+        assert!(view4.restored_at.is_some());
+
+        // Archive then Restore at an explicit earlier timestamp, then redundant closed organize:
+        // restored_at must stay pinned to the genuine restore time without re-arming grace.
+        let rev5 = db
+            .organize("retention-org", created, "4", "archived")
+            .unwrap();
+        assert_eq!(rev5, "5");
+        let restored_ts = "2026-01-05T00:00:00Z";
+        db.apply_organization_mutation(org_parity::OrganizationMutation {
+            id: "retention-org".into(),
+            created_at: created.into(),
+            expected_revision: 5,
+            now: restored_ts.into(),
+            intent: org_parity::OrganizationMutationIntent::Restore,
+        })
+        .unwrap();
+        let rev7 = db
+            .organize("retention-org", created, "6", "closed")
+            .unwrap();
+        assert_eq!(rev7, "7");
+        let view7 = match db
+            .effective_organization("retention-org", created, false)
+            .unwrap()
+        {
+            org_parity::EffectiveOrganizationLookup::Known(v) => v,
+            org_parity::EffectiveOrganizationLookup::SessionMissing => panic!("session missing"),
+        };
+        assert_eq!(
+            view7.effective_state,
+            crate::session_archive::SessionState::Closed
+        );
+        assert_eq!(view7.stored_archived_at, None);
+        assert_eq!(view7.restored_at.as_deref(), Some(restored_ts));
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn testing_managed_worktree_mutation(
+    id: &str,
+    created: &str,
+) -> org_parity::OrganizationMutation {
+    org_parity::OrganizationMutation {
+        id: id.into(),
+        created_at: created.into(),
+        expected_revision: 0,
+        now: "2026-01-02T00:00:00Z".into(),
+        intent: org_parity::OrganizationMutationIntent::AttachManagedWorktree {
+            worktree: tests::managed_worktree(),
+        },
     }
 }
 

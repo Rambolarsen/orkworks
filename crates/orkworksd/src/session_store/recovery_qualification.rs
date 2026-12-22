@@ -313,7 +313,7 @@ mod tests {
     use crate::session_location::WorktreeBinding;
     use crate::session_store::activation::{
         assess_maintenance_recovery, complete_interrupted_activation,
-        detect_unexpected_legacy_writes, publish_staged_activation,
+        detect_unexpected_legacy_writes, discard_owned_staging, publish_staged_activation,
         publish_staged_activation_with_faults, ActivationError, MaintenanceBlockKind,
         MaintenanceRecoveryAssessment, PublishBoundary,
     };
@@ -1628,5 +1628,534 @@ mod tests {
             reports.push(report);
         }
         println!("{}", serde_json::to_string_pretty(&reports).unwrap());
+    }
+
+    #[tokio::test]
+    async fn unified_cutover_worker_protocol2_http_backup_restore_reopen_e2e() {
+        use crate::http::session_history_handlers::{
+            get_session_detail_with_availability, list_history, DetailHandlerState,
+        };
+        use crate::session_store::org_parity::EffectiveOrganizationLookup;
+        use crate::session_store::SessionStore;
+        use axum::{body::Body, http::Request, routing::get, Router};
+        use http_body_util::BodyExt;
+        use tower::ServiceExt;
+
+        let ws_dir = tempfile::tempdir().unwrap();
+        let backup_parent = tempfile::tempdir().unwrap();
+        let restore_parent = tempfile::tempdir().unwrap();
+
+        // 1. Seed Format-1 workspace and atomically activate Format-2 (schema-3).
+        seed_rich_format1_workspace(ws_dir.path());
+        let lease = Arc::new(WorkspaceLease::acquire(ws_dir.path()).unwrap());
+        publish_staged_activation(&lease, ws_dir.path(), WORKSPACE, ACTIVATED_AT).unwrap();
+
+        // 2. Open the activated Format-2 workspace directly through the unified schema-3 SessionStore worker.
+        let store = Arc::new(
+            SessionStore::open_activated_workspace(
+                ws_dir.path().to_path_buf(),
+                WORKSPACE.into(),
+                Arc::clone(&lease),
+            )
+            .await
+            .unwrap(),
+        );
+
+        // 3. Serve staged protocol-2 HTTP routes backed by the unified schema-3 SessionStore worker.
+        let catalog: HarnessCatalog = {
+            let builtins = crate::harness::definition::BuiltinDocument::parse(
+                crate::harness::definition::EMBEDDED_BUILTINS,
+            )
+            .unwrap();
+            let user = crate::harness::definition::HarnessUserDocument::default();
+            let registry = crate::harness::registry::resolve_document(&builtins, &user).unwrap();
+            Arc::new(std::sync::RwLock::new(Arc::new(registry)))
+        };
+        let resolver: Arc<dyn DetailAvailabilityResolver> =
+            Arc::new(LocalDetailAvailabilityResolver::with_codex_probe(
+                catalog.clone(),
+                None,
+                Arc::new(|_| SavedSessionProbe::Missing),
+            ));
+        let router = Router::new()
+            .route("/sessions/history", get(list_history))
+            .route("/sessions/:id", get(get_session_detail_with_availability))
+            .with_state(DetailHandlerState {
+                store: Arc::clone(&store),
+                resolver,
+            });
+
+        let hist_resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/sessions/history?state=archived")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(hist_resp.status(), axum::http::StatusCode::OK);
+        let hist_bytes = hist_resp.into_body().collect().await.unwrap().to_bytes();
+        let hist_json: serde_json::Value = serde_json::from_slice(&hist_bytes).unwrap();
+        let hist_ids: BTreeSet<String> = hist_json["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(
+            hist_ids,
+            BTreeSet::from(["s-fav-archived".into(), "s-old-archived".into()])
+        );
+
+        let detail_resp = router
+            .oneshot(
+                Request::builder()
+                    .uri("/sessions/s-fav-archived")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(detail_resp.status(), axum::http::StatusCode::OK);
+        let detail_bytes = detail_resp.into_body().collect().await.unwrap().to_bytes();
+        let detail_json: serde_json::Value = serde_json::from_slice(&detail_bytes).unwrap();
+        assert_eq!(detail_json["organization"]["state"], "archived");
+        assert_eq!(detail_json["organization"]["revision"], "3");
+        assert_eq!(detail_json["recorded"]["branch"], "feat/historical-branch");
+        assert_eq!(detail_json["availability"]["replay"], "available");
+
+        // 4. Exercise schema-3 worker mutations: Favorite, Restore, new session create, and
+        //    backward-compatible Archive (preserving Favorite set earlier).
+        let fav_rec = store
+            .apply_organization_mutation(OrganizationMutation {
+                id: "s-old-closed".into(),
+                created_at: CREATED_OLD.into(),
+                expected_revision: 0,
+                now: BACKUP_AT.into(),
+                intent: OrganizationMutationIntent::SetFavorited { favorited: true },
+            })
+            .await
+            .unwrap();
+        assert_eq!(fav_rec.revision, 1);
+        assert!(fav_rec.favorited);
+
+        // Legacy prepare_organization Archive on s-old-closed must preserve favorited=true.
+        let prepared = store
+            .prepare_organization(
+                "s-old-closed".into(),
+                CREATED_OLD.into(),
+                "1".into(),
+                "archived".into(),
+            )
+            .unwrap();
+        let lane = prepared.lane().unwrap().lock_owned().await;
+        let (ticket, request) = prepared
+            .enqueue(crate::session_store::RuntimeWriteResources::new(
+                lane,
+                Some(Arc::clone(&lease)),
+            ))
+            .unwrap();
+        request.await.unwrap().grant().unwrap().execute().unwrap();
+        let completion = ticket.finish().await.unwrap();
+        assert!(matches!(
+            completion.change,
+            crate::session_store::OrganizationChange::Revision(ref rev) if rev == "2"
+        ));
+
+        // Verify effective_organization through worker preserves Favorite + archived state + worktree custody.
+        let eff_closed = store
+            .effective_organization("s-old-closed".into(), CREATED_OLD.into(), false)
+            .await
+            .unwrap();
+        match eff_closed {
+            EffectiveOrganizationLookup::Known(view) => {
+                assert!(view.favorited);
+                assert_eq!(view.revision, 2);
+                assert_eq!(
+                    view.effective_state,
+                    crate::session_archive::SessionState::Archived
+                );
+                assert!(view.stored_archived_at.is_some());
+            }
+            other => panic!("expected Known effective org, got {other:?}"),
+        }
+
+        let eff_fav = store
+            .effective_organization("s-fav-archived".into(), CREATED_OLD.into(), false)
+            .await
+            .unwrap();
+        match eff_fav {
+            EffectiveOrganizationLookup::Known(view) => {
+                assert!(view.favorited);
+                assert_eq!(view.revision, 3);
+                assert!(view.managed_worktree_custody.is_some());
+            }
+            other => panic!("expected Known effective org, got {other:?}"),
+        }
+
+        // Create a new post-cutover session through the unified schema-3 worker.
+        store
+            .create(legacy_session_doc(
+                "s-worker-created",
+                "ended",
+                ACTIVITY_RECENT,
+                "Worker created session",
+                "needle_worker_schema3_unified",
+            ))
+            .await
+            .unwrap();
+
+        // 5. Close worker cleanly while retaining the workspace lease, capture complete Format-2
+        //    backup, restore into isolated workspace, and reopen via SessionStore::open_activated_workspace.
+        store.close().await.unwrap();
+        let backup = capture_workspace_backup(
+            ws_dir.path(),
+            WORKSPACE,
+            &lease,
+            backup_parent.path(),
+            BackupPurpose::RecoverableWorkspace,
+            BACKUP_AT,
+        )
+        .unwrap();
+        let isolated = restore_parent.path().join("isolated-unified");
+        restore_workspace_backup_isolated(&backup.bundle_dir, WORKSPACE, &isolated).unwrap();
+
+        let restored_lease = Arc::new(WorkspaceLease::acquire(&isolated).unwrap());
+        let reopened = Arc::new(
+            SessionStore::open_activated_workspace(
+                isolated.clone(),
+                WORKSPACE.into(),
+                Arc::clone(&restored_lease),
+            )
+            .await
+            .unwrap(),
+        );
+
+        // Verify worker mutations, Favorite preservation, and HTTP search survived backup + restore.
+        let reopened_router = Router::new()
+            .route("/sessions/history", get(list_history))
+            .with_state(Arc::clone(&reopened));
+        let search_resp = reopened_router
+            .oneshot(
+                Request::builder()
+                    .uri("/sessions/history?q=needle_worker_schema3_unified")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(search_resp.status(), axum::http::StatusCode::OK);
+        let search_bytes = search_resp.into_body().collect().await.unwrap().to_bytes();
+        let search_json: serde_json::Value = serde_json::from_slice(&search_bytes).unwrap();
+        assert_eq!(search_json["rows"].as_array().unwrap().len(), 1);
+        assert_eq!(search_json["rows"][0]["id"], "s-worker-created");
+
+        let reopened_eff = reopened
+            .effective_organization("s-old-closed".into(), CREATED_OLD.into(), false)
+            .await
+            .unwrap();
+        match reopened_eff {
+            EffectiveOrganizationLookup::Known(view) => {
+                assert!(view.favorited);
+                assert_eq!(view.revision, 2);
+                assert_eq!(
+                    view.effective_state,
+                    crate::session_archive::SessionState::Archived
+                );
+            }
+            other => panic!("expected Known effective org after restore, got {other:?}"),
+        }
+        reopened.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn open_activated_workspace_fails_closed_on_unactivated_fenced_foreign_lease_and_bad_schema(
+    ) {
+        use crate::session_store::activation::RESTORE_FENCE_FILE;
+        use crate::session_store::SessionStore;
+
+        // 1. Clean Format-1 workspace is refused (Unavailable), never auto-creating SQLite.
+        let f1_dir = tempfile::tempdir().unwrap();
+        seed_rich_format1_workspace(f1_dir.path());
+        let f1_lease = Arc::new(WorkspaceLease::acquire(f1_dir.path()).unwrap());
+        assert!(matches!(
+            SessionStore::open_activated_workspace(
+                f1_dir.path().to_path_buf(),
+                WORKSPACE.into(),
+                Arc::clone(&f1_lease),
+            )
+            .await,
+            Err(StoreError::Unavailable)
+        ));
+        assert!(!f1_dir.path().join(SESSION_STORE_DIR).exists());
+
+        // 2. Foreign lease (bound to a different directory) is refused with Conflict.
+        let active_dir = tempfile::tempdir().unwrap();
+        seed_rich_format1_workspace(active_dir.path());
+        let active_lease = Arc::new(WorkspaceLease::acquire(active_dir.path()).unwrap());
+        publish_staged_activation(&active_lease, active_dir.path(), WORKSPACE, ACTIVATED_AT)
+            .unwrap();
+        assert!(matches!(
+            SessionStore::open_activated_workspace(
+                active_dir.path().to_path_buf(),
+                WORKSPACE.into(),
+                Arc::clone(&f1_lease),
+            )
+            .await,
+            Err(StoreError::Conflict)
+        ));
+
+        // 3. Active restore-fence.json blocks opening (Unavailable).
+        let fence_path = active_dir.path().join(RESTORE_FENCE_FILE);
+        std::fs::write(&fence_path, b"{\"fenceVersion\":1}").unwrap();
+        assert!(matches!(
+            SessionStore::open_activated_workspace(
+                active_dir.path().to_path_buf(),
+                WORKSPACE.into(),
+                Arc::clone(&active_lease),
+            )
+            .await,
+            Err(StoreError::Unavailable)
+        ));
+        std::fs::remove_file(&fence_path).unwrap();
+
+        // 4. Foreign workspace mismatch against valid format.json is refused with Conflict.
+        assert!(matches!(
+            SessionStore::open_activated_workspace(
+                active_dir.path().to_path_buf(),
+                "/foreign/workspace".into(),
+                Arc::clone(&active_lease),
+            )
+            .await,
+            Err(StoreError::Conflict)
+        ));
+
+        // 5. Reserved schema-2 database alongside valid format.json is refused with Unsupported.
+        let db_path = active_dir
+            .path()
+            .join(SESSION_STORE_DIR)
+            .join(FINAL_DATABASE_FILE);
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.pragma_update(None, "user_version", 2_i64).unwrap();
+            conn.execute("UPDATE store_header SET schema_version = 2", [])
+                .unwrap();
+        }
+        assert!(matches!(
+            SessionStore::open_activated_workspace(
+                active_dir.path().to_path_buf(),
+                WORKSPACE.into(),
+                Arc::clone(&active_lease),
+            )
+            .await,
+            Err(StoreError::Unsupported)
+        ));
+
+        // 6. Legacy schema-1 database whose user_version/schema_version were bumped to 3
+        //    (missing schema-3 organization/favorited columns) is refused with Unsupported.
+        std::fs::remove_file(&db_path).unwrap();
+        crate::session_store::org_parity::create_legacy_schema_v1_fixture(&db_path, WORKSPACE);
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.pragma_update(None, "user_version", 3_i64).unwrap();
+            conn.execute("UPDATE store_header SET schema_version = 3", [])
+                .unwrap();
+        }
+        assert!(matches!(
+            SessionStore::open_activated_workspace(
+                active_dir.path().to_path_buf(),
+                WORKSPACE.into(),
+                Arc::clone(&active_lease),
+            )
+            .await,
+            Err(StoreError::Unsupported)
+        ));
+    }
+
+    async fn activated_workspace() -> (tempfile::TempDir, Arc<WorkspaceLease>) {
+        let dir = tempfile::tempdir().unwrap();
+        seed_rich_format1_workspace(dir.path());
+        let lease = Arc::new(WorkspaceLease::acquire(dir.path()).unwrap());
+        publish_staged_activation(&lease, dir.path(), WORKSPACE, ACTIVATED_AT).unwrap();
+        (dir, lease)
+    }
+
+    #[tokio::test]
+    async fn activated_open_recovers_interrupted_transactions_only_after_marker_and_fence_checks() {
+        use crate::session_store::activation::RESTORE_FENCE_FILE;
+        use crate::session_store::SessionStore;
+
+        let (dir, lease) = activated_workspace().await;
+        let db_path = dir.path().join(SESSION_STORE_DIR).join(FINAL_DATABASE_FILE);
+        let journal_path = dir.path().join(SESSION_STORE_DIR).join("v1.sqlite-journal");
+        let committed = std::fs::read(&db_path).unwrap();
+        let open = || {
+            SessionStore::open_activated_workspace(
+                dir.path().to_path_buf(),
+                WORKSPACE.into(),
+                Arc::clone(&lease),
+            )
+        };
+
+        // Freeze the files a crash would leave once SQLite has begun overwriting pages.
+        let (torn, hot_journal) = {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.pragma_update(None, "journal_mode", "DELETE").unwrap();
+            conn.pragma_update(None, "synchronous", "EXTRA").unwrap();
+            conn.pragma_update(None, "cache_size", 1).unwrap();
+            conn.execute_batch(
+                "BEGIN IMMEDIATE; UPDATE sessions SET title='uncommitted';
+                 CREATE TABLE spill(value BLOB);
+                 WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<200)
+                 INSERT INTO spill SELECT randomblob(4000) FROM n;",
+            )
+            .unwrap();
+            let files = (
+                std::fs::read(&db_path).unwrap(),
+                std::fs::read(&journal_path).unwrap(),
+            );
+            conn.execute_batch("ROLLBACK").unwrap();
+            files
+        };
+        assert_ne!(torn, committed);
+        assert_ne!(hot_journal[0], 0, "journal header must have been synced");
+        let crash = |journal: &[u8], db: &[u8]| {
+            std::fs::write(&db_path, db).unwrap();
+            std::fs::write(&journal_path, journal).unwrap();
+        };
+
+        // A restore fence or a foreign marker leaves the evidence untouched.
+        crash(&hot_journal, &torn);
+        assert!(matches!(
+            assess_maintenance_recovery(dir.path(), WORKSPACE),
+            MaintenanceRecoveryAssessment::RecoverableByOpening { .. }
+        ));
+        assert!(discard_owned_staging(&lease, dir.path(), WORKSPACE).is_err());
+        let fence = dir.path().join(RESTORE_FENCE_FILE);
+        std::fs::write(&fence, b"{\"fenceVersion\":1}").unwrap();
+        assert!(matches!(open().await, Err(StoreError::Unavailable)));
+        std::fs::remove_file(&fence).unwrap();
+        assert!(SessionStore::open_activated_workspace(
+            dir.path().to_path_buf(),
+            "/foreign/workspace".into(),
+            Arc::clone(&lease),
+        )
+        .await
+        .is_err());
+        // Any other unexpected file still needs maintenance, even beside a journal.
+        let stray = dir.path().join(SESSION_STORE_DIR).join("staging.sqlite");
+        std::fs::write(&stray, b"stray").unwrap();
+        assert!(matches!(open().await, Err(StoreError::Unavailable)));
+        assert!(matches!(
+            assess_maintenance_recovery(dir.path(), WORKSPACE),
+            MaintenanceRecoveryAssessment::RequiresBackupRestore { .. }
+        ));
+        std::fs::remove_file(&stray).unwrap();
+        assert_eq!(std::fs::read(&journal_path).unwrap(), hot_journal);
+        assert_eq!(std::fs::read(&db_path).unwrap(), torn);
+
+        // Hot journal: rolled back. Empty or unsynced header: the database was never touched.
+        for (journal, db) in [
+            (hot_journal.as_slice(), torn.as_slice()),
+            (&[][..], committed.as_slice()),
+            (&[0; 512][..], committed.as_slice()),
+        ] {
+            crash(journal, db);
+            let store = open().await.unwrap();
+            store.close().await.unwrap();
+            assert!(!journal_path.exists());
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            let leaked: i64 = conn
+                .query_row(
+                    "SELECT (SELECT COUNT(*) FROM sessions WHERE title='uncommitted')
+                          + (SELECT COUNT(*) FROM sqlite_schema WHERE name='spill')",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(leaked, 0);
+        }
+
+        // A symlinked journal is never followed.
+        #[cfg(unix)]
+        {
+            let outside = dir.path().join("outside-journal");
+            std::fs::write(&outside, &hot_journal).unwrap();
+            std::os::unix::fs::symlink(&outside, &journal_path).unwrap();
+            assert!(matches!(open().await, Err(StoreError::Unavailable)));
+            assert_eq!(std::fs::read(&outside).unwrap(), hot_journal);
+            // Nor is one that another path still owns.
+            std::fs::remove_file(&journal_path).unwrap();
+            std::fs::hard_link(&outside, &journal_path).unwrap();
+            assert!(matches!(open().await, Err(StoreError::Unavailable)));
+            assert!(matches!(
+                assess_maintenance_recovery(dir.path(), WORKSPACE),
+                MaintenanceRecoveryAssessment::RequiresBackupRestore { .. }
+            ));
+            assert_eq!(std::fs::read(&outside).unwrap(), hot_journal);
+        }
+    }
+
+    #[tokio::test]
+    async fn worker_cleanup_stages_survive_backup_without_completing_manual_delete() {
+        use crate::session_store::{CleanupStatus, SessionStore};
+
+        let (dir, lease) = activated_workspace().await;
+        let db_path = dir.path().join(SESSION_STORE_DIR).join(FINAL_DATABASE_FILE);
+        let backups = tempfile::tempdir().unwrap();
+        let store = SessionStore::open_activated_workspace(
+            dir.path().to_path_buf(),
+            WORKSPACE.into(),
+            Arc::clone(&lease),
+        )
+        .await
+        .unwrap();
+        store
+            .begin_delete(
+                "s-old-closed".into(),
+                CREATED_OLD.into(),
+                "1".into(),
+                "0".into(),
+            )
+            .await
+            .unwrap();
+        // Replay, workflow, images, settings and recommendations, as the owner records them.
+        let mut progress = 0;
+        for stage in [0x01, 0x02, 0x04, 0x08, 0x10] {
+            progress |= stage;
+            store
+                .deletion_progress("s-old-closed".into(), CREATED_OLD.into(), progress, false)
+                .await
+                .unwrap();
+            assert_eq!(store.cleanup_status().await, CleanupStatus::Pending);
+        }
+        store.close().await.unwrap();
+
+        capture_workspace_backup(
+            dir.path(),
+            WORKSPACE,
+            &lease,
+            backups.path(),
+            BackupPurpose::RecoverableWorkspace,
+            BACKUP_AT,
+        )
+        .unwrap();
+
+        let mut parity = SchemaV3ParityStore::open(&db_path, WORKSPACE).unwrap();
+        // Every file stage is done, but nobody has recorded worktree settlement.
+        assert!(matches!(
+            complete_manual_delete(&mut parity, "s-old-closed", CREATED_OLD),
+            Err(StoreError::Conflict)
+        ));
+        advance_manual_delete_progress(
+            &mut parity,
+            "s-old-closed",
+            CREATED_OLD,
+            DELETE_PROGRESS_WORKTREE_SETTLED,
+        )
+        .unwrap();
+        complete_manual_delete(&mut parity, "s-old-closed", CREATED_OLD).unwrap();
     }
 }

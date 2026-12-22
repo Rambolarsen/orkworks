@@ -1,5 +1,5 @@
 use super::*;
-use crate::session_store::SessionStore;
+use crate::session_store::{activate_store_fixture, SessionStore};
 use crate::taskmaster::store::{RecommendationStore, StoreError as RecommendationError};
 use crate::workspace_runtime::WorkspaceLease;
 use std::sync::Arc;
@@ -16,6 +16,7 @@ async fn sql_open_revokes_before_return_even_without_pending_jobs_and_has_no_fil
         .unwrap();
     sql.close().await.unwrap();
     drop(sql);
+    activate_store_fixture(&root, "workspace");
     drop(legacy);
     let state = crate::test_support::test_app_state_with_workspace(dir.path());
     state.workspace.lock().unwrap().take();
@@ -74,7 +75,28 @@ async fn fixture() -> (
         .await
         .unwrap();
     sql.close().await.unwrap();
+    activate_store_fixture(&root, &workspace);
     (dir, state, legacy, lease, root, workspace)
+}
+
+#[tokio::test]
+async fn sql_open_refuses_unmarked_or_fenced_stores_without_revoking() {
+    let (_dir, state, legacy, lease, root, workspace) = fixture().await;
+    let open = || {
+        SqlRecommendationWorkspace::open(
+            state.clone(),
+            root.clone(),
+            workspace.clone(),
+            lease.clone(),
+        )
+    };
+    let fence = root.join("restore-fence.json");
+    std::fs::write(&fence, b"{}").unwrap();
+    assert!(matches!(open().await, Err(StoreError::Unavailable)));
+    std::fs::remove_file(&fence).unwrap();
+    std::fs::remove_file(root.join("format.json")).unwrap();
+    assert!(matches!(open().await, Err(StoreError::Unavailable)));
+    assert!(legacy.list().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -97,6 +119,7 @@ async fn sql_open_rejects_foreign_workspace_lease_and_missing_database_without_r
         .unwrap();
     other_sql.close().await.unwrap();
     drop(other_sql);
+    activate_store_fixture(other.path(), &workspace);
     let foreign_lease = Arc::new(WorkspaceLease::acquire(other.path()).unwrap());
     assert!(SqlRecommendationWorkspace::open(
         state.clone(),
@@ -266,6 +289,7 @@ async fn sql_open_all_progress_bits_remain_sql_owned_without_finalizing() {
     drop(writes);
     drop(store);
     drop(old);
+    activate_store_fixture(&path, &workspace);
     let lease = Arc::new(WorkspaceLease::acquire(&path).unwrap());
     let opened = SqlRecommendationWorkspace::open(state, path, workspace, lease)
         .await

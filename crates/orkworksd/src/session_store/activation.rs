@@ -32,6 +32,7 @@ pub(crate) const ACTIVATION_MARKER_TMP_FILE: &str = "format.json.tmp";
 pub(crate) const RESTORE_FENCE_FILE: &str = "restore-fence.json";
 pub(crate) const SESSION_STORE_DIR: &str = "session-store";
 pub(crate) const FINAL_DATABASE_FILE: &str = "v1.sqlite";
+const DATABASE_JOURNAL_FILE: &str = "v1.sqlite-journal";
 pub(crate) const STAGING_DATABASE_FILE: &str = "staging.sqlite";
 pub(crate) const IMPORT_MANIFEST_FILE: &str = "import-manifest.json";
 pub(crate) const IMPORT_MANIFEST_TMP_FILE: &str = "import-manifest.json.tmp";
@@ -102,6 +103,11 @@ pub(crate) enum MaintenanceRecoveryAssessment {
     NoRecoveryNeededFormat2 {
         marker: FormatActivationMarker,
         header_generation: i64,
+    },
+    /// Only an interrupted transaction is unsettled; opening the activated workspace
+    /// under its lease rolls it back. Restoring a backup would lose committed changes.
+    RecoverableByOpening {
+        marker: FormatActivationMarker,
     },
     DiscardableOwnedStaging {
         reason: String,
@@ -733,40 +739,33 @@ where
     Ok(())
 }
 
-/// Inspects a workspace metadata directory without mutating database or marker files.
-///
-/// Enforces ADR 0103 single-authority rules:
-/// - `LegacyFormat1Clean` is returned ONLY when `restore-fence.json`, `format.json`,
-///   `format.json.tmp`, and `session-store/` are all absent.
-/// - Any cutover evidence without a valid `format.json` blocks opening (never falls back to JSON).
-/// - A present `format.json` must validate strictly and match `session-store/v1.sqlite`
-///   (`schema_version == 3`, `workspace`, `epoch`, `import_digest`) with no unsettled sidecars
-///   or staging artifacts.
-pub(crate) fn inspect_workspace_storage_format(
+/// Fence, marker and directory checks that never touch the database file.
+/// Returns the validated marker and every entry name in `session-store/`.
+fn inspect_activation_files(
     workspace_root: &Path,
     expected_workspace: &str,
-) -> WorkspaceStorageInspection {
+) -> std::result::Result<(FormatActivationMarker, BTreeSet<String>), WorkspaceStorageInspection> {
     if expected_workspace.is_empty() || expected_workspace.chars().any(char::is_control) {
-        return WorkspaceStorageInspection::BlockedNeedsMaintenance {
+        return Err(WorkspaceStorageInspection::BlockedNeedsMaintenance {
             kind: MaintenanceBlockKind::InvalidActivationMarker,
             reason: "expected workspace path is invalid".into(),
-        };
+        });
     }
 
     match probe_no_follow(&workspace_root.join(RESTORE_FENCE_FILE)) {
         PathPresence::Absent => {}
         PathPresence::Present(_) => {
-            return WorkspaceStorageInspection::BlockedNeedsMaintenance {
+            return Err(WorkspaceStorageInspection::BlockedNeedsMaintenance {
                 kind: MaintenanceBlockKind::RestoreFencePresent,
                 reason: "restore-fence.json is present; workspace requires restore resolution"
                     .into(),
-            };
+            });
         }
         PathPresence::Error(err) => {
-            return WorkspaceStorageInspection::BlockedNeedsMaintenance {
+            return Err(WorkspaceStorageInspection::BlockedNeedsMaintenance {
                 kind: MaintenanceBlockKind::RestoreFencePresent,
                 reason: format!("unable to inspect restore-fence.json: {err}"),
-            };
+            });
         }
     }
 
@@ -780,27 +779,27 @@ pub(crate) fn inspect_workspace_storage_format(
 
     match (&marker_probe, &marker_tmp_probe, &store_dir_probe) {
         (PathPresence::Absent, PathPresence::Absent, PathPresence::Absent) => {
-            return WorkspaceStorageInspection::LegacyFormat1Clean;
+            return Err(WorkspaceStorageInspection::LegacyFormat1Clean);
         }
         (PathPresence::Absent, _, _) => {
-            return WorkspaceStorageInspection::BlockedNeedsMaintenance {
+            return Err(WorkspaceStorageInspection::BlockedNeedsMaintenance {
                 kind: MaintenanceBlockKind::MissingActivationMarker,
                 reason: "cutover evidence exists without format.json; refusing JSON fallback"
                     .into(),
-            };
+            });
         }
         (PathPresence::Error(err), _, _) => {
-            return WorkspaceStorageInspection::BlockedNeedsMaintenance {
+            return Err(WorkspaceStorageInspection::BlockedNeedsMaintenance {
                 kind: MaintenanceBlockKind::InvalidActivationMarker,
                 reason: format!("unable to inspect format.json: {err}"),
-            };
+            });
         }
         (PathPresence::Present(meta), _, _) => {
             if meta.file_type().is_symlink() || !meta.is_file() {
-                return WorkspaceStorageInspection::BlockedNeedsMaintenance {
+                return Err(WorkspaceStorageInspection::BlockedNeedsMaintenance {
                     kind: MaintenanceBlockKind::InvalidActivationMarker,
                     reason: "format.json is not a regular non-symlink file".into(),
-                };
+                });
             }
         }
     }
@@ -809,47 +808,47 @@ pub(crate) fn inspect_workspace_storage_format(
         match read_regular_bounded_file(&marker_path, MAX_ACTIVATION_MARKER_BYTES as u64) {
             Ok(bytes) => bytes,
             Err(reason) => {
-                return WorkspaceStorageInspection::BlockedNeedsMaintenance {
+                return Err(WorkspaceStorageInspection::BlockedNeedsMaintenance {
                     kind: MaintenanceBlockKind::InvalidActivationMarker,
                     reason: format!("format.json unreadable or invalid file type: {reason}"),
-                };
+                });
             }
         };
     let marker = match decode_activation_marker(&marker_bytes) {
         Ok(m) => m,
         Err(err) => {
-            return WorkspaceStorageInspection::BlockedNeedsMaintenance {
+            return Err(WorkspaceStorageInspection::BlockedNeedsMaintenance {
                 kind: MaintenanceBlockKind::InvalidActivationMarker,
                 reason: format!("format.json validation failed: {err:?}"),
-            };
+            });
         }
     };
     if marker.workspace != expected_workspace {
-        return WorkspaceStorageInspection::BlockedNeedsMaintenance {
+        return Err(WorkspaceStorageInspection::BlockedNeedsMaintenance {
             kind: MaintenanceBlockKind::InvalidActivationMarker,
             reason: "format.json workspace does not match expected workspace".into(),
-        };
+        });
     }
 
     if !matches!(marker_tmp_probe, PathPresence::Absent) {
-        return WorkspaceStorageInspection::BlockedNeedsMaintenance {
+        return Err(WorkspaceStorageInspection::BlockedNeedsMaintenance {
             kind: MaintenanceBlockKind::UnsettledCutoverArtifacts,
             reason: "leftover format.json.tmp present alongside format.json".into(),
-        };
+        });
     }
 
     match store_dir_probe {
         PathPresence::Absent => {
-            return WorkspaceStorageInspection::BlockedNeedsMaintenance {
+            return Err(WorkspaceStorageInspection::BlockedNeedsMaintenance {
                 kind: MaintenanceBlockKind::MissingDatabase,
                 reason: "session-store directory missing under active format.json".into(),
-            };
+            });
         }
         PathPresence::Error(err) => {
-            return WorkspaceStorageInspection::BlockedNeedsMaintenance {
+            return Err(WorkspaceStorageInspection::BlockedNeedsMaintenance {
                 kind: MaintenanceBlockKind::DatabaseCorruptOrUnsupported,
                 reason: format!("unable to inspect session-store directory: {err}"),
-            };
+            });
         }
         PathPresence::Present(_) => {}
     }
@@ -857,18 +856,98 @@ pub(crate) fn inspect_workspace_storage_format(
     let entries = match list_session_store_entries(&store_dir) {
         Ok(entries) => entries,
         Err(reason) => {
-            return WorkspaceStorageInspection::BlockedNeedsMaintenance {
+            return Err(WorkspaceStorageInspection::BlockedNeedsMaintenance {
                 kind: MaintenanceBlockKind::UnsettledCutoverArtifacts,
                 reason,
-            };
+            });
         }
     };
     if !entries.contains(FINAL_DATABASE_FILE) {
-        return WorkspaceStorageInspection::BlockedNeedsMaintenance {
+        return Err(WorkspaceStorageInspection::BlockedNeedsMaintenance {
             kind: MaintenanceBlockKind::MissingDatabase,
             reason: "session-store/v1.sqlite missing under active format.json".into(),
-        };
+        });
     }
+    Ok((marker, entries))
+}
+
+/// Returns the marker when a leftover rollback journal is the only unsettled file and
+/// SQLite may write through both paths. Only a rollback shows whether the database is
+/// sound: if opening still fails afterwards, a backup restore is needed.
+fn interrupted_transaction_marker(
+    workspace_root: &Path,
+    expected_workspace: &str,
+) -> Option<FormatActivationMarker> {
+    let (marker, entries) = inspect_activation_files(workspace_root, expected_workspace).ok()?;
+    let only_journal_is_unsettled = entries.contains(DATABASE_JOURNAL_FILE)
+        && entries.iter().all(|name| {
+            [
+                FINAL_DATABASE_FILE,
+                IMPORT_MANIFEST_FILE,
+                DATABASE_JOURNAL_FILE,
+            ]
+            .contains(&name.as_str())
+        });
+    let store_dir = workspace_root.join(SESSION_STORE_DIR);
+    let exclusively_owned = [FINAL_DATABASE_FILE, DATABASE_JOURNAL_FILE]
+        .iter()
+        .all(|name| ensure_single_link_regular_file(&store_dir.join(name)).is_ok());
+    (only_journal_is_unsettled && exclusively_owned).then_some(marker)
+}
+
+/// Lets SQLite finish an interrupted transaction before the strict inspection.
+///
+/// A crash during a rollback-journal write leaves `v1.sqlite-journal` behind, which
+/// `inspect_workspace_storage_format` rejects because it never writes. This acts only
+/// under the caller's workspace lease, with no restore fence, a valid marker for this
+/// workspace, and no other unexpected file. It never decides whether the store may
+/// open: on any failure the evidence stays and the strict inspection still refuses it.
+pub(super) fn settle_interrupted_transaction(workspace_root: &Path, expected_workspace: &str) {
+    if interrupted_transaction_marker(workspace_root, expected_workspace).is_none() {
+        return;
+    }
+    let db_path = workspace_root
+        .join(SESSION_STORE_DIR)
+        .join(FINAL_DATABASE_FILE);
+    if let Err(error) = roll_back_interrupted_transaction(&db_path) {
+        tracing::warn!(%error, "interrupted session-store transaction was not recovered");
+    }
+}
+
+fn roll_back_interrupted_transaction(db_path: &Path) -> rusqlite::Result<()> {
+    let conn = rusqlite::Connection::open_with_flags(
+        db_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+    )?;
+    conn.busy_timeout(std::time::Duration::from_millis(100))?;
+    conn.pragma_update(None, "synchronous", "EXTRA")?;
+    // The first read rolls back a hot journal and deletes it.
+    conn.query_row("SELECT COUNT(*) FROM sqlite_schema", [], |_| Ok(()))?;
+    // A journal whose header was never synced is not hot, so SQLite ignores the file
+    // and leaves it. Leaving PERSIST mode is its own way to delete such a journal.
+    for mode in ["PERSIST", "DELETE"] {
+        conn.pragma_update(None, "journal_mode", mode)?;
+    }
+    Ok(())
+}
+
+/// Inspects a workspace metadata directory without mutating database or marker files.
+///
+/// Enforces ADR 0103 single-authority rules:
+/// - `LegacyFormat1Clean` is returned ONLY when `restore-fence.json`, `format.json`,
+///   `format.json.tmp`, and `session-store/` are all absent.
+/// - Any cutover evidence without a valid `format.json` blocks opening (never falls back to JSON).
+/// - A present `format.json` must validate strictly and match `session-store/v1.sqlite`
+///   (`schema_version == 3`, `workspace`, `epoch`, `import_digest`) with no unsettled sidecars
+///   or staging artifacts.
+pub(crate) fn inspect_workspace_storage_format(
+    workspace_root: &Path,
+    expected_workspace: &str,
+) -> WorkspaceStorageInspection {
+    let (marker, entries) = match inspect_activation_files(workspace_root, expected_workspace) {
+        Ok(checked) => checked,
+        Err(blocked) => return blocked,
+    };
     for name in &entries {
         if name != FINAL_DATABASE_FILE && name != IMPORT_MANIFEST_FILE {
             return WorkspaceStorageInspection::BlockedNeedsMaintenance {
@@ -878,7 +957,9 @@ pub(crate) fn inspect_workspace_storage_format(
         }
     }
 
-    let db_path = store_dir.join(FINAL_DATABASE_FILE);
+    let db_path = workspace_root
+        .join(SESSION_STORE_DIR)
+        .join(FINAL_DATABASE_FILE);
     if let Err(err) = ensure_single_link_regular_file(&db_path) {
         return WorkspaceStorageInspection::BlockedNeedsMaintenance {
             kind: MaintenanceBlockKind::DatabaseCorruptOrUnsupported,
@@ -1170,6 +1251,10 @@ pub(crate) fn assess_maintenance_recovery(
             ..
         } => {}
         WorkspaceStorageInspection::BlockedNeedsMaintenance { reason, .. } => {
+            if let Some(marker) = interrupted_transaction_marker(workspace_root, expected_workspace)
+            {
+                return MaintenanceRecoveryAssessment::RecoverableByOpening { marker };
+            }
             return MaintenanceRecoveryAssessment::RequiresBackupRestore { reason };
         }
     }
@@ -1335,7 +1420,8 @@ pub(crate) fn discard_owned_staging(
         MaintenanceRecoveryAssessment::NoRecoveryNeededLegacy => return Ok(()),
         MaintenanceRecoveryAssessment::DiscardableOwnedStaging { .. }
         | MaintenanceRecoveryAssessment::ImportOnlyRecoverable { .. } => {}
-        MaintenanceRecoveryAssessment::NoRecoveryNeededFormat2 { .. } => {
+        MaintenanceRecoveryAssessment::NoRecoveryNeededFormat2 { .. }
+        | MaintenanceRecoveryAssessment::RecoverableByOpening { .. } => {
             return Err(ActivationError::NotLegacyClean(
                 "refusing to discard an already-activated format-2 workspace".into(),
             ));
@@ -1397,10 +1483,34 @@ pub(crate) fn detect_unexpected_legacy_writes(
         .map_err(ActivationError::InvalidMarker)
 }
 
+/// Gives a private store made by `SessionStore::initialize` the marker that a
+/// published activation would have, without running the legacy import.
+#[cfg(test)]
+pub(crate) fn activate_store_fixture(workspace_root: &Path, workspace: &str) {
+    let digest = "a".repeat(64);
+    let db_path = workspace_root
+        .join(SESSION_STORE_DIR)
+        .join(FINAL_DATABASE_FILE);
+    let mut store = SchemaV3ParityStore::open(&db_path, workspace).unwrap();
+    store.set_import_digest(&digest).unwrap();
+    let marker = FormatActivationMarker {
+        format_version: FORMAT_VERSION_SQLITE,
+        schema_version: ORDINARY_ORG_PARITY_SCHEMA_VERSION,
+        workspace: workspace.into(),
+        epoch: store.header_snapshot().unwrap().epoch,
+        import_digest: digest,
+        activated_at: "2026-12-01T00:00:00Z".into(),
+    };
+    std::fs::write(
+        workspace_root.join(ACTIVATION_MARKER_FILE),
+        encode_activation_marker(&marker).unwrap(),
+    )
+    .unwrap();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session_store::Database;
     use rusqlite::Connection;
     use sha2::{Digest, Sha256};
 
@@ -1589,7 +1699,7 @@ mod tests {
         // Schema-1 DB under valid format.json -> DatabaseCorruptOrUnsupported.
         std::fs::create_dir_all(root.join(SESSION_STORE_DIR)).unwrap();
         let db_path = root.join(SESSION_STORE_DIR).join(FINAL_DATABASE_FILE);
-        drop(Database::create(&db_path, WORKSPACE).unwrap());
+        crate::session_store::org_parity::create_legacy_schema_v1_fixture(&db_path, WORKSPACE);
         assert!(matches!(
             inspect_workspace_storage_format(root, WORKSPACE),
             WorkspaceStorageInspection::BlockedNeedsMaintenance {

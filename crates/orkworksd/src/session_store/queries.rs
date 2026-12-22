@@ -391,7 +391,23 @@ impl Database {
             return Err(StoreError::TooLarge);
         }
         let _budget = ReadBudget::new(&self.conn);
-        let mut statement=self.conn.prepare("SELECT id,created_at FROM sessions WHERE deleted=0 AND state='closed' AND retention_at IS NOT NULL AND retention_at<?1 ORDER BY retention_at,id LIMIT ?2")?;
+        // Same exclusions as `classify_stage1a_auto_archive`: favorites never expire, a
+        // restore restarts the clock, and an unsettled worktree needs its own cleanup.
+        // An unreadable restore time or cleanup status compares as NULL, which protects
+        // that row alone. The two favorite flags must agree that
+        // the session is not one; comparing them last keeps that read off protected rows,
+        // because `sessions.favorited` sits behind up to 1 MiB of metadata. `unixepoch` drops fractions, so round the restore time up.
+        let mut statement = self.conn.prepare(
+            "SELECT s.id,s.created_at FROM sessions s LEFT JOIN organization o ON o.id=s.id
+             WHERE s.deleted=0 AND s.state='closed'
+               AND s.retention_at IS NOT NULL AND s.retention_at<?1
+               AND (o.id IS NULL OR (o.favorited=0
+                 AND (o.restored_at IS NULL OR (unixepoch(o.restored_at)+1)*1000000<=?1)
+                 AND (o.managed_worktree IS NULL
+                   OR json_extract(o.managed_worktree,'$.cleanupStatus')='removed')))
+               AND s.favorited=COALESCE(o.favorited,0)
+             ORDER BY s.retention_at,s.id LIMIT ?2",
+        )?;
         let rows = statement
             .query_map(rusqlite::params![before, limit as i64], |r| {
                 Ok((r.get(0)?, r.get(1)?))
@@ -888,5 +904,121 @@ mod tests {
         let rows = db.retention(i64::MAX, 100).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].0, "keep");
+    }
+    #[test]
+    fn retention_honors_favorite_restore_grace_and_managed_worktree_custody() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Database::create(&dir.path().join("v1.sqlite"), "/workspace").unwrap();
+        let created = "2026-01-01T00:00:00Z";
+        let ids = [
+            "a-favorite",
+            "b-restored-recently",
+            "c-worktree",
+            "d-restored-long-ago",
+            "e-plain",
+        ];
+        for id in ids {
+            let mut value = closed_document(id);
+            value["lastActivity"] = serde_json::json!("2026-01-01T00:00:00Z");
+            db.insert(value).unwrap();
+        }
+        let mut mutate = |id: &str, expected_revision, now: &str, intent| {
+            db.apply_organization_mutation(org_parity::OrganizationMutation {
+                id: id.into(),
+                created_at: created.into(),
+                expected_revision,
+                now: now.into(),
+                intent,
+            })
+            .unwrap();
+        };
+        use org_parity::OrganizationMutationIntent as Intent;
+        mutate(
+            "a-favorite",
+            0,
+            "2026-01-02T00:00:00Z",
+            Intent::SetFavorited { favorited: true },
+        );
+        for (id, restored) in [
+            ("b-restored-recently", "2026-03-01T00:00:00Z"),
+            ("d-restored-long-ago", "2026-01-03T00:00:00Z"),
+        ] {
+            mutate(
+                id,
+                0,
+                "2026-01-02T00:00:00Z",
+                Intent::Archive { cleanup: None },
+            );
+            mutate(id, 1, restored, Intent::Restore);
+        }
+        mutate(
+            "c-worktree",
+            0,
+            "2026-01-02T00:00:00Z",
+            Intent::AttachManagedWorktree {
+                worktree: super::super::tests::managed_worktree(),
+            },
+        );
+        let before = chrono::DateTime::parse_from_rfc3339("2026-02-01T00:00:00Z")
+            .unwrap()
+            .timestamp_micros();
+        let found = |limit| -> Vec<String> {
+            db.retention(before, limit)
+                .unwrap()
+                .into_iter()
+                .map(|row| row.0)
+                .collect()
+        };
+        assert_eq!(found(100), ["d-restored-long-ago", "e-plain"]);
+        // Protected rows must not use up the candidate limit.
+        assert_eq!(found(1), ["d-restored-long-ago"]);
+
+        // An unreadable row stays protected without hiding healthy candidates.
+        db.conn
+            .execute_batch(
+                "UPDATE organization SET restored_at='unreadable' WHERE id='d-restored-long-ago';
+                 UPDATE organization SET managed_worktree='{\"cleanupStatus\":\"unknown\"}'
+                 WHERE id='c-worktree';",
+            )
+            .unwrap();
+        let rows = db.retention(before, 100).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].0, "e-plain");
+        // Disagreeing favorite flags are corruption, never permission to expire.
+        for favorited in [1, 0] {
+            db.conn
+                .execute(
+                    "UPDATE sessions SET favorited=?1 WHERE id='e-plain'",
+                    [favorited],
+                )
+                .unwrap();
+            assert_eq!(
+                db.retention(before, 100).unwrap().len(),
+                1 - favorited as usize
+            );
+        }
+        db.apply_organization_mutation(org_parity::OrganizationMutation {
+            id: "e-plain".into(),
+            created_at: created.into(),
+            expected_revision: 0,
+            now: "2026-01-02T00:00:00Z".into(),
+            intent: Intent::AttachManagedWorktree {
+                worktree: super::super::tests::managed_worktree(),
+            },
+        })
+        .unwrap();
+        assert!(db.retention(before, 100).unwrap().is_empty());
+        db.apply_organization_mutation(org_parity::OrganizationMutation {
+            id: "e-plain".into(),
+            created_at: created.into(),
+            expected_revision: 1,
+            now: "2026-01-03T00:00:00Z".into(),
+            intent: Intent::UpdateManagedWorktreeCleanup {
+                cleanup_status: crate::session_archive::ManagedWorktreeCleanupStatus::Removed,
+                cleanup_note: None,
+            },
+        })
+        .unwrap();
+        assert_eq!(db.retention(before, 100).unwrap()[0].0, "e-plain");
     }
 }
