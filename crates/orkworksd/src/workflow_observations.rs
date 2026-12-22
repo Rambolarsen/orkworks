@@ -496,6 +496,31 @@ impl WorkflowObservationStore {
         })
     }
 
+    #[cfg(all(
+        any(test, feature = "sqlite-activation"),
+        any(target_os = "linux", target_os = "macos")
+    ))]
+    fn for_sql(
+        owner: Arc<operation::Owner>,
+        registration: operation::Registration,
+        root: &Path,
+        anchor: deletion::Anchor,
+    ) -> Self {
+        Self {
+            instance_id: NEXT_STORE_INSTANCE.fetch_add(1, Ordering::Relaxed),
+            owner,
+            registration,
+            dir: Arc::new(root.join("workflow-observations")),
+            cleanup_anchor: Arc::new(Ok(anchor)),
+            inner: Arc::new(Mutex::new(
+                RecoveryBuilder::new(Utc::now()).finish(Ok("0".into())),
+            )),
+            evaluation_generation: Arc::new(AtomicU64::new(0)),
+            #[cfg(test)]
+            registration_attempt: Arc::new(Mutex::new(None)),
+        }
+    }
+
     pub(crate) fn record_observation(
         &self,
         session_id: &str,

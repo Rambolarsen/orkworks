@@ -14,6 +14,9 @@ bench = false
 [features]
 git-scanner-worker = []
 pinned-git-scanner = []
+# Opens workspaces already switched to SQLite. Off in every packaged build until
+# rollout step 10 of docs/superpowers/plans/2026-12-22-sqlite-activation.md.
+sqlite-activation = []
 windows-brain-qualification = []
 vendored-git = ["git2/vendored-libgit2", "git2/vendored-openssl"]
 

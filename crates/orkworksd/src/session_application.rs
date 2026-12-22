@@ -296,6 +296,27 @@ pub(crate) struct WorkspaceSnapshot {
         std::collections::BTreeSet<crate::harness::integration::IntegrationKey>,
 }
 
+/// An activated workspace's owners, prepared before the projection fence and
+/// adopted under it. Only the feature-gated opener constructs one, so packaged
+/// builds always take the JSON path below.
+#[cfg_attr(not(any(test, feature = "sqlite-activation")), allow(dead_code))]
+pub(crate) struct ActivatedStorage {
+    pub(crate) store: Arc<crate::session_store::SessionStore>,
+    pub(crate) workflow_observations: crate::workflow_observations::WorkflowObservationStore,
+    pub(crate) recommendation_store: crate::taskmaster::store::RecommendationStore,
+    pub(crate) lease: Arc<WorkspaceLease>,
+    /// These are the current workspace's own owners, not a fresh opening.
+    pub(crate) reused: bool,
+}
+
+const WORKSPACE_OPEN_INTERRUPTED: SessionError =
+    SessionError::Internal("workspace opening was interrupted");
+
+pub(crate) fn storage_unavailable(root: &Path, error: &dyn std::fmt::Display) -> SessionError {
+    tracing::error!(path = %root.display(), %error, "workspace storage cannot be opened");
+    SessionError::Internal("workspace storage requires a compatible OrkWorks version or recovery")
+}
+
 struct NormalizedWorkspaceMemory {
     last_active_session_id: Option<String>,
     active_harness_ids: Vec<String>,
@@ -3542,25 +3563,144 @@ impl SessionApplication {
             fixture_storage_root,
             identity.canonical_path(),
         );
-        self.open_workspace_inner(identity, None, Some(&metadata_root))
+        self.open_workspace_inner(identity, None, None, Some(&metadata_root))
     }
 
-    pub(crate) fn open_workspace_with_identity(
+    /// Opens either storage format. A retained task owns the work, so a lost
+    /// caller cannot leave a workspace adopted without its startup recovery.
+    pub(crate) async fn open_workspace_with_identity(
         &self,
         identity: WorkspaceIdentity,
+        allow_activated: bool,
+        #[cfg(test)] fixture_storage_root: Option<PathBuf>,
     ) -> Result<WorkspaceSnapshot, SessionError> {
-        self.open_workspace_inner(
-            identity,
-            #[cfg(test)]
-            None,
-            #[cfg(test)]
-            None,
-        )
+        #[cfg(test)]
+        let metadata_root = fixture_storage_root.map(|root| {
+            crate::workspace_runtime::fixture_workspace_metadata_dir(
+                &root,
+                identity.canonical_path(),
+            )
+        });
+        let state = self.state.clone();
+        tokio::spawn(async move {
+            // The store must not be awaited while the projection fence is held,
+            // so SQLite owners are ready before the ordinary path takes it.
+            #[cfg(any(test, feature = "sqlite-activation"))]
+            let activated = if allow_activated {
+                #[cfg(test)]
+                let root = metadata_root.clone();
+                #[cfg(not(test))]
+                let root = None;
+                let root = root
+                    .or_else(|| orkworks_global_dir(identity.canonical_path()))
+                    .ok_or(SessionError::Internal("no home directory"))?;
+                sql_writes::activated::prepare(&state, &identity, &root).await?
+            } else {
+                None
+            };
+            #[cfg(not(any(test, feature = "sqlite-activation")))]
+            let activated = {
+                let _ = allow_activated;
+                None
+            };
+            let opened = activated
+                .as_ref()
+                .map(|activated: &ActivatedStorage| (activated.store.clone(), activated.reused));
+            let application = SessionApplication::new(state.clone());
+            let adopted = tokio::task::spawn_blocking(move || {
+                application.open_workspace_inner(
+                    identity,
+                    activated,
+                    #[cfg(test)]
+                    None,
+                    #[cfg(test)]
+                    metadata_root.as_deref(),
+                )
+            })
+            .await
+            .unwrap_or(Err(WORKSPACE_OPEN_INTERRUPTED));
+            match (&adopted, opened) {
+                (Err(_), Some((store, false))) => {
+                    let _ = store.close().await;
+                }
+                #[cfg(any(test, feature = "sqlite-activation"))]
+                (Ok(_), Some((store, _))) => {
+                    tokio::spawn(sql_writes::activated::finish_startup(state, store));
+                }
+                _ => {}
+            }
+            adopted
+        })
+        .await
+        .unwrap_or(Err(WORKSPACE_OPEN_INTERRUPTED))
+    }
+
+    /// Its worker keeps the old workspace's lease until it settles, so give it a
+    /// bounded wait before a quick switch back can meet that lease.
+    fn settle_retired_store(&self, store: Arc<crate::session_store::SessionStore>) {
+        let still_current = {
+            let workspace = self.state.workspace.lock().unwrap();
+            workspace
+                .as_ref()
+                .and_then(|ws| ws.metadata.sql_store())
+                .is_some_and(|current| Arc::ptr_eq(current, &store))
+        };
+        if still_current {
+            return;
+        }
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let settled = runtime.block_on(async {
+                tokio::time::timeout(std::time::Duration::from_secs(5), store.close()).await
+            });
+            if !matches!(settled, Ok(Ok(()))) {
+                tracing::warn!("the previous workspace's session store is still closing");
+            }
+        }
+    }
+
+    /// The owners prepared before the fence must still be the ones to adopt.
+    fn admit_activated_lease(
+        &self,
+        activated: &ActivatedStorage,
+        identity: &WorkspaceIdentity,
+        path: &Path,
+        global_dir: &Path,
+    ) -> Result<Arc<WorkspaceLease>, SessionError> {
+        let same_owner = {
+            let workspace = self.state.workspace.lock().unwrap();
+            let current = workspace.as_ref().filter(|ws| ws.path == path);
+            match current {
+                Some(ws) => {
+                    activated.reused
+                        && ws
+                            .metadata
+                            .sql_store()
+                            .is_some_and(|store| Arc::ptr_eq(store, &activated.store))
+                        && ws
+                            .lease
+                            .as_ref()
+                            .is_some_and(|lease| Arc::ptr_eq(lease, &activated.lease))
+                }
+                None => !activated.reused,
+            }
+        };
+        if !same_owner {
+            return Err(SessionError::Conflict);
+        }
+        activated
+            .lease
+            .validate_root_directory(global_dir)
+            .map_err(|error| storage_unavailable(global_dir, &error))?;
+        identity
+            .revalidate()
+            .map_err(|_| SessionError::BadRequest("workspace identity changed before adoption"))?;
+        Ok(activated.lease.clone())
     }
 
     fn open_workspace_inner(
         &self,
         identity: WorkspaceIdentity,
+        activated: Option<ActivatedStorage>,
         #[cfg(test)] after_harness_snapshot: Option<&dyn Fn()>,
         #[cfg(test)] fixture_metadata_root: Option<&Path>,
     ) -> Result<WorkspaceSnapshot, SessionError> {
@@ -3619,17 +3759,24 @@ impl SessionApplication {
                 tracing::error!(%error, "workspace update blocked by poisoned projection lock");
                 SessionError::Internal("application operation failed")
             })?;
-        let workspace_lease = self.acquire_workspace_lease(&identity, &path, &global_dir)?;
+        let workspace_lease = match &activated {
+            Some(activated) => {
+                self.admit_activated_lease(activated, &identity, &path, &global_dir)?
+            }
+            None => self.acquire_workspace_lease(&identity, &path, &global_dir)?,
+        };
         // Before the first write: later store preflights would refuse some of
         // this evidence, but only after directories and migration had run.
-        let storage = crate::session_store::select_session_storage(&global_dir).map_err(|error| {
-            tracing::error!(path = %global_dir.display(), %error, "workspace storage cannot be opened as format-1 JSON");
-            SessionError::Internal(
-                "workspace storage requires a compatible OrkWorks version or recovery",
-            )
-        })?;
-        let store =
+        let storage = match &activated {
+            Some(_) => SessionStorage::ActivatedSql,
+            None => crate::session_store::select_session_storage(&global_dir)
+                .map_err(|error| storage_unavailable(&global_dir, &error))?,
+        };
+        let mut store =
             self.prepare_workspace_metadata_store(&path, &global_dir, storage, &workspace_lease);
+        if let Some(activated) = &activated {
+            store.attach_sql_store(activated.store.clone());
+        }
         let normalized = self.normalize_workspace_harnesses(
             &path,
             &global_dir,
@@ -3637,7 +3784,10 @@ impl SessionApplication {
             #[cfg(test)]
             after_harness_snapshot,
         )?;
-        let recommendation_store = self.preflight_workspace_stores(&global_dir, &store)?;
+        let recommendation_store = match &activated {
+            Some(activated) => activated.recommendation_store.clone(),
+            None => self.preflight_workspace_stores(&global_dir, &store)?,
+        };
 
         (before, revocation) = {
             let workspace = self.state.workspace.lock().unwrap();
@@ -3660,12 +3810,14 @@ impl SessionApplication {
         // The preflight snapshot predates the lock-free evaluation close. Open
         // again under the writer fence so accepted observations, idempotency
         // entries and sequence counters cannot be lost at the exchange.
-        let workflow_observations =
-            crate::workflow_observations::WorkflowObservationStore::open(global_dir.clone())
+        let workflow_observations = match &activated {
+            Some(activated) => activated.workflow_observations.clone(),
+            None => crate::workflow_observations::WorkflowObservationStore::open(global_dir.clone())
                 .map_err(|error| {
                     tracing::error!(path = %global_dir.display(), %error, "failed to refresh workflow observation store");
                     SessionError::Internal("failed to open workflow observation store")
-                })?;
+                })?,
+        };
         let _ = self.state.peon.evaluation_capture.revoke_all();
         retired.workspace = workspace.replace(WorkspaceState {
             adopted_identity: Some(Arc::new(identity)),
@@ -3683,21 +3835,32 @@ impl SessionApplication {
             .clear();
         self.state.bump_harness_probe_generation();
 
-        self.reconcile_adopted_workspace_orphans(
-            workspace.as_ref().expect("workspace was just adopted"),
-            &global_dir,
-        )?;
+        let adopted = workspace.as_ref().expect("workspace was just adopted");
+        let live_ids = self.rebind_live_sessions(adopted);
+        // The activated opener already did this for a SQL workspace.
+        if activated.is_none() {
+            self.reconcile_adopted_workspace_orphans(adopted, &global_dir, &live_ids)?;
+        }
         drop(workspace);
 
         self.recover_workspace_taskmaster(&path, &global_dir);
         crate::taskmaster::evaluator::schedule_evaluation(self.state.clone());
-        self.recover_workspace_image_context();
+        if activated.is_none() {
+            self.recover_workspace_image_context();
+        }
 
         // Preserve the former HTTP admission fence through ordinary recovery,
         // then drop projection admission and retired workspace leases before
         // the bounded git scan subprocess runs.
         drop(projection);
+        let retired_store = retired
+            .workspace
+            .as_ref()
+            .and_then(|ws| ws.metadata.sql_store().cloned());
         drop(retired);
+        if let Some(store) = retired_store {
+            self.settle_retired_store(store);
+        }
         #[cfg(all(
             windows,
             target_arch = "x86_64",
@@ -3899,15 +4062,12 @@ impl SessionApplication {
         Ok(recommendation_store)
     }
 
-    fn reconcile_adopted_workspace_orphans(
+    fn rebind_live_sessions(
         &self,
         workspace: &WorkspaceState,
-        global_dir: &Path,
-    ) -> Result<(), SessionError> {
-        let now = iso_now();
+    ) -> std::collections::HashSet<String> {
         let reader = workspace.metadata.session_reader();
-        let live_ids: std::collections::HashSet<String> = self
-            .state
+        self.state
             .sessions
             .lock()
             .unwrap()
@@ -3916,20 +4076,27 @@ impl SessionApplication {
                 handle.runtime.rebind_output_recency_store(&reader);
                 handle.info.has_live_runtime().then(|| id.clone())
             })
-            .collect();
+            .collect()
+    }
+
+    fn reconcile_adopted_workspace_orphans(
+        &self,
+        workspace: &WorkspaceState,
+        global_dir: &Path,
+        live_ids: &std::collections::HashSet<String>,
+    ) -> Result<(), SessionError> {
+        let now = iso_now();
         for session in workspace
             .metadata
             .read_all_sessions()
             .map_err(session_records_unavailable)?
         {
-            if matches!(session.status.as_str(), "running" | "creating")
-                && !live_ids.contains(&session.id)
-            {
+            if metadata::is_orphan_candidate(&session.status) && !live_ids.contains(&session.id) {
                 let _ = workspace.metadata.mutate_session_optional(
                     &session.id,
                     WriteScope::ATTENTION,
                     |current| {
-                        if !matches!(current.status.as_str(), "running" | "creating") {
+                        if !metadata::is_orphan_candidate(&current.status) {
                             return Ok(false);
                         }
                         *current = metadata::reconcile_orphaned_session(current.clone(), &now);
@@ -3942,7 +4109,7 @@ impl SessionApplication {
             recommendation_deliveries_in_flight_for_workspace(&workspace.path);
         workspace
             .recommendation_store
-            .recover_orphaned_executions(&live_ids, &protected_deliveries, now)
+            .recover_orphaned_executions(live_ids, &protected_deliveries, now)
             .map(|_| ())
             .map_err(|error| {
                 tracing::warn!(path = %global_dir.display(), %error, "failed to recover orphaned recommendation executions");
@@ -11707,7 +11874,7 @@ mod tests {
         let identity = WorkspaceIdentity::resolve(root.path()).unwrap();
 
         let snapshot = application
-            .open_workspace_inner(identity, None, Some(&metadata_root))
+            .open_workspace_inner(identity, None, None, Some(&metadata_root))
             .unwrap();
 
         assert_eq!(

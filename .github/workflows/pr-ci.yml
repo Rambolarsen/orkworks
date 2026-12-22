@@ -507,6 +507,10 @@ jobs:
       - name: Check Ollama route policy dependency graph
         run: bash scripts/check-ollama-route-policy.sh
 
+      # Off in packaged builds, so nothing else compiles the non-test path.
+      - name: Compile the SQLite workspace opener
+        run: cargo check --locked --features sqlite-activation --manifest-path crates/orkworksd/Cargo.toml
+
       - name: Test isolated harness integration fixtures on Linux
         shell: bash
         run: |

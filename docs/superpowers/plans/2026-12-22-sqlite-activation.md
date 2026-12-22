@@ -129,6 +129,25 @@ the existing SQL recommendation and observation openers.
 - Check: open, reopen, failed switch keeping the current workspace, interrupted
   delete completing on restart, and refusal of each blocked state.
 
+Implementation notes:
+
+- The Cargo feature is `sqlite-activation`. No packaging script enables it. PR CI
+  compiles it so that it cannot rot unnoticed.
+- One opener prepares one store and one lease, then takes the recommendation and
+  observation files over from their legacy owners. The store sits beside the
+  storage selection in the metadata store. Reopening the current workspace keeps
+  all of them; leaving it closes the store so its lease is released.
+- Orphaned sessions are ended before adoption, through one typed intent that
+  shares the JSON rule. That part of step 3c is therefore done.
+- Deletions resume and orphaned recommendations go after adoption, in the
+  background. Failures there keep the workspace open and wait for the next open.
+- Workspace GC needed no change: it already keeps every directory with cutover
+  evidence.
+- Changed legacy files and worktrees kept by a resumed delete are only logged.
+  Step 6 must show both in the desktop.
+- Legacy Taskmaster and workflow-observation calls stay refused in a SQL
+  workspace until steps 3 and 4 route them.
+
 ### 3. Route the remaining writers
 
 Add typed store intents that share the existing JSON reducers. Do not pass

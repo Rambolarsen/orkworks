@@ -271,20 +271,14 @@ async fn set_workspace_inner(
     }
     // The application owns projection admission for every caller; do not
     // reenter that non-reentrant mutex at the HTTP boundary.
-    let open_state = state.clone();
-    let open_result = match tokio::task::spawn_blocking(move || {
-        let application = SessionApplication::new(open_state);
-        #[cfg(test)]
-        if let Some(root) = fixture_storage_root.as_deref() {
-            return application.open_workspace_with_identity_in_fixture_root(identity, root);
-        }
-        application.open_workspace_with_identity(identity)
-    })
-    .await
-    {
-        Ok(result) => result,
-        Err(_) => return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-    };
+    let open_result = SessionApplication::new(state.clone())
+        .open_workspace_with_identity(
+            identity,
+            cfg!(feature = "sqlite-activation"),
+            #[cfg(test)]
+            fixture_storage_root,
+        )
+        .await;
     match open_result {
         Ok(snapshot) => {
             let cleanup_keys = snapshot.integration_cleanup_keys.clone();

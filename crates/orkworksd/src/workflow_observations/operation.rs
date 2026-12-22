@@ -289,6 +289,33 @@ impl SqlCandidate {
         }
     }
 
+    /// The SQL workspace's observation owner. It holds no legacy view: records
+    /// are read through SQL scopes, and every legacy operation stays refused.
+    #[cfg(any(test, feature = "sqlite-activation"))]
+    pub(crate) fn into_store(self, root: &Path) -> SqlResult<WorkflowObservationStore> {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            use crate::session_store::StoreError;
+            if !self.admitted {
+                return Err(StoreError::Conflict);
+            }
+            let registration = self.registration.clone().ok_or(StoreError::Conflict)?;
+            let anchor = deletion::Anchor::open(&root_key(root)?)?;
+            registration.check_identity(anchor.physical_identity()?)?;
+            Ok(WorkflowObservationStore::for_sql(
+                self.owner.clone(),
+                registration,
+                root,
+                anchor,
+            ))
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            let _ = root;
+            Err(crate::session_store::StoreError::Unsupported)
+        }
+    }
+
     pub(crate) fn settle(self) -> SqlResult<SqlOwner> {
         if !self.admitted {
             return Err(crate::session_store::StoreError::Conflict);

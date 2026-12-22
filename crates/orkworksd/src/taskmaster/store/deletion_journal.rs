@@ -256,6 +256,30 @@ impl SqlCleanupClaim {
         self.binding.0.store.clone()
     }
 
+    /// Startup scrub of records citing sessions SQL does not hold. The held
+    /// operation excludes every other recommendation effect until it returns.
+    #[cfg(any(test, feature = "sqlite-activation"))]
+    pub(crate) fn scrub_missing_sessions(
+        self,
+        _proof: crate::session_application::sql_writes::RecommendationScrubAdmission,
+        missing: impl FnOnce(Vec<String>) -> Result<std::collections::HashSet<String>, StoreError>,
+    ) -> Result<usize, StoreError> {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            self.operation.revoke_legacy();
+            unix::current(&self.binding.0).map_err(StoreError::Io)?;
+            if self.binding.0.records.is_none() {
+                return Ok(0);
+            }
+            self.binding.0.store.scrub_missing_sessions(missing)
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            let _ = missing;
+            Err(unsupported())
+        }
+    }
+
     /// Consume the opaque proof minted by checked application admission; callers
     /// cannot replace workspace/lease/delivery/cancellation checks with a callback.
     pub(crate) fn admit(

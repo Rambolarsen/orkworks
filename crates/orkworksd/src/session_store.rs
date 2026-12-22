@@ -17,8 +17,10 @@ pub(crate) use internal_inventory::{
 #[allow(unused_imports)] // Internal API becomes a production path only at qualified cutover.
 pub(crate) use internal_mutations::InternalMutationResult;
 mod activation;
+#[cfg(any(test, feature = "sqlite-activation"))]
+pub(crate) use activation::detect_unexpected_legacy_writes;
 #[cfg(test)]
-pub(crate) use activation::activate_store_fixture;
+pub(crate) use activation::{activate_store_fixture, publish_staged_activation};
 mod assessment_sources;
 mod backup;
 mod deletion_recovery;
