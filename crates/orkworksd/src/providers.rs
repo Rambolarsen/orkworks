@@ -1111,6 +1111,21 @@ impl ProviderRunner for CompositeRunner {
 struct ProcessRunner;
 
 fn harness_provider_command(command: &str) -> Command {
+    let mut command = resolve_harness_provider_command(command);
+    crate::probe_process::withhold_sidecar_environment(&mut command);
+    command
+}
+
+#[tokio::test]
+async fn harness_provider_commands_do_not_receive_sidecar_tokens() {
+    let _token = crate::test_support::open_plan_token::set("provider-secret").await;
+    let command = harness_provider_command("codex");
+    assert!(command
+        .get_envs()
+        .any(|(key, value)| key == "ORKWORKS_OPEN_PLAN_TOKEN" && value.is_none()));
+}
+
+fn resolve_harness_provider_command(command: &str) -> Command {
     // Only bare names participate in PATH lookup. Keep explicit relative paths intact.
     #[cfg(windows)]
     if std::path::Path::new(command).file_name() == Some(std::ffi::OsStr::new(command)) {
@@ -4115,7 +4130,7 @@ impl ProviderManager {
             None => return Ok(Vec::new()),
         };
 
-        let mut child = std::process::Command::new(command)
+        let mut child = harness_provider_command(command)
             .args(args)
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())

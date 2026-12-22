@@ -800,6 +800,9 @@ WebSockets offer `orkworks.v1` plus `orkworks.token.<token>` as subprotocols.
 Privileged desktop routes additionally check `x-orkworks-open-plan-token`,
 which never reaches the renderer. Coding tools authenticate their reporting
 and recommendation routes with `Authorization: Bearer $ORKWORKS_REPORT_TOKEN`.
+Coding tools the sidecar launches outside a session (version and image probes,
+usage checks, model discovery, provider and Peon runs) and managed-worktree Git
+commands, including repository hooks, receive no `ORKWORKS_*` variables.
 A browser `Origin` other than the packaged renderer (`null`, or `file://` on
 WebSocket handshakes) or loopback HTTP
 is rejected with `403`. Renderer code calls the sidecar through

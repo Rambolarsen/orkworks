@@ -17,6 +17,21 @@ const OWNER_LIMIT: usize = 64;
 const POLL: Duration = Duration::from_millis(10);
 const CLEANUP_WAIT: Duration = Duration::from_secs(1);
 
+/// Keeps sidecar authority (the renderer and desktop tokens, and any future
+/// `ORKWORKS_*` value) out of a coding tool launched outside a session.
+/// Everything else the tool needs from the user's environment is inherited.
+pub(crate) fn withhold_sidecar_environment(command: &mut Command) {
+    for (key, _) in std::env::vars_os() {
+        if key
+            .to_string_lossy()
+            .to_ascii_uppercase()
+            .starts_with("ORKWORKS_")
+        {
+            command.env_remove(key);
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ProbePolicy {
     pub(crate) max_bytes: usize,

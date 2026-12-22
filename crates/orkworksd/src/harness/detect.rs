@@ -725,6 +725,7 @@ pub(crate) async fn probe_image_output(
 ) -> Option<crate::probe_process::CapturedOutput> {
     let mut command = std::process::Command::new(executable);
     command.arg(argument);
+    crate::probe_process::withhold_sidecar_environment(&mut command);
     run_image_probe(&mut command).await
 }
 
@@ -754,6 +755,7 @@ async fn probe_tool_output(
 ) -> Option<String> {
     let mut command = std::process::Command::new(executable);
     command.arg(argument);
+    crate::probe_process::withhold_sidecar_environment(&mut command);
     let output = crate::probe_process::run(
         &mut command,
         crate::probe_process::ProbePolicy {
@@ -1149,6 +1151,29 @@ mod tests {
     fn image_probe_timeout_allows_cold_cli_startup_within_bounded_limit() {
         assert!(IMAGE_PROBE_TIMEOUT >= Duration::from_secs(6));
         assert!(IMAGE_PROBE_TIMEOUT < Duration::from_secs(10));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn tool_probes_do_not_receive_sidecar_tokens() {
+        let _token = crate::test_support::open_plan_token::set("probe-secret").await;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("env-tool");
+        // The marker proves the script ran; PATH proves the rest is inherited.
+        crate::test_support::write_test_executable(
+            &bin,
+            "#!/bin/sh\nprintf 'ran:%s:%s\\n' \"$ORKWORKS_OPEN_PLAN_TOKEN\" \"${PATH:+path}\"\n",
+        );
+
+        let version = probe_tool_output(&bin, "--version", Duration::from_secs(30), true)
+            .await
+            .expect("version probe");
+        assert_eq!(version.trim(), "ran::path");
+
+        let image = probe_image_output(&bin, "--help")
+            .await
+            .expect("image probe");
+        assert_eq!(String::from_utf8(image.stdout).unwrap().trim(), "ran::path");
     }
 
     #[test]

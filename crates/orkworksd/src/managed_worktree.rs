@@ -674,6 +674,8 @@ async fn run_git_raw(
         .arg(git_cli_path(cwd))
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0");
+    // Repository hooks and filters run as children of this process.
+    probe_process::withhold_sidecar_environment(&mut command);
     let (output, ok) = probe_process::run_allowing_failure(
         &mut command,
         ProbePolicy {
@@ -2808,6 +2810,27 @@ mod tests {
         ));
         assert!(long.len() <= MAX_SLUG_LEN);
         assert!(!long.ends_with('-'));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn git_children_do_not_receive_sidecar_tokens() {
+        let _token = crate::test_support::open_plan_token::set("worktree-secret").await;
+        let dir = tempfile::tempdir().unwrap();
+        // An alias runs through the shell with the environment a hook receives.
+        let (stdout, _, ok) = run_git_raw(
+            dir.path(),
+            &[
+                "-c",
+                "alias.show-env=!printf 'ran:%s:' \"$ORKWORKS_OPEN_PLAN_TOKEN\" #",
+                "show-env",
+            ],
+            Duration::from_secs(30),
+        )
+        .await
+        .unwrap();
+        assert!(ok);
+        assert_eq!(String::from_utf8(stdout).unwrap(), "ran::");
     }
 
     #[tokio::test]

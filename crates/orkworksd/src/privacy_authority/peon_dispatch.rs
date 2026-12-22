@@ -721,6 +721,23 @@ fn execute_peon_ollama_transport(
     }
 }
 
+/// Peon reads untrusted terminal output, so its tool never holds sidecar tokens.
+fn peon_cli_command(program: impl AsRef<std::ffi::OsStr>, args: &[String]) -> Command {
+    let mut command = Command::new(program);
+    command.args(args);
+    crate::probe_process::withhold_sidecar_environment(&mut command);
+    command
+}
+
+#[tokio::test]
+async fn peon_cli_runs_do_not_receive_sidecar_tokens() {
+    let _token = crate::test_support::open_plan_token::set("peon-secret").await;
+    let command = peon_cli_command("codex", &["exec".to_owned()]);
+    assert!(command
+        .get_envs()
+        .any(|(key, value)| key == "ORKWORKS_OPEN_PLAN_TOKEN" && value.is_none()));
+}
+
 #[allow(clippy::too_many_arguments)]
 fn execute_peon_cli_transport(
     state: &AppState,
@@ -770,15 +787,13 @@ fn execute_peon_cli_transport(
         },
         prompt,
     );
-    let mut command = Command::new(
+    let mut command = peon_cli_command(
         prepared
             .policy
             .executable()
             .unwrap_or_else(|| cli_route.launch_executable()),
+        &args,
     );
-    for arg in &args {
-        command.arg(arg);
-    }
 
     let spawn_attempted = Cell::new(false);
     let caller_invalidated = Cell::new(false);
