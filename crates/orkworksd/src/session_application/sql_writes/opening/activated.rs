@@ -103,6 +103,9 @@ pub(crate) async fn prepare(
     if format_1 {
         return Ok(None);
     }
+    // File cleanup refuses a directory reached through a link, so resolve one
+    // before any owner captures the path.
+    let root = &std::fs::canonicalize(root).map_err(|error| storage_unavailable(root, &error))?;
     let lease =
         SessionApplication::new(state.clone()).acquire_workspace_lease(identity, &path, root)?;
     let store = SessionStore::open_activated_workspace(
@@ -112,7 +115,7 @@ pub(crate) async fn prepare(
     )
     .await
     .map(Arc::new)
-    .map_err(|error| storage_unavailable(root, &error))?;
+    .map_err(|error| refused(root, error))?;
     match recover(state, &path, root, &lease, &store).await {
         Ok((workflow_observations, recommendation_store, unsettled)) => {
             Ok(Some(ActivatedStorage {
@@ -204,7 +207,7 @@ async fn recover(
         .await?
         .map_err(|error| match error {
             StoreError::Busy | StoreError::Conflict => SessionError::Conflict,
-            error => storage_unavailable(root, &error),
+            error => refused(root, error),
         })?;
 
     // Not current yet, so no session can start here. One still running from an
@@ -212,7 +215,7 @@ async fn recover(
     let live = live_sessions(state);
     let (mut unsettled, orphans): (Vec<_>, Vec<_>) = orphan_candidates(store)
         .await
-        .map_err(|error| storage_unavailable(root, &error))?
+        .map_err(|error| refused(root, error))?
         .into_iter()
         .partition(|candidate| live.contains(&candidate.id));
     unsettled.extend(end_orphans(store, orphans).await);
@@ -246,10 +249,8 @@ fn admit_files(
     root: &Path,
     lease: Arc<WorkspaceLease>,
 ) -> Result<(WorkflowObservationStore, RecommendationStore), StoreError> {
-    // The observation anchor refuses a root that is itself a link.
-    let root = &std::fs::canonicalize(root)?;
     std::fs::create_dir_all(root.join("workflow-observations"))?;
-    let recommendations = RecommendationStore::bind_cleanup_recovery(root.clone(), lease.clone())
+    let recommendations = RecommendationStore::bind_cleanup_recovery(root.into(), lease.clone())
         .and_then(|binding| binding.claim_sql_open())
         .map_err(opening_error)?;
     let mut observations = SqlCandidate::bind(root, &lease)?;
@@ -273,6 +274,24 @@ fn admit_files(
     Ok((observations.into_store(root)?, recommendations))
 }
 
+/// Healthy storage that could not answer in time. `Conflict` is not listed: at
+/// open it means the marker and the database disagree.
+fn is_busy(error: &StoreError) -> bool {
+    matches!(
+        error,
+        StoreError::Busy | StoreError::QueueFull | StoreError::Expired
+    )
+}
+
+/// A slow disk must not read as damage that needs recovery.
+fn refused(root: &Path, error: StoreError) -> SessionError {
+    if !is_busy(&error) {
+        return storage_unavailable(root, &error);
+    }
+    tracing::warn!(path = %root.display(), %error, "workspace storage is busy");
+    SessionError::Internal("workspace storage is busy; try again")
+}
+
 /// Multi-page reads refuse with `Conflict` when anything is written between two
 /// pages. Live sessions write often, so start such a read over a few times.
 async fn undisturbed<T, F: std::future::Future<Output = Result<T, StoreError>>>(
@@ -281,6 +300,7 @@ async fn undisturbed<T, F: std::future::Future<Output = Result<T, StoreError>>>(
     for _ in 1..READ_ATTEMPTS {
         match read().await {
             Err(StoreError::Conflict) => {}
+            Err(error) if is_busy(&error) => {}
             settled => return settled,
         }
     }

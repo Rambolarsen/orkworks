@@ -99,6 +99,26 @@ fn legacy_tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
         .collect()
 }
 
+/// Leaves the session named "deleted" as a crash during its deletion would.
+async fn interrupt_delete(ws: &Workspace) {
+    let lease = Arc::new(WorkspaceLease::acquire(&ws.root).unwrap());
+    let store = SessionStore::open_activated_workspace(
+        ws.root.clone(),
+        ws.path.to_string_lossy().into_owned(),
+        lease.clone(),
+    )
+    .await
+    .unwrap();
+    store
+        .begin_delete("deleted".into(), CREATED.into(), "1".into(), "0".into())
+        .await
+        .unwrap();
+    store.close().await.unwrap();
+    drop((store, lease));
+    std::fs::create_dir_all(ws.root.join("events")).unwrap();
+    std::fs::write(ws.root.join("events/deleted.ndjson"), "{}\n").unwrap();
+}
+
 async fn status(store: &SessionStore, id: &str) -> (String, String) {
     let value = store.get(id.into()).await.unwrap().unwrap();
     let field = |name: &str| value[name].as_str().unwrap_or_default().to_owned();
@@ -390,12 +410,28 @@ async fn a_read_disturbed_by_writes_is_started_over_but_not_forever() {
     assert_eq!(attempts.get(), READ_ATTEMPTS);
 }
 
+#[test]
+fn busy_storage_is_not_reported_as_damage() {
+    for error in [StoreError::Expired, StoreError::QueueFull, StoreError::Busy] {
+        let reported = refused(Path::new("/metadata"), error);
+        assert_eq!(
+            reported,
+            SessionError::Internal("workspace storage is busy; try again")
+        );
+    }
+    assert_eq!(
+        refused(Path::new("/metadata"), StoreError::Corrupt),
+        REFUSED
+    );
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_metadata_directory_moved_behind_a_link_still_opens() {
     let _serial = crate::runtime::peon_runtime::diagnostic_test_guard();
     let home = tempfile::tempdir().unwrap();
-    let ws = activated(home.path(), &[("orphan", "running")]);
+    let ws = activated(home.path(), &[("orphan", "running"), ("deleted", "ended")]);
+    interrupt_delete(&ws).await;
     let elsewhere = tempfile::tempdir().unwrap();
     let moved = elsewhere.path().join("metadata");
     std::fs::rename(&ws.root, &moved).unwrap();
@@ -404,7 +440,12 @@ async fn a_metadata_directory_moved_behind_a_link_still_opens() {
 
     open(&state, home.path(), &ws.path).await.unwrap();
 
-    assert_eq!(status(&current_store(&state), "orphan").await.1, "dead");
+    drop(begin_opening().await);
+    let store = current_store(&state);
+    assert_eq!(status(&store, "orphan").await.1, "dead");
+    let pending = store.pending_deletions(None, 10).await.unwrap().jobs;
+    assert!(pending.is_empty());
+    assert!(!moved.join("events/deleted.ndjson").exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -566,22 +607,7 @@ async fn an_interrupted_delete_completes_and_orphan_recommendations_go_on_restar
     let _serial = crate::runtime::peon_runtime::diagnostic_test_guard();
     let home = tempfile::tempdir().unwrap();
     let ws = activated(home.path(), &[("deleted", "ended"), ("kept", "ended")]);
-    let lease = Arc::new(WorkspaceLease::acquire(&ws.root).unwrap());
-    let store = SessionStore::open_activated_workspace(
-        ws.root.clone(),
-        ws.path.to_string_lossy().into_owned(),
-        lease.clone(),
-    )
-    .await
-    .unwrap();
-    store
-        .begin_delete("deleted".into(), CREATED.into(), "1".into(), "0".into())
-        .await
-        .unwrap();
-    store.close().await.unwrap();
-    drop((store, lease));
-    std::fs::create_dir_all(ws.root.join("events")).unwrap();
-    std::fs::write(ws.root.join("events/deleted.ndjson"), "{}\n").unwrap();
+    interrupt_delete(&ws).await;
     let records = ws.root.join("recommendations");
     std::fs::create_dir_all(&records).unwrap();
     for (id, cited) in [

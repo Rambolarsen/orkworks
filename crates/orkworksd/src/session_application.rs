@@ -3759,6 +3759,11 @@ impl SessionApplication {
         #[cfg(not(test))]
         let global_dir =
             orkworks_global_dir(&path).ok_or(SessionError::Internal("no home directory"))?;
+        // Every owner of an activated workspace must name its directory alike.
+        let global_dir = match &activated {
+            Some(activated) => activated.store.location().0.to_path_buf(),
+            None => global_dir,
+        };
 
         #[cfg(all(
             windows,
