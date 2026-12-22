@@ -26,6 +26,20 @@ export function utf8ByteLength(text: string): number {
   return utf8Encoder.encode(text).byteLength;
 }
 
+// Screen complete values before truncation and check the reviewed text again.
+// A sensitive summary may still be present even if checkpoint capture skipped it.
+function sensitiveHandover(value: string): boolean {
+  const plain = value.replace(/["']/g, "").toLowerCase();
+  const compact = plain.replace(/\s/g, "");
+  return /-----begin|password|passphrase|(?:pin|authorization|bearer|token|secret|api[_-]?key)[:=]/.test(compact)
+    || /orkworks[_-](?:report|renderer|open[_-]plan)[_-]token|github_pat_|gh[pousr]_/.test(compact)
+    || /(?:--pin|authorization|token|secret|api[_-]?key|bearer)\s|\bsk-[a-z0-9_-]{8,}|:\/\/[^/\s]+@/.test(plain);
+}
+
+function screened(value: string): string {
+  return sensitiveHandover(value) ? "withheld (review locally)" : value;
+}
+
 export function validateContinuationHandover(text: string): HandoverValidationResult {
   const bytes = utf8ByteLength(text);
   if (bytes > MAX_CONTINUATION_HANDOVER_BYTES) {
@@ -34,6 +48,9 @@ export function validateContinuationHandover(text: string): HandoverValidationRe
       bytes,
       error: `Handover exceeds the 8 KiB limit (${bytes.toLocaleString()} / ${MAX_CONTINUATION_HANDOVER_BYTES.toLocaleString()} bytes). Trim details or reference files instead.`,
     };
+  }
+  if (sensitiveHandover(text)) {
+    return { valid: false, bytes, error: "Remove possible credentials from the handover before starting." };
   }
   return { valid: true, bytes, error: null };
 }
@@ -60,24 +77,75 @@ export function ordinaryContinuationBlockReason(session: SessionInfo): string | 
   return null;
 }
 
+// Leave header space for field labels and retain a separate budget for the next action.
+function boundedField(value: string, budget: number): string {
+  const buffer = new Uint8Array(budget);
+  const { read } = utf8Encoder.encodeInto(value, buffer);
+  if (read === value.length) return value;
+  const prefix = utf8Encoder.encodeInto(value, buffer.subarray(0, budget - 3));
+  return value.slice(0, prefix.read) + "…";
+}
+
+// These two fields are sticky raw terminal excerpts. Do not copy arbitrary
+// arguments, output or credentials across tools, even in a review draft.
+function historicalExcerpt(value: string | undefined, allowed: RegExp): string {
+  if (!value?.trim()) return "none recorded";
+  return value.length <= 256 && allowed.test(value) ? screened(value) : "withheld (review locally)";
+}
+
+const testCommand = /^(?:node --test|pnpm test|npm test|cargo test|pytest|dotnet test)(?: [\w.-]+(?:\/[\w.-]+)*\.(?:js|ts|mjs|cjs|py|csproj))?$/;
+const testFailure = /^(?:[\w.]+(?:\/[\w.-]+)*\.(?:js|ts|mjs|cjs|py|cs)|expected (?:[a-z]+ )?\d+, got \d+)$/i;
+
+function observationTime(observed?: string): string {
+  return observed && observed.length <= 40 && /^\d{4}-\d\d-\d\dT[\d:.]+(?:Z|[+-]\d\d:\d\d)$/.test(observed)
+    && Number.isFinite(Date.parse(observed)) ? observed : "unknown";
+}
+
+function cappedEvidence(session: SessionInfo): string[] {
+  return [
+    `Summary observed: ${observationTime(session.summaryObservedAt)}`,
+    `Changed files: ${session.changedFiles ?? "unknown"}`,
+    `Historical command: ${historicalExcerpt(session.failedCommand, testCommand)}`,
+    `Historical failure: ${historicalExcerpt(session.failedTest, testFailure)}`,
+  ];
+}
+
 export function buildOrdinaryContinuationDraft(session: SessionInfo): OrdinaryContinuationDraft {
   const lineageId = session.continuationLineage?.lineageId ?? session.id;
   const continuationIndex = (session.continuationLineage?.continuationIndex ?? 0) + 1;
+  const field = (value: string, bytes: number) => session.atUsageLimit ? boundedField(screened(value), bytes) : screened(value);
+  const checkpoint = session.atUsageLimit ? session.handoverCheckpoint : undefined;
   const lines: string[] = [
-    `Task: ${session.label || session.id}`,
-    `Branch: ${session.branch?.trim() || "unknown"}`,
-    `Worktree: ${session.cwd || "unknown"}`,
-    `Completed: ${session.summary?.trim() || "none recorded"}`,
+    `Task: ${field(session.label || session.id, 512)}`,
+    `Branch: ${field(session.branch?.trim() || "unknown", 512)}`,
+    `Worktree: ${field(session.cwd || "unknown", 1024)}`,
   ];
-  if (session.blockerDescription?.trim()) {
-    lines.push(`Blockers: ${session.blockerDescription.trim()}`);
+  if (checkpoint?.text) {
+    const kind = checkpoint.kind === "structured" ? "structured" : "automatic";
+    const warning = checkpoint.branch && session.branch && checkpoint.branch !== session.branch
+      ? "branch changed, verify before use" : "verify against current HEAD";
+    lines.push(`Checkpoint (${kind}, ${observationTime(checkpoint.observedAt)}, ${warning}): ${field(checkpoint.text, 2048)}`);
   }
-  lines.push(`Next: ${session.nextAction?.trim() || "Review worktree state and continue the task."}`);
+  const summary = session.summary?.trim();
+  if (!checkpoint?.text || checkpoint.text.trim() !== summary) {
+    lines.push(`${session.atUsageLimit ? "Reported summary" : "Completed"}: ${field(summary || "none recorded", checkpoint ? 512 : 2048)}`);
+  }
+  if (session.atUsageLimit) lines.push(...cappedEvidence(session));
+  if (session.blockerDescription?.trim()) {
+    lines.push(`Blockers: ${field(session.blockerDescription.trim(), 1024)}`);
+  }
+  const next = session.nextAction?.trim();
+  if (session.atUsageLimit && (checkpoint?.text.includes(" | Next: ") || summary?.includes(" | Next: "))) {
+    // A checkpoint can carry its own next step. Keep independent session metadata distinct.
+    if (next) lines.push(`Session next action: ${field(next, checkpoint ? 1024 : 1536)}`);
+  } else {
+    lines.push(`Next: ${field(next || "Review worktree state and continue the task.", checkpoint ? 1024 : 1536)}`);
+  }
 
   return {
     lineageId,
     predecessorSessionId: session.id,
-    predecessorLabel: session.label || session.id,
+    predecessorLabel: screened(session.label || session.id),
     continuationIndex,
     harnessId: session.harnessId ?? session.harness ?? "",
     model: session.modelId ?? session.model ?? "",

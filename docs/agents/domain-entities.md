@@ -109,6 +109,7 @@ File: `crates/orkworksd/src/metadata.rs`
   owns an active managed worktree, `worktreeBinding` is pinned to `root` and
   cannot be overwritten or cleared by agent metadata patches.
 - `last_user_input`
+- `handoverCheckpoint` is an optional session-local snapshot with text, kind, observation time and branch. An accepted summary with a failure or review signal can refresh the automatic snapshot. A structured agent handover takes precedence until replaced by another structured note or explicitly cleared via a null agent summary. Routine summary changes and runtime input keep the snapshot. Capped sessions show it as historical context for review before Start.
 - `continuationLineage` (optional; omitted when absent) — `{ lineageId, predecessorSessionId, continuationIndex, handoverDigest }` recording a manual fresh-session continuation created via explicit Start ([ADR 0146](../adr/0146-bounded-fresh-session-continuation.md), [#3530](https://github.com/Rambolarsen/orkworks/issues/3530)). Existing sessions without lineage remain unchanged.
 
 `normalize_session_metadata` runs on every read to backfill defaults and reconcile `lifecycle`/`lifecycle_phase` drift between old and new records.

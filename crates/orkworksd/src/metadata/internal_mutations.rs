@@ -518,6 +518,10 @@ pub(crate) fn apply_peon(
 
         if let Some(summary) = history_summary.filter(|_| summary_allowed) {
             meta.replace_current_summary(summary, "peon", inf.confidence, timestamp);
+            let boundary = inf.failed_test.is_some()
+                || inf.failed_command.is_some()
+                || inf.phase.as_deref() == Some("review");
+            meta.checkpoint_summary(work_allowed && boundary);
         }
 
         let situation_after = (

@@ -21,6 +21,112 @@ pub struct MetadataProvenance {
     pub summary_confidence: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary_observed_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) handover_checkpoint: Option<HandoverCheckpoint>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct HandoverCheckpoint {
+    pub(crate) text: String,
+    kind: CheckpointKind,
+    observed_at: String,
+    branch: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+enum CheckpointKind {
+    Automatic,
+    Structured,
+}
+
+pub(super) fn structured_note(text: &str) -> bool {
+    text.starts_with("Progress: ")
+        && text.contains(" | Decision: ")
+        && text.contains(" | Tried/failed: ")
+        && text.contains(" | Verification: ")
+        && text.contains(" | Next: ")
+}
+
+pub(super) fn checkpoint_allowed(text: &str) -> bool {
+    if text.len() > 2048 || text.trim().is_empty() || text.chars().any(char::is_control) {
+        return false;
+    }
+    let lower = text.to_ascii_lowercase().replace(['"', '\''], "");
+    let compact: String = lower.split_whitespace().collect();
+    let markers = [
+        "authorization:",
+        "authorization=",
+        "pin=",
+        "pin:",
+        "bearer=",
+        "bearer:",
+        "-----begin",
+        "token=",
+        "token:",
+        "secret=",
+        "secret:",
+        "apikey:",
+        "gho_",
+        "ghu_",
+        "ghs_",
+        "ghr_",
+    ];
+    let arguments = [
+        "--pin ",
+        "bearer ",
+        "token ",
+        "secret ",
+        "api-key ",
+        "api_key ",
+        "apikey ",
+        "authorization ",
+        "x-orkworks-",
+    ];
+    !crate::peon_evaluation_capture::sensitive(text)
+        && !markers.iter().any(|marker| compact.contains(marker))
+        && !arguments.iter().any(|marker| lower.contains(marker))
+        && !lower
+            .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_'))
+            .any(|word| word.starts_with("sk-") && word.len() >= 11)
+        && !lower.split("://").skip(1).any(|part| {
+            part.split('/')
+                .next()
+                .is_some_and(|host| host.contains('@'))
+        })
+}
+
+impl super::SessionMetadata {
+    /// Called only within an admitted summary mutation. Never retain terminal
+    /// excerpts or carry forward a previous failure as a new boundary.
+    pub(super) fn checkpoint_summary(&mut self, boundary: bool) {
+        let Some(text) = self.summary.as_deref() else {
+            return;
+        };
+        let Some(observed_at) = self.provenance.summary_observed_at.as_ref() else {
+            return;
+        };
+        let from_agent = self.provenance.summary_source.as_deref() == Some("agent");
+        let structured = from_agent && structured_note(text);
+        let previous = self.provenance.handover_checkpoint.as_ref();
+        let kind = if structured {
+            CheckpointKind::Structured
+        } else if boundary && !previous.is_some_and(|c| c.kind == CheckpointKind::Structured) {
+            CheckpointKind::Automatic
+        } else {
+            return;
+        };
+        if !checkpoint_allowed(text) {
+            return;
+        }
+        self.provenance.handover_checkpoint = Some(HandoverCheckpoint {
+            text: text.to_owned(),
+            kind,
+            observed_at: observed_at.clone(),
+            branch: self.branch.clone().filter(|name| checkpoint_allowed(name)),
+        });
+    }
 }
 
 /// Read interpretation of one current-summary snapshot.

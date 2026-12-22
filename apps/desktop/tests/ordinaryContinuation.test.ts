@@ -148,3 +148,129 @@ test("ordinaryContinuationBlockReason blocks managed worktrees, bound worktrees,
     /worktree-bound/i,
   );
 });
+
+test("capped Codex draft keeps historical evidence through review and Electron validation", async () => {
+  const { normalizeContinuationLineage } = await import("../electron/sessionImages.ts");
+  const source = makeSession({
+    atUsageLimit: true, attention: "capped", label: "Delayed refresh",
+    summary: "Debouncing did not prevent an older reply replacing version 2.",
+    summaryObservedAt: "2026-12-22T10:00:00Z",
+    failedCommand: "node --test refresh.test.js",
+    failedTest: "expected version 2, got 1",
+    changedFiles: 2, nextAction: "Compare response versions before applying.",
+  });
+  const draft = buildOrdinaryContinuationDraft(source);
+  assert.match(draft.handoverText, /Summary observed: 2026-12-22T10:00:00Z/);
+  assert.match(draft.handoverText, /Changed files: 2/);
+  assert.match(draft.handoverText, /Historical command: node --test refresh.test.js/);
+  assert.match(draft.handoverText, /Historical failure: expected version 2, got 1/);
+  assert.match(draft.handoverText, /Debouncing did not prevent/);
+  const reviewed = draft.handoverText + "\nPreserve unrelated edits.";
+  const { lineageId, predecessorSessionId, continuationIndex } = draft;
+  const { continuationLineage } = normalizeContinuationLineage({
+    continuationLineage: {
+      lineageId, predecessorSessionId, continuationIndex,
+      handoverDigest: await computeHandoverDigest(reviewed),
+    },
+  });
+  assert.ok(continuationLineage);
+  assert.notEqual(continuationLineage.handoverDigest, await computeHandoverDigest(draft.handoverText));
+  assert.ok(frameUntrustedContinuationHandover(reviewed, continuationLineage).endsWith(reviewed));
+});
+
+test("capped drafts withhold arbitrary terminal text and distinguish missing observations", () => {
+  const { handoverText } = buildOrdinaryContinuationDraft(makeSession({
+    atUsageLimit: true, usageLimitInherited: true,
+    failedCommand: "node --test refresh.test.js\nTOKEN=private",
+    failedTest: "Authorization: Bearer secret",
+    summaryObservedAt: "2026-12-22T10:00:00." + "1".repeat(9000) + "Z",
+  }));
+  assert.doesNotMatch(handoverText, /private|secret|refresh.test.js|invalid/);
+  assert.match(handoverText, /Summary observed: unknown/);
+  assert.match(handoverText, /Historical command: withheld/);
+  assert.match(handoverText, /Historical failure: withheld/);
+});
+
+test("capped drafts reserve space for next action even with oversized multibyte metadata", () => {
+  const huge = "🧪".repeat(3000);
+  const { handoverText } = buildOrdinaryContinuationDraft(makeSession({
+    atUsageLimit: true, label: huge, branch: huge, cwd: huge, summary: huge,
+    blockerDescription: huge, nextAction: "Check versions",
+  }));
+  assert.ok(validateContinuationHandover(handoverText).valid);
+  assert.match(handoverText, /Next: Check versions/);
+  assert.doesNotMatch(handoverText, /�/);
+});
+
+test("ordinary sessions do not acquire sticky failure fields after recovery", () => {
+  const { handoverText } = buildOrdinaryContinuationDraft(makeSession({
+    atUsageLimit: false, failedCommand: "pnpm test", failedTest: "stale",
+  }));
+  assert.doesNotMatch(handoverText, /pnpm test|stale|Historical/);
+});
+
+test("a capped checkpoint keeps its own next step without appending a competing default", () => {
+  const summary = "Progress: Reproduced stale data | Decision: Compare versions | Tried/failed: Debounce | Verification: failed | Next: Guard updates";
+  const session = makeSession({ summary, atUsageLimit: true, nextAction: undefined });
+  const draft = buildOrdinaryContinuationDraft(session);
+  assert.match(draft.handoverText, /Next: Guard updates/);
+  assert.doesNotMatch(draft.handoverText, /Review worktree state/);
+  const separate = buildOrdinaryContinuationDraft({ ...session, nextAction: "Recheck tests" });
+  assert.match(separate.handoverText, /Session next action: Recheck tests/);
+  const empty = buildOrdinaryContinuationDraft({ ...session, summary: undefined });
+  assert.match(empty.handoverText, /Next: Review worktree state/);
+});
+
+test("a capped draft retains a distinct checkpoint after a newer summary", () => {
+  const session = makeSession({
+    atUsageLimit: true, summary: "Checking formatting", nextAction: undefined,
+    handoverCheckpoint: {
+      text: "Progress: Tests failed | Next: Check version order",
+      observedAt: "2026-12-22T09:00:00Z", kind: "structured", branch: "old-branch",
+    },
+  });
+  const draft = buildOrdinaryContinuationDraft(session).handoverText;
+  assert.match(draft, /Checkpoint .*2026-12-22T09:00:00Z/);
+  assert.match(draft, /branch changed/i);
+  assert.match(draft, /Next: Check version order/);
+  assert.match(draft, /Checking formatting/);
+  assert.doesNotMatch(draft, /Review worktree state/);
+  session.atUsageLimit = false;
+  assert.doesNotMatch(buildOrdinaryContinuationDraft(session).handoverText, /Check version order/);
+});
+
+test("a checkpoint is deduplicated and remains inside the UTF-8 draft budget", () => {
+  const text = "Verified the response version";
+  const session = makeSession({
+    atUsageLimit: true, summary: text,
+    handoverCheckpoint: { text, kind: "automatic", observedAt: "2026-12-22T09:00:00Z" },
+  });
+  assert.equal(buildOrdinaryContinuationDraft(session).handoverText.split(text).length, 2);
+  const long = "🧪".repeat(3000);
+  const draft = buildOrdinaryContinuationDraft({
+    ...session, summary: long, cwd: long, label: long, branch: long, nextAction: long,
+    blockerDescription: long,
+    handoverCheckpoint: { text: long + "x", kind: "automatic", observedAt: long },
+  });
+  assert.equal(validateContinuationHandover(draft.handoverText).valid, true);
+});
+
+test("sensitive metadata never reaches a reviewed continuation through a fallback field", async () => {
+  for (const value of ['{"api_key":"synthetic"}', "https://user:synthetic@example.test",
+    "PIN=1234", "PIN: 1234", "Authorization=synthetic", "deploy --pin 1234",
+    "deploy --token synthetic", "deploy --api-key synthetic", "deploy --secret synthetic",
+    "Bearer synthetic", "TOKEN=synthetic", "Authorization: Basic synthetic", "ghp_synthetic"]) {
+    const draft = buildOrdinaryContinuationDraft(makeSession({
+      atUsageLimit: true, summary: value, nextAction: value, blockerDescription: value,
+      label: value, branch: value, cwd: value, failedTest: "ghp_synthetic.js",
+      handoverCheckpoint: { text: value, observedAt: "2026-12-22T10:00:00Z", kind: "automatic" },
+    }));
+    const prompt = frameUntrustedContinuationHandover(draft.handoverText, {
+      ...draft, handoverDigest: await computeHandoverDigest(draft.handoverText),
+    });
+    assert.doesNotMatch(prompt, /synthetic|1234/);
+    assert.match(prompt, /withheld/);
+    assert.equal(validateContinuationHandover(draft.handoverText).valid, true);
+    assert.equal(validateContinuationHandover(value).valid, false);
+  }
+});

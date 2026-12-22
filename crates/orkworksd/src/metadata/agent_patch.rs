@@ -229,7 +229,10 @@ impl AgentPatch {
                 return Err("empty agent metadata");
             }
             if let FieldUpdate::Set(summary) = &agent.summary {
-                if !valid_text(summary) {
+                if !valid_text(summary)
+                    || (super::provenance::structured_note(summary)
+                        && !super::provenance::checkpoint_allowed(summary))
+                {
                     return Err("invalid summary");
                 }
             }
@@ -450,9 +453,17 @@ impl AgentPatch {
             }
             match &agent.summary {
                 FieldUpdate::Omitted => {}
-                FieldUpdate::Clear => meta.clear_current_summary(),
+                FieldUpdate::Clear => {
+                    meta.clear_current_summary();
+                    meta.provenance.handover_checkpoint = None;
+                }
                 FieldUpdate::Set(value) => {
-                    meta.replace_current_summary(value, "agent", 1.0, &iso_now())
+                    meta.replace_current_summary(value, "agent", 1.0, &iso_now());
+                    meta.checkpoint_summary(agent.work_fields.as_ref().is_some_and(|work| {
+                        work.failed_test.is_some()
+                            || work.failed_command.is_some()
+                            || work.work_phase == "review"
+                    }));
                 }
             }
             match &agent.plan_path {
@@ -960,12 +971,57 @@ mod tests {
     }
 
     #[test]
+    fn checkpoint_tracks_fresh_boundaries_and_protects_structured_notes() {
+        let mut meta = live_meta("checkpoint", "/tmp");
+        let write = |meta: &mut SessionMetadata, summary: &str| {
+            let patch = parse(json!({
+                "metadataRevision": "0",
+                "patch": {"agentMetadata": {"summary": summary, "workFields": {
+                    "task": "Refresh", "nextAction": null, "workPhase": "debugging",
+                    "blockerDescription": null, "failedCommand": "cargo test", "failedTest": null
+                }}}
+            }))
+            .unwrap();
+            patch.patch.apply(meta, None).unwrap();
+        };
+        for unsafe_text in [
+            "API_KEY=private",
+            "https://user:private@example.test",
+            "deploy --token synthetic",
+            "deploy --api-key synthetic",
+            "deploy --secret synthetic",
+            "Bearer synthetic",
+            "TOKEN=private",
+            "PIN=1234",
+            "PIN: 1234",
+            "deploy --pin 1234",
+            "Authorization=private",
+        ] {
+            write(&mut meta, unsafe_text);
+            assert!(meta.provenance.handover_checkpoint.is_none());
+        }
+        write(&mut meta, "Older reply replaced version 2");
+        let saved = serde_json::to_value(&meta).unwrap();
+        assert_eq!(saved["handoverCheckpoint"]["kind"], "automatic");
+        assert_eq!(saved["handoverCheckpoint"]["text"], meta.summary.unwrap());
+        let mut meta: SessionMetadata = serde_json::from_value(saved).unwrap();
+        let note = "Progress: v2 | Decision: x | Tried/failed: y | Verification: z | Next: test";
+        write(&mut meta, note);
+        write(&mut meta, "New observation");
+        assert_eq!(meta.summary.as_deref(), Some("New observation"));
+        let checkpoint = meta.provenance.handover_checkpoint.unwrap();
+        assert_eq!(checkpoint.text, note);
+    }
+
+    #[test]
     fn explicit_null_summary_clears_content_and_all_provenance() {
         let mut meta = live_meta("agent-patch-summary-clear", "/tmp");
         meta.summary = Some("prior".into());
         meta.provenance.summary_source = Some("agent".into());
         meta.provenance.summary_confidence = Some(1.0);
         meta.provenance.summary_observed_at = Some("2026-01-01T00:00:00Z".into());
+        meta.checkpoint_summary(true);
+        assert!(meta.provenance.handover_checkpoint.is_some());
         let patch =
             parse(json!({"metadataRevision":"0","patch":{"agentMetadata":{"summary":null}}}))
                 .unwrap()
@@ -975,6 +1031,7 @@ mod tests {
         assert_eq!(meta.provenance.summary_source, None);
         assert_eq!(meta.provenance.summary_confidence, None);
         assert_eq!(meta.provenance.summary_observed_at, None);
+        assert!(meta.provenance.handover_checkpoint.is_none());
     }
 
     #[test]
