@@ -4540,7 +4540,8 @@ if (process.versions.electron) {
           await waitFor('typeof fixture.releaseUsageSettings === "function"');
           await evaluate('document.querySelector("#nsd-prompt").focus()');
           assert.equal(await evaluate('document.activeElement.id'), 'nsd-prompt');
-          await evaluate('window.orkworks.getSettings = fixture.getUsageSettings; fixture.releaseUsageSettings()');
+          await evaluate('fixture.holdNextProviderLookup=true;window.orkworks.getSettings = fixture.getUsageSettings; fixture.releaseUsageSettings()');
+          await waitFor('typeof fixture.finishOldLookup==="function"');
           await waitFor('document.activeElement.matches(".settings-tool-usage button")');
           assert.equal(await evaluate('document.querySelector(".settings-nav-button--active").textContent'), 'Coding tools');
           assert.equal(await evaluate('fixture.quotaMethod'), undefined, 'opening Usage leaves Refresh explicit');
@@ -4551,6 +4552,11 @@ if (process.versions.electron) {
           win.webContents.sendInputEvent({type:'keyUp',keyCode:'Escape'});
           await waitFor('!document.querySelector(".settings-modal") && document.activeElement.matches(' + javascriptLiteral(usageButton) + ')');
           assert.deepEqual(await evaluate('["#nsd-harness","#nsd-model","#nsd-effort","#nsd-prompt"].map(selector=>document.querySelector(selector).value)'), ['codex','fixture-model','high',prompt]);
+          await waitFor('document.querySelector("#nsd-harness").title.includes("capped")');
+          await evaluate('fixture.finishOldLookup()');
+          await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))');
+          assert.match(await evaluate('document.querySelector("#nsd-harness").title'), /capped/,
+            'an earlier Settings response cannot overwrite current composer capacity');
           assert.equal(await evaluate('fixture.posts'), 0, 'checking allowance does not launch a session');
           await captureReplay('composer-wide');
           const wideStartVisible = await evaluate('(()=>{const frame=document.querySelector(".new-session-composer").getBoundingClientRect();const button=document.querySelector(".new-session-confirm").getBoundingClientRect();return button.top>=Math.max(0,frame.top)-1&&button.bottom<=Math.min(frame.bottom,innerHeight)+1})()');
@@ -7812,7 +7818,17 @@ if (process.versions.electron) {
                 }
                 return result;
               }
-              if(path==='/providers')return response({providers:[],appliedRevision:null});
+              if(path==='/providers'){
+                const available=response({providers:[],appliedRevision:null});
+                if(fixture.holdNextProviderLookup){
+                  fixture.holdNextProviderLookup=false;
+                  return new Promise(resolve=>{fixture.finishOldLookup=()=>resolve(available);});
+                }
+                if(fixture.finishOldLookup)return response({appliedRevision:null,providers:[
+                  {id:'codex',effectiveState:'capped',runtime:{resetHint:null}}
+                ]});
+                return available;
+              }
               if(path==='/workspace/active-session'){
                 fixture.activeWrites++;
                 if (${javascriptLiteral(scenario)} === 'app-review-active-save-queue') {
