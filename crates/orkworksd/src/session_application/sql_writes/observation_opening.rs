@@ -110,7 +110,7 @@ impl SqlObservationWorkspace {
                 return;
             }
             // The task owns scan capacity and lease throughout startup, including caller loss.
-            let store = match SessionStore::open_leased(
+            let store = match SessionStore::open_activated_workspace(
                 identity.canonical_path().into(),
                 workspace.clone(),
                 lease.clone(),
@@ -270,6 +270,25 @@ mod tests {
         let store = SessionStore::initialize(root.clone(), workspace.clone())
             .await
             .unwrap();
+        // Unmarked and fenced stores are refused before any legacy instance is revoked.
+        for fenced in [false, true] {
+            if fenced {
+                crate::session_store::activate_store_fixture(&root, &workspace);
+                std::fs::write(root.join("restore-fence.json"), b"{}").unwrap();
+            }
+            assert!(matches!(
+                SqlObservationWorkspace::open(
+                    state.clone(),
+                    root.clone(),
+                    workspace.clone(),
+                    lease.clone()
+                )
+                .await,
+                Err(StoreError::Unavailable)
+            ));
+            assert!(first.workspace_observations().is_ok());
+        }
+        std::fs::remove_file(root.join("restore-fence.json")).unwrap();
         let opened = SqlObservationWorkspace::open(state.clone(), root.clone(), workspace, lease)
             .await
             .unwrap();

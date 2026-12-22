@@ -1946,3 +1946,24 @@ returns SqlAssessmentSources data only and changes no worker error mapping,
 OriginalInputs construction, model/scheduler/publication, startup or production
 JSON routing. Real producer/admission ownership and publication remain gated.
 The concrete PR records full verification and current-code review evidence.
+
+## Activated worker opening and shared deletion stages
+
+Both checked SQL openers use `SessionStore::open_activated_workspace`; the opener
+without marker and fence checks is private or test-only. Under the workspace
+lease, with no restore fence, a valid marker for the same workspace and no other
+unexpected file, SQLite first settles an interrupted transaction. The strict
+read-only inspection then decides whether the store may open.
+
+Tests restore files frozen during a spilled transaction and reopen them, and
+repeat with an empty journal and one whose header was never synced. A fence,
+foreign workspace, stray file or symlinked journal leaves the evidence unchanged.
+This is file-state evidence, not a power-loss or filesystem qualification.
+
+`deletion_jobs.progress` has one definition: `0x01` replay, `0x02` workflow, `0x04`
+images, `0x08` settings, `0x10` recommendations and `0x20` worktree settlement.
+Manual Delete completes only with all six. The captured SQL Delete refuses a
+managed worktree not yet recorded as removed; it does not set `0x20` itself.
+A backup accepts a job with every file stage recorded. `retention` candidates skip
+favorites and unsettled worktrees and restart their age at a later restore.
+Production remains JSON.

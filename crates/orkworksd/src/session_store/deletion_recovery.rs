@@ -132,7 +132,8 @@ impl Database {
         let progress:Option<u8>=tx.query_row(
             "SELECT j.progress FROM deletion_jobs j JOIN sessions s ON s.id=j.id AND s.created_at=j.created_at WHERE j.id=?1 AND j.created_at=?2 AND s.deleted=1",
             rusqlite::params![original.session_id(),original.created_at()],|r|r.get(0)).optional()?;
-        let progress = progress.ok_or(StoreError::Conflict)? | 0x02;
+        let progress =
+            progress.ok_or(StoreError::Conflict)? | org_parity_protection::DELETE_PROGRESS_WORKFLOW;
         let document =
             read_document(&tx, original.session_id(), true)?.ok_or(StoreError::Conflict)?;
         let record: crate::metadata::session_transactions::RevisionedSession =

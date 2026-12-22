@@ -119,14 +119,19 @@ impl SqlRecommendationWorkspace {
             if sent.is_closed() {
                 return;
             }
-            let store =
-                match SessionStore::open_leased(root, workspace.clone(), lease.clone()).await {
-                    Ok(store) => Arc::new(store),
-                    Err(error) => {
-                        let _ = sent.send(Err(error));
-                        return;
-                    }
-                };
+            let store = match SessionStore::open_activated_workspace(
+                root,
+                workspace.clone(),
+                lease.clone(),
+            )
+            .await
+            {
+                Ok(store) => Arc::new(store),
+                Err(error) => {
+                    let _ = sent.send(Err(error));
+                    return;
+                }
+            };
             let result = async {
                 let selected = store.opening_identity().await?;
                 #[cfg(test)]

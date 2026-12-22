@@ -228,6 +228,7 @@ async fn checked_sql_observation_workspace_reopens_after_all_original_owners_are
     state.workspace.lock().unwrap().take();
     state.sessions.lock().unwrap().clear();
     assert!(crate::workflow_observations::WorkflowObservationStore::open(root.clone()).is_err());
+    crate::session_store::activate_store_fixture(&root, &workspace);
     let lease = Arc::new(crate::workspace_runtime::WorkspaceLease::acquire(&root).unwrap());
     let reopened =
         crate::session_application::sql_writes::observation_opening::SqlObservationWorkspace::open(

@@ -822,13 +822,17 @@ impl SessionStore {
     pub(crate) async fn initialize(root: PathBuf, workspace: String) -> Result<Self> {
         Self::start(root, workspace, true).await
     }
+    /// Test-only: checks neither the activation marker nor the restore fence.
+    #[cfg(test)]
     pub(crate) async fn open(root: PathBuf, workspace: String) -> Result<Self> {
         Self::start(root, workspace, false).await
     }
     async fn start(root: PathBuf, workspace: String, create: bool) -> Result<Self> {
         Self::start_leased(root, workspace, create, None).await
     }
-    pub(crate) async fn open_leased(
+    /// Checks neither the activation marker nor the restore fence, so it stays private
+    /// to `open_activated_workspace`.
+    async fn open_leased(
         root: PathBuf,
         workspace: String,
         lease: Arc<crate::workspace_runtime::WorkspaceLease>,
@@ -838,15 +842,17 @@ impl SessionStore {
     /// Opens an already-activated Format-2 workspace (`format.json` + schema-3 `v1.sqlite`)
     /// under the caller's held `WorkspaceLease`. Fails closed on unactivated Format-1 workspaces,
     /// active `restore-fence.json`, missing/invalid markers, unsupported schema versions, corrupt
-    /// stores, or epoch swaps between inspection and worker open.
+    /// stores, or epoch swaps between inspection and worker open. A transaction interrupted
+    /// by a crash is rolled back first, once the fence and marker checks pass.
     pub(crate) async fn open_activated_workspace(
         root: PathBuf,
         workspace: String,
         lease: Arc<crate::workspace_runtime::WorkspaceLease>,
     ) -> Result<Self> {
         use super::activation::{
-            inspect_workspace_storage_format, revalidate_lease_and_root, verify_lease_and_root,
-            MaintenanceBlockKind, WorkspaceStorageInspection,
+            inspect_workspace_storage_format, revalidate_lease_and_root,
+            settle_interrupted_transaction, verify_lease_and_root, MaintenanceBlockKind,
+            WorkspaceStorageInspection,
         };
         let root_for_check = root.clone();
         let workspace_for_check = workspace.clone();
@@ -854,6 +860,7 @@ impl SessionStore {
         let (root_identity, marker) = tokio::task::spawn_blocking(move || {
             let root_identity = verify_lease_and_root(&lease_for_check, &root_for_check)
                 .map_err(|_| StoreError::Conflict)?;
+            settle_interrupted_transaction(&root_for_check, &workspace_for_check);
             let marker =
                 match inspect_workspace_storage_format(&root_for_check, &workspace_for_check) {
                     WorkspaceStorageInspection::Format2SqliteReady { marker, .. } => marker,

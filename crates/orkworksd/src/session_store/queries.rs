@@ -391,13 +391,37 @@ impl Database {
             return Err(StoreError::TooLarge);
         }
         let _budget = ReadBudget::new(&self.conn);
-        let mut statement=self.conn.prepare("SELECT id,created_at FROM sessions WHERE deleted=0 AND state='closed' AND retention_at IS NOT NULL AND retention_at<?1 ORDER BY retention_at,id LIMIT ?2")?;
-        let rows = statement
-            .query_map(rusqlite::params![before, limit as i64], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
+        let tx = self.conn.unchecked_transaction()?;
+        // Same exclusions as `classify_stage1a_auto_archive`: favorites never expire, a
+        // restore restarts the clock, and an unsettled worktree needs its own cleanup.
+        // The limit counts candidates, so it applies after the organization checks.
+        let mut statement = tx.prepare(
+            "SELECT id,created_at FROM sessions
+             WHERE deleted=0 AND state='closed' AND favorited=0
+               AND retention_at IS NOT NULL AND retention_at<?1
+             ORDER BY retention_at,id",
+        )?;
+        let mut rows = statement.query([before])?;
+        let mut candidates = Vec::new();
+        while candidates.len() < limit {
+            let Some(row) = rows.next()? else { break };
+            let (id, created): (String, String) = (row.get(0)?, row.get(1)?);
+            let organization = org_parity::decode_organization_row_on_conn(&tx, &id, &created)?;
+            let protected = organization.is_some_and(|organization| {
+                organization.favorited
+                    || organization
+                        .managed_worktree
+                        .is_some_and(|worktree| worktree.cleanup_status.protects_from_deletion())
+                    || organization.restored_at.is_some_and(|restored| {
+                        chrono::DateTime::parse_from_rfc3339(&restored)
+                            .map_or(true, |restored| restored.timestamp_micros() >= before)
+                    })
+            });
+            if !protected {
+                candidates.push((id, created));
+            }
+        }
+        Ok(candidates)
     }
 }
 #[cfg(test)]
@@ -888,5 +912,73 @@ mod tests {
         let rows = db.retention(i64::MAX, 100).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].0, "keep");
+    }
+    #[test]
+    fn retention_honors_favorite_restore_grace_and_managed_worktree_custody() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Database::create(&dir.path().join("v1.sqlite"), "/workspace").unwrap();
+        let created = "2026-01-01T00:00:00Z";
+        let ids = [
+            "a-favorite",
+            "b-restored-recently",
+            "c-worktree",
+            "d-restored-long-ago",
+            "e-plain",
+        ];
+        for id in ids {
+            let mut value = closed_document(id);
+            value["lastActivity"] = serde_json::json!("2026-01-01T00:00:00Z");
+            db.insert(value).unwrap();
+        }
+        let mut mutate = |id: &str, expected_revision, now: &str, intent| {
+            db.apply_organization_mutation(org_parity::OrganizationMutation {
+                id: id.into(),
+                created_at: created.into(),
+                expected_revision,
+                now: now.into(),
+                intent,
+            })
+            .unwrap();
+        };
+        use org_parity::OrganizationMutationIntent as Intent;
+        mutate(
+            "a-favorite",
+            0,
+            "2026-01-02T00:00:00Z",
+            Intent::SetFavorited { favorited: true },
+        );
+        for (id, restored) in [
+            ("b-restored-recently", "2026-03-01T00:00:00Z"),
+            ("d-restored-long-ago", "2026-01-03T00:00:00Z"),
+        ] {
+            mutate(
+                id,
+                0,
+                "2026-01-02T00:00:00Z",
+                Intent::Archive { cleanup: None },
+            );
+            mutate(id, 1, restored, Intent::Restore);
+        }
+        mutate(
+            "c-worktree",
+            0,
+            "2026-01-02T00:00:00Z",
+            Intent::AttachManagedWorktree {
+                worktree: super::super::tests::managed_worktree(),
+            },
+        );
+        let before = chrono::DateTime::parse_from_rfc3339("2026-02-01T00:00:00Z")
+            .unwrap()
+            .timestamp_micros();
+        let found = |limit| -> Vec<String> {
+            db.retention(before, limit)
+                .unwrap()
+                .into_iter()
+                .map(|row| row.0)
+                .collect()
+        };
+        assert_eq!(found(100), ["d-restored-long-ago", "e-plain"]);
+        // Protected rows must not use up the candidate limit.
+        assert_eq!(found(1), ["d-restored-long-ago"]);
     }
 }

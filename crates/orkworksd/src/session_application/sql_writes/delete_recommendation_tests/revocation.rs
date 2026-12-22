@@ -285,6 +285,7 @@ async fn sql_cleanup_progress_failure_then_owner_worker_and_lease_reopen_stays_s
         RecommendationStore::open(path.clone()),
         Err(RecommendationError::SqlAuthorityRequired)
     ));
+    crate::session_store::activate_store_fixture(&path, &workspace_path.to_string_lossy());
     let lease = Arc::new(WorkspaceLease::acquire(&path).unwrap());
     let opened = super::super::opening::SqlRecommendationWorkspace::open(
         state.clone(),

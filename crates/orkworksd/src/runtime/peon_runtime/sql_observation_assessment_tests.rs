@@ -63,6 +63,7 @@ impl Copied {
             std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
             std::fs::copy(source_root.join(name), destination).unwrap();
         }
+        crate::session_store::activate_store_fixture(&root, &workspace);
         Self {
             _directory: directory,
             root,

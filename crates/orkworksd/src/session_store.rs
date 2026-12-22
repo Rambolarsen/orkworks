@@ -17,6 +17,8 @@ pub(crate) use internal_inventory::{
 #[allow(unused_imports)] // Internal API becomes a production path only at qualified cutover.
 pub(crate) use internal_mutations::InternalMutationResult;
 mod activation;
+#[cfg(test)]
+pub(crate) use activation::activate_store_fixture;
 mod assessment_sources;
 mod backup;
 mod deletion_recovery;
@@ -24,6 +26,10 @@ mod detail;
 mod legacy_admission;
 mod org_parity;
 mod org_parity_protection;
+pub(crate) use org_parity_protection::{
+    DELETE_PROGRESS_IMAGES, DELETE_PROGRESS_RECOMMENDATIONS, DELETE_PROGRESS_REPLAY,
+    DELETE_PROGRESS_SETTINGS, DELETE_PROGRESS_WORKFLOW,
+};
 mod org_parity_qualification;
 mod org_parity_staging;
 mod queries;
@@ -485,6 +491,14 @@ impl Database {
         {
             return Err(StoreError::Conflict);
         }
+        // Final deletion cascades the custody record away, and this path cannot carry a
+        // cleanup outcome, so the worktree must already be recorded as removed.
+        if org_parity::decode_organization_row_on_conn(&tx, id, created)?
+            .and_then(|organization| organization.managed_worktree)
+            .is_some_and(|worktree| worktree.cleanup_status.protects_from_deletion())
+        {
+            return Err(StoreError::Conflict);
+        }
         require_finalized_session(&tx, id, created)?;
         tx.execute(
             "INSERT INTO deletion_jobs VALUES(?1,?2,0)",
@@ -883,6 +897,59 @@ mod tests {
         value["lifecycle"] = serde_json::json!("dead");
         value["lifecyclePhase"] = serde_json::json!("ended");
         value
+    }
+    pub(super) fn managed_worktree() -> crate::session_archive::ManagedWorktreeRecord {
+        crate::session_archive::ManagedWorktreeRecord {
+            root: "/work/trees/feature".into(),
+            common_dir: "/work/repo/.git".into(),
+            branch: "feature".into(),
+            base_ref: "main".into(),
+            cleanup_status: crate::session_archive::ManagedWorktreeCleanupStatus::Active,
+            cleanup_note: None,
+            hook_note: None,
+            managed_hook_files: vec![],
+        }
+    }
+    #[test]
+    fn delete_refuses_unsettled_managed_worktree_until_it_is_recorded_removed() {
+        use crate::session_archive::ManagedWorktreeCleanupStatus as Status;
+        use org_parity::OrganizationMutationIntent as Intent;
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Database::create(&dir.path().join("v1.sqlite"), "/workspace").unwrap();
+        let created = "2026-01-01T00:00:00Z";
+        db.insert(closed_document("owned")).unwrap();
+        let update = |cleanup_status| Intent::UpdateManagedWorktreeCleanup {
+            cleanup_status,
+            cleanup_note: Some("note".into()),
+        };
+        let steps = [
+            Intent::AttachManagedWorktree {
+                worktree: managed_worktree(),
+            },
+            update(Status::RetainedDirty),
+            update(Status::RemovalFailed),
+            update(Status::Removed),
+        ];
+        let last = steps.len() - 1;
+        for (index, intent) in steps.into_iter().enumerate() {
+            db.apply_organization_mutation(org_parity::OrganizationMutation {
+                id: "owned".into(),
+                created_at: created.into(),
+                expected_revision: index as u64,
+                now: "2026-01-02T00:00:00Z".into(),
+                intent,
+            })
+            .unwrap();
+            let revision = (index + 1).to_string();
+            let result = db.begin_delete("owned", created, "0", &revision);
+            if index == last {
+                result.unwrap();
+            } else {
+                assert!(matches!(result, Err(StoreError::Conflict)));
+                assert!(db.pending_deletions(None, 1).unwrap().jobs.is_empty());
+                assert!(db.get("owned").unwrap().is_some());
+            }
+        }
     }
     #[test]
     fn organization_uses_checked_identity_revision_and_close_first_preconditions() {

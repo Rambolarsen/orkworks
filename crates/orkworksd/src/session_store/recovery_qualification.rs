@@ -1973,4 +1973,171 @@ mod tests {
             Err(StoreError::Unsupported)
         ));
     }
+
+    async fn activated_workspace() -> (tempfile::TempDir, Arc<WorkspaceLease>) {
+        let dir = tempfile::tempdir().unwrap();
+        seed_rich_format1_workspace(dir.path());
+        let lease = Arc::new(WorkspaceLease::acquire(dir.path()).unwrap());
+        publish_staged_activation(&lease, dir.path(), WORKSPACE, ACTIVATED_AT).unwrap();
+        (dir, lease)
+    }
+
+    #[tokio::test]
+    async fn activated_open_recovers_interrupted_transactions_only_after_marker_and_fence_checks() {
+        use crate::session_store::activation::RESTORE_FENCE_FILE;
+        use crate::session_store::SessionStore;
+
+        let (dir, lease) = activated_workspace().await;
+        let db_path = dir.path().join(SESSION_STORE_DIR).join(FINAL_DATABASE_FILE);
+        let journal_path = dir.path().join(SESSION_STORE_DIR).join("v1.sqlite-journal");
+        let committed = std::fs::read(&db_path).unwrap();
+        let open = || {
+            SessionStore::open_activated_workspace(
+                dir.path().to_path_buf(),
+                WORKSPACE.into(),
+                Arc::clone(&lease),
+            )
+        };
+
+        // Freeze the files a crash would leave once SQLite has begun overwriting pages.
+        let (torn, hot_journal) = {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.pragma_update(None, "journal_mode", "DELETE").unwrap();
+            conn.pragma_update(None, "synchronous", "EXTRA").unwrap();
+            conn.pragma_update(None, "cache_size", 1).unwrap();
+            conn.execute_batch(
+                "BEGIN IMMEDIATE; UPDATE sessions SET title='uncommitted';
+                 CREATE TABLE spill(value BLOB);
+                 WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<200)
+                 INSERT INTO spill SELECT randomblob(4000) FROM n;",
+            )
+            .unwrap();
+            let files = (
+                std::fs::read(&db_path).unwrap(),
+                std::fs::read(&journal_path).unwrap(),
+            );
+            conn.execute_batch("ROLLBACK").unwrap();
+            files
+        };
+        assert_ne!(torn, committed);
+        assert_ne!(hot_journal[0], 0, "journal header must have been synced");
+        let crash = |journal: &[u8], db: &[u8]| {
+            std::fs::write(&db_path, db).unwrap();
+            std::fs::write(&journal_path, journal).unwrap();
+        };
+
+        // A restore fence or a foreign marker leaves the evidence untouched.
+        crash(&hot_journal, &torn);
+        let fence = dir.path().join(RESTORE_FENCE_FILE);
+        std::fs::write(&fence, b"{\"fenceVersion\":1}").unwrap();
+        assert!(matches!(open().await, Err(StoreError::Unavailable)));
+        std::fs::remove_file(&fence).unwrap();
+        assert!(SessionStore::open_activated_workspace(
+            dir.path().to_path_buf(),
+            "/foreign/workspace".into(),
+            Arc::clone(&lease),
+        )
+        .await
+        .is_err());
+        // Any other unexpected file still needs maintenance, even beside a journal.
+        let stray = dir.path().join(SESSION_STORE_DIR).join("staging.sqlite");
+        std::fs::write(&stray, b"stray").unwrap();
+        assert!(matches!(open().await, Err(StoreError::Unavailable)));
+        std::fs::remove_file(&stray).unwrap();
+        assert_eq!(std::fs::read(&journal_path).unwrap(), hot_journal);
+        assert_eq!(std::fs::read(&db_path).unwrap(), torn);
+
+        // Hot journal: rolled back. Empty or unsynced header: the database was never touched.
+        for (journal, db) in [
+            (hot_journal.as_slice(), torn.as_slice()),
+            (&[][..], committed.as_slice()),
+            (&[0; 512][..], committed.as_slice()),
+        ] {
+            crash(journal, db);
+            let store = open().await.unwrap();
+            store.close().await.unwrap();
+            assert!(!journal_path.exists());
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            let leaked: i64 = conn
+                .query_row(
+                    "SELECT (SELECT COUNT(*) FROM sessions WHERE title='uncommitted')
+                          + (SELECT COUNT(*) FROM sqlite_schema WHERE name='spill')",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(leaked, 0);
+        }
+
+        // A symlinked journal is never followed.
+        #[cfg(unix)]
+        {
+            let outside = dir.path().join("outside-journal");
+            std::fs::write(&outside, &hot_journal).unwrap();
+            std::os::unix::fs::symlink(&outside, &journal_path).unwrap();
+            assert!(matches!(open().await, Err(StoreError::Unavailable)));
+            assert_eq!(std::fs::read(&outside).unwrap(), hot_journal);
+        }
+    }
+
+    #[tokio::test]
+    async fn worker_cleanup_stages_survive_backup_without_completing_manual_delete() {
+        use crate::session_store::{CleanupStatus, SessionStore};
+
+        let (dir, lease) = activated_workspace().await;
+        let db_path = dir.path().join(SESSION_STORE_DIR).join(FINAL_DATABASE_FILE);
+        let backups = tempfile::tempdir().unwrap();
+        let store = SessionStore::open_activated_workspace(
+            dir.path().to_path_buf(),
+            WORKSPACE.into(),
+            Arc::clone(&lease),
+        )
+        .await
+        .unwrap();
+        store
+            .begin_delete(
+                "s-old-closed".into(),
+                CREATED_OLD.into(),
+                "1".into(),
+                "0".into(),
+            )
+            .await
+            .unwrap();
+        // Replay, workflow, images, settings and recommendations, as the owner records them.
+        let mut progress = 0;
+        for stage in [0x01, 0x02, 0x04, 0x08, 0x10] {
+            progress |= stage;
+            store
+                .deletion_progress("s-old-closed".into(), CREATED_OLD.into(), progress, false)
+                .await
+                .unwrap();
+            assert_eq!(store.cleanup_status().await, CleanupStatus::Pending);
+        }
+        store.close().await.unwrap();
+
+        capture_workspace_backup(
+            dir.path(),
+            WORKSPACE,
+            &lease,
+            backups.path(),
+            BackupPurpose::RecoverableWorkspace,
+            BACKUP_AT,
+        )
+        .unwrap();
+
+        let mut parity = SchemaV3ParityStore::open(&db_path, WORKSPACE).unwrap();
+        // Every file stage is done, but nobody has recorded worktree settlement.
+        assert!(matches!(
+            complete_manual_delete(&mut parity, "s-old-closed", CREATED_OLD),
+            Err(StoreError::Conflict)
+        ));
+        advance_manual_delete_progress(
+            &mut parity,
+            "s-old-closed",
+            CREATED_OLD,
+            DELETE_PROGRESS_WORKTREE_SETTLED,
+        )
+        .unwrap();
+        complete_manual_delete(&mut parity, "s-old-closed", CREATED_OLD).unwrap();
+    }
 }
