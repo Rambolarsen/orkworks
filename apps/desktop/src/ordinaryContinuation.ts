@@ -105,8 +105,13 @@ export function buildOrdinaryContinuationDraft(session: SessionInfo): OrdinaryCo
   if (session.blockerDescription?.trim()) {
     lines.push(`Blockers: ${field(session.blockerDescription.trim(), 1024)}`);
   }
-  const next = session.nextAction?.trim() || "Review worktree state and continue the task.";
-  lines.push(`Next: ${field(next, 1536)}`);
+  const next = session.nextAction?.trim();
+  if (session.atUsageLimit && session.summary?.includes(" | Next: ")) {
+    // A checkpoint can carry its own next step. Keep independent session metadata distinct.
+    if (next) lines.push(`Session next action: ${field(next, 1536)}`);
+  } else {
+    lines.push(`Next: ${field(next || "Review worktree state and continue the task.", 1536)}`);
+  }
 
   return {
     lineageId,
