@@ -105,6 +105,44 @@ async fn status(store: &SessionStore, id: &str) -> (String, String) {
     (field("status"), field("lifecycle"))
 }
 
+/// Keeps a session's process alive for as long as the returned ends are held.
+fn run_live(
+    state: &AppState,
+    id: &str,
+    workspace: &Path,
+) -> (
+    tokio::sync::mpsc::Receiver<crate::runtime::session_runtime::RuntimeCommand>,
+    tokio::sync::watch::Receiver<bool>,
+) {
+    let (runtime, commands) = crate::runtime::session_runtime::SessionRuntime::live(24, 80);
+    let (kill_tx, killed) = tokio::sync::watch::channel(false);
+    let mut info = crate::test_support::test_session_info(
+        id,
+        id,
+        workspace.to_string_lossy().into_owned(),
+        "running",
+        CREATED,
+    );
+    info.lifecycle = "alive".into();
+    info.lifecycle_phase = "active".into();
+    state.sessions.lock().unwrap().insert(
+        id.into(),
+        crate::SessionHandle {
+            info,
+            kill_tx,
+            output_buffer: crate::peon::RingBuffer::new(200),
+            scan_buf: String::new(),
+            pending_work_signal: None,
+            runtime,
+            terminal_attached: false,
+            resume_in_progress: false,
+            capacity: Default::default(),
+            active_work_hook: false,
+        },
+    );
+    (commands, killed)
+}
+
 async fn eventually(what: &str, mut done: impl FnMut() -> bool) {
     for _ in 0..500 {
         if done() {
@@ -144,6 +182,112 @@ async fn open_ends_orphans_in_sql_and_leaves_the_json_records_alone() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_archived_session_left_running_is_ended_too() {
+    let _serial = crate::runtime::peon_runtime::diagnostic_test_guard();
+    let home = tempfile::tempdir().unwrap();
+    let ws = activated(home.path(), &[("regressed", "running")]);
+    rusqlite::Connection::open(ws.root.join("session-store/v1.sqlite"))
+        .unwrap()
+        .execute("UPDATE sessions SET state='archived'", [])
+        .unwrap();
+    let (_current, state) = app();
+
+    open(&state, home.path(), &ws.path).await.unwrap();
+
+    assert_eq!(status(&current_store(&state), "regressed").await.1, "dead");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_that_exits_while_its_workspace_opens_is_ended() {
+    let _serial = crate::runtime::peon_runtime::diagnostic_test_guard();
+    let home = tempfile::tempdir().unwrap();
+    let ws = activated(home.path(), &[("exits", "running"), ("stays", "running")]);
+    let (_current, state) = app();
+    let _exits = run_live(&state, "exits", &ws.path);
+    let _stays = run_live(&state, "stays", &ws.path);
+    let identity = WorkspaceIdentity::resolve(&ws.path).unwrap();
+    let prepared = prepare(&state, &identity, &ws.root).await.unwrap().unwrap();
+    let (store, unsettled) = (prepared.store.clone(), prepared.unsettled.clone());
+    assert_eq!(status(&store, "exits").await.0, "running");
+    state.sessions.lock().unwrap().remove("exits");
+
+    let application = SessionApplication::new(state.clone());
+    let root = ws.root.clone();
+    tokio::task::spawn_blocking(move || {
+        application.open_workspace_inner(identity, Some(prepared), None, Some(&root))
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    let unsettled = std::mem::take(&mut *unsettled.lock().unwrap());
+    finish_startup(state.clone(), store.clone(), unsettled).await;
+
+    assert_eq!(status(&store, "exits").await.1, "dead");
+    assert_eq!(status(&store, "stays").await.0, "running");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn overlapping_opens_of_one_workspace_share_its_store() {
+    let _serial = crate::runtime::peon_runtime::diagnostic_test_guard();
+    let home = tempfile::tempdir().unwrap();
+    let ws = activated(home.path(), &[("orphan", "running")]);
+    let (_current, state) = app();
+
+    let (first, second) = tokio::join!(
+        open(&state, home.path(), &ws.path),
+        open(&state, home.path(), &ws.path)
+    );
+
+    first.unwrap();
+    second.unwrap();
+    assert_eq!(status(&current_store(&state), "orphan").await.1, "dead");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restart_releases_dead_handoffs_and_renames_old_rollup_files() {
+    use crate::taskmaster::{Recommendation, RecommendationStatus};
+    let _serial = crate::runtime::peon_runtime::diagnostic_test_guard();
+    let home = tempfile::tempdir().unwrap();
+    let ws = activated(home.path(), &[("target", "running")]);
+    let records = ws.root.join("recommendations");
+    std::fs::create_dir_all(&records).unwrap();
+    let mut handoff = recommendation("handoff", "target");
+    handoff.status = RecommendationStatus::Executing;
+    handoff.target_session_id = Some("target".into());
+    let rollup = format!("rollup:{}", "a".repeat(64));
+    for record in [&handoff, &recommendation(&rollup, "target")] {
+        std::fs::write(
+            records.join(format!("{}.json", record.id)),
+            serde_json::to_vec(record).unwrap(),
+        )
+        .unwrap();
+    }
+    let (_current, state) = app();
+
+    open(&state, home.path(), &ws.path).await.unwrap();
+
+    let read = || -> Recommendation {
+        serde_json::from_slice(&std::fs::read(records.join("handoff.json")).unwrap()).unwrap()
+    };
+    eventually("the dead handoff is released", || {
+        read().status == RecommendationStatus::Proposed
+    })
+    .await;
+    assert_eq!(read().target_session_id, None);
+    assert!(!records.join(format!("{rollup}.json")).exists());
+    assert_eq!(
+        std::fs::read_dir(&records)
+            .unwrap()
+            .filter(|entry| {
+                let name = entry.as_ref().unwrap().file_name();
+                name.to_string_lossy().starts_with("rollup%3A")
+            })
+            .count(),
+        1
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn reopening_the_current_workspace_keeps_its_store_and_lease() {
     let _serial = crate::runtime::peon_runtime::diagnostic_test_guard();
     let home = tempfile::tempdir().unwrap();
@@ -165,32 +309,7 @@ async fn switching_away_settles_the_store_and_a_live_session_survives_the_return
     let first = activated(home.path(), &[("live", "running"), ("gone", "running")]);
     let second = activated(home.path(), &[("other", "running")]);
     let (current, state) = app();
-    let (runtime, _commands) = crate::runtime::session_runtime::SessionRuntime::live(24, 80);
-    let (kill_tx, _killed) = tokio::sync::watch::channel(false);
-    let mut info = crate::test_support::test_session_info(
-        "live",
-        "live",
-        first.path.to_string_lossy().into_owned(),
-        "running",
-        CREATED,
-    );
-    info.lifecycle = "alive".into();
-    info.lifecycle_phase = "active".into();
-    state.sessions.lock().unwrap().insert(
-        "live".into(),
-        crate::SessionHandle {
-            info,
-            kill_tx,
-            output_buffer: crate::peon::RingBuffer::new(200),
-            scan_buf: String::new(),
-            pending_work_signal: None,
-            runtime,
-            terminal_attached: false,
-            resume_in_progress: false,
-            capacity: Default::default(),
-            active_work_hook: false,
-        },
-    );
+    let _live = run_live(&state, "live", &first.path);
     open(&state, home.path(), &first.path).await.unwrap();
     let store = current_store(&state);
     assert_eq!(
@@ -408,13 +527,13 @@ async fn an_unavailable_store_never_reads_as_no_sessions() {
     let store = current_store(&state);
     let writes = SessionWrites::bind(state.clone(), store.clone()).unwrap();
     // Let the background startup pass finish before breaking the store.
-    let mut settled = writes.scrub_recommendations().await;
+    let mut settled = writes.recover_recommendations().await;
     for _ in 0..500 {
         if settled.is_ok() {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        settled = writes.scrub_recommendations().await;
+        settled = writes.recover_recommendations().await;
     }
     settled.unwrap();
     let record = ws.root.join("recommendations/b.json");
@@ -426,7 +545,7 @@ async fn an_unavailable_store_never_reads_as_no_sessions() {
     .unwrap();
     store.close().await.unwrap();
 
-    assert!(writes.scrub_recommendations().await.is_err());
+    assert!(writes.recover_recommendations().await.is_err());
     assert!(record.exists());
-    assert!(end_orphaned_sessions(&state, &store).await.is_err());
+    assert!(orphan_candidates(&store).await.is_err());
 }

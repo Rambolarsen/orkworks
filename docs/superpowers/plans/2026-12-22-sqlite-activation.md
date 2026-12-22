@@ -139,8 +139,11 @@ Implementation notes:
   all of them; leaving it closes the store so its lease is released.
 - Orphaned sessions are ended before adoption, through one typed intent that
   shares the JSON rule. That part of step 3c is therefore done.
-- Deletions resume and orphaned recommendations go after adoption, in the
+  A session that exits between that pass and adoption is ended just after it.
+- Deletions resume and recommendations are recovered after adoption, in the
   background. Failures there keep the workspace open and wait for the next open.
+- Finding archived sessions still recorded as running reads every archived row
+  once per open, in bounded pages. Step 9 must include that in the open budget.
 - Workspace GC needed no change: it already keeps every directory with cutover
   evidence.
 - Changed legacy files and worktrees kept by a resumed delete are only logged.

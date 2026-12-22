@@ -995,6 +995,16 @@ impl RecommendationStore {
     ) -> Result<Vec<String>, StoreError> {
         let _operation = self.try_operation()?;
         self.recover_transactions()?;
+        self.release_dead_executions(live_session_ids, protected_recommendation_ids, recovered_at)
+    }
+
+    /// The caller holds the operation and has recovered pending transactions.
+    fn release_dead_executions(
+        &self,
+        live_session_ids: &HashSet<String>,
+        protected_recommendation_ids: &HashSet<String>,
+        recovered_at: String,
+    ) -> Result<Vec<String>, StoreError> {
         let stored = self.read_all_stored_by_id()?;
         let mut expected = BTreeMap::new();
         let mut replacements = BTreeMap::new();
@@ -1078,18 +1088,24 @@ impl RecommendationStore {
         self.delete_graph_records(&recommendations, ids)
     }
 
-    /// The same scrub for a SQL workspace. The caller holds the SQL operation,
-    /// so this must not claim the legacy one. A pending SQL deletion journal or
-    /// a failed lookup stops before any removal.
+    /// What a JSON open does to recommendation files, for a SQL workspace. The
+    /// caller holds the SQL operation, so this must not claim the legacy one. A
+    /// pending SQL deletion journal stops before any change, and a failed
+    /// lookup before any removal.
     #[cfg(all(
         any(test, feature = "sqlite-activation"),
         any(target_os = "macos", target_os = "linux")
     ))]
-    fn scrub_missing_sessions(
+    fn recover_after_restart(
         &self,
+        live_session_ids: &HashSet<String>,
+        recovered_at: String,
         missing: impl FnOnce(Vec<String>) -> Result<HashSet<String>, StoreError>,
     ) -> Result<usize, StoreError> {
+        self.preflight_transactions()?;
+        self.migrate_legacy_rollup_filenames()?;
         self.recover_transactions()?;
+        self.release_dead_executions(live_session_ids, &HashSet::new(), recovered_at)?;
         let recommendations = self.read_all()?;
         validate_graph_records(&recommendations)?;
         let referenced = recommendations

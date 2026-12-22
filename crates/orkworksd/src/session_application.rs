@@ -305,6 +305,10 @@ pub(crate) struct ActivatedStorage {
     pub(crate) workflow_observations: crate::workflow_observations::WorkflowObservationStore,
     pub(crate) recommendation_store: crate::taskmaster::store::RecommendationStore,
     pub(crate) lease: Arc<WorkspaceLease>,
+    /// Recorded as running but not ended while preparing. Adoption keeps only
+    /// those without a live runtime; the rest end on their own.
+    #[cfg(any(test, feature = "sqlite-activation"))]
+    pub(crate) unsettled: Arc<std::sync::Mutex<Vec<sql_writes::activated::OrphanCandidate>>>,
     /// These are the current workspace's own owners, not a fresh opening.
     pub(crate) reused: bool,
 }
@@ -3586,6 +3590,11 @@ impl SessionApplication {
             // The store must not be awaited while the projection fence is held,
             // so SQLite owners are ready before the ordinary path takes it.
             #[cfg(any(test, feature = "sqlite-activation"))]
+            let _opening = match allow_activated {
+                true => Some(sql_writes::activated::OPENING.lock().await),
+                false => None,
+            };
+            #[cfg(any(test, feature = "sqlite-activation"))]
             let activated = if allow_activated {
                 #[cfg(test)]
                 let root = metadata_root.clone();
@@ -3606,6 +3615,11 @@ impl SessionApplication {
             let opened = activated
                 .as_ref()
                 .map(|activated: &ActivatedStorage| (activated.store.clone(), activated.reused));
+            #[cfg(any(test, feature = "sqlite-activation"))]
+            let unsettled = activated
+                .as_ref()
+                .map(|activated| activated.unsettled.clone())
+                .unwrap_or_default();
             let application = SessionApplication::new(state.clone());
             let adopted = tokio::task::spawn_blocking(move || {
                 application.open_workspace_inner(
@@ -3625,7 +3639,10 @@ impl SessionApplication {
                 }
                 #[cfg(any(test, feature = "sqlite-activation"))]
                 (Ok(_), Some((store, _))) => {
-                    tokio::spawn(sql_writes::activated::finish_startup(state, store));
+                    let unsettled = std::mem::take(&mut *unsettled.lock().unwrap());
+                    tokio::spawn(sql_writes::activated::finish_startup(
+                        state, store, unsettled,
+                    ));
                 }
                 _ => {}
             }
@@ -3837,9 +3854,16 @@ impl SessionApplication {
 
         let adopted = workspace.as_ref().expect("workspace was just adopted");
         let live_ids = self.rebind_live_sessions(adopted);
-        // The activated opener already did this for a SQL workspace.
-        if activated.is_none() {
-            self.reconcile_adopted_workspace_orphans(adopted, &global_dir, &live_ids)?;
+        match &activated {
+            None => self.reconcile_adopted_workspace_orphans(adopted, &global_dir, &live_ids)?,
+            #[cfg(any(test, feature = "sqlite-activation"))]
+            Some(activated) => activated
+                .unsettled
+                .lock()
+                .unwrap()
+                .retain(|orphan| !live_ids.contains(orphan.id())),
+            #[cfg(not(any(test, feature = "sqlite-activation")))]
+            Some(_) => {}
         }
         drop(workspace);
 

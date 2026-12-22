@@ -456,7 +456,7 @@ pub(crate) use organization::{RecommendationCleanupAdmission, WorkflowCleanupAdm
 
 mod opening;
 #[cfg(any(test, feature = "sqlite-activation"))]
-pub(crate) use opening::activated::{self, RecommendationScrubAdmission};
+pub(crate) use opening::activated::{self, RecommendationRecoveryAdmission};
 pub(crate) use opening::RecommendationOpenAdmission;
 
 // Narrow retained accounting for the source-only strict observation reader.

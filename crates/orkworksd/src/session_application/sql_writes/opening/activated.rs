@@ -9,21 +9,35 @@ use crate::metadata::{
 use crate::session_application::{
     storage_unavailable, ActivatedStorage, WORKSPACE_OPEN_INTERRUPTED,
 };
+use crate::session_store::{InternalInventoryFilter, InternalInventoryQuery, InternalSessionState};
 use crate::workflow_observations::{FileClaim, SqlCandidate, WorkflowObservationStore};
 use std::collections::HashSet;
 
 const CANDIDATE_PAGE: usize = 256;
 
-/// Minted only after the current-workspace checks in `scrub_recommendations`.
-pub(crate) struct RecommendationScrubAdmission {
+/// Minted only after the current-workspace checks in `recover_recommendations`.
+pub(crate) struct RecommendationRecoveryAdmission {
     _private: (),
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct OrphanRecovery {
-    pub(crate) ended: usize,
-    pub(crate) failed: usize,
+/// A session recorded as running, at the revision that says so.
+#[derive(Clone, Debug)]
+pub(crate) struct OrphanCandidate {
+    id: String,
+    created_at: String,
+    revision: MetadataRevision,
 }
+
+impl OrphanCandidate {
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+}
+
+/// One activated open at a time. JSON opens queue on the projection fence, but
+/// a SQL open takes its lease before that fence, so without this a repeated
+/// request would meet its own sidecar's lease and report a foreign owner.
+pub(crate) static OPENING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// `None` leaves the workspace to the JSON open path, which repeats the
 /// evidence check under its lease. Nothing here changes the current workspace,
@@ -55,13 +69,16 @@ pub(crate) async fn prepare(
     .map(Arc::new)
     .map_err(|error| storage_unavailable(root, &error))?;
     match recover(state, &path, root, &lease, &store).await {
-        Ok((workflow_observations, recommendation_store)) => Ok(Some(ActivatedStorage {
-            store,
-            workflow_observations,
-            recommendation_store,
-            lease,
-            reused: false,
-        })),
+        Ok((workflow_observations, recommendation_store, unsettled)) => {
+            Ok(Some(ActivatedStorage {
+                store,
+                workflow_observations,
+                recommendation_store,
+                lease,
+                unsettled: Arc::new(std::sync::Mutex::new(unsettled)),
+                reused: false,
+            }))
+        }
         Err(error) => {
             // Settle the worker so a retry can take the lease again.
             let _ = store.close().await;
@@ -80,6 +97,7 @@ fn already_open(state: &AppState, path: &Path) -> Option<ActivatedStorage> {
         workflow_observations: ws.workflow_observations.clone(),
         recommendation_store: ws.recommendation_store.clone(),
         lease: ws.lease.clone()?,
+        unsettled: Default::default(),
         reused: true,
     })
 }
@@ -98,7 +116,14 @@ async fn recover(
     root: &Path,
     lease: &Arc<WorkspaceLease>,
     store: &Arc<SessionStore>,
-) -> Result<(WorkflowObservationStore, RecommendationStore), SessionError> {
+) -> Result<
+    (
+        WorkflowObservationStore,
+        RecommendationStore,
+        Vec<OrphanCandidate>,
+    ),
+    SessionError,
+> {
     let (check_root, workspace) = (root.to_path_buf(), path.to_string_lossy().into_owned());
     blocking(move || report_legacy_writes(&check_root, &workspace)).await?;
 
@@ -115,18 +140,17 @@ async fn recover(
             error => storage_unavailable(root, &error),
         })?;
 
-    let orphans = end_orphaned_sessions(state, store)
+    // Not current yet, so no session can start here. One still running from an
+    // earlier visit waits for adoption, which knows whether it is still alive.
+    let live = live_sessions(state);
+    let (mut unsettled, orphans): (Vec<_>, Vec<_>) = orphan_candidates(store)
         .await
-        .map_err(|error| storage_unavailable(root, &error))?;
-    if orphans != OrphanRecovery::default() {
-        tracing::info!(
-            ended = orphans.ended,
-            failed = orphans.failed,
-            "ended sessions left running by an earlier process"
-        );
-    }
+        .map_err(|error| storage_unavailable(root, &error))?
+        .into_iter()
+        .partition(|candidate| live.contains(&candidate.id));
+    unsettled.extend(end_orphans(store, orphans).await);
     recover_images(root, store).await?;
-    Ok(owners)
+    Ok((owners.0, owners.1, unsettled))
 }
 
 /// Changed JSON is never merged. It means something still writes the old files.
@@ -175,66 +199,89 @@ fn admit_files(
     Ok((observations.into_store(root)?, recommendations))
 }
 
-/// Ends sessions whose process is gone. The workspace is not current yet, so no
-/// session can start in it between the read and the write; one that is still
-/// running from an earlier visit is in the live map. A failed read is an error,
-/// never "no sessions".
-async fn end_orphaned_sessions(
-    state: &AppState,
-    store: &SessionStore,
-) -> Result<OrphanRecovery, StoreError> {
-    let mut candidates = Vec::new();
+/// Every session recorded as running. A failed read is an error, never "no
+/// sessions".
+async fn orphan_candidates(store: &SessionStore) -> Result<Vec<OrphanCandidate>, StoreError> {
+    let mut found = Vec::new();
+    let mut add = |id, created_at, revision: String, status: &str| {
+        if metadata::is_orphan_candidate(status) {
+            found.push(OrphanCandidate {
+                id,
+                created_at,
+                revision: revision.try_into().map_err(|_| StoreError::Corrupt)?,
+            });
+        }
+        Ok::<_, StoreError>(())
+    };
     let mut cursor = None;
     loop {
         let page = store
             .unresolved_lifecycle_candidates(cursor, CANDIDATE_PAGE)
             .await?;
-        candidates.extend(
-            page.candidates
-                .into_iter()
-                .filter(|candidate| metadata::is_orphan_candidate(&candidate.status)),
-        );
+        for row in page.candidates {
+            add(row.id, row.created_at, row.revision, &row.status)?;
+        }
         cursor = page.cursor;
         if !page.has_more {
             break;
         }
     }
-    let live: HashSet<String> = state
+    // An archived choice outlives a lifecycle that regressed to running, and
+    // the unresolved query leaves archived rows out.
+    let mut cursor = None;
+    loop {
+        let page = store
+            .internal_inventory_page(InternalInventoryQuery {
+                filter: InternalInventoryFilter::State(InternalSessionState::Archived),
+                limit: CANDIDATE_PAGE,
+                cursor,
+            })
+            .await?;
+        for row in page.rows {
+            add(row.id, row.created_at, row.revision, &row.status)?;
+        }
+        cursor = page.cursor;
+        if !page.has_more {
+            break;
+        }
+    }
+    Ok(found)
+}
+
+fn live_sessions(state: &AppState) -> HashSet<String> {
+    state
         .sessions
         .lock()
         .unwrap()
         .iter()
         .filter(|(_, handle)| handle.info.has_live_runtime())
         .map(|(id, _)| id.clone())
-        .collect();
+        .collect()
+}
+
+/// Ends sessions whose process is gone and returns those it could not end. The
+/// revision check drops a candidate that anything has written to since.
+async fn end_orphans(store: &SessionStore, orphans: Vec<OrphanCandidate>) -> Vec<OrphanCandidate> {
     let timestamp = iso_now();
-    let mut recovery = OrphanRecovery::default();
-    for candidate in candidates {
-        if live.contains(&candidate.id) {
-            continue;
-        }
-        let revision =
-            MetadataRevision::try_from(candidate.revision).map_err(|_| StoreError::Corrupt)?;
+    let mut failed = Vec::new();
+    for orphan in orphans {
         let ended = store
             .mutate_internal(
-                candidate.id.clone(),
-                candidate.created_at,
-                Some(revision),
+                orphan.id.clone(),
+                orphan.created_at.clone(),
+                Some(orphan.revision.clone()),
                 InternalMutation::Lifecycle(LifecycleMutation::ReconcileOrphan {
                     timestamp: timestamp.clone(),
                 }),
             )
             .await;
-        match ended {
-            Ok(_) => recovery.ended += 1,
-            // As in the JSON path, one bad record does not block the workspace.
-            Err(error) => {
-                recovery.failed += 1;
-                tracing::warn!(session_id = %candidate.id, %error, "session from an earlier process could not be ended");
-            }
+        // As in the JSON path, one bad record does not block the workspace.
+        if let Err(error) = ended {
+            tracing::warn!(session_id = %orphan.id, %error, "session from an earlier process could not be ended");
+            failed.push(orphan);
         }
     }
-    Ok(recovery)
+    failed
 }
 
 async fn recover_images(root: &Path, store: &Arc<SessionStore>) -> Result<(), SessionError> {
@@ -260,11 +307,16 @@ async fn recover_images(root: &Path, store: &Arc<SessionStore>) -> Result<(), Se
     Ok(())
 }
 
-/// After adoption: finish interrupted deletions, then drop recommendations that
-/// cite sessions SQL no longer holds. A deletion journal and an ordinary one
-/// each block the other owner, so deletions get a second turn after the scrub.
+/// After adoption: end the sessions that died while the workspace was opening,
+/// finish interrupted deletions, then recover recommendations. A deletion journal and an ordinary one
+/// each block the other owner, so deletions get a second turn afterwards.
 /// Anything unfinished stays pending for the next open.
-pub(crate) async fn finish_startup(state: Arc<AppState>, store: Arc<SessionStore>) {
+pub(crate) async fn finish_startup(
+    state: Arc<AppState>,
+    store: Arc<SessionStore>,
+    unsettled: Vec<OrphanCandidate>,
+) {
+    end_orphans(&store, unsettled).await;
     let writes = match SessionWrites::bind(state, store) {
         Ok(writes) => writes,
         Err(error) => {
@@ -273,7 +325,7 @@ pub(crate) async fn finish_startup(state: Arc<AppState>, store: Arc<SessionStore
         }
     };
     let mut deletions = writes.resume_pending_deletions().await;
-    match writes.scrub_recommendations().await {
+    match writes.recover_recommendations().await {
         Ok(removed) => {
             if removed > 0 {
                 tracing::info!(removed, "removed recommendations citing deleted sessions");
@@ -288,7 +340,7 @@ pub(crate) async fn finish_startup(state: Arc<AppState>, store: Arc<SessionStore
                 deletions.stopped = retried.stopped;
             }
         }
-        Err(error) => tracing::warn!(%error, "recommendation cleanup deferred"),
+        Err(error) => tracing::warn!(%error, "recommendation recovery deferred"),
     }
     // The deleted record was the only other place that named the kept worktree.
     for worktree in &deletions.preserved_worktrees {
@@ -305,7 +357,7 @@ pub(crate) async fn finish_startup(state: Arc<AppState>, store: Arc<SessionStore
 }
 
 impl SessionWrites {
-    pub(crate) async fn scrub_recommendations(self: &Arc<Self>) -> Result<usize, StoreError> {
+    pub(crate) async fn recover_recommendations(self: &Arc<Self>) -> Result<usize, StoreError> {
         let owner = self.clone();
         let handle = tokio::runtime::Handle::current();
         tokio::task::spawn_blocking(move || {
@@ -325,7 +377,7 @@ impl SessionWrites {
                 .bind(lease)
                 .and_then(|binding| binding.claim_sql_open())
                 .map_err(opening_error)?;
-            let admission = {
+            let (admission, live) = {
                 let _projection = owner.state.projection_lock.lock().unwrap();
                 let workspace = owner.state.workspace.lock().unwrap();
                 let current = workspace.as_ref().is_some_and(|ws| {
@@ -336,17 +388,20 @@ impl SessionWrites {
                 if !current {
                     return Err(StoreError::Conflict);
                 }
-                RecommendationScrubAdmission { _private: () }
+                (
+                    RecommendationRecoveryAdmission { _private: () },
+                    live_sessions(&owner.state),
+                )
             };
             claim
-                .scrub_missing_sessions(admission, |ids| {
+                .recover_after_restart(admission, &live, iso_now(), |ids| {
                     handle
                         .block_on(owner.store.retained_membership(ids))
                         .map(|found| found.missing_ids)
                         .map_err(|error| RecommendationError::Io(std::io::Error::other(error)))
                 })
                 .map_err(|error| {
-                    tracing::debug!(?error, "recommendation scrub refused");
+                    tracing::debug!(?error, "recommendation recovery refused");
                     opening_error(error)
                 })
         })

@@ -256,12 +256,15 @@ impl SqlCleanupClaim {
         self.binding.0.store.clone()
     }
 
-    /// Startup scrub of records citing sessions SQL does not hold. The held
-    /// operation excludes every other recommendation effect until it returns.
+    /// Startup recovery: old filenames, handoffs to dead sessions and records
+    /// citing sessions SQL does not hold. The held operation excludes every
+    /// other recommendation effect until it returns.
     #[cfg(any(test, feature = "sqlite-activation"))]
-    pub(crate) fn scrub_missing_sessions(
+    pub(crate) fn recover_after_restart(
         self,
-        _proof: crate::session_application::sql_writes::RecommendationScrubAdmission,
+        _proof: crate::session_application::sql_writes::RecommendationRecoveryAdmission,
+        live_session_ids: &std::collections::HashSet<String>,
+        recovered_at: String,
         missing: impl FnOnce(Vec<String>) -> Result<std::collections::HashSet<String>, StoreError>,
     ) -> Result<usize, StoreError> {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -271,11 +274,14 @@ impl SqlCleanupClaim {
             if self.binding.0.records.is_none() {
                 return Ok(0);
             }
-            self.binding.0.store.scrub_missing_sessions(missing)
+            self.binding
+                .0
+                .store
+                .recover_after_restart(live_session_ids, recovered_at, missing)
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
-            let _ = missing;
+            let _ = (live_session_ids, recovered_at, missing);
             Err(unsupported())
         }
     }
