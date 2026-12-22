@@ -1282,6 +1282,22 @@ mod tests {
 }
 
 #[cfg(test)]
+pub(crate) fn testing_managed_worktree_mutation(
+    id: &str,
+    created: &str,
+) -> org_parity::OrganizationMutation {
+    org_parity::OrganizationMutation {
+        id: id.into(),
+        created_at: created.into(),
+        expected_revision: 0,
+        now: "2026-01-02T00:00:00Z".into(),
+        intent: org_parity::OrganizationMutationIntent::AttachManagedWorktree {
+            worktree: tests::managed_worktree(),
+        },
+    }
+}
+
+#[cfg(test)]
 mod close_first_tests;
 
 mod observation_sources;

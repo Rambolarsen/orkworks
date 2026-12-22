@@ -1963,7 +1963,8 @@ This is file-state evidence, not a power-loss or filesystem qualification.
 `deletion_jobs.progress` has one definition: `0x01` replay, `0x02` workflow, `0x04`
 images, `0x08` settings, `0x10` recommendations and `0x20` worktree settlement.
 Manual Delete completes only with all six. The captured SQL Delete refuses a
-managed worktree not yet recorded as removed; it does not set `0x20` itself.
+managed worktree not yet recorded as removed; it does not set `0x20` itself,
+so the final-completion owner must record it.
 Carrying a preserved-directory outcome through that path remains open work.
 A backup accepts a job with every file stage recorded. `retention` candidates skip
 favorites and unsettled worktrees and restart their age at a later restore.

@@ -296,6 +296,21 @@ impl CapturedOrganization {
             return Err(StoreError::Conflict);
         }
         let active = self.state == SessionState::Active;
+        // SQL refuses this delete at admission too, but by then the session is stopped.
+        if action == SessionAction::Delete {
+            let created = self.record.document["createdAt"]
+                .as_str()
+                .ok_or(StoreError::Corrupt)?;
+            if self
+                .owner
+                .store
+                .effective_organization(self.id.clone(), created.to_owned(), active)
+                .await?
+                .has_unsettled_worktree()
+            {
+                return Err(StoreError::Conflict);
+            }
+        }
         let id = self.id.clone();
         let (reservation, lease, stop) = self
             .owner

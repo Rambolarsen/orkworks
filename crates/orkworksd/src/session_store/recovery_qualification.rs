@@ -2086,6 +2086,15 @@ mod tests {
             std::os::unix::fs::symlink(&outside, &journal_path).unwrap();
             assert!(matches!(open().await, Err(StoreError::Unavailable)));
             assert_eq!(std::fs::read(&outside).unwrap(), hot_journal);
+            // Nor is one that another path still owns.
+            std::fs::remove_file(&journal_path).unwrap();
+            std::fs::hard_link(&outside, &journal_path).unwrap();
+            assert!(matches!(open().await, Err(StoreError::Unavailable)));
+            assert!(matches!(
+                assess_maintenance_recovery(dir.path(), WORKSPACE),
+                MaintenanceRecoveryAssessment::RequiresBackupRestore { .. }
+            ));
+            assert_eq!(std::fs::read(&outside).unwrap(), hot_journal);
         }
     }
 

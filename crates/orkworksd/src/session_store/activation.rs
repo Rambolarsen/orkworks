@@ -871,7 +871,9 @@ fn inspect_activation_files(
     Ok((marker, entries))
 }
 
-/// Returns the marker when a leftover rollback journal is the only unsettled file.
+/// Returns the marker when a leftover rollback journal is the only unsettled file and
+/// SQLite may write through both paths. Only a rollback shows whether the database is
+/// sound: if opening still fails afterwards, a backup restore is needed.
 fn interrupted_transaction_marker(
     workspace_root: &Path,
     expected_workspace: &str,
@@ -886,7 +888,11 @@ fn interrupted_transaction_marker(
             ]
             .contains(&name.as_str())
         });
-    only_journal_is_unsettled.then_some(marker)
+    let store_dir = workspace_root.join(SESSION_STORE_DIR);
+    let exclusively_owned = [FINAL_DATABASE_FILE, DATABASE_JOURNAL_FILE]
+        .iter()
+        .all(|name| ensure_single_link_regular_file(&store_dir.join(name)).is_ok());
+    (only_journal_is_unsettled && exclusively_owned).then_some(marker)
 }
 
 /// Lets SQLite finish an interrupted transaction before the strict inspection.
@@ -900,14 +906,10 @@ pub(super) fn settle_interrupted_transaction(workspace_root: &Path, expected_wor
     if interrupted_transaction_marker(workspace_root, expected_workspace).is_none() {
         return;
     }
-    let store_dir = workspace_root.join(SESSION_STORE_DIR);
-    let db_path = store_dir.join(FINAL_DATABASE_FILE);
-    let settled = [&db_path, &store_dir.join(DATABASE_JOURNAL_FILE)]
-        .into_iter()
-        .try_for_each(|path| ensure_single_link_regular_file(path))
-        .map_err(|err| format!("{err}"))
-        .and_then(|()| roll_back_interrupted_transaction(&db_path).map_err(|err| format!("{err}")));
-    if let Err(error) = settled {
+    let db_path = workspace_root
+        .join(SESSION_STORE_DIR)
+        .join(FINAL_DATABASE_FILE);
+    if let Err(error) = roll_back_interrupted_transaction(&db_path) {
         tracing::warn!(%error, "interrupted session-store transaction was not recovered");
     }
 }

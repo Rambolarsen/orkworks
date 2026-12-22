@@ -394,10 +394,11 @@ impl Database {
         // Same exclusions as `classify_stage1a_auto_archive`: favorites never expire, a
         // restore restarts the clock, and an unsettled worktree needs its own cleanup.
         // An unreadable restore time or cleanup status compares as NULL, which protects
-        // that row alone. `unixepoch` drops fractions, so round the restore time up.
+        // that row alone. Favorites come from `organization`, because `sessions.favorited`
+        // sits behind up to 1 MiB of metadata in each row. `unixepoch` drops fractions, so round the restore time up.
         let mut statement = self.conn.prepare(
             "SELECT s.id,s.created_at FROM sessions s LEFT JOIN organization o ON o.id=s.id
-             WHERE s.deleted=0 AND s.state='closed' AND s.favorited=0
+             WHERE s.deleted=0 AND s.state='closed'
                AND s.retention_at IS NOT NULL AND s.retention_at<?1
                AND (o.id IS NULL OR (o.favorited=0
                  AND (o.restored_at IS NULL OR (unixepoch(o.restored_at)+1)*1000000<=?1)
