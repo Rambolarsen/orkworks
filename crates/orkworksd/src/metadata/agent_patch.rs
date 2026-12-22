@@ -229,7 +229,10 @@ impl AgentPatch {
                 return Err("empty agent metadata");
             }
             if let FieldUpdate::Set(summary) = &agent.summary {
-                if !valid_text(summary) {
+                if !valid_text(summary)
+                    || (super::provenance::structured_note(summary)
+                        && !super::provenance::checkpoint_allowed(summary))
+                {
                     return Err("invalid summary");
                 }
             }
@@ -981,8 +984,15 @@ mod tests {
             .unwrap();
             patch.patch.apply(meta, None).unwrap();
         };
-        write(&mut meta, "API_KEY=private");
-        assert!(meta.provenance.handover_checkpoint.is_none());
+        for unsafe_text in [
+            "API_KEY=private",
+            "https://user:private@example.test",
+            "Bearer synthetic",
+            "TOKEN=private",
+        ] {
+            write(&mut meta, unsafe_text);
+            assert!(meta.provenance.handover_checkpoint.is_none());
+        }
         write(&mut meta, "Older reply replaced version 2");
         let saved = serde_json::to_value(&meta).unwrap();
         assert_eq!(saved["handoverCheckpoint"]["kind"], "automatic");

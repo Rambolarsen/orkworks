@@ -79,7 +79,12 @@ class ProducerTests(unittest.TestCase):
         }, **edits))
 
     def test_checkpoint_updates_only_summary_and_acknowledges_revision(self):
-        with endpoint(bootstrap_replies() + [ok(dict(RECORD, metadataRevision="8"))]) as (port, requests):
+        summary = ("Progress: Reproduced delayed refresh | Decision: Compare versions | "
+                   "Tried/failed: Debounce still allowed v1 after v2 | "
+                   "Verification: node --test refresh.test.js failed | Next: Guard the state update")
+        saved = dict(RECORD, metadataRevision="8", summary=summary,
+                     handoverCheckpoint={"kind": "structured", "text": summary})
+        with endpoint(bootstrap_replies() + [ok(saved)]) as (port, requests):
             result = self.invoke("checkpoint", port, self.checkpoint(), marker=None,
                                  ORKWORKS_SESSION_STORAGE_PROTOCOL="sidecar-v1")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -90,9 +95,19 @@ class ProducerTests(unittest.TestCase):
                        "Tried/failed: Debounce still allowed v1 after v2 | "
                        "Verification: node --test refresh.test.js failed | Next: Guard the state update"}}})
 
+    def test_checkpoint_requires_confirmation_of_the_new_note(self):
+        for checkpoint in (None, {"kind": "structured", "text": "old"}):
+            saved = dict(RECORD, metadataRevision="8", handoverCheckpoint=checkpoint)
+            with endpoint(bootstrap_replies() + [ok(saved)]) as (port, requests):
+                result = self.invoke("checkpoint", port, self.checkpoint())
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(result.stdout, "")
+            self.assertEqual(len(requests), 4)
+
     def test_checkpoint_rejects_bad_input_before_transport(self):
         for changes in ({"sessionId": "other"}, {"progress": "x" * 2048},
                         {"next": "line1\nline2"}, {"verification": "curl -H Authorization: Bearer hidden"},
+                        {"failed": '{"api_key":"hidden"}'}, {"decision": "Updated ORKWORKS_REPORT_TOKEN"},
                         {"failed": "API_KEY=hidden"}, {"decision": TOKEN},
                         {"transcript": "hidden"}, {"progress": None}, {"next": "\ud800"}):
             with self.subTest(fields=list(changes)), endpoint([]) as (port, requests):

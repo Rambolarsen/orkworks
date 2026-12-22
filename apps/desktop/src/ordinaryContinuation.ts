@@ -26,6 +26,20 @@ export function utf8ByteLength(text: string): number {
   return utf8Encoder.encode(text).byteLength;
 }
 
+// Screen complete values before truncation and check the reviewed text again.
+// A sensitive summary may still be present even if checkpoint capture skipped it.
+function sensitiveHandover(value: string): boolean {
+  const plain = value.replace(/["']/g, "").toLowerCase();
+  const compact = plain.replace(/\s/g, "");
+  return /authorization:|-----begin|password|passphrase|pin:|(?:token|secret|api[_-]?key)[:=]/.test(compact)
+    || /orkworks[_-](?:report|renderer|open[_-]plan)[_-]token|github_pat_|gh[pousr]_/.test(compact)
+    || /bearer\s|\bsk-[a-z0-9_-]{8,}|:\/\/[^/\s]+@/.test(plain);
+}
+
+function screened(value: string): string {
+  return sensitiveHandover(value) ? "withheld (review locally)" : value;
+}
+
 export function validateContinuationHandover(text: string): HandoverValidationResult {
   const bytes = utf8ByteLength(text);
   if (bytes > MAX_CONTINUATION_HANDOVER_BYTES) {
@@ -34,6 +48,9 @@ export function validateContinuationHandover(text: string): HandoverValidationRe
       bytes,
       error: `Handover exceeds the 8 KiB limit (${bytes.toLocaleString()} / ${MAX_CONTINUATION_HANDOVER_BYTES.toLocaleString()} bytes). Trim details or reference files instead.`,
     };
+  }
+  if (sensitiveHandover(text)) {
+    return { valid: false, bytes, error: "Remove possible credentials from the handover before starting." };
   }
   return { valid: true, bytes, error: null };
 }
@@ -73,7 +90,7 @@ function boundedField(value: string, budget: number): string {
 // arguments, output or credentials across tools, even in a review draft.
 function historicalExcerpt(value: string | undefined, allowed: RegExp): string {
   if (!value?.trim()) return "none recorded";
-  return value.length <= 256 && allowed.test(value) ? value : "withheld (review locally)";
+  return value.length <= 256 && allowed.test(value) ? screened(value) : "withheld (review locally)";
 }
 
 const testCommand = /^(?:node --test|pnpm test|npm test|cargo test|pytest|dotnet test)(?: [\w.-]+(?:\/[\w.-]+)*\.(?:js|ts|mjs|cjs|py|csproj))?$/;
@@ -96,7 +113,7 @@ function cappedEvidence(session: SessionInfo): string[] {
 export function buildOrdinaryContinuationDraft(session: SessionInfo): OrdinaryContinuationDraft {
   const lineageId = session.continuationLineage?.lineageId ?? session.id;
   const continuationIndex = (session.continuationLineage?.continuationIndex ?? 0) + 1;
-  const field = (value: string, bytes: number) => session.atUsageLimit ? boundedField(value, bytes) : value;
+  const field = (value: string, bytes: number) => session.atUsageLimit ? boundedField(screened(value), bytes) : screened(value);
   const checkpoint = session.atUsageLimit ? session.handoverCheckpoint : undefined;
   const lines: string[] = [
     `Task: ${field(session.label || session.id, 512)}`,
@@ -107,7 +124,7 @@ export function buildOrdinaryContinuationDraft(session: SessionInfo): OrdinaryCo
     const kind = checkpoint.kind === "structured" ? "structured" : "automatic";
     const warning = checkpoint.branch && session.branch && checkpoint.branch !== session.branch
       ? "branch changed, verify before use" : "verify against current HEAD";
-    lines.push(`Checkpoint (${kind}, ${observationTime(checkpoint.observedAt)}, ${warning}): ${boundedField(checkpoint.text, 2048)}`);
+    lines.push(`Checkpoint (${kind}, ${observationTime(checkpoint.observedAt)}, ${warning}): ${field(checkpoint.text, 2048)}`);
   }
   const summary = session.summary?.trim();
   if (!checkpoint?.text || checkpoint.text.trim() !== summary) {
@@ -128,7 +145,7 @@ export function buildOrdinaryContinuationDraft(session: SessionInfo): OrdinaryCo
   return {
     lineageId,
     predecessorSessionId: session.id,
-    predecessorLabel: session.label || session.id,
+    predecessorLabel: screened(session.label || session.id),
     continuationIndex,
     harnessId: session.harnessId ?? session.harness ?? "",
     model: session.modelId ?? session.model ?? "",

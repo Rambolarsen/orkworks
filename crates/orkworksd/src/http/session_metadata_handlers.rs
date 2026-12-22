@@ -540,6 +540,18 @@ mod tests {
         );
         let (status, record) = request(state.clone(), &id, "GET", None, "secret").await;
         assert_eq!(status, StatusCode::OK);
+        let unsafe_note = concat!(
+            "Progress: x | Decision: y | Tried/failed: z | Verification: failed | ",
+            "Next: https://user:private@example.test"
+        );
+        let rejected = json!({
+            "metadataRevision": record["metadataRevision"],
+            "patch": {"agentMetadata": {"summary": unsafe_note}}
+        });
+        let (status, _) = request(state.clone(), &id, "PATCH", Some(rejected), "secret").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (_, unchanged) = request(state.clone(), &id, "GET", None, "secret").await;
+        assert_eq!(unchanged, record);
         let update = json!({
             "metadataRevision": record["metadataRevision"],
             "patch": {"agentMetadata": {"summary": "Checking formatting"}}

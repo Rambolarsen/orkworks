@@ -254,3 +254,21 @@ test("a checkpoint is deduplicated and remains inside the UTF-8 draft budget", (
   });
   assert.equal(validateContinuationHandover(draft.handoverText).valid, true);
 });
+
+test("sensitive metadata never reaches a reviewed continuation through a fallback field", async () => {
+  for (const value of ['{"api_key":"synthetic"}', "https://user:synthetic@example.test",
+    "Bearer synthetic", "TOKEN=synthetic", "Authorization: Basic synthetic", "ghp_synthetic"]) {
+    const draft = buildOrdinaryContinuationDraft(makeSession({
+      atUsageLimit: true, summary: value, nextAction: value, blockerDescription: value,
+      label: value, branch: value, cwd: value, failedTest: "ghp_synthetic.js",
+      handoverCheckpoint: { text: value, observedAt: "2026-12-22T10:00:00Z", kind: "automatic" },
+    }));
+    const prompt = frameUntrustedContinuationHandover(draft.handoverText, {
+      ...draft, handoverDigest: await computeHandoverDigest(draft.handoverText),
+    });
+    assert.doesNotMatch(prompt, /synthetic/);
+    assert.match(prompt, /withheld/);
+    assert.equal(validateContinuationHandover(draft.handoverText).valid, true);
+    assert.equal(validateContinuationHandover(value).valid, false);
+  }
+});

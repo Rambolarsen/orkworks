@@ -39,7 +39,7 @@ import { execFile } from 'node:child_process';
 
 // Protocol 1 is tied to this owned reporter/helper set. Incompatible changes
 // must bump the protocol; inherited selectors are stripped by the runtime.
-const WORKTREE_HELPER_SHA256 = 'fcc6d4e47570bce7ba12dfa8a76b6c68d635123ceb24450246f8ab98a4d4e742';
+const WORKTREE_HELPER_SHA256 = '0a3929a25a960c0a4b412b45f030ce2a97094fcb75ce168a38098b71407598c4';
 function instructionSelector() {
   const env = process.env;
   const id = env.ORKWORKS_WORKTREE_INSTRUCTION_ROOT_ID;

@@ -185,7 +185,8 @@ CHECKPOINT_FIELDS = {
     "verification": "Verification", "next": "Next",
 }
 SENSITIVE = re.compile(
-    r"authorization:|bearer\s+|-----BEGIN|(?:token|password|secret|api[_-]?key)\s*[:= ]"
+    r"orkworks_(?:report|renderer|open_plan)_token|x-orkworks-(?:renderer|open-plan)-token|"
+    r"password|passphrase|pin:|authorization:|bearer\s+|-----BEGIN|(?:token|password|secret|api[_-]?key)\s*[:= ]"
     r"|(?:gh[pousr]_|github_pat_|sk-)[a-z0-9_-]{8,}|://[^/\s]+@",
     re.IGNORECASE,
 )
@@ -200,7 +201,7 @@ def read_checkpoint(client):
     for key, label in CHECKPOINT_FIELDS.items():
         value = note[key]
         if (not isinstance(value, str) or not value.strip() or not value.isprintable()
-                or client.token in value or SENSITIVE.search(value)):
+                or client.token in value or SENSITIVE.search(value.replace('"', "").replace("'", ""))):
             raise ProducerError("review checkpoint text for missing fields, controls or credentials")
         parts.append(f"{label}: {value.strip()}")
     summary = " | ".join(parts)
@@ -305,6 +306,12 @@ def main():
                 if result.get("id") != client.session_id:
                     raise ProducerError("metadata API returned a different session")
                 if command == "checkpoint":
+                    saved = result.get("handoverCheckpoint")
+                    expected = envelope["patch"]["agentMetadata"]["summary"]
+                    if (not isinstance(saved, dict) or saved.get("kind") != "structured"
+                            or saved.get("text") != expected or result.get("summary") != expected
+                            or result["metadataRevision"] == envelope["metadataRevision"]):
+                        raise ProducerError("checkpoint was not confirmed; reread metadata before retrying")
                     result = {"metadataRevision": result["metadataRevision"]}
     if result is not None:
         print(json.dumps(result, separators=(",", ":")))
