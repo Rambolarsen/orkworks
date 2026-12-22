@@ -530,14 +530,9 @@ mod tests {
             "verification": "node --test refresh.test.js failed",
             "next": "Guard the state update"
         });
-        let output = run_metadata_producer_with_protocol(
-            state.clone(),
-            &id,
-            "checkpoint",
-            Some(note),
-            true,
-        )
-        .await;
+        let output =
+            run_metadata_producer_with_protocol(state.clone(), &id, "checkpoint", Some(note), true)
+                .await;
         assert!(
             output.status.success(),
             "{}",
