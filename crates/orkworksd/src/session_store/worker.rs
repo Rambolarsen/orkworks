@@ -332,8 +332,7 @@ impl Command {
                 Ok(Reply::Unit)
             }
             Self::CompleteDelete(original) => {
-                db.complete_delete(&original)?;
-                Ok(Reply::Unit)
+                db.complete_delete(&original).map(Reply::PreservedWorktree)
             }
             #[cfg(test)]
             Self::Pause(entered, release) => {
@@ -376,6 +375,7 @@ enum Reply {
     DeletionPage(DeletionPage),
     DeletionRecord(Option<DeletionRecord>),
     WorkflowProgress(u8),
+    PreservedWorktree(Option<crate::session_archive::ManagedWorktreeRecord>),
     Page(Page),
     LiveRows(LiveRows),
     Ids(Vec<String>),
@@ -1611,15 +1611,20 @@ impl SessionStore {
         let record = self.deletion_record(id, created).await?;
         self.complete_delete(record.ok_or(StoreError::Missing)?.identity)
             .await
+            .map(|_| ())
     }
     /// SQL half of final completion. Callers hold the session's cleanup owners.
-    pub(crate) async fn complete_delete(&self, original: SqlDeletionIdentity) -> Result<()> {
+    /// Returns the record of a managed worktree that is still on disk.
+    pub(crate) async fn complete_delete(
+        &self,
+        original: SqlDeletionIdentity,
+    ) -> Result<Option<crate::session_archive::ManagedWorktreeRecord>> {
         let opening = self.shared.opening.get().ok_or(StoreError::Unavailable)?;
         if !original.matches_scope(&opening.epoch, &self.workspace) {
             return Err(StoreError::Conflict);
         }
         match self.request(Command::CompleteDelete(original)).await? {
-            Reply::Unit => Ok(()),
+            Reply::PreservedWorktree(worktree) => Ok(worktree),
             _ => Err(StoreError::Unavailable),
         }
     }

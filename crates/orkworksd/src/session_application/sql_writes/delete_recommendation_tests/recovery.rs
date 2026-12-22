@@ -302,3 +302,41 @@ pub(super) fn pause_after_recovery(
     );
     held
 }
+
+/// Any journal holds up every completion, so its owner must be able to clear it
+/// although one of the owner's other stages fails and another job sorts first.
+#[tokio::test]
+async fn sql_resume_finishes_a_job_that_sorts_before_the_pending_journal_owner() {
+    let _serial = crate::runtime::peon_runtime::diagnostic_test_guard();
+    let (_dir, state, store, writes) = deleted().await;
+    seed(&state);
+    let tx = journal(&state, &store, true).await;
+    let mut meta = crate::test_support::test_session_metadata(
+        "0-first",
+        "0-first",
+        "/workspace",
+        "ended",
+        CREATED,
+        CREATED,
+    );
+    meta.lifecycle = "dead".into();
+    meta.lifecycle_phase = "ended".into();
+    store
+        .create(serde_json::to_value(meta).unwrap())
+        .await
+        .unwrap();
+    store
+        .begin_delete("0-first".into(), CREATED.into(), "1".into(), "0".into())
+        .await
+        .unwrap();
+    // The owner's replay stage cannot finish: its segment is a directory.
+    let segment = root(&state).join(format!("events/{ID}.ndjson"));
+    let _ = std::fs::remove_file(&segment);
+    std::fs::create_dir_all(segment.join("occupied")).unwrap();
+
+    let done = writes.resume_pending_deletions().await.unwrap();
+    assert_eq!((done.completed, done.pending), (1, 1));
+    assert!(!tx.exists());
+    let left = store.pending_deletions(None, 10).await.unwrap().jobs;
+    assert_eq!((left[0].id.as_str(), left[0].progress), (ID, 0x3e));
+}

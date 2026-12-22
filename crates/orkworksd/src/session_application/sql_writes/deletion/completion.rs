@@ -1,37 +1,44 @@
 //! Final completion: every durable stage bit plus the recommendation-journal gate.
 use super::*;
+use crate::session_application::session_actions::PreservedWorktreeNotice;
 
 /// The tombstone and its job are gone. `detached` reports that the original
-/// owner changed before its remembered runtime could be forgotten.
+/// owner changed before its remembered runtime could be forgotten. SQL held the
+/// last record of a preserved worktree, so the notice is handed over here.
 #[derive(Debug)]
 #[must_use]
 pub(crate) struct DeletionCompletion {
     pub(crate) detached: bool,
+    pub(crate) preserved_worktree: Option<PreservedWorktreeNotice>,
 }
 
-/// One discovery pass. Pending jobs keep their progress for a later pass.
+/// Result of one resume. Pending jobs keep their progress for a later one.
 #[derive(Debug, Default, PartialEq, Eq)]
 #[must_use]
 pub(crate) struct DeletionRecovery {
     pub(crate) completed: usize,
     pub(crate) pending: usize,
+    pub(crate) preserved_worktrees: Vec<PreservedWorktreeNotice>,
 }
 
 impl SessionWrites {
     /// Run the stages this job has not durably recorded, then complete it. Every
     /// stage recaptures the exact job, so an error leaves a retryable tombstone.
+    /// A failed stage does not skip the rest: a recommendation journal left here
+    /// would hold up every other deletion.
     pub(crate) async fn finish_deletion(
         self: &Arc<Self>,
         id: String,
         created: String,
     ) -> Result<DeletionCompletion, StoreError> {
-        let mut progress = self
+        let progress = self
             .store
             .deletion_record(id.clone(), created.clone())
             .await?
             .ok_or(StoreError::Missing)?
             .job
             .progress;
+        let mut failed = None;
         for stage in [
             Stage::Replay,
             Stage::Workflow,
@@ -42,23 +49,50 @@ impl SessionWrites {
             if progress & stage.bit() != 0 {
                 continue;
             }
-            let view = self.capture_deletion(id.clone(), created.clone()).await?;
-            let receipt = match stage {
-                Stage::Workflow => view.remove_workflow_evidence().await?,
-                stage => view.remove(stage).await?,
-            };
-            receipt.files.map_err(StoreError::Io)?;
-            progress = receipt.progress.ok_or(StoreError::Unavailable)??;
+            if let Err(error) = self.run_stage(&id, &created, stage).await {
+                failed.get_or_insert(error);
+            }
+        }
+        if let Some(error) = failed {
+            return Err(error);
         }
         self.capture_deletion(id, created).await?.complete().await
     }
 
+    async fn run_stage(
+        self: &Arc<Self>,
+        id: &str,
+        created: &str,
+        stage: Stage,
+    ) -> Result<(), StoreError> {
+        let view = self.capture_deletion(id.into(), created.into()).await?;
+        let receipt = match stage {
+            Stage::Workflow => view.remove_workflow_evidence().await?,
+            stage => view.remove(stage).await?,
+        };
+        receipt.files.map_err(StoreError::Io)?;
+        receipt.progress.ok_or(StoreError::Unavailable)?.map(|_| ())
+    }
+
     /// Resume every job left by an earlier process or a failed stage. A job that
-    /// cannot finish yet stays pending and never blocks the ones behind it.
+    /// cannot finish yet stays pending and the ones behind it still run. Jobs
+    /// ahead of a journal's owner can only finish after it, so passes repeat
+    /// while any job advances; progress only grows, which bounds them.
     pub(crate) async fn resume_pending_deletions(
         self: &Arc<Self>,
     ) -> Result<DeletionRecovery, StoreError> {
         let mut recovery = DeletionRecovery::default();
+        while self.resume_pass(&mut recovery).await? && recovery.pending > 0 {}
+        Ok(recovery)
+    }
+
+    /// Visit each pending job once. True when any job completed or advanced.
+    async fn resume_pass(
+        self: &Arc<Self>,
+        recovery: &mut DeletionRecovery,
+    ) -> Result<bool, StoreError> {
+        let mut advanced = false;
+        recovery.pending = 0;
         let mut cursor = None;
         loop {
             let page = self.store.pending_deletions(cursor, 100).await?;
@@ -67,18 +101,28 @@ impl SessionWrites {
                     .finish_deletion(job.id.clone(), job.created_at.clone())
                     .await
                 {
-                    Ok(_) => recovery.completed += 1,
+                    Ok(done) => {
+                        advanced = true;
+                        recovery.completed += 1;
+                        recovery.preserved_worktrees.extend(done.preserved_worktree);
+                    }
                     // Another owner finished this exact job after discovery.
                     Err(StoreError::Missing) => {}
                     Err(error) => {
                         recovery.pending += 1;
+                        let now = self
+                            .store
+                            .deletion_record(job.id.clone(), job.created_at.clone())
+                            .await;
+                        advanced |=
+                            matches!(now, Ok(Some(now)) if now.job.progress != job.progress);
                         tracing::warn!(session_id=%job.id,created=%job.created_at,%error,"deletion cleanup incomplete; job remains pending");
                     }
                 }
             }
             cursor = page.cursor;
             if cursor.is_none() {
-                return Ok(recovery);
+                return Ok(advanced);
             }
         }
     }
@@ -172,12 +216,26 @@ impl CapturedDeletion {
                 recommendations
                     .require_no_pending_journal()
                     .map_err(|error| StoreError::Io(recommendation_error(&error)))?;
-                handle.block_on(self.owner.store.complete_delete(self.identity.clone()))?;
+                let preserved_worktree = handle
+                    .block_on(self.owner.store.complete_delete(self.identity.clone()))?
+                    .map(|worktree| PreservedWorktreeNotice {
+                        preserved_worktree_path: worktree.root,
+                        reason: worktree.cleanup_note.unwrap_or_else(|| {
+                            "This managed worktree was kept when its session was deleted.".into()
+                        }),
+                    });
+                if let Some(kept) = &preserved_worktree {
+                    // The caller may be gone, and SQL no longer names the path.
+                    tracing::warn!(session_id=%self.id,path=%kept.preserved_worktree_path,reason=%kept.reason,"deleted session left its managed worktree on disk");
+                }
                 let detached = !self.owner.forget_deleted_runtime(&self.id, &self.memory);
                 if !detached {
                     self.owner.state.updates.sessions_changed();
                 }
-                Ok(DeletionCompletion { detached })
+                Ok(DeletionCompletion {
+                    detached,
+                    preserved_worktree,
+                })
             })();
             if let Err(error) = &result {
                 tracing::warn!(session_id=%self.id,created=%self.created,%error,"deletion not completed; job remains pending");

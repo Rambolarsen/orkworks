@@ -3,6 +3,7 @@
 use super::organization_tests::{finalize, fixture, input_runtime, CREATED, ID};
 use super::*;
 use crate::session_archive::{ManagedWorktreeCleanupStatus, ManagedWorktreeRecord};
+use crate::session_store::EffectiveOrganizationLookup;
 use crate::test_support::isolated_git_fixture as git_fixture;
 use std::path::Path;
 
@@ -104,11 +105,10 @@ async fn sql_delete_keeps_a_dirty_worktree_and_names_it_after_closing_a_live_ses
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
-        let done = writes
-            .finish_deletion(ID.into(), CREATED.into())
-            .await
-            .unwrap();
-        assert!(!done.detached);
+        // The receipt above may never arrive, so completion names the path too.
+        let done = writes.resume_pending_deletions().await.unwrap();
+        assert_eq!((done.completed, done.pending), (1, 0));
+        assert_eq!(done.preserved_worktrees, [notice]);
         assert!(unsaved.exists(), "completion must not touch the worktree");
     }
 }
@@ -191,4 +191,93 @@ async fn sql_delete_never_removes_a_worktree_before_canonical_finalization() {
         .unwrap()
         .jobs
         .is_empty());
+}
+
+#[tokio::test]
+async fn sql_delete_finishes_without_its_caller_once_the_worktree_is_gone() {
+    let Some(_home) =
+        private_home("sql_delete_finishes_without_its_caller_once_the_worktree_is_gone").await
+    else {
+        return;
+    };
+    let _serial = crate::runtime::peon_runtime::diagnostic_test_guard();
+    let (_dir, state, store, writes, _killed, commands) = fixture().await;
+    let worktree = provision(&state, &store).await;
+    finalize(&state, &writes).await;
+    drop(commands);
+    let lane = store.runtime_lane(ID).unwrap().lock_owned().await;
+    let (ready, waiting) = oneshot::channel();
+    *writes.before_organization_lane.lock().unwrap() = Some(ready);
+    let view = writes.capture_organization(ID.into()).await.unwrap();
+    let action = tokio::spawn(view.begin_delete());
+    waiting.await.unwrap();
+    assert!(!Path::new(&worktree.root).exists());
+    action.abort();
+    let _ = action.await;
+    drop(lane);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while store.get(ID.into()).await.unwrap().is_some() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("a lost caller stranded a session whose worktree is gone");
+    assert_eq!(
+        recorded(&store),
+        (ManagedWorktreeCleanupStatus::Removed, 0x20)
+    );
+}
+
+#[tokio::test]
+async fn sql_delete_refused_after_removal_records_that_the_worktree_is_gone() {
+    let Some(_home) =
+        private_home("sql_delete_refused_after_removal_records_that_the_worktree_is_gone").await
+    else {
+        return;
+    };
+    let _serial = crate::runtime::peon_runtime::diagnostic_test_guard();
+    let (_dir, state, store, writes, _killed, commands) = fixture().await;
+    let worktree = provision(&state, &store).await;
+    finalize(&state, &writes).await;
+    drop(commands);
+    let lane = store.runtime_lane(ID).unwrap().lock_owned().await;
+    let (ready, waiting) = oneshot::channel();
+    *writes.before_organization_lane.lock().unwrap() = Some(ready);
+    let view = writes.capture_organization(ID.into()).await.unwrap();
+    let action = tokio::spawn(view.begin_delete());
+    waiting.await.unwrap();
+    store
+        .mutate_internal(
+            ID.into(),
+            CREATED.into(),
+            None,
+            crate::metadata::internal_mutations::InternalMutation::UserTitle {
+                title: Some("Later title".into()),
+            },
+        )
+        .await
+        .unwrap();
+    drop(lane);
+    assert!(matches!(action.await.unwrap(), Err(StoreError::Conflict)));
+    assert!(!Path::new(&worktree.root).exists());
+    assert!(store.get(ID.into()).await.unwrap().is_some());
+    let EffectiveOrganizationLookup::Known(view) = store
+        .effective_organization(ID.into(), CREATED.into(), false)
+        .await
+        .unwrap()
+    else {
+        panic!("session lost");
+    };
+    assert_eq!(
+        view.managed_worktree_custody.unwrap().cleanup_status,
+        ManagedWorktreeCleanupStatus::Removed
+    );
+    // Nothing is left to settle, so the retry deletes the session.
+    let view = writes.capture_organization(ID.into()).await.unwrap();
+    assert!(view
+        .begin_delete()
+        .await
+        .unwrap()
+        .preserved_worktree
+        .is_none());
 }

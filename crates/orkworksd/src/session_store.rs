@@ -26,7 +26,9 @@ mod detail;
 mod legacy_admission;
 mod org_parity;
 mod org_parity_protection;
-pub(crate) use org_parity::EffectiveOrganizationLookup;
+pub(crate) use org_parity::{
+    EffectiveOrganizationLookup, OrganizationMutation, OrganizationMutationIntent,
+};
 pub(crate) use org_parity_protection::{
     ManualDeleteRequest, ManualDeleteWorktreeOutcome, DELETE_PROGRESS_ALL_REQUIRED,
     DELETE_PROGRESS_IMAGES, DELETE_PROGRESS_RECOMMENDATIONS, DELETE_PROGRESS_REPLAY,
@@ -507,6 +509,7 @@ impl Database {
         self.deletion_progress(id, created, DELETE_PROGRESS_ALL_REQUIRED)?;
         let record = self.deletion_record(id, created)?;
         self.complete_delete(&record.ok_or(StoreError::Missing)?.identity)
+            .map(|_| ())
     }
     fn configure(conn: &Connection) -> Result<()> {
         conn.busy_timeout(Duration::from_millis(100))?;

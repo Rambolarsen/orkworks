@@ -1975,9 +1975,13 @@ and the canonical record is finalized, it runs the existing clean-only removal
 outside application guards, under the action's reservation and lease. A clean
 worktree is removed. A dirty, failed or shared one stays on disk. One SQL
 transaction then records that outcome with the tombstone and `0x20`, and the
-receipt names the preserved directory and the reason. If the process stops
-between Git removal and that transaction, the session is still visible and a
-repeated Delete finds the directory gone.
+receipt names the preserved directory and the reason. A note that does not fit
+the custody record is dropped there and kept in the receipt.
+
+Once settlement returns, losing the caller no longer cancels the delete. If the
+delete is still refused after a removal, custody is recorded as `removed` and the
+session stays visible. If the process stops in between, a repeated Delete finds
+the directory gone.
 
 `SessionWrites::finish_deletion` runs the stages a job has not recorded, then
 completes it. Completion rereads the job under the session lane and requires the
@@ -1986,16 +1990,19 @@ idle recommendation owner with no pending journal of any session. SQL checks the
 scope and the bits again before removing the row. No other statement removes a
 job, and the earlier unchecked completion flag is gone. Completion leaves the
 history generation alone because the row was already hidden. It then forgets the
-closed runtime in memory.
+closed runtime in memory. Because the custody row goes with the job, completion
+returns and logs the path of a worktree that is still on disk.
 
-`resume_pending_deletions` makes one pass over the queue after a reopen. A job
-that cannot finish keeps its progress and does not block later jobs. Nothing
-calls it at startup yet, and stages still refuse on platforms other than macOS
-and Linux.
+A failed stage does not skip the job's other stages. `resume_pending_deletions`
+repeats passes over the queue while any job advances, so a job that waited for
+another session's recommendation journal finishes after that journal clears. A
+journal its owner cannot clear still holds up every completion, as the journal
+contract requires. Nothing calls this at startup yet, and stages still refuse on
+platforms other than macOS and Linux.
 
 Real Git fixtures cover a file written while a live session closes, clean
-removal, another live session in the same worktree and a canonical record that
-is no longer finalized. Store fixtures cover each missing bit, a pending journal,
+removal, another live session in the same worktree, a canonical record that is
+no longer finalized, and caller loss or a refused write after removal. Store fixtures cover each missing bit, a pending journal,
 a held reservation, a returned process, caller loss after admission and a pass
 past a stuck job after reopen. Pre-cutover JSON is retained as migration evidence
 and still contains the deleted session's metadata until the owner removes that

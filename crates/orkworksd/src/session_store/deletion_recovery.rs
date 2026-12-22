@@ -115,8 +115,12 @@ impl Database {
     }
 
     /// Remove an exact fully settled job with its tombstone. The caller owns the
-    /// external gates; a missing stage bit or a changed scope refuses here.
-    pub(super) fn complete_delete(&mut self, original: &SqlDeletionIdentity) -> Result<()> {
+    /// external gates; a missing stage bit or a changed scope refuses here. The
+    /// custody row goes too, so a worktree still on disk is returned.
+    pub(super) fn complete_delete(
+        &mut self,
+        original: &SqlDeletionIdentity,
+    ) -> Result<Option<crate::session_archive::ManagedWorktreeRecord>> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -128,6 +132,13 @@ impl Database {
         if stored != self.workspace || !original.matches_scope(&epoch, &stored) {
             return Err(StoreError::Conflict);
         }
+        let preserved = org_parity::decode_organization_row_on_conn(
+            &tx,
+            original.session_id(),
+            original.created_at(),
+        )?
+        .and_then(|organization| organization.managed_worktree)
+        .filter(|worktree| worktree.cleanup_status.protects_from_deletion());
         org_parity_protection::complete_manual_delete_in(
             &tx,
             original.session_id(),
@@ -135,7 +146,7 @@ impl Database {
         )?;
         tx.commit()?;
         self.record_committed_write();
-        Ok(())
+        Ok(preserved)
     }
 
     /// Mark only Workflow completion, against the original scope and exact job.

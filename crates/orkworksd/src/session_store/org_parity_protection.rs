@@ -12,7 +12,8 @@ use super::org_parity::{
 use super::{bump_generation, queries, recorded_state, Result, StoreError, APP_ID};
 use crate::metadata::session_transactions::RevisionedSession;
 use crate::session_archive::{
-    is_valid_session_id, ManagedWorktreeCleanupStatus, ManagedWorktreeProjection, SessionState,
+    is_valid_session_id, ManagedWorktreeCleanupStatus, ManagedWorktreeProjection,
+    OrganizationRecord, SessionState,
 };
 use chrono::{DateTime, Duration, Utc};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
@@ -779,7 +780,7 @@ pub(super) fn begin_manual_delete_on_conn(
         wt.cleanup_note = new_note;
         org_record.revision = checked_next_revision(current_org_rev)?;
         org_record.changed_at = request.now.clone();
-        let worktree_json = validate_record_for_schema_v3(&org_record)?;
+        let worktree_json = fit_final_custody(&mut org_record)?;
         let choice = choice_str(org_record.state)?;
         let updated = tx.execute(
             "UPDATE organization
@@ -908,6 +909,23 @@ pub(crate) fn complete_manual_delete(
     complete_manual_delete_in(&tx, id, created_at)?;
     tx.commit()?;
     Ok(())
+}
+
+/// Encode the last custody record of a deleted session. Nothing removes this
+/// worktree later, so notes and hook evidence give way before a full record or
+/// raw Git output can block the delete. The root always stays, and the caller's
+/// receipt still carries the whole notice.
+fn fit_final_custody(record: &mut OrganizationRecord) -> Result<Option<String>> {
+    let first = validate_record_for_schema_v3(record);
+    if first.is_ok() {
+        return first;
+    }
+    if let Some(worktree) = record.managed_worktree.as_mut() {
+        worktree.cleanup_note = None;
+        worktree.hook_note = None;
+        worktree.managed_hook_files.clear();
+    }
+    validate_record_for_schema_v3(record)
 }
 
 /// The only statement that removes a tombstone and its job. Visible history does
@@ -1048,6 +1066,62 @@ mod tests {
                 relative_path: ".claude/settings.local.json".into(),
                 sha256: "deadbeef".into(),
             }],
+        }
+    }
+
+    #[test]
+    fn manual_delete_drops_a_note_that_cannot_be_stored_instead_of_refusing() {
+        for (padding, notice) in [
+            ("x".repeat(3500), "uncommitted ".repeat(40)),
+            ("x".into(), "git said \u{1b}[31mno".to_owned()),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("full.sqlite");
+            let mut store = SchemaV3ParityStore::create(&path, WORKSPACE).unwrap();
+            store
+                .insert_session(session_doc("full", CREATED, "ended", OLD_ACTIVITY))
+                .unwrap();
+            let mut worktree = sample_worktree("full", ManagedWorktreeCleanupStatus::Active);
+            worktree.hook_note = Some(padding);
+            let root = worktree.root.clone();
+            store
+                .apply_organization_mutation(OrganizationMutation {
+                    id: "full".into(),
+                    created_at: CREATED.into(),
+                    expected_revision: 0,
+                    now: NOW_ISO.into(),
+                    intent: OrganizationMutationIntent::AttachManagedWorktree { worktree },
+                })
+                .unwrap();
+            let admitted = begin_manual_delete(
+                &mut store,
+                ManualDeleteRequest {
+                    id: "full".into(),
+                    created_at: CREATED.into(),
+                    expected_metadata_revision: "1".into(),
+                    expected_organization_revision: 1,
+                    runtime_active: false,
+                    now: NOW_ISO.into(),
+                    worktree_outcome: Some(ManualDeleteWorktreeOutcome::PreservedDirty {
+                        preserved_root: root.clone(),
+                        notice: notice.clone(),
+                    }),
+                },
+            )
+            .unwrap();
+            assert_eq!(admitted.preserved_worktree_notice, Some(notice));
+            let tx = store.conn_mut().transaction().unwrap();
+            let kept = decode_organization_row_on_conn(&tx, "full", CREATED)
+                .unwrap()
+                .unwrap()
+                .managed_worktree
+                .unwrap();
+            assert_eq!(kept.root, root);
+            assert_eq!(
+                kept.cleanup_status,
+                ManagedWorktreeCleanupStatus::RetainedDirty
+            );
+            assert_eq!(kept.cleanup_note, None);
         }
     }
 

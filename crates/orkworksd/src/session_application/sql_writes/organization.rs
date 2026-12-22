@@ -4,10 +4,13 @@ use super::*;
 use crate::managed_worktree::CleanupOutcome;
 use crate::runtime::session_runtime::{RuntimeCommand, RuntimeIdentity};
 use crate::session_application::session_actions::{self, PreservedWorktreeNotice, SessionAction};
-use crate::session_archive::{OrganizationStore, Reservation, SessionState};
+use crate::session_archive::{
+    ManagedWorktreeCleanupStatus, OrganizationStore, Reservation, SessionState,
+};
 use crate::session_store::{
     EffectiveOrganizationLookup, ManualDeleteRequest, ManualDeleteWorktreeOutcome,
-    OrganizationChange, OrganizationCompletion, OrganizationRecord,
+    OrganizationChange, OrganizationCompletion, OrganizationMutation, OrganizationMutationIntent,
+    OrganizationRecord,
 };
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -407,21 +410,49 @@ impl CapturedOrganization {
         let deadline = active.then(|| Instant::now() + wait);
         let (mut sent, received) = oneshot::channel();
         tokio::spawn(async move {
-            let mut preserved_worktree = None;
+            let mut settled = None;
+            let store = self.owner.store.clone();
+            let target = (self.id.clone(), self.record.document["createdAt"].clone());
+            let revision = self.organization_revision();
             let result = self
                 .finish(
                     action,
                     reservation,
                     lease,
                     deadline,
-                    &mut preserved_worktree,
+                    &mut settled,
                     &mut sent,
                 )
-                .await
-                .map(|write| ActionWrite {
-                    preserved_worktree,
-                    ..write
-                });
+                .await;
+            let removed = settled
+                .as_ref()
+                .is_some_and(|settled| settled.outcome == CleanupOutcome::Removed);
+            if let (Err(error), true) = (&result, removed) {
+                // The session stays, so its custody must not claim a directory
+                // that is gone. The CAS refuses if anything else moved first.
+                let (id, created) = target;
+                let recorded = match (created.as_str(), revision) {
+                    (Some(created), Ok(expected_revision)) => store
+                        .apply_organization_mutation(OrganizationMutation {
+                            id: id.clone(),
+                            created_at: created.to_owned(),
+                            expected_revision,
+                            now: crate::workspace_runtime::iso_now(),
+                            intent: OrganizationMutationIntent::UpdateManagedWorktreeCleanup {
+                                cleanup_status: ManagedWorktreeCleanupStatus::Removed,
+                                cleanup_note: None,
+                            },
+                        })
+                        .await
+                        .is_ok(),
+                    _ => false,
+                };
+                tracing::warn!(session_id=%id,%error,recorded,"delete refused after its managed worktree was removed");
+            }
+            let result = result.map(|write| ActionWrite {
+                preserved_worktree: settled.as_ref().and_then(SettledWorktree::notice),
+                ..write
+            });
             let _ = sent.send(result);
         });
         received.await.map_err(|_| StoreError::Unavailable)?
@@ -432,7 +463,7 @@ impl CapturedOrganization {
         reservation: Reservation,
         lease: Arc<WorkspaceLease>,
         mut close_deadline: Option<Instant>,
-        preserved_worktree: &mut Option<PreservedWorktreeNotice>,
+        settled: &mut Option<SettledWorktree>,
         sent: &mut oneshot::Sender<Result<ActionWrite, StoreError>>,
     ) -> Result<ActionWrite, StoreError> {
         loop {
@@ -467,12 +498,11 @@ impl CapturedOrganization {
             .ok_or(StoreError::Corrupt)?
             .to_owned();
         let prepared = if action == SessionAction::Delete {
-            let settled = self.settle_worktree().await?;
-            if let Some(settled) = &settled {
+            *settled = self.settle_worktree().await?;
+            if settled.is_some() {
                 // The close already finished in time; Git time must not turn a
                 // removed worktree into a refused delete.
                 close_deadline = None;
-                *preserved_worktree = settled.notice();
             }
             // Finalization legitimately advanced metadata revision. Capture the
             // latest canonical revision outside guards, preserving the original
@@ -498,7 +528,7 @@ impl CapturedOrganization {
                 // Physical closure is proved again under the execution grant.
                 runtime_active: false,
                 now: crate::workspace_runtime::iso_now(),
-                worktree_outcome: settled.map(|settled| settled.recorded()),
+                worktree_outcome: settled.as_ref().map(SettledWorktree::recorded),
             })?
         } else {
             self.owner.store.prepare_organization(
@@ -508,6 +538,8 @@ impl CapturedOrganization {
                 choice.into(),
             )?
         };
+        // Git removal cannot be undone, so a lost caller no longer cancels.
+        let committed_to_delete = settled.is_some();
         let cancellation = prepared.cancellation();
         let deadline = close_deadline.map_or(prepared.deadline(), |d| d.min(prepared.deadline()));
         let lane = prepared.lane()?;
@@ -516,13 +548,13 @@ impl CapturedOrganization {
             let _ = ready.send(());
         }
 
-        let lane = tokio::select! { biased; _=sent.closed()=>return Err(StoreError::Expired),
+        let lane = tokio::select! { biased; _=sent.closed(), if !committed_to_delete=>return Err(StoreError::Expired),
         lane=tokio::time::timeout_at(deadline.into(),lane.lock_owned())=>lane.map_err(|_|StoreError::Expired)? };
         let resources =
             RuntimeWriteResources::new(lane, Some(lease)).with_organization(reservation);
         let (ticket, ready) = prepared.enqueue(resources)?;
         let mut finished = Box::pin(ticket.finish());
-        let request = tokio::select! { biased; _=sent.closed()=>return Err(StoreError::Expired),
+        let request = tokio::select! { biased; _=sent.closed(), if !committed_to_delete=>return Err(StoreError::Expired),
         _=tokio::time::sleep_until(deadline.into())=>return Err(StoreError::Expired),
         completion=&mut finished=>return self.publish(completion?).await,
         ready=ready=>ready.map_err(|_|StoreError::Unavailable)? };
@@ -555,7 +587,7 @@ impl CapturedOrganization {
         // Race the same atomic state as grant. Once cancellation/expiry loses,
         // drain validation: dropping its pending successful grant would reject
         // work that is already admitted but not yet delivered to this task.
-        let mut observe_cancel = true;
+        let mut observe_cancel = !committed_to_delete;
         let mut observe_deadline = true;
         let grant = loop {
             tokio::select! { biased;
