@@ -148,3 +148,63 @@ test("ordinaryContinuationBlockReason blocks managed worktrees, bound worktrees,
     /worktree-bound/i,
   );
 });
+
+test("capped Codex draft keeps historical evidence through review and Electron validation", async () => {
+  const { normalizeContinuationLineage } = await import("../electron/sessionImages.ts");
+  const source = makeSession({
+    atUsageLimit: true, attention: "capped", label: "Delayed refresh",
+    summary: "Debouncing did not prevent an older reply replacing version 2.",
+    summaryObservedAt: "2026-12-22T10:00:00Z",
+    failedCommand: "node --test refresh.test.js",
+    failedTest: "expected version 2, got 1",
+    changedFiles: 2, nextAction: "Compare response versions before applying.",
+  });
+  const draft = buildOrdinaryContinuationDraft(source);
+  assert.match(draft.handoverText, /Summary observed: 2026-12-22T10:00:00Z/);
+  assert.match(draft.handoverText, /Changed files: 2/);
+  assert.match(draft.handoverText, /Historical command: node --test refresh.test.js/);
+  assert.match(draft.handoverText, /Historical failure: expected version 2, got 1/);
+  assert.match(draft.handoverText, /Debouncing did not prevent/);
+  const reviewed = draft.handoverText + "\nPreserve unrelated edits.";
+  const { lineageId, predecessorSessionId, continuationIndex } = draft;
+  const { continuationLineage } = normalizeContinuationLineage({
+    continuationLineage: {
+      lineageId, predecessorSessionId, continuationIndex,
+      handoverDigest: await computeHandoverDigest(reviewed),
+    },
+  });
+  assert.ok(continuationLineage);
+  assert.notEqual(continuationLineage.handoverDigest, await computeHandoverDigest(draft.handoverText));
+  assert.ok(frameUntrustedContinuationHandover(reviewed, continuationLineage).endsWith(reviewed));
+});
+
+test("capped drafts withhold arbitrary terminal text and distinguish missing observations", () => {
+  const { handoverText } = buildOrdinaryContinuationDraft(makeSession({
+    atUsageLimit: true, usageLimitInherited: true,
+    failedCommand: "node --test refresh.test.js\nTOKEN=private",
+    failedTest: "Authorization: Bearer secret",
+    summaryObservedAt: "2026-12-22T10:00:00." + "1".repeat(9000) + "Z",
+  }));
+  assert.doesNotMatch(handoverText, /private|secret|refresh.test.js|invalid/);
+  assert.match(handoverText, /Summary observed: unknown/);
+  assert.match(handoverText, /Historical command: withheld/);
+  assert.match(handoverText, /Historical failure: withheld/);
+});
+
+test("capped drafts reserve space for next action even with oversized multibyte metadata", () => {
+  const huge = "🧪".repeat(3000);
+  const { handoverText } = buildOrdinaryContinuationDraft(makeSession({
+    atUsageLimit: true, label: huge, branch: huge, cwd: huge, summary: huge,
+    blockerDescription: huge, nextAction: "Check versions",
+  }));
+  assert.ok(validateContinuationHandover(handoverText).valid);
+  assert.match(handoverText, /Next: Check versions/);
+  assert.doesNotMatch(handoverText, /�/);
+});
+
+test("ordinary sessions do not acquire sticky failure fields after recovery", () => {
+  const { handoverText } = buildOrdinaryContinuationDraft(makeSession({
+    atUsageLimit: false, failedCommand: "pnpm test", failedTest: "stale",
+  }));
+  assert.doesNotMatch(handoverText, /pnpm test|stale|Historical/);
+});
