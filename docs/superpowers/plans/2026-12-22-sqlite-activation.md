@@ -150,6 +150,9 @@ Implementation notes:
   once per open, in bounded pages. Step 9 must include that in the open budget.
 - Workspace GC needed no change: it already keeps every directory with cutover
   evidence.
+- An open is refused as a conflict while a recommendation handoff for that
+  workspace is being delivered, as the accepted reopen design requires. The HTTP
+  message still names another sidecar; step 6 should word it better.
 - Changed legacy files and worktrees kept by a resumed delete are only logged.
   Step 6 must show both in the desktop.
 - Legacy Taskmaster and workflow-observation calls stay refused in a SQL

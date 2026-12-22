@@ -264,6 +264,7 @@ impl SqlCleanupClaim {
         self,
         _proof: crate::session_application::sql_writes::RecommendationRecoveryAdmission,
         live_session_ids: &std::collections::HashSet<String>,
+        protected_recommendation_ids: &std::collections::HashSet<String>,
         recovered_at: String,
         missing: impl FnOnce(Vec<String>) -> Result<std::collections::HashSet<String>, StoreError>,
     ) -> Result<usize, StoreError> {
@@ -274,14 +275,21 @@ impl SqlCleanupClaim {
             if self.binding.0.records.is_none() {
                 return Ok(0);
             }
-            self.binding
-                .0
-                .store
-                .recover_after_restart(live_session_ids, recovered_at, missing)
+            self.binding.0.store.recover_after_restart(
+                live_session_ids,
+                protected_recommendation_ids,
+                recovered_at,
+                missing,
+            )
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
-            let _ = (live_session_ids, recovered_at, missing);
+            let _ = (
+                live_session_ids,
+                protected_recommendation_ids,
+                recovered_at,
+                missing,
+            );
             Err(unsupported())
         }
     }

@@ -17,6 +17,7 @@ use crate::workflow_observations::{FileClaim, SqlCandidate, WorkflowObservationS
 use std::collections::HashSet;
 
 const CANDIDATE_PAGE: usize = 256;
+const READ_ATTEMPTS: usize = 8;
 
 /// Minted only after the current-workspace checks in `recover_recommendations`.
 pub(crate) struct RecommendationRecoveryAdmission {
@@ -235,8 +236,10 @@ fn admit_files(
     root: &Path,
     lease: Arc<WorkspaceLease>,
 ) -> Result<(WorkflowObservationStore, RecommendationStore), StoreError> {
+    // The observation anchor refuses a root that is itself a link.
+    let root = &std::fs::canonicalize(root)?;
     std::fs::create_dir_all(root.join("workflow-observations"))?;
-    let recommendations = RecommendationStore::bind_cleanup_recovery(root.into(), lease.clone())
+    let recommendations = RecommendationStore::bind_cleanup_recovery(root.clone(), lease.clone())
         .and_then(|binding| binding.claim_sql_open())
         .map_err(opening_error)?;
     let mut observations = SqlCandidate::bind(root, &lease)?;
@@ -260,9 +263,27 @@ fn admit_files(
     Ok((observations.into_store(root)?, recommendations))
 }
 
+/// Multi-page reads refuse with `Conflict` when anything is written between two
+/// pages. Live sessions write often, so start such a read over a few times.
+async fn undisturbed<T, F: std::future::Future<Output = Result<T, StoreError>>>(
+    mut read: impl FnMut() -> F,
+) -> Result<T, StoreError> {
+    for _ in 1..READ_ATTEMPTS {
+        match read().await {
+            Err(StoreError::Conflict) => {}
+            settled => return settled,
+        }
+    }
+    read().await
+}
+
 /// Every session recorded as running. A failed read is an error, never "no
 /// sessions".
 async fn orphan_candidates(store: &SessionStore) -> Result<Vec<OrphanCandidate>, StoreError> {
+    undisturbed(|| scan_orphan_candidates(store)).await
+}
+
+async fn scan_orphan_candidates(store: &SessionStore) -> Result<Vec<OrphanCandidate>, StoreError> {
     let mut found = Vec::new();
     let mut add = |id, created_at, revision: String, status: &str| {
         if metadata::is_orphan_candidate(status) {
@@ -369,16 +390,19 @@ async fn recover_images(root: &Path, store: &Arc<SessionStore>) -> Result<(), Se
 }
 
 /// After adoption: end the sessions that died while the workspace was opening,
-/// finish interrupted deletions, then recover recommendations. A deletion journal and an ordinary one
-/// each block the other owner, so deletions get a second turn afterwards.
-/// Anything unfinished stays pending for the next open.
+/// finish interrupted deletions, then recover recommendations. A deletion
+/// journal and an ordinary one each block the other owner, so deletions get a
+/// second turn afterwards. Anything unfinished stays pending for the next open.
 async fn finish_startup(
     state: Arc<AppState>,
     store: Arc<SessionStore>,
     unsettled: Vec<OrphanCandidate>,
 ) {
-    end_orphans(&store, unsettled).await;
-    let writes = match SessionWrites::bind(state, store) {
+    if !unsettled.is_empty() {
+        end_orphans(&store, unsettled).await;
+        state.updates.sessions_changed();
+    }
+    let writes = match SessionWrites::bind(state.clone(), store) {
         Ok(writes) => writes,
         Err(error) => {
             tracing::warn!(%error, "workspace changed before startup cleanup");
@@ -403,6 +427,9 @@ async fn finish_startup(
         }
         Err(error) => tracing::warn!(%error, "recommendation recovery deferred"),
     }
+    // The open has already answered, so clients may hold the older rows.
+    state.updates.sessions_changed();
+    state.updates.recommendations_changed();
     // The deleted record was the only other place that named the kept worktree.
     for worktree in &deletions.preserved_worktrees {
         tracing::warn!(?worktree, "a deleted session's worktree was kept");
@@ -438,13 +465,12 @@ impl SessionWrites {
                 .bind(lease)
                 .and_then(|binding| binding.claim_sql_open())
                 .map_err(opening_error)?;
-            let (admission, live) = {
+            let (admission, live, in_flight) = {
                 let _projection = owner.state.projection_lock.lock().unwrap();
                 let workspace = owner.state.workspace.lock().unwrap();
                 let current = workspace.as_ref().is_some_and(|ws| {
                     owner.workspace.matches(ws)
                         && recommendations.same_owner(&ws.recommendation_store)
-                        && recommendation_deliveries_in_flight_for_workspace(&ws.path).is_empty()
                 });
                 if !current {
                     return Err(StoreError::Conflict);
@@ -452,10 +478,11 @@ impl SessionWrites {
                 (
                     RecommendationRecoveryAdmission { _private: () },
                     live_sessions(&owner.state),
+                    recommendation_deliveries_in_flight_for_workspace(&owner.workspace.path),
                 )
             };
             claim
-                .recover_after_restart(admission, &live, iso_now(), |ids| {
+                .recover_after_restart(admission, &live, &in_flight, iso_now(), |ids| {
                     // An id that could never name a session is missing, and must
                     // not fail the lookup for the others.
                     let (valid, malformed): (Vec<_>, Vec<_>) = ids
@@ -464,7 +491,9 @@ impl SessionWrites {
                     let mut missing = HashSet::from_iter(malformed);
                     for ids in valid.chunks(RETAINED_MEMBERSHIP_MAX_IDS) {
                         let found = handle
-                            .block_on(owner.store.retained_membership(ids.to_vec()))
+                            .block_on(undisturbed(|| {
+                                owner.store.retained_membership(ids.to_vec())
+                            }))
                             .map_err(|error| {
                                 RecommendationError::Io(std::io::Error::other(error))
                             })?;

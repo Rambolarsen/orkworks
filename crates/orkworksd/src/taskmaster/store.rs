@@ -1099,13 +1099,14 @@ impl RecommendationStore {
     fn recover_after_restart(
         &self,
         live_session_ids: &HashSet<String>,
+        protected_recommendation_ids: &HashSet<String>,
         recovered_at: String,
         missing: impl FnOnce(Vec<String>) -> Result<HashSet<String>, StoreError>,
     ) -> Result<usize, StoreError> {
         self.preflight_transactions()?;
         self.migrate_legacy_rollup_filenames()?;
         self.recover_transactions()?;
-        self.release_dead_executions(live_session_ids, &HashSet::new(), recovered_at)?;
+        self.release_dead_executions(live_session_ids, protected_recommendation_ids, recovered_at)?;
         let recommendations = self.read_all()?;
         validate_graph_records(&recommendations)?;
         let referenced = recommendations

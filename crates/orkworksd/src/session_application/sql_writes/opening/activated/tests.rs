@@ -220,7 +220,10 @@ async fn a_session_that_exits_while_its_workspace_opens_is_ended() {
     .unwrap()
     .unwrap();
     let unsettled = std::mem::take(&mut *unsettled.lock().unwrap());
+    let (_, before) = state.updates.status_and_enrichment_revisions();
     finish_startup(state.clone(), store.clone(), unsettled).await;
+    // Clients read their rows before this background pass ended the session.
+    assert_ne!(state.updates.status_and_enrichment_revisions().1, before);
 
     assert_eq!(status(&store, "exits").await.1, "dead");
     assert_eq!(status(&store, "stays").await.0, "running");
@@ -334,6 +337,43 @@ async fn reopening_replaces_a_store_that_has_stopped() {
     let store = current_store(&state);
     assert!(!Arc::ptr_eq(&stopped, &store));
     assert_eq!(status(&store, "done").await.0, "ended");
+}
+
+#[tokio::test]
+async fn a_read_disturbed_by_writes_is_started_over_but_not_forever() {
+    let attempts = &std::cell::Cell::new(0);
+    let disturbed = |until: usize| {
+        attempts.set(0);
+        undisturbed(move || {
+            attempts.set(attempts.get() + 1);
+            let settled = attempts.get() > until;
+            async move { settled.then_some(()).ok_or(StoreError::Conflict) }
+        })
+    };
+    assert!(disturbed(2).await.is_ok());
+    assert_eq!(attempts.get(), 3);
+    assert!(matches!(
+        disturbed(usize::MAX).await,
+        Err(StoreError::Conflict)
+    ));
+    assert_eq!(attempts.get(), READ_ATTEMPTS);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_metadata_directory_moved_behind_a_link_still_opens() {
+    let _serial = crate::runtime::peon_runtime::diagnostic_test_guard();
+    let home = tempfile::tempdir().unwrap();
+    let ws = activated(home.path(), &[("orphan", "running")]);
+    let elsewhere = tempfile::tempdir().unwrap();
+    let moved = elsewhere.path().join("metadata");
+    std::fs::rename(&ws.root, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &ws.root).unwrap();
+    let (_current, state) = app();
+
+    open(&state, home.path(), &ws.path).await.unwrap();
+
+    assert_eq!(status(&current_store(&state), "orphan").await.1, "dead");
 }
 
 #[tokio::test(flavor = "multi_thread")]
