@@ -74,8 +74,11 @@ function resolveInitialDraft(
   continuationSeed?: OrdinaryContinuationDraft | null,
   recommendationSeed?: RecommendationComposerSeed | null,
 ) {
-  if (continuationSeed?.harnessId && harnesses.some((harness) => harness.id === continuationSeed.harnessId && !harness.retired)) {
-    return { harnessId: continuationSeed.harnessId, model: continuationSeed.model };
+  if (continuationSeed) {
+    const source = harnesses.find(tool => tool.id === continuationSeed.harnessId && !tool.retired);
+    return source && source.id !== "generic-shell"
+      ? { harnessId: source.id, model: continuationSeed.model }
+      : { harnessId: "", model: "" };
   }
   if (
     recommendationSeed?.harnessId
@@ -134,7 +137,12 @@ function buildToolSelection(
     return { id, label: harnessLabel(name, provider?.effectiveState, provider?.runtime.resetHint), disabled: false };
   });
   if (pendingHarness) toolOptions.unshift({ id: pendingHarness.id, label: `${pendingHarness.name} (checking availability…)`, disabled: true });
-  if (toolOptions.length === 0) toolOptions.push({ id: "", label: continuation ? "No coding tool detected" : "Default shell", disabled: continuation });
+  if (continuation && !harnessId) {
+    const label = !detectionComplete ? "Checking coding tools…" : selectable.length ? "Choose a coding tool" : "No coding tool detected";
+    toolOptions.unshift({ id: "", label, disabled: true });
+  } else if (toolOptions.length === 0) {
+    toolOptions.push({ id: "", label: continuation ? "No coding tool detected" : "Default shell", disabled: continuation });
+  }
   if (reviewRecoveredSelection && !toolOptions.some((option) => option.id === harnessId)) {
     toolOptions.unshift({ id: harnessId, label: `${harnessId || "Previous default shell"} (unavailable)`, disabled: true });
   }
@@ -1048,8 +1056,7 @@ export default function NewSessionDialog({
   useEffect(() => {
     if (!detectionComplete || recoveredSelectionRef.current) return;
     if (continuationSeed && !selectable.some(tool => tool.id === draft.harnessId)) {
-      const fallback = selectable[0];
-      if (draft.harnessId || fallback) handleHarnessChange(fallback?.id ?? "");
+      if (draft.harnessId) handleHarnessChange("");
       return;
     }
     setDraft((current) => syncDraftAfterDetection(current, recoveredSelectionRef.current, selectable));

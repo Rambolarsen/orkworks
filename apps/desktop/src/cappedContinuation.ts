@@ -16,7 +16,7 @@ function live(session: CapacitySession) {
 // cannot establish that the tool has recovered.
 export function cappedContinuation(
   predecessorId: string, sessions: readonly CapacitySession[],
-  detected: readonly Tool[], providers: readonly Runtime[],
+  detected: readonly Tool[], providers: readonly Runtime[] | null,
 ) {
   const source = sessions.find(s => s.id === predecessorId);
   if (!source || !live(source) || !source.atUsageLimit || source.capacityCheckPending) return null;
@@ -35,12 +35,12 @@ export function cappedContinuation(
       }
     }
   }
-  for (const provider of providers) {
+  for (const provider of providers ?? []) {
     if (["capped", "disabled", "checking_capacity"].includes(provider.effectiveState)) {
       excluded.add(provider.harnessId ?? provider.id);
     }
   }
-  const candidates = detected.filter(tool => !tool.retired && !excluded.has(tool.id));
+  const candidates = providers === null ? [] : detected.filter(tool => !tool.retired && !excluded.has(tool.id));
   const preferredId = sourceId === "codex" ? "claude-code" : "codex";
   const alternative = candidates.find(tool => tool.id === preferredId) ?? candidates[0];
   return { alternative, candidates, detectedAt, inherited: source.usageLimitInherited, sourceId };

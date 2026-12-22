@@ -43,3 +43,12 @@ test("live caps, runtime caps, disabled tools, Shell and retired tools cannot be
   const unavailable = [codex, { ...other, retired: true }, { ...other, id: "generic-shell" }];
   assert.equal(cappedContinuation("source", [source], unavailable, [])?.alternative, undefined);
 });
+
+test("unresolved provider state cannot recommend a tool before the cap lookup finishes", () => {
+  const pending = cappedContinuation("source", [source], tools, null);
+  assert.equal(pending?.alternative, undefined);
+  const resolved = cappedContinuation("source", [source], tools, [
+    { id: "claude-code", effectiveState: "capped" },
+  ]);
+  assert.equal(resolved?.alternative?.id, "other");
+});

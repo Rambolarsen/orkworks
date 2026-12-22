@@ -25,7 +25,7 @@ function age(timestamp: string | undefined, now: Date) {
 export default function CappedContinuation({
   predecessorId, sessions, checkpointAt, selectable, selectedId, providerRuntime, detecting, busy, onSwitch,
 }: Props) {
-  const advice = cappedContinuation(predecessorId, sessions, selectable, providerRuntime?.providers ?? []);
+  const advice = cappedContinuation(predecessorId, sessions, selectable, providerRuntime?.providers ?? null);
   const now = useStableRelativeTimeNow(current => {
     if (!advice) return null;
     const cap = nextRelativeTimeRefreshMs(advice.detectedAt, current);
@@ -42,7 +42,8 @@ export default function CappedContinuation({
         {sourceName} · {inherited ? "Inherited cap" : "Cap detected"} · {age(detectedAt, now)} · {" "}
         {checkpointAt ? `Checkpoint: ${age(checkpointAt, now)}` : "No dated checkpoint. Review the handover."}
       </div>
-      {detecting && !alternative ? "Checking installed coding tools…" : !alternative
+      {!providerRuntime ? "Capacity unverified. Check tool usage or choose a coding tool manually."
+        : detecting && !alternative ? "Checking installed coding tools…" : !alternative
         ? "No alternative to suggest. Check tool usage or enable another coding tool in Settings."
         : <>
           {!selected && <Button size="sm" disabled={busy} onClick={() => onSwitch(alternative.id)}>

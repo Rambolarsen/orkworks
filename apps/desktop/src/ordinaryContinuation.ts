@@ -61,9 +61,7 @@ export function ordinaryContinuationBlockReason(session: SessionInfo): string | 
   return null;
 }
 
-export function buildOrdinaryContinuationDraft(
-  session: SessionInfo & { handoverCheckpoint?: { observedAt?: string } | null },
-): OrdinaryContinuationDraft {
+export function buildOrdinaryContinuationDraft(session: SessionInfo): OrdinaryContinuationDraft {
   const lineageId = session.continuationLineage?.lineageId ?? session.id;
   const continuationIndex = (session.continuationLineage?.continuationIndex ?? 0) + 1;
   const lines: string[] = [
@@ -81,7 +79,6 @@ export function buildOrdinaryContinuationDraft(
     lineageId,
     predecessorSessionId: session.id,
     predecessorLabel: session.label || session.id,
-    checkpointAt: session.handoverCheckpoint?.observedAt,
     continuationIndex,
     harnessId: session.harnessId ?? session.harness ?? "",
     model: session.modelId ?? session.model ?? "",

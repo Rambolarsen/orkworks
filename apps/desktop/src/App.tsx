@@ -629,11 +629,17 @@ function App() {
     requestShellCommand("new-session");
   }, [workspaceSessionController, requestShellCommand]);
 
-  const handleContinueInFreshSession = useCallback((session: SessionInfo) => {
+  const handleContinueInFreshSession = useCallback((session: SessionInfo & {
+    handoverCheckpoint?: { observedAt?: string } | null;
+  }) => {
     if (!workspaceSessionController.isAdmissionEnabled() || ordinaryContinuationBlockReason(session)) return;
     composerIntent.current += 1;
     setRecommendationSeed(null);
-    setContinuationSeed(buildOrdinaryContinuationDraft(session));
+    setProviderRuntime(null);
+    setContinuationSeed({
+      ...buildOrdinaryContinuationDraft(session),
+      checkpointAt: session.handoverCheckpoint?.observedAt,
+    });
     setNewSessionOpen(true);
     requestShellCommand("new-session");
   }, [workspaceSessionController, requestShellCommand]);
@@ -667,7 +673,7 @@ function App() {
       if (!cancelled) setProviderRuntime(runtime);
     }).catch(() => {});
     return () => { cancelled = true; };
-  }, [showNewSession, shellNavigation.workspaceGeneration]);
+  }, [showNewSession, shellNavigation.workspaceGeneration, continuationSeed]);
 
   const handleConfirmNewSession = useCallback(async (opts: CreateSessionOptions, attemptId?: number) => {
     if (!draftRecovery.isCurrent(creationScope) || (attemptId !== undefined && !draftRecovery.ownsAttempt(creationScope, attemptId))) return;
