@@ -104,6 +104,11 @@ pub(crate) enum MaintenanceRecoveryAssessment {
         marker: FormatActivationMarker,
         header_generation: i64,
     },
+    /// Only an interrupted transaction is unsettled; opening the activated workspace
+    /// under its lease rolls it back. Restoring a backup would lose committed changes.
+    RecoverableByOpening {
+        marker: FormatActivationMarker,
+    },
     DiscardableOwnedStaging {
         reason: String,
     },
@@ -866,17 +871,12 @@ fn inspect_activation_files(
     Ok((marker, entries))
 }
 
-/// Lets SQLite finish an interrupted transaction before the strict inspection.
-///
-/// A crash during a rollback-journal write leaves `v1.sqlite-journal` behind, which
-/// `inspect_workspace_storage_format` rejects because it never writes. This acts only
-/// under the caller's workspace lease, with no restore fence, a valid marker for this
-/// workspace, and no other unexpected file. It never decides whether the store may
-/// open: on any failure the evidence stays and the strict inspection still refuses it.
-pub(super) fn settle_interrupted_transaction(workspace_root: &Path, expected_workspace: &str) {
-    let Ok((_, entries)) = inspect_activation_files(workspace_root, expected_workspace) else {
-        return;
-    };
+/// Returns the marker when a leftover rollback journal is the only unsettled file.
+fn interrupted_transaction_marker(
+    workspace_root: &Path,
+    expected_workspace: &str,
+) -> Option<FormatActivationMarker> {
+    let (marker, entries) = inspect_activation_files(workspace_root, expected_workspace).ok()?;
     let only_journal_is_unsettled = entries.contains(DATABASE_JOURNAL_FILE)
         && entries.iter().all(|name| {
             [
@@ -886,7 +886,18 @@ pub(super) fn settle_interrupted_transaction(workspace_root: &Path, expected_wor
             ]
             .contains(&name.as_str())
         });
-    if !only_journal_is_unsettled {
+    only_journal_is_unsettled.then_some(marker)
+}
+
+/// Lets SQLite finish an interrupted transaction before the strict inspection.
+///
+/// A crash during a rollback-journal write leaves `v1.sqlite-journal` behind, which
+/// `inspect_workspace_storage_format` rejects because it never writes. This acts only
+/// under the caller's workspace lease, with no restore fence, a valid marker for this
+/// workspace, and no other unexpected file. It never decides whether the store may
+/// open: on any failure the evidence stays and the strict inspection still refuses it.
+pub(super) fn settle_interrupted_transaction(workspace_root: &Path, expected_workspace: &str) {
+    if interrupted_transaction_marker(workspace_root, expected_workspace).is_none() {
         return;
     }
     let store_dir = workspace_root.join(SESSION_STORE_DIR);
@@ -1238,6 +1249,10 @@ pub(crate) fn assess_maintenance_recovery(
             ..
         } => {}
         WorkspaceStorageInspection::BlockedNeedsMaintenance { reason, .. } => {
+            if let Some(marker) = interrupted_transaction_marker(workspace_root, expected_workspace)
+            {
+                return MaintenanceRecoveryAssessment::RecoverableByOpening { marker };
+            }
             return MaintenanceRecoveryAssessment::RequiresBackupRestore { reason };
         }
     }
@@ -1403,7 +1418,8 @@ pub(crate) fn discard_owned_staging(
         MaintenanceRecoveryAssessment::NoRecoveryNeededLegacy => return Ok(()),
         MaintenanceRecoveryAssessment::DiscardableOwnedStaging { .. }
         | MaintenanceRecoveryAssessment::ImportOnlyRecoverable { .. } => {}
-        MaintenanceRecoveryAssessment::NoRecoveryNeededFormat2 { .. } => {
+        MaintenanceRecoveryAssessment::NoRecoveryNeededFormat2 { .. }
+        | MaintenanceRecoveryAssessment::RecoverableByOpening { .. } => {
             return Err(ActivationError::NotLegacyClean(
                 "refusing to discard an already-activated format-2 workspace".into(),
             ));

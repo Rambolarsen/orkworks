@@ -313,7 +313,7 @@ mod tests {
     use crate::session_location::WorktreeBinding;
     use crate::session_store::activation::{
         assess_maintenance_recovery, complete_interrupted_activation,
-        detect_unexpected_legacy_writes, publish_staged_activation,
+        detect_unexpected_legacy_writes, discard_owned_staging, publish_staged_activation,
         publish_staged_activation_with_faults, ActivationError, MaintenanceBlockKind,
         MaintenanceRecoveryAssessment, PublishBoundary,
     };
@@ -2028,6 +2028,11 @@ mod tests {
 
         // A restore fence or a foreign marker leaves the evidence untouched.
         crash(&hot_journal, &torn);
+        assert!(matches!(
+            assess_maintenance_recovery(dir.path(), WORKSPACE),
+            MaintenanceRecoveryAssessment::RecoverableByOpening { .. }
+        ));
+        assert!(discard_owned_staging(&lease, dir.path(), WORKSPACE).is_err());
         let fence = dir.path().join(RESTORE_FENCE_FILE);
         std::fs::write(&fence, b"{\"fenceVersion\":1}").unwrap();
         assert!(matches!(open().await, Err(StoreError::Unavailable)));
@@ -2043,6 +2048,10 @@ mod tests {
         let stray = dir.path().join(SESSION_STORE_DIR).join("staging.sqlite");
         std::fs::write(&stray, b"stray").unwrap();
         assert!(matches!(open().await, Err(StoreError::Unavailable)));
+        assert!(matches!(
+            assess_maintenance_recovery(dir.path(), WORKSPACE),
+            MaintenanceRecoveryAssessment::RequiresBackupRestore { .. }
+        ));
         std::fs::remove_file(&stray).unwrap();
         assert_eq!(std::fs::read(&journal_path).unwrap(), hot_journal);
         assert_eq!(std::fs::read(&db_path).unwrap(), torn);

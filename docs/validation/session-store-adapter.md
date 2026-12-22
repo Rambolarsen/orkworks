@@ -1964,6 +1964,7 @@ This is file-state evidence, not a power-loss or filesystem qualification.
 images, `0x08` settings, `0x10` recommendations and `0x20` worktree settlement.
 Manual Delete completes only with all six. The captured SQL Delete refuses a
 managed worktree not yet recorded as removed; it does not set `0x20` itself.
+Carrying a preserved-directory outcome through that path remains open work.
 A backup accepts a job with every file stage recorded. `retention` candidates skip
 favorites and unsettled worktrees and restart their age at a later restore.
 Production remains JSON.
