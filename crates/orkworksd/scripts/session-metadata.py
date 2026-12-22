@@ -169,7 +169,7 @@ def worktree_instructions():
     return {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": context}}
 
 
-def read_patch():
+def read_input():
     raw = sys.stdin.buffer.read(MAX_BODY + 1)
     if len(raw) > MAX_BODY:
         raise ProducerError("metadata patch exceeds the size limit")
@@ -177,6 +177,42 @@ def read_patch():
         envelope = json.loads(raw, object_pairs_hook=unique_object)
     except (ValueError, UnicodeError):
         raise ProducerError("invalid metadata patch JSON") from None
+    return envelope
+
+
+CHECKPOINT_FIELDS = {
+    "progress": "Progress", "decision": "Decision", "failed": "Tried/failed",
+    "verification": "Verification", "next": "Next",
+}
+SENSITIVE = re.compile(
+    r"authorization:|bearer\s+|-----BEGIN|(?:token|password|secret|api[_-]?key)\s*[:= ]"
+    r"|(?:gh[pousr]_|github_pat_|sk-)[a-z0-9_-]{8,}|://[^/\s]+@",
+    re.IGNORECASE,
+)
+
+
+def read_checkpoint(client):
+    note = read_input()
+    if (not isinstance(note, dict) or set(note) != {"sessionId", "metadataRevision", *CHECKPOINT_FIELDS}
+            or note["sessionId"] != client.session_id or not valid_revision(note["metadataRevision"])):
+        raise ProducerError("checkpoint requires the current session, revision and all five fields")
+    parts = []
+    for key, label in CHECKPOINT_FIELDS.items():
+        value = note[key]
+        if (not isinstance(value, str) or not value.strip() or not value.isprintable()
+                or client.token in value or SENSITIVE.search(value)):
+            raise ProducerError("review checkpoint text for missing fields, controls or credentials")
+        parts.append(f"{label}: {value.strip()}")
+    summary = " | ".join(parts)
+    if len(summary.encode("utf-8")) > 2048:
+        raise ProducerError("checkpoint exceeds the 2048-byte summary budget")
+    # The existing agent summary owns provenance, retention and revision arbitration.
+    # A partial workFields snapshot would clear unrelated fields.
+    return {"metadataRevision": note["metadataRevision"], "patch": {"agentMetadata": {"summary": summary}}}
+
+
+def read_patch():
+    envelope = read_input()
     if not isinstance(envelope, dict) or set(envelope) != {"metadataRevision", "patch"} or not valid_revision(envelope["metadataRevision"]) or not isinstance(envelope["patch"], dict):
         raise ProducerError("metadata patch requires an explicit revision and patch object")
     return envelope
@@ -204,6 +240,12 @@ def instructions():
         "detectedQuestion, suggestedOptions tuple) and/or agentMetadata (summary, planPath, "
         "or a complete workFields snapshot: task, nextAction, workPhase, blockerDescription, "
         "failedCommand, failedTest). Use null explicitly to clear a nullable field. "
+        "At a meaningful test or commit boundary, if asked to save a handover checkpoint, "
+        "use `" + helper + " checkpoint` after bootstrap and get. This replaces the agent summary. "
+        "Send JSON on stdin with sessionId (the returned id), metadataRevision and five short "
+        "single-line strings: progress, decision, failed, verification, next. Use none or unknown "
+        "where needed. Include relevant commit or issue references. Review for secrets first. "
+        "Never include transcripts, diffs or credentials. Keep the formatted note within 2048 UTF-8 bytes. "
         "Reporting credentials are inherited environment capabilities: never print, log, "
         "persist, or put them in tool arguments. This protocol does not authorize "
         "native attention clearing or changes to other sessions."
@@ -218,8 +260,8 @@ def main():
         http_proxy = arguments[-1]
         arguments = arguments[:-2]
     worktree = len(arguments) == 2 and arguments[0] == "worktree"
-    if not (worktree or (len(arguments) == 1 and arguments[0] in ("bootstrap", "get", "patch", "instructions", "worktree-instructions"))):
-        raise ProducerError("usage: session-metadata.py bootstrap|get|patch [--http-proxy URL] | worktree ABSOLUTE_PATH|--clear [--http-proxy URL] | instructions | worktree-instructions")
+    if not (worktree or (len(arguments) == 1 and arguments[0] in ("bootstrap", "get", "patch", "checkpoint", "instructions", "worktree-instructions"))):
+        raise ProducerError("usage: session-metadata.py bootstrap|get|patch|checkpoint [--http-proxy URL] | worktree ABSOLUTE_PATH|--clear [--http-proxy URL] | instructions | worktree-instructions")
     if arguments[0] in ("instructions", "worktree-instructions") and http_proxy is not None:
         raise ProducerError("instructions do not accept a proxy")
     if worktree:
@@ -250,16 +292,20 @@ def main():
     else:
         envelope = read_patch() if command == "patch" else None
         client = Client(http_proxy)
+        if command == "checkpoint":
+            envelope = read_checkpoint(client)
         if command == "get":
             result = client.read()
         else:
             result = client.bootstrap()
-            if command == "patch":
+            if command in ("patch", "checkpoint"):
                 # Preserve the caller's revision; a newer bootstrap revision
                 # must not silently turn a stale intent into an accepted write.
                 result = client.request("PATCH", envelope)
                 if result.get("id") != client.session_id:
                     raise ProducerError("metadata API returned a different session")
+                if command == "checkpoint":
+                    result = {"metadataRevision": result["metadataRevision"]}
     if result is not None:
         print(json.dumps(result, separators=(",", ":")))
 
