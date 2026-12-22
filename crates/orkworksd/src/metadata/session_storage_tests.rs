@@ -467,7 +467,9 @@ fn workspace_owners_fail_closed_instead_of_seeing_no_sessions() {
         let mut guard = state.workspace.lock().unwrap();
         let ws = guard.as_mut().unwrap();
         let root = ws.metadata.root_path();
-        populated(&root);
+        // Only readable records, so nothing but the refusal can fail a listing.
+        let (legacy, _) = populated(&root);
+        std::fs::remove_file(legacy.sessions_dir().join("corrupt.json")).unwrap();
         std::fs::write(root.join("events/stored.ndjson"), "{}\n").unwrap();
         ws.metadata = MetadataStore::with_storage(&root, SessionStorage::ActivatedSql);
         root
@@ -476,14 +478,22 @@ fn workspace_owners_fail_closed_instead_of_seeing_no_sessions() {
 
     let listing =
         crate::session_projection::SessionProjection::new(state.clone()).stream_projection(false);
-    assert!(listing.is_err(), "a refused listing must not be empty");
+    assert!(
+        matches!(
+            listing,
+            Err(crate::session_projection::ProjectionError::Io(error)) if is_refusal(&error)
+        ),
+        "the listing must report the refusal"
+    );
     {
         let guard = state.workspace.lock().unwrap();
-        let error =
-            crate::runtime::retention::delete_session_evidence(guard.as_ref().unwrap(), ID, |_| {
-                panic!("recommendation cleanup must not start")
-            })
-            .unwrap_err();
+        let ws = guard.as_ref().unwrap();
+        assert!(ws.metadata.must_preserve_attention(ID));
+        assert!(!MetadataStore::new(&root).must_preserve_attention(ID));
+        let error = crate::runtime::retention::delete_session_evidence(ws, ID, |_| {
+            panic!("recommendation cleanup must not start")
+        })
+        .unwrap_err();
         assert!(!error.record_removed);
     }
 

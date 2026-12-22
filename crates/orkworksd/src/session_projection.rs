@@ -310,6 +310,7 @@ pub(crate) struct SessionProjection {
 #[derive(Clone)]
 struct WorkspaceSnapshot {
     metadata_root: PathBuf,
+    storage: metadata::session_storage::SessionStorage,
     workspace_path: PathBuf,
 }
 
@@ -1086,15 +1087,16 @@ impl SessionProjection {
             let metadata_root = ws.metadata.root_path();
             WorkspaceSnapshot {
                 metadata_root,
+                storage: ws.metadata.session_storage(),
                 workspace_path: ws.path.clone(),
             }
         });
 
         // State locks are released before constructing the reader or reading
         // metadata from disk.
-        let metadata = workspace
-            .as_ref()
-            .map(|snapshot| metadata::MetadataStore::new(&snapshot.metadata_root));
+        let metadata = workspace.as_ref().map(|snapshot| {
+            metadata::MetadataStore::with_storage(&snapshot.metadata_root, snapshot.storage)
+        });
         let metadata_map = read_live_metadata_map(metadata.as_ref(), &live_sessions)?;
         let remembered_sessions = metadata
             .as_ref()
@@ -1533,9 +1535,12 @@ impl SessionProjection {
             let workspace = self.state.workspace.lock().unwrap();
             (
                 workspace.as_ref().map(CapacityWorkspace::capture),
-                workspace
-                    .as_ref()
-                    .map(|w| metadata::MetadataStore::new(&w.metadata.root_path())),
+                workspace.as_ref().map(|w| {
+                    metadata::MetadataStore::with_storage(
+                        &w.metadata.root_path(),
+                        w.metadata.session_storage(),
+                    )
+                }),
             )
         };
         let mut inputs: Vec<_> = self

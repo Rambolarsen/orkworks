@@ -2872,8 +2872,7 @@ impl SessionApplication {
             .lock()
             .unwrap()
             .as_ref()
-            .and_then(|workspace| workspace.metadata.read_session(id))
-            .is_some_and(|metadata| metadata.attention_source() == "user");
+            .is_some_and(|workspace| workspace.metadata.must_preserve_attention(id));
         if let Some(handle) = self
             .state
             .sessions
@@ -3166,10 +3165,7 @@ impl SessionApplication {
     ) -> bool {
         let authority = crate::runtime::prompt_authority::registry();
         let active = authority.is_active(session_id);
-        let preserve_user_tuple = workspace
-            .metadata
-            .read_session(session_id)
-            .is_some_and(|metadata| metadata.attention_source() == "user");
+        let preserve_user_tuple = workspace.metadata.must_preserve_attention(session_id);
         authority.revoke(session_id, generation);
         if !active || preserve_user_tuple {
             return false;

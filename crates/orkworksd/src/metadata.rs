@@ -1382,8 +1382,9 @@ impl TerminalOutputHandle {
 }
 
 impl MetadataStore {
-    /// Legacy JSON store. Workspace open selects its storage explicitly through
-    /// `with_storage`.
+    /// Fixture access only. Production code must pass on the selection made at
+    /// workspace open, including when it builds a second store for one root.
+    #[cfg(test)]
     pub fn new(root: &Path) -> Self {
         Self::with_storage(root, SessionStorage::LegacyJson)
     }
@@ -1993,6 +1994,15 @@ impl MetadataStore {
 
     pub fn read_session(&self, id: &str) -> Option<SessionMetadata> {
         self.session_reader.read(id)
+    }
+
+    /// Whether live attention must be left alone: the user owns it, or the
+    /// refused record cannot show who does.
+    pub(crate) fn must_preserve_attention(&self, id: &str) -> bool {
+        match self.session_reader.try_read(id) {
+            Ok(record) => record.is_some_and(|meta| meta.attention_source() == "user"),
+            Err(_) => true,
+        }
     }
 
     pub fn append_event(&self, id: &str, event: &Event) {
