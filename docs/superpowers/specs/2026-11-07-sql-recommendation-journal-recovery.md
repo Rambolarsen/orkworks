@@ -96,10 +96,9 @@ Only `committed` changes. Do not add optional SQL fields to legacy v1/v2 structs
 No independent job nonce or schema bump is selected: the current durable job key
 is `(session ID, creation)` within one database epoch/workspace. Its lifetime
 ends only after all required cleanup, including journal removal. A future finalizer
-must refuse completion while any pending journal exists. Current
-`deletion_progress(..., complete=true)` does not enforce that filesystem gate;
-its safe application finalizer is a required pre-activation deliverable outside
-this recovery task. Bypassing that gate or
+must refuse completion while any pending journal exists. That finalizer is
+`CapturedDeletion::complete`, delivered separately; the SQL statement alone does
+not check this filesystem gate. Bypassing that gate or
 reintroducing an old journal after job completion supplies no recovery authority.
 If implementation exposes a supported same-key job lifetime that can overlap a
 retained journal, stop and revise this identity contract before proceeding.

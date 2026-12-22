@@ -81,19 +81,14 @@ enum Command {
         created_at: String,
         runtime_active: bool,
     },
-    BeginDelete {
-        id: String,
-        created: String,
-        revision: String,
-        organization_revision: String,
-    },
+    BeginDelete(super::ManualDeleteRequest),
     RecordWorkflowCleanup(SqlDeletionIdentity),
     DeletionProgress {
         id: String,
         created: String,
         progress: u8,
-        complete: bool,
     },
+    CompleteDelete(SqlDeletionIdentity),
     #[cfg(test)]
     #[serde(skip)]
     Pause(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>),
@@ -321,13 +316,8 @@ impl Command {
                 &created_at,
                 runtime_active,
             )?)),
-            Self::BeginDelete {
-                id,
-                created,
-                revision,
-                organization_revision,
-            } => {
-                db.begin_delete(&id, &created, &revision, &organization_revision)?;
+            Self::BeginDelete(request) => {
+                db.begin_delete(request)?;
                 Ok(Reply::Unit)
             }
             Self::RecordWorkflowCleanup(original) => Ok(Reply::WorkflowProgress(
@@ -337,9 +327,12 @@ impl Command {
                 id,
                 created,
                 progress,
-                complete,
             } => {
-                db.deletion_progress(&id, &created, progress, complete)?;
+                db.deletion_progress(&id, &created, progress)?;
+                Ok(Reply::Unit)
+            }
+            Self::CompleteDelete(original) => {
+                db.complete_delete(&original)?;
                 Ok(Reply::Unit)
             }
             #[cfg(test)]
@@ -1394,29 +1387,24 @@ impl SessionStore {
     }
     pub(crate) fn prepare_delete(
         &self,
-        id: String,
-        created: String,
-        revision: String,
-        organization_revision: String,
+        request: super::ManualDeleteRequest,
     ) -> Result<PreparedOrganization> {
+        let id = request.id.clone();
         if id.is_empty()
             || id.len() > 256
-            || created.is_empty()
-            || created.len() > 256
+            || request.created_at.is_empty()
+            || request.created_at.len() > 256
             || !id
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
         {
             return Err(StoreError::Invalid("invalid creation identity".into()));
         }
-        let prepared = self.prepare(Command::BeginDelete {
-            id: id.clone(),
-            created,
-            revision,
-            organization_revision,
-        })?;
+        let prepared = self.prepare(Command::BeginDelete(request))?;
         Ok(PreparedOrganization { prepared, id })
     }
+    /// Fixture admission for a session without a managed worktree.
+    #[cfg(test)]
     pub(crate) async fn begin_delete(
         &self,
         id: String,
@@ -1424,15 +1412,9 @@ impl SessionStore {
         revision: String,
         organization_revision: String,
     ) -> Result<()> {
-        match self
-            .request(Command::BeginDelete {
-                id,
-                created,
-                revision,
-                organization_revision,
-            })
-            .await?
-        {
+        let request =
+            super::testing_delete_request(&id, &created, &revision, &organization_revision);
+        match self.request(Command::BeginDelete(request)).await? {
             Reply::Unit => Ok(()),
             _ => Err(StoreError::Unavailable),
         }
@@ -1607,17 +1589,36 @@ impl SessionStore {
         id: String,
         created: String,
         progress: u8,
-        complete: bool,
     ) -> Result<()> {
         match self
             .request(Command::DeletionProgress {
                 id,
                 created,
                 progress,
-                complete,
             })
             .await?
         {
+            Reply::Unit => Ok(()),
+            _ => Err(StoreError::Unavailable),
+        }
+    }
+    /// Record every stage and complete, for tests about the job's lifetime.
+    #[cfg(test)]
+    pub(crate) async fn testing_finish_deletion(&self, id: String, created: String) -> Result<()> {
+        let all = super::DELETE_PROGRESS_ALL_REQUIRED;
+        self.deletion_progress(id.clone(), created.clone(), all)
+            .await?;
+        let record = self.deletion_record(id, created).await?;
+        self.complete_delete(record.ok_or(StoreError::Missing)?.identity)
+            .await
+    }
+    /// SQL half of final completion. Callers hold the session's cleanup owners.
+    pub(crate) async fn complete_delete(&self, original: SqlDeletionIdentity) -> Result<()> {
+        let opening = self.shared.opening.get().ok_or(StoreError::Unavailable)?;
+        if !original.matches_scope(&opening.epoch, &self.workspace) {
+            return Err(StoreError::Conflict);
+        }
+        match self.request(Command::CompleteDelete(original)).await? {
             Reply::Unit => Ok(()),
             _ => Err(StoreError::Unavailable),
         }
@@ -1687,7 +1688,7 @@ fn execute_command(_shared: &Shared, command: Command, db: &mut Database) -> Res
         }
         let gate = {
             let mut gate = _shared.after_claim.lock().unwrap();
-            if matches!(&command, Command::Internal { id, .. } | Command::Organization { id, .. } | Command::BeginDelete { id, .. } if gate.as_ref().is_some_and(|(expected, ..)| expected == id))
+            if matches!(&command, Command::Internal { id, .. } | Command::Organization { id, .. } | Command::BeginDelete(super::ManualDeleteRequest { id, .. }) if gate.as_ref().is_some_and(|(expected, ..)| expected == id))
             {
                 gate.take()
             } else {
@@ -1736,7 +1737,7 @@ pub(crate) mod testing {
                     .map(|job| match &job.command {
                         Command::Internal { id, .. } => format!("Internal({id})"),
                         Command::Organization { id, .. } => format!("Organization({id})"),
-                        Command::BeginDelete { id, .. } => format!("BeginDelete({id})"),
+                        Command::BeginDelete(request) => format!("BeginDelete({})", request.id),
                         _ => "Other".into(),
                     })
                     .collect();
@@ -1782,7 +1783,7 @@ pub(crate) mod testing {
         if tokio::time::timeout(Duration::from_secs(1), async {
             loop {
                 let queued = store.shared.queue.lock().unwrap().mutations.iter().any(
-                    |job| matches!(&job.command,Command::Organization{id:queued,..} | Command::BeginDelete{id:queued,..} if queued==id),
+                    |job| matches!(&job.command,Command::Organization{id:queued,..} | Command::BeginDelete(crate::session_store::ManualDeleteRequest{id:queued,..}) if queued==id),
                 );
                 if queued {
                     return;

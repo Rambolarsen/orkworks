@@ -138,7 +138,7 @@ async fn sql_recommendation_cleanup_removes_full_graph_and_reopens_progress_with
     let legacy = std::fs::read(root(&state).join(format!("sessions/{ID}.json"))).unwrap();
     let keep = std::fs::read(root(&state).join("recommendations/keep.json")).unwrap();
     store
-        .deletion_progress(ID.into(), CREATED.into(), 15, false)
+        .deletion_progress(ID.into(), CREATED.into(), 47)
         .await
         .unwrap();
     let receipt = writes
@@ -149,7 +149,7 @@ async fn sql_recommendation_cleanup_removes_full_graph_and_reopens_progress_with
         .await
         .unwrap();
     assert!(receipt.files.is_ok(), "{:?}", receipt.files);
-    assert!(matches!(receipt.progress, Some(Ok(31))));
+    assert!(matches!(receipt.progress, Some(Ok(63))));
     assert!(!receipt.detached);
     assert_eq!(remaining_ids(&state), vec!["keep"]);
     assert_eq!(
@@ -166,7 +166,7 @@ async fn sql_recommendation_cleanup_removes_full_graph_and_reopens_progress_with
     let (path, key) = (path.to_owned(), key.to_owned());
     store.close().await.unwrap();
     let reopened = Arc::new(SessionStore::open(path, key).await.unwrap());
-    assert_eq!(progress(&reopened).await, 31);
+    assert_eq!(progress(&reopened).await, 63);
     let writes = SessionWrites::bind(state, reopened.clone()).unwrap();
     let receipt = writes
         .capture_deletion(ID.into(), CREATED.into())
@@ -176,7 +176,7 @@ async fn sql_recommendation_cleanup_removes_full_graph_and_reopens_progress_with
         .await
         .unwrap();
     assert!(receipt.files.is_ok());
-    assert!(matches!(receipt.progress, Some(Ok(31))));
+    assert!(matches!(receipt.progress, Some(Ok(63))));
     assert_eq!(
         reopened
             .pending_deletions(None, 100)
@@ -214,7 +214,7 @@ async fn sql_recommendation_cleanup_holds_graph_owner_through_sql_failure_and_re
     assert!(receipt.files.is_ok());
     assert!(matches!(receipt.progress, Some(Err(StoreError::Busy))));
     blocker.execute_batch("ROLLBACK").unwrap();
-    assert_eq!(progress(&store).await, 0);
+    assert_eq!(progress(&store).await, 32);
     assert_eq!(remaining_ids(&state), vec!["b", "keep"]);
     let receipt = writes
         .capture_deletion(ID.into(), CREATED.into())
@@ -223,7 +223,7 @@ async fn sql_recommendation_cleanup_holds_graph_owner_through_sql_failure_and_re
         .remove_recommendations()
         .await
         .unwrap();
-    assert!(matches!(receipt.progress, Some(Ok(16))));
+    assert!(matches!(receipt.progress, Some(Ok(48))));
     assert_eq!(
         store.pending_deletions(None, 100).await.unwrap().jobs.len(),
         1
@@ -273,7 +273,7 @@ async fn sql_recommendation_cleanup_never_recovers_another_jobs_pending_journal(
         .unwrap();
     assert!(receipt.files.is_err());
     assert!(receipt.progress.is_none());
-    assert_eq!(progress(&store).await, 0);
+    assert_eq!(progress(&store).await, 32);
     assert_eq!(
         ["a", "b", "keep"].map(|id| std::fs::read(
             root(&state).join(format!("recommendations/{id}.json"))
@@ -306,7 +306,7 @@ async fn sql_recommendation_cleanup_busy_owner_preserves_files_and_other_progres
         .inspect()
         .unwrap();
     store
-        .deletion_progress(ID.into(), CREATED.into(), 3, false)
+        .deletion_progress(ID.into(), CREATED.into(), 35)
         .await
         .unwrap();
     let view = writes
@@ -319,7 +319,7 @@ async fn sql_recommendation_cleanup_busy_owner_preserves_files_and_other_progres
         std::io::ErrorKind::WouldBlock
     );
     assert!(receipt.progress.is_none());
-    assert_eq!(progress(&store).await, 3);
+    assert_eq!(progress(&store).await, 35);
     assert!(root(&state).join("recommendations/a.json").exists());
     drop(inventory);
     let receipt = writes
@@ -330,7 +330,7 @@ async fn sql_recommendation_cleanup_busy_owner_preserves_files_and_other_progres
         .await
         .unwrap();
     assert!(receipt.files.is_ok());
-    assert!(matches!(receipt.progress, Some(Ok(19))));
+    assert!(matches!(receipt.progress, Some(Ok(51))));
     store.close().await.unwrap();
 }
 #[tokio::test]
@@ -388,7 +388,7 @@ async fn sql_recommendation_cleanup_rejects_changed_store_and_physical_directory
                 original
             );
         }
-        assert_eq!(progress(&store).await, 0);
+        assert_eq!(progress(&store).await, 32);
         store.close().await.unwrap();
     }
 }
@@ -422,7 +422,7 @@ async fn sql_recommendation_cleanup_binding_error_isolated_from_other_stages() {
         .await
         .unwrap();
     assert!(receipt.files.is_ok());
-    assert!(matches!(receipt.progress, Some(Ok(1))));
+    assert!(matches!(receipt.progress, Some(Ok(33))));
     assert_eq!(
         std::fs::read(foreign.join("a.json")).unwrap(),
         foreign_bytes
@@ -447,7 +447,7 @@ async fn sql_recommendation_cleanup_rejects_reused_sql_creation_before_file_effe
         .document;
     replacement["createdAt"] = serde_json::json!("2026-06-01T00:00:00Z");
     store
-        .deletion_progress(ID.into(), CREATED.into(), 0, true)
+        .testing_finish_deletion(ID.into(), CREATED.into())
         .await
         .unwrap();
     store.create(replacement).await.unwrap();
@@ -505,7 +505,7 @@ async fn sql_recommendation_cleanup_admitted_caller_loss_retains_original_lease_
     })
     .await
     .unwrap();
-    assert_eq!(progress(&store).await, 16);
+    assert_eq!(progress(&store).await, 48);
     assert_eq!(remaining_ids(&state), vec!["b", "keep"]);
     assert_eq!(
         store.pending_deletions(None, 100).await.unwrap().jobs.len(),
@@ -559,7 +559,7 @@ async fn sql_recommendation_cleanup_stall_keeps_guards_and_acknowledged_input_fr
     assert_eq!(delivered.unwrap(), Ok(()));
     assert!(matches!(
         action.await.unwrap().unwrap().progress,
-        Some(Ok(16))
+        Some(Ok(48))
     ));
     store.close().await.unwrap();
 }
@@ -587,7 +587,7 @@ fn sql_recommendation_cleanup_completes_with_one_blocking_worker() {
         receipt
     });
     runtime.shutdown_timeout(std::time::Duration::from_secs(2));
-    assert!(result.is_ok_and(|r| r.is_ok_and(|receipt| matches!(receipt.progress, Some(Ok(16))))));
+    assert!(result.is_ok_and(|r| r.is_ok_and(|receipt| matches!(receipt.progress, Some(Ok(48))))));
 }
 
 mod recovery;

@@ -60,7 +60,7 @@ async fn captured_sql_recovers_its_committed_journal_and_preserves_prior_progres
     let (_dir, state, store, writes) = deleted().await;
     seed(&state);
     store
-        .deletion_progress(ID.into(), CREATED.into(), 5, false)
+        .deletion_progress(ID.into(), CREATED.into(), 37)
         .await
         .unwrap();
     let tx = journal(&state, &store, true).await;
@@ -81,7 +81,7 @@ async fn captured_sql_recovers_its_committed_journal_and_preserves_prior_progres
         .await
         .unwrap();
     assert!(receipt.files.is_ok(), "{:?}", receipt.files);
-    assert!(matches!(receipt.progress, Some(Ok(21))));
+    assert!(matches!(receipt.progress, Some(Ok(53))));
     assert!(!receipt.detached);
     assert!(!tx.exists());
     assert!(!root(&state).join("recommendations/late.json").exists());
@@ -106,7 +106,7 @@ async fn captured_sql_recovers_its_committed_journal_and_preserves_prior_progres
             .unwrap()
             .job
             .progress,
-        21
+        53
     );
     reopened.close().await.unwrap();
 }
@@ -135,7 +135,7 @@ async fn captured_sql_rejects_epoch_change_even_without_a_pending_journal() {
         std::fs::read(root(&state).join("recommendations/a.json")).unwrap(),
         original
     );
-    assert_eq!(progress(&store).await, 0);
+    assert_eq!(progress(&store).await, 32);
     store.close().await.unwrap();
 }
 
@@ -161,7 +161,7 @@ async fn captured_sql_recovers_uncommitted_states_before_a_fresh_removal_pass() 
             .await
             .unwrap();
         assert!(receipt.files.is_ok(), "{phase}: {:?}", receipt.files);
-        assert!(matches!(receipt.progress, Some(Ok(16))));
+        assert!(matches!(receipt.progress, Some(Ok(48))));
         assert!(!tx.exists());
         assert!(!root(&state).join("recommendations/a.json").exists());
         assert!(root(&state).join("recommendations/b.json").exists());
@@ -214,7 +214,7 @@ async fn captured_sql_foreign_or_corrupt_journals_keep_all_evidence_and_progress
             matches!(files.list(), Err(RecommendationError::SqlAuthorityRequired)),
             "admitted {field} failure must keep revocation"
         );
-        assert_eq!(progress(&store).await, 0);
+        assert_eq!(progress(&store).await, 32);
         assert_eq!(
             snapshot(&root(&state).join("recommendations")),
             before,

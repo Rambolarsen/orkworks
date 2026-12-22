@@ -114,6 +114,30 @@ impl Database {
         Ok(status)
     }
 
+    /// Remove an exact fully settled job with its tombstone. The caller owns the
+    /// external gates; a missing stage bit or a changed scope refuses here.
+    pub(super) fn complete_delete(&mut self, original: &SqlDeletionIdentity) -> Result<()> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (epoch, stored): (String, String) = tx.query_row(
+            "SELECT epoch,workspace FROM store_header WHERE singleton=1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        if stored != self.workspace || !original.matches_scope(&epoch, &stored) {
+            return Err(StoreError::Conflict);
+        }
+        org_parity_protection::complete_manual_delete_in(
+            &tx,
+            original.session_id(),
+            original.created_at(),
+        )?;
+        tx.commit()?;
+        self.record_committed_write();
+        Ok(())
+    }
+
     /// Mark only Workflow completion, against the original scope and exact job.
     /// Read-modify-write preserves any same-job stage bits advanced meanwhile.
     pub(super) fn record_workflow_cleanup(&mut self, original: &SqlDeletionIdentity) -> Result<u8> {
@@ -301,7 +325,8 @@ mod tests {
 
     fn tombstone(db: &mut Database, id: &str) {
         db.insert(closed_document(id)).unwrap();
-        db.begin_delete(id, CREATED, "0", "0").unwrap();
+        db.begin_delete(testing_delete_request(id, CREATED, "0", "0"))
+            .unwrap();
     }
 
     #[tokio::test]
@@ -326,7 +351,6 @@ mod tests {
                 "pending".into(),
                 CREATED.into(),
                 DELETE_PROGRESS_WORKTREE_SETTLED,
-                false,
             )
             .await
             .unwrap();
@@ -346,18 +370,12 @@ mod tests {
                 "pending".into(),
                 CREATED.into(),
                 DELETE_PROGRESS_ALL_REQUIRED,
-                false,
             )
             .await
             .unwrap();
         assert_eq!(store.cleanup_status().await, Pending);
         store
-            .deletion_progress(
-                "pending".into(),
-                CREATED.into(),
-                DELETE_PROGRESS_ALL_REQUIRED,
-                true,
-            )
+            .testing_finish_deletion("pending".into(), CREATED.into())
             .await
             .unwrap();
         assert_eq!(store.cleanup_status().await, NoRecordedJob);
@@ -448,7 +466,8 @@ mod tests {
         let mut value = closed_document("pending");
         value["createdAt"] = serde_json::json!("é🙂");
         db.insert(value).unwrap();
-        db.begin_delete("pending", "é🙂", "0", "0").unwrap();
+        db.begin_delete(testing_delete_request("pending", "é🙂", "0", "0"))
+            .unwrap();
         db.conn
             .execute(
                 "UPDATE store_header SET epoch='12345678-1234-4234-8234-123456789abc'",
@@ -513,7 +532,7 @@ mod tests {
                     |r| r.get::<_, u8>(0)
                 )
                 .unwrap(),
-            0
+            32
         );
     }
 
@@ -523,7 +542,7 @@ mod tests {
         let path = dir.path().join("v1.sqlite");
         let mut db = Database::create(&path, "/workspace").unwrap();
         tombstone(&mut db, "pending");
-        db.deletion_progress("pending", CREATED, 5, false).unwrap();
+        db.deletion_progress("pending", CREATED, 37).unwrap();
         drop(db);
         let db = Database::open(&path, "/workspace").unwrap();
         let page = db.pending_deletions(None, 50).unwrap();
@@ -531,9 +550,9 @@ mod tests {
         assert_eq!(page.jobs.len(), 1);
         assert_eq!(page.jobs[0].id, "pending");
         assert_eq!(page.jobs[0].created_at, CREATED);
-        assert_eq!(page.jobs[0].progress, 5);
+        assert_eq!(page.jobs[0].progress, 37);
         let selected = db.deletion_record("pending", CREATED).unwrap().unwrap();
-        assert_eq!(selected.job.progress, 5);
+        assert_eq!(selected.job.progress, 37);
         assert_eq!(selected.document["futureExtension"]["nested"][2], "keep");
         assert!(db.get("pending").unwrap().is_none());
         assert!(db.organization_state("pending").unwrap().is_none());
@@ -555,12 +574,12 @@ mod tests {
         let cursor = first.cursor.unwrap();
         // This insertion sorts behind the traversal and needs a new pass.
         tombstone(&mut db, "0");
-        db.deletion_progress("a", CREATED, 0, true).unwrap();
+        db.testing_finish_deletion("a", CREATED).unwrap();
         drop(db);
         let mut db = Database::open(&path, "/workspace").unwrap();
         let next = db.pending_deletions(Some(cursor.clone()), 1).unwrap();
         assert_eq!(next.jobs[0].id, "b");
-        db.deletion_progress("b", CREATED, 0, true).unwrap();
+        db.testing_finish_deletion("b", CREATED).unwrap();
         let last = db.pending_deletions(next.cursor, 1).unwrap();
         assert_eq!(last.jobs[0].id, "c");
         assert!(last.cursor.is_none());
@@ -586,7 +605,7 @@ mod tests {
         tombstone(&mut db, "reused");
         assert!(db.deletion_record("reused", "other").unwrap().is_none());
         assert!(db.deletion_record("missing", CREATED).unwrap().is_none());
-        db.deletion_progress("reused", CREATED, 0, true).unwrap();
+        db.testing_finish_deletion("reused", CREATED).unwrap();
         let mut replacement = closed_document("reused");
         replacement["createdAt"] = serde_json::json!("2026-02-01T00:00:00Z");
         db.insert(replacement).unwrap();
@@ -595,8 +614,13 @@ mod tests {
             .deletion_record("reused", "2026-02-01T00:00:00Z")
             .unwrap()
             .is_none());
-        db.begin_delete("reused", "2026-02-01T00:00:00Z", "0", "0")
-            .unwrap();
+        db.begin_delete(testing_delete_request(
+            "reused",
+            "2026-02-01T00:00:00Z",
+            "0",
+            "0",
+        ))
+        .unwrap();
         assert!(db.deletion_record("reused", CREATED).unwrap().is_none());
         assert!(db
             .deletion_record("reused", "2026-02-01T00:00:00Z")
@@ -651,7 +675,7 @@ mod tests {
             .await
             .unwrap();
         store
-            .deletion_progress("pending".into(), CREATED.into(), 3, false)
+            .deletion_progress("pending".into(), CREATED.into(), 35)
             .await
             .unwrap();
         store.close().await.unwrap();
@@ -659,7 +683,7 @@ mod tests {
             .await
             .unwrap();
         let page = store.pending_deletions(None, 1).await.unwrap();
-        assert_eq!(page.jobs[0].progress, 3);
+        assert_eq!(page.jobs[0].progress, 35);
         assert_eq!(
             store
                 .deletion_record("pending".into(), CREATED.into())
@@ -668,7 +692,7 @@ mod tests {
                 .unwrap()
                 .job
                 .progress,
-            3
+            35
         );
         store.close().await.unwrap();
         assert!(matches!(
@@ -689,7 +713,8 @@ mod tests {
                 value["futureExtension"] = serde_json::json!("x".repeat(MAX_RECORD - 10000));
             }
             db.insert(value).unwrap();
-            db.begin_delete(&id, &created, "0", "0").unwrap();
+            db.begin_delete(testing_delete_request(&id, &created, "0", "0"))
+                .unwrap();
         }
         let page = db.pending_deletions(None, 100).unwrap();
         assert_eq!(page.jobs.len(), 100);
@@ -766,7 +791,7 @@ mod tests {
                 .unwrap()
                 .job
                 .progress,
-            0
+            32
         );
     }
 }

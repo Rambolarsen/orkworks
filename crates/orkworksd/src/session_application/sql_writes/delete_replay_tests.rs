@@ -41,7 +41,7 @@ async fn sql_replay_cleanup_removes_only_exact_payloads_and_keeps_job_across_reo
         .unwrap();
     let receipt = view.remove_replay().await.unwrap();
     assert!(receipt.files.is_ok());
-    assert!(matches!(receipt.progress, Some(Ok(1))));
+    assert!(matches!(receipt.progress, Some(Ok(33))));
     assert!(!receipt.detached);
     for suffix in ["ndjson", "terminal", "terminal-size"] {
         assert!(!root(&state).join(format!("events/{ID}.{suffix}")).exists());
@@ -59,7 +59,7 @@ async fn sql_replay_cleanup_removes_only_exact_payloads_and_keeps_job_across_reo
             .unwrap()
             .job
             .progress,
-        1
+        33
     );
     assert!(store.get(ID.into()).await.unwrap().is_none());
     let (path, workspace) = store.location();
@@ -75,7 +75,7 @@ async fn sql_replay_cleanup_removes_only_exact_payloads_and_keeps_job_across_reo
         .await
         .unwrap();
     assert!(receipt.files.is_ok());
-    assert!(matches!(receipt.progress, Some(Ok(1))));
+    assert!(matches!(receipt.progress, Some(Ok(33))));
     assert_eq!(
         reopened
             .pending_deletions(None, 100)
@@ -217,7 +217,7 @@ async fn sql_replay_cleanup_stale_views_and_physical_reopening_never_remove_file
             "{change}"
         );
         assert!(replay_exists(&state));
-        assert_eq!(progress(&store).await, 0);
+        assert_eq!(progress(&store).await, 32);
         store.close().await.unwrap();
     }
 }
@@ -233,7 +233,7 @@ async fn sql_replay_cleanup_rechecks_job_after_lane_wait_and_never_adopts_reused
     let lane = store.runtime_lane(ID).unwrap().lock_owned().await;
     let action = tokio::spawn(view.remove_replay());
     store
-        .deletion_progress(ID.into(), CREATED.into(), 0, true)
+        .testing_finish_deletion(ID.into(), CREATED.into())
         .await
         .unwrap();
     let mut replacement = crate::test_support::test_session_metadata(
@@ -302,7 +302,7 @@ async fn sql_replay_cleanup_cancellation_expiry_and_reservation_conflict_have_no
         .await
         .unwrap();
         assert!(replay_exists(&state));
-        assert_eq!(progress(&store).await, 0);
+        assert_eq!(progress(&store).await, 32);
         store.close().await.unwrap();
     }
 }
@@ -324,11 +324,11 @@ async fn sql_replay_cleanup_partial_file_error_never_records_progress_and_retry_
         .unwrap();
     assert!(result.files.is_err());
     assert!(result.progress.is_none());
-    assert_eq!(progress(&store).await, 0);
+    assert_eq!(progress(&store).await, 32);
     assert!(!root(&state).join(format!("events/{ID}.ndjson")).exists());
     std::fs::remove_dir(&terminal).unwrap();
     store
-        .deletion_progress(ID.into(), CREATED.into(), 4, false)
+        .deletion_progress(ID.into(), CREATED.into(), 36)
         .await
         .unwrap();
     let result = writes
@@ -339,7 +339,7 @@ async fn sql_replay_cleanup_partial_file_error_never_records_progress_and_retry_
         .await
         .unwrap();
     assert!(result.files.is_ok());
-    assert!(matches!(result.progress, Some(Ok(5))));
+    assert!(matches!(result.progress, Some(Ok(37))));
     assert_eq!(
         store.pending_deletions(None, 100).await.unwrap().jobs.len(),
         1
@@ -366,7 +366,7 @@ async fn sql_replay_cleanup_progress_failure_reports_durable_files_and_retries_p
     assert!(result.files.is_ok());
     assert!(matches!(result.progress, Some(Err(StoreError::Busy))));
     db.execute_batch("ROLLBACK").unwrap();
-    assert_eq!(progress(&store).await, 0);
+    assert_eq!(progress(&store).await, 32);
     let result = writes
         .capture_deletion(ID.into(), CREATED.into())
         .await
@@ -374,7 +374,7 @@ async fn sql_replay_cleanup_progress_failure_reports_durable_files_and_retries_p
         .remove_replay()
         .await
         .unwrap();
-    assert!(matches!(result.progress, Some(Ok(1))));
+    assert!(matches!(result.progress, Some(Ok(33))));
     store.close().await.unwrap();
 }
 
@@ -423,7 +423,7 @@ async fn sql_replay_cleanup_admitted_cancel_retains_original_resources_and_detac
         if !cancel {
             let result = action.await.unwrap().unwrap();
             assert!(result.detached);
-            assert!(matches!(result.progress, Some(Ok(1))));
+            assert!(matches!(result.progress, Some(Ok(33))));
         }
         super::organization_tests::pending(&original, false).await;
         tokio::time::timeout(Duration::from_secs(3), async {
@@ -433,7 +433,7 @@ async fn sql_replay_cleanup_admitted_cancel_retains_original_resources_and_detac
         })
         .await
         .unwrap();
-        assert_eq!(progress(&store).await, 1);
+        assert_eq!(progress(&store).await, 33);
         assert!(!replay_exists(&state));
         store.close().await.unwrap();
     }
@@ -529,7 +529,7 @@ async fn sql_replay_cleanup_stall_leaves_guards_and_independent_input_available(
     driven.unwrap().unwrap();
     assert_eq!(delivered.unwrap(), Ok(()));
     let result = action.await.unwrap().unwrap();
-    assert!(matches!(result.progress, Some(Ok(1))));
+    assert!(matches!(result.progress, Some(Ok(33))));
     store.close().await.unwrap();
 }
 
@@ -552,7 +552,7 @@ fn sql_replay_cleanup_finishes_with_one_blocking_worker() {
         result
     });
     runtime.shutdown_timeout(Duration::from_secs(2));
-    assert!(result.is_ok_and(|r| r.is_ok_and(|receipt| matches!(receipt.progress, Some(Ok(1))))));
+    assert!(result.is_ok_and(|r| r.is_ok_and(|receipt| matches!(receipt.progress, Some(Ok(33))))));
 }
 
 #[tokio::test]
@@ -586,7 +586,7 @@ async fn sql_replay_cleanup_maximum_identity_records_progress_without_optional_p
         .await
         .unwrap();
     assert!(result.files.is_ok());
-    assert!(matches!(result.progress, Some(Ok(1))));
+    assert!(matches!(result.progress, Some(Ok(33))));
     assert_eq!(
         store
             .deletion_record(id, CREATED.into())
@@ -595,7 +595,7 @@ async fn sql_replay_cleanup_maximum_identity_records_progress_without_optional_p
             .unwrap()
             .job
             .progress,
-        1
+        33
     );
     assert!(replay_exists(&state));
     store.close().await.unwrap();
@@ -710,7 +710,7 @@ async fn sql_replay_capture_absence_does_not_adopt_later_events_directory() {
         std::io::ErrorKind::AlreadyExists
     );
     assert!(receipt.progress.is_none());
-    assert_eq!(progress(&store).await, 0);
+    assert_eq!(progress(&store).await, 32);
     assert_eq!(std::fs::read(&payload).unwrap(), b"later");
     let receipt = writes
         .capture_deletion(ID.into(), CREATED.into())
@@ -719,7 +719,7 @@ async fn sql_replay_capture_absence_does_not_adopt_later_events_directory() {
         .remove_replay()
         .await
         .unwrap();
-    assert!(matches!(receipt.progress, Some(Ok(1))));
+    assert!(matches!(receipt.progress, Some(Ok(33))));
     assert!(!payload.exists());
     store.close().await.unwrap();
 }
@@ -742,7 +742,7 @@ async fn sql_replay_capture_capacity_is_bounded_and_transfers_without_double_res
         Err(StoreError::QueueFull)
     ));
     let receipt = views.pop().unwrap().remove_replay().await.unwrap();
-    assert!(matches!(receipt.progress, Some(Ok(1))));
+    assert!(matches!(receipt.progress, Some(Ok(33))));
     views.push(
         writes
             .capture_deletion(ID.into(), CREATED.into())
@@ -829,7 +829,7 @@ async fn sql_replay_capture_stall_cancel_and_expiry_retain_budget_until_drain_wi
             Err(StoreError::QueueFull)
         ));
         assert!(replay_exists(&state));
-        assert_eq!(progress(&store).await, 0);
+        assert_eq!(progress(&store).await, 32);
         drop(gate);
         let drained = tokio::time::timeout(Duration::from_secs(3), async {
             loop {

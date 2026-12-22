@@ -64,7 +64,7 @@ async fn workflow_cleanup_uses_sql_owner_and_preserves_non_target_evidence() {
         .await
         .unwrap();
     assert!(result.files.is_ok(), "{:?}", result.files);
-    assert!(matches!(result.progress, Some(Ok(2))));
+    assert!(matches!(result.progress, Some(Ok(34))));
     assert!(!directory.join(format!("{ID}.ndjson")).exists());
     assert_eq!(
         std::fs::read(directory.join("other.ndjson")).unwrap(),
@@ -72,7 +72,7 @@ async fn workflow_cleanup_uses_sql_owner_and_preserves_non_target_evidence() {
     );
     assert_eq!(std::fs::read(directory.join("sequence")).unwrap(), sequence);
     assert!(files.workspace_observations().is_err());
-    assert_eq!(progress(&store).await, 2);
+    assert_eq!(progress(&store).await, 34);
     store.close().await.unwrap();
 }
 #[tokio::test]
@@ -106,7 +106,7 @@ async fn captured_workflow_cleanup_refuses_replaced_epoch_before_any_file_effect
     );
     assert_eq!(std::fs::read(directory.join("sequence")).unwrap(), sequence);
     assert!(writer.record_batch(&FileClaim::new(), 2, vec![]).is_ok());
-    assert_eq!(progress(&store).await, 0);
+    assert_eq!(progress(&store).await, 32);
     store.close().await.unwrap();
 }
 
@@ -147,7 +147,7 @@ async fn workflow_progress_cannot_acknowledge_an_epoch_replaced_after_file_remov
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(remaining, 0);
+    assert_eq!(remaining, 32);
     store.close().await.unwrap();
 }
 
@@ -226,7 +226,7 @@ async fn workflow_capture_cannot_adopt_a_later_epoch_from_the_retained_worker() 
 #[tokio::test]
 async fn workflow_progress_bits_can_advance_without_replacing_the_original_job() {
     let _serial = crate::runtime::peon_runtime::diagnostic_test_guard();
-    for bits in [0, 5, 31] {
+    for bits in [32, 37, 63] {
         let (_dir, state, store, writes) = deleted().await;
         let files = workflow(&state);
         seed(&files);
@@ -235,15 +235,15 @@ async fn workflow_progress_bits_can_advance_without_replacing_the_original_job()
             .await
             .unwrap();
         store
-            .deletion_progress(ID.into(), CREATED.into(), bits, false)
+            .deletion_progress(ID.into(), CREATED.into(), bits)
             .await
             .unwrap();
         let receipt = captured.remove_workflow_evidence().await.unwrap();
         assert!(receipt.files.is_ok());
         let expected = match bits {
-            0 => 2,
-            5 => 7,
-            _ => 31,
+            32 => 34,
+            37 => 39,
+            _ => 63,
         };
         assert!(matches!(receipt.progress,Some(Ok(value))if value==expected));
         assert_eq!(
@@ -267,14 +267,14 @@ async fn workflow_progress_merges_same_job_bits_advanced_after_file_removal() {
     let job = tokio::spawn(captured.remove_workflow_evidence());
     pause.entered().await;
     store
-        .deletion_progress(ID.into(), CREATED.into(), 5, false)
+        .deletion_progress(ID.into(), CREATED.into(), 37)
         .await
         .unwrap();
     drop(pause);
     let receipt = job.await.unwrap().unwrap();
     assert!(receipt.files.is_ok());
-    assert!(matches!(receipt.progress, Some(Ok(7))));
-    assert_eq!(progress(&store).await, 7);
+    assert!(matches!(receipt.progress, Some(Ok(39))));
+    assert_eq!(progress(&store).await, 39);
     store.close().await.unwrap();
 }
 
@@ -376,7 +376,7 @@ async fn admitted_original_batch_settles_before_close_first_workflow_deletion() 
     )));
     let removed = deletion.await.unwrap().unwrap();
     assert!(removed.files.is_ok());
-    assert!(matches!(removed.progress, Some(Ok(2))));
+    assert!(matches!(removed.progress, Some(Ok(34))));
     assert_eq!(std::fs::read(directory.join("sequence")).unwrap(), b"6");
     assert!(!directory.join(format!("{ID}.ndjson")).exists());
     assert_eq!(
@@ -426,7 +426,7 @@ async fn deletion_revokes_original_sql_permit_and_delayed_batch_cannot_recreate_
         .await
         .unwrap();
     assert!(removed.files.is_ok());
-    assert!(matches!(removed.progress, Some(Ok(2))));
+    assert!(matches!(removed.progress, Some(Ok(34))));
     let _settled = store.runtime_lane(ID).unwrap().lock_owned().await;
     let lease = state
         .workspace
@@ -544,7 +544,7 @@ async fn workflow_application_guard_expiry_releases_candidate_and_lane_while_gua
     assert!(root(&state)
         .join(format!("workflow-observations/{ID}.ndjson"))
         .exists());
-    assert_eq!(progress(&store).await, 0);
+    assert_eq!(progress(&store).await, 32);
     drop(guard);
     store.close().await.unwrap();
 }
@@ -611,7 +611,7 @@ async fn workflow_admitted_caller_loss_retains_last_slot_lane_and_lease_until_se
     .unwrap();
     assert!(lease.upgrade().is_none());
     assert!(!organization.pending(ID));
-    assert_eq!(progress(&store).await, 2);
+    assert_eq!(progress(&store).await, 34);
     assert!(!root(&state)
         .join(format!("workflow-observations/{ID}.ndjson"))
         .exists());
@@ -667,6 +667,6 @@ async fn mismatched_tombstone_payload_id_refuses_before_file_or_revocation_effec
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(bits, 0);
+    assert_eq!(bits, 32);
     store.close().await.unwrap();
 }

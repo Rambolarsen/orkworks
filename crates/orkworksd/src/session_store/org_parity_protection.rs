@@ -15,7 +15,7 @@ use crate::session_archive::{
     is_valid_session_id, ManagedWorktreeCleanupStatus, ManagedWorktreeProjection, SessionState,
 };
 use chrono::{DateTime, Duration, Utc};
-use rusqlite::{OptionalExtension, TransactionBehavior};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 use std::collections::BTreeSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -126,7 +126,7 @@ pub(crate) enum WorkspaceGcProtectionDecision {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub(crate) enum ManualDeleteWorktreeOutcome {
     NoManagedWorktree,
     RemovedClean,
@@ -140,7 +140,7 @@ pub(crate) enum ManualDeleteWorktreeOutcome {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub(crate) struct ManualDeleteRequest {
     pub(crate) id: String,
     pub(crate) created_at: String,
@@ -645,6 +645,15 @@ pub(crate) fn begin_manual_delete(
     store: &mut SchemaV3ParityStore,
     request: ManualDeleteRequest,
 ) -> Result<ManualDeleteAdmission> {
+    begin_manual_delete_on_conn(store.conn_mut(), request)
+}
+
+/// Shared by the parity store and the bounded worker. Settles worktree custody
+/// with the tombstone, so a job never exists without a recorded outcome.
+pub(super) fn begin_manual_delete_on_conn(
+    conn: &mut Connection,
+    request: ManualDeleteRequest,
+) -> Result<ManualDeleteAdmission> {
     if !is_valid_session_id(&request.id)
         || request.created_at.is_empty()
         || !is_valid_rfc3339_timestamp(&request.now)
@@ -655,9 +664,7 @@ pub(crate) fn begin_manual_delete(
         return Err(StoreError::Conflict);
     }
 
-    let tx = store
-        .conn_mut()
-        .transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
     let row: Option<(String, String, String, i64)> = tx
         .query_row(
@@ -675,6 +682,10 @@ pub(crate) fn begin_manual_delete(
         &request.created_at,
         Some(&stored_revision),
     )?;
+    // Not closed is an ordinary refusal, even beneath a stale closed index.
+    if recorded_state(&session.metadata) != "closed" {
+        return Err(StoreError::Conflict);
+    }
     let existing_org = decode_organization_row_on_conn(&tx, &request.id, &request.created_at)?;
     let was_favorited = existing_org.as_ref().is_some_and(|r| r.favorited);
     let expected_state = if existing_org
@@ -690,7 +701,6 @@ pub(crate) fn begin_manual_delete(
     }
     if stored_revision != request.expected_metadata_revision
         || !matches!(indexed_state.as_str(), "closed" | "archived")
-        || recorded_state(&session.metadata) != "closed"
     {
         return Err(StoreError::Conflict);
     }
@@ -895,6 +905,18 @@ pub(crate) fn complete_manual_delete(
     let tx = store
         .conn_mut()
         .transaction_with_behavior(TransactionBehavior::Immediate)?;
+    complete_manual_delete_in(&tx, id, created_at)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// The only statement that removes a tombstone and its job. Visible history does
+/// not change here, so existing history cursors stay valid.
+pub(super) fn complete_manual_delete_in(
+    tx: &Transaction<'_>,
+    id: &str,
+    created_at: &str,
+) -> Result<()> {
     let progress: Option<u8> = tx
         .query_row(
             "SELECT j.progress
@@ -918,8 +940,6 @@ pub(crate) fn complete_manual_delete(
     if deleted != 1 {
         return Err(StoreError::Conflict);
     }
-    bump_generation(&tx)?;
-    tx.commit()?;
     Ok(())
 }
 

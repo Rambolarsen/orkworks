@@ -279,7 +279,7 @@ async fn sql_open_all_progress_bits_remain_sql_owned_without_finalizing() {
     let (_dir, state, store, writes) = super::super::delete_replay_tests::deleted().await;
     use super::super::organization_tests::{root, CREATED, ID};
     store
-        .deletion_progress(ID.into(), CREATED.into(), 31, false)
+        .deletion_progress(ID.into(), CREATED.into(), 63)
         .await
         .unwrap();
     let path = root(&state);
@@ -305,6 +305,6 @@ async fn sql_open_all_progress_bits_remain_sql_owned_without_finalizing() {
         .unwrap()
         .jobs;
     assert_eq!(jobs.len(), 1);
-    assert_eq!(jobs[0].progress, 31);
+    assert_eq!(jobs[0].progress, 63);
     opened.store.close().await.unwrap();
 }
