@@ -517,6 +517,62 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn checkpoint_survives_reopening_the_workspace_store() {
+        let (state, id, _dir) = fixture().await;
+        let (status, record) = request(state.clone(), &id, "GET", None, "secret").await;
+        assert_eq!(status, StatusCode::OK);
+        let note = json!({
+            "sessionId": id,
+            "metadataRevision": record["metadataRevision"],
+            "progress": "Reproduced delayed refresh",
+            "decision": "Compare versions",
+            "failed": "Debounce still allowed v1 after v2",
+            "verification": "node --test refresh.test.js failed",
+            "next": "Guard the state update"
+        });
+        let output = run_metadata_producer_with_protocol(
+            state.clone(),
+            &id,
+            "checkpoint",
+            Some(note),
+            true,
+        )
+        .await;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let root = state
+            .workspace
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .metadata
+            .root_path();
+        clear_workflow_report_token(&id);
+        drop(state);
+
+        let store = crate::metadata::MetadataStore::new(&root);
+        let saved = store.read_session(&id).unwrap();
+        assert_eq!(
+            saved.summary.as_deref(),
+            Some(concat!(
+                "Progress: Reproduced delayed refresh | Decision: Compare versions | ",
+                "Tried/failed: Debounce still allowed v1 after v2 | ",
+                "Verification: node --test refresh.test.js failed | Next: Guard the state update"
+            ))
+        );
+        assert_eq!(saved.provenance.summary_source.as_deref(), Some("agent"));
+        assert!(saved.provenance.summary_observed_at.is_some());
+        let other = tempfile::tempdir().unwrap();
+        let unrelated = crate::metadata::MetadataStore::new(other.path());
+        assert!(unrelated.read_session(&id).is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn producer_keeps_stale_patch_conflicting_after_fresh_bootstrap() {
         let (state, id, _dir) = fixture().await;
         let stale_revision = state
