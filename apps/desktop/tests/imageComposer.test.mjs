@@ -591,22 +591,27 @@ if (process.versions.electron) {
       await evaluate('fixture.show()');
       await wait('!!' + switchButton);
       await wait('!!document.querySelector("#nsd-effort")');
-      await evaluate('fixture.setPrompt("Reviewed context");fixture.choose("#nsd-effort","high")');
+      const original = await evaluate('document.querySelector("#nsd-prompt").value');
+      assert.match(original, /Waiting another microtask failed/);
+      const reviewed = original + '\nReviewed ✓';
+      await evaluate('fixture.setPrompt(' + JSON.stringify(reviewed) + ');fixture.choose("#nsd-effort","high")');
       await evaluate(switchButton + '.click()');
       await wait('document.querySelector("#nsd-harness").value==="claude-code" && !document.querySelector(".new-session-confirm").disabled');
-      await evaluate('document.querySelector(".new-session-confirm").click()');
+      await evaluate('(() => { const start = document.querySelector(".new-session-confirm"); start.click(); start.click(); })()');
       await wait('fixture.submitted.length===1');
       const result = await evaluate('fixture.submitted[0]');
       assert.equal(result.harnessId, 'claude-code');
       assert.notEqual(result.model, 'codex-fast');
       assert.equal(result.reasoningEffort, undefined);
       assert.equal(result.continuationLineage.predecessorSessionId, 'source');
-      assert.match(result.initialPrompt, /Reviewed context$/);
+      assert.ok(result.initialPrompt.endsWith(reviewed));
       await evaluate('fixture.sourceMissing=true;fixture.resolveRuntime(true);fixture.show()');
       await wait('document.querySelector("#nsd-harness")?.selectedOptions[0]?.textContent==="Choose a coding tool"');
       assert.equal(await evaluate('document.querySelector(".new-session-confirm").disabled'), true);
       assert.equal(await evaluate('document.querySelector("#nsd-harness").value'), '');
       await wait(switchButton + '?.textContent.includes("Switch to Other")');
+      writeFileSync(process.env.ORKWORKS_IMAGE_UI_DIR + '/submissions.json',
+        JSON.stringify(await evaluate('fixture.submitted')));
       assert.deepEqual(await evaluate('fixture.errors'),[]);
     } catch (error) {
       console.error(error);
@@ -631,8 +636,12 @@ if (process.versions.electron) {
     const {tmpdir}=await import('node:os');const {join}=await import('node:path');
     const {createRequire}=await import('node:module');
     const {build}=await import('esbuild');const require=createRequire(import.meta.url);
+    const { prepareHandover, verifyDelivery } = await import('./fixtures/handoverHarness.mjs');
+    const { buildOrdinaryContinuationDraft } = await import('../src/ordinaryContinuation.ts');
     const directory=mkdtempSync(join(tmpdir(),'orkworks-image-ui-'));
     try {
+      const source = prepareHandover(directory);
+      const draft = buildOrdinaryContinuationDraft(source);
       const bundle=await build({stdin:{resolveDir:fileURLToPath(new URL('../',import.meta.url)),loader:'tsx',contents:`
         import React,{useState} from 'react';import{createRoot}from'react-dom/client';
         import {APPEARANCE_PALETTE_OPTIONS} from './src/theme';
@@ -693,13 +702,12 @@ if (process.versions.electron) {
         const providerRuntime={appliedRevision:1,providers:[
           {id:'claude-code',effectiveState:'capped',runtime:{resetHint:${JSON.stringify(resetHint)}}},
         ]};
-        const continuation={lineageId:'source',predecessorSessionId:'source',predecessorLabel:'Source',
-          continuationIndex:1,harnessId:'codex',model:'codex-fast',handoverText:'Original context'};
-        const session={id:'source',lifecycle:'alive',harnessId:'codex',atUsageLimit:true};
+        const continuation=${JSON.stringify(draft)};
+        const session=${JSON.stringify(source)};
         function App(){
           const [runtime,setRuntime]=useState(null);
           fixture.resolveRuntime=capped=>setRuntime(capped?providerRuntime:{appliedRevision:1,providers:[]});
-          const[visible,setVisible]=useState(true);const[generation,setGeneration]=useState(0);fixture.hide=()=>setVisible(false);fixture.show=()=>{setGeneration(n=>n+1);setVisible(true)};return visible?<Composer key={generation} workspacePath='/tmp/image-workspace' harnesses={[{id:'codex',name:'Codex',launch:{command:'codex',args:[]}},{id:'claude-code',name:'Claude Code',command:'claude',args:[]},{id:'other',name:'Other',defaultModel:'unlisted-default',launch:{command:'other',args:[]}},{id:'generic-shell',name:'Shell',launch:{command:'sh',args:[]}}]} providerRuntime={fixture.capTrial ? runtime : providerRuntime}
+          const[visible,setVisible]=useState(true);const[generation,setGeneration]=useState(0);fixture.hide=()=>setVisible(false);fixture.show=()=>{setGeneration(n=>n+1);setVisible(true)};return visible?<Composer key={generation} workspacePath={fixture.capTrial ? session.cwd : '/tmp/image-workspace'} harnesses={[{id:'codex',name:'Codex',launch:{command:'codex',args:[]}},{id:'claude-code',name:'Claude Code',command:'claude',args:[]},{id:'other',name:'Other',defaultModel:'unlisted-default',launch:{command:'other',args:[]}},{id:'generic-shell',name:'Shell',launch:{command:'sh',args:[]}}]} providerRuntime={fixture.capTrial ? runtime : providerRuntime}
           continuationSeed={fixture.capTrial ? continuation : null} capacitySessions={fixture.capTrial ? [session] : []}
           onCancel={()=>setVisible(false)} onConfirm={async options=>{if(fixture.fail)throw new Error('fixture creation failed');fixture.submitted.push(options)}}/>:<p>Closed</p>}
         createRoot(root).render(<App/>);
@@ -715,6 +723,8 @@ if (process.versions.electron) {
       const electron=require('electron');const headless=process.platform==='linux'&&!env.DISPLAY;
       const args=[fileURLToPath(import.meta.url)];if(process.platform==='linux')args.unshift('--no-sandbox');if(headless)args.unshift('-a',electron);
       await runComposerSubprocess(headless ? 'xvfb-run' : electron, args, env, directory);
+      const submissions = JSON.parse(readFileSync(join(directory, 'submissions.json'), 'utf8'));
+      verifyDelivery(source, draft.handoverText + '\nReviewed ✓', submissions);
     } finally {rmSync(directory,{recursive:true,force:true});}
   });
 }
