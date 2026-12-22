@@ -69,7 +69,7 @@ class SnapshotTests(unittest.TestCase):
         def run_git(*args):
             calls.append(args)
             if args[0] == "log":
-                return "abc123 2026-12-01 INJECT title (#12)\ndef456 2026-12-02 direct\n"
+                return "abc123 2026-12-01 INJECT\u2028INJECT title (#12)\ndef456 2026-12-02 direct\n"
             if args[-1].endswith("/orphan"):
                 raise subprocess.CalledProcessError(128, "git")
             return "output"

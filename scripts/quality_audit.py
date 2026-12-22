@@ -116,10 +116,12 @@ def snapshot(repo, directory, fetch=pages, run_git=git):
     # A squash subject is the PR title, which an outside contributor may have
     # written. Export only the PR number; index.tsv has the trusted titles.
     commits = []
-    for line in run_git("log", "-1000", "--date=short", "--format=%h %ad %s", "origin/main").splitlines():
-        sha, date, subject = (line.split(" ", 2) + ["", ""])[:3]
-        number = re.search(r"\(#(\d+)\)$", subject)
-        commits.append(f"{sha} {date} {'#' + number.group(1) if number else ''}".rstrip())
+    # Not splitlines(): a title may contain other Unicode line separators.
+    for line in run_git("log", "-1000", "--date=short", "--format=%h %ad %s", "origin/main").split("\n"):
+        commit = re.match(r"([0-9a-f]+ \d{4}-\d\d-\d\d)(?: |$)", line)
+        if commit:
+            number = re.search(r"\(#(\d+)\)$", line)
+            commits.append(commit.group(1) + (f" #{number.group(1)}" if number else ""))
     (root / "commits.txt").write_text("\n".join(commits) + "\n", encoding="utf-8")
     for branch, _, _ in stranded:
         if branch.startswith("dependabot/"):
