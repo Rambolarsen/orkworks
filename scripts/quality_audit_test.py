@@ -68,6 +68,10 @@ class SnapshotTests(unittest.TestCase):
 
         def run_git(*args):
             calls.append(args)
+            if args[0] == "log":
+                return "abc123 2026-12-01 INJECT title (#12)\ndef456 2026-12-02 direct\n"
+            if args[-1].endswith("/orphan"):
+                raise subprocess.CalledProcessError(128, "git")
             return "output"
 
         written = self.snapshot(
@@ -77,15 +81,17 @@ class SnapshotTests(unittest.TestCase):
                 item(9, state="closed"),
             ],
             [{**item(0), "body": "abandoned, keep the branch"}],
-            "old/work\t9d\t#7 closed\ndependabot/npm/x\t9d\tno PR\n",
+            "old/work\t9d\t#7 closed\ndependabot/npm/x\t9d\tno PR\norphan\t9d\tno PR\n",
             run_git,
         )
         self.assertIn("abandoned", written["closed/7.md"])
         self.assertIn("closed/8.md", written)
         self.assertNotIn("closed/9.md", written)
-        self.assertEqual([n for n in written if n.startswith("branches/")], ["branches/old__work.diff"])
-        # Commit bodies can quote upstream text, so only subjects are exported.
-        self.assertIn("--format=%h %ad %s", calls[0])
+        self.assertEqual(
+            {n for n in written if n.startswith("branches/")}, {"branches/old__work.diff", "branches/orphan.diff"}
+        )
+        self.assertIn("no history", written["branches/orphan.diff"])
+        self.assertEqual(written["commits.txt"], "abc123 2026-12-01 #12\ndef456 2026-12-02\n")
 
     def test_strangers_cannot_exhaust_the_filing_budget(self):
         fake = [item(n, "NONE", "stranger", body=FOOTER) for n in range(1, 20)]
@@ -105,6 +111,11 @@ class CollectTests(unittest.TestCase):
         large = report(*(create(body="x" * 19_000 + FOOTER) for _ in range(20)))
         self.assertGreater(len(json.dumps(large)), 128 * 1024)
         self.assertEqual(self.collect(large), large)
+
+    def test_a_long_summary_is_shortened_and_keeps_the_actions(self):
+        collected = self.collect({"summary": "x" * 30_000, "actions": [create()]})
+        self.assertTrue(collected["summary"].endswith("[truncated]"))
+        self.assertEqual(collected["actions"], [create()])
 
     def test_missing_reports_and_credentials_are_refused(self):
         with self.assertRaisesRegex(ValueError, "shape"):
@@ -154,6 +165,17 @@ class PublishTests(unittest.TestCase):
         accepted, reasons = self.plan([{"type": "comment", "number": 1, "body": "x"}] * 25, [item(1)])
         self.assertEqual((len(accepted), len(reasons)), (audit.MAX_COMMENT, 5))
 
+    def test_a_rerun_cannot_close_more_than_the_limit(self):
+        closes = [{"type": "close", "number": n, "body": "why"} for n in range(1, 26)]
+        first, _ = self.plan(closes, [item(n) for n in range(1, 26)], "grooming-the-board")
+        self.assertEqual(len(first), audit.MAX_CLOSE)
+        after = [item(n, state="closed" if n <= audit.MAX_CLOSE else "open") for n in range(1, 26)]
+        self.assertEqual(self.plan(closes, after, "grooming-the-board")[0], [])
+
+    def test_a_new_report_is_not_mistaken_for_an_earlier_one(self):
+        self.assertEqual(audit.report_id("a"), audit.report_id("a"))
+        self.assertNotEqual(audit.report_id("a"), audit.report_id("b"))
+
     def test_failures_are_isolated_and_a_rerun_repeats_nothing(self):
         board, comments, broken = [item(1), item(2)], {1: [], 2: []}, {"repos/o/r/issues/1/comments"}
 
@@ -184,7 +206,7 @@ class PublishTests(unittest.TestCase):
             source.write_text(json.dumps(actions))
 
             def run():
-                return audit.publish("o/r", skill, "77", source, summary, call, fetch)
+                return audit.publish("o/r", skill, source, summary, call, fetch)
 
             self.assertEqual(run(), 1)
             self.assertEqual(board[1]["state"], "closed")

@@ -110,7 +110,7 @@ jobs:
               PRs of stranded branches; check these for decisions already made
             - branches/<branch>.diff: each stranded branch against main, with
               "/" in the branch name written as "__"
-            - commits.txt: the latest 1000 commit subjects on main
+            - commits.txt: the latest 1000 commits on main (hash, date, PR number)
             - audit-issues.tsv: earlier issues filed by this audit
             - stranded-branches.tsv: output of scripts/stranded-branch-audit.sh
             - budget.txt: how many new issues this run may file
@@ -141,11 +141,13 @@ jobs:
             --max-turns 40
             --tools "Read,Grep,Glob"
             --allowedTools "Read,Grep,Glob"
+            --disallowedTools "Read(//proc/**),Read(//sys/**),Read(//home/runner/.*/**)"
             --json-schema '{"type":"object","properties":{"summary":{"type":"string"},"actions":{"type":"array","items":{"type":"object","properties":{"type":{"type":"string","enum":["create","comment","close"]},"number":{"type":"integer"},"title":{"type":"string"},"body":{"type":"string"}},"required":["type","body"],"additionalProperties":false}}},"required":["summary","actions"],"additionalProperties":false}'
 
       - name: Collect the report
         env:
           AUDIT_AUTH: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          AUDIT_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
         run: python3 -B scripts/quality_audit.py collect "$EXECUTION_FILE" "$RUNNER_TEMP/report.json"
