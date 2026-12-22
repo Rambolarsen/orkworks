@@ -21,6 +21,63 @@ pub struct MetadataProvenance {
     pub summary_confidence: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary_observed_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) handover_checkpoint: Option<HandoverCheckpoint>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct HandoverCheckpoint {
+    pub(crate) text: String,
+    kind: CheckpointKind,
+    observed_at: String,
+    branch: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+enum CheckpointKind {
+    Automatic,
+    Structured,
+}
+
+impl super::SessionMetadata {
+    /// Called only within an admitted summary mutation. Never retain terminal
+    /// excerpts or carry forward a previous failure as a new boundary.
+    pub(super) fn checkpoint_summary(&mut self, boundary: bool) {
+        let Some(text) = self.summary.as_deref() else {
+            return;
+        };
+        let Some(observed_at) = self.provenance.summary_observed_at.as_ref() else {
+            return;
+        };
+        if text.len() > 2048 || text.trim().is_empty() || text.chars().any(char::is_control) {
+            return;
+        }
+        let structured = self.provenance.summary_source.as_deref() == Some("agent")
+            && text.starts_with("Progress: ")
+            && text.contains(" | Decision: ")
+            && text.contains(" | Tried/failed: ")
+            && text.contains(" | Verification: ")
+            && text.contains(" | Next: ");
+        let previous = self.provenance.handover_checkpoint.as_ref();
+        let kind = if structured {
+            CheckpointKind::Structured
+        } else if boundary && !previous.is_some_and(|c| c.kind == CheckpointKind::Structured) {
+            CheckpointKind::Automatic
+        } else {
+            return;
+        };
+        if crate::peon_evaluation_capture::sensitive(text) {
+            return;
+        }
+        self.provenance.handover_checkpoint = Some(HandoverCheckpoint {
+            text: text.to_owned(),
+            kind,
+            observed_at: observed_at.clone(),
+            branch: self.branch.clone(),
+        });
+    }
 }
 
 /// Read interpretation of one current-summary snapshot.

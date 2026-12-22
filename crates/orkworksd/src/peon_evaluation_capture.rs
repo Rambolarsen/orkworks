@@ -623,7 +623,7 @@ fn disallowed_control(c: char) -> bool {
         || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
-fn sensitive(text: &str) -> bool {
+pub(crate) fn sensitive(text: &str) -> bool {
     // Conservative marker screening only; never treat a negative result as
     // proof of absence of secrets. Keep the original bytes unchanged.
     if crate::peon::password_prompt_line(text) {

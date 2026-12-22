@@ -79,12 +79,14 @@ function historicalExcerpt(value: string | undefined, allowed: RegExp): string {
 const testCommand = /^(?:node --test|pnpm test|npm test|cargo test|pytest|dotnet test)(?: [\w.-]+(?:\/[\w.-]+)*\.(?:js|ts|mjs|cjs|py|csproj))?$/;
 const testFailure = /^(?:[\w.]+(?:\/[\w.-]+)*\.(?:js|ts|mjs|cjs|py|cs)|expected (?:[a-z]+ )?\d+, got \d+)$/i;
 
-function cappedEvidence(session: SessionInfo): string[] {
-  const observed = session.summaryObservedAt;
-  const timestamp = observed && observed.length <= 40 && /^\d{4}-\d\d-\d\dT[\d:.]+(?:Z|[+-]\d\d:\d\d)$/.test(observed)
+function observationTime(observed?: string): string {
+  return observed && observed.length <= 40 && /^\d{4}-\d\d-\d\dT[\d:.]+(?:Z|[+-]\d\d:\d\d)$/.test(observed)
     && Number.isFinite(Date.parse(observed)) ? observed : "unknown";
+}
+
+function cappedEvidence(session: SessionInfo): string[] {
   return [
-    `Summary observed: ${timestamp}`,
+    `Summary observed: ${observationTime(session.summaryObservedAt)}`,
     `Changed files: ${session.changedFiles ?? "unknown"}`,
     `Historical command: ${historicalExcerpt(session.failedCommand, testCommand)}`,
     `Historical failure: ${historicalExcerpt(session.failedTest, testFailure)}`,
@@ -95,22 +97,32 @@ export function buildOrdinaryContinuationDraft(session: SessionInfo): OrdinaryCo
   const lineageId = session.continuationLineage?.lineageId ?? session.id;
   const continuationIndex = (session.continuationLineage?.continuationIndex ?? 0) + 1;
   const field = (value: string, bytes: number) => session.atUsageLimit ? boundedField(value, bytes) : value;
+  const checkpoint = session.atUsageLimit ? session.handoverCheckpoint : undefined;
   const lines: string[] = [
     `Task: ${field(session.label || session.id, 512)}`,
     `Branch: ${field(session.branch?.trim() || "unknown", 512)}`,
     `Worktree: ${field(session.cwd || "unknown", 1024)}`,
-    `${session.atUsageLimit ? "Reported summary" : "Completed"}: ${field(session.summary?.trim() || "none recorded", 2048)}`,
   ];
+  if (checkpoint?.text) {
+    const kind = checkpoint.kind === "structured" ? "structured" : "automatic";
+    const warning = checkpoint.branch && session.branch && checkpoint.branch !== session.branch
+      ? "branch changed, verify before use" : "verify against current HEAD";
+    lines.push(`Checkpoint (${kind}, ${observationTime(checkpoint.observedAt)}, ${warning}): ${boundedField(checkpoint.text, 2048)}`);
+  }
+  const summary = session.summary?.trim();
+  if (!checkpoint?.text || checkpoint.text.trim() !== summary) {
+    lines.push(`${session.atUsageLimit ? "Reported summary" : "Completed"}: ${field(summary || "none recorded", checkpoint ? 512 : 2048)}`);
+  }
   if (session.atUsageLimit) lines.push(...cappedEvidence(session));
   if (session.blockerDescription?.trim()) {
     lines.push(`Blockers: ${field(session.blockerDescription.trim(), 1024)}`);
   }
   const next = session.nextAction?.trim();
-  if (session.atUsageLimit && session.summary?.includes(" | Next: ")) {
+  if (session.atUsageLimit && (checkpoint?.text.includes(" | Next: ") || summary?.includes(" | Next: "))) {
     // A checkpoint can carry its own next step. Keep independent session metadata distinct.
-    if (next) lines.push(`Session next action: ${field(next, 1536)}`);
+    if (next) lines.push(`Session next action: ${field(next, checkpoint ? 1024 : 1536)}`);
   } else {
-    lines.push(`Next: ${field(next || "Review worktree state and continue the task.", 1536)}`);
+    lines.push(`Next: ${field(next || "Review worktree state and continue the task.", checkpoint ? 1024 : 1536)}`);
   }
 
   return {

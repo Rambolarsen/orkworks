@@ -220,3 +220,37 @@ test("a capped checkpoint keeps its own next step without appending a competing 
   const empty = buildOrdinaryContinuationDraft({ ...session, summary: undefined });
   assert.match(empty.handoverText, /Next: Review worktree state/);
 });
+
+test("a capped draft retains a distinct checkpoint after a newer summary", () => {
+  const session = makeSession({
+    atUsageLimit: true, summary: "Checking formatting", nextAction: undefined,
+    handoverCheckpoint: {
+      text: "Progress: Tests failed | Next: Check version order",
+      observedAt: "2026-12-22T09:00:00Z", kind: "structured", branch: "old-branch",
+    },
+  });
+  const draft = buildOrdinaryContinuationDraft(session).handoverText;
+  assert.match(draft, /Checkpoint .*2026-12-22T09:00:00Z/);
+  assert.match(draft, /branch changed/i);
+  assert.match(draft, /Next: Check version order/);
+  assert.match(draft, /Checking formatting/);
+  assert.doesNotMatch(draft, /Review worktree state/);
+  session.atUsageLimit = false;
+  assert.doesNotMatch(buildOrdinaryContinuationDraft(session).handoverText, /Check version order/);
+});
+
+test("a checkpoint is deduplicated and remains inside the UTF-8 draft budget", () => {
+  const text = "Verified the response version";
+  const session = makeSession({
+    atUsageLimit: true, summary: text,
+    handoverCheckpoint: { text, kind: "automatic", observedAt: "2026-12-22T09:00:00Z" },
+  });
+  assert.equal(buildOrdinaryContinuationDraft(session).handoverText.split(text).length, 2);
+  const long = "🧪".repeat(3000);
+  const draft = buildOrdinaryContinuationDraft({
+    ...session, summary: long, cwd: long, label: long, branch: long, nextAction: long,
+    blockerDescription: long,
+    handoverCheckpoint: { text: long + "x", kind: "automatic", observedAt: long },
+  });
+  assert.equal(validateContinuationHandover(draft.handoverText).valid, true);
+});

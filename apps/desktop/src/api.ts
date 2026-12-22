@@ -209,6 +209,12 @@ export interface SessionInfo {
   summarySource?: string;
   summaryConfidence?: number;
   summaryObservedAt?: string;
+  handoverCheckpoint?: {
+    text: string;
+    kind: "automatic" | "structured";
+    observedAt: string;
+    branch?: string | null;
+  };
   repoRoot?: string;
   worktreeBinding?: { root: string; commonDir: string };
   gitContextSource?: "agent" | "harness" | "process" | "launch";

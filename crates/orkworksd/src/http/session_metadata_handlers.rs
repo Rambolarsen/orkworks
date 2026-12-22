@@ -538,6 +538,14 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
+        let (status, record) = request(state.clone(), &id, "GET", None, "secret").await;
+        assert_eq!(status, StatusCode::OK);
+        let update = json!({
+            "metadataRevision": record["metadataRevision"],
+            "patch": {"agentMetadata": {"summary": "Checking formatting"}}
+        });
+        let (status, _) = request(state.clone(), &id, "PATCH", Some(update), "secret").await;
+        assert_eq!(status, StatusCode::OK);
         let root = state
             .workspace
             .lock()
@@ -551,13 +559,15 @@ mod tests {
 
         let store = crate::metadata::MetadataStore::new(&root);
         let saved = store.read_session(&id).unwrap();
+        assert_eq!(saved.summary.as_deref(), Some("Checking formatting"));
+        let checkpoint = saved.provenance.handover_checkpoint.as_ref().unwrap();
         assert_eq!(
-            saved.summary.as_deref(),
-            Some(concat!(
+            checkpoint.text,
+            concat!(
                 "Progress: Reproduced delayed refresh | Decision: Compare versions | ",
                 "Tried/failed: Debounce still allowed v1 after v2 | ",
                 "Verification: node --test refresh.test.js failed | Next: Guard the state update"
-            ))
+            )
         );
         assert_eq!(saved.provenance.summary_source.as_deref(), Some("agent"));
         assert!(saved.provenance.summary_observed_at.is_some());
