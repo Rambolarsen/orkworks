@@ -68,9 +68,19 @@ pub(super) fn checkpoint_allowed(text: &str) -> bool {
         "ghs_",
         "ghr_",
     ];
+    let arguments = [
+        "bearer ",
+        "token ",
+        "secret ",
+        "api-key ",
+        "api_key ",
+        "apikey ",
+        "authorization ",
+        "x-orkworks-",
+    ];
     !crate::peon_evaluation_capture::sensitive(text)
         && !markers.iter().any(|marker| compact.contains(marker))
-        && !lower.contains("bearer ")
+        && !arguments.iter().any(|marker| lower.contains(marker))
         && !lower
             .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_'))
             .any(|word| word.starts_with("sk-") && word.len() >= 11)

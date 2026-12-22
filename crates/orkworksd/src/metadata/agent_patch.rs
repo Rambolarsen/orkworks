@@ -987,6 +987,9 @@ mod tests {
         for unsafe_text in [
             "API_KEY=private",
             "https://user:private@example.test",
+            "deploy --token synthetic",
+            "deploy --api-key synthetic",
+            "deploy --secret synthetic",
             "Bearer synthetic",
             "TOKEN=private",
         ] {

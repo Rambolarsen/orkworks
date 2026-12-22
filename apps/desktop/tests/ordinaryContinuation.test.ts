@@ -257,6 +257,7 @@ test("a checkpoint is deduplicated and remains inside the UTF-8 draft budget", (
 
 test("sensitive metadata never reaches a reviewed continuation through a fallback field", async () => {
   for (const value of ['{"api_key":"synthetic"}', "https://user:synthetic@example.test",
+    "deploy --token synthetic", "deploy --api-key synthetic", "deploy --secret synthetic",
     "Bearer synthetic", "TOKEN=synthetic", "Authorization: Basic synthetic", "ghp_synthetic"]) {
     const draft = buildOrdinaryContinuationDraft(makeSession({
       atUsageLimit: true, summary: value, nextAction: value, blockerDescription: value,
