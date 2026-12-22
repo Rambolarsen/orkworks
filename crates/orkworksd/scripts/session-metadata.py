@@ -186,7 +186,7 @@ CHECKPOINT_FIELDS = {
 }
 SENSITIVE = re.compile(
     r"orkworks_(?:report|renderer|open_plan)_token|x-orkworks-(?:renderer|open-plan)-token|"
-    r"password|passphrase|pin:|authorization:|bearer\s+|-----BEGIN|(?:token|password|secret|api[_-]?key)\s*[:= ]"
+    r"password|passphrase|pin\s*[:=]|--pin\s+|-----BEGIN|(?:authorization|bearer|token|secret|api[_-]?key)\s*[:= ]"
     r"|(?:gh[pousr]_|github_pat_|sk-)[a-z0-9_-]{8,}|://[^/\s]+@",
     re.IGNORECASE,
 )

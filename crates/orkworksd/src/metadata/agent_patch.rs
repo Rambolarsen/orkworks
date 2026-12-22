@@ -992,6 +992,10 @@ mod tests {
             "deploy --secret synthetic",
             "Bearer synthetic",
             "TOKEN=private",
+            "PIN=1234",
+            "PIN: 1234",
+            "deploy --pin 1234",
+            "Authorization=private",
         ] {
             write(&mut meta, unsafe_text);
             assert!(meta.provenance.handover_checkpoint.is_none());

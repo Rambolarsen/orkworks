@@ -31,9 +31,9 @@ export function utf8ByteLength(text: string): number {
 function sensitiveHandover(value: string): boolean {
   const plain = value.replace(/["']/g, "").toLowerCase();
   const compact = plain.replace(/\s/g, "");
-  return /authorization:|-----begin|password|passphrase|pin:|(?:token|secret|api[_-]?key)[:=]/.test(compact)
+  return /-----begin|password|passphrase|(?:pin|authorization|bearer|token|secret|api[_-]?key)[:=]/.test(compact)
     || /orkworks[_-](?:report|renderer|open[_-]plan)[_-]token|github_pat_|gh[pousr]_/.test(compact)
-    || /(?:token|secret|api[_-]?key|bearer)\s|\bsk-[a-z0-9_-]{8,}|:\/\/[^/\s]+@/.test(plain);
+    || /(?:--pin|authorization|token|secret|api[_-]?key|bearer)\s|\bsk-[a-z0-9_-]{8,}|:\/\/[^/\s]+@/.test(plain);
 }
 
 function screened(value: string): string {

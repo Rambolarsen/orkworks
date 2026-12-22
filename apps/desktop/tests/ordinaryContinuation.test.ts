@@ -257,6 +257,7 @@ test("a checkpoint is deduplicated and remains inside the UTF-8 draft budget", (
 
 test("sensitive metadata never reaches a reviewed continuation through a fallback field", async () => {
   for (const value of ['{"api_key":"synthetic"}', "https://user:synthetic@example.test",
+    "PIN=1234", "PIN: 1234", "Authorization=synthetic", "deploy --pin 1234",
     "deploy --token synthetic", "deploy --api-key synthetic", "deploy --secret synthetic",
     "Bearer synthetic", "TOKEN=synthetic", "Authorization: Basic synthetic", "ghp_synthetic"]) {
     const draft = buildOrdinaryContinuationDraft(makeSession({
@@ -267,7 +268,7 @@ test("sensitive metadata never reaches a reviewed continuation through a fallbac
     const prompt = frameUntrustedContinuationHandover(draft.handoverText, {
       ...draft, handoverDigest: await computeHandoverDigest(draft.handoverText),
     });
-    assert.doesNotMatch(prompt, /synthetic/);
+    assert.doesNotMatch(prompt, /synthetic|1234/);
     assert.match(prompt, /withheld/);
     assert.equal(validateContinuationHandover(draft.handoverText).valid, true);
     assert.equal(validateContinuationHandover(value).valid, false);

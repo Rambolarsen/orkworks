@@ -57,6 +57,11 @@ pub(super) fn checkpoint_allowed(text: &str) -> bool {
     let compact: String = lower.split_whitespace().collect();
     let markers = [
         "authorization:",
+        "authorization=",
+        "pin=",
+        "pin:",
+        "bearer=",
+        "bearer:",
         "-----begin",
         "token=",
         "token:",
@@ -69,6 +74,7 @@ pub(super) fn checkpoint_allowed(text: &str) -> bool {
         "ghr_",
     ];
     let arguments = [
+        "--pin ",
         "bearer ",
         "token ",
         "secret ",

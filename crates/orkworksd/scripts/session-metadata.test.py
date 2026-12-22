@@ -108,6 +108,7 @@ class ProducerTests(unittest.TestCase):
         for changes in ({"sessionId": "other"}, {"progress": "x" * 2048},
                         {"next": "line1\nline2"}, {"verification": "curl -H Authorization: Bearer hidden"},
                         {"failed": '{"api_key":"hidden"}'}, {"decision": "Updated ORKWORKS_REPORT_TOKEN"},
+                        {"failed": "PIN=1234"}, {"next": "PIN: 1234"}, {"next": "Authorization=hidden"},
                         {"failed": "API_KEY=hidden"}, {"decision": TOKEN},
                         {"transcript": "hidden"}, {"progress": None}, {"next": "\ud800"}):
             with self.subTest(fields=list(changes)), endpoint([]) as (port, requests):
