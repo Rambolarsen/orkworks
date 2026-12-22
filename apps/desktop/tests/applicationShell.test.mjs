@@ -4558,6 +4558,12 @@ if (process.versions.electron) {
           assert.match(await evaluate('document.querySelector("#nsd-harness").title'), /capped/,
             'an earlier Settings response cannot overwrite current composer capacity');
           assert.equal(await evaluate('fixture.posts'), 0, 'checking allowance does not launch a session');
+          // Restore ordinary provider labels before measuring the ordinary composer.
+          await evaluate('delete fixture.finishOldLookup;document.querySelector(' + javascriptLiteral(usageButton) + ').click()');
+          await waitFor('document.activeElement.matches(".settings-tool-usage button")');
+          win.webContents.sendInputEvent({type:'keyDown',keyCode:'Escape'});
+          win.webContents.sendInputEvent({type:'keyUp',keyCode:'Escape'});
+          await waitFor('!document.querySelector(".settings-modal") && !document.querySelector("#nsd-harness").title.includes("capped")');
           await captureReplay('composer-wide');
           const wideStartVisible = await evaluate('(()=>{const frame=document.querySelector(".new-session-composer").getBoundingClientRect();const button=document.querySelector(".new-session-confirm").getBoundingClientRect();return button.top>=Math.max(0,frame.top)-1&&button.bottom<=Math.min(frame.bottom,innerHeight)+1})()');
           await win.setContentSize(1000,570);
