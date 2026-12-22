@@ -30,6 +30,7 @@ pub(crate) const FORMAT_VERSION_SQLITE: u32 = 2;
 pub(crate) const ACTIVATION_MARKER_FILE: &str = "format.json";
 pub(crate) const ACTIVATION_MARKER_TMP_FILE: &str = "format.json.tmp";
 pub(crate) const RESTORE_FENCE_FILE: &str = "restore-fence.json";
+pub(crate) const RESTORE_FENCE_TMP_FILE: &str = "restore-fence.json.tmp";
 pub(crate) const SESSION_STORE_DIR: &str = "session-store";
 pub(crate) const FINAL_DATABASE_FILE: &str = "v1.sqlite";
 const DATABASE_JOURNAL_FILE: &str = "v1.sqlite-journal";
@@ -67,6 +68,8 @@ pub(crate) struct RetainedImportRecord {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MaintenanceBlockKind {
     RestoreFencePresent,
+    /// A restore stopped before publishing its fence, so it replaced nothing.
+    UnpublishedRestoreFence,
     MissingActivationMarker,
     InvalidActivationMarker,
     UnsettledCutoverArtifacts,
@@ -114,6 +117,11 @@ pub(crate) enum MaintenanceRecoveryAssessment {
     },
     ImportOnlyRecoverable {
         retained: RetainedImportRecord,
+    },
+    /// Only `discard_unpublished_restore_fence` clears this. Whatever else the
+    /// workspace needs is assessed once the file is gone.
+    DiscardableRestoreFenceTemp {
+        reason: String,
     },
     RequiresBackupRestore {
         reason: String,
@@ -768,6 +776,21 @@ fn inspect_activation_files(
             });
         }
     }
+    let fence_tmp_reason = match probe_no_follow(&workspace_root.join(RESTORE_FENCE_TMP_FILE)) {
+        PathPresence::Absent => None,
+        PathPresence::Present(_) => {
+            Some("restore-fence.json.tmp was left by a restore that replaced nothing".into())
+        }
+        PathPresence::Error(err) => {
+            Some(format!("unable to inspect restore-fence.json.tmp: {err}"))
+        }
+    };
+    if let Some(reason) = fence_tmp_reason {
+        return Err(WorkspaceStorageInspection::BlockedNeedsMaintenance {
+            kind: MaintenanceBlockKind::UnpublishedRestoreFence,
+            reason,
+        });
+    }
 
     let marker_path = workspace_root.join(ACTIVATION_MARKER_FILE);
     let marker_tmp_path = workspace_root.join(ACTIVATION_MARKER_TMP_FILE);
@@ -934,8 +957,8 @@ fn roll_back_interrupted_transaction(db_path: &Path) -> rusqlite::Result<()> {
 /// Inspects a workspace metadata directory without mutating database or marker files.
 ///
 /// Enforces ADR 0103 single-authority rules:
-/// - `LegacyFormat1Clean` is returned ONLY when `restore-fence.json`, `format.json`,
-///   `format.json.tmp`, and `session-store/` are all absent.
+/// - `LegacyFormat1Clean` is returned ONLY when `restore-fence.json`, its `.tmp`,
+///   `format.json`, `format.json.tmp`, and `session-store/` are all absent.
 /// - Any cutover evidence without a valid `format.json` blocks opening (never falls back to JSON).
 /// - A present `format.json` must validate strictly and match `session-store/v1.sqlite`
 ///   (`schema_version == 3`, `workspace`, `epoch`, `import_digest`) with no unsettled sidecars
@@ -1247,6 +1270,19 @@ pub(crate) fn assess_maintenance_recovery(
             return MaintenanceRecoveryAssessment::RequiresBackupRestore { reason };
         }
         WorkspaceStorageInspection::BlockedNeedsMaintenance {
+            kind: MaintenanceBlockKind::UnpublishedRestoreFence,
+            reason,
+        } => {
+            return match ensure_single_link_regular_file(
+                &workspace_root.join(RESTORE_FENCE_TMP_FILE),
+            ) {
+                Ok(_) => MaintenanceRecoveryAssessment::DiscardableRestoreFenceTemp { reason },
+                Err(err) => MaintenanceRecoveryAssessment::RequiresBackupRestore {
+                    reason: format!("restore-fence.json.tmp ownership check failed: {err}"),
+                },
+            };
+        }
+        WorkspaceStorageInspection::BlockedNeedsMaintenance {
             kind: MaintenanceBlockKind::MissingActivationMarker,
             ..
         } => {}
@@ -1426,6 +1462,9 @@ pub(crate) fn discard_owned_staging(
                 "refusing to discard an already-activated format-2 workspace".into(),
             ));
         }
+        MaintenanceRecoveryAssessment::DiscardableRestoreFenceTemp { reason } => {
+            return Err(ActivationError::NotLegacyClean(reason));
+        }
         MaintenanceRecoveryAssessment::RequiresBackupRestore { reason } => {
             return Err(ActivationError::RequiresBackupRestore(reason));
         }
@@ -1454,6 +1493,32 @@ pub(crate) fn discard_owned_staging(
     }
     durable_file::sync_directory(workspace_root)?;
     Ok(())
+}
+
+/// Explicit, lease-held removal of a restore fence that was never published.
+/// Replacement starts only after the fence is renamed and synced, so without a
+/// published fence that restore touched nothing. Removes only the temporary file
+/// and returns what the workspace needs next. Never invoked automatically.
+pub(crate) fn discard_unpublished_restore_fence(
+    lease: &WorkspaceLease,
+    workspace_root: &Path,
+    expected_workspace: &str,
+) -> std::result::Result<MaintenanceRecoveryAssessment, ActivationError> {
+    let identity = verify_lease_and_root(lease, workspace_root)?;
+    match assess_maintenance_recovery(workspace_root, expected_workspace) {
+        MaintenanceRecoveryAssessment::DiscardableRestoreFenceTemp { .. } => {}
+        MaintenanceRecoveryAssessment::RequiresBackupRestore { reason } => {
+            return Err(ActivationError::RequiresBackupRestore(reason));
+        }
+        other => return Ok(other),
+    }
+    revalidate_lease_and_root(lease, &identity, workspace_root, "before fence discard")?;
+    remove_if_present_no_follow(&workspace_root.join(RESTORE_FENCE_TMP_FILE))?;
+    durable_file::sync_directory(workspace_root)?;
+    Ok(assess_maintenance_recovery(
+        workspace_root,
+        expected_workspace,
+    ))
 }
 
 /// Read-only diagnostic surfacing unexpected post-activation changes to legacy

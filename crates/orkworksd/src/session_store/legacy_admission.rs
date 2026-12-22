@@ -6,9 +6,9 @@
 //! belongs to `activation::inspect_workspace_storage_format` and recovery.
 
 use super::activation::{
-    ACTIVATION_MARKER_FILE, ACTIVATION_MARKER_TMP_FILE, RESTORE_FENCE_FILE, SESSION_STORE_DIR,
+    ACTIVATION_MARKER_FILE, ACTIVATION_MARKER_TMP_FILE, RESTORE_FENCE_FILE, RESTORE_FENCE_TMP_FILE,
+    SESSION_STORE_DIR,
 };
-use super::backup::RESTORE_FENCE_TMP_FILE;
 use std::{io, path::Path};
 
 /// Succeeds only when every evidence name is proven absent. Links are not

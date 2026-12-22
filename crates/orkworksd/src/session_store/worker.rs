@@ -883,6 +883,7 @@ impl SessionStore {
                             }
                             MaintenanceBlockKind::DatabaseMarkerMismatch => StoreError::Conflict,
                             MaintenanceBlockKind::RestoreFencePresent
+                            | MaintenanceBlockKind::UnpublishedRestoreFence
                             | MaintenanceBlockKind::MissingActivationMarker
                             | MaintenanceBlockKind::MissingDatabase
                             | MaintenanceBlockKind::UnsettledCutoverArtifacts => {
