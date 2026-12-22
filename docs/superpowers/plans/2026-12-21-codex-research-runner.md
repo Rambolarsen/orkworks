@@ -17,20 +17,29 @@ The [milestone](../../../specs/taskmaster.md#first-milestone-one-codex-research-
 and [one-file trial conditions](2026-12-21-codex-research-round-trip.md)
 remain separate.
 
+## Approved dynamic tool revision
+
+The owner approved switching this fixture to App Server dynamic tools on
+2026-12-21. [PR #3833](https://github.com/Rambolarsen/orkworks/pull/3833)
+tested the earlier MCP design. Its tool allowlist applied to the server only.
+The pinned [planner](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/core/src/tools/spec_plan.rs#L1234-L1254)
+also registers three resource tools when MCP servers are present.
+Preserve the strict provider catalog and remove the MCP transport.
+
 ## Design and implementation
 
 1. In `docs/validation/research-runner/`, give an external owner the two
    role configurations and consume App Server streams. The owner retains
-   process, binary, approval, lifetime and cleanup responsibility. Provide
-   no launch command. Use private synthetic homes, local scripted Responses
+   process, binary, approval, lifetime and cleanup responsibility.
+   Use private synthetic homes, local scripted Responses
    and separate unguessable loopback routes. Preserve the existing parent-only
    [0.173.0 fixture](../../validation/codex-173-orchestrator-qualification.md).
-2. Restrict the child MCP catalog to a no-argument challenge read and context,
+2. Restrict the child dynamic catalog to a no-argument challenge read and context,
    submit and receipt operations. Bind the fresh challenge to a held private
    directory and file, check identity and digest, and deny substitution.
    Disable shell, patching and delegation. Reject extra tools. Keep the
    parent's event operation separate. Never supply the answer in a prompt.
-3. Require the same thread and turn, correlated successful MCP calls and
+3. Require the same thread and turn, correlated successful dynamic calls and
    matching Responses outputs. Deliver a versioned event only after the child
    finishes. Require the original parent to return the event value. On a gap,
    mismatch, timeout or extra operation, stop the experiment without retry.
@@ -43,7 +52,7 @@ remain separate.
 
 ## Review and disposition
 
-Dependencies 3/5 (pinned App Server, MCP and Responses), blast radius 1/5
+Dependencies 3/5 (experimental App Server types and Responses), blast radius 1/5
 (test fixture only), state 2/5 (temporary files and sockets), reversibility
 1/5 (remove the fixture), uncertainty 5/5 (native wire shapes unobserved).
 The offline scope and rollback are bounded. Exact tool naming, output framing,
@@ -54,18 +63,19 @@ before any real child admission. No fixture receipt establishes those facts.
 
 ## Runner contract and offline result
 
-**Ready for offline regression testing. Investigate native catalog compatibility
-before preparing a launch packet.** The driver in `docs/validation/research-runner/runner.py`
+**Ready for offline regression testing and packet preparation. Native
+compatibility remains unverified.** The driver in `docs/validation/research-runner/runner.py`
 takes an asynchronous `connect(role, home, cwd)` function that supplies a dedicated
-App Server reader and writer. Its only shipped implementation uses simulated
-peers over socket pairs. There is no native launcher. The caller must own the
+App Server reader and writer. Default tests use simulated peers. The separate
+process owner below
+requires a newly sealed packet and explicit native approval. The caller must own the
 streams' processes, isolate their environment, honor cancellation and arrange
 shutdown before temporary storage is removed. Do not connect an ordinary user
 session. Neither directory permissions nor loopback URLs isolate a hostile
 process running under the same user.
 
 The parent requests `wait_for_run_event` before the child connects. The child
-uses the following short MCP names only in this fixture.
+uses the following plain function names only in this fixture.
 
 | Wire name | Synthetic operation |
 | --- | --- |
@@ -85,14 +95,99 @@ concurrent handlers, 8 MiB aggregate request bodies and a 1 MiB per-request
 limit. Each App Server stream permits 128 frames and 4 MiB total. These are
 fixture limits. Process resources and storage require separate bounds.
 
-Tests exercised a successful transport join, 21 rejection cases and a timeout
-with the parent waiting. They check closed streams, listener shutdown and
-temporary directory removal. The POSIX fixture skips Windows. No native
-process was started.
+## Verification and recovery
 
-The pinned [Codex tool planner](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/core/src/tools/spec_plan.rs#L1234-L1254)
-registers resource discovery and reading when MCP servers are present.
-The [host tool policy](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/ext/extension-api/src/tool_policy.rs)
-defaults to no allowlist. The server's own four-tool list cannot establish the
-full provider catalog. An extra resource tool stops the fixture. Verify a
-supported way to restrict the native catalog before spending a trial approval.
+Enable the experimental capability only on the isolated streams and declare
+non-deferred functions in [thread/start](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/app-server-protocol/src/protocol/v2/thread.rs#L154-L160).
+Check the effective configuration and every provider catalog. Allow no MCP
+servers or resource tools. Require the [start, request, response and completion](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/app-server/tests/suite/v2/dynamic_tools.rs#L448-L536)
+to agree on thread, turn, call, plain tool name and arguments. Reply to the
+original RPC ID once. Require successful matching text in both the completion
+and the subsequent provider input. Stop on foreign, missing, widened or
+replayed evidence. Keep only the Responses endpoint on loopback.
+
+Ready for offline testing. Exercise both roles, the former MCP endpoint,
+catalog and event drift, timeout and cleanup with synthetic peers. The POSIX
+fixture skips Windows. Roll back by reverting the fixture revision. Never
+fall back to the MCP route on rejection. Native delivery, actual catalog
+contents and process cleanup remain unverified.
+
+### Offline evidence on 2026-12-21
+
+The simulated peers joined all five calls. All 38 rejection cases reached
+their intended fault and stopped. A second parent request while the child
+was starting stopped the exchange before the challenge read. The tests
+also covered timeout and socket cleanup. For provider history the driver
+accepts plain text or one structured text item and checks optional
+[generated item IDs](https://github.com/openai/codex/blob/fcff6f6317b59220fa4a928b10c8f75cc706960d/codex-rs/thread-context-ids/src/lib.rs#L25-L29)
+separately from the required call ID. No native process ran.
+
+## Test-only process owner approved 2026-12-21
+
+Build the launcher for the isolated transport check. The [previous input
+seal](https://github.com/Rambolarsen/orkworks/issues/610#issuecomment-7911150574)
+has zero launch authority. This change neither approves an invocation nor
+allocates an ordinary OrkWorks child. The latter still requires the exact UI
+grant and [milestone gates](../../../specs/taskmaster.md#first-milestone-one-codex-research-round-trip).
+
+1. In `launcher.py`, prepare a new private packet for the pinned macOS arm64
+   binary and isolated Python interpreter. Bind the complete driver and
+   process owner, location, budgets and expiry. Reject wrong owners, unsafe
+   permissions, aliases, changed or extra files, stale decisions and retries.
+   Only a separately supplied exact decision may cross the exclusive spent
+   marker before opening sockets or starting processes. Never mint approval.
+2. In `owner.py`, run the existing exchange with fixed stdio arguments, one
+   process group per role and isolated environment, working and temporary
+   directories. Bound the stream, filesystem observations and shutdown.
+   Abort on a failed check. Close stdin, wait, escalate within owned groups
+   and verify disappearance before removing raw state. Preserve uncertain
+   roots for manual recovery. Record only fixed categories and counts.
+3. Use disposable executable stand-ins for admission, real pipe exchange,
+   failed spawn, stuck processes, cancellation, limit and cleanup controls.
+   Run the research runner Node entry and Rust and docs verification.
+   Native execution remains separately gated even after all tests pass.
+
+Review disposition is ready for offline verification. Dependencies 3/5
+(pinned Python and Codex, POSIX groups), blast radius 2/5 (test-only local
+processes), state 2/5 (private packet and temporary roots), reversibility
+2/5 (revert code, retain spent evidence), uncertainty 5/5 (native behavior
+unobserved). An approval file records a trusted operator decision. Neither
+a file nor process-group checks defend against a hostile same-user process.
+Never retry a partial attempt or infer cleanup after a supervisor crash.
+
+### Preparation and recovery
+
+From a trusted checkout, use the pinned macOS arm64 interpreter with
+`-I -B` and the fixture's `launcher.py prepare DIRECTORY BINARY`. Use a fresh
+absolute directory directly under `/private/tmp` named `ork610-research.*`.
+Preparation verifies the binary and interpreter, creates a private directory,
+copies five source files and the binary, and prints the SHA-256 of
+`seal.json`. The seal binds the directory identity and expires after 24 hours.
+Preparation never creates a decision or opens the provider.
+
+An independent check must compare the complete inventory and executable
+identities with the reviewed revision. Only after an explicit decision for
+that exact digest may the trusted operator supply the private, single-link
+`approval.json` (mode 0400, canonical JSON with `decision` equal to
+`approve-once` and `packet` equal to the digest). The trusted checkout's
+`run DIRECTORY DIGEST` action checks the packet again. Exclusive creation of
+`spent` consumes the decision even on failure. The launcher checks the seal
+and approval again before the listener and each process. No operator
+decision or launch is part of repository verification.
+
+The owner uses fixed App Server stdio arguments with strict configuration.
+Each role has a separate home, Codex home, temporary directory, working
+directory and process group. It allows 256 KiB of discarded stderr and
+4 MiB of stdout per process. The work tree is sampled every 50 ms with
+limits of 1,024 entries, 8 MiB per file and 32 MiB total. Sampling is not
+a disk quota. Shutdown allows two seconds each for EOF, TERM and KILL.
+Forced shutdown fails the trial. If group disappearance or directory
+ownership is uncertain, preserve the work tree. Never delete a foreign
+directory. Investigate a missing receipt or unresolved cleanup manually.
+`receipt.json` records the packet digest, outcome, process count, group
+disappearance and removal status only. A new attempt needs a fresh packet.
+
+On 2026-12-21 the 20 launcher tests used synthetic packets and disposable
+Python peers, including a two-process stdio exchange. No native process
+was authorized. A successful transport receipt alone cannot satisfy the
+ordinary-child milestone.

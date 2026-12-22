@@ -7,6 +7,8 @@ from pathlib import Path
 import re
 import subprocess
 
+from privacy_review_dependencies import dependency_report
+
 ROOT = Path(__file__).resolve().parents[1]
 REGISTER = ROOT / "privacy/processing-register.json"
 
@@ -22,7 +24,7 @@ def load_register():
     return json.loads(REGISTER.read_text(encoding="utf-8"), object_pairs_hook=unique_keys)
 
 
-def validate(data):
+def validate(data, *, check_evidence=True):
     sections = {
         "recipients": "destination region",
         "policies": "duration removal",
@@ -47,6 +49,8 @@ def validate(data):
                             ("review", "reviews")):
             if row[key] not in data[target]:
                 raise ValueError(f"{name} has unknown {key}")
+        if not check_evidence:
+            continue
         evidence = (ROOT / row["evidence"]).resolve()
         if ROOT not in evidence.parents or not evidence.is_file() or evidence.suffix != ".md":
             raise ValueError(f"{name} needs repository Markdown evidence")
@@ -67,19 +71,192 @@ def declaration_lines(body):
             yield line.strip()
 
 
-def review(body, activities, paths):
+def declaration(body, activities):
     declarations = list(declaration_lines(body))
     if len(declarations) != 1:
         raise ValueError("Add exactly one Privacy: line as described in privacy/README.md")
     line = declarations[0]
     if re.fullmatch(r"Privacy: unchanged - \S.*", line):
-        return any(path.startswith(("apps/", "crates/", "scripts/", ".github/", "privacy/",
-                                    "docs/.vitepress/", "docs/package.json", "docs/pnpm-lock",
-                                    "opencode.json", ".mcp.json")) for path in paths)
+        return set()
     changed = re.fullmatch(r"Privacy: changed \[([a-z0-9, -]+)\] - \S.*", line)
     if not changed or any(key.strip() not in activities for key in changed[1].split(",")):
         raise ValueError("Supply a reason and valid activity IDs for changed processing. See privacy/README.md")
+    return {key.strip() for key in changed[1].split(",")}
+
+
+def review(body, activities, paths, *, register=None):
+    declared = declaration(body, activities)
+    if register is not None:
+        report_impact(register, declared, paths)
+    if not declared:
+        return any(path.startswith(("apps/", "crates/", "scripts/", ".github/", "privacy/",
+                                    "docs/.vitepress/", "docs/package.json", "docs/pnpm-lock",
+                                    "opencode.json", ".mcp.json")) for path in paths)
     return False
+
+
+def register_impact(before, after, declared):
+    """Compare validated register IDs only. A record edit need not change processing."""
+    lines = []
+
+    def show(label, names):
+        if names:
+            lines.append(f"- {label}: " + ", ".join(f"`{name}`" for name in sorted(names)))
+
+    def changes(section):
+        old, new = before[section], after[section]
+        added = new.keys() - old.keys()
+        edited = {key for key in old.keys() & new.keys() if old[key] != new[key]}
+        removed = old.keys() - new.keys()
+        show(f"Added {section}", added)
+        show(f"Edited {section}", edited)
+        show(f"Removed {section}", removed)
+        return added | edited | removed
+
+    direct = changes("activities")
+    linked = set()
+    for section, field in (("recipients", "recipient"), ("policies", "retention"),
+                           ("reviews", "review")):
+        records = changes(section)
+        linked.update(name for name, row in after["activities"].items() if row[field] in records)
+    show("Additional activities affected by shared records", linked - direct)
+    affected = direct | linked
+    omitted = (affected & after["activities"].keys()) - declared
+    removed = before["activities"].keys() - after["activities"].keys()
+    show("Affected activities not declared", omitted)
+    show("Declared without a register edit", declared - affected)
+    if removed:
+        lines.append("- Check remaining copies and obligations before retiring IDs.")
+    if not lines:
+        return "", False
+    lines.extend(["", "Review the diff against privacy/README.md. Record edits can be administrative."])
+    return "\n".join(["## Processing register comparison", "", *lines]), bool(omitted or removed)
+
+
+def report_impact(data, declared, paths):
+    before = data
+    if "privacy/processing-register.json" in paths:
+        try:
+            base = subprocess.check_output(
+                ["git", "show", "HEAD^1:privacy/processing-register.json"], cwd=ROOT,
+                stderr=subprocess.DEVNULL)
+            before = json.loads(base, object_pairs_hook=unique_keys)
+            # Removed evidence files need not exist in the PR checkout.
+            validate(before, check_evidence=False)
+        except (subprocess.CalledProcessError, ValueError, AttributeError):
+            print("::warning::Base register unavailable or invalid. Compare processing manually.")
+            return
+    report, warn = register_impact(before, data, declared)
+    publish_report(report)
+    if warn:
+        print("::warning::Review undeclared activity edits or removed IDs in the register comparison.")
+
+
+def publish_report(report):
+    if report:
+        print(report)
+        if os.environ.get("GITHUB_STEP_SUMMARY"):
+            try:
+                with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+                    print(report, file=summary)
+            except OSError:
+                print("::warning::Could not write privacy job summary.")
+
+
+# Line-based hints for common data handling APIs.
+SOURCE_PATTERNS = {
+    "Handler": re.compile(
+        r"\b(?:ipcMain|ipc|deps)\s*\.\s*(?:handle(?:Once)?|on|once)\s*\("
+        r"|\.\s*(?:route|route_service|nest_service)\s*\("),
+    "Outbound": re.compile(
+        r"\b(?:https?|wss?)://|\b(?:fetch|fetcher|fetchImpl|backendFetch|WebSocket|EventSource|connect_async|urlopen)\s*\("
+        r"|\b(?:TcpStream|UdpSocket)::connect\s*\(|\breqwest::(?:Client|get)\b"
+        r"|\b(?:client|http_client|http|https|net|requests|axios)\s*\.\s*"
+        r"(?:connect|request|get|post|put|patch|delete)\s*\(", re.IGNORECASE),
+    "Storage": re.compile(
+        r"\b(?:fs::write|File::create(?:_new)?|(?:try_)?write_session(?:_file|_owned|_if_owned(?:_when)?)?"
+        r"|atomic_write::(?:stage(?:_private)?|publish)|(?:file|f|tmp|staged|staging)\s*\.\s*write_all"
+        r"|writeFile(?:Sync)?|appendFile(?:Sync)?|createWriteStream|write_text|write_bytes)\s*\("
+        r"|\b(?:(?:localStorage|sessionStorage)\s*\.\s*setItem|indexedDB\s*\.\s*open)\s*\("
+        r"|\bdocument\s*\.\s*cookie\s*=(?!=)"
+        r"""|\bopen\s*\((?:[^,()]*,)?\s*(?:mode\s*=\s*)?['"](?:[wax][+bt]*|r[bt]?[+][bt]?)['"]"""
+        r"|\b(?i:INSERT(?:\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|(?:CREATE|ALTER)\s+TABLE"
+        r'|UPDATE\s+[\w."]+\s+SET)\b'),
+    "Logging": re.compile(
+        r"\b(?:(?:(?:tracing|log)::)?(?:trace|debug|info|warn|error)|e?println)!\s*\("
+        r"|\b(?:console|logger|logging)\s*\.\s*"
+        r"(?:trace|debug|info|log|warn|warning|error|exception|critical)\s*\("),
+    "Telemetry": re.compile(
+        r"\b(?:navigator\s*\.\s*sendBeacon|crashReporter\s*\.\s*start|gtag"
+        r"|metrics::(?:counter|gauge|histogram)!)\s*\("
+        r"|\b(?:analytics|posthog|Sentry|telemetry)\s*\.\s*"
+        r"(?:init|capture|captureException|captureMessage|identify|track|trackEvent|page)\s*\(",
+        re.IGNORECASE),
+}
+
+
+def source_signals(line, previous=""):
+    if line.lstrip().startswith(("//", "# ", "/*", "-- ")):
+        return []
+    if line.lstrip().startswith("."):
+        receiver = re.search(r"\b([A-Za-z_]\w*)$", previous.rstrip())
+        if receiver:
+            line = receiver[1] + line.lstrip()
+    return [kind for kind, pattern in SOURCE_PATTERNS.items() if pattern.search(line)]
+
+
+def source_report(lines):
+    counts = dict.fromkeys(SOURCE_PATTERNS, 0)
+    samples = {kind: [] for kind in counts}
+    path, number = None, None
+    for line in lines:
+        if line.startswith("diff --git "):
+            path, number = None, None
+        elif line.startswith("+++ ") and number is None:
+            # Never echo quoted Git paths, Markdown, workflow commands or code.
+            match = re.fullmatch(r"\+\+\+ b/([a-zA-Z0-9_./-]{1,200})", line)
+            path = match[1] if match else "path-withheld"
+        elif line.startswith("@@ "):
+            previous = ""
+            hunk = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@", line)
+            number = int(hunk[1]) if hunk else None
+        elif number is not None and line.startswith(("+", " ")):
+            if line.startswith("+"):
+                for kind in source_signals(line[1:], previous):
+                    counts[kind] += 1
+                    if len(samples[kind]) < 10:
+                        samples[kind].append(f"`{path}:{number}`")
+            previous = line[1:]
+            number += 1
+
+    if not any(counts.values()):
+        return ""
+    rows = ["## Potential processing changes", "",
+            "Check these added lines against the declared activities and recipients.",
+            "Counts include tests and local calls. Up to 10 locations per category.", ""]
+    for kind, count in counts.items():
+        if count:
+            rows.append(f"- {kind} ({count}): " + ", ".join(samples[kind]))
+    return "\n".join(rows)
+
+
+def report_source_changes():
+    try:
+        with subprocess.Popen(
+            ["git", "diff", "--no-color", "--no-renames", "--no-ext-diff", "--no-textconv",
+             "--unified=1", "--src-prefix=a/", "--dst-prefix=b/", "HEAD^1", "HEAD", "--",
+             "*.rs", "*.js", "*.mjs", "*.cjs", "*.ts", "*.tsx", "*.jsx", "*.py", "*.vue", "*.sql"],
+            cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as diff:
+            report = source_report(line.decode("utf-8", errors="replace").rstrip("\n")
+                                   for line in diff.stdout)
+            if diff.wait():
+                raise subprocess.CalledProcessError(diff.returncode, "git diff")
+    except (OSError, subprocess.CalledProcessError):
+        print("::warning::Source comparison unavailable. Review potential data flows manually.")
+        return
+    if report:
+        publish_report(report)
+        print("::warning::Review potential processing changes in the privacy summary.")
 
 
 def quarterly_report(data, today):
@@ -117,6 +294,11 @@ def quarterly_report(data, today):
     return "\n".join(lines), due
 
 
+def read_blob(revision, path):
+    return subprocess.check_output(["git", "cat-file", "blob", f"{revision}:{path}"],
+                                   cwd=ROOT, stderr=subprocess.DEVNULL)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
@@ -138,11 +320,20 @@ def main():
     if args.pr:
         event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
         # Checkout uses the PR merge commit. Include both sides of renamed files.
-        diff = subprocess.check_output(["git", "diff", "--no-renames", "--name-only",
+        diff = subprocess.check_output(["git", "diff", "--no-renames", "--name-status",
                                         "-z", "HEAD^1", "HEAD"], cwd=ROOT)
-        if review(event["pull_request"]["body"] or "", data["activities"], os.fsdecode(diff).split("\0")):
+        body = event["pull_request"]["body"] or ""
+        fields = os.fsdecode(diff).split("\0")
+        changes = list(zip(fields[::2], fields[1::2]))
+        paths = [path for _, path in changes]
+        if review(body, data["activities"], paths, register=data):
             print("::warning::Check the unchanged declaration against runtime, site, tooling "
                   "or configuration edits for new storage, logging or transfers.")
+        report_source_changes()
+        dependencies = dependency_report(changes, read_blob)
+        if dependencies:
+            publish_report(dependencies)
+            print("::warning::Check dependency changes against processing activities and recipients.")
 
 
 if __name__ == "__main__":

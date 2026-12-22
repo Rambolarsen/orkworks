@@ -14,7 +14,7 @@ from research import Assignment, INSTRUCTIONS, PROMPTS, Script, check, decode, e
 TIMEOUT = 30
 
 
-def configure(home, url, script):
+def configure(home, url):
     model = dict(slug="ork610-scripted", display_name="Local fixture", visibility="list",
                  supported_in_api=True, priority=0, supported_reasoning_levels=[],
                  support_verbosity=False, truncation_policy=dict(mode="tokens", limit=10000),
@@ -71,29 +71,18 @@ requires_openai_auth = false
 request_max_retries = 0
 stream_max_retries = 0
 supports_websockets = false
-[mcp_servers.ork610]
-url = "{url}/mcp"
-required = true
-enabled_tools = {encode(list(script.tools))}
-default_tools_approval_mode = "prompt"
 '''
-    for name in script.tools:
-        settings += f'[mcp_servers.ork610.tools.{name}]\napproval_mode = "approve"\n'
     (home / "config.toml").write_text(settings)
 
 
-def verify_config(config, url, script):
+def verify_config(config, url):
     check(config["model"] == "ork610-scripted" and config["model_provider"] == "ork610-local")
     check(config["model_providers"]["ork610-local"]["base_url"] == url + "/v1")
     check(config["approval_policy"] == "never" and config["sandbox_mode"] == "read-only"
           and config["web_search"] == "disabled")
     check(config["features"]["shell_tool"] is False and config["features"]["multi_agent_v2"] is False
           and config["agents"]["enabled"] is False)
-    check(set(config["mcp_servers"]) == {"ork610"})
-    server = config["mcp_servers"]["ork610"]
-    check(server["url"] == url + "/mcp" and server["enabled_tools"] == list(script.tools))
-    check(server["default_tools_approval_mode"] == "prompt"
-          and server["tools"] == {key: dict(approval_mode="approve") for key in script.tools})
+    check(config.get("mcp_servers", {}) == {})
 
 
 class Session:
@@ -101,6 +90,7 @@ class Session:
         self.script = script
         self.budget = 4 << 20
         self.frames = 128
+        self.server_ids = set()
         self.started = self.answered = False
         self.observed = None
         self.starts = set()
@@ -123,6 +113,42 @@ class Session:
                       and "error" not in msg)
                 return msg["result"]
             check(not self.event(msg))
+
+    async def tool_request(self, msg):
+        # Server request IDs are scoped to this connection, not the provider call ID.
+        check(self.started and set(msg) == {"id", "method", "params"})
+        check(msg["method"] == "item/tool/call")
+        number = msg["id"]
+        check(type(number) is int and 0 <= number < 2**63 and number not in self.server_ids)
+        key = ("dynamicToolCall", msg["params"]["callId"])
+        check(key in self.starts and key not in self.completions)
+        self.server_ids.add(number)
+        if self.script.role == "parent":
+            result = await self.wait_for_child(msg["params"])
+        else:
+            result = await self.script.invoke(msg["params"])
+        self.writer.write((encode(dict(id=number, result=result)) + "\n").encode())
+        await self.writer.drain()
+
+    async def wait_for_child(self, params):
+        # Continue policing the parent stream while its only tool is blocked.
+        # A second request, an early completion or EOF aborts both peers.
+        reply = asyncio.create_task(self.script.invoke(params))
+        incoming = asyncio.create_task(self.next_frame())
+        try:
+            while True:
+                await asyncio.wait([reply, incoming], return_when=asyncio.FIRST_COMPLETED)
+                if incoming.done():
+                    msg = incoming.result()
+                    check(msg.get("method") in ("thread/status/changed", "thread/tokenUsage/updated"))
+                    check(not self.event(msg))
+                    incoming = asyncio.create_task(self.next_frame())
+                if reply.done():
+                    return reply.result()
+        finally:
+            incoming.cancel()
+            reply.cancel()
+            await asyncio.gather(incoming, reply, return_exceptions=True)
 
     def event(self, msg):
         check("id" not in msg)
@@ -153,7 +179,7 @@ class Session:
             return False
         check(method in ("item/started", "item/completed"))
         item = p["item"]
-        check(item["type"] in ("mcpToolCall", "agentMessage", "userMessage"))
+        check(item["type"] in ("dynamicToolCall", "agentMessage", "userMessage"))
         key = (item["type"], item["id"])
         check(key not in self.completions)
         if method == "item/started":
@@ -167,12 +193,9 @@ class Session:
             check(sum(kind == "userMessage" for kind, _ in self.starts | self.completions) == 1)
         if item["type"] == "agentMessage":
             check(item["id"] == "fixture-answer")
-        if item["type"] == "mcpToolCall":
-            call = s.calls[item["id"]]
-            check(call["name"] == item["tool"] and call["args"] == item["arguments"])
-            check(item["server"] == "ork610" and item["tool"] in s.tools)
-            if method == "item/completed":
-                s.completion(item)
+        if item["type"] == "dynamicToolCall":
+            check(key in self.starts)
+            s.observe(item, method == "item/started")
         if item["type"] == "agentMessage" and method == "item/completed":
             check(not self.answered and s.answer and item["id"] == "fixture-answer" and item["text"] == s.answer)
             self.answered = True
@@ -181,41 +204,37 @@ class Session:
     async def drive(self, connect, home, cwd, endpoint):
         s = self.script
         home.mkdir()
-        configure(home, endpoint.url(s), s)
+        configure(home, endpoint.url(s))
         self.reader, self.writer = await connect(s.role, home, cwd)
         try:
             init = await self.request(1, "initialize", clientInfo=dict(name="codex_app_server_daemon", version="0.0.1"),
-                                      capabilities=dict(experimentalApi=False, optOutNotificationMethods=[
+                                      capabilities=dict(experimentalApi=True, optOutNotificationMethods=[
                                           "remoteControl/status/changed", "account/rateLimits/updated"]))
             check(init["codexHome"] == str(home) and init["platformOs"] == "macos"
                   and init["platformFamily"] == "unix" and re.search(r"\b0\.173\.0\b", init["userAgent"]))
             self.writer.write(b'{"method":"initialized"}\n')
             effective = await self.request(2, "config/read", cwd=str(cwd), includeLayers=False)
-            verify_config(effective["config"], endpoint.url(s), s)
+            verify_config(effective["config"], endpoint.url(s))
             start = await self.request(3, "thread/start", cwd=str(cwd), ephemeral=True,
                                        sandbox="read-only", approvalPolicy="never",
                                        model="ork610-scripted", modelProvider="ork610-local",
-                                       developerInstructions=INSTRUCTIONS)
+                                       developerInstructions=INSTRUCTIONS, dynamicTools=list(s.tools.values()))
             check(start["cwd"] == str(cwd) and start["model"] == "ork610-scripted"
                   and start["modelProvider"] == "ork610-local" and start["approvalPolicy"] == "never"
                   and start["sandbox"] == dict(type="readOnly", networkAccess=False))
             s.thread = start["thread"]["id"]
             check(isinstance(s.thread, str) and 0 < len(s.thread) <= 256
                   and self.observed in (None, s.thread))
-            catalog = await self.request(4, "mcpServerStatus/list", threadId=s.thread,
-                                         detail="toolsAndAuthOnly", limit=10)
-            server, = catalog["data"]
-            check(not catalog.get("nextCursor") and server["name"] == "ork610" and not server["toolsError"]
-                  and not server["resources"] and not server["resourceTemplates"])
-            check(server["tools"].keys() == s.tools.keys())
-            for name, spec in server["tools"].items():
-                check(spec["name"] == name and spec["inputSchema"] == s.tools[name]["inputSchema"])
-            reply = await self.request(5, "turn/start", threadId=s.thread,
+            reply = await self.request(4, "turn/start", threadId=s.thread,
                                        input=[dict(type="text", text=PROMPTS[s.role], text_elements=[])])
             s.turn = reply["turn"]["id"]
             check(isinstance(s.turn, str) and 0 < len(s.turn) <= 256)
-            while not self.event(await self.next_frame()):
-                pass
+            while True:
+                msg = await self.next_frame()
+                if "id" in msg:
+                    await self.tool_request(msg)
+                elif self.event(msg):
+                    break
         finally:
             self.writer.close()
             await self.writer.wait_closed()

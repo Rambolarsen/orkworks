@@ -1,0 +1,72 @@
+//! Format-1 admission check used by production workspace open and startup GC.
+//!
+//! This build can serve only format-1 JSON. ADR 0103 forbids treating that JSON
+//! as current while any cutover or restore evidence exists, whether or not the
+//! evidence is valid. Presence alone therefore refuses; diagnosing the evidence
+//! belongs to `activation::inspect_workspace_storage_format` and recovery.
+
+use super::activation::{
+    ACTIVATION_MARKER_FILE, ACTIVATION_MARKER_TMP_FILE, RESTORE_FENCE_FILE, SESSION_STORE_DIR,
+};
+use super::backup::RESTORE_FENCE_TMP_FILE;
+use std::{io, path::Path};
+
+/// Succeeds only when every evidence name is proven absent. Links are not
+/// followed, so a dangling link counts as evidence, and an unreadable entry is
+/// refused rather than assumed absent. Call while holding the workspace lease.
+pub(crate) fn require_no_cutover_evidence(workspace_root: &Path) -> io::Result<()> {
+    for name in [
+        ACTIVATION_MARKER_FILE,
+        ACTIVATION_MARKER_TMP_FILE,
+        SESSION_STORE_DIR,
+        RESTORE_FENCE_FILE,
+        RESTORE_FENCE_TMP_FILE,
+    ] {
+        match std::fs::symlink_metadata(workspace_root.join(name)) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(io::Error::new(
+                    error.kind(),
+                    format!("unable to inspect {name}: {error}"),
+                ))
+            }
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("{name} is present; format-1 JSON is not authoritative"),
+                ))
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_ordinary_format_1_directory_is_admitted() {
+        let root = tempfile::tempdir().unwrap();
+        for dir in ["sessions", "events", "session-state"] {
+            std::fs::create_dir(root.path().join(dir)).unwrap();
+        }
+        std::fs::write(root.path().join("workspace.json"), "{}").unwrap();
+
+        assert!(require_no_cutover_evidence(root.path()).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dangling_and_uninspectable_evidence_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink("missing", root.path().join(SESSION_STORE_DIR)).unwrap();
+        assert!(require_no_cutover_evidence(root.path()).is_err());
+
+        // A regular file as root makes every probe fail with ENOTDIR, which
+        // is not proof of absence.
+        let file = root.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        assert!(require_no_cutover_evidence(&file).is_err());
+    }
+}

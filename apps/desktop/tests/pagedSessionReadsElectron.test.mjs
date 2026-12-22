@@ -427,7 +427,7 @@ if (process.versions.electron) {
       let bSocketCount = 0;
       serverB = createServer((request, response) => {
         response.setHeader("Access-Control-Allow-Origin", "*");
-        response.setHeader("Access-Control-Allow-Headers", "x-orkworks-renderer-token");
+        response.setHeader("Access-Control-Allow-Headers", "x-orkworks-renderer-token, x-orkworks-session-read-protocol");
         if (request.method === "OPTIONS") {
           response.writeHead(204).end();
           return;

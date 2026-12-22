@@ -560,9 +560,9 @@ The default cohort key requires exact equality on all of the following:
 - role ID/version and role-template snapshot digest;
 - approved task-category value and approved, normalized scope tags from the
   immutable assignment/task snapshot. Current #741 defines `taskCategory` and
-  approved scope bindings but no normalized learning-scope-tag field; until
-  #741 adds that immutable field and a canonical mapping, subjects remain
-  unmatched rather than deriving tags from prose or inventing a mapping;
+  approved scope bindings. Until the [scope mapping](#matching-approved-assignment-scope)
+  is accepted and supported by the source version, keep subjects unmatched.
+  Never derive tags from prose;
 - coding-tool identity from #741's harness/adapter binding, including exact
   executable identity and tool version, and the complete canonical #741
   `ModelBinding`. Only pinned model bindings are comparable; tool-managed,
@@ -596,6 +596,43 @@ separate unless #744 later approves an explicit versioned normalization rule.
 If any required field is absent, the subject remains visible as unmatched and
 cannot influence a ranking. Cohorts never cross repository identities or
 installations.
+
+### Matching approved assignment scope
+
+The [proposed #741 mapping](2026-10-04-agent-role-configuration-design.md#proposed-comparable-assignment-scope)
+would supply the missing category and scope tags for two retained-data child
+shapes. Until adopted, existing records stay unmatched. A matching category
+label on an older record supplies no classification.
+
+Compare the approved category and all four tags byte for byte after source
+validation. The four-token limit and 32-byte maximum per token fit the
+narrower terminal evidence projection even though the general finding
+grammar allows longer slugs. Keep the vocabulary version in every comparison
+and finding. A change in meaning requires a new vocabulary and derivation
+version. Never truncate, translate or pool versions to recover sample size.
+
+Only compare within the same active repository binding and exact cohort
+above. Matching scope is necessary but cannot establish comparable difficulty.
+The item count measures supplied entries, not effort. Other controls such as
+the criteria digest, rubric, role, pinned model and permissions still apply.
+Only the optional candidate and its owned resources may vary as specified
+above. Do not pool a different scope to reach the early suggestion threshold.
+
+| Pair or change | Expected treatment |
+| --- | --- |
+| Two workers with the example scope and different task IDs | Same scope. Continue checking every other cohort dimension and source eligibility. |
+| Same inputs, one checking coverage and one checking conformance | Separate groups, even with the same skill and role. |
+| Two inline entries replaced by one combined entry | Separate groups. Do not inspect the content to recover a count. |
+| Verification worker and verification-role reviewer with identical tags | Different categories. Never pool them. |
+| Same scope but different rubric digest or effective permission profile | No comparison across that difference. |
+| Mixed objective, null scope, legacy record or unknown vocabulary | No contribution to matched counts, early suggestions, ordering or recurring learning findings. |
+| A scope binding no longer validates | Exclude the subject, invalidate dependent summaries and recheck the proposal before approval. Never reuse a cached preference. |
+
+An exact scope match grants no access to the other assignment's inputs.
+Use the existing bounded summaries and evidence references. The
+[early suggestion](#early-suggestions-without-changing-the-default) and
+[ordering](#decision-procedure) checks operate only on the remaining eligible
+assignments. If support falls short, keep ordinary task-fit ordering.
 
 ## Reported/observed rates and unknown denominator
 
@@ -1300,13 +1337,78 @@ stated assumptions. Real outcomes may be correlated within runs.
   lack the normalized scope tags required by the [cohort key](#repository-identity-and-comparison-cohorts).
   Keep these assignments unmatched pending a source-owned mapping. A
   tool-managed model also cannot supply a pinned comparison identity.
-- **Coverage after resume and expiry.** The [usage proposal](2026-10-04-skill-usage-evidence-design.md#terms-and-evidence-semantics)
-  separates launch generations. Specify how a complete first launch and an
-  incomplete resume contribute to one historical assignment opportunity.
-  A prior launch cannot prove use after resume. At [raw event expiry](2026-10-04-skill-usage-evidence-design.md#bounds-rate-limits-and-retention),
-  distinguish the correction index retained for up to 180 days from the raw
-  evidence retained for at most 30 days. Once the required usage source is
-  gone, count usage as unknown even if a correction row survives.
+- **Coverage after resume and expiry.** Decide whether to require
+  [coverage across every launch](#proposed-usage-coverage-across-launches)
+  for each historical rate. This can reduce the sample when resumes are common.
+
+## Proposed usage coverage across launches
+
+[Design #3849](https://github.com/Rambolarsen/orkworks/issues/3849) awaits
+owner review. It applies only to [historical usage rates](#reported-observed-rates-and-unknown-denominator).
+The [current runtime view](2026-10-04-skill-usage-evidence-design.md#terms-and-evidence-semantics)
+still needs its own receipts after every resume.
+
+For each eligible terminal assignment and selected skill snapshot, enumerate
+the initial launch and every actual resume from authoritative launch history.
+Use the full #743 binding for each lookup. Never infer the launch list from
+surviving events, which would silently omit a runtime that sent nothing.
+A denied resume adds no launch. A newly approved replacement goes through
+ordinary assignment eligibility separately. If the assignment is known but
+the launch list cannot be verified, show one unknown in each series. A
+[bounded lookup proposal](2026-10-04-skill-usage-evidence-design.md#proposed-launch-history-for-usage-rates)
+uses the lifecycle owner's existing attachments. It requires a reviewed
+completeness guarantee and consumer registration before adoption.
+
+Evaluate each series independently. Require confirmed delivery of the exact
+snapshot in every launch for either series.
+
+- **Observed.** Every launch needs [complete adapter finalization](2026-10-04-skill-usage-evidence-design.md#capability-and-coverage-gates).
+  A gap, interruption, correction affecting coverage or unresolved stream
+  conflict in any launch makes the assignment unknown for this series.
+- **Reported.** Every launch needs an authenticated, bound child report
+  stream. No finalization is required. A valid stream with no positive report
+  contributes zero reports. A missing stream leaves reporting unknown.
+
+If a requirement fails, add one unknown and nothing to either side of that
+rate. Otherwise add one denominator unit and one numerator unit if **any**
+launch has a valid positive for that series. Label it “at least once during
+the assignment”. A zero means no qualifying event was recorded. Keeping
+partially covered positives while dropping equal gaps without positives
+would bias the rate upward.
+
+### When evidence changes
+
+Recheck sources under the [history lock](#versioned-history-and-correction-invalidation)
+before serving or acting on a summary. Remove corrected events and repeat
+the checks above. If required raw evidence expires or is evicted, move the
+affected opportunity to unknown, even if another launch still has a positive.
+A missing delivery source affects both series. The [30-day raw limit and
+180-day correction index](2026-10-04-skill-usage-evidence-design.md#bounds-rate-limits-and-retention)
+are maxima after assignment termination. A correction row can remove a
+contribution but cannot prove delivery, coverage or use.
+
+Recompute support and withdraw dependent claims through the proposed
+[supersession rules](#skill-improvement-drafts-and-rejection-memory).
+A resume, replay or correction adds no new assignment toward a dismissal
+watermark. Preserve independently supported outcomes. If the assignment
+itself is forgotten or excluded, remove it from counts, including unknowns.
+
+The examples assume a future profile that can retain both finalizations.
+Under the [single-record limit](2026-10-04-skill-usage-evidence-design.md#capacity-and-lifetime),
+every observed entry below is unknown. If a third launch between the two
+sent no events, its missing delivery makes both series unknown even when
+the first and last launches have complete receipts.
+
+| One assignment with two launches | Observed | Reported |
+| --- | --- | --- |
+| Both delivered and fully covered, two observations in the first launch, one report in the second | 1/1 | 1/1 |
+| Same events, but the second adapter never finalized | Unknown | 1/1 |
+| Instead, both finalized and the sole report was corrected, with both streams still verified | 1/1 | 0/1 |
+| First delivery receipt evicted, correction index intact | Unknown | Unknown |
+
+For example, losing that delivery receipt in a set of five fully covered
+assignments with four observed positives changes 4/5 to 3/4 plus one unknown.
+The five-assignment pattern threshold fails even if two runs remain.
 
 ## Proposed conservative preference rule
 

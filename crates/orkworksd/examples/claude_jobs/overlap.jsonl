@@ -1,0 +1,7 @@
+{"sequence":1,"hook":{"hook_event_name":"SubagentStart","session_id":"bca03a1b-a9b2-4441-b03e-14a78803b1d4","agent_id":"first","agent_type":"Explore"},"foreground":"idle"}
+{"sequence":2,"hook":{"hook_event_name":"SubagentStart","session_id":"bca03a1b-a9b2-4441-b03e-14a78803b1d4","agent_id":"second","agent_type":"Explore"},"foreground":"needs_you"}
+{"sequence":3,"hook":{"hook_event_name":"SubagentStop","session_id":"bca03a1b-a9b2-4441-b03e-14a78803b1d4","agent_id":"first","agent_type":"Explore","stop_hook_active":false,"background_tasks":[]},"foreground":"idle"}
+{"sequence":4,"hook":{"hook_event_name":"SubagentStop","session_id":"bca03a1b-a9b2-4441-b03e-14a78803b1d4","agent_id":"second","agent_type":"Explore","stop_hook_active":false,"background_tasks":[{"id":"build","type":"shell","status":"running"}]},"foreground":"idle"}
+{"sequence":5,"hook":{"hook_event_name":"Stop","session_id":"bca03a1b-a9b2-4441-b03e-14a78803b1d4","stop_hook_active":false,"background_tasks":[]},"foreground":null}
+{"sequence":6,"hook":{"hook_event_name":"Stop","session_id":"bca03a1b-a9b2-4441-b03e-14a78803b1d4","stop_hook_active":false,"background_tasks":[]},"foreground":"working"}
+{"sequence":7,"hook":{"hook_event_name":"Stop","session_id":"bca03a1b-a9b2-4441-b03e-14a78803b1d4","stop_hook_active":false,"background_tasks":[]},"foreground":"idle"}

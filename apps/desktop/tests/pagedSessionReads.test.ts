@@ -296,3 +296,170 @@ test("fallback respects dynamic historyQuery, skips history when null, and surfa
   assert.deepEqual(events.at(-1), { source: "rest", live: [live("b")] });
   subscription.dispose();
 });
+
+test("startPagedSessionReads halts polling and reconnects on 426 upgrade-required or 409 protocol-mismatch", async () => {
+  for (const scenario of [
+    {
+      name: "426 on /sessions/live",
+      failLive: true,
+      historyQuery: undefined,
+      response: () => new Response(
+        JSON.stringify({
+          reasonCode: "session_read_protocol_upgrade_required",
+          requiredProtocol: 2,
+          supportedProtocols: [2],
+        }),
+        { status: 426, headers: { "Content-Type": "application/json", Upgrade: "orkworks-session-read/2" } },
+      ),
+      expected: {
+        kind: "upgrade-required",
+        reasonCode: "session_read_protocol_upgrade_required",
+        requiredProtocol: 2,
+        supportedProtocols: [2],
+        upgradeHeader: "orkworks-session-read/2",
+      },
+    },
+    {
+      name: "409 protocol-mismatch on /sessions/history",
+      failLive: false,
+      historyQuery: undefined,
+      response: () => Response.json(
+        {
+          reasonCode: "session_read_protocol_mismatch",
+          storageFormat: 1,
+          supportedProtocols: [1],
+        },
+        { status: 409 },
+      ),
+      expected: {
+        kind: "protocol-mismatch",
+        reasonCode: "session_read_protocol_mismatch",
+        storageFormat: 1,
+        supportedProtocols: [1],
+      },
+    },
+    {
+      name: "426 on dynamic filtered /sessions/history",
+      failLive: false,
+      historyQuery: () => ({ key: "archived", params: new URLSearchParams({ limit: "50", state: "archived" }) }),
+      response: () => new Response(
+        JSON.stringify({
+          reasonCode: "session_read_protocol_upgrade_required",
+          requiredProtocol: 2,
+          supportedProtocols: [2],
+        }),
+        { status: 426, headers: { "Content-Type": "application/json", Upgrade: "orkworks-session-read/2" } },
+      ),
+      expected: {
+        kind: "upgrade-required",
+        reasonCode: "session_read_protocol_upgrade_required",
+        requiredProtocol: 2,
+        supportedProtocols: [2],
+        upgradeHeader: "orkworks-session-read/2",
+      },
+    },
+  ]) {
+    const events: SessionReadEvent[] = [];
+    const sockets: Array<{ closed: boolean; onclose: (() => void) | null; onerror: (() => void) | null; onmessage: ((e: { data: string }) => void) | null; close(): void }> = [];
+    const reads: Array<{ url: URL; resolve(response: Response): void }> = [];
+    const timers = new Map<number, { callback: () => void; delay: number }>();
+    let timerId = 0;
+
+    const subscription = startPagedSessionReads({
+      binding: { backendUrl: origin, workspaceIdentity: "/workspace", sessionReadProtocol: 2 },
+      onEvent: event => events.push(event),
+      ...(scenario.historyQuery ? { historyQuery: scenario.historyQuery } : {}),
+      createSocket: () => {
+        const socket = { closed: false, onmessage: null, onerror: null, onclose: null, close() { this.closed = true; } };
+        sockets.push(socket);
+        return socket as unknown as WebSocket;
+      },
+      fetch: address => {
+        const pending = deferred<Response>();
+        reads.push({ url: new URL(address), resolve: pending.resolve });
+        return pending.promise;
+      },
+      scheduler: {
+        set(callback, delay) { timers.set(++timerId, { callback, delay }); return timerId; },
+        clear(handle) { timers.delete(handle as number); },
+      },
+    })!;
+
+    sockets[0].onclose!();
+    if (scenario.failLive) {
+      reads[0].resolve(scenario.response());
+      await settle();
+    } else {
+      reads[0].resolve(Response.json({ rows: [live("a")] }));
+      await settle();
+      reads[1].resolve(scenario.response());
+      await settle();
+    }
+
+    assert.deepEqual(
+      events.at(-1),
+      { source: "protocol-error", error: scenario.expected },
+      scenario.name,
+    );
+    // All retry and polling timers must be cleared once a terminal protocol rejection arrives.
+    assert.equal(timers.size, 0, `${scenario.name} should stop timers`);
+    subscription.dispose();
+  }
+
+  // Generic 409 conflict or malformed 426 must NOT permanently halt polling/reconnects.
+  for (const response of [
+    Response.json({ reasonCode: "conflict" }, { status: 409 }),
+    new Response("not-json", { status: 426 }),
+  ]) {
+    const events: SessionReadEvent[] = [];
+    const sockets: Array<{ onclose: (() => void) | null; onerror: (() => void) | null; onmessage: ((e: { data: string }) => void) | null; close(): void }> = [];
+    const reads: Array<{ resolve(response: Response): void }> = [];
+    const timers = new Map<number, { callback: () => void; delay: number }>();
+    let timerId = 0;
+
+    const subscription = startPagedSessionReads({
+      binding: { backendUrl: origin, workspaceIdentity: "/workspace", sessionReadProtocol: 2 },
+      onEvent: event => events.push(event),
+      createSocket: () => {
+        const socket = { onmessage: null, onerror: null, onclose: null, close() {} };
+        sockets.push(socket);
+        return socket as unknown as WebSocket;
+      },
+      fetch: () => {
+        const pending = deferred<Response>();
+        reads.push({ resolve: pending.resolve });
+        return pending.promise;
+      },
+      scheduler: {
+        set(callback, delay) { timers.set(++timerId, { callback, delay }); return timerId; },
+        clear(handle) { timers.delete(handle as number); },
+      },
+    })!;
+
+    sockets[0].onclose!();
+    reads[0].resolve(response);
+    await settle();
+    assert.deepEqual(events.at(-1), { source: "unavailable" });
+    assert.ok(timers.size > 0, "non-protocol errors keep retry/fallback timers active");
+    subscription.dispose();
+  }
+});
+
+test("REST fallback reads declare session-read protocol 2", async () => {
+  const declared: Array<string | null> = [];
+  const socket = { onmessage: null, onerror: null, onclose: null as (() => void) | null, close() {} };
+  const subscription = startPagedSessionReads({
+    binding: { backendUrl: "http://127.0.0.1:1234", workspaceIdentity: "/workspace", sessionReadProtocol: 2 },
+    onEvent: () => {},
+    createSocket: () => socket as unknown as WebSocket,
+    fetch: (_url, init) => {
+      declared.push(new Headers(init?.headers).get("x-orkworks-session-read-protocol"));
+      return new Promise(() => {});
+    },
+    scheduler: { set: () => 0, clear: () => {} },
+  });
+  socket.onclose?.();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(declared, ["2"]);
+  subscription?.dispose();
+});

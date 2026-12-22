@@ -19,6 +19,7 @@ struct Capture {
     native_id: String,
     input: u64,
     output: u64,
+    jobs: Option<(uuid::Uuid, u64)>,
     attention: AttentionWriteToken,
 }
 
@@ -41,6 +42,10 @@ impl Capture {
             native_id: binding.native_id.into(),
             input: runtime.input_generation,
             output: runtime.peon_output_revision,
+            jobs: runtime
+                .claude_jobs
+                .as_ref()
+                .and_then(|jobs| jobs.stamp(binding.native_id)),
             attention: runtime
                 .attention_owner
                 .snapshot()
@@ -65,18 +70,42 @@ impl Capture {
             || runtime.input_generation != self.input
             || runtime.peon_output_revision != self.output
             || !runtime.attention_owner.owns(&self.attention)
+            || match &runtime.claude_jobs {
+                Some(jobs) => self.jobs.is_none() || self.jobs != jobs.stamp(binding.native_id),
+                None => self.jobs.is_some(),
+            }
         {
             return Outcome::Superseded;
         }
-        let signal = match decode(inventory, self.pid, &self.native_id) {
-            Ok(signal) => signal,
-            Err(reason) => return Outcome::Unavailable(reason),
+        let foreground = decode(inventory, self.pid, &self.native_id).map(|signal| {
+            project(
+                signal,
+                runtime.active_prompt_kind.is_some(),
+                runtime.claude_background.active(now),
+            )
+        });
+        let candidate = match &runtime.claude_jobs {
+            Some(jobs) => {
+                let reason = foreground
+                    .as_ref()
+                    .err()
+                    .cloned()
+                    .unwrap_or(Unavailable::Missing);
+                let sample = if runtime.active_prompt_kind.is_some() {
+                    Some(Candidate::NeedsYou)
+                } else {
+                    foreground.ok()
+                };
+                let Some(status) = jobs.project(sample) else {
+                    return Outcome::Unavailable(reason);
+                };
+                status
+            }
+            None => match foreground {
+                Ok(status) => status,
+                Err(reason) => return Outcome::Unavailable(reason),
+            },
         };
-        let candidate = project(
-            signal,
-            runtime.active_prompt_kind.is_some(),
-            runtime.claude_background.active(now),
-        );
         let expected = match candidate {
             Candidate::Working => "working",
             Candidate::Idle => "idle",
@@ -226,5 +255,61 @@ fn reset_reservation_invalidates_a_pending_inventory_even_before_new_input() {
     assert_eq!(
         capture.finish(current(), READY, None, Instant::now()),
         Outcome::Superseded
+    );
+}
+
+#[test]
+fn claude_waiting_parent_stays_working_until_jobs_settle_and_readiness_is_fresh() {
+    let mut runtime = SessionRuntime::detached(24, 80);
+    let id = bind(&runtime).native_id.to_owned();
+    runtime.claude_jobs = Some(super::claude_jobs::Jobs::new(&id));
+    let hook = |r: &mut SessionRuntime, seq, mut body: serde_json::Value| {
+        body["session_id"] = id.as_str().into();
+        r.claude_jobs
+            .as_mut()
+            .unwrap()
+            .observe(seq, &serde_json::to_vec(&body).unwrap());
+    };
+    let status = |r: &SessionRuntime| {
+        Capture::begin(bind(r)).finish(Some(bind(r)), READY, None, Instant::now())
+    };
+    let working = Outcome::Compared {
+        candidate: Candidate::Working,
+        agrees: None,
+    };
+    let old = Capture::begin(bind(&runtime));
+    for (seq, agent) in [(1, "one"), (2, "two")] {
+        hook(
+            &mut runtime,
+            seq,
+            serde_json::json!({"hook_event_name":"SubagentStart","agent_id":agent,"agent_type":"Explore"}),
+        );
+    }
+    assert_eq!(
+        old.finish(Some(bind(&runtime)), READY, None, Instant::now()),
+        Outcome::Superseded
+    );
+    assert_eq!(status(&runtime), working);
+    let stop = |agent| serde_json::json!({"hook_event_name":"SubagentStop","agent_id":agent,"agent_type":"Explore","stop_hook_active":false,"background_tasks":[]});
+    hook(&mut runtime, 3, stop("one"));
+    assert_eq!(status(&runtime), working);
+    let pending = Capture::begin(bind(&runtime));
+    hook(&mut runtime, 4, stop("two"));
+    assert_eq!(
+        pending.finish(Some(bind(&runtime)), READY, None, Instant::now()),
+        Outcome::Superseded
+    );
+    assert_eq!(status(&runtime), Outcome::Unavailable(Unavailable::Missing));
+    hook(
+        &mut runtime,
+        5,
+        serde_json::json!({"hook_event_name":"Stop","stop_hook_active":false,"background_tasks":[]}),
+    );
+    assert_eq!(
+        status(&runtime),
+        Outcome::Compared {
+            candidate: Candidate::Idle,
+            agrees: None
+        }
     );
 }

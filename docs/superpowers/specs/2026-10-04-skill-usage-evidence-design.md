@@ -574,6 +574,317 @@ rebuild projections from valid event records and their protected compact
 aggregates. Writes remain disabled for the degraded evidence store until a
 reviewed repair path restores a consistent sequence and tombstone set.
 
+## Proposed launch history for usage rates
+
+[Design #3855](https://github.com/Rambolarsen/orkworks/issues/3855) is pending
+owner review. For the selected retained-child profile, derive the
+[historical opportunity](2026-10-04-configuration-learning-design.md#proposed-usage-coverage-across-launches)
+from existing [runtime attachments](2026-11-02-child-launch-control-design.md#runtime-attachment-history).
+Keep no second launch log, session transcript, prompt, native identifier or
+credential in learning history. This lookup grants no execution authority.
+
+### Proving the launch set
+
+1. Resolve the exact assignment, original successful spawn and
+   [ordinary session state](2026-11-02-child-launch-control-design.md#task-launch-and-ordinary-session-controls)
+   together. Require a terminal child for a terminal sample. On ordinary
+   resume, withdraw the previous usage sample before serving another summary.
+2. Require the lifecycle owner to attest complete publication from original
+   spawn through the current producer revision, including recovery of any
+   interrupted start. Enumerate all child runtime attachments for that exact
+   workspace, run, assignment, reservation, attachment and session. Check
+   the original and latest runtime references against the set. Neither those
+   two endpoints nor the revision number prove that no middle launch is missing.
+3. Validate each distinct RuntimeKey and attachment digest and join its
+   sidecar and launch generations to the [full evidence binding](#terms-and-evidence-semantics).
+   Count a silent attachment even when no producer ever reported. Ignore
+   parent rows and proven never-started attempts. An unresolved spawn,
+   conflicting row or incomplete enumeration leaves both series unknown.
+   Never infer a launch from a pending reservation or a usage event.
+4. Recheck the source snapshot and evidence generation before publication
+   and reuse. A concurrent resume or clear invalidates the read. After a
+   crash, require coherent recovery before recomputing. If the store itself
+   is unavailable, preserve that error instead of returning an empty sample.
+
+The [closed membership registry](2026-11-03-child-consumer-membership-design.md#direct-metadata-and-source-group-registry)
+does not yet admit this consumer. Before activation, require a reviewed
+source-owned completeness check, bounded lookup and dependency registration
+covering every attachment, including silent ones. Without that contract
+the lookup is unavailable. Do not scan ordinary session history as a fallback.
+
+### Capacity and lifetime
+
+Inspect at most 64 attachments per child, including the original. Require
+the source to detect overflow without returning a truncated set. At the
+limit, the existing hierarchy attachment fence still applies. If an ordinary
+resume escapes that history, completeness is lost. Never recycle a generation.
+
+The [current proposed limits](#bounds-rate-limits-and-retention) allow only
+one finalization record per assignment. Even two successful launches cannot
+prove two complete adapter streams under that limit. Keep observed coverage
+unknown in that case. Reported coverage still depends on its own streams
+and delivery evidence.
+
+For owner review, a successor could instead allow one finalization per
+attached generation, at most 64 per assignment and 1,000 per workspace.
+At 1 KiB per payload this permits at most 64 KiB per assignment and
+1,000 KiB per workspace, the same workspace payload ceiling as 1,000
+single-launch assignments. This arithmetic excludes keys, nonces, indexes
+and transaction overhead. Require a separate serialized capacity proof before
+adoption. Keep all stream, event and replay limits. At capacity reject new
+evidence under the existing capacity rule, preserve accepted receipts and
+leave unproven coverage unknown. No new restriction on ordinary resumes follows.
+
+Use the existing raw evidence window for any additional historical coverage
+proof, with earlier eviction allowed. A resume or reread cannot refresh an
+expired source. Invalidate dependent usage on expiry or evidence clear and
+release only the usage dependency through the owning custody rules. Preserve
+independent replay, correction and lifecycle obligations. Forgetting learning
+cannot purge shared controls or reconstruct forgotten samples from them.
+
+### Measured cost of the proposed finalization limit
+
+[Offline sizing #3859](https://github.com/Rambolarsen/orkworks/issues/3859)
+compares **1,000 records in both cases**. The resumed case fills 15 assignments
+with 64 launches and one with 40. It saved just one 4 KiB index page in this
+fixture. Keep the shared record ceiling for review. Budgeting only the
+1,024,000 payload bytes would miss more than half the database file.
+
+These are logical file lengths in bytes on local SQLite 3.54.0. The
+[storage direction](2026-10-24-hierarchy-storage-contract-design.md) supplies
+DELETE/EXTRA and the [proposed limits](2026-10-23-hierarchy-transaction-storage-design.md#proposed-finite-limits)
+supply the page settings. The row layout, indexes, insertion order and
+`secure_delete=ON` are experiment choices. The latter exercises page clearing
+during deletion and makes no guarantee about physical erasure.
+
+| Measurement | One launch each | Up to 64 each |
+| --- | ---: | ---: |
+| Serialized table records excluding the 1,024,000 payload bytes | 338,872 | 337,936 |
+| Table including payloads, page structure and slack (501 pages) | 2,052,096 | 2,052,096 |
+| Runtime lookup index | 172,032 | 167,936 |
+| Stream lookup index | 86,016 | 86,016 |
+| Schema page | 4,096 | 4,096 |
+| Main file (table, indexes and schema) | 2,314,240 | 2,310,144 |
+| Largest journal sampled just before an insert commit | 41,552 | 41,552 |
+| Journal after deleting all rows before rollback | 2,319,272 | 2,315,168 |
+| Main file plus journal at that deletion sample | 4,633,512 | 4,625,312 |
+
+The first row subtracts the payload bytes from the table's `dbstat.payload`
+sum. It is included in the second row. The synthetic integer binding points
+to an assumed existing assignment. The fixture charges for both generation
+strings, a stream ID, a separate nonce, a boundary and a full payload even
+if fields overlap. It excludes the referenced bindings, producer state,
+receipts outside that payload, membership, replay and other command effects.
+The deletion probes rollback cost only. It grants no deletion authority.
+
+**Adoption remains open.** These samples cannot cap journal growth during
+commit or recovery, filesystem allocation, fragmentation or coupled writes.
+Repeat with the reviewed row and dependency formats, realistic key order,
+churn and instrumented file high-water measurements on each supported
+build before relying on a disk budget. Check the complete command against
+the logical row and byte limits separately.
+
+#### Reproduce the sizing sample
+
+Run with Python 3 and SQLite with `dbstat` enabled. Each case uses a fresh
+temporary database. The first output line for each case gives the grouping
+width, main bytes and largest sampled insert journal. The next two give
+page counts and serialized bytes by object, then main and journal bytes
+during the rolled-back delete.
+
+```python
+import sqlite3, tempfile
+from pathlib import Path
+
+print(sqlite3.sqlite_version)
+for width in (1, 64):
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "size.db"
+        journal = Path(str(path) + "-journal")
+        db = sqlite3.connect(path, isolation_level=None)
+        db.executescript("""
+          PRAGMA page_size=4096;
+          PRAGMA max_page_count=262144;
+          PRAGMA journal_mode=DELETE;
+          PRAGMA synchronous=EXTRA;
+          PRAGMA temp_store=MEMORY;
+          PRAGMA secure_delete=ON;
+          CREATE TABLE f(binding INTEGER, sidecar TEXT, launch TEXT,
+            stream TEXT, nonce TEXT, boundary INTEGER, payload BLOB);
+          CREATE UNIQUE INDEX runtime ON f(binding,sidecar,launch);
+          CREATE UNIQUE INDEX producer ON f(stream);
+        """)
+        for key, expected in dict(page_size=4096, max_page_count=262144,
+                                  journal_mode="delete", synchronous=3,
+                                  temp_store=2, secure_delete=1).items():
+            assert db.execute("PRAGMA " + key).fetchone()[0] == expected
+        peak = 0
+        for i in range(1000):
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("INSERT INTO f VALUES(?,?,?,?,?,?,?)",
+                       (i // width + 1, "a"*64, f"{i:064x}", f"{i:064d}",
+                        f"{i:0128d}", 2147483647, bytes(1024)))
+            peak = max(peak, journal.stat().st_size)
+            db.commit()
+        print(width, path.stat().st_size, peak)
+        print(db.execute("""SELECT name, count(*), sum(payload)
+                            FROM dbstat GROUP BY name ORDER BY name""").fetchall())
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("DELETE FROM f WHERE binding > 0")
+        print("clear", path.stat().st_size, journal.stat().st_size)
+        db.rollback()
+        assert db.execute("SELECT count(*) FROM f").fetchone()[0] == 1000
+        assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert not journal.exists()
+        db.close()
+```
+
+## Proposed finalization record
+
+[Design #3862](https://github.com/Rambolarsen/orkworks/issues/3862) specifies
+one internal record for the [per-launch alternative](#capacity-and-lifetime).
+It awaits owner review. The single-record proposal above remains unchanged.
+No storage registry, adapter capability or execution authority is added here.
+
+### Identity and encoding
+
+In one workspace database, `usage_finalizations` has exactly four non-null
+BLOB columns. Encode each separately as compact UTF-8 JSON with sorted object
+keys, literal ASCII strings from the alphabets below, decimal integers without
+leading zeros, and no whitespace, escapes or trailing bytes. Reject duplicate
+keys, unknown fields, extra elements, wrong types and noncanonical bytes.
+A nullable array element is JSON null inside the BLOB.
+
+| Column | Exact value | Maximum bytes |
+| --- | --- | ---: |
+| `k` (primary key) | `[1,sidecarGeneration,launchGeneration]`, both generations 64 lowercase hex characters | 137 |
+| `stream` (unique) | Provisioned adapter `producerStreamId` as a JSON string, 1–64 ASCII letters, digits, underscores or hyphens | 66 |
+| `state` | `[phase,finalSequence,nonce,requestDigest,observation]` as defined below | 226 |
+| `lastCommit` | [CommitRef](2026-10-24-hierarchy-storage-contract-design.md#proposed-strict-storage-representation) with two 64-character lowercase hex digests and a positive canonical decimal u64 string | 205 |
+
+Use byte equality. Require source-enforced workspace uniqueness of each
+generation pair and each stream ID for the retained lifetime. Resolve both
+through the immutable runtime attachment and provisioned stream to exactly
+one matching [assignment binding](#assignment-and-reporter-binding), including
+the evidence-store generation. Require a complete bounded reverse lookup to
+charge the assignment. If these guarantees cannot be established, this key
+design is ineligible. Never pick a matching row by recency. A missing or
+ambiguous retained dependency degrades the store. A restarted observer cannot
+replace the reserved stream or establish uninterrupted coverage.
+
+### Transitions and replay
+
+`finalSequence` is the declared boundary in 1–2,147,483,647. No declaration
+means no row and no proof of completion. A stream with no accepted events
+cannot obtain complete coverage by inventing sequence one.
+
+1. **Declared (0).** The last three elements are null. Reserve the full slot
+   on the authenticated pre-terminal declaration. An identical declaration
+   is idempotent. A competing stream or different boundary conflicts. Event
+   writes remain open.
+2. **Closed (1).** Only the lifecycle owner can close writes at the
+   [terminal boundary](#capability-and-coverage-gates). With a valid boundary,
+   store the server nonce (1–128 ASCII letters, digits, underscores or hyphens)
+   atomically with closure. The last two elements remain null. Redeliver that
+   same nonce only to the authorized stream. If the declaration is below the
+   accepted high-water mark, close writes anyway, retain phase 0 and issue
+   no nonce. The authoritative closed stream prevents later promotion.
+3. **Recorded (2).** Authenticate the same adapter, validate the generation,
+   stream, nonce and boundary, and enforce the existing 1 KiB control limit.
+   Set `requestDigest` to lowercase hex SHA-256 over ASCII
+   `orkworks.usage-finalization-request.v1`, LF and the exact validated
+   control payload bytes. Set `observation` to the server-checked
+   `complete`, `partial`, `unsupported` or `interrupted` result under the
+   coverage rules. Require the full interval and no recorded gaps or restart
+   for complete. Keep gap accounting in the source stream. A finalization
+   cannot confirm skill delivery.
+
+The immutable internal receipt is exactly the canonical array
+`[k,stream,state]` using decoded values. Persist these fields once. Recheck
+authority before replay. A matching digest returns that original receipt,
+a changed payload conflicts, and neither consumes a producer sequence.
+Require the adapter to retry the identical bytes. A nonce alone grants
+nothing. Later corrections change current eligibility without rewriting
+the receipt. Never restore coverage from a digest after evidence loss.
+
+Publish each transition, stream effects, quota and dependent invalidation
+atomically. Recover the committed phase before retry. For the proposed
+[row commitment](2026-10-24-hierarchy-storage-contract-design.md#commit-commitments-without-a-digest-cycle),
+use table `usage_finalizations`, key `k` and body `{state,stream}` with
+decoded values. This requires explicit registry approval to omit only
+`lastCommit` and register the commands and dependencies. Never omit the
+request digest from phase 2.
+
+Charge every phase against 64 slots per assignment and 1,000 per workspace.
+Reserve before admission and reject overflow without evicting a receipt.
+Retain through the applicable 24-hour replay window unless revoked by clear
+or deletion. After that window, release the row when its required evidence
+expires, at latest 30 days after assignment termination. Never extend replay
+authority by retaining the row. Fence the closed stream against recreation,
+preserve independent high-water and correction obligations, and invalidate
+dependent rates before release. Clear and deletion revoke access immediately.
+Missing finalization leaves observation unknown and never blocks ordinary
+runtime termination.
+
+### Record size and physical comparison
+
+The three state maxima are 29, 155 and 226 bytes. The four columns total
+437, 563 and 634 bytes respectively. Reserving 634 bytes per slot costs
+40,576 bytes for 64 slots or 634,000 for 1,000. The largest derived receipt
+is 433 bytes including delimiters, with no second stored copy. These are
+logical sizes before SQLite framing, indexes and related records.
+
+For the [earlier SQLite experiment](#reproduce-the-sizing-sample), use the
+following synthetic values. Digests and commit references are width fixtures
+only. They do not form a valid commit chain.
+
+```python
+import json
+def encode(x):
+    return json.dumps(x, sort_keys=True, separators=(",", ":")).encode()
+
+def record(i, phase=2):
+    key = [1, "a"*64, f"{i:064x}"]
+    stream = f"{i:064d}"
+    state = [phase, 2147483647, None, None, None]
+    if phase >= 1:
+        state[2] = f"{i:0128d}"
+    if phase == 2:
+        state[3:] = ["b"*64, "interrupted"]
+    commit = dict(storageEpoch="c"*64, commitSequence=str(2**64-1),
+                  changeDigest="d"*64)
+    return tuple(map(encode, (key, stream, state, commit)))
+
+for phase in range(3):
+    sizes = list(map(len, record(0, phase)))
+    print(phase, sizes, sum(sizes))
+```
+
+Replace the sample table with `f(k BLOB, stream BLOB, state BLOB, lastCommit BLOB)`
+and create unique indexes on `k` and `stream` in that order. Use the same
+pragmas and one transaction per insert or update. For each successive
+zero-based index insert `record(i, 0)`, then update state and lastCommit
+by key for phases 1 and 2. Repeat in a fresh database completing each phase
+for all rows before starting the next phase. Probe rollback with
+`DELETE FROM f WHERE k IS NOT NULL`. The second order stresses row growth
+without assuming that many simultaneous live children.
+
+| SQLite 3.54.0 sample | Main bytes | Largest sampled write journal | Delete journal before rollback |
+| --- | ---: | ---: | ---: |
+| 64 rows, either order | 81,920 | 25,136 | 82,592 |
+| 1,000 rows, finish each immediately | 958,464 | 41,552 | 960,848 |
+| 1,000 rows, finish in phases | 1,032,192 | 41,552 | 1,034,720 |
+
+At 1,000 rows both orders used 65 index pages and one schema page. The
+table grew from 168 to 186 pages with phased updates. Both main files were
+smaller than the earlier 2,310,144-byte resumed sample, which retained full
+payloads and used different keys. The comparison changes multiple variables.
+It does not establish a production ceiling. Before adoption qualify the
+adapter's exact retry bytes, nonce alphabet, source uniqueness, registry
+and retention joins, full transaction effects and peak disk use under churn
+and recovery. If the original payload must be reproduced, reopen the format
+and budget before implementation.
+
 ## Privacy and evidence references
 
 Store only event kind, opaque skill/configuration references, source/coverage,

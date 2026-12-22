@@ -36,6 +36,76 @@ provides a snapshot, with no request IDs, turn sequence or complete list of
 delegated jobs in the observed interactive row. A missing row after a
 disconnect establishes neither exit nor readiness.
 
+## Parent and delegated work
+
+The [Claude hook reference](https://code.claude.com/docs/en/hooks#stop-input)
+describes a parent-scoped `background_tasks` snapshot on Stop and
+[SubagentStop](https://code.claude.com/docs/en/hooks#subagentstop).
+The fixtures track started agent IDs separately from snapshot task IDs.
+A fresh snapshot replaces the previous task list. No completion decrements
+a count. A scheduled wakeup alone does not establish active work.
+
+Run this offline example from the repository root:
+
+```sh
+cargo run --quiet --manifest-path crates/orkworksd/Cargo.toml --example claude_jobs < crates/orkworksd/examples/claude_jobs/overlap.jsonl
+```
+
+| Frame | Later foreground evidence | Candidate |
+| --- | --- | --- |
+| First agent starts | Idle | Working |
+| Second agent starts | Prompt pending | Needs You |
+| First agent stops | Prompt resolved, foreground idle | Working |
+| Second agent stops with a shell running | Idle | Working |
+| Parent Stop with an empty registry | Missing | Unknown |
+| Parent Stop with an empty registry | Parent resumed | Working |
+| Parent Stop with an empty registry | Fresh readiness | Idle |
+
+The example reads synthetic JSON lines only. Its fixed UUID, contiguous
+sequence starting at one and subsequent foreground samples are fixture
+inputs. Claude hook arrival order does not supply this guarantee.
+Keep real payloads out of fixtures. The decoder ignores messages, commands,
+descriptions and transcript paths. The example has no connection to the
+running app. Restart it for a new launch or reset.
+
+A stop callback can be blocked by another hook. A false `stop_hook_active`
+flag alone cannot prove completion. The fixture withholds Idle after a
+child stop until it sees a parent Stop with an empty registry and a fresh
+independent ready sample. Missing task lists, unsupported tasks, ambiguous
+IDs and gaps cannot establish readiness. A lost sequence requires a new
+stream. These rules compare candidates only. Before activation, qualify
+event ordering, interruption, bypassed hooks, background agent lifetimes,
+and final parent readiness on both fresh and resumed sessions.
+
+## Authenticated reporter check on 2026-12-21
+
+On macOS the Rust test `claude_jobs_reporter_compares_real_http_with_disposable_data`
+executes the bundled Python reporter and routes its request over loopback
+to the report handler. Two synthetic child starts, one completion, a
+rejected nested Stop, a second completion with a shell still active and an
+empty root snapshot exercise the shared membership tracker. The test checks
+that fixture content stays out of the request and that the reporter emits
+no output. The separate authentication test checks the session credential,
+generation, prior binding, reset fence and unchanged session metadata.
+
+This verifies the reporter and receiver with disposable data. It does not
+establish Claude delivery, completeness, final readiness or ordering.
+[The live comparison](../agents/harness-integration-contracts.md#claude-delegated-work-comparison)
+never uses arrival order to publish Idle.
+
+## Matched foreground check on 2026-12-21
+
+One sidecar-owned Claude Code 2.1.352 process matched the hook-bound UUID.
+Its local record stayed idle over a 72-second observation while Peon
+reported Working. Both status timestamps were about 19 hours old. The
+record did not give a count of delegated jobs. No live transition was
+established. Four read-only sandboxed listings exceeded the 500 ms budget.
+Three separate diagnostic runs with a longer deadline took 2.67–2.69 s.
+With an isolated synthetic record the signed CLI preserved idle, busy
+and two waiting variants in 55–63 ms. An old synthetic timestamp alone
+did not reproduce the delay. Do not extend the synchronous hook deadline
+or treat this disagreement as proof of readiness.
+
 ## Reproduce offline
 
 From the repository root with the [Rust test prerequisites](https://github.com/Rambolarsen/orkworks/blob/main/crates/orkworksd/AGENTS.md)
@@ -45,6 +115,7 @@ OS start time of a child it launches.
 ```sh
 cargo test --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd runtime::claude_inventory::
 cargo test --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd runtime::claude_comparison::
+cargo test --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd runtime::claude_jobs::
 cargo test --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd runtime::claude_clear::
 ```
 

@@ -35,7 +35,7 @@ use std::path::{Component, Path, PathBuf};
 
 pub(crate) const WORKSPACE_BACKUP_BUNDLE_VERSION: &str = "orkworks.workspace-backup.v1";
 pub(crate) const RESTORE_FENCE_VERSION: u32 = 1;
-const RESTORE_FENCE_TMP_FILE: &str = "restore-fence.json.tmp";
+pub(super) const RESTORE_FENCE_TMP_FILE: &str = "restore-fence.json.tmp";
 const CODEX_HOOK_OBSERVATION_FILE: &str = "codex-hook-observation.json";
 const ORIGIN_FILE: &str = "origin.json";
 const IMAGE_STORE_LOCK_REL: &str = "session-images/.lock";

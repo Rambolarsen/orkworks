@@ -31,7 +31,11 @@ With the Claude integration installed, current source builds on Apple
 silicon can check Claude’s local session list during a clear. The listing
 may include other sessions’ names, paths, IDs and status. The check blocks
 network access and writes, discards the listing and records only match
-flags in debug logs. Remove the integration to stop future hook checks.
+flags in debug logs. Updated macOS integrations also check for subagents
+and background jobs. A local reporter filters the hook payload and sends
+a hashed child identifier and task presence to the sidecar. Child hashes
+stay in memory for the launch. Only comparison flags reach debug logs.
+Remove the integration to stop future hook checks.
 
 In **Settings → Session retention**, the source defaults archive inactive
 sessions after seven days and delete eligible sessions after 30 days in the

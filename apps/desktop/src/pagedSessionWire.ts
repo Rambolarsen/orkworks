@@ -1,5 +1,10 @@
 // Read DTOs for the approved SQLite session-view protocol.
 export const SESSION_READ_PROTOCOL = 2;
+export const SESSION_READ_PROTOCOL_HEADER = "x-orkworks-session-read-protocol";
+export const SESSION_READ_UPGRADE_REQUIRED_REASON = "session_read_protocol_upgrade_required";
+export const SESSION_READ_PROTOCOL_MISMATCH_REASON = "session_read_protocol_mismatch";
+export const INVALID_SESSION_READ_PROTOCOL_REASON = "invalid_session_read_protocol";
+export const INVALID_WORKSPACE_UPDATES_QUERY_REASON = "invalid_workspace_updates_query";
 export const LIVE_BYTES = 32 * 1024 * 1024;
 export const HISTORY_BYTES = 256 * 1024;
 export const DETAIL_BYTES = 2 * 1024 * 1024;
@@ -20,6 +25,8 @@ export type DetailErrorReason =
   | "session_detail_too_large"
   | "session_detail_unavailable";
 export type StorageErrorCategory =
+  | "upgrade-required"
+  | "protocol-mismatch"
   | "conflict"
   | "busy"
   | "disk-full"
@@ -27,6 +34,106 @@ export type StorageErrorCategory =
   | "too-large"
   | "invalid-query"
   | "unavailable";
+
+export interface ProtocolUpgradeRequiredError {
+  kind: "upgrade-required";
+  reasonCode: typeof SESSION_READ_UPGRADE_REQUIRED_REASON;
+  requiredProtocol: typeof SESSION_READ_PROTOCOL;
+  supportedProtocols: readonly number[];
+  upgradeHeader: string | null;
+}
+
+export interface ProtocolMismatchError {
+  kind: "protocol-mismatch";
+  reasonCode: typeof SESSION_READ_PROTOCOL_MISMATCH_REASON;
+  storageFormat: number;
+  supportedProtocols: readonly number[];
+}
+
+export type SessionReadProtocolRejection = ProtocolUpgradeRequiredError | ProtocolMismatchError;
+
+const PROTOCOL_CONTROL_CHAR_PATTERN = /[\p{Cc}\p{Cf}]/u;
+
+function hasExactOwnKeys(value: object, expected: readonly string[]): boolean {
+  const keys = Reflect.ownKeys(value);
+  return keys.length === expected.length && expected.every((key) => keys.includes(key));
+}
+
+function isProtocolNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 255;
+}
+
+function parseSupportedProtocols(value: unknown): number[] | null {
+  if (!Array.isArray(value) || value.length === 0 || value.length > 16) return null;
+  const seen = new Set<number>();
+  const parsed: number[] = [];
+  for (const item of value) {
+    if (!isProtocolNumber(item) || seen.has(item)) return null;
+    seen.add(item);
+    parsed.push(item);
+  }
+  return parsed;
+}
+
+function sanitizeUpgradeHeader(value: string | null | undefined): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.length > 128 || PROTOCOL_CONTROL_CHAR_PATTERN.test(trimmed)) return null;
+  return trimmed;
+}
+
+export function parseSessionReadProtocolRejection(
+  status: number,
+  body: unknown,
+  upgradeHeader?: string | null,
+): SessionReadProtocolRejection | null {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return null;
+  try {
+    const raw = body as Record<string, unknown>;
+    if (status === 426) {
+      if (!hasExactOwnKeys(body, ["reasonCode", "requiredProtocol", "supportedProtocols"])) return null;
+      if (raw.reasonCode !== SESSION_READ_UPGRADE_REQUIRED_REASON) return null;
+      if (raw.requiredProtocol !== SESSION_READ_PROTOCOL) return null;
+      const supportedProtocols = parseSupportedProtocols(raw.supportedProtocols);
+      if (!supportedProtocols || !supportedProtocols.includes(SESSION_READ_PROTOCOL)) return null;
+      return {
+        kind: "upgrade-required",
+        reasonCode: SESSION_READ_UPGRADE_REQUIRED_REASON,
+        requiredProtocol: SESSION_READ_PROTOCOL,
+        supportedProtocols,
+        upgradeHeader: sanitizeUpgradeHeader(upgradeHeader),
+      };
+    }
+    if (status === 409) {
+      if (!hasExactOwnKeys(body, ["reasonCode", "storageFormat", "supportedProtocols"])) return null;
+      if (raw.reasonCode !== SESSION_READ_PROTOCOL_MISMATCH_REASON) return null;
+      if (!isProtocolNumber(raw.storageFormat)) return null;
+      const supportedProtocols = parseSupportedProtocols(raw.supportedProtocols);
+      if (!supportedProtocols) return null;
+      return {
+        kind: "protocol-mismatch",
+        reasonCode: SESSION_READ_PROTOCOL_MISMATCH_REASON,
+        storageFormat: raw.storageFormat,
+        supportedProtocols,
+      };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export async function readSessionProtocolRejection(
+  response: Response,
+): Promise<SessionReadProtocolRejection | null> {
+  if (response.status !== 426 && response.status !== 409) return null;
+  try {
+    const body = await readSessionJson(response, 1024, response.status);
+    return parseSessionReadProtocolRejection(response.status, body, response.headers.get("upgrade"));
+  } catch {
+    return null;
+  }
+}
 export interface PagedStorageNotice {
   category: StorageErrorCategory;
   retryable: boolean;
@@ -391,6 +498,19 @@ interface StorageErrorRule {
 
 const STORAGE_ERROR_RULES: readonly StorageErrorRule[] = [
   {
+    reasons: [SESSION_READ_UPGRADE_REQUIRED_REASON],
+    status: 426,
+    category: "upgrade-required",
+    retryable: false,
+    message: "This workspace requires an updated OrkWorks client to read session history. Restart or update OrkWorks to continue.",
+  },
+  {
+    reasons: [SESSION_READ_PROTOCOL_MISMATCH_REASON],
+    category: "protocol-mismatch",
+    retryable: false,
+    message: "Session read protocol does not match this workspace's storage format. Reopen the workspace or update OrkWorks.",
+  },
+  {
     reasons: ["storage_corrupt", "database_corrupt", "corrupt"],
     category: "corrupt",
     retryable: false,
@@ -431,7 +551,7 @@ const STORAGE_ERROR_RULES: readonly StorageErrorRule[] = [
     message: "The requested session identifier is not valid.",
   },
   {
-    reasons: ["invalid_history_query"],
+    reasons: ["invalid_history_query", INVALID_SESSION_READ_PROTOCOL_REASON, INVALID_WORKSPACE_UPDATES_QUERY_REASON],
     status: 400,
     category: "invalid-query",
     retryable: false,
@@ -457,10 +577,13 @@ function readStorageErrorMeta(input: unknown): { rawReason: string | undefined; 
 
 export function classifyPagedStorageError(input: unknown): PagedStorageNotice {
   const { rawReason, status } = readStorageErrorMeta(input);
-  const matched = STORAGE_ERROR_RULES.find((rule) =>
-    (rawReason !== undefined && rule.reasons.includes(rawReason))
-    || (rule.status !== undefined && status === rule.status),
-  ) ?? DEFAULT_STORAGE_ERROR;
+  const matched = (rawReason !== undefined
+    ? STORAGE_ERROR_RULES.find((rule) => rule.reasons.includes(rawReason))
+    : undefined)
+    ?? (status !== undefined
+      ? STORAGE_ERROR_RULES.find((rule) => rule.status === status)
+      : undefined)
+    ?? DEFAULT_STORAGE_ERROR;
   return {
     category: matched.category,
     retryable: matched.retryable,

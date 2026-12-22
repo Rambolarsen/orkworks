@@ -39,11 +39,82 @@ decision in the PR. If existing entries already cover the change, explain why.
 Maintainers can add declarations to automated PRs. Editing the description
 reruns the check. Check the latest description and run before merging.
 
+The privacy job compares the merged register with the PR base. Its summary
+lists added, edited and removed IDs, including activities linked to changed
+recipients, retention policies or review records. For example, changing a
+recipient shared by two activities while declaring only one flags the other.
+Review undeclared changes and explain any administrative edits. Check remaining
+copies before removing an activity. When a declared activity has no register
+edit, confirm that its existing entry still covers the new behavior.
+
+The register comparison is advisory. It prints IDs only and warns if the base
+register cannot be compared.
+
 Reviewers should trace new reads, storage, logging and transfers through
 defaults, error paths, background work and upgrades, even for an unchanged
 declaration. The workflow warns on broad code and configuration paths.
 It cannot determine whether a declaration is honest, a vendor is suitable
 or every new flow has been registered. Branch protection is separate.
+
+### Review dependencies and SDKs
+
+The PR job compares committed files with the merge commit's first parent
+even when the author declares processing unchanged. It does not install or
+execute the packages. Look for **Dependency privacy review** in the summary.
+
+- `package.json` and `Cargo.toml` show added or changed direct declarations,
+  including development tools, optional Node dependencies, Cargo features
+  on a dependency, build dependencies and target-specific entries.
+- Generated pnpm v9 lockfiles and `Cargo.lock` show newly appearing package
+  names, including indirect dependencies. A lockfile-only version change
+  under the same name is outside this comparison.
+- The summary samples up to ten matches per file, additions first. Check the
+  full diff for additional entries, versions, source changes and aliases.
+  An unreadable or unsupported input calls for manual review. Cargo parsing
+  uses Python 3.11 or newer. Older interpreters still check Node inputs.
+
+Check whether the SDK runs during development, builds or ordinary use.
+Trace what its default configuration collects, any background connections,
+the fields sent, recipients and retention. Verify how to disable collection
+and remove data. Review provider terms and update the register and notice
+if processing changes. A package match alone does not identify a processor.
+Also review vendored code, plugins, configuration and changes to existing
+dependencies that do not introduce a new name.
+
+### Review potential data flows
+
+The privacy job checks added source lines against the first parent of the PR
+merge commit, even when the register is untouched or the declaration names
+an existing activity. It scans Rust, JavaScript, TypeScript, Vue, Python
+and SQL files. Each matching line can appear in multiple categories.
+
+| Category | Examples to review |
+| --- | --- |
+| Handler | Electron IPC and Rust route registrations |
+| Outbound | HTTP calls including `fetcher`, `fetchImpl` and `backendFetch`, sockets and URL literals |
+| Storage | File and session writes, browser storage, cookies, SQL writes and schema changes |
+| Logging | Rust tracing, console output and logger calls |
+| Telemetry | Analytics events, beacons, crash reports and metrics |
+
+The summary shows matching line counts and up to ten repository locations
+per category. It omits source text and withholds paths outside a restricted
+character set. A match identifies a line to inspect. It does not establish
+that data left the device or that an SDK is enabled.
+
+For each candidate, trace the fields, purpose, defaults and recipients.
+Check whether a stored copy is covered by retention, access and erasure
+procedures. Inspect diagnostic fields and error paths for session text,
+paths and identifiers. For a new analytics or crash destination, review
+the recipient and its onward transfers before enabling it. Update the
+register and declaration where needed. An IPC handler can forward session
+text through an existing model client without introducing a URL.
+
+The check is advisory. Rust `write_all` hints use common file variable names.
+Local calls, test fixtures,
+renames and examples can match. Aliases, generated code, changes to existing
+payloads and dynamically selected destinations can escape detection. A clean
+run cannot establish that all processing was declared. If source comparison
+is unavailable, inspect the diff manually.
 
 ## Maintain the inventory
 

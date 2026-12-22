@@ -21,6 +21,7 @@ mod assessment_sources;
 mod backup;
 mod deletion_recovery;
 mod detail;
+mod legacy_admission;
 mod org_parity;
 mod org_parity_protection;
 mod org_parity_qualification;
@@ -36,6 +37,7 @@ pub(crate) use detail::{
     DetailAvailability, DetailAvailabilityInput, DetailAvailabilityResolver,
     LocalDetailAvailabilityResolver, RecordedFacts, ResourceAvailability,
 };
+pub(crate) use legacy_admission::require_no_cutover_evidence;
 mod worker;
 #[allow(unused_imports)] // Query DTOs are consumed by the later format-2 adapter.
 pub(crate) use queries::{Cursor, HistoryQuery, Page, Summary};

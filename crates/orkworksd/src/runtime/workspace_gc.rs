@@ -43,7 +43,8 @@ pub(crate) struct GcSummary {
     /// The directory holds a durable organization record that the
     /// retention-protection classes preserve (`favorited: true`, legacy v1
     /// `archived`, non-removed `managedWorktree`, or unreadable/corrupt/unknown-version),
-    /// so its history survives even a verifiably deleted source.
+    /// or any storage cutover/restore evidence that makes those records
+    /// non-authoritative, so its history survives even a verifiably deleted source.
     pub skipped_protected: usize,
 }
 
@@ -105,6 +106,18 @@ pub(crate) fn gc_stale_workspaces_once(workspaces_root: &Path) -> GcSummary {
         if !parent_present {
             drop(lease);
             summary.skipped_unavailable_ancestor += 1;
+            continue;
+        }
+        // After storage cutover the JSON organization records inspected below
+        // are no longer current, so they cannot show that removal is safe.
+        if let Err(error) = crate::session_store::require_no_cutover_evidence(&dir) {
+            tracing::warn!(
+                path = %dir.display(),
+                %error,
+                "kept stale workspace metadata directory with storage cutover evidence"
+            );
+            drop(lease);
+            summary.skipped_protected += 1;
             continue;
         }
         // Retention-protected durable history (`favorited: true`, legacy v1
@@ -332,6 +345,35 @@ mod tests {
             }]
         );
         assert!(!stale.exists());
+    }
+
+    #[test]
+    fn keeps_a_directory_with_any_storage_cutover_evidence() {
+        // After cutover, favorites, archives and managed worktrees live in SQL,
+        // so clean-looking JSON records cannot establish that removal is safe.
+        for name in [
+            "format.json",
+            "format.json.tmp",
+            "session-store",
+            "restore-fence.json",
+            "restore-fence.json.tmp",
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let kept = workspace_dir(root.path(), "cutover");
+            let source = tempfile::tempdir().unwrap();
+            write_origin_file_if_absent(&kept, &source.path().join("removed-child"));
+            if name == "session-store" {
+                std::fs::create_dir(kept.join(name)).unwrap();
+            } else {
+                std::fs::write(kept.join(name), "{}").unwrap();
+            }
+
+            let summary = gc_stale_workspaces_once(root.path());
+
+            assert!(summary.removed.is_empty(), "{name}: {summary:?}");
+            assert_eq!(summary.skipped_protected, 1, "{name}");
+            assert!(kept.join(name).exists(), "{name}");
+        }
     }
 
     #[test]

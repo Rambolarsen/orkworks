@@ -51,6 +51,8 @@ pub(crate) use crate::session_application::harness_reporting::HarnessSessionRepo
 
 #[derive(Deserialize)]
 pub(crate) struct HarnessSessionReportEnvelope {
+    #[serde(default, rename = "claudeJobs")]
+    claude_jobs: Option<crate::runtime::prompt_authority::ClaudeJobs>,
     #[serde(flatten)]
     report: HarnessSessionReportRequest,
     #[serde(default)]
@@ -1033,7 +1035,7 @@ pub(crate) async fn report_harness_session(
     Path(id): Path<String>,
     Json(req): Json<HarnessSessionReportRequest>,
 ) -> impl IntoResponse {
-    report_harness_session_http(state, id, HeaderMap::new(), req, None).await
+    report_harness_session_http(state, id, HeaderMap::new(), req, None, None).await
 }
 
 pub(crate) async fn report_harness_session_envelope_with_headers(
@@ -1042,7 +1044,15 @@ pub(crate) async fn report_harness_session_envelope_with_headers(
     headers: HeaderMap,
     Json(envelope): Json<HarnessSessionReportEnvelope>,
 ) -> impl IntoResponse {
-    report_harness_session_http(state, id, headers, envelope.report, envelope.cwd).await
+    report_harness_session_http(
+        state,
+        id,
+        headers,
+        envelope.report,
+        envelope.cwd,
+        envelope.claude_jobs,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -1052,7 +1062,7 @@ pub(crate) async fn report_harness_session_with_headers(
     headers: HeaderMap,
     Json(req): Json<HarnessSessionReportRequest>,
 ) -> impl IntoResponse {
-    report_harness_session_http(state, id, headers, req, None).await
+    report_harness_session_http(state, id, headers, req, None, None).await
 }
 
 async fn report_harness_session_http(
@@ -1061,6 +1071,7 @@ async fn report_harness_session_http(
     headers: HeaderMap,
     req: HarnessSessionReportRequest,
     reported_cwd: Option<String>,
+    claude_jobs: Option<crate::runtime::prompt_authority::ClaudeJobs>,
 ) -> axum::response::Response {
     use crate::session_application::harness_reporting::{
         report_harness_session, HarnessReportOutcome, HarnessSessionReportCommand,
@@ -1072,6 +1083,7 @@ async fn report_harness_session_http(
             auth_token: bearer_token(&headers).map(str::to_owned),
             req,
             reported_cwd,
+            claude_jobs,
             observation_stamp: None,
         },
     )
@@ -2531,6 +2543,7 @@ mod tests {
                     Path(session_id.clone()),
                     headers.clone(),
                     Json(HarnessSessionReportEnvelope {
+                        claude_jobs: None,
                         report: report(),
                         cwd: Some("/identity-reported/worktree".into()),
                     }),
@@ -2743,6 +2756,186 @@ mod tests {
             crate::runtime::prompt_authority::BindResult::Bound
         );
         (dir, state, session_id, generation, token)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn claude_jobs_reporter_compares_real_http_with_disposable_data() {
+        use std::process::Stdio;
+        use tokio::io::AsyncWriteExt;
+        let (_dir, state, id, generation, token) = claude_reset_fixture();
+        let registry = crate::runtime::prompt_authority::registry();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let router = axum::Router::new()
+            .route(
+                "/sessions/:id/harness-session",
+                axum::routing::post(
+                    move |state: State<Arc<AppState>>,
+                          path: Path<String>,
+                          headers: HeaderMap,
+                          Json(body): Json<serde_json::Value>| async move {
+                        assert!(!body.to_string().contains("private"));
+                        let envelope = serde_json::from_value(body).unwrap();
+                        let response = report_harness_session_envelope_with_headers(
+                            state,
+                            path,
+                            headers,
+                            Json(envelope),
+                        )
+                        .await
+                        .into_response();
+                        tx.send(response.status()).unwrap();
+                        response
+                    },
+                ),
+            )
+            .with_state(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let reporter =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/report-claude-jobs.py");
+        for (name, agent, tasks, accepted, active) in [
+            ("SubagentStart", Some("private-one"), false, true, true),
+            ("SubagentStart", Some("private-two"), false, true, true),
+            ("SubagentStop", Some("private-one"), false, true, true),
+            ("Stop", Some("private-nested"), false, false, true),
+            ("SubagentStop", Some("private-two"), true, true, true),
+            ("Stop", None, false, true, false),
+        ] {
+            let mut body = serde_json::json!({"session_id":"claude-before-clear","hook_event_name":name,
+                "cwd":"private","last_assistant_message":"private","stop_hook_active":false,"background_tasks":[]});
+            if let Some(agent) = agent {
+                body["agent_id"] = agent.into();
+                body["agent_type"] = "private-kind".into();
+            }
+            if tasks {
+                body["background_tasks"] = serde_json::json!([{"type":"shell","id":"private-build","status":"running","command":"private"}]);
+            }
+            let mut child = tokio::process::Command::new(&reporter)
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("ORKWORKS_PORT", port.to_string())
+                .env("ORKWORKS_SESSION_ID", &id)
+                .env("ORKWORKS_PROMPT_HOOK_GENERATION", &generation)
+                .env("ORKWORKS_REPORT_TOKEN", &token)
+                .args([
+                    "--marker",
+                    "orkworks:harness-integration:v2:claude-code",
+                    "--event",
+                    name,
+                ])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(body.to_string().as_bytes())
+                .await
+                .unwrap();
+            let result = child.wait_with_output().await.unwrap();
+            assert!(
+                result.status.success() && result.stdout.is_empty() && result.stderr.is_empty()
+            );
+            assert_eq!(
+                rx.try_recv().ok(),
+                accepted.then_some(axum::http::StatusCode::ACCEPTED)
+            );
+            assert_eq!(registry.claude_jobs_active(&id), active);
+        }
+        server.abort();
+        registry.remove(&id);
+        crate::runtime::terminal_runtime::clear_workflow_report_token(&id);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn claude_jobs_must_be_authenticated_bound_and_observation_only() {
+        let (_dir, state, id, generation, token) = claude_reset_fixture();
+        let registry = crate::runtime::prompt_authority::registry();
+        let send = |native: &str, secret: &str, launch: &str, event: serde_json::Value| {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                axum::http::header::AUTHORIZATION,
+                format!("Bearer {secret}").parse().unwrap(),
+            );
+            let envelope = serde_json::from_value(serde_json::json!({
+                "harnessSessionId":native,"source":"claude_jobs","confidence":0.98,
+                "promptHookGeneration":launch,"claudeJobs":event
+            }))
+            .unwrap();
+            report_harness_session_envelope_with_headers(
+                State(state.clone()),
+                Path(id.clone()),
+                headers,
+                Json(envelope),
+            )
+        };
+        let native = "claude-before-clear";
+        let event = serde_json::json!({"kind":"SubagentStart","agent":"a".repeat(64)});
+        let bytes = || {
+            std::fs::read(
+                state
+                    .workspace
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .unwrap()
+                    .metadata
+                    .sessions_dir()
+                    .join(format!("{id}.json")),
+            )
+            .unwrap()
+        };
+        let before = bytes();
+        let live = || state.sessions.lock().unwrap()[&id].info.attention.clone();
+        let attention = live();
+        for malformed in [
+            serde_json::Value::Null,
+            serde_json::json!({"kind":"SubagentStart","agent":"raw-id"}),
+        ] {
+            assert!(!send(native, &token, &generation, malformed)
+                .await
+                .into_response()
+                .status()
+                .is_success());
+        }
+        for (sid, secret, launch) in [
+            ("other", token.as_str(), generation.as_str()),
+            (native, "wrong", &generation),
+            (native, &token, "stale"),
+        ] {
+            assert!(!send(sid, secret, launch, event.clone())
+                .await
+                .into_response()
+                .status()
+                .is_success());
+        }
+        assert_eq!(
+            send(native, &token, &generation, event.clone())
+                .await
+                .into_response()
+                .status(),
+            axum::http::StatusCode::ACCEPTED
+        );
+        assert!(registry.claude_jobs_active(&id));
+        assert_eq!(before, bytes());
+        assert_eq!(attention, live());
+        assert!(registry.native_id_matches(&id, "claude-code", &generation, native));
+        assert_eq!(registry.epoch(&id), Some(0));
+        assert!(registry.reserve_reset(&id, "claude-code", "/clear"));
+        assert!(!registry.claude_jobs_active(&id));
+        assert!(!send(native, &token, &generation, event)
+            .await
+            .into_response()
+            .status()
+            .is_success());
+        registry.remove(&id);
+        crate::runtime::terminal_runtime::clear_workflow_report_token(&id);
     }
 
     #[tokio::test]

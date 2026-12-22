@@ -718,6 +718,7 @@ async fn codex_reinstall_interleaving_blocks_stale_reports_before_and_during_cle
     let fingerprint =
         crate::harness::integrations::current_codex_hook_fingerprint(&fixture.reporter).unwrap();
     let report_cmd = |native_id: &str| HarnessSessionReportCommand {
+        claude_jobs: None,
         id: session_id.into(),
         auth_token: None,
         req: HarnessSessionReportRequest {

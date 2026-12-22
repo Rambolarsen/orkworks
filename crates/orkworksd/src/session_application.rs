@@ -3607,6 +3607,14 @@ impl SessionApplication {
                 SessionError::Internal("application operation failed")
             })?;
         let workspace_lease = self.acquire_workspace_lease(&identity, &path, &global_dir)?;
+        // Before the first write: later store preflights would refuse some of
+        // this evidence, but only after directories and migration had run.
+        crate::session_store::require_no_cutover_evidence(&global_dir).map_err(|error| {
+            tracing::error!(path = %global_dir.display(), %error, "workspace storage cannot be opened as format-1 JSON");
+            SessionError::Internal(
+                "workspace storage requires a compatible OrkWorks version or recovery",
+            )
+        })?;
         let store = self.prepare_workspace_metadata_store(&path, &global_dir, &workspace_lease);
         let normalized = self.normalize_workspace_harnesses(
             &path,
@@ -11860,6 +11868,66 @@ mod tests {
             assert_eq!(
                 metadata.read_session(&session.id).unwrap().lifecycle,
                 "alive"
+            );
+        }
+    }
+
+    #[test]
+    fn open_workspace_refuses_storage_cutover_evidence_before_any_write() {
+        for name in [
+            "format.json",
+            "format.json.tmp",
+            "session-store",
+            "restore-fence.json",
+            "restore-fence.json.tmp",
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let root = tempfile::tempdir().unwrap();
+            // A legacy in-repository store proves that migration did not run.
+            let old = root.path().join(".orkworks");
+            std::fs::create_dir_all(old.join("sessions")).unwrap();
+            std::fs::write(old.join("workspace.json"), "{}").unwrap();
+            std::fs::write(old.join("sessions/stale.json"), "{}").unwrap();
+            let global_dir =
+                crate::workspace_runtime::fixture_workspace_metadata_dir(home.path(), root.path());
+            std::fs::create_dir_all(&global_dir).unwrap();
+            if name == "session-store" {
+                std::fs::create_dir(global_dir.join(name)).unwrap();
+            } else {
+                std::fs::write(global_dir.join(name), "{}").unwrap();
+            }
+
+            let current = tempfile::tempdir().unwrap();
+            let state = crate::test_support::test_app_state_with_workspace(current.path());
+            let result = SessionApplication::new(state.clone())
+                .open_workspace(root.path().to_path_buf(), home.path());
+
+            assert!(
+                matches!(
+                    result,
+                    Err(SessionError::Internal(
+                        "workspace storage requires a compatible OrkWorks version or recovery"
+                    ))
+                ),
+                "{name}"
+            );
+            let mut entries = std::fs::read_dir(&global_dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .filter(|entry| entry != ".sidecar.lock")
+                .collect::<Vec<_>>();
+            entries.sort();
+            assert_eq!(entries, [name], "{name}");
+            // A refused switch keeps the workspace that was already open.
+            assert_eq!(
+                state.workspace.lock().unwrap().as_ref().unwrap().path,
+                current.path(),
+                "{name}"
+            );
+            // The refusal must not strand the lease for a compatible sidecar.
+            assert!(
+                crate::workspace_runtime::WorkspaceLease::acquire(&global_dir).is_ok(),
+                "{name}"
             );
         }
     }

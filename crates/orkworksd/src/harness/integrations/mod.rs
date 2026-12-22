@@ -53,8 +53,8 @@ pub(crate) struct ReporterInvocation {
     pub shell_command: String,
 }
 
-pub(crate) fn previous_claude_worktree_handler() -> &'static dyn IntegrationHandler {
-    &claude::PRE_CLEAR_HANDLER
+pub(crate) fn previous_claude_worktree_handlers() -> [&'static dyn IntegrationHandler; 2] {
+    [&claude::PRE_JOBS_HANDLER, &claude::PRE_CLEAR_HANDLER]
 }
 
 pub(crate) fn handler(binding: &IntegrationBinding) -> &'static dyn IntegrationHandler {
