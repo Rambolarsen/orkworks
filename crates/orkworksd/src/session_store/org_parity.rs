@@ -159,18 +159,6 @@ pub(crate) enum EffectiveOrganizationLookup {
     SessionMissing,
 }
 
-impl EffectiveOrganizationLookup {
-    /// Whether captured Delete must refuse until the managed worktree is recorded removed.
-    pub(crate) fn has_unsettled_worktree(&self) -> bool {
-        let Self::Known(view) = self else {
-            return false;
-        };
-        view.managed_worktree_custody
-            .as_ref()
-            .is_some_and(|worktree| worktree.cleanup_status.protects_from_deletion())
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct FavoriteSummaryRow {

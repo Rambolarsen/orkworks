@@ -106,7 +106,7 @@ fn archived_tombstone_requires_current_finalized_metadata() {
         let before = snapshot(&db);
         assert!(
             matches!(
-                db.begin_delete("one", CREATED, &revision, "1"),
+                db.begin_delete(testing_delete_request("one", CREATED, &revision, "1")),
                 Err(StoreError::Conflict)
             ),
             "{status} must not permit deletion"
@@ -117,7 +117,8 @@ fn archived_tombstone_requires_current_finalized_metadata() {
             .as_str()
             .unwrap()
             .to_owned();
-        db.begin_delete("one", CREATED, &revision, "1").unwrap();
+        db.begin_delete(testing_delete_request("one", CREATED, &revision, "1"))
+            .unwrap();
         assert!(db.get("one").unwrap().is_none());
         assert_eq!(
             db.conn
@@ -186,7 +187,7 @@ fn unreadable_or_inconsistent_canonical_metadata_blocks_organization_and_tombsto
                 .query_row("SELECT generation FROM store_header", [], |r| r.get(0))
                 .unwrap();
             let result = if delete {
-                db.begin_delete("one", CREATED, "0", "1")
+                db.begin_delete(testing_delete_request("one", CREATED, "0", "1"))
             } else {
                 db.organize("one", CREATED, "1", "closed").map(|_| ())
             };

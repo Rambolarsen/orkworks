@@ -19,7 +19,7 @@ async fn sql_settings_cleanup_clears_exact_selection_and_keeps_job_across_reopen
         .await
         .unwrap();
     assert!(receipt.files.is_ok());
-    assert!(matches!(receipt.progress, Some(Ok(8))));
+    assert!(matches!(receipt.progress, Some(Ok(40))));
     assert!(!receipt.detached);
     let after = std::fs::read_to_string(&path).unwrap();
     let saved: crate::metadata::WorkspaceMemory = serde_json::from_str(&after).unwrap();
@@ -46,7 +46,7 @@ async fn sql_settings_cleanup_clears_exact_selection_and_keeps_job_across_reopen
             .unwrap()
             .job
             .progress,
-        8
+        40
     );
     assert_eq!(
         reopened
@@ -107,7 +107,7 @@ async fn sql_settings_cleanup_busy_owner_does_not_block_capture_or_erase_selecti
         std::io::ErrorKind::WouldBlock
     );
     assert!(receipt.progress.is_none());
-    assert_eq!(progress(&store).await, 0);
+    assert_eq!(progress(&store).await, 32);
     assert_eq!(std::fs::read(path(&state)).unwrap(), before);
     drop(edit);
     assert!(matches!(
@@ -119,7 +119,7 @@ async fn sql_settings_cleanup_busy_owner_does_not_block_capture_or_erase_selecti
             .await
             .unwrap()
             .progress,
-        Some(Ok(8))
+        Some(Ok(40))
     ));
     store.close().await.unwrap();
 }
@@ -150,7 +150,7 @@ async fn sql_settings_cleanup_retains_permit_through_sql_failure_then_preserves_
     assert!(receipt.files.is_ok());
     assert!(matches!(receipt.progress, Some(Err(StoreError::Busy))));
     db.execute_batch("ROLLBACK").unwrap();
-    assert_eq!(progress(&store).await, 0);
+    assert_eq!(progress(&store).await, 32);
     app.set_active_session("other").unwrap();
     let before = std::fs::read(path(&state)).unwrap();
     let receipt = writes
@@ -160,7 +160,7 @@ async fn sql_settings_cleanup_retains_permit_through_sql_failure_then_preserves_
         .clear_settings()
         .await
         .unwrap();
-    assert!(matches!(receipt.progress, Some(Ok(8))));
+    assert!(matches!(receipt.progress, Some(Ok(40))));
     assert_eq!(std::fs::read(path(&state)).unwrap(), before);
     store.close().await.unwrap();
 }
@@ -179,7 +179,7 @@ async fn sql_settings_cleanup_invalid_memory_preserves_other_stages_and_existing
         .unwrap();
     assert!(receipt.files.is_err());
     assert!(receipt.progress.is_none());
-    assert_eq!(progress(&store).await, 0);
+    assert_eq!(progress(&store).await, 32);
     assert!(matches!(
         writes
             .capture_deletion(ID.into(), CREATED.into())
@@ -189,7 +189,7 @@ async fn sql_settings_cleanup_invalid_memory_preserves_other_stages_and_existing
             .await
             .unwrap()
             .progress,
-        Some(Ok(1))
+        Some(Ok(33))
     ));
     assert!(matches!(
         writes
@@ -200,7 +200,7 @@ async fn sql_settings_cleanup_invalid_memory_preserves_other_stages_and_existing
             .await
             .unwrap()
             .progress,
-        Some(Ok(3))
+        Some(Ok(35))
     ));
     assert!(matches!(
         writes
@@ -211,7 +211,7 @@ async fn sql_settings_cleanup_invalid_memory_preserves_other_stages_and_existing
             .await
             .unwrap()
             .progress,
-        Some(Ok(7))
+        Some(Ok(39))
     ));
     std::fs::remove_file(path(&state)).unwrap();
     assert!(matches!(
@@ -223,7 +223,7 @@ async fn sql_settings_cleanup_invalid_memory_preserves_other_stages_and_existing
             .await
             .unwrap()
             .progress,
-        Some(Ok(15))
+        Some(Ok(47))
     ));
     assert!(!path(&state).exists());
     assert_eq!(
@@ -274,7 +274,7 @@ async fn sql_settings_cleanup_before_admission_cancellation_and_expiry_leave_set
         .await
         .unwrap();
         assert_eq!(std::fs::read(path(&state)).unwrap(), before);
-        assert_eq!(progress(&store).await, 0);
+        assert_eq!(progress(&store).await, 32);
         store.close().await.unwrap();
     }
 }
@@ -327,7 +327,7 @@ async fn sql_settings_cleanup_admitted_caller_loss_retains_original_lease_and_ed
             drop(gate);
             let receipt = action.await.unwrap().unwrap();
             assert!(receipt.detached);
-            assert!(matches!(receipt.progress, Some(Ok(8))));
+            assert!(matches!(receipt.progress, Some(Ok(40))));
         }
         super::organization_tests::pending(&owner, false).await;
         tokio::time::timeout(std::time::Duration::from_secs(3), async {
@@ -337,7 +337,7 @@ async fn sql_settings_cleanup_admitted_caller_loss_retains_original_lease_and_ed
         })
         .await
         .unwrap();
-        assert_eq!(progress(&store).await, 8);
+        assert_eq!(progress(&store).await, 40);
         assert_eq!(
             state
                 .workspace
@@ -405,7 +405,7 @@ async fn sql_settings_cleanup_stall_keeps_guards_and_acknowledged_input_free() {
     assert_eq!(delivered.unwrap(), Ok(()));
     assert!(matches!(
         action.await.unwrap().unwrap().progress,
-        Some(Ok(8))
+        Some(Ok(40))
     ));
     store.close().await.unwrap();
 }
@@ -429,5 +429,5 @@ fn sql_settings_cleanup_completes_with_one_blocking_worker() {
         receipt
     });
     runtime.shutdown_timeout(std::time::Duration::from_secs(2));
-    assert!(result.is_ok_and(|r| r.is_ok_and(|receipt| matches!(receipt.progress, Some(Ok(8))))));
+    assert!(result.is_ok_and(|r| r.is_ok_and(|receipt| matches!(receipt.progress, Some(Ok(40))))));
 }

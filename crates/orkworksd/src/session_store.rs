@@ -26,7 +26,11 @@ mod detail;
 mod legacy_admission;
 mod org_parity;
 mod org_parity_protection;
+pub(crate) use org_parity::{
+    EffectiveOrganizationLookup, OrganizationMutation, OrganizationMutationIntent,
+};
 pub(crate) use org_parity_protection::{
+    ManualDeleteRequest, ManualDeleteWorktreeOutcome, DELETE_PROGRESS_ALL_REQUIRED,
     DELETE_PROGRESS_IMAGES, DELETE_PROGRESS_RECOMMENDATIONS, DELETE_PROGRESS_REPLAY,
     DELETE_PROGRESS_SETTINGS, DELETE_PROGRESS_WORKFLOW,
 };
@@ -127,6 +131,14 @@ pub(crate) struct OrganizationRecord {
     pub(crate) document: serde_json::Value,
     pub(crate) state: String,
     pub(crate) organization_revision: String,
+}
+impl OrganizationRecord {
+    /// Canonical closure, independent of the indexed state.
+    pub(crate) fn finalized(&self) -> Result<bool> {
+        let record: crate::metadata::session_transactions::RevisionedSession =
+            serde_json::from_value(self.document.clone())?;
+        Ok(recorded_state(&record.metadata) == "closed")
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
@@ -459,67 +471,14 @@ impl Database {
     ) -> Result<org_parity::EffectiveOrganizationLookup> {
         org_parity::read_effective_organization_on_conn(&self.conn, id, created_at, runtime_active)
     }
-    fn begin_delete(
-        &mut self,
-        id: &str,
-        created: &str,
-        revision: &str,
-        organization_revision: &str,
-    ) -> Result<()> {
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let row: Option<(String, String)> = tx
-            .query_row(
-                "SELECT state,revision FROM sessions WHERE id=?1 AND created_at=?2 AND deleted=0",
-                rusqlite::params![id, created],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        let current_organization: String = tx
-            .query_row(
-                "SELECT revision FROM organization WHERE id=?1 AND created_at=?2",
-                rusqlite::params![id, created],
-                |r| r.get(0),
-            )
-            .optional()?
-            .unwrap_or_else(|| "0".into());
-        if current_organization != organization_revision
-            || !row.is_some_and(|(state, r)| {
-                matches!(state.as_str(), "closed" | "archived") && r == revision
-            })
-        {
-            return Err(StoreError::Conflict);
-        }
-        // Final deletion cascades the custody record away, and this path cannot carry a
-        // cleanup outcome, so the worktree must already be recorded as removed.
-        if org_parity::decode_organization_row_on_conn(&tx, id, created)?
-            .and_then(|organization| organization.managed_worktree)
-            .is_some_and(|worktree| worktree.cleanup_status.protects_from_deletion())
-        {
-            return Err(StoreError::Conflict);
-        }
-        require_finalized_session(&tx, id, created)?;
-        tx.execute(
-            "INSERT INTO deletion_jobs VALUES(?1,?2,0)",
-            rusqlite::params![id, created],
-        )?;
-        tx.execute("UPDATE sessions SET deleted=1 WHERE id=?1", [id])?;
-        tx.execute("DELETE FROM metadata_search WHERE rowid=(SELECT search_rowid FROM sessions WHERE id=?1)", [id])?;
-        bump_generation(&tx)?;
-        tx.commit()?;
+    fn begin_delete(&mut self, request: ManualDeleteRequest) -> Result<()> {
+        org_parity_protection::begin_manual_delete_on_conn(&mut self.conn, request)?;
         self.record_committed_write();
         Ok(())
     }
-    // Progress is an owner-defined monotonic bit set; completion is a separate
-    // explicit cleanup-owner assertion, not a claim of external-file atomicity.
-    fn deletion_progress(
-        &mut self,
-        id: &str,
-        created: &str,
-        progress: u8,
-        complete: bool,
-    ) -> Result<()> {
+    // Progress is an owner-defined monotonic bit set, never a completion: only
+    // complete_delete removes a job, and it checks every required bit itself.
+    fn deletion_progress(&mut self, id: &str, created: &str, progress: u8) -> Result<()> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -531,23 +490,26 @@ impl Database {
             )
             .optional()?;
         let current = current.ok_or(StoreError::Conflict)?;
-        if current & progress != current {
+        if current & progress != current
+            || progress & !org_parity_protection::DELETE_PROGRESS_ALL_REQUIRED != 0
+        {
             return Err(StoreError::Conflict);
         }
-        if complete {
-            tx.execute(
-                "DELETE FROM sessions WHERE id=?1 AND created_at=?2 AND deleted=1",
-                rusqlite::params![id, created],
-            )?;
-        } else {
-            tx.execute(
-                "UPDATE deletion_jobs SET progress=?2 WHERE id=?1",
-                rusqlite::params![id, progress],
-            )?;
-        }
+        tx.execute(
+            "UPDATE deletion_jobs SET progress=?2 WHERE id=?1",
+            rusqlite::params![id, progress],
+        )?;
         tx.commit()?;
         self.record_committed_write();
         Ok(())
+    }
+    /// Record every stage and complete, for tests about the job's lifetime.
+    #[cfg(test)]
+    fn testing_finish_deletion(&mut self, id: &str, created: &str) -> Result<()> {
+        self.deletion_progress(id, created, DELETE_PROGRESS_ALL_REQUIRED)?;
+        let record = self.deletion_record(id, created)?;
+        self.complete_delete(&record.ok_or(StoreError::Missing)?.identity)
+            .map(|_| ())
     }
     fn configure(conn: &Connection) -> Result<()> {
         conn.busy_timeout(Duration::from_millis(100))?;
@@ -941,11 +903,12 @@ mod tests {
             })
             .unwrap();
             let revision = (index + 1).to_string();
-            let result = db.begin_delete("owned", created, "0", &revision);
+            let result = db.begin_delete(testing_delete_request("owned", created, "0", &revision));
             if index == last {
                 result.unwrap();
             } else {
-                assert!(matches!(result, Err(StoreError::Conflict)));
+                // The caller must bring the cleanup outcome with it.
+                assert!(matches!(result, Err(StoreError::Invalid(_))));
                 assert!(db.pending_deletions(None, 1).unwrap().jobs.is_empty());
                 assert!(db.get("owned").unwrap().is_some());
             }
@@ -994,16 +957,23 @@ mod tests {
         let path = dir.path().join("v1.sqlite");
         let mut db = Database::create(&path, "/workspace").unwrap();
         db.insert(closed_document("old")).unwrap();
-        assert!(db.begin_delete("old", "other", "0", "0").is_err());
-        db.begin_delete("old", "2026-01-01T00:00:00Z", "0", "0")
-            .unwrap();
+        assert!(db
+            .begin_delete(testing_delete_request("old", "other", "0", "0"))
+            .is_err());
+        db.begin_delete(testing_delete_request(
+            "old",
+            "2026-01-01T00:00:00Z",
+            "0",
+            "0",
+        ))
+        .unwrap();
         assert!(db.get("old").unwrap().is_none());
         assert!(matches!(
             db.insert(document("old")),
             Err(StoreError::Conflict)
         ));
-        assert!(db.deletion_progress("old", "other", 1, false).is_err());
-        db.deletion_progress("old", "2026-01-01T00:00:00Z", 3, false)
+        assert!(db.deletion_progress("old", "other", 33).is_err());
+        db.deletion_progress("old", "2026-01-01T00:00:00Z", 35)
             .unwrap();
         drop(db);
         let mut db = Database::open(&path, "/workspace").unwrap();
@@ -1015,16 +985,16 @@ mod tests {
                     |r| r.get::<_, u8>(0)
                 )
                 .unwrap(),
-            3
+            35
         );
         assert!(db
-            .deletion_progress("old", "2026-01-01T00:00:00Z", 1, false)
+            .deletion_progress("old", "2026-01-01T00:00:00Z", 33)
             .is_err());
-        db.deletion_progress("old", "2026-01-01T00:00:00Z", 3, true)
+        db.testing_finish_deletion("old", "2026-01-01T00:00:00Z")
             .unwrap();
         db.insert(document("old")).unwrap();
         assert!(db
-            .deletion_progress("old", "2026-01-01T00:00:00Z", 3, true)
+            .testing_finish_deletion("old", "2026-01-01T00:00:00Z")
             .is_err());
         assert!(db.get("old").unwrap().is_some());
     }
@@ -1088,10 +1058,20 @@ mod tests {
         db.organize("archived", "2026-01-01T00:00:00Z", "0", "archived")
             .unwrap();
         assert!(db
-            .begin_delete("archived", "2026-01-01T00:00:00Z", "0", "0")
+            .begin_delete(testing_delete_request(
+                "archived",
+                "2026-01-01T00:00:00Z",
+                "0",
+                "0"
+            ))
             .is_err());
-        db.begin_delete("archived", "2026-01-01T00:00:00Z", "0", "1")
-            .unwrap();
+        db.begin_delete(testing_delete_request(
+            "archived",
+            "2026-01-01T00:00:00Z",
+            "0",
+            "1",
+        ))
+        .unwrap();
     }
     #[test]
     fn live_patch_search_maintenance_does_not_scan_historical_rows() {
@@ -1286,14 +1266,39 @@ pub(crate) fn testing_managed_worktree_mutation(
     id: &str,
     created: &str,
 ) -> org_parity::OrganizationMutation {
+    testing_attach_worktree(id, created, tests::managed_worktree())
+}
+#[cfg(test)]
+pub(crate) fn testing_attach_worktree(
+    id: &str,
+    created: &str,
+    worktree: crate::session_archive::ManagedWorktreeRecord,
+) -> org_parity::OrganizationMutation {
     org_parity::OrganizationMutation {
         id: id.into(),
         created_at: created.into(),
         expected_revision: 0,
         now: "2026-01-02T00:00:00Z".into(),
-        intent: org_parity::OrganizationMutationIntent::AttachManagedWorktree {
-            worktree: tests::managed_worktree(),
-        },
+        intent: org_parity::OrganizationMutationIntent::AttachManagedWorktree { worktree },
+    }
+}
+
+/// Delete admission for a finalized session with no unsettled worktree.
+#[cfg(test)]
+fn testing_delete_request(
+    id: &str,
+    created: &str,
+    revision: &str,
+    organization_revision: &str,
+) -> ManualDeleteRequest {
+    ManualDeleteRequest {
+        id: id.into(),
+        created_at: created.into(),
+        expected_metadata_revision: revision.into(),
+        expected_organization_revision: organization_revision.parse().unwrap(),
+        runtime_active: false,
+        now: "2026-01-02T00:00:00Z".into(),
+        worktree_outcome: None,
     }
 }
 

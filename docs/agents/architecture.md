@@ -2058,8 +2058,7 @@ new passes discover insertions behind the cursor. These reads return coherent
 persisted identity/progress without granting external cleanup authority. Normal
 session reads keep tombstones hidden, and inconsistent jobs fail explicitly.
 See [recovery discovery evidence](../validation/session-store-adapter.md#sql-deletion-recovery-discovery).
-External cleanup, complete SQL Delete orchestration and production activation
-remain gated.
+Recovery scheduling and production activation remain gated.
 
 
 ## Captured SQL Delete admission
@@ -2070,14 +2069,19 @@ lease, organization reservation, creation/runtime/control and physical closure
 through revocation, stop, finalization and SQL grant. After closure it rereads
 the latest canonical revision outside guards; finalization may have advanced it.
 The existing Delete transaction checks exact creation, both revisions and
-canonical finalization before committing the tombstone/progress-zero job.
+canonical finalization before committing the tombstone and its job. A managed
+worktree goes through the existing clean-only removal first; the job records the
+outcome, and the receipt names a directory that was kept.
 
 The typed admission receipt means external cleanup is pending. Original-owner
 view invalidation and committed-detached results use the same retained resource
 and cancellation boundary as Archive/Restore. The receipt grants no cleanup
-authority and removes no files/evidence; the row/job remains for recovery
-reads. Complete cleanup needs its own exact captured owners and idempotent
-stages. No production selector or HTTP Delete behavior changes. See the
+authority and removes no session files/evidence; the row/job remains for recovery
+reads. `SessionWrites::finish_deletion` runs the captured stages and completes a
+job only with every progress bit recorded and no pending recommendation journal.
+`resume_pending_deletions` does the same for jobs left by an earlier process; no
+startup caller exists yet. See the
+[completion evidence](../validation/session-store-adapter.md#captured-sql-delete-completion). No production selector or HTTP Delete behavior changes. See the
 [admission validation](../validation/session-store-adapter.md#captured-sql-delete-admission).
 
 

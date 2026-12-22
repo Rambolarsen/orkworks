@@ -12,10 +12,11 @@ use super::org_parity::{
 use super::{bump_generation, queries, recorded_state, Result, StoreError, APP_ID};
 use crate::metadata::session_transactions::RevisionedSession;
 use crate::session_archive::{
-    is_valid_session_id, ManagedWorktreeCleanupStatus, ManagedWorktreeProjection, SessionState,
+    is_valid_session_id, ManagedWorktreeCleanupStatus, ManagedWorktreeProjection,
+    OrganizationRecord, SessionState,
 };
 use chrono::{DateTime, Duration, Utc};
-use rusqlite::{OptionalExtension, TransactionBehavior};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 use std::collections::BTreeSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -126,7 +127,7 @@ pub(crate) enum WorkspaceGcProtectionDecision {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub(crate) enum ManualDeleteWorktreeOutcome {
     NoManagedWorktree,
     RemovedClean,
@@ -140,7 +141,7 @@ pub(crate) enum ManualDeleteWorktreeOutcome {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub(crate) struct ManualDeleteRequest {
     pub(crate) id: String,
     pub(crate) created_at: String,
@@ -645,6 +646,15 @@ pub(crate) fn begin_manual_delete(
     store: &mut SchemaV3ParityStore,
     request: ManualDeleteRequest,
 ) -> Result<ManualDeleteAdmission> {
+    begin_manual_delete_on_conn(store.conn_mut(), request)
+}
+
+/// Shared by the parity store and the bounded worker. Settles worktree custody
+/// with the tombstone, so a job never exists without a recorded outcome.
+pub(super) fn begin_manual_delete_on_conn(
+    conn: &mut Connection,
+    request: ManualDeleteRequest,
+) -> Result<ManualDeleteAdmission> {
     if !is_valid_session_id(&request.id)
         || request.created_at.is_empty()
         || !is_valid_rfc3339_timestamp(&request.now)
@@ -655,9 +665,7 @@ pub(crate) fn begin_manual_delete(
         return Err(StoreError::Conflict);
     }
 
-    let tx = store
-        .conn_mut()
-        .transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
     let row: Option<(String, String, String, i64)> = tx
         .query_row(
@@ -675,6 +683,10 @@ pub(crate) fn begin_manual_delete(
         &request.created_at,
         Some(&stored_revision),
     )?;
+    // Not closed is an ordinary refusal, even beneath a stale closed index.
+    if recorded_state(&session.metadata) != "closed" {
+        return Err(StoreError::Conflict);
+    }
     let existing_org = decode_organization_row_on_conn(&tx, &request.id, &request.created_at)?;
     let was_favorited = existing_org.as_ref().is_some_and(|r| r.favorited);
     let expected_state = if existing_org
@@ -690,7 +702,6 @@ pub(crate) fn begin_manual_delete(
     }
     if stored_revision != request.expected_metadata_revision
         || !matches!(indexed_state.as_str(), "closed" | "archived")
-        || recorded_state(&session.metadata) != "closed"
     {
         return Err(StoreError::Conflict);
     }
@@ -769,7 +780,7 @@ pub(crate) fn begin_manual_delete(
         wt.cleanup_note = new_note;
         org_record.revision = checked_next_revision(current_org_rev)?;
         org_record.changed_at = request.now.clone();
-        let worktree_json = validate_record_for_schema_v3(&org_record)?;
+        let worktree_json = fit_final_custody(&mut org_record)?;
         let choice = choice_str(org_record.state)?;
         let updated = tx.execute(
             "UPDATE organization
@@ -895,6 +906,35 @@ pub(crate) fn complete_manual_delete(
     let tx = store
         .conn_mut()
         .transaction_with_behavior(TransactionBehavior::Immediate)?;
+    complete_manual_delete_in(&tx, id, created_at)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Encode the last custody record of a deleted session. Nothing removes this
+/// worktree later, so notes and hook evidence give way before a full record or
+/// raw Git output can block the delete. The root always stays, and the caller's
+/// receipt still carries the whole notice.
+fn fit_final_custody(record: &mut OrganizationRecord) -> Result<Option<String>> {
+    let first = validate_record_for_schema_v3(record);
+    if first.is_ok() {
+        return first;
+    }
+    if let Some(worktree) = record.managed_worktree.as_mut() {
+        worktree.cleanup_note = None;
+        worktree.hook_note = None;
+        worktree.managed_hook_files.clear();
+    }
+    validate_record_for_schema_v3(record)
+}
+
+/// The only statement that removes a tombstone and its job. Visible history does
+/// not change here, so existing history cursors stay valid.
+pub(super) fn complete_manual_delete_in(
+    tx: &Transaction<'_>,
+    id: &str,
+    created_at: &str,
+) -> Result<()> {
     let progress: Option<u8> = tx
         .query_row(
             "SELECT j.progress
@@ -918,8 +958,6 @@ pub(crate) fn complete_manual_delete(
     if deleted != 1 {
         return Err(StoreError::Conflict);
     }
-    bump_generation(&tx)?;
-    tx.commit()?;
     Ok(())
 }
 
@@ -1028,6 +1066,62 @@ mod tests {
                 relative_path: ".claude/settings.local.json".into(),
                 sha256: "deadbeef".into(),
             }],
+        }
+    }
+
+    #[test]
+    fn manual_delete_drops_a_note_that_cannot_be_stored_instead_of_refusing() {
+        for (padding, notice) in [
+            ("x".repeat(3500), "uncommitted ".repeat(40)),
+            ("x".into(), "git said \u{1b}[31mno".to_owned()),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("full.sqlite");
+            let mut store = SchemaV3ParityStore::create(&path, WORKSPACE).unwrap();
+            store
+                .insert_session(session_doc("full", CREATED, "ended", OLD_ACTIVITY))
+                .unwrap();
+            let mut worktree = sample_worktree("full", ManagedWorktreeCleanupStatus::Active);
+            worktree.hook_note = Some(padding);
+            let root = worktree.root.clone();
+            store
+                .apply_organization_mutation(OrganizationMutation {
+                    id: "full".into(),
+                    created_at: CREATED.into(),
+                    expected_revision: 0,
+                    now: NOW_ISO.into(),
+                    intent: OrganizationMutationIntent::AttachManagedWorktree { worktree },
+                })
+                .unwrap();
+            let admitted = begin_manual_delete(
+                &mut store,
+                ManualDeleteRequest {
+                    id: "full".into(),
+                    created_at: CREATED.into(),
+                    expected_metadata_revision: "1".into(),
+                    expected_organization_revision: 1,
+                    runtime_active: false,
+                    now: NOW_ISO.into(),
+                    worktree_outcome: Some(ManualDeleteWorktreeOutcome::PreservedDirty {
+                        preserved_root: root.clone(),
+                        notice: notice.clone(),
+                    }),
+                },
+            )
+            .unwrap();
+            assert_eq!(admitted.preserved_worktree_notice, Some(notice));
+            let tx = store.conn_mut().transaction().unwrap();
+            let kept = decode_organization_row_on_conn(&tx, "full", CREATED)
+                .unwrap()
+                .unwrap()
+                .managed_worktree
+                .unwrap();
+            assert_eq!(kept.root, root);
+            assert_eq!(
+                kept.cleanup_status,
+                ManagedWorktreeCleanupStatus::RetainedDirty
+            );
+            assert_eq!(kept.cleanup_note, None);
         }
     }
 

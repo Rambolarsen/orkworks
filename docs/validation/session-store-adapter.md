@@ -1169,7 +1169,7 @@ remain follow-ups. Production continues using JSON.
 The source-only captured organization owner has an explicit `begin_delete`
 operation returning `DeletionAdmission`: exact session/creation and committed or
 committed-detached status. It commits only a non-displayable tombstone and its
-progress-zero recovery job. The existing `apply` API still permits Archive and
+recovery job recording worktree settlement (`0x20`) and no cleanup stage. The existing `apply` API still permits Archive and
 Restore only; admission cannot be mistaken for complete external Delete success.
 The worker's prepared organization-action result distinguishes a revision change
 from deletion admission without inventing a revision for the latter.
@@ -1962,10 +1962,49 @@ This is file-state evidence, not a power-loss or filesystem qualification.
 
 `deletion_jobs.progress` has one definition: `0x01` replay, `0x02` workflow, `0x04`
 images, `0x08` settings, `0x10` recommendations and `0x20` worktree settlement.
-Manual Delete completes only with all six. The captured SQL Delete refuses a
-managed worktree not yet recorded as removed; it does not set `0x20` itself,
-so the final-completion owner must record it.
-Carrying a preserved-directory outcome through that path remains open work.
+Manual Delete completes only with all six; see
+[completion](#captured-sql-delete-completion).
 A backup accepts a job with every file stage recorded. `retention` candidates skip
 favorites and unsettled worktrees and restart their age at a later restore.
 Production remains JSON.
+
+## Captured SQL Delete completion
+
+Captured Delete now settles a managed worktree itself. After the runtime closes
+and the canonical record is finalized, it runs the existing clean-only removal
+outside application guards, under the action's reservation and lease. A clean
+worktree is removed. A dirty, failed or shared one stays on disk. One SQL
+transaction then records that outcome with the tombstone and `0x20`, and the
+receipt names the preserved directory and the reason. A note that does not fit
+the custody record is dropped there and kept in the receipt.
+
+Once settlement returns, losing the caller no longer cancels the delete. If the
+delete is still refused after a removal, custody is recorded as `removed` and the
+session stays visible. If the process stops in between, a repeated Delete finds
+the directory gone.
+
+`SessionWrites::finish_deletion` runs the stages a job has not recorded, then
+completes it. Completion rereads the job under the session lane and requires the
+same identity, all six bits, a closed original owner, the reservation and an
+idle recommendation owner with no pending journal of any session. SQL checks the
+scope and the bits again before removing the row. No other statement removes a
+job, and the earlier unchecked completion flag is gone. Completion leaves the
+history generation alone because the row was already hidden. It then forgets the
+closed runtime in memory. Because the custody row goes with the job, completion
+returns and logs the path of a worktree that is still on disk.
+
+A failed stage does not skip the job's other stages. `resume_pending_deletions`
+repeats passes over the queue while any job advances, so a job that waited for
+another session's recommendation journal finishes after that journal clears. A
+journal its owner cannot clear still holds up every completion, as the journal
+contract requires. A queue read that fails stops the resume but still returns
+the paths collected so far. Nothing calls this at startup yet, and stages still refuse on
+platforms other than macOS and Linux.
+
+Real Git fixtures cover a file written while a live session closes, clean
+removal, another live session in the same worktree, a canonical record that is
+no longer finalized, and caller loss or a refused write after removal. Store fixtures cover each missing bit, a pending journal,
+a held reservation, a returned process, caller loss after admission and a pass
+past a stuck job after reopen. Pre-cutover JSON is retained as migration evidence
+and still contains the deleted session's metadata until the owner removes that
+backup. Production remains JSON; HTTP routing and scheduling remain open.

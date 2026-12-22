@@ -300,8 +300,8 @@ impl CapturedDeletion {
     pub(crate) async fn clear_settings(self) -> Result<DeletionCleanupResult, StoreError> {
         self.remove(Stage::Settings).await
     }
-    // Source-only: producer fencing, startup routing and finalization remain
-    // activation gates. This method never completes the deletion job itself.
+    // Source-only: producer fencing and startup routing remain activation gates.
+    // This method never completes the deletion job itself.
     pub(crate) async fn remove_recommendations(self) -> Result<DeletionCleanupResult, StoreError> {
         self.remove(Stage::Recommendations).await
     }
@@ -403,7 +403,6 @@ impl CapturedDeletion {
                                 self.id.clone(),
                                 self.created.clone(),
                                 next,
-                                false,
                             ))
                             .map(|()| next),
                     )
@@ -450,5 +449,7 @@ impl CapturedDeletion {
     }
 }
 
+#[path = "deletion/completion.rs"]
+mod completion;
 #[path = "deletion/workflow.rs"]
 mod workflow;

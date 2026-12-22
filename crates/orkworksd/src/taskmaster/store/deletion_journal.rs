@@ -235,6 +235,18 @@ impl BoundCleanup {
 }
 
 impl SqlCleanupClaim {
+    /// Final-completion gate. A deletion job must outlive its journal, so any
+    /// published transaction refuses. The held claim keeps the answer current.
+    pub(crate) fn require_no_pending_journal(&self) -> Result<(), StoreError> {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            unix::current(&self.binding.0).map_err(StoreError::Io)?;
+            unix::require_no_pending_journal(&self.binding.0)
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        Err(unsupported())
+    }
+
     /// Opening grants no exact-job cleanup authority and performs no file I/O.
     pub(crate) fn admit_open(
         self,
@@ -658,26 +670,32 @@ mod unix {
     ) -> Result<(Vec<Recommendation>, BTreeMap<String, CapturedLeaf>), StoreError> {
         let (records, leaves) = read_records(binding, allow_empty_journal)?;
         if allow_empty_journal {
-            if let Some(directory) = &binding.records {
-                match open(directory, c".rollup-transactions", true) {
-                    Ok(journal) => {
-                        if !names(&journal).map_err(StoreError::Io)?.is_empty()
-                            || entry(directory, c".rollup-transactions").map_err(StoreError::Io)?
-                                != Some(identity(&journal).map_err(StoreError::Io)?)
-                        {
-                            return Err(StoreError::Recovery(
-                                "pending recommendation journal requires identity-bound recovery"
-                                    .into(),
-                            ));
-                        }
-                    }
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-                    Err(e) => return Err(StoreError::Io(e)),
-                }
-            }
+            require_no_pending_journal(binding)?;
         }
         validate_graph_records(&records)?;
         Ok((records, leaves))
+    }
+
+    /// An absent or verified-empty journal parent passes; anything else refuses.
+    pub(super) fn require_no_pending_journal(binding: &Binding) -> Result<(), StoreError> {
+        let Some(directory) = &binding.records else {
+            return Ok(());
+        };
+        match open(directory, c".rollup-transactions", true) {
+            Ok(journal) => {
+                if !names(&journal).map_err(StoreError::Io)?.is_empty()
+                    || entry(directory, c".rollup-transactions").map_err(StoreError::Io)?
+                        != Some(identity(&journal).map_err(StoreError::Io)?)
+                {
+                    return Err(StoreError::Recovery(
+                        "pending recommendation journal requires identity-bound recovery".into(),
+                    ));
+                }
+                Ok(())
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(StoreError::Io(e)),
+        }
     }
 
     pub(super) fn read_records(

@@ -14,7 +14,7 @@ async fn sql_cleanup_revokes_stale_legacy_writers_and_independent_opens() {
         .await
         .unwrap();
     assert!(receipt.files.is_ok());
-    assert!(matches!(receipt.progress, Some(Ok(16))));
+    assert!(matches!(receipt.progress, Some(Ok(48))));
     assert!(
         files.put(&stale).is_err(),
         "stale publication must not recreate removed recommendation"
@@ -33,7 +33,7 @@ async fn sql_cleanup_revokes_stale_legacy_writers_and_independent_opens() {
         .await
         .unwrap();
     assert!(retry.files.is_ok());
-    assert!(matches!(retry.progress, Some(Ok(16))));
+    assert!(matches!(retry.progress, Some(Ok(48))));
     store.close().await.unwrap();
 }
 
@@ -67,7 +67,7 @@ async fn sql_cleanup_refuses_inflight_delivery_without_revoking_or_removing_file
         before
     );
     assert_eq!(files.list().unwrap().len(), 3);
-    assert_eq!(progress(&store).await, 0);
+    assert_eq!(progress(&store).await, 32);
     drop(pending);
     let result = writes
         .capture_deletion(ID.into(), CREATED.into())
@@ -77,7 +77,7 @@ async fn sql_cleanup_refuses_inflight_delivery_without_revoking_or_removing_file
         .await
         .unwrap();
     assert!(result.files.is_ok());
-    assert!(matches!(result.progress, Some(Ok(16))));
+    assert!(matches!(result.progress, Some(Ok(48))));
     store.close().await.unwrap();
 }
 
@@ -137,7 +137,7 @@ async fn sql_cleanup_waits_for_successful_and_failed_delivery_settlement_without
             Err(StoreError::Conflict)
         ));
         assert!(root(&state).join("recommendations/a.json").exists());
-        assert_eq!(progress(&store).await, 0);
+        assert_eq!(progress(&store).await, 32);
         drop(inventory);
         let result = tokio::time::timeout(std::time::Duration::from_secs(2), delivery)
             .await
@@ -164,7 +164,7 @@ async fn sql_cleanup_waits_for_successful_and_failed_delivery_settlement_without
             .await
             .unwrap();
         assert!(receipt.files.is_ok());
-        assert!(matches!(receipt.progress, Some(Ok(16))));
+        assert!(matches!(receipt.progress, Some(Ok(48))));
         assert!(commands.try_recv().is_err());
         store.close().await.unwrap();
     }
@@ -201,7 +201,7 @@ async fn sql_cleanup_admission_wins_before_new_delivery_and_keeps_input_guards_f
     drop(gate);
     assert!(matches!(
         cleanup.await.unwrap().unwrap().progress,
-        Some(Ok(16))
+        Some(Ok(48))
     ));
     assert!(matches!(
         application
@@ -242,7 +242,7 @@ async fn sql_cleanup_cancelled_or_expired_admission_preserves_legacy_authority()
             .await
             .unwrap();
         assert_eq!(files.list().unwrap().len(), 3);
-        assert_eq!(progress(&store).await, 0);
+        assert_eq!(progress(&store).await, 32);
         store.close().await.unwrap();
     }
 }
@@ -268,7 +268,7 @@ async fn sql_cleanup_progress_failure_then_owner_worker_and_lease_reopen_stays_s
     assert!(receipt.files.is_ok());
     assert!(matches!(receipt.progress, Some(Err(StoreError::Busy))));
     blocker.execute_batch("ROLLBACK").unwrap();
-    assert_eq!(progress(&store).await, 0);
+    assert_eq!(progress(&store).await, 32);
     assert!(matches!(
         files.put(&stale),
         Err(RecommendationError::SqlAuthorityRequired)
@@ -299,7 +299,7 @@ async fn sql_cleanup_progress_failure_then_owner_worker_and_lease_reopen_stays_s
         opened.recommendations.list(),
         Err(RecommendationError::SqlAuthorityRequired)
     ));
-    assert_eq!(progress(&opened.store).await, 0);
+    assert_eq!(progress(&opened.store).await, 32);
     // This fixture adopts only the returned private candidate; the opener
     // itself never selects production SQL or replaces an active workspace.
     let adopted_root = opened.store.location().0.to_path_buf();
@@ -328,9 +328,9 @@ async fn sql_cleanup_progress_failure_then_owner_worker_and_lease_reopen_stays_s
         .await
         .unwrap();
     assert!(receipt.files.is_ok(), "{:?}", receipt.files);
-    assert!(matches!(receipt.progress, Some(Ok(16))));
+    assert!(matches!(receipt.progress, Some(Ok(48))));
     assert!(!path.join("recommendations/a.json").exists());
-    assert_eq!(progress(&opened.store).await, 16);
+    assert_eq!(progress(&opened.store).await, 48);
     assert_eq!(
         opened
             .store

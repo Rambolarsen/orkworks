@@ -67,7 +67,7 @@ async fn sql_evidence_cleanup_revokes_original_writer_preserves_replay_and_reope
         .await
         .unwrap();
     assert!(receipt.files.is_ok());
-    assert!(matches!(receipt.progress, Some(Ok(2))));
+    assert!(matches!(receipt.progress, Some(Ok(34))));
     assert!(!receipt.detached);
     assert!(writer
         .record_batch(&FileClaim::new(), 2, vec![(0, candidate())])
@@ -94,7 +94,7 @@ async fn sql_evidence_cleanup_revokes_original_writer_preserves_replay_and_reope
         .remove_workflow_evidence()
         .await
         .unwrap();
-    assert!(matches!(receipt.progress, Some(Ok(2))));
+    assert!(matches!(receipt.progress, Some(Ok(34))));
     assert_eq!(
         reopened
             .pending_deletions(None, 100)
@@ -131,7 +131,7 @@ async fn sql_evidence_cleanup_rejects_replaced_owner_before_revocation() {
     ));
     assert!(writer.record_batch(&FileClaim::new(), 2, vec![]).is_ok());
     assert_eq!(files.session_observation_count(ID).unwrap(), 1);
-    assert_eq!(progress(&store).await, 0);
+    assert_eq!(progress(&store).await, 32);
     store.close().await.unwrap();
 }
 
@@ -153,13 +153,13 @@ async fn sql_evidence_cleanup_file_failure_revokes_without_progress_and_retry_pr
         .unwrap();
     assert!(receipt.files.is_err());
     assert!(receipt.progress.is_none());
-    assert_eq!(progress(&store).await, 0);
+    assert_eq!(progress(&store).await, 32);
     assert!(writer.record_batch(&FileClaim::new(), 2, vec![]).is_err());
     assert!(path.is_dir());
     assert!(files.session_observation_count(ID).is_err());
     std::fs::remove_dir(&path).unwrap();
     store
-        .deletion_progress(ID.into(), CREATED.into(), 5, false)
+        .deletion_progress(ID.into(), CREATED.into(), 37)
         .await
         .unwrap();
     let receipt = writes
@@ -170,7 +170,7 @@ async fn sql_evidence_cleanup_file_failure_revokes_without_progress_and_retry_pr
         .await
         .unwrap();
     assert!(receipt.files.is_ok());
-    assert!(matches!(receipt.progress, Some(Ok(7))));
+    assert!(matches!(receipt.progress, Some(Ok(39))));
     assert_eq!(segment_count(&state, ID), 0);
     assert!(files.session_observation_count(ID).is_err());
     assert_eq!(
@@ -215,7 +215,7 @@ async fn sql_evidence_cleanup_pre_admission_cancellation_and_expiry_preserve_wri
         .unwrap();
         assert!(writer.record_batch(&FileClaim::new(), 2, vec![]).is_ok());
         assert_eq!(files.session_observation_count(ID).unwrap(), 1);
-        assert_eq!(progress(&store).await, 0);
+        assert_eq!(progress(&store).await, 32);
         store.close().await.unwrap();
     }
 }
@@ -242,7 +242,7 @@ async fn sql_evidence_cleanup_progress_failure_reports_removed_files_and_retries
     assert!(receipt.files.is_ok());
     assert!(matches!(receipt.progress, Some(Err(StoreError::Busy))));
     db.execute_batch("ROLLBACK").unwrap();
-    assert_eq!(progress(&store).await, 0);
+    assert_eq!(progress(&store).await, 32);
     let receipt = writes
         .capture_deletion(ID.into(), CREATED.into())
         .await
@@ -250,7 +250,7 @@ async fn sql_evidence_cleanup_progress_failure_reports_removed_files_and_retries
         .remove_workflow_evidence()
         .await
         .unwrap();
-    assert!(matches!(receipt.progress, Some(Ok(2))));
+    assert!(matches!(receipt.progress, Some(Ok(34))));
     store.close().await.unwrap();
 }
 
@@ -296,10 +296,10 @@ async fn sql_evidence_cleanup_admitted_caller_loss_finishes_on_original_owner() 
             drop(gate);
             let receipt = action.await.unwrap().unwrap();
             assert!(receipt.detached);
-            assert!(matches!(receipt.progress, Some(Ok(2))));
+            assert!(matches!(receipt.progress, Some(Ok(34))));
         }
         super::organization_tests::pending(&owner, false).await;
-        assert_eq!(progress(&store).await, 2);
+        assert_eq!(progress(&store).await, 34);
         assert_eq!(segment_count(&state, ID), 0);
         assert!(files.session_observation_count(ID).is_err());
         assert_eq!(replacement.session_observation_count(ID).unwrap(), 1);
@@ -371,6 +371,6 @@ async fn sql_evidence_cleanup_mutex_stall_keeps_guards_and_independent_input_fre
     driven.unwrap().unwrap();
     assert_eq!(delivered.unwrap(), Ok(()));
     let receipt = action.await.unwrap().unwrap();
-    assert!(matches!(receipt.progress, Some(Ok(2))));
+    assert!(matches!(receipt.progress, Some(Ok(34))));
     store.close().await.unwrap();
 }

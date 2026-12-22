@@ -45,7 +45,7 @@ async fn sql_delete_waits_for_original_close_and_leaves_recoverable_job_and_payl
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(pending.job.progress, 0);
+    assert_eq!(pending.job.progress, 32);
     assert_eq!(pending.document["metadataRevision"], "3");
     assert_eq!(std::fs::read(&payload).unwrap(), b"retained replay");
     assert_eq!(
@@ -575,29 +575,4 @@ async fn sql_delete_unreadable_or_missing_sql_never_signals_stop() {
             .is_empty());
         store.close().await.unwrap();
     }
-}
-
-#[tokio::test]
-async fn sql_delete_refuses_unsettled_worktree_before_stopping_a_live_session() {
-    use crate::session_store::testing_managed_worktree_mutation as attach;
-    let (_dir, _state, store, writes, killed, _commands) = fixture().await;
-    store
-        .apply_organization_mutation(attach(ID, CREATED))
-        .await
-        .unwrap();
-    let view = writes.capture_organization(ID.into()).await.unwrap();
-    assert!(matches!(
-        view.begin_delete().await,
-        Err(StoreError::Conflict)
-    ));
-    assert!(
-        !*killed.borrow(),
-        "a refused delete must not stop the session"
-    );
-    assert!(store
-        .pending_deletions(None, 1)
-        .await
-        .unwrap()
-        .jobs
-        .is_empty());
 }

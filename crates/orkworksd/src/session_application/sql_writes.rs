@@ -415,6 +415,8 @@ mod organization;
 
 #[cfg(test)]
 mod delete_admission_tests;
+#[cfg(test)]
+mod delete_worktree_tests;
 
 #[cfg(all(test, unix))]
 mod delete_replay_tests;
@@ -432,6 +434,8 @@ fn enter_replay_gate(gate: &ReplayGate) {
     }
 }
 
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+mod delete_completion_tests;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod delete_evidence_tests;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]

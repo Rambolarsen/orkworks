@@ -899,8 +899,13 @@ mod tests {
         db.insert(document("live")).unwrap();
         db.organize("archived", "2026-01-01T00:00:00Z", "0", "archived")
             .unwrap();
-        db.begin_delete("deleted", "2026-01-01T00:00:00Z", "0", "0")
-            .unwrap();
+        db.begin_delete(testing_delete_request(
+            "deleted",
+            "2026-01-01T00:00:00Z",
+            "0",
+            "0",
+        ))
+        .unwrap();
         let rows = db.retention(i64::MAX, 100).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].0, "keep");

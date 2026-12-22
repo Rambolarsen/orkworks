@@ -123,7 +123,7 @@ async fn sql_image_cleanup_removes_exact_bundle_and_keeps_durable_job() {
         .await
         .unwrap();
     assert!(receipt.files.is_ok());
-    assert!(matches!(receipt.progress, Some(Ok(4))));
+    assert!(matches!(receipt.progress, Some(Ok(36))));
     assert!(!receipt.detached);
     assert!(!path(&state).exists());
     assert!(other_path.exists());
@@ -144,7 +144,7 @@ async fn sql_image_cleanup_removes_exact_bundle_and_keeps_durable_job() {
             .unwrap()
             .job
             .progress,
-        4
+        36
     );
     assert_eq!(
         reopened
@@ -163,7 +163,7 @@ async fn sql_image_cleanup_removes_exact_bundle_and_keeps_durable_job() {
         .remove_images()
         .await
         .unwrap();
-    assert!(matches!(receipt.progress, Some(Ok(4))));
+    assert!(matches!(receipt.progress, Some(Ok(36))));
     reopened.close().await.unwrap();
 }
 
@@ -197,7 +197,7 @@ async fn sql_image_cleanup_busy_publisher_is_retryable_without_losing_files() {
         std::io::ErrorKind::WouldBlock
     );
     assert!(receipt.progress.is_none());
-    assert_eq!(progress(&store).await, 0);
+    assert_eq!(progress(&store).await, 32);
     assert!(path(&state).join("0.png").exists());
     drop(publisher);
     let receipt = writes
@@ -207,7 +207,7 @@ async fn sql_image_cleanup_busy_publisher_is_retryable_without_losing_files() {
         .remove_images()
         .await
         .unwrap();
-    assert!(matches!(receipt.progress, Some(Ok(4))));
+    assert!(matches!(receipt.progress, Some(Ok(36))));
     store.close().await.unwrap();
 }
 #[tokio::test]
@@ -236,7 +236,7 @@ async fn sql_image_cleanup_retains_lock_through_progress_failure_then_retries() 
     assert!(receipt.files.is_ok());
     assert!(matches!(receipt.progress, Some(Err(StoreError::Busy))));
     db.execute_batch("ROLLBACK").unwrap();
-    assert_eq!(progress(&store).await, 0);
+    assert_eq!(progress(&store).await, 32);
     drop(try_publish(&root(&state), OTHER_ID).unwrap());
     let receipt = writes
         .capture_deletion(IMAGE_ID.into(), CREATED.into())
@@ -245,7 +245,7 @@ async fn sql_image_cleanup_retains_lock_through_progress_failure_then_retries() 
         .remove_images()
         .await
         .unwrap();
-    assert!(matches!(receipt.progress, Some(Ok(4))));
+    assert!(matches!(receipt.progress, Some(Ok(36))));
     store.close().await.unwrap();
 }
 #[tokio::test]
@@ -258,7 +258,7 @@ async fn sql_image_cleanup_partial_error_preserves_marker_and_other_progress_bit
     let _serial = crate::runtime::peon_runtime::diagnostic_test_guard();
     let (_dir, state, store, writes) = fixture().await;
     store
-        .deletion_progress(IMAGE_ID.into(), CREATED.into(), 3, false)
+        .deletion_progress(IMAGE_ID.into(), CREATED.into(), 35)
         .await
         .unwrap();
     std::fs::create_dir(path(&state).join("obstruction")).unwrap();
@@ -271,7 +271,7 @@ async fn sql_image_cleanup_partial_error_preserves_marker_and_other_progress_bit
         .unwrap();
     assert!(receipt.files.is_err());
     assert!(receipt.progress.is_none());
-    assert_eq!(progress(&store).await, 3);
+    assert_eq!(progress(&store).await, 35);
     assert!(path(&state).join("owner.json").exists());
     std::fs::remove_dir(path(&state).join("obstruction")).unwrap();
     let receipt = writes
@@ -281,7 +281,7 @@ async fn sql_image_cleanup_partial_error_preserves_marker_and_other_progress_bit
         .remove_images()
         .await
         .unwrap();
-    assert!(matches!(receipt.progress, Some(Ok(7))));
+    assert!(matches!(receipt.progress, Some(Ok(39))));
     assert_eq!(
         store.pending_deletions(None, 100).await.unwrap().jobs.len(),
         1
@@ -324,7 +324,7 @@ async fn sql_image_cleanup_cancellation_before_admission_never_creates_lock_or_r
         .unwrap();
         assert!(!lock.exists());
         assert!(path(&state).join("0.png").exists());
-        assert_eq!(progress(&store).await, 0);
+        assert_eq!(progress(&store).await, 32);
         store.close().await.unwrap();
     }
 }
@@ -371,7 +371,7 @@ async fn sql_image_cleanup_admitted_caller_loss_retains_original_lease_and_lock(
             drop(gate);
             let receipt = action.await.unwrap().unwrap();
             assert!(receipt.detached);
-            assert!(matches!(receipt.progress, Some(Ok(4))));
+            assert!(matches!(receipt.progress, Some(Ok(36))));
         }
         super::organization_tests::pending(&owner, false).await;
         tokio::time::timeout(std::time::Duration::from_secs(3), async {
@@ -381,7 +381,7 @@ async fn sql_image_cleanup_admitted_caller_loss_retains_original_lease_and_lock(
         })
         .await
         .unwrap();
-        assert_eq!(progress(&store).await, 4);
+        assert_eq!(progress(&store).await, 36);
         assert!(!path(&state).exists());
         drop(try_publish(&root(&state), OTHER_ID).unwrap());
         store.close().await.unwrap();
@@ -432,7 +432,7 @@ async fn sql_image_cleanup_stall_leaves_guards_and_acknowledged_input_free() {
     assert_eq!(delivered.unwrap(), Ok(()));
     assert!(matches!(
         action.await.unwrap().unwrap().progress,
-        Some(Ok(4))
+        Some(Ok(36))
     ));
     store.close().await.unwrap();
 }
@@ -451,7 +451,7 @@ async fn sql_image_cleanup_non_uuid_identity_never_touches_unowned_paths() {
         .remove_images()
         .await
         .unwrap();
-    assert!(matches!(receipt.progress, Some(Ok(4))));
+    assert!(matches!(receipt.progress, Some(Ok(36))));
     assert_eq!(std::fs::read(unowned.join("keep")).unwrap(), b"keep");
     store.close().await.unwrap();
 }
@@ -475,7 +475,7 @@ async fn sql_image_cleanup_binding_failure_does_not_block_other_stages() {
         .unwrap();
     assert!(receipt.files.is_err());
     assert!(receipt.progress.is_none());
-    assert_eq!(progress(&store).await, 0);
+    assert_eq!(progress(&store).await, 32);
     let replay = writes
         .capture_deletion(IMAGE_ID.into(), CREATED.into())
         .await
@@ -483,7 +483,7 @@ async fn sql_image_cleanup_binding_failure_does_not_block_other_stages() {
         .remove_replay()
         .await
         .unwrap();
-    assert!(matches!(replay.progress, Some(Ok(1))));
+    assert!(matches!(replay.progress, Some(Ok(33))));
     let workflow = writes
         .capture_deletion(IMAGE_ID.into(), CREATED.into())
         .await
@@ -491,7 +491,7 @@ async fn sql_image_cleanup_binding_failure_does_not_block_other_stages() {
         .remove_workflow_evidence()
         .await
         .unwrap();
-    assert!(matches!(workflow.progress, Some(Ok(3))));
+    assert!(matches!(workflow.progress, Some(Ok(35))));
     assert!(path(&state).join("0.png").exists());
     std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700)).unwrap();
     let images = writes
@@ -501,7 +501,7 @@ async fn sql_image_cleanup_binding_failure_does_not_block_other_stages() {
         .remove_images()
         .await
         .unwrap();
-    assert!(matches!(images.progress, Some(Ok(7))));
+    assert!(matches!(images.progress, Some(Ok(39))));
     store.close().await.unwrap();
 }
 #[test]
@@ -534,5 +534,5 @@ fn sql_image_cleanup_finishes_with_one_blocking_worker() {
         receipt
     });
     runtime.shutdown_timeout(std::time::Duration::from_secs(2));
-    assert!(result.is_ok_and(|r| r.is_ok_and(|receipt| matches!(receipt.progress, Some(Ok(4))))));
+    assert!(result.is_ok_and(|r| r.is_ok_and(|receipt| matches!(receipt.progress, Some(Ok(36))))));
 }

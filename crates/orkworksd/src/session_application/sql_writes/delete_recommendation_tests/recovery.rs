@@ -60,7 +60,7 @@ async fn captured_sql_recovers_its_committed_journal_and_preserves_prior_progres
     let (_dir, state, store, writes) = deleted().await;
     seed(&state);
     store
-        .deletion_progress(ID.into(), CREATED.into(), 5, false)
+        .deletion_progress(ID.into(), CREATED.into(), 37)
         .await
         .unwrap();
     let tx = journal(&state, &store, true).await;
@@ -81,7 +81,7 @@ async fn captured_sql_recovers_its_committed_journal_and_preserves_prior_progres
         .await
         .unwrap();
     assert!(receipt.files.is_ok(), "{:?}", receipt.files);
-    assert!(matches!(receipt.progress, Some(Ok(21))));
+    assert!(matches!(receipt.progress, Some(Ok(53))));
     assert!(!receipt.detached);
     assert!(!tx.exists());
     assert!(!root(&state).join("recommendations/late.json").exists());
@@ -106,7 +106,7 @@ async fn captured_sql_recovers_its_committed_journal_and_preserves_prior_progres
             .unwrap()
             .job
             .progress,
-        21
+        53
     );
     reopened.close().await.unwrap();
 }
@@ -135,7 +135,7 @@ async fn captured_sql_rejects_epoch_change_even_without_a_pending_journal() {
         std::fs::read(root(&state).join("recommendations/a.json")).unwrap(),
         original
     );
-    assert_eq!(progress(&store).await, 0);
+    assert_eq!(progress(&store).await, 32);
     store.close().await.unwrap();
 }
 
@@ -161,7 +161,7 @@ async fn captured_sql_recovers_uncommitted_states_before_a_fresh_removal_pass() 
             .await
             .unwrap();
         assert!(receipt.files.is_ok(), "{phase}: {:?}", receipt.files);
-        assert!(matches!(receipt.progress, Some(Ok(16))));
+        assert!(matches!(receipt.progress, Some(Ok(48))));
         assert!(!tx.exists());
         assert!(!root(&state).join("recommendations/a.json").exists());
         assert!(root(&state).join("recommendations/b.json").exists());
@@ -214,7 +214,7 @@ async fn captured_sql_foreign_or_corrupt_journals_keep_all_evidence_and_progress
             matches!(files.list(), Err(RecommendationError::SqlAuthorityRequired)),
             "admitted {field} failure must keep revocation"
         );
-        assert_eq!(progress(&store).await, 0);
+        assert_eq!(progress(&store).await, 32);
         assert_eq!(
             snapshot(&root(&state).join("recommendations")),
             before,
@@ -301,4 +301,42 @@ pub(super) fn pause_after_recovery(
         move || enter_replay_gate(&gate),
     );
     held
+}
+
+/// Any journal holds up every completion, so its owner must be able to clear it
+/// although one of the owner's other stages fails and another job sorts first.
+#[tokio::test]
+async fn sql_resume_finishes_a_job_that_sorts_before_the_pending_journal_owner() {
+    let _serial = crate::runtime::peon_runtime::diagnostic_test_guard();
+    let (_dir, state, store, writes) = deleted().await;
+    seed(&state);
+    let tx = journal(&state, &store, true).await;
+    let mut meta = crate::test_support::test_session_metadata(
+        "0-first",
+        "0-first",
+        "/workspace",
+        "ended",
+        CREATED,
+        CREATED,
+    );
+    meta.lifecycle = "dead".into();
+    meta.lifecycle_phase = "ended".into();
+    store
+        .create(serde_json::to_value(meta).unwrap())
+        .await
+        .unwrap();
+    store
+        .begin_delete("0-first".into(), CREATED.into(), "1".into(), "0".into())
+        .await
+        .unwrap();
+    // The owner's replay stage cannot finish: its segment is a directory.
+    let segment = root(&state).join(format!("events/{ID}.ndjson"));
+    let _ = std::fs::remove_file(&segment);
+    std::fs::create_dir_all(segment.join("occupied")).unwrap();
+
+    let done = writes.resume_pending_deletions().await;
+    assert_eq!((done.completed, done.pending), (1, 1));
+    assert!(!tx.exists());
+    let left = store.pending_deletions(None, 10).await.unwrap().jobs;
+    assert_eq!((left[0].id.as_str(), left[0].progress), (ID, 0x3e));
 }

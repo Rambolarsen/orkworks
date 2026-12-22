@@ -2121,12 +2121,13 @@ mod tests {
             )
             .await
             .unwrap();
-        // Replay, workflow, images, settings and recommendations, as the owner records them.
-        let mut progress = 0;
+        // Admission settled custody. Then replay, workflow, images, settings and
+        // recommendations, as the owner records them.
+        let mut progress = DELETE_PROGRESS_WORKTREE_SETTLED;
         for stage in [0x01, 0x02, 0x04, 0x08, 0x10] {
             progress |= stage;
             store
-                .deletion_progress("s-old-closed".into(), CREATED_OLD.into(), progress, false)
+                .deletion_progress("s-old-closed".into(), CREATED_OLD.into(), progress)
                 .await
                 .unwrap();
             assert_eq!(store.cleanup_status().await, CleanupStatus::Pending);
@@ -2144,18 +2145,11 @@ mod tests {
         .unwrap();
 
         let mut parity = SchemaV3ParityStore::open(&db_path, WORKSPACE).unwrap();
-        // Every file stage is done, but nobody has recorded worktree settlement.
-        assert!(matches!(
-            complete_manual_delete(&mut parity, "s-old-closed", CREATED_OLD),
-            Err(StoreError::Conflict)
-        ));
-        advance_manual_delete_progress(
-            &mut parity,
-            "s-old-closed",
-            CREATED_OLD,
-            DELETE_PROGRESS_WORKTREE_SETTLED,
-        )
-        .unwrap();
+        // Recording the last stage never completes the job by itself.
+        assert_eq!(
+            list_pending_deletions(&parity, 10).unwrap()[0].progress,
+            progress
+        );
         complete_manual_delete(&mut parity, "s-old-closed", CREATED_OLD).unwrap();
     }
 }
