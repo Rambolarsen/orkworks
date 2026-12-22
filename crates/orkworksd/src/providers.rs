@@ -4130,7 +4130,7 @@ impl ProviderManager {
             None => return Ok(Vec::new()),
         };
 
-        let mut child = std::process::Command::new(command)
+        let mut child = harness_provider_command(command)
             .args(args)
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())

@@ -16,9 +16,9 @@ import subprocess
 import sys
 
 TRUSTED_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
-# Bots whose text comes from this repository's own workflows. Review bots that
-# may quote a stranger's text are deliberately absent.
-TRUSTED_BOTS = {"github-actions[bot]", "dependabot[bot]"}
+# Only this repository's own workflows. Review bots may quote a stranger, and
+# Dependabot copies upstream release notes, so both are deliberately absent.
+TRUSTED_BOTS = {"github-actions[bot]"}
 SKILLS = (
     "surfacing-blind-spots",
     "auditing-test-honesty",
@@ -33,6 +33,8 @@ MAX_COMMENT = 20
 MAX_CLOSE = 10
 MAX_TITLE = 256
 MAX_BODY = 20_000
+MAX_REPORT_BYTES = 2_000_000
+MAX_DIFF_BYTES = 200_000
 
 
 def trusted(item):
@@ -65,33 +67,62 @@ def pages(path):
     return [item for page in gh("--paginate", "--slurp", path) for item in page]
 
 
-def snapshot(repo, directory, fetch=pages):
+def git(*args):
+    return subprocess.run(
+        ["git", *args], stdout=subprocess.PIPE, check=True
+    ).stdout.decode("utf-8", "replace")
+
+
+def item_text(item, line, repo, fetch):
+    labels = ", ".join(label["name"] for label in item.get("labels", []))
+    parts = [f"{line}\nupdated: {item['updated_at']}\nlabels: {labels}\n\n{item.get('body') or ''}"]
+    if item.get("comments"):
+        for comment in fetch(f"repos/{repo}/issues/{item['number']}/comments?per_page=100"):
+            if trusted(comment):
+                parts.append(
+                    f"--- comment by {comment['user']['login']} at {comment['created_at']}\n{comment['body']}"
+                )
+    return "\n\n".join(parts) + "\n"
+
+
+def snapshot(repo, directory, fetch=pages, run_git=git):
+    """Expects stranded-branches.tsv (branch, age, PR records) in `directory`."""
     root = Path(directory)
-    (root / "open").mkdir(parents=True)
+    for name in ("open", "closed", "branches"):
+        (root / name).mkdir()
+    stranded = [line.split("\t") for line in (root / "stranded-branches.tsv").read_text().splitlines()]
+    stranded = [row for row in stranded if len(row) == 3]
+    branch_prs = {int(number) for row in stranded for number in re.findall(r"#(\d+)", row[2])}
+
     items = [i for i in fetch(f"repos/{repo}/issues?state=all&per_page=100") if trusted(i)]
     index, audits = [], []
     for item in items:
         kind = "PR" if "pull_request" in item else "issue"
         line = f"#{item['number']}\t{kind}\t{item['state']}\t{item['created_at'][:10]}\t{item['title']}"
         index.append(line)
-        body = item.get("body") or ""
-        if kind == "issue" and PROVENANCE in body:
+        audit = kind == "issue" and PROVENANCE in (item.get("body") or "")
+        if audit:
             audits.append(line)
-        if item["state"] != "open":
-            continue
-        labels = ", ".join(label["name"] for label in item.get("labels", []))
-        text = [f"{line}\nupdated: {item['updated_at']}\nlabels: {labels}\n\n{body}"]
-        if item.get("comments"):
-            for comment in fetch(f"repos/{repo}/issues/{item['number']}/comments?per_page=100"):
-                if trusted(comment):
-                    text.append(
-                        f"--- comment by {comment['user']['login']} at {comment['created_at']}\n{comment['body']}"
-                    )
-        (root / "open" / f"{item['number']}.md").write_text("\n\n".join(text) + "\n", encoding="utf-8")
+        # Closed records matter where they hold a decision the audit must respect.
+        if item["state"] == "open" or audit or item["number"] in branch_prs:
+            target = root / ("open" if item["state"] == "open" else "closed") / f"{item['number']}.md"
+            target.write_text(item_text(item, line, repo, fetch), encoding="utf-8")
     (root / "index.tsv").write_text("\n".join(index) + "\n", encoding="utf-8")
     (root / "audit-issues.tsv").write_text("\n".join(audits) + "\n", encoding="utf-8")
     budget = max(0, OPEN_AUDIT_LIMIT - sum(map(is_open_audit, items)))
     (root / "budget.txt").write_text(f"{min(budget, MAX_CREATE)}\n", encoding="utf-8")
+
+    # Subjects only: a squashed Dependabot commit body quotes upstream text.
+    (root / "commits.txt").write_text(
+        run_git("log", "-1000", "--date=short", "--format=%h %ad %s", "origin/main"), encoding="utf-8"
+    )
+    for branch, _, _ in stranded:
+        if branch.startswith("dependabot/"):
+            continue
+        diff = run_git("diff", "--no-ext-diff", "--no-textconv", "--stat", "--patch", f"origin/main...origin/{branch}")
+        (root / "branches" / (branch.replace("/", "__") + ".diff")).write_text(
+            diff[:MAX_DIFF_BYTES] + ("\n[truncated]\n" if len(diff) > MAX_DIFF_BYTES else ""), encoding="utf-8"
+        )
 
 
 def require(condition, message):
@@ -105,95 +136,147 @@ def text(value, limit, name):
     return value
 
 
-def validate(report, skill, open_items):
-    """Checks every action before any is applied. Returns (actions, deferred)."""
-    require(skill in SKILLS, "unknown audit skill")
+def check_report(report):
     require(isinstance(report, dict) and set(report) == {"summary", "actions"}, "unexpected report shape")
     text(report["summary"], MAX_BODY, "summary")
     require(isinstance(report["actions"], list), "actions must be a list")
-    targets = {item["number"]: item for item in open_items if trusted(item) and item["state"] == "open"}
-    budget = min(MAX_CREATE, max(0, OPEN_AUDIT_LIMIT - sum(map(is_open_audit, targets.values()))))
-    accepted, deferred, counts, closing = [], [], {"create": 0, "comment": 0, "close": 0}, set()
-    for action in report["actions"]:
-        require(isinstance(action, dict), "action must be an object")
-        kind = action.get("type")
-        require(kind in counts, "unknown action type")
-        body = text(action.get("body"), MAX_BODY, "body")
-        counts[kind] += 1
-        if kind == "create":
-            require(set(action) == {"type", "title", "body"}, "unexpected create fields")
-            title = text(action["title"], MAX_TITLE, "title")
-            require("\n" not in title and "\r" not in title, "title must be one line")
-            require(
-                re.search(rf"^\*{PROVENANCE} \({re.escape(skill)} skill\)\.\*\s*\Z", body, re.M),
-                "new issue lacks the provenance footer",
-            )
-            # Findings arrive most severe first, so the budget keeps the front.
-            (accepted if counts[kind] <= budget else deferred).append(action)
+    return report
+
+
+def collect(execution_file, output, secrets):
+    """Moves the agent's report to a file: job outputs and variables are too small."""
+    messages = json.loads(Path(execution_file).read_text(encoding="utf-8"))
+    results = [m for m in messages if isinstance(m, dict) and m.get("type") == "result"]
+    require(len(results) == 1, "expected exactly one agent result")
+    encoded = json.dumps(check_report(results[0].get("structured_output")))
+    require(len(encoded) <= MAX_REPORT_BYTES, "report is too large")
+    require(not any(secret and secret in encoded for secret in secrets), "report contains a credential")
+    Path(output).write_text(encoded, encoding="utf-8")
+
+
+def check_action(action, skill, targets):
+    require(isinstance(action, dict), "action must be an object")
+    kind = action.get("type")
+    require(kind in ("create", "comment", "close"), "unknown action type")
+    body = text(action.get("body"), MAX_BODY, "body")
+    if kind == "create":
+        require(set(action) == {"type", "title", "body"}, "unexpected create fields")
+        title = text(action["title"], MAX_TITLE, "title")
+        require("\n" not in title and "\r" not in title, "title must be one line")
+        require(
+            re.search(rf"^\*{PROVENANCE} \({re.escape(skill)} skill\)\.\*\s*\Z", body, re.M),
+            "new issue lacks the provenance footer",
+        )
+        return
+    require(set(action) == {"type", "number", "body"}, f"unexpected {kind} fields")
+    number = action["number"]
+    require(type(number) is int and number in targets, "target is not an open item from a trusted author")
+    if kind == "close":
+        require(skill == "grooming-the-board", "only grooming-the-board may close issues")
+        require("pull_request" not in targets[number], "pull requests cannot be closed")
+
+
+def marker(run, index):
+    return f"<!-- quality-audit-action: {run}-{index} -->"
+
+
+def plan(report, skill, run, items):
+    """Splits actions into (index, action) to apply and (action, reason) to skip."""
+    require(skill in SKILLS, "unknown audit skill")
+    ours = [item for item in items if trusted(item)]
+    targets = {item["number"]: item for item in ours if item["state"] == "open"}
+    # A re-run replays the same report, so issues it already filed are skipped.
+    filed = {
+        index for index in range(len(report["actions"]))
+        if any(marker(run, index) in (item.get("body") or "") for item in ours)
+    }
+    left = {
+        "create": min(MAX_CREATE - len(filed), OPEN_AUDIT_LIMIT - sum(map(is_open_audit, targets.values()))),
+        "comment": MAX_COMMENT,
+        "close": MAX_CLOSE,
+    }
+    accepted, skipped = [], []
+    for index, action in enumerate(report["actions"]):
+        if index in filed:
+            skipped.append((action, "already filed by this run"))
             continue
-        require(set(action) == {"type", "number", "body"}, f"unexpected {kind} fields")
-        number = action["number"]
-        require(type(number) is int and number in targets, "target is not an open item from a trusted author")
-        if kind == "close":
-            require(skill == "grooming-the-board", "only grooming-the-board may close issues")
-            require("pull_request" not in targets[number], "pull requests cannot be closed")
-            require(number not in closing, "issue is closed twice")
-            closing.add(number)
-        accepted.append(action)
-    require(counts["comment"] <= MAX_COMMENT, "too many comments")
-    require(counts["close"] <= MAX_CLOSE, "too many closures")
-    return accepted, deferred
-
-
-def apply(repo, actions, call=gh):
-    done = []
-    for action in actions:
-        if action["type"] == "create":
-            issue = call(
-                "--method", "POST", f"repos/{repo}/issues",
-                payload={"title": action["title"], "body": action["body"]},
-            )
-            done.append(f"Filed #{issue['number']}")
+        try:
+            check_action(action, skill, targets)
+        except ValueError as error:
+            skipped.append((action, str(error)))
             continue
-        path = f"repos/{repo}/issues/{action['number']}"
-        call("--method", "POST", f"{path}/comments", payload={"body": action["body"]})
-        if action["type"] == "close":
-            call("--method", "PATCH", path, payload={"state": "closed"})
-            done.append(f"Closed #{action['number']}")
-        else:
-            done.append(f"Commented on #{action['number']}")
-    return done
+        # Findings arrive most severe first, so each limit keeps the front.
+        if left[action["type"]] <= 0:
+            skipped.append((action, f"over the {action['type']} limit"))
+            continue
+        left[action["type"]] -= 1
+        accepted.append((index, action))
+    return accepted, skipped
 
 
-def publish(repo, skill, raw, summary_path):
-    # Actions drops a job output that looks like it contains a secret.
-    require(raw.strip(), "the audit produced no report, or Actions withheld it")
-    report = json.loads(raw)
-    actions, deferred = validate(report, skill, pages(f"repos/{repo}/issues?state=open&per_page=100"))
+def apply(repo, run, index, action, call=gh, fetch=pages):
+    body = f"{action['body']}\n\n{marker(run, index)}"
+    if action["type"] == "create":
+        issue = call("--method", "POST", f"repos/{repo}/issues", payload={"title": action["title"], "body": body})
+        return f"Filed #{issue['number']}"
+    path = f"repos/{repo}/issues/{action['number']}"
+    comments = fetch(f"{path}/comments?per_page=100")
+    if not any(trusted(comment) and marker(run, index) in comment["body"] for comment in comments):
+        call("--method", "POST", f"{path}/comments", payload={"body": body})
+    if action["type"] == "close":
+        call("--method", "PATCH", path, payload={"state": "closed"})
+        return f"Closed #{action['number']}"
+    return f"Commented on #{action['number']}"
+
+
+def publish(repo, skill, run, report_file, summary_path, call=gh, fetch=pages):
+    """Returns the number of actions GitHub refused; one failure never stops the rest."""
+    raw = Path(report_file).read_text(encoding="utf-8")
+    require(len(raw) <= MAX_REPORT_BYTES, "report is too large")
+    report = check_report(json.loads(raw))
+    failures = 0
     with open(summary_path, "a", encoding="utf-8") as summary:
-        summary.write(f"## Quality audit: {skill}\n\n{report['summary']}\n")
-        for action in deferred:
-            summary.write(f"\n### Not filed (budget): {action['title']}\n\n{action['body']}\n")
-        summary.flush()
-        for line in apply(repo, actions):
-            summary.write(f"\n- {line}\n")
+        def write(value):
+            summary.write(value + "\n")
             summary.flush()
+
+        write(f"## Quality audit: {skill}\n\n{report['summary']}\n")
+        accepted, skipped = plan(report, skill, run, fetch(f"repos/{repo}/issues?state=all&per_page=100"))
+        for index, action in accepted:
+            try:
+                write(f"- {apply(repo, run, index, action, call, fetch)}")
+            except subprocess.CalledProcessError:
+                failures += 1
+                write(f"- FAILED: {action['type']} {action.get('title') or action.get('number')}")
+        for action, reason in skipped:
+            write(f"\n### Not applied: {reason}\n\n```json\n{json.dumps(action, indent=2)[:4000]}\n```")
+    return failures
 
 
 def main():
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("snapshot").add_argument("directory")
-    commands.add_parser("publish")
+    collector = commands.add_parser("collect")
+    collector.add_argument("execution_file")
+    collector.add_argument("output")
+    commands.add_parser("publish").add_argument("report")
     options = parser.parse_args()
-    repo = os.environ["GITHUB_REPOSITORY"]
-    if options.command == "snapshot":
-        snapshot(repo, options.directory)
-        return
+    env = os.environ
     try:
-        publish(repo, os.environ["AUDIT_SKILL"], os.environ["AUDIT_REPORT"], os.environ["GITHUB_STEP_SUMMARY"])
+        if options.command == "snapshot":
+            snapshot(env["GITHUB_REPOSITORY"], options.directory)
+        elif options.command == "collect":
+            collect(options.execution_file, options.output, [env.get("AUDIT_AUTH"), env.get("GH_TOKEN")])
+        else:
+            failures = publish(
+                env["GITHUB_REPOSITORY"], env["AUDIT_SKILL"], env["GITHUB_RUN_ID"],
+                options.report, env["GITHUB_STEP_SUMMARY"],
+            )
+            if failures:
+                sys.exit(f"{failures} action(s) failed; re-running this job retries only those")
     except ValueError as error:
-        sys.exit(f"quality audit not published: {error}")
+        sys.exit(f"quality audit {options.command} refused: {error}")
 
 
 if __name__ == "__main__":
