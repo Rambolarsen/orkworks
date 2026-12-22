@@ -208,3 +208,15 @@ test("ordinary sessions do not acquire sticky failure fields after recovery", ()
   }));
   assert.doesNotMatch(handoverText, /pnpm test|stale|Historical/);
 });
+
+test("a capped checkpoint keeps its own next step without appending a competing default", () => {
+  const summary = "Progress: Reproduced stale data | Decision: Compare versions | Tried/failed: Debounce | Verification: failed | Next: Guard updates";
+  const session = makeSession({ summary, atUsageLimit: true, nextAction: undefined });
+  const draft = buildOrdinaryContinuationDraft(session);
+  assert.match(draft.handoverText, /Next: Guard updates/);
+  assert.doesNotMatch(draft.handoverText, /Review worktree state/);
+  const separate = buildOrdinaryContinuationDraft({ ...session, nextAction: "Recheck tests" });
+  assert.match(separate.handoverText, /Session next action: Recheck tests/);
+  const empty = buildOrdinaryContinuationDraft({ ...session, summary: undefined });
+  assert.match(empty.handoverText, /Next: Review worktree state/);
+});
