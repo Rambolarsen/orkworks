@@ -74,10 +74,11 @@ pub(super) fn checkpoint_allowed(text: &str) -> bool {
         && !lower
             .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_'))
             .any(|word| word.starts_with("sk-") && word.len() >= 11)
-        && !lower
-            .split("://")
-            .skip(1)
-            .any(|part| part.split('/').next().is_some_and(|host| host.contains('@')))
+        && !lower.split("://").skip(1).any(|part| {
+            part.split('/')
+                .next()
+                .is_some_and(|host| host.contains('@'))
+        })
 }
 
 impl super::SessionMetadata {
