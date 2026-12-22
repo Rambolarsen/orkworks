@@ -2008,3 +2008,20 @@ a held reservation, a returned process, caller loss after admission and a pass
 past a stuck job after reopen. Pre-cutover JSON is retained as migration evidence
 and still contains the deleted session's metadata until the owner removes that
 backup. Production remains JSON; HTTP routing and scheduling remain open.
+
+## Unpublished restore fence
+
+A restore writes `restore-fence.json.tmp`, renames it to `restore-fence.json`,
+syncs the directory, and only then replaces anything. A temporary file without a
+published fence therefore means that restore changed nothing. Production open
+refuses the file, so inspection now blocks on it too, for format-1 and activated
+workspaces. A published fence still takes precedence and needs a restore.
+
+Recovery assessment reports a regular, single-link leftover as discardable.
+`discard_unpublished_restore_fence` removes only that file under the workspace
+lease and returns what the workspace needs next. Links, hard links and
+directories are refused. Nothing calls it automatically, and no production route
+to restore or to this step exists yet.
+
+Fixtures stop a real restore between the write and the rename for both formats,
+then check that the discard leaves every other file unchanged.

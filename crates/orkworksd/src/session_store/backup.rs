@@ -13,7 +13,7 @@ use super::activation::{
     ActivationError, RetainedImportRecord, WorkspaceStorageInspection, ACTIVATION_MARKER_FILE,
     ACTIVATION_MARKER_TMP_FILE, FINAL_DATABASE_FILE, IMPORT_MANIFEST_FILE,
     MAX_ACTIVATION_MARKER_BYTES, MAX_RETAINED_MANIFEST_BYTES, RESTORE_FENCE_FILE,
-    SESSION_STORE_DIR,
+    RESTORE_FENCE_TMP_FILE, SESSION_STORE_DIR,
 };
 use super::org_parity::{
     is_valid_rfc3339_timestamp, SchemaV3ParityStore, ORDINARY_ORG_PARITY_SCHEMA_VERSION,
@@ -35,7 +35,6 @@ use std::path::{Component, Path, PathBuf};
 
 pub(crate) const WORKSPACE_BACKUP_BUNDLE_VERSION: &str = "orkworks.workspace-backup.v1";
 pub(crate) const RESTORE_FENCE_VERSION: u32 = 1;
-pub(super) const RESTORE_FENCE_TMP_FILE: &str = "restore-fence.json.tmp";
 const CODEX_HOOK_OBSERVATION_FILE: &str = "codex-hook-observation.json";
 const ORIGIN_FILE: &str = "origin.json";
 const IMAGE_STORE_LOCK_REL: &str = "session-images/.lock";
@@ -236,6 +235,7 @@ pub(crate) enum CaptureBoundary {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ReplaceBoundary {
     AfterPreservationBeforeFence,
+    AfterFenceTempBeforePublish,
     AfterFenceBeforeReplace,
     DuringReplacementBeforeMarker,
     AfterReplaceBeforeFenceRelease,
@@ -2736,6 +2736,7 @@ where
     let fence_path = dest_root.join(RESTORE_FENCE_FILE);
     let fence_tmp_path = dest_root.join(RESTORE_FENCE_TMP_FILE);
     write_regular_file_synced(&fence_tmp_path, &fence_bytes)?;
+    on_boundary(ReplaceBoundary::AfterFenceTempBeforePublish)?;
     durable_file::replace(&fence_tmp_path, &fence_path)?;
     durable_file::sync_directory(dest_root)?;
 
@@ -2841,7 +2842,10 @@ mod tests {
     use crate::session_archive::{
         ManagedHookFileRecord, ManagedWorktreeCleanupStatus, ManagedWorktreeRecord, SessionState,
     };
-    use crate::session_store::activation::{publish_staged_activation, MaintenanceBlockKind};
+    use crate::session_store::activation::{
+        assess_maintenance_recovery, discard_owned_staging, discard_unpublished_restore_fence,
+        publish_staged_activation, MaintenanceBlockKind, MaintenanceRecoveryAssessment,
+    };
     use crate::session_store::org_parity::{OrganizationMutation, OrganizationMutationIntent};
 
     const WORKSPACE: &str = "/workspace/backup-restore-1250";
@@ -4777,5 +4781,169 @@ mod tests {
             std::fs::read(dest_after_fence.path().join("late-write.txt")).unwrap(),
             b"unpreserved-write-after-fence"
         );
+    }
+
+    /// Stops a real restore between writing its fence and publishing it.
+    fn leave_unpublished_fence(dest: &Path, lease: &WorkspaceLease) {
+        let source = tempfile::tempdir().unwrap();
+        seed_format1_workspace(source.path(), false);
+        let source_lease = WorkspaceLease::acquire(source.path()).unwrap();
+        let backups = tempfile::tempdir().unwrap();
+        let selected = capture_workspace_backup(
+            source.path(),
+            WORKSPACE,
+            &source_lease,
+            backups.path(),
+            BackupPurpose::RecoverableWorkspace,
+            BACKUP_AT,
+        )
+        .unwrap();
+        let preservation = tempfile::tempdir().unwrap();
+        let stopped = replace_workspace_from_backup_with_hook(
+            &selected.bundle_dir,
+            WORKSPACE,
+            dest,
+            lease,
+            preservation.path(),
+            RESTORE_AT,
+            |boundary| match boundary {
+                ReplaceBoundary::AfterFenceTempBeforePublish => {
+                    Err(WorkspaceBackupError::ReplaceFault(boundary))
+                }
+                _ => Ok(()),
+            },
+        );
+        assert!(matches!(
+            stopped,
+            Err(WorkspaceBackupError::ReplaceFault(
+                ReplaceBoundary::AfterFenceTempBeforePublish
+            ))
+        ));
+        assert!(dest.join(RESTORE_FENCE_TMP_FILE).exists());
+        assert!(!dest.join(RESTORE_FENCE_FILE).exists());
+    }
+    fn unpublished_fence_blocks(root: &Path) -> bool {
+        matches!(
+            inspect_workspace_storage_format(root, WORKSPACE),
+            WorkspaceStorageInspection::BlockedNeedsMaintenance {
+                kind: MaintenanceBlockKind::UnpublishedRestoreFence,
+                reason,
+            } if reason.contains(RESTORE_FENCE_TMP_FILE)
+        )
+    }
+
+    #[test]
+    fn restore_stopped_before_its_fence_is_reported_and_recovers_the_original_workspace() {
+        for activated in [false, true] {
+            let dest = tempfile::tempdir().unwrap();
+            let root = dest.path();
+            let lease = if activated {
+                seed_format2_workspace_with_post_cutover_writes(root)
+            } else {
+                seed_format1_workspace(root, false);
+                WorkspaceLease::acquire(root).unwrap()
+            };
+            let content = || {
+                let tree =
+                    enumerate_workspace_source(root, BackupPurpose::PreservationOnly).unwrap();
+                (tree.directories, tree.entries)
+            };
+            let (directories, entries) = content();
+            leave_unpublished_fence(root, &lease);
+
+            assert!(unpublished_fence_blocks(root), "activated={activated}");
+            assert!(matches!(
+                assess_maintenance_recovery(root, WORKSPACE),
+                MaintenanceRecoveryAssessment::DiscardableRestoreFenceTemp { .. }
+            ));
+            // The staging step must not report success while the file remains.
+            assert!(discard_owned_staging(&lease, root, WORKSPACE).is_err());
+            assert!(root.join(RESTORE_FENCE_TMP_FILE).exists());
+
+            let next = discard_unpublished_restore_fence(&lease, root, WORKSPACE).unwrap();
+            assert_eq!(
+                matches!(
+                    next,
+                    MaintenanceRecoveryAssessment::NoRecoveryNeededFormat2 { .. }
+                ),
+                activated
+            );
+            assert_eq!(
+                next == MaintenanceRecoveryAssessment::NoRecoveryNeededLegacy,
+                !activated
+            );
+            let (directories_after, entries_after) = content();
+            assert!(
+                diff_source_trees(&directories, &entries, &directories_after, &entries_after)
+                    .is_empty()
+            );
+            assert_eq!(
+                crate::session_store::legacy_admission::require_no_cutover_evidence(root).is_ok(),
+                !activated
+            );
+            // Nothing left to discard.
+            assert_eq!(
+                discard_unpublished_restore_fence(&lease, root, WORKSPACE).unwrap(),
+                next
+            );
+        }
+    }
+
+    #[test]
+    fn unpublished_fence_discard_never_touches_a_published_fence_or_foreign_entry() {
+        let dest = tempfile::tempdir().unwrap();
+        let root = dest.path();
+        seed_format1_workspace(root, false);
+        let lease = WorkspaceLease::acquire(root).unwrap();
+        let tmp = root.join(RESTORE_FENCE_TMP_FILE);
+        let refused = || {
+            assert!(matches!(
+                discard_unpublished_restore_fence(&lease, root, WORKSPACE),
+                Err(ActivationError::RequiresBackupRestore(_))
+            ));
+            assert!(std::fs::symlink_metadata(&tmp).is_ok());
+        };
+
+        // A published fence means replacement may have started.
+        std::fs::write(&tmp, b"{half").unwrap();
+        std::fs::write(root.join(RESTORE_FENCE_FILE), b"{}").unwrap();
+        assert!(matches!(
+            inspect_workspace_storage_format(root, WORKSPACE),
+            WorkspaceStorageInspection::BlockedNeedsMaintenance {
+                kind: MaintenanceBlockKind::RestoreFencePresent,
+                ..
+            }
+        ));
+        refused();
+        std::fs::remove_file(root.join(RESTORE_FENCE_FILE)).unwrap();
+        std::fs::remove_file(&tmp).unwrap();
+
+        std::fs::create_dir(&tmp).unwrap();
+        assert!(unpublished_fence_blocks(root));
+        refused();
+        std::fs::remove_dir(&tmp).unwrap();
+
+        #[cfg(unix)]
+        {
+            let outside = tempfile::tempdir().unwrap();
+            let target = outside.path().join("target");
+            std::fs::write(&target, b"unrelated").unwrap();
+            std::os::unix::fs::symlink(&target, &tmp).unwrap();
+            assert!(unpublished_fence_blocks(root));
+            refused();
+            std::fs::remove_file(&tmp).unwrap();
+            std::fs::hard_link(&target, &tmp).unwrap();
+            refused();
+            assert_eq!(std::fs::read(&target).unwrap(), b"unrelated");
+            std::fs::remove_file(&tmp).unwrap();
+        }
+
+        // A torn file is still discardable: its content proves nothing either way.
+        std::fs::write(&tmp, b"{half").unwrap();
+        assert_eq!(
+            discard_unpublished_restore_fence(&lease, root, WORKSPACE).unwrap(),
+            MaintenanceRecoveryAssessment::NoRecoveryNeededLegacy
+        );
+        assert!(!tmp.exists());
     }
 }
