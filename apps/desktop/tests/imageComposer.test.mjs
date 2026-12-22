@@ -583,7 +583,7 @@ if (process.versions.electron) {
       await wait('!document.querySelector(".new-session-composer")');
       assert.equal(await evaluate('fixture.submitted.length'), 0);
       await evaluate('fixture.show()');
-      await wait(switchButton);
+      await wait('!!' + switchButton);
       await wait('!!document.querySelector("#nsd-effort")');
       await evaluate('fixture.setPrompt("Reviewed context");fixture.choose("#nsd-effort","high")');
       await evaluate(switchButton + '.click()');
