@@ -4,7 +4,7 @@ Dated implementation plans; consult authoritative specs and issues for current s
 
 ## Documents
 
-- [Switch ordinary sessions to SQLite](2026-12-22-sqlite-activation.md) — Proposed activation order and owner decisions for #1244.
+- [Switch ordinary sessions to SQLite](2026-12-22-sqlite-activation.md) — Accepted activation order and owner decisions for #1244.
 
 - [Drive the isolated Codex research qualification](2026-12-21-codex-research-runner.md) — Approved test driver for #610 with native execution gated.
 

@@ -4,7 +4,7 @@ title: Switch ordinary sessions to SQLite
 description: Remaining delivery order, owner decisions and gates for selecting format-2 session storage in the running app.
 tags: [orkworks, sessions, sqlite, migration, planning]
 status: stable
-workflow_status: proposed
+workflow_status: accepted
 ---
 
 # Switch ordinary sessions to SQLite
@@ -14,8 +14,9 @@ complete, and a growing history no longer slows typing. Pass condition: every
 gate in step 9 has recorded evidence on the qualified platform, and the owner
 approves the first live workspace.
 
-Status: **proposed; the four decisions below need owner approval.** No runtime
-code follows from this document until then.
+Status: accepted. The owner approved the four decisions below on 2026-12-22;
+[ADR 0103](../../adr/0103-sqlite-session-storage.md#amendment--2026-12-22-first-activation-scope)
+records them. Switching any live workspace still needs separate approval.
 
 Tracking: [#1244](https://github.com/Rambolarsen/orkworks/issues/1244), parent
 [#1240](https://github.com/Rambolarsen/orkworks/issues/1240).
@@ -54,9 +55,9 @@ Three findings shape this plan:
    A process that has not yet started any runtime, router or background task has
    no in-process writers to drain.
 
-## Decisions for the owner
+## Decisions
 
-| # | Decision | Recommendation | Cost |
+| # | Question | Accepted decision | Cost |
 | --- | --- | --- | --- |
 | 1 | Which platforms first? | macOS arm64 only. Windows stays on JSON, with the switch refused there, until its stores are qualified separately. | Both storage paths stay maintained until Windows follows. |
 | 2 | How does the switch run? | A separate maintenance command, one workspace at a time, with the app closed. Never automatic at startup. | The owner must close OrkWorks and run it. Backing up from the running app stays unavailable. |
@@ -65,8 +66,7 @@ Three findings shape this plan:
 
 Decision 2 narrows the [maintenance admission design](../specs/2026-11-08-backup-maintenance-admission-design.md):
 its registry stays required for in-app backup or restore, but not for a command
-that never admits ordinary work. Record the accepted decisions as a dated
-ADR 0103 amendment before step 1.
+that never admits ordinary work.
 
 ## Rules for every step
 
@@ -252,8 +252,8 @@ storage and native approval gates.
 
 ## Plan review
 
-Inline `reviewing-plans` pass, 2026-12-22: **Ready for owner decision.** Steps
+Inline `reviewing-plans` pass, 2026-12-22: **Ready for step 1.** Steps
 map to the open acceptance items of #1242 and #1244–#1247 and #1250. Findings
 fixed during review: automatic switching at open was replaced by a separate
 command, because an accidental switch cannot be undone losslessly; the guard
-release was made a prerequisite. Implementation stays blocked on decisions 1–4.
+release was made a prerequisite. The owner then approved decisions 1–4 unchanged.
