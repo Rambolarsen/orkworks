@@ -269,10 +269,8 @@ async fn restart_releases_dead_handoffs_and_renames_old_rollup_files() {
     let read = || -> Recommendation {
         serde_json::from_slice(&std::fs::read(records.join("handoff.json")).unwrap()).unwrap()
     };
-    eventually("the dead handoff is released", || {
-        read().status == RecommendationStatus::Proposed
-    })
-    .await;
+    drop(begin_opening().await);
+    assert_eq!(read().status, RecommendationStatus::Proposed);
     assert_eq!(read().target_session_id, None);
     assert!(!records.join(format!("{rollup}.json")).exists());
     assert_eq!(
@@ -299,6 +297,42 @@ async fn reopening_the_current_workspace_keeps_its_store_and_lease() {
     open(&state, home.path(), &ws.path).await.unwrap();
 
     assert!(Arc::ptr_eq(&store, &current_store(&state)));
+    assert_eq!(status(&store, "done").await.0, "ended");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reopening_ends_a_session_that_exited_since_the_first_open() {
+    let _serial = crate::runtime::peon_runtime::diagnostic_test_guard();
+    let home = tempfile::tempdir().unwrap();
+    let ws = activated(home.path(), &[("exits", "running")]);
+    let (_current, state) = app();
+    let _live = run_live(&state, "exits", &ws.path);
+    open(&state, home.path(), &ws.path).await.unwrap();
+    let store = current_store(&state);
+    assert_eq!(status(&store, "exits").await.0, "running");
+    state.sessions.lock().unwrap().remove("exits");
+
+    open(&state, home.path(), &ws.path).await.unwrap();
+    drop(begin_opening().await);
+
+    assert_eq!(status(&store, "exits").await.1, "dead");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reopening_replaces_a_store_that_has_stopped() {
+    let _serial = crate::runtime::peon_runtime::diagnostic_test_guard();
+    let home = tempfile::tempdir().unwrap();
+    let ws = activated(home.path(), &[("done", "ended")]);
+    let (_current, state) = app();
+    open(&state, home.path(), &ws.path).await.unwrap();
+    let stopped = current_store(&state);
+    drop(begin_opening().await);
+    stopped.close().await.unwrap();
+
+    open(&state, home.path(), &ws.path).await.unwrap();
+
+    let store = current_store(&state);
+    assert!(!Arc::ptr_eq(&stopped, &store));
     assert_eq!(status(&store, "done").await.0, "ended");
 }
 
@@ -479,7 +513,12 @@ async fn an_interrupted_delete_completes_and_orphan_recommendations_go_on_restar
     std::fs::write(ws.root.join("events/deleted.ndjson"), "{}\n").unwrap();
     let records = ws.root.join("recommendations");
     std::fs::create_dir_all(&records).unwrap();
-    for (id, cited) in [("a", "deleted"), ("b", "never-imported"), ("c", "kept")] {
+    for (id, cited) in [
+        ("a", "deleted"),
+        ("b", "never-imported"),
+        ("c", "kept"),
+        ("d", "not a session id"),
+    ] {
         std::fs::write(
             records.join(format!("{id}.json")),
             serde_json::to_vec(&recommendation(id, cited)).unwrap(),
@@ -491,19 +530,7 @@ async fn an_interrupted_delete_completes_and_orphan_recommendations_go_on_restar
     open(&state, home.path(), &ws.path).await.unwrap();
 
     let store = current_store(&state);
-    for _ in 0..500 {
-        if store
-            .pending_deletions(None, 10)
-            .await
-            .unwrap()
-            .jobs
-            .is_empty()
-            && !records.join("b.json").exists()
-        {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
+    drop(begin_opening().await);
     assert!(store
         .pending_deletions(None, 10)
         .await
@@ -514,6 +541,7 @@ async fn an_interrupted_delete_completes_and_orphan_recommendations_go_on_restar
     assert!(!ws.root.join("events/deleted.ndjson").exists());
     assert!(!records.join("a.json").exists());
     assert!(!records.join("b.json").exists());
+    assert!(!records.join("d.json").exists());
     assert!(records.join("c.json").exists());
 }
 
@@ -526,16 +554,7 @@ async fn an_unavailable_store_never_reads_as_no_sessions() {
     open(&state, home.path(), &ws.path).await.unwrap();
     let store = current_store(&state);
     let writes = SessionWrites::bind(state.clone(), store.clone()).unwrap();
-    // Let the background startup pass finish before breaking the store.
-    let mut settled = writes.recover_recommendations().await;
-    for _ in 0..500 {
-        if settled.is_ok() {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        settled = writes.recover_recommendations().await;
-    }
-    settled.unwrap();
+    drop(begin_opening().await);
     let record = ws.root.join("recommendations/b.json");
     std::fs::create_dir_all(record.parent().unwrap()).unwrap();
     std::fs::write(

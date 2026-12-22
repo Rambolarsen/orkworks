@@ -1629,6 +1629,13 @@ impl SessionStore {
             _ => Err(StoreError::Unavailable),
         }
     }
+    /// The worker accepts nothing more: closed on purpose, or gone.
+    #[cfg(any(test, feature = "sqlite-activation"))]
+    pub(crate) fn is_closed(&self) -> bool {
+        self.finished.has_changed().is_err()
+            || *self.finished.borrow()
+            || self.shared.queue.lock().map_or(true, |queue| queue.closed)
+    }
     pub(crate) async fn close(&self) -> Result<()> {
         {
             let mut queue = self

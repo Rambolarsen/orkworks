@@ -313,6 +313,19 @@ pub(crate) struct ActivatedStorage {
     pub(crate) reused: bool,
 }
 
+impl ActivatedStorage {
+    /// Reopening keeps the current store, or replaces one that has stopped.
+    fn succeeds(&self, current: &Arc<crate::session_store::SessionStore>) -> bool {
+        if self.reused {
+            return Arc::ptr_eq(current, &self.store);
+        }
+        #[cfg(any(test, feature = "sqlite-activation"))]
+        return current.is_closed();
+        #[cfg(not(any(test, feature = "sqlite-activation")))]
+        false
+    }
+}
+
 const WORKSPACE_OPEN_INTERRUPTED: SessionError =
     SessionError::Internal("workspace opening was interrupted");
 
@@ -3590,8 +3603,8 @@ impl SessionApplication {
             // The store must not be awaited while the projection fence is held,
             // so SQLite owners are ready before the ordinary path takes it.
             #[cfg(any(test, feature = "sqlite-activation"))]
-            let _opening = match allow_activated {
-                true => Some(sql_writes::activated::OPENING.lock().await),
+            let mut opening = match allow_activated {
+                true => Some(sql_writes::activated::begin_opening().await),
                 false => None,
             };
             #[cfg(any(test, feature = "sqlite-activation"))]
@@ -3612,9 +3625,10 @@ impl SessionApplication {
                 let _ = allow_activated;
                 None
             };
+            #[cfg(any(test, feature = "sqlite-activation"))]
             let opened = activated
                 .as_ref()
-                .map(|activated: &ActivatedStorage| (activated.store.clone(), activated.reused));
+                .map(|activated| (activated.store.clone(), activated.reused));
             #[cfg(any(test, feature = "sqlite-activation"))]
             let unsettled = activated
                 .as_ref()
@@ -3633,18 +3647,14 @@ impl SessionApplication {
             })
             .await
             .unwrap_or(Err(WORKSPACE_OPEN_INTERRUPTED));
-            match (&adopted, opened) {
-                (Err(_), Some((store, false))) => {
+            #[cfg(any(test, feature = "sqlite-activation"))]
+            if let (Some(opening), Some((store, reused))) = (opening.as_mut(), opened) {
+                if adopted.is_ok() {
+                    let unsettled = std::mem::take(&mut *unsettled.lock().unwrap());
+                    sql_writes::activated::start_recovery(opening, state, store, unsettled);
+                } else if !reused && !sql_writes::activated::is_current(&state, &store) {
                     let _ = store.close().await;
                 }
-                #[cfg(any(test, feature = "sqlite-activation"))]
-                (Ok(_), Some((store, _))) => {
-                    let unsettled = std::mem::take(&mut *unsettled.lock().unwrap());
-                    tokio::spawn(sql_writes::activated::finish_startup(
-                        state, store, unsettled,
-                    ));
-                }
-                _ => {}
             }
             adopted
         })
@@ -3688,11 +3698,9 @@ impl SessionApplication {
             let current = workspace.as_ref().filter(|ws| ws.path == path);
             match current {
                 Some(ws) => {
-                    activated.reused
-                        && ws
-                            .metadata
-                            .sql_store()
-                            .is_some_and(|store| Arc::ptr_eq(store, &activated.store))
+                    ws.metadata
+                        .sql_store()
+                        .is_some_and(|store| activated.succeeds(store))
                         && ws
                             .lease
                             .as_ref()

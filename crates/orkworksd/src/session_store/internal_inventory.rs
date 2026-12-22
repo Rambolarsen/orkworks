@@ -189,7 +189,7 @@ pub(crate) struct InternalInventorySnapshot {
     pub(crate) rows: Vec<InternalSessionRecord>,
 }
 
-fn valid_session_id(id: &str) -> bool {
+pub(crate) fn valid_session_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 256
         && id

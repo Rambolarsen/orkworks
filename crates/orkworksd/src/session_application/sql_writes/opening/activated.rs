@@ -9,7 +9,10 @@ use crate::metadata::{
 use crate::session_application::{
     storage_unavailable, ActivatedStorage, WORKSPACE_OPEN_INTERRUPTED,
 };
-use crate::session_store::{InternalInventoryFilter, InternalInventoryQuery, InternalSessionState};
+use crate::session_store::{
+    InternalInventoryFilter, InternalInventoryQuery, InternalSessionState,
+    RETAINED_MEMBERSHIP_MAX_IDS,
+};
 use crate::workflow_observations::{FileClaim, SqlCandidate, WorkflowObservationStore};
 use std::collections::HashSet;
 
@@ -34,10 +37,51 @@ impl OrphanCandidate {
     }
 }
 
-/// One activated open at a time. JSON opens queue on the projection fence, but
-/// a SQL open takes its lease before that fence, so without this a repeated
-/// request would meet its own sidecar's lease and report a foreign owner.
-pub(crate) static OPENING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// One activated open at a time, plus the last one's recovery task. JSON opens
+/// queue on the projection fence, but a SQL open takes its lease before that
+/// fence, so without this a repeated request would meet its own sidecar's lease
+/// and report a foreign owner.
+static OPENING: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>> =
+    tokio::sync::Mutex::const_new(None);
+const RECOVERY_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+pub(crate) type Opening = tokio::sync::MutexGuard<'static, Option<tokio::task::JoinHandle<()>>>;
+
+/// Recovery holds the lease and file claims of the workspace it works on, so a
+/// new open lets it finish first. A long one is only waited for briefly.
+pub(crate) async fn begin_opening() -> Opening {
+    let mut opening = OPENING.lock().await;
+    if let Some(recovery) = opening.as_mut() {
+        if tokio::time::timeout(RECOVERY_WAIT, recovery).await.is_ok() {
+            *opening = None;
+        }
+    }
+    opening
+}
+
+/// Runs after any recovery that is still going, never beside it.
+pub(crate) fn start_recovery(
+    opening: &mut Opening,
+    state: Arc<AppState>,
+    store: Arc<SessionStore>,
+    unsettled: Vec<OrphanCandidate>,
+) {
+    let previous = opening.take();
+    **opening = Some(tokio::spawn(async move {
+        if let Some(previous) = previous {
+            let _ = previous.await;
+        }
+        finish_startup(state, store, unsettled).await;
+    }));
+}
+
+pub(crate) fn is_current(state: &AppState, store: &Arc<SessionStore>) -> bool {
+    let workspace = state.workspace.lock().unwrap();
+    workspace
+        .as_ref()
+        .and_then(|ws| ws.metadata.sql_store())
+        .is_some_and(|current| Arc::ptr_eq(current, store))
+}
 
 /// `None` leaves the workspace to the JSON open path, which repeats the
 /// evidence check under its lease. Nothing here changes the current workspace,
@@ -48,7 +92,7 @@ pub(crate) async fn prepare(
     root: &Path,
 ) -> Result<Option<ActivatedStorage>, SessionError> {
     let path = identity.canonical_path().to_path_buf();
-    if let Some(open) = already_open(state, &path) {
+    if let Some(open) = already_open(state, &path).await {
         return Ok(Some(open));
     }
     let evidence_root = root.to_path_buf();
@@ -88,18 +132,30 @@ pub(crate) async fn prepare(
 }
 
 /// A second store would split the per-session write lanes, so reopening the
-/// current workspace keeps its owners. Nothing can have been orphaned since.
-fn already_open(state: &AppState, path: &Path) -> Option<ActivatedStorage> {
-    let workspace = state.workspace.lock().unwrap();
-    let ws = workspace.as_ref().filter(|ws| ws.path == path)?;
-    Some(ActivatedStorage {
-        store: ws.metadata.sql_store()?.clone(),
-        workflow_observations: ws.workflow_observations.clone(),
-        recommendation_store: ws.recommendation_store.clone(),
-        lease: ws.lease.clone()?,
-        unsettled: Default::default(),
-        reused: true,
-    })
+/// current workspace keeps its owners unless its store has stopped.
+async fn already_open(state: &AppState, path: &Path) -> Option<ActivatedStorage> {
+    let mut open = {
+        let workspace = state.workspace.lock().unwrap();
+        let ws = workspace.as_ref().filter(|ws| ws.path == path)?;
+        ActivatedStorage {
+            store: ws.metadata.sql_store()?.clone(),
+            workflow_observations: ws.workflow_observations.clone(),
+            recommendation_store: ws.recommendation_store.clone(),
+            lease: ws.lease.clone()?,
+            unsettled: Default::default(),
+            reused: true,
+        }
+    };
+    match orphan_candidates(&open.store).await {
+        Ok(candidates) => open.unsettled = Arc::new(std::sync::Mutex::new(candidates)),
+        Err(_) if open.store.is_closed() => {
+            // Let the worker let go of the database before a new one takes over.
+            let _ = open.store.close().await;
+            return None;
+        }
+        Err(error) => tracing::warn!(%error, "orphaned sessions could not be read on reopen"),
+    }
+    Some(open)
 }
 
 async fn blocking<T: Send + 'static>(
@@ -188,9 +244,14 @@ fn admit_files(
     let recommendations = {
         let _projection = state.projection_lock.lock().unwrap();
         let workspace = state.workspace.lock().unwrap();
-        if workspace.as_ref().is_some_and(|ws| ws.path == path)
-            || !recommendation_deliveries_in_flight_for_workspace(path).is_empty()
-        {
+        let still_in_use = workspace.as_ref().is_some_and(|ws| {
+            ws.path == path
+                && !ws
+                    .metadata
+                    .sql_store()
+                    .is_some_and(|store| store.is_closed())
+        });
+        if still_in_use || !recommendation_deliveries_in_flight_for_workspace(path).is_empty() {
             return Err(StoreError::Conflict);
         }
         observations.admit(ObservationOpenAdmission { _private: () }, &FileClaim::new())?;
@@ -311,7 +372,7 @@ async fn recover_images(root: &Path, store: &Arc<SessionStore>) -> Result<(), Se
 /// finish interrupted deletions, then recover recommendations. A deletion journal and an ordinary one
 /// each block the other owner, so deletions get a second turn afterwards.
 /// Anything unfinished stays pending for the next open.
-pub(crate) async fn finish_startup(
+async fn finish_startup(
     state: Arc<AppState>,
     store: Arc<SessionStore>,
     unsettled: Vec<OrphanCandidate>,
@@ -395,10 +456,21 @@ impl SessionWrites {
             };
             claim
                 .recover_after_restart(admission, &live, iso_now(), |ids| {
-                    handle
-                        .block_on(owner.store.retained_membership(ids))
-                        .map(|found| found.missing_ids)
-                        .map_err(|error| RecommendationError::Io(std::io::Error::other(error)))
+                    // An id that could never name a session is missing, and must
+                    // not fail the lookup for the others.
+                    let (valid, malformed): (Vec<_>, Vec<_>) = ids
+                        .into_iter()
+                        .partition(|id| crate::session_store::valid_session_id(id));
+                    let mut missing = HashSet::from_iter(malformed);
+                    for ids in valid.chunks(RETAINED_MEMBERSHIP_MAX_IDS) {
+                        let found = handle
+                            .block_on(owner.store.retained_membership(ids.to_vec()))
+                            .map_err(|error| {
+                                RecommendationError::Io(std::io::Error::other(error))
+                            })?;
+                        missing.extend(found.missing_ids);
+                    }
+                    Ok(missing)
                 })
                 .map_err(|error| {
                     tracing::debug!(?error, "recommendation recovery refused");

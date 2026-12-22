@@ -5,6 +5,8 @@ mod internal_inventory;
 mod internal_mutations;
 #[allow(unused_imports)]
 pub(crate) use conditional_attention::AttentionProof;
+#[cfg(any(test, feature = "sqlite-activation"))]
+pub(crate) use internal_inventory::valid_session_id;
 #[allow(unused_imports)]
 // Internal inventory queries become production paths at qualified cutover.
 pub(crate) use internal_inventory::{
