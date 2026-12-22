@@ -3653,7 +3653,7 @@ impl SessionApplication {
                     let unsettled = std::mem::take(&mut *unsettled.lock().unwrap());
                     sql_writes::activated::start_recovery(opening, state, store, unsettled);
                 } else if !reused && !sql_writes::activated::is_current(&state, &store) {
-                    let _ = store.close().await;
+                    let _ = store.close_briefly().await;
                 }
             }
             adopted
@@ -3676,10 +3676,7 @@ impl SessionApplication {
             return;
         }
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            let settled = runtime.block_on(async {
-                tokio::time::timeout(std::time::Duration::from_secs(5), store.close()).await
-            });
-            if !matches!(settled, Ok(Ok(()))) {
+            if runtime.block_on(store.close_briefly()).is_err() {
                 tracing::warn!("the previous workspace's session store is still closing");
             }
         }

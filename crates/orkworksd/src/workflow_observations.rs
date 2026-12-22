@@ -496,6 +496,16 @@ impl WorkflowObservationStore {
         })
     }
 
+    /// The same owner under a new identity. Retiring a workspace cancels work by
+    /// identity, and must not reach work the reopened one has started.
+    #[cfg(any(test, feature = "sqlite-activation"))]
+    pub(crate) fn reissued(&self) -> Self {
+        Self {
+            instance_id: NEXT_STORE_INSTANCE.fetch_add(1, Ordering::Relaxed),
+            ..self.clone()
+        }
+    }
+
     #[cfg(all(
         any(test, feature = "sqlite-activation"),
         any(target_os = "linux", target_os = "macos")

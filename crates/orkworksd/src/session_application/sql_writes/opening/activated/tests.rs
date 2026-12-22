@@ -296,9 +296,20 @@ async fn reopening_the_current_workspace_keeps_its_store_and_lease() {
     let (_current, state) = app();
     open(&state, home.path(), &ws.path).await.unwrap();
     let store = current_store(&state);
+    let identity = |state: &AppState| {
+        let workspace = state.workspace.lock().unwrap();
+        workspace
+            .as_ref()
+            .unwrap()
+            .workflow_observations
+            .instance_id()
+    };
+    let first = identity(&state);
 
     open(&state, home.path(), &ws.path).await.unwrap();
 
+    // Retiring the first opening cancels work by this identity.
+    assert_ne!(identity(&state), first);
     assert!(Arc::ptr_eq(&store, &current_store(&state)));
     assert_eq!(status(&store, "done").await.0, "ended");
 }
@@ -337,6 +348,26 @@ async fn reopening_replaces_a_store_that_has_stopped() {
     let store = current_store(&state);
     assert!(!Arc::ptr_eq(&stopped, &store));
     assert_eq!(status(&store, "done").await.0, "ended");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_store_that_will_not_close_does_not_block_later_opens() {
+    let _serial = crate::runtime::peon_runtime::diagnostic_test_guard();
+    let home = tempfile::tempdir().unwrap();
+    let ws = activated(home.path(), &[("done", "ended")]);
+    let (current, state) = app();
+    open(&state, home.path(), &ws.path).await.unwrap();
+    drop(begin_opening().await);
+    let store = current_store(&state);
+    let stalled = crate::session_store::test_worker::pause(&store);
+    assert!(matches!(store.close_briefly().await, Err(StoreError::Busy)));
+
+    let reopened = open(&state, home.path(), &ws.path).await;
+
+    assert_eq!(reopened.err(), Some(SessionError::Conflict));
+    open(&state, home.path(), current.path()).await.unwrap();
+    drop(stalled);
+    open(&state, home.path(), &ws.path).await.unwrap();
 }
 
 #[tokio::test]

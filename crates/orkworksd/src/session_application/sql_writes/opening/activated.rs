@@ -93,7 +93,7 @@ pub(crate) async fn prepare(
     root: &Path,
 ) -> Result<Option<ActivatedStorage>, SessionError> {
     let path = identity.canonical_path().to_path_buf();
-    if let Some(open) = already_open(state, &path).await {
+    if let Some(open) = already_open(state, &path).await? {
         return Ok(Some(open));
     }
     let evidence_root = root.to_path_buf();
@@ -126,7 +126,7 @@ pub(crate) async fn prepare(
         }
         Err(error) => {
             // Settle the worker so a retry can take the lease again.
-            let _ = store.close().await;
+            let _ = store.close_briefly().await;
             Err(error)
         }
     }
@@ -134,15 +134,23 @@ pub(crate) async fn prepare(
 
 /// A second store would split the per-session write lanes, so reopening the
 /// current workspace keeps its owners unless its store has stopped.
-async fn already_open(state: &AppState, path: &Path) -> Option<ActivatedStorage> {
+async fn already_open(
+    state: &AppState,
+    path: &Path,
+) -> Result<Option<ActivatedStorage>, SessionError> {
     let mut open = {
         let workspace = state.workspace.lock().unwrap();
-        let ws = workspace.as_ref().filter(|ws| ws.path == path)?;
+        let Some(ws) = workspace.as_ref().filter(|ws| ws.path == path) else {
+            return Ok(None);
+        };
+        let (Some(store), Some(lease)) = (ws.metadata.sql_store(), &ws.lease) else {
+            return Ok(None);
+        };
         ActivatedStorage {
-            store: ws.metadata.sql_store()?.clone(),
-            workflow_observations: ws.workflow_observations.clone(),
+            store: store.clone(),
+            workflow_observations: ws.workflow_observations.reissued(),
             recommendation_store: ws.recommendation_store.clone(),
-            lease: ws.lease.clone()?,
+            lease: lease.clone(),
             unsettled: Default::default(),
             reused: true,
         }
@@ -151,12 +159,14 @@ async fn already_open(state: &AppState, path: &Path) -> Option<ActivatedStorage>
         Ok(candidates) => open.unsettled = Arc::new(std::sync::Mutex::new(candidates)),
         Err(_) if open.store.is_closed() => {
             // Let the worker let go of the database before a new one takes over.
-            let _ = open.store.close().await;
-            return None;
+            if matches!(open.store.close_briefly().await, Err(StoreError::Busy)) {
+                return Err(SessionError::Conflict);
+            }
+            return Ok(None);
         }
         Err(error) => tracing::warn!(%error, "orphaned sessions could not be read on reopen"),
     }
-    Some(open)
+    Ok(Some(open))
 }
 
 async fn blocking<T: Send + 'static>(
