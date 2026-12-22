@@ -21,6 +21,9 @@ The owner approved the concrete design in conversation on 2026-11-01 after
 reviewing draft PR #1253 at `1183221b672aa2850c3916408965aaa00017dbec`.
 This plan implements that approval; it does not request a second approval.
 
+The accepted [activation plan](2026-12-22-sqlite-activation.md) refines the
+remaining work in tasks 1 and 4–8 against current source.
+
 ## Boundaries and execution
 
 Keep source-priority/scoped provenance, checked revisions, session creation/native

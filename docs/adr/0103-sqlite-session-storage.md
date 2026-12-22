@@ -449,3 +449,31 @@ SQL databases are not upgraded in place; no production consumer, migration of
 existing SQL/JSON, automatic retention wiring, backup/restore activation, or
 live rollout is authorized by Slice 1. Slices 2 and 3, producer/backup/recovery
 gates, and explicit owner rollout approval remain prerequisites.
+
+## Amendment — 2026-12-22: first activation scope
+
+The owner approved the four decisions in the
+[activation plan](../superpowers/plans/2026-12-22-sqlite-activation.md#decisions)
+under [#1244](https://github.com/Rambolarsen/orkworks/issues/1244):
+
+1. **macOS arm64 first.** Windows stays on format-1 JSON and refuses the switch
+   until its stores are qualified separately.
+2. **A separate maintenance command switches one workspace with the app closed.**
+   It is never automatic at startup and exits before any router, runtime or
+   background task starts. The [maintenance registry](../superpowers/specs/2026-11-08-backup-maintenance-admission-design.md)
+   is therefore not a prerequisite for this command. It remains one for backup or
+   restore inside a running app. Leases, external-writer quiescence and complete
+   verified backups remain required.
+3. **No source-adoption implementation.** The command reports sessions found only
+   in a retained `<workspace>/.orkworks/` and stops unless the owner confirms
+   leaving them behind. It never deletes them. The accepted
+   [adoption policy](../superpowers/specs/2026-11-07-legacy-source-adoption-amendment.md)
+   still permits no adoption after activation.
+4. **Same-version backup restore is the only way back in the first rollout.**
+   Restoring the pre-switch backup loses later writes. No lossless export to JSON
+   is claimed.
+
+This authorizes implementation of the plan in order, with format-2 opening off in
+packaged builds. Producer, recovery and performance gates stand. Enabling the
+feature follows the plan's evidence gates, and each switch of a live workspace
+needs separate owner approval.

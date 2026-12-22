@@ -1,0 +1,259 @@
+---
+type: Implementation Plan
+title: Switch ordinary sessions to SQLite
+description: Remaining delivery order, owner decisions and gates for selecting format-2 session storage in the running app.
+tags: [orkworks, sessions, sqlite, migration, planning]
+status: stable
+workflow_status: accepted
+---
+
+# Switch ordinary sessions to SQLite
+
+Outcome: a workspace the owner chooses runs on SQLite, its history stays
+complete, and a growing history no longer slows typing. Pass condition: every
+gate in step 9 has recorded evidence on the qualified platform, and the owner
+approves the first live workspace.
+
+Status: accepted. The owner approved the four decisions below on 2026-12-22;
+[ADR 0103](../../adr/0103-sqlite-session-storage.md#amendment--2026-12-22-first-activation-scope)
+records them. Switching any live workspace still needs separate approval.
+
+Tracking: [#1244](https://github.com/Rambolarsen/orkworks/issues/1244), parent
+[#1240](https://github.com/Rambolarsen/orkworks/issues/1240).
+Contract: [accepted design](../specs/2026-11-01-sqlite-session-storage-design.md),
+[ADR 0103](../../adr/0103-sqlite-session-storage.md),
+[product spec](https://github.com/Rambolarsen/orkworks/blob/main/specs/session-storage.md).
+This refines tasks 1 and 4–8 of the [delivery plan](2026-11-01-sqlite-session-storage.md)
+against `226d144`. It changes no accepted limit, schema or recovery rule.
+
+## Where the code stands
+
+Inspected at `226d144`. Production is entirely format-1 JSON.
+
+| Area | Built and tested, not used by the app | Still missing |
+| --- | --- | --- |
+| Store | Schema 3, bounded worker, history, search, organization, deletion jobs | Nothing known at the store level |
+| Import, activation, recovery | Staged import, atomic publish, interruption recovery, restore-fence discard | Any way to run them outside tests |
+| Backup and restore | Capture, validation, isolated restore, replacement, for both formats | Any way to run them outside tests |
+| Session writers | Peon inference, harness identity, native approval and label, lifecycle, ending history, organization, delete | The writers listed in step 3 |
+| Session readers | Live, history and detail queries; inventory and membership batches | Production callers; about 58 single-record reads still use JSON |
+| HTTP | Protocol-2 router and the `426` rejection of old clients | Mounting in the production router |
+| Desktop | Paged Sessions surface, controller, view model, Electron tests | Mounting in the app |
+| Agent reporting | `sidecar-v1` helper mode | No launch sets the marker; installed helpers are unqualified |
+
+Counts are textual call sites outside test modules, not a proof of coverage.
+Step 1 replaces them with an enforced check.
+
+Three findings shape this plan:
+
+1. **Published v0.2.0 has no storage guard.** It predates #3870. Opened on a
+   switched workspace, it would read and write the old JSON without warning.
+2. **Windows cannot run the SQL path.** Settings cleanup and workspace-root
+   validation return `Unsupported` off Unix, and observation persistence does so
+   off macOS and Linux. Windows x64 is a published platform.
+3. **The unbuilt maintenance registry is needed only to pause a running app.**
+   A process that has not yet started any runtime, router or background task has
+   no in-process writers to drain.
+
+## Decisions
+
+| # | Question | Accepted decision | Cost |
+| --- | --- | --- | --- |
+| 1 | Which platforms first? | macOS arm64 only. Windows stays on JSON, with the switch refused there, until its stores are qualified separately. | Both storage paths stay maintained until Windows follows. |
+| 2 | How does the switch run? | A separate maintenance command, one workspace at a time, with the app closed. Never automatic at startup. | The owner must close OrkWorks and run it. Backing up from the running app stays unavailable. |
+| 3 | What about older session files in `<workspace>/.orkworks/`? | Do not build adoption. The command lists sessions found only there and stops unless the owner confirms leaving them behind. The files are never deleted. | After the switch, the accepted policy gives no supported way to add those sessions. |
+| 4 | How do we go back? | First rollout supports restoring a same-version backup only. | Restoring the pre-switch backup loses everything written after it. No lossless return to JSON exists. |
+
+Decision 2 narrows the [maintenance admission design](../specs/2026-11-08-backup-maintenance-admission-design.md):
+its registry stays required for in-app backup or restore, but not for a command
+that never admits ordinary work.
+
+## Rules for every step
+
+- One authority per workspace, selected once at open from
+  `inspect_workspace_storage_format`. No dual writes and no JSON fallback.
+- Until step 10, format-2 opening exists only behind a Cargo feature that is off
+  in every packaged build. `main` keeps refusing format-2 evidence.
+- Do not await the store while holding projection, workspace, session or input
+  locks. Capture, release, write, then revalidate, as the existing SQL owners do.
+- External files (events, replay, images, settings, recommendations,
+  observations) keep their owners and locations.
+- One PR per numbered step or lettered part, with TDD, the scoped checks and the
+  [review gate](../../agents/development-workflow.md#review-gate). JSON behavior
+  must stay unchanged in steps 1–7.
+
+## Delivery
+
+### 1. One storage selection, closed by default
+
+Owners: `WorkspaceState`, `session_application.rs` open path, `metadata.rs`,
+`session_archive.rs`.
+
+- Give the workspace one selection: legacy JSON or an activated SQL owner.
+- In a SQL workspace, every session-record and organization method of the JSON
+  stores fails with a typed error and touches no file. External-file methods
+  keep working.
+- Check: a table-driven test calls each such method in a SQL workspace and
+  proves the legacy tree is byte-identical afterwards. A new JSON session method
+  that skips the gate must fail a test.
+
+This makes a writer missed in step 3 a visible error instead of silent split data.
+
+### 2. Open an activated workspace
+
+Owners: open path, `SessionStore::open_activated_workspace`, `SessionWrites`,
+the existing SQL recommendation and observation openers.
+
+- Under the feature, open format 2 with the lease held, validating marker, epoch
+  and workspace. Do the async open before taking the projection fence, then
+  revalidate the captured context before adoption.
+- Replace JSON startup work with SQL equivalents: orphaned lifecycle candidates,
+  recommendation scrub by exact membership, image recovery, workspace GC.
+  An unavailable read blocks cleanup and is never treated as "no sessions".
+- Resume pending deletion jobs through `resume_pending_deletions` after adoption.
+- Surface unexpected legacy writes from `detect_unexpected_legacy_writes`.
+- Check: open, reopen, failed switch keeping the current workspace, interrupted
+  delete completing on restart, and refusal of each blocked state.
+
+### 3. Route the remaining writers
+
+Add typed store intents that share the existing JSON reducers. Do not pass
+closures to the worker.
+
+- **a. Attention and input:** agent attention with plan effect, queued/prompt
+  wait-idle-work records, committed-input working state, input-derived labels,
+  topic reset and summary clear, idle timeout, attention override, Claude clear.
+- **b. Descriptive writes:** plan report, selection and printed fallback, titles,
+  provider context, and the authenticated agent metadata PATCH.
+- **c. Lifecycle:** create before spawn, resume and its rollback, terminal status,
+  process transition, orphan reconciliation; connect the existing native,
+  completion and ending owners.
+- Check for each: the same input gives the same record in both stores; stale
+  revision, replaced runtime, cancellation and store failure publish nothing; a
+  stalled store does not delay bytes reaching a real PTY.
+
+### 4. Route the remaining readers
+
+Owners: `session_projection.rs`, HTTP handlers, branch documents, Peon,
+Taskmaster and conflict consumers.
+
+- Replace single-record reads with exact reads, and whole-list reads with live
+  rows, membership batches or bounded inventory iteration.
+- Check: relevant sessions beyond the first history page still reach Taskmaster,
+  conflict and cleanup consumers; an incomplete read is an error.
+
+### 5. Archive, delete and retention
+
+Owners: `session_actions.rs`, `runtime/retention.rs`, existing organization and
+deletion owners.
+
+- Route manual actions and both retention stages, reusing the schema-3
+  protection classifiers. Keep applied settings, Favorites, worktree custody and
+  close-first ordering.
+- Return the actual refusal reason and any kept worktree to the desktop.
+- Check: parity with JSON over the same fixture set; unknown state never permits
+  automatic archive or delete.
+
+### 6. Serve and show it
+
+Owners: `main.rs` router, `App.tsx`, paged Sessions modules.
+
+- Mount protocol 2 for SQL workspaces and the current routes for JSON ones.
+  Switching between the two in one app run must rebind the desktop cleanly.
+- Mount the paged surface when protocol 2 is negotiated.
+- Check: real Electron tests for browsing, search, off-page selection, archive,
+  restore, delete, resume, reconnect, storage errors and mixed-format switching.
+
+### 7. Qualify agent reporting
+
+Owner: [#1242](https://github.com/Rambolarsen/orkworks/issues/1242) and the
+[compatibility record](../../validation/session-storage-producers.md).
+
+- Set the `sidecar-v1` marker only for SQL workspaces and only for a tool whose
+  installed helper matches. Elsewhere, show explicit reporting as unavailable;
+  launch and hookless observation continue.
+- Remove direct-file instructions from the canonical guidance through its owner.
+- Check: matching, old and missing helpers per tool on macOS, in the real tool
+  sandbox. This needs the owner's machine or an equivalent macOS profile.
+
+### 8. The maintenance command
+
+Owner: new thin entry point in `orkworksd` over existing activation and backup
+modules. It exits before any router, runtime or background task starts.
+
+- `inspect`: report format, counts, blocked state and recovery options. Read-only.
+- `switch`: take the lease; confirm that no agents from an earlier run survive;
+  report `.orkworks/` leftovers; check free space; capture and validate a full
+  backup outside the workspace; import; publish; reopen and verify.
+- `recover`: finish or discard an interrupted switch, or discard an unpublished
+  restore fence, only where the existing assessment allows it.
+- `backup` and `restore`: expose the existing complete-set operations.
+- Every changing command prints its plan and needs confirmation. Automation
+  cannot infer consent from an agent token or existing metadata.
+- Check: kill the process at every publish boundary and rerun; full disk, changed
+  sources, bad records and a held lease each leave the original usable or report
+  the exact recovery state.
+
+The live sample in #1240 had about 1 GiB of replay files, so the backup needs at
+least the workspace's own size in free space.
+
+### 9. Prove it
+
+Owner: [#1247](https://github.com/Rambolarsen/orkworks/issues/1247). Use a macOS
+arm64 feature build and synthetic or copied data only.
+
+| Gate | Must show |
+| --- | --- |
+| Responsiveness | The accepted budgets at 724, 10,000 and 100,000 records with five active sessions, against the recorded JSON baseline |
+| Data | Every imported record, organization choice and payload matches its source |
+| Recovery | Switch, new writes, backup, damage, restore, reopen |
+| Failure | Busy, full disk, corruption and stalled storage are visible; typing continues |
+| Coverage | A full session life for each supported tool leaves the legacy tree unchanged |
+
+A missed budget stops the rollout. It is not waived by passing unit tests.
+
+### 10. Roll out
+
+1. Publish a release containing the format guard, with SQL still off. Tell the
+   owner not to open a switched workspace in v0.2.0 or older.
+2. Enable the feature for macOS arm64 in a later release. This changes nothing
+   until the owner runs `switch`.
+3. With separate approval, switch one low-value workspace. Use it normally,
+   take a post-switch backup and restore that into an isolated copy.
+4. With separate approval, switch the main workspace.
+5. Update canonical guides and public claims to the behavior actually verified,
+   then disposition the #1240 child issues.
+
+Windows qualification gets its own issue after step 10.3. JSON code is removed
+only after no supported platform needs it.
+
+## Order
+
+Steps 1 and 2 come first. After them, 3, 4 and 5 can proceed one PR at a time in
+any order; 6 needs 4 and 5. Steps 7 and 8 depend only on 1 and 2. Step 9 needs
+all of 1–8. Release 10.1 is independent and useful now.
+
+## Risks
+
+| Dimension | Rating and reason |
+| --- | --- |
+| Dependencies | 4 — sidecar, desktop, installed helpers and a release must line up |
+| Blast radius | 5 — every session read and write |
+| State changes | 5 — the authority moves; originals and a verified backup are kept |
+| Reversibility | 5 — restoring an old backup loses later writes |
+| Uncertainty | 4 — installed helpers and real-app latency are unmeasured |
+
+Total 23 of 25. The main treatments are the closed-by-default gate in step 1, the
+feature gate, one workspace at a time, and step 9 before any live data.
+
+Not covered: lossless return to JSON, in-app backup, Windows, replay pruning
+([#1249](https://github.com/Rambolarsen/orkworks/issues/1249)), linked hierarchy
+storage and native approval gates.
+
+## Plan review
+
+Inline `reviewing-plans` pass, 2026-12-22: **Ready for step 1.** Steps
+map to the open acceptance items of #1242 and #1244–#1247 and #1250. Findings
+fixed during review: automatic switching at open was replaced by a separate
+command, because an accidental switch cannot be undone losslessly; the guard
+release was made a prerequisite. The owner then approved decisions 1–4 unchanged.
