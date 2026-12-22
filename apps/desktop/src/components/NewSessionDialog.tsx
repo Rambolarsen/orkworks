@@ -1,3 +1,5 @@
+import CappedContinuation from "./CappedContinuation";
+import type { CapacitySession } from "../cappedContinuation";
 import Button from "./Button";
 import { backendFetch } from "../backendAccess.ts";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -21,6 +23,7 @@ interface NewSessionDialogProps {
   providerRuntime: ProviderRuntimeResponse | null;
   recovery?: CreationDraftRecoveryControls;
   continuationSeed?: OrdinaryContinuationDraft | null;
+  capacitySessions?: readonly CapacitySession[];
   recommendationSeed?: RecommendationComposerSeed | null;
   onConfirm: (opts: CreateSessionOptions, attemptId?: number) => Promise<void>;
   onCancel: () => void;
@@ -71,8 +74,11 @@ function resolveInitialDraft(
   continuationSeed?: OrdinaryContinuationDraft | null,
   recommendationSeed?: RecommendationComposerSeed | null,
 ) {
-  if (continuationSeed?.harnessId && harnesses.some((harness) => harness.id === continuationSeed.harnessId && !harness.retired)) {
-    return { harnessId: continuationSeed.harnessId, model: continuationSeed.model };
+  if (continuationSeed) {
+    const source = harnesses.find(tool => tool.id === continuationSeed.harnessId && !tool.retired);
+    return source && source.id !== "generic-shell"
+      ? { harnessId: source.id, model: continuationSeed.model }
+      : { harnessId: "", model: "" };
   }
   if (
     recommendationSeed?.harnessId
@@ -121,6 +127,7 @@ function buildToolSelection(
   detectionComplete: boolean,
   harnessId: string,
   reviewRecoveredSelection: boolean,
+  continuation: boolean,
 ) {
   const pendingHarness = !detectionComplete && harnessId
     ? harnesses.find((harness) => harness.id === harnessId && !harness.retired && !selectable.some((entry) => entry.id === harness.id))
@@ -130,7 +137,12 @@ function buildToolSelection(
     return { id, label: harnessLabel(name, provider?.effectiveState, provider?.runtime.resetHint), disabled: false };
   });
   if (pendingHarness) toolOptions.unshift({ id: pendingHarness.id, label: `${pendingHarness.name} (checking availability…)`, disabled: true });
-  if (toolOptions.length === 0) toolOptions.push({ id: "", label: "Default shell", disabled: false });
+  if (continuation && !harnessId) {
+    const label = !detectionComplete ? "Checking coding tools…" : selectable.length ? "Choose a coding tool" : "No coding tool detected";
+    toolOptions.unshift({ id: "", label, disabled: true });
+  } else if (toolOptions.length === 0) {
+    toolOptions.push({ id: "", label: continuation ? "No coding tool detected" : "Default shell", disabled: continuation });
+  }
   if (reviewRecoveredSelection && !toolOptions.some((option) => option.id === harnessId)) {
     toolOptions.unshift({ id: harnessId, label: `${harnessId || "Previous default shell"} (unavailable)`, disabled: true });
   }
@@ -810,6 +822,7 @@ export default function NewSessionDialog({
   providerRuntime,
   recovery,
   continuationSeed = null,
+  capacitySessions = [],
   recommendationSeed = null,
   onConfirm,
   onCancel,
@@ -908,7 +921,7 @@ export default function NewSessionDialog({
   }, [onCancel]);
 
   const { toolOptions, selectedTool, hasToolAlternative } = buildToolSelection(
-    harnesses, selectable, providerRuntime, detectionComplete, draft.harnessId, reviewRecoveredSelection,
+    harnesses, selectable, providerRuntime, detectionComplete, draft.harnessId, reviewRecoveredSelection, Boolean(continuationSeed),
   );
 
   useEffect(() => {
@@ -1042,8 +1055,12 @@ export default function NewSessionDialog({
 
   useEffect(() => {
     if (!detectionComplete || recoveredSelectionRef.current) return;
+    if (continuationSeed && !selectable.some(tool => tool.id === draft.harnessId)) {
+      if (draft.harnessId) handleHarnessChange("");
+      return;
+    }
     setDraft((current) => syncDraftAfterDetection(current, recoveredSelectionRef.current, selectable));
-  }, [detectionComplete, selectable, reviewRecoveredSelection]);
+  }, [detectionComplete, selectable, reviewRecoveredSelection, continuationSeed, draft.harnessId]);
 
   useEffect(() => {
     if (!continuationSeed?.model || selectionEdited.current || !selectedCatalog) return;
@@ -1294,6 +1311,19 @@ export default function NewSessionDialog({
             <p className="new-session-workspace-context" data-continuation-seed-summary>
               Continuing from {continuationSeed.predecessorLabel} · Continuation #{continuationSeed.continuationIndex} · Untrusted work context ({handoverValidation?.bytes.toLocaleString() ?? 0} / {MAX_CONTINUATION_HANDOVER_BYTES.toLocaleString()} bytes)
             </p>
+          )}
+          {continuationSeed && (
+            <CappedContinuation
+              predecessorId={continuationSeed.predecessorSessionId}
+              checkpointAt={continuationSeed.checkpointAt}
+              sessions={capacitySessions}
+              selectable={selectable}
+              selectedId={draft.harnessId}
+              providerRuntime={providerRuntime}
+              detecting={!detectionComplete}
+              busy={confirmBusy || imageBusy}
+              onSwitch={handleHarnessChange}
+            />
           )}
           {recommendationSeed && !continuationSeed && (
             <>

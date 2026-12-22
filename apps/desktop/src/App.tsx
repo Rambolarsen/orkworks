@@ -209,6 +209,7 @@ function App() {
     currentVersion: string | null;
     channel: UpdateChannel;
   }>({ status: null, currentVersion: null, channel: null });
+  const [settingsRuntime, setSettingsRuntime] = useState<ProviderRuntimeResponse | null>(null);
   const [providerRuntime, setProviderRuntime] = useState<ProviderRuntimeResponse | null>(null);
   const [noProvidersPrompt, setNoProvidersPrompt] = useState(false);
   const [resumingSessionIds, setResumingSessionIds] = useState<ReadonlySet<string>>(new Set());
@@ -595,14 +596,19 @@ function App() {
     } catch {
       pushToast("error", "Couldn't open settings.");
     }
-    try {
-      const baseUrl = await window.orkworks.getBackendUrl();
-      const runtime = await getProviders(baseUrl);
-      setProviderRuntime(runtime);
-    } catch {
-      // Settings are already open; provider runtime will be null
-    }
   }, []);
+
+  // Settings and the composer have separate request lifetimes. A late Settings
+  // reply must never replace a newer observation in the continuation dialog.
+  useEffect(() => {
+    if (!settingsOpen) return;
+    let cancelled = false;
+    setSettingsRuntime(null);
+    void window.orkworks.getBackendUrl().then(getProviders).then(runtime => {
+      if (!cancelled) setSettingsRuntime(runtime);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [settingsOpen, shellNavigation.workspaceGeneration]);
 
   const checkForUpdates = useCallback(async () => {
     try {
@@ -629,11 +635,17 @@ function App() {
     requestShellCommand("new-session");
   }, [workspaceSessionController, requestShellCommand]);
 
-  const handleContinueInFreshSession = useCallback((session: SessionInfo) => {
+  const handleContinueInFreshSession = useCallback((session: SessionInfo & {
+    handoverCheckpoint?: { observedAt?: string } | null;
+  }) => {
     if (!workspaceSessionController.isAdmissionEnabled() || ordinaryContinuationBlockReason(session)) return;
     composerIntent.current += 1;
     setRecommendationSeed(null);
-    setContinuationSeed(buildOrdinaryContinuationDraft(session));
+    setProviderRuntime(null);
+    setContinuationSeed({
+      ...buildOrdinaryContinuationDraft(session),
+      checkpointAt: session.handoverCheckpoint?.observedAt,
+    });
     setNewSessionOpen(true);
     requestShellCommand("new-session");
   }, [workspaceSessionController, requestShellCommand]);
@@ -661,13 +673,14 @@ function App() {
 
   useEffect(() => {
     if (!showNewSession) return;
-    let cancelled = false;
     setProviderRuntime(null);
+    if (settingsOpen) return;
+    let cancelled = false;
     void window.orkworks.getBackendUrl().then(getProviders).then(runtime => {
       if (!cancelled) setProviderRuntime(runtime);
     }).catch(() => {});
     return () => { cancelled = true; };
-  }, [showNewSession, shellNavigation.workspaceGeneration]);
+  }, [showNewSession, shellNavigation.workspaceGeneration, continuationSeed, settingsOpen]);
 
   const handleConfirmNewSession = useCallback(async (opts: CreateSessionOptions, attemptId?: number) => {
     if (!draftRecovery.isCurrent(creationScope) || (attemptId !== undefined && !draftRecovery.ownsAttempt(creationScope, attemptId))) return;
@@ -1099,6 +1112,7 @@ function App() {
             key={`${shellNavigation.workspaceGeneration}:${continuationSeed?.predecessorSessionId ?? recommendationSeed?.key ?? "new"}`}
             harnesses={filteredHarnesses} providerRuntime={providerRuntime}
             continuationSeed={continuationSeed}
+            capacitySessions={sessions}
             recommendationSeed={recommendationSeed}
             recovery={buildComposerRecoveryProps(Boolean(continuationSeed || recommendationSeed), draftRecovery, creationScope)}
             onOpenUsage={trigger => void openSettings("tools", trigger)}
@@ -1165,7 +1179,7 @@ function App() {
           documentRevision={harnessDocumentRevision}
           onRefreshHarnesses={refreshHarnesses}
           activeHarnessIds={activeHarnessIds}
-          providerRuntime={providerRuntime}
+          providerRuntime={settingsRuntime}
           onSectionChange={setSettingsSection}
           onClose={() => {
             setSettingsOpen(false);

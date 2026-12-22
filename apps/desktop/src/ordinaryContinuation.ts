@@ -12,6 +12,7 @@ export interface OrdinaryContinuationDraft {
   harnessId: string;
   model: string;
   handoverText: string;
+  checkpointAt?: string;
 }
 
 export interface HandoverValidationResult {
