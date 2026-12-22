@@ -394,8 +394,9 @@ impl Database {
         // Same exclusions as `classify_stage1a_auto_archive`: favorites never expire, a
         // restore restarts the clock, and an unsettled worktree needs its own cleanup.
         // An unreadable restore time or cleanup status compares as NULL, which protects
-        // that row alone. Favorites come from `organization`, because `sessions.favorited`
-        // sits behind up to 1 MiB of metadata in each row. `unixepoch` drops fractions, so round the restore time up.
+        // that row alone. The two favorite flags must agree that
+        // the session is not one; comparing them last keeps that read off protected rows,
+        // because `sessions.favorited` sits behind up to 1 MiB of metadata. `unixepoch` drops fractions, so round the restore time up.
         let mut statement = self.conn.prepare(
             "SELECT s.id,s.created_at FROM sessions s LEFT JOIN organization o ON o.id=s.id
              WHERE s.deleted=0 AND s.state='closed'
@@ -404,6 +405,7 @@ impl Database {
                  AND (o.restored_at IS NULL OR (unixepoch(o.restored_at)+1)*1000000<=?1)
                  AND (o.managed_worktree IS NULL
                    OR json_extract(o.managed_worktree,'$.cleanupStatus')='removed')))
+               AND s.favorited=COALESCE(o.favorited,0)
              ORDER BY s.retention_at,s.id LIMIT ?2",
         )?;
         let rows = statement
@@ -982,6 +984,19 @@ mod tests {
         let rows = db.retention(before, 100).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].0, "e-plain");
+        // Disagreeing favorite flags are corruption, never permission to expire.
+        for favorited in [1, 0] {
+            db.conn
+                .execute(
+                    "UPDATE sessions SET favorited=?1 WHERE id='e-plain'",
+                    [favorited],
+                )
+                .unwrap();
+            assert_eq!(
+                db.retention(before, 100).unwrap().len(),
+                1 - favorited as usize
+            );
+        }
         db.apply_organization_mutation(org_parity::OrganizationMutation {
             id: "e-plain".into(),
             created_at: created.into(),
