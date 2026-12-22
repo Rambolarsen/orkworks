@@ -1099,6 +1099,7 @@ function App() {
             key={`${shellNavigation.workspaceGeneration}:${continuationSeed?.predecessorSessionId ?? recommendationSeed?.key ?? "new"}`}
             harnesses={filteredHarnesses} providerRuntime={providerRuntime}
             continuationSeed={continuationSeed}
+            capacitySessions={sessions}
             recommendationSeed={recommendationSeed}
             recovery={buildComposerRecoveryProps(Boolean(continuationSeed || recommendationSeed), draftRecovery, creationScope)}
             onOpenUsage={trigger => void openSettings("tools", trigger)}

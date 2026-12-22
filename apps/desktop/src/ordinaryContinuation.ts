@@ -12,6 +12,7 @@ export interface OrdinaryContinuationDraft {
   harnessId: string;
   model: string;
   handoverText: string;
+  checkpointAt?: string;
 }
 
 export interface HandoverValidationResult {
@@ -60,7 +61,9 @@ export function ordinaryContinuationBlockReason(session: SessionInfo): string | 
   return null;
 }
 
-export function buildOrdinaryContinuationDraft(session: SessionInfo): OrdinaryContinuationDraft {
+export function buildOrdinaryContinuationDraft(
+  session: SessionInfo & { handoverCheckpoint?: { observedAt?: string } | null },
+): OrdinaryContinuationDraft {
   const lineageId = session.continuationLineage?.lineageId ?? session.id;
   const continuationIndex = (session.continuationLineage?.continuationIndex ?? 0) + 1;
   const lines: string[] = [
@@ -78,6 +81,7 @@ export function buildOrdinaryContinuationDraft(session: SessionInfo): OrdinaryCo
     lineageId,
     predecessorSessionId: session.id,
     predecessorLabel: session.label || session.id,
+    checkpointAt: session.handoverCheckpoint?.observedAt,
     continuationIndex,
     harnessId: session.harnessId ?? session.harness ?? "",
     model: session.modelId ?? session.model ?? "",

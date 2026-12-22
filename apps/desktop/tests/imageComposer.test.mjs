@@ -568,6 +568,34 @@ if (process.versions.electron) {
       await wait('!document.querySelector(".new-session-confirm").disabled');
       assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'), 'keep across recheck');
       assert.equal(await evaluate('document.querySelectorAll(".new-session-image-list li").length'), 1);
+      progress("evaluate: capped continuation");
+      await evaluate(`fixture.submitted.length=0;fixture.capTrial=true;fixture.show()`);
+      const switchButton = 'document.querySelector("[data-capped-continuation] button")';
+      await wait(switchButton + '?.textContent.includes("Switch to Claude Code")');
+      assert.equal(await evaluate('document.querySelector("#nsd-harness").value'), 'codex');
+      await wait('!!document.querySelector("#nsd-effort")');
+      await evaluate('fixture.setPrompt("Reviewed context");fixture.choose("#nsd-effort","high")');
+      await evaluate(switchButton + '.click()');
+      await wait('document.querySelector("#nsd-harness").value==="claude-code"');
+      assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'), 'Reviewed context');
+      assert.equal(await evaluate('fixture.submitted.length'), 0);
+      await evaluate('document.querySelector(".new-session-cancel").click()');
+      await wait('!document.querySelector(".new-session-composer")');
+      assert.equal(await evaluate('fixture.submitted.length'), 0);
+      await evaluate('fixture.show()');
+      await wait(switchButton);
+      await wait('!!document.querySelector("#nsd-effort")');
+      await evaluate('fixture.setPrompt("Reviewed context");fixture.choose("#nsd-effort","high")');
+      await evaluate(switchButton + '.click()');
+      await wait('document.querySelector("#nsd-harness").value==="claude-code" && !document.querySelector(".new-session-confirm").disabled');
+      await evaluate('document.querySelector(".new-session-confirm").click()');
+      await wait('fixture.submitted.length===1');
+      const result = await evaluate('fixture.submitted[0]');
+      assert.equal(result.harnessId, 'claude-code');
+      assert.notEqual(result.model, 'codex-fast');
+      assert.equal(result.reasoningEffort, undefined);
+      assert.equal(result.continuationLineage.predecessorSessionId, 'source');
+      assert.match(result.initialPrompt, /Reviewed context$/);
       assert.deepEqual(await evaluate('fixture.errors'),[]);
     } catch (error) {
       console.error(error);
@@ -653,7 +681,12 @@ if (process.versions.electron) {
         const providerRuntime={appliedRevision:1,providers:[
           {id:'claude-code',effectiveState:'capped',runtime:{resetHint:${JSON.stringify(resetHint)}}},
         ]};
-        function App(){const[visible,setVisible]=useState(true);const[generation,setGeneration]=useState(0);fixture.hide=()=>setVisible(false);fixture.show=()=>{setGeneration(n=>n+1);setVisible(true)};return visible?<Composer key={generation} workspacePath='/tmp/image-workspace' harnesses={[{id:'codex',name:'Codex',launch:{command:'codex',args:[]}},{id:'claude-code',name:'Claude Code',command:'claude',args:[]},{id:'other',name:'Other',defaultModel:'unlisted-default',launch:{command:'other',args:[]}},{id:'generic-shell',name:'Shell',launch:{command:'sh',args:[]}}]} providerRuntime={providerRuntime} onCancel={()=>setVisible(false)} onConfirm={async options=>{if(fixture.fail)throw new Error('fixture creation failed');fixture.submitted.push(options)}}/>:<p>Closed</p>}
+        const continuation={lineageId:'source',predecessorSessionId:'source',predecessorLabel:'Source',
+          continuationIndex:1,harnessId:'codex',model:'codex-fast',handoverText:'Original context'};
+        const session={id:'source',lifecycle:'alive',harnessId:'codex',atUsageLimit:true};
+        function App(){const[visible,setVisible]=useState(true);const[generation,setGeneration]=useState(0);fixture.hide=()=>setVisible(false);fixture.show=()=>{setGeneration(n=>n+1);setVisible(true)};return visible?<Composer key={generation} workspacePath='/tmp/image-workspace' harnesses={[{id:'codex',name:'Codex',launch:{command:'codex',args:[]}},{id:'claude-code',name:'Claude Code',command:'claude',args:[]},{id:'other',name:'Other',defaultModel:'unlisted-default',launch:{command:'other',args:[]}},{id:'generic-shell',name:'Shell',launch:{command:'sh',args:[]}}]} providerRuntime={fixture.capTrial ? null : providerRuntime}
+          continuationSeed={fixture.capTrial ? continuation : null} capacitySessions={fixture.capTrial ? [session] : []}
+          onCancel={()=>setVisible(false)} onConfirm={async options=>{if(fixture.fail)throw new Error('fixture creation failed');fixture.submitted.push(options)}}/>:<p>Closed</p>}
         createRoot(root).render(<App/>);
       `},bundle:true,write:false,outdir:directory,format:'iife',platform:'browser',define:{'process.env.NODE_ENV':'"development"'}});
       // Exercise the shipped CSP: an attachment row alone does not prove its thumbnail loaded.
