@@ -2346,6 +2346,13 @@ entry denies legacy opening before effects, and inspection errors never count as
 absence. The same constructor covers independent assessment access. This is not
 the complete staging/cutover evidence resolver required by #1244.
 
+Workspace open makes one `SessionStorage` choice under the lease and gives it to
+the metadata and organization stores for their lifetime. Production currently
+chooses legacy JSON or refuses. When the choice is SQL, JSON session-record and
+organization methods return a typed refusal without file effects, while events,
+replay, settings and other external files keep working. A refused read never
+means that a session is absent.
+
 The private `sql_writes::opening` candidate opens only an existing SQL store,
 checks its typed epoch/workspace header and original root/lease binding, then
 claims and revokes the recommendation owner before returning it. It rejects

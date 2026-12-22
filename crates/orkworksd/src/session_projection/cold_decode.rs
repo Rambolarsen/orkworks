@@ -49,6 +49,10 @@ pub(super) fn prepare(
         else {
             return PreparedHistory::default();
         };
+        // This scan opens the record directories by descriptor, not by path.
+        if workspace.metadata.session_storage().require_json().is_err() {
+            return PreparedHistory::default();
+        }
         let Some(lease) = workspace.lease.as_ref() else {
             return PreparedHistory::default();
         };

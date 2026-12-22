@@ -179,8 +179,11 @@ impl CapturedEnding {
                     })
                     .ok_or(StoreError::Conflict)?;
                 // External-file-only handle, bound to the captured root and retained
-                // original lease. Its session JSON API is never used here.
-                let files = metadata::MetadataStore::new(&root);
+                // original lease. SQL owns the records, so its JSON API refuses.
+                let files = metadata::MetadataStore::with_storage(
+                    &root,
+                    metadata::session_storage::SessionStorage::ActivatedSql,
+                );
                 let mut outcome = Finalization::default();
                 let grid = files
                     .try_write_terminal_size(&id, size.0, size.1)

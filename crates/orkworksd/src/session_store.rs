@@ -47,7 +47,7 @@ pub(crate) use detail::{
     DetailAvailability, DetailAvailabilityInput, DetailAvailabilityResolver,
     LocalDetailAvailabilityResolver, RecordedFacts, ResourceAvailability,
 };
-pub(crate) use legacy_admission::require_no_cutover_evidence;
+pub(crate) use legacy_admission::{require_no_cutover_evidence, select_session_storage};
 mod worker;
 #[allow(unused_imports)] // Query DTOs are consumed by the later format-2 adapter.
 pub(crate) use queries::{Cursor, HistoryQuery, Page, Summary};

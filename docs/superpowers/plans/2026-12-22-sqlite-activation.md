@@ -99,6 +99,20 @@ Owners: `WorkspaceState`, `session_application.rs` open path, `metadata.rs`,
 
 This makes a writer missed in step 3 a visible error instead of silent split data.
 
+Implementation notes:
+
+- The selection lives in the metadata store the workspace already owns, so there
+  is no second copy to disagree with. Step 2 adds the SQL owner beside it.
+- Record directories are reachable only through the check. A source test lists
+  the reviewed files that name one directly.
+- `MetadataStore::read_session` and `SessionReader::read` still return `Option`:
+  a refusal is logged and yields no record. Callers that act on absence (orphan
+  scrub, retention, image recovery, deletion, clearing live attention) get the
+  typed error or preserve state. The final Peon scan still finalizes a session
+  whose record it could not read, because holding back would leave an exited
+  session shown as running. Steps 3 and 4 must check what every remaining
+  `Option` caller does without a record, and move them all before step 8.
+
 ### 2. Open an activated workspace
 
 Owners: open path, `SessionStore::open_activated_workspace`, `SessionWrites`,

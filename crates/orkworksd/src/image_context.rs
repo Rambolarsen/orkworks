@@ -2197,13 +2197,13 @@ mod tests {
         .unwrap();
         assert!(crate::runtime::retention::delete_session_evidence(ws, &id, |_| Ok(())).is_err());
         assert!(
-            ws.metadata.session_file_exists(&id),
+            ws.metadata.session_file_exists(&id).unwrap(),
             "Cleanup contention must preserve the owning metadata"
         );
         assert!(image.exists());
         drop(publishing);
         crate::runtime::retention::delete_session_evidence(ws, &id, |_| Ok(())).unwrap();
-        assert!(!ws.metadata.session_file_exists(&id));
+        assert!(!ws.metadata.session_file_exists(&id).unwrap());
         assert!(!image.exists());
     }
     #[tokio::test]
@@ -2240,12 +2240,12 @@ mod tests {
         std::fs::create_dir(&obstruction).unwrap();
         assert!(crate::runtime::retention::delete_session_evidence(ws, &id, |_| Ok(())).is_err());
         assert!(
-            ws.metadata.session_file_exists(&id),
+            ws.metadata.session_file_exists(&id).unwrap(),
             "I/O failure must preserve durable cleanup ownership"
         );
         std::fs::remove_dir(obstruction).unwrap();
         crate::runtime::retention::delete_session_evidence(ws, &id, |_| Ok(())).unwrap();
-        assert!(!ws.metadata.session_file_exists(&id));
+        assert!(!ws.metadata.session_file_exists(&id).unwrap());
         assert!(!directory.exists());
     }
     #[cfg(all(windows, target_arch = "x86_64"))]

@@ -127,7 +127,7 @@ impl MetadataStore {
         &self,
         id: &str,
     ) -> io::Result<Option<RevisionedSession>> {
-        read_revisioned_session_at(&self.sessions_dir().join(format!("{id}.json")), id)
+        read_revisioned_session_at(&self.session_record_path(id)?, id)
     }
 
     pub(crate) fn try_read_revisioned_session_with_prepared(
@@ -135,11 +135,7 @@ impl MetadataStore {
         id: &str,
         prepared: PreparedSessionRecord,
     ) -> io::Result<Option<RevisionedSession>> {
-        read_revisioned_session_using(
-            &self.sessions_dir().join(format!("{id}.json")),
-            id,
-            Some(prepared),
-        )
+        read_revisioned_session_using(&self.session_record_path(id)?, id, Some(prepared))
     }
 
     /// Attempt publication without parking behind another writer under the workspace lock.
@@ -464,7 +460,7 @@ impl MetadataStore {
         record.revision = next_revision;
         let json = serde_json::to_string_pretty(record)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let path = self.sessions_dir().join(format!("{id}.json"));
+        let path = self.session_record_path(id)?;
         let staged = super::atomic_write::stage(&path, json.as_bytes())?;
         before_replace(&record.metadata)?;
         super::atomic_write::publish(staged, &path, || {

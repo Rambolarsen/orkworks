@@ -21,6 +21,7 @@ mod branch_documents_application;
 pub(crate) mod session_actions;
 
 use crate::metadata::lifecycle_mutations::{TerminalStatus, TransitionStatus};
+use crate::metadata::session_storage::SessionStorage;
 use crate::metadata::session_transactions::{SessionTransactionError, WriteScope};
 use crate::plan_handoff::{
     normalize_reported_plan_path, resolve_openable_plan_reference, resolve_printed_plan_path,
@@ -106,6 +107,11 @@ fn workspace_memory_error(error: std::io::Error) -> SessionError {
         tracing::warn!(%error, "workspace memory operation failed");
         SessionError::Internal("workspace memory operation failed")
     }
+}
+
+fn session_records_unavailable(error: std::io::Error) -> SessionError {
+    tracing::error!(%error, "JSON session records are unavailable");
+    SessionError::Internal("session records are unavailable")
 }
 
 static PENDING_RECOMMENDATION_DELIVERIES: OnceLock<Mutex<HashSet<(PathBuf, String)>>> =
@@ -1931,11 +1937,15 @@ impl SessionApplication {
         } else {
             None
         };
-        if workspace.metadata.read_session(session_id).is_none() {
-            return PeonObservationRecordResult {
-                accepted_observation: false,
-                output_range_completed: true,
-            };
+        match workspace.metadata.session_reader().try_read(session_id) {
+            Ok(Some(_)) => {}
+            // A deleted session's output is done; a refused read keeps it.
+            missing => {
+                return PeonObservationRecordResult {
+                    accepted_observation: false,
+                    output_range_completed: missing.is_ok(),
+                };
+            }
         }
 
         let mut accepted_observation = false;
@@ -2290,11 +2300,9 @@ impl SessionApplication {
     pub(crate) fn persist_output_recency(&self, target: OutputRecencyTarget, timestamp: String) {
         use metadata::session_transactions::{SessionTransactionError, StagedOutputRecency};
 
-        let path = target
-            .reader
-            .root()
-            .join("sessions")
-            .join(format!("{}.json", target.id));
+        let Ok(path) = target.reader.record_path(&target.id) else {
+            return;
+        };
         // One fresh attempt after a same-store record conflict. The candidate never
         // reserves the workspace or input fence while its bytes are being synced.
         for _ in 0..2 {
@@ -2862,24 +2870,27 @@ impl SessionApplication {
 
     fn mark_prompt_identity_reset_pending(&self, id: &str, schedule_retry: bool) {
         crate::runtime::prompt_authority::registry().deactivate_for_reset(id);
-        let preserve_user_tuple = self
+        let user_owned = self
             .state
             .workspace
             .lock()
             .unwrap()
             .as_ref()
-            .and_then(|workspace| workspace.metadata.read_session(id))
-            .is_some_and(|metadata| metadata.attention_source() == "user");
+            .map_or(Ok(false), |workspace| {
+                workspace.metadata.attention_is_user_owned(id)
+            });
         if let Some(handle) = self
             .state
             .sessions
             .lock()
             .unwrap()
             .get_mut(id)
-            .filter(|_| !preserve_user_tuple)
+            .filter(|_| !matches!(user_owned, Ok(true)))
         {
             handle.runtime.prompt_tuple_clear_pending = true;
-            crate::runtime::observed_status::clear_live_attention_tuple(handle, None);
+            if user_owned.is_ok() {
+                crate::runtime::observed_status::clear_live_attention_tuple(handle, None);
+            }
         }
         if schedule_retry {
             self.schedule_prompt_identity_reset_retry(id);
@@ -3162,13 +3173,15 @@ impl SessionApplication {
     ) -> bool {
         let authority = crate::runtime::prompt_authority::registry();
         let active = authority.is_active(session_id);
-        let preserve_user_tuple = workspace
-            .metadata
-            .read_session(session_id)
-            .is_some_and(|metadata| metadata.attention_source() == "user");
+        let user_owned = workspace.metadata.attention_is_user_owned(session_id);
         authority.revoke(session_id, generation);
-        if !active || preserve_user_tuple {
+        if !active || matches!(user_owned, Ok(true)) {
             return false;
+        }
+        if user_owned.is_err() {
+            // Report and retry, but keep a live tuple the user may own.
+            handle.runtime.prompt_tuple_clear_pending = true;
+            return true;
         }
         let clear_result = workspace.metadata.clear_prompt_authority_tuple(session_id);
         let persistence_failed = !matches!(
@@ -3609,13 +3622,14 @@ impl SessionApplication {
         let workspace_lease = self.acquire_workspace_lease(&identity, &path, &global_dir)?;
         // Before the first write: later store preflights would refuse some of
         // this evidence, but only after directories and migration had run.
-        crate::session_store::require_no_cutover_evidence(&global_dir).map_err(|error| {
+        let storage = crate::session_store::select_session_storage(&global_dir).map_err(|error| {
             tracing::error!(path = %global_dir.display(), %error, "workspace storage cannot be opened as format-1 JSON");
             SessionError::Internal(
                 "workspace storage requires a compatible OrkWorks version or recovery",
             )
         })?;
-        let store = self.prepare_workspace_metadata_store(&path, &global_dir, &workspace_lease);
+        let store =
+            self.prepare_workspace_metadata_store(&path, &global_dir, storage, &workspace_lease);
         let normalized = self.normalize_workspace_harnesses(
             &path,
             &global_dir,
@@ -3747,9 +3761,13 @@ impl SessionApplication {
         &self,
         path: &Path,
         global_dir: &Path,
+        storage: SessionStorage,
         workspace_lease: &Arc<WorkspaceLease>,
     ) -> metadata::MetadataStore {
         for dir in &["sessions", "events", "capacity", "skills"] {
+            if *dir == "sessions" && storage.require_json().is_err() {
+                continue;
+            }
             if let Err(error) = std::fs::create_dir_all(global_dir.join(dir)) {
                 tracing::warn!(path = %global_dir.display(), dir, %error, "failed to create metadata dir");
             }
@@ -3764,13 +3782,14 @@ impl SessionApplication {
             .filter(|ws| {
                 ws.path == path
                     && ws.metadata.root_path() == global_dir
+                    && ws.metadata.session_storage() == storage
                     && ws
                         .lease
                         .as_ref()
                         .is_some_and(|lease| Arc::ptr_eq(lease, workspace_lease))
             })
             .map(|ws| ws.metadata.reopen_with_shared_workspace_memory())
-            .unwrap_or_else(|| metadata::MetadataStore::new(global_dir))
+            .unwrap_or_else(|| metadata::MetadataStore::with_storage(global_dir, storage))
     }
 
     fn normalize_workspace_harnesses(
@@ -3785,7 +3804,10 @@ impl SessionApplication {
         let memory_edit = store
             .edit_workspace_memory()
             .map_err(workspace_memory_error)?;
-        migration::migrate_if_needed(path, global_dir);
+        // The legacy import copies JSON session records into this workspace.
+        if store.session_storage().require_json().is_ok() {
+            migration::migrate_if_needed(path, global_dir);
+        }
         let harness_snapshot = self.state.harness_store.snapshot().map_err(|error| {
             tracing::error!(
                 ?error,
@@ -3864,6 +3886,7 @@ impl SessionApplication {
             )?;
         let retained_session_ids = store
             .read_all_sessions()
+            .map_err(session_records_unavailable)?
             .into_iter()
             .map(|session| session.id)
             .collect::<std::collections::HashSet<_>>();
@@ -3894,7 +3917,11 @@ impl SessionApplication {
                 handle.info.has_live_runtime().then(|| id.clone())
             })
             .collect();
-        for session in workspace.metadata.read_all_sessions() {
+        for session in workspace
+            .metadata
+            .read_all_sessions()
+            .map_err(session_records_unavailable)?
+        {
             if matches!(session.status.as_str(), "running" | "creating")
                 && !live_ids.contains(&session.id)
             {
@@ -5421,7 +5448,11 @@ impl SessionApplication {
                 .state(id, &record.metadata.created_at, true, false)
                 .map_err(|_| SessionError::ConflictWithMessage("Session state unavailable"))?;
         }
-        if !workspace.metadata.session_file_exists(id) {
+        if !workspace
+            .metadata
+            .session_file_exists(id)
+            .map_err(session_records_unavailable)?
+        {
             return Err(SessionError::NotFound);
         }
         if let Err(error) =
@@ -9242,6 +9273,7 @@ mod tests {
             .unwrap()
             .metadata
             .read_all_sessions()
+            .unwrap()
             .is_empty());
         assert!(state.peon.label_hint.read().unwrap().is_empty());
         assert!(state.peon.label_pending.read().unwrap().is_empty());
@@ -9336,6 +9368,7 @@ mod tests {
             .unwrap()
             .metadata
             .read_all_sessions()
+            .unwrap()
             .is_empty());
         assert!(state.peon.label_hint.read().unwrap().is_empty());
     }
@@ -9670,6 +9703,28 @@ mod tests {
         assert_eq!(
             observations[0].problem_area.as_deref(),
             Some("command retry")
+        );
+
+        {
+            let mut guard = state.workspace.lock().unwrap();
+            let ws = guard.as_mut().unwrap();
+            ws.metadata = metadata::MetadataStore::with_storage(
+                &ws.metadata.root_path(),
+                SessionStorage::ActivatedSql,
+            );
+        }
+        let refused = SessionApplication::new(state.clone())
+            .record_peon_workflow_observations_for_test(
+                id,
+                Some(root.path()),
+                &range,
+                &captured_output,
+                &candidates,
+            );
+        assert!(!refused.accepted_observation);
+        assert!(
+            !refused.output_range_completed,
+            "a refused record must not discard the captured output"
         );
     }
 
@@ -11821,7 +11876,7 @@ mod tests {
 
         // Reopening reuses the retained lease and leaves the recovered records alone.
         let session_snapshot = || {
-            let mut sessions = store.read_all_sessions();
+            let mut sessions = store.read_all_sessions().unwrap();
             sessions.sort_by(|a, b| a.id.cmp(&b.id));
             serde_json::to_value(sessions).unwrap()
         };
@@ -16614,7 +16669,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
 
         let ws = state.workspace.lock().unwrap();
         let store = &ws.as_ref().unwrap().metadata;
-        assert!(!store.session_file_exists(id));
+        assert!(!store.session_file_exists(id).unwrap());
         assert!(store.read_events(id).is_empty());
         assert_eq!(
             store
@@ -22424,6 +22479,49 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
         assert_eq!(saved.attention.as_deref(), Some("needs_you"));
         assert_eq!(saved.detected_question.as_deref(), Some("New question?"));
         assert!(!authority.reset_commit_pending(id));
+        authority.remove(id);
+    }
+
+    #[test]
+    fn refused_records_keep_live_attention_and_report_the_failed_revocation() {
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(root.path());
+        let id = "prompt-revoke-refused";
+        let mut handle = attention_test_handle(id, root.path());
+        handle.info.harness = Some("claude-code".into());
+        handle.info.harness_id = Some("claude-code".into());
+        handle.info.observed_status = Some("needs_you".into());
+        state.sessions.lock().unwrap().insert(id.into(), handle);
+        {
+            let mut guard = state.workspace.lock().unwrap();
+            let ws = guard.as_mut().unwrap();
+            ws.metadata = metadata::MetadataStore::with_storage(
+                &ws.metadata.root_path(),
+                SessionStorage::ActivatedSql,
+            );
+        }
+        let authority = crate::runtime::prompt_authority::registry();
+        authority.issue_with_native_id(id, "claude-code", "refused-generation", Some("native"));
+        assert!(authority.activate(id, "claude-code", "refused-generation", "native"));
+        let application = SessionApplication::new(state.clone());
+        let assert_kept = || {
+            let mut sessions = state.sessions.lock().unwrap();
+            let handle = sessions.get_mut(id).unwrap();
+            assert_eq!(handle.info.observed_status.as_deref(), Some("needs_you"));
+            assert!(std::mem::take(
+                &mut handle.runtime.prompt_tuple_clear_pending
+            ));
+        };
+
+        application.mark_prompt_identity_reset_pending(id, false);
+        assert_kept();
+
+        assert!(authority.activate(id, "claude-code", "refused-generation", "native"));
+        assert!(application
+            .revoke_prompt_authority_for_harness("claude-code")
+            .is_err());
+        assert!(!authority.is_active(id));
+        assert_kept();
         authority.remove(id);
     }
 

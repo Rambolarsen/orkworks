@@ -1,5 +1,6 @@
 //! Sidecar-owned session organization, independent of producer metadata snapshots.
 use crate::durable_file::{replace as publish_staged_file, sync_directory};
+use crate::metadata::session_storage::{JsonRecordDir, SessionStorage};
 use crate::session_projection::SessionFileStamp;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -235,7 +236,7 @@ impl DeferredActionToken {
 }
 
 pub(crate) struct OrganizationStore {
-    root: PathBuf,
+    records: JsonRecordDir,
     pub(crate) instance_id: String,
     pending: Mutex<HashSet<String>>,
     cache: Mutex<OrganizationCache>,
@@ -553,16 +554,24 @@ impl OrganizationStore {
     pub(crate) fn reset_projection_cache_for_test(&self) {
         *self.cache.lock().unwrap() = Default::default();
     }
+    #[cfg(test)]
     pub(crate) fn new(root: &Path) -> Self {
+        Self::with_storage(root, SessionStorage::LegacyJson)
+    }
+    pub(crate) fn with_storage(root: &Path, storage: SessionStorage) -> Self {
         Self {
-            root: root.join("session-state"),
+            records: JsonRecordDir::organization(root, storage),
             instance_id: uuid::Uuid::new_v4().to_string(),
             pending: Mutex::new(HashSet::new()),
             cache: Mutex::new(OrganizationCache::default()),
         }
     }
     pub(crate) fn snapshot_directory(&self) -> OrganizationDirectorySnapshot {
-        match fs::read_dir(&self.root) {
+        let Ok(directory) = self.records.path() else {
+            // Unknown, not empty: per-record reads then report the refusal.
+            return OrganizationDirectorySnapshot { existing: None };
+        };
+        match fs::read_dir(directory) {
             Ok(entries) => {
                 let mut existing = HashSet::new();
                 for entry in entries {
@@ -608,7 +617,7 @@ impl OrganizationStore {
                 "Invalid session identity",
             ));
         }
-        Ok(self.root.join(format!("{id}.json")))
+        Ok(self.records.path()?.join(format!("{id}.json")))
     }
     pub(crate) fn read(
         &self,
@@ -634,16 +643,11 @@ impl OrganizationStore {
         preparation: Option<&mut PreparedOrganization>,
         now: SystemTime,
     ) -> io::Result<Option<OrganizationRecord>> {
-        if !is_valid_session_id(id) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Invalid session identity",
-            ));
-        }
-        if snapshot_omits_id(snapshot, id) {
+        self.records.path()?;
+        if snapshot_omits_id(snapshot, id) && is_valid_session_id(id) {
             return Ok(None);
         }
-        let path = self.root.join(format!("{id}.json"));
+        let path = self.path(id)?;
         let before = fs::symlink_metadata(&path);
         match &before {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -999,7 +1003,7 @@ impl OrganizationStore {
             return Err(io::Error::other("Session identity exceeds limit"));
         }
         let target = self.path(id)?;
-        let result = publish_record(&self.root, &target, &bytes, sync_directory);
+        let result = publish_record(self.records.path()?, &target, &bytes, sync_directory);
         self.cache.lock().unwrap().invalidate(id);
         result
     }
@@ -1206,7 +1210,7 @@ impl OrganizationStore {
         preparation: Option<&mut PreparedOrganization>,
         now: SystemTime,
     ) -> (OrganizationProjection, Option<DeferredActionToken>) {
-        if !is_valid_session_id(id) {
+        if !is_valid_session_id(id) || self.records.path().is_err() {
             return (unavailable_organization_projection(), None);
         }
         if snapshot_omits_id(snapshot, id) {
@@ -1224,7 +1228,9 @@ impl OrganizationStore {
                 cached_token,
             );
         }
-        let path = self.root.join(format!("{id}.json"));
+        let Ok(path) = self.path(id) else {
+            return (unavailable_organization_projection(), None);
+        };
         let before = fs::symlink_metadata(&path);
         match &before {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -1594,7 +1600,7 @@ mod tests {
     fn malformed_and_oversized_records_disable_mutation_without_overwriting() {
         let dir = tempfile::tempdir().unwrap();
         let store = OrganizationStore::new(dir.path());
-        fs::create_dir_all(&store.root).unwrap();
+        fs::create_dir_all(store.records.path().unwrap()).unwrap();
         for bytes in [b"bad".to_vec(), vec![b' '; 4097]] {
             fs::write(store.path("old").unwrap(), &bytes).unwrap();
             let projected = store.project("old", "created", true, false, "none");
@@ -1680,7 +1686,7 @@ mod tests {
     ) {
         let dir = tempfile::tempdir().unwrap();
         let store = OrganizationStore::new(dir.path());
-        fs::create_dir_all(&store.root).unwrap();
+        fs::create_dir_all(store.records.path().unwrap()).unwrap();
         fs::write(
             store.path("v1-archived").unwrap(),
             r#"{"version":1,"sessionId":"v1-archived","createdAt":"2025-01-01T00:00:00Z","state":"archived","revision":2,"changedAt":"2025-02-03T04:05:06Z"}"#,
@@ -1867,7 +1873,7 @@ mod tests {
     fn v2_round_trips_managed_worktree_and_fails_closed_on_unknown_version() {
         let dir = tempfile::tempdir().unwrap();
         let store = OrganizationStore::new(dir.path());
-        fs::create_dir_all(&store.root).unwrap();
+        fs::create_dir_all(store.records.path().unwrap()).unwrap();
         let wt_json = serde_json::json!({
             "version": 2,
             "sessionId": "wt1",
@@ -2033,7 +2039,7 @@ mod tests {
         // Directory snapshots skip missing files with zero opens, ignore non-ASCII
         // stray filenames without panicking, and deleting a cached file on disk is
         // observed immediately.
-        fs::write(store.root.join("a日本語"), b"stray").unwrap();
+        fs::write(store.records.path().unwrap().join("a日本語"), b"stray").unwrap();
         let snapshot = store.snapshot_directory();
         ORG_FILE_OPENS.with(|count| count.set(0));
         for missing in 0..5 {

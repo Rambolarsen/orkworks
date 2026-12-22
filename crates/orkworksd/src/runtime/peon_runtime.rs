@@ -2207,9 +2207,12 @@ mod tests {
                     }
                     let workspace = state.workspace.lock().unwrap();
                     let ws = workspace.as_ref().unwrap();
-                    assert!(ws.metadata.session_file_exists("keep"));
+                    assert!(ws.metadata.session_file_exists("keep").unwrap());
                     assert!(state.peon.diagnostics.read().unwrap().contains_key("keep"));
-                    assert_eq!(ws.metadata.session_file_exists("scheduled"), failure == 1);
+                    assert_eq!(
+                        ws.metadata.session_file_exists("scheduled").unwrap(),
+                        failure == 1
+                    );
                     if failure == 1 {
                         assert_eq!(
                             state.peon.input_buf.read().unwrap()["scheduled"],
@@ -2498,8 +2501,8 @@ mod tests {
                 crate::runtime::retention::retention_cleanup_once(&state, now).await;
                 let workspace = state.workspace.lock().unwrap();
                 let ws = workspace.as_ref().unwrap();
-                assert!(!ws.metadata.session_file_exists(id));
-                assert!(ws.metadata.session_file_exists(keep));
+                assert!(!ws.metadata.session_file_exists(id).unwrap());
+                assert!(ws.metadata.session_file_exists(keep).unwrap());
                 assert!(
                     !state.peon.diagnostics.read().unwrap().contains_key(id),
                     "deleted session retained its diagnostic: recommendation failure={fail_recommendation_cleanup}"

@@ -1,8 +1,10 @@
 //! Owned exact-session reads share the legacy decoder. Normal reads take no
 //! mutation lock; corrupt-file quarantine uses the existing transaction lane.
 //! Async consumers admit bounded work before spawning it.
+use super::session_storage::{JsonRecordDir, SessionStorage};
 use super::{MetadataStore, SessionMetadata};
 use std::collections::HashMap;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -10,13 +12,19 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 #[derive(Debug)]
 pub(crate) struct SessionReader {
     root: PathBuf,
+    records: JsonRecordDir,
     admission: Arc<Semaphore>,
     write_locks: SessionWriteLocks,
 }
 impl SessionReader {
-    pub(super) fn new(root: &Path, write_locks: SessionWriteLocks) -> Arc<Self> {
+    pub(super) fn new(
+        root: &Path,
+        storage: SessionStorage,
+        write_locks: SessionWriteLocks,
+    ) -> Arc<Self> {
         Arc::new(Self {
             root: root.to_owned(),
+            records: JsonRecordDir::sessions(root, storage),
             admission: Arc::new(Semaphore::new(8)),
             write_locks,
         })
@@ -24,11 +32,33 @@ impl SessionReader {
     pub(crate) fn try_admit(&self) -> Option<OwnedSemaphorePermit> {
         self.admission.clone().try_acquire_owned().ok()
     }
-    pub(crate) fn read(&self, id: &str) -> Option<SessionMetadata> {
-        let path = self.root.join("sessions").join(format!("{id}.json"));
+    pub(super) fn storage(&self) -> SessionStorage {
+        self.records.storage()
+    }
+    pub(crate) fn records_dir(&self) -> io::Result<&Path> {
+        self.records.path()
+    }
+    #[cfg(test)]
+    pub(super) fn records_dir_for_test(&self) -> &Path {
+        self.records.path_for_test()
+    }
+    pub(crate) fn record_path(&self, id: &str) -> io::Result<PathBuf> {
+        Ok(self.records_dir()?.join(format!("{id}.json")))
+    }
+    /// `Ok(None)` is an absent or undecodable record; a refusal is an error.
+    pub(crate) fn try_read(&self, id: &str) -> io::Result<Option<SessionMetadata>> {
+        let path = self.record_path(id)?;
         #[cfg(test)]
         testing::before_read(&path);
-        self.read_path(&path)
+        Ok(self.read_path(&path))
+    }
+    /// For callers that act only on a record they find. A refusal is logged and
+    /// yields no record, so do not use this to conclude a session was deleted.
+    pub(crate) fn read(&self, id: &str) -> Option<SessionMetadata> {
+        self.try_read(id).unwrap_or_else(|error| {
+            tracing::error!(session_id = id, %error, "session record read refused");
+            None
+        })
     }
     pub(super) fn read_path(&self, path: &Path) -> Option<SessionMetadata> {
         MetadataStore::load_session_file(path, |data, error| {

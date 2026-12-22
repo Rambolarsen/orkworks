@@ -164,6 +164,12 @@ pub(crate) fn delete_session_evidence(
     session_id: &str,
     mut delete_recommendations: impl FnMut(&str) -> Result<(), String>,
 ) -> Result<(), SessionDeletionError> {
+    // Evidence is removed before the record, so refuse before the first effect.
+    workspace
+        .metadata
+        .session_storage()
+        .require_json()
+        .map_err(|error| error.to_string())?;
     #[cfg(all(windows, target_arch = "x86_64"))]
     let namespace = crate::workspace_runtime::CleanupNamespace::acquire(
         &workspace.metadata.root_path(),
@@ -559,7 +565,13 @@ fn scan_stage1_candidates(
             archive_threshold: chrono::Duration::days(i64::from(config.auto_archive_after_days)),
             lead_time: auto_archive_warning_lead_time(config.auto_archive_after_days),
         };
-        let all_sessions = ws.metadata.read_all_sessions();
+        let all_sessions = match ws.metadata.read_all_sessions() {
+            Ok(sessions) => sessions,
+            Err(error) => {
+                tracing::warn!(%error, "Retention scan deferred");
+                return None;
+            }
+        };
         let mut sessions = state.sessions.lock().unwrap();
 
         // Stage 1A: Closed -> Archived using max(last_activity, restoredAt).
@@ -757,7 +769,13 @@ fn delete_expired_archived_sessions(
                 }
             };
         }
-        let all_sessions = ws.metadata.read_all_sessions();
+        let all_sessions = match ws.metadata.read_all_sessions() {
+            Ok(sessions) => sessions,
+            Err(error) => {
+                tracing::warn!(%error, "Retention scan deferred");
+                return None;
+            }
+        };
         let mut sessions = state.sessions.lock().unwrap();
         for meta in &all_sessions {
             if let Some(deleted_id) = delete_expired_archived_session(
@@ -1362,7 +1380,7 @@ mod tests {
                 .0,
             crate::session_archive::SessionState::Closed
         );
-        assert!(ws.metadata.session_file_exists("old-archived"));
+        assert!(ws.metadata.session_file_exists("old-archived").unwrap());
     }
 
     #[tokio::test]
@@ -1426,7 +1444,7 @@ mod tests {
             stale.archived_at.as_deref(),
             Some("2026-11-28T00:00:00+00:00")
         );
-        assert!(ws.metadata.session_file_exists("stale-closed"));
+        assert!(ws.metadata.session_file_exists("stale-closed").unwrap());
 
         assert_eq!(
             ws.metadata
@@ -1894,7 +1912,8 @@ mod tests {
             .as_ref()
             .unwrap()
             .metadata
-            .session_file_exists("archived-saved-by-update"));
+            .session_file_exists("archived-saved-by-update")
+            .unwrap());
 
         // While Stage 1B awaits the active session's close, user disables Stage 2 deletion
         // via POST /settings/retention (deleteArchivedAfterDays = 0).
@@ -1948,7 +1967,9 @@ mod tests {
             crate::session_archive::SessionState::Archived
         );
         assert!(
-            ws.metadata.session_file_exists("archived-saved-by-update"),
+            ws.metadata
+                .session_file_exists("archived-saved-by-update")
+                .unwrap(),
             "Stage 2 must honor deleteArchivedAfterDays=0 pushed during Stage 1B close await"
         );
     }
@@ -2100,8 +2121,11 @@ mod tests {
 
         let ws_guard = state.workspace.lock().unwrap();
         let ws = ws_guard.as_ref().unwrap();
-        assert!(!ws.metadata.session_file_exists("expired-archived"));
-        assert!(!ws.metadata.session_file_exists("removed-worktree-archived"));
+        assert!(!ws.metadata.session_file_exists("expired-archived").unwrap());
+        assert!(!ws
+            .metadata
+            .session_file_exists("removed-worktree-archived")
+            .unwrap());
         for survivor in [
             "recent-archived",
             "favorited-archived",
@@ -2114,7 +2138,7 @@ mod tests {
             "unfavorited-fresh-grace",
         ] {
             assert!(
-                ws.metadata.session_file_exists(survivor),
+                ws.metadata.session_file_exists(survivor).unwrap(),
                 "{survivor} must survive Stage 2 deletion"
             );
         }
@@ -2203,14 +2227,14 @@ mod tests {
         let workspace = state.workspace.lock().unwrap();
         let ws = workspace.as_ref().unwrap();
         assert!(
-            ws.metadata.session_file_exists("protected"),
+            ws.metadata.session_file_exists("protected").unwrap(),
             "{protection:?} must survive Stage 2 deletion",
         );
         assert!(
-            !ws.metadata.session_file_exists("eligible"),
+            !ws.metadata.session_file_exists("eligible").unwrap(),
             "Stage 2 must still delete the eligible archived session",
         );
-        assert!(ws.metadata.session_file_exists("newest"));
+        assert!(ws.metadata.session_file_exists("newest").unwrap());
     }
 
     #[tokio::test]
@@ -2536,7 +2560,7 @@ mod tests {
                         "2024-01-01T00:00:00Z",
                     )
                     .unwrap();
-                assert!(store.session_file_exists(id));
+                assert!(store.session_file_exists(id).unwrap());
             }
         }
         apply_test_retention(&state, 0, false, 1).await;
@@ -2549,8 +2573,8 @@ mod tests {
         {
             let workspace = state.workspace.lock().unwrap();
             let store = &workspace.as_ref().unwrap().metadata;
-            assert!(store.session_file_exists(&forgotten));
-            assert!(store.session_file_exists(&expired));
+            assert!(store.session_file_exists(&forgotten).unwrap());
+            assert!(store.session_file_exists(&expired).unwrap());
         }
         fs::remove_dir(image_store).unwrap();
 
@@ -2559,8 +2583,8 @@ mod tests {
 
         let workspace = state.workspace.lock().unwrap();
         let store = &workspace.as_ref().unwrap().metadata;
-        let forgotten_removed = !store.session_file_exists(&forgotten);
-        let expired_removed = !store.session_file_exists(&expired);
+        let forgotten_removed = !store.session_file_exists(&forgotten).unwrap();
+        let expired_removed = !store.session_file_exists(&expired).unwrap();
         assert!(
             forget.is_ok() && forgotten_removed && expired_removed,
             "Forget returned {forget:?}, Forget removed its record: {forgotten_removed}, age retention removed its record: {expired_removed}"
@@ -2669,7 +2693,7 @@ mod tests {
         let result = delete_session_evidence(workspace, &id, |_| Ok(()));
         let error = result.expect_err("redirected cleanup was accepted");
         assert!(!error.record_removed);
-        assert!(replacement_store.session_file_exists(&id));
+        assert!(replacement_store.session_file_exists(&id).unwrap());
         assert_eq!(fs::read(terminal).unwrap(), b"replacement terminal");
         drop(workspace_guard);
 
@@ -2715,7 +2739,7 @@ mod tests {
 
         delete_session_evidence(ws, "session-a", |_| Ok(())).unwrap();
 
-        assert!(!ws.metadata.session_file_exists("session-a"));
+        assert!(!ws.metadata.session_file_exists("session-a").unwrap());
         assert!(ws.metadata.read_session("session-b").is_some());
         assert!(ws.metadata.read_terminal_output("session-a", 10).is_empty());
         assert_eq!(
@@ -2764,7 +2788,7 @@ mod tests {
         // The metadata deletion completed before the failing final cleanup;
         // the recommendation remains available for orphan cleanup/retry, and
         // the session is no longer intact.
-        assert!(!ws.metadata.session_file_exists("session-a"));
+        assert!(!ws.metadata.session_file_exists("session-a").unwrap());
         assert_eq!(
             ws.workflow_observations
                 .workspace_observations()
@@ -2798,7 +2822,7 @@ mod tests {
         let result = delete_session_evidence(ws, "session-a", |_| Ok(()));
 
         assert!(result.is_err());
-        assert!(ws.metadata.session_file_exists("session-a"));
+        assert!(ws.metadata.session_file_exists("session-a").unwrap());
     }
 
     #[tokio::test]

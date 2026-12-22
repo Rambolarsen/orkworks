@@ -140,10 +140,10 @@ impl SessionDirectoryState {
         store: &metadata::MetadataStore,
         prepared: Option<&mut cold_decode::PreparedHistory>,
     ) -> io::Result<Vec<Arc<metadata::SessionMetadata>>> {
-        let directory = store.sessions_dir();
-        self.observe(&directory)?;
+        let directory = store.session_records_dir()?;
+        self.observe(directory)?;
         let sessions = read_remembered_sessions(store, &mut self.cached_sessions, prepared)?;
-        self.observe(&directory)?;
+        self.observe(directory)?;
         Ok(sessions)
     }
 
@@ -310,6 +310,7 @@ pub(crate) struct SessionProjection {
 #[derive(Clone)]
 struct WorkspaceSnapshot {
     metadata_root: PathBuf,
+    storage: metadata::session_storage::SessionStorage,
     workspace_path: PathBuf,
 }
 
@@ -406,9 +407,8 @@ impl LocationInputs {
         let info = live.get(id).map(|h| h.info.clone()).or_else(|| {
             // Final admission must never follow a link or wait on a FIFO.
             // Use the existing bounded regular-file reader, not fs::read.
-            crate::git_changes_fs::metadata_file(
-                &workspace.metadata.sessions_dir().join(format!("{id}.json")),
-            )
+            let path = workspace.metadata.session_reader().record_path(id).ok()?;
+            crate::git_changes_fs::metadata_file(&path)
             .ok()
             .flatten()
             .and_then(|bytes| {
@@ -576,10 +576,9 @@ impl LocationInputs {
         if !Self::is_valid_session_id(id) {
             return None;
         }
-        let (sessions_dir, reader) = {
+        let reader = {
             let ws = state.workspace.lock().unwrap();
-            let ws = ws.as_ref()?;
-            (ws.metadata.sessions_dir(), ws.metadata.session_reader())
+            ws.as_ref()?.metadata.session_reader()
         };
         let (cwd, binding, runtime) = {
             let live = state.sessions.lock().unwrap();
@@ -595,7 +594,7 @@ impl LocationInputs {
                     .session_directory_state
                     .lock()
                     .unwrap()
-                    .cached_location(&sessions_dir, id, std::time::SystemTime::now());
+                    .cached_location(reader.records_dir().ok()?, id, std::time::SystemTime::now());
                 let (cwd, binding) = match cached {
                     Some(pair) => pair,
                     None => {
@@ -627,18 +626,21 @@ impl LocationInputs {
         if expected.is_empty() {
             return true;
         }
-        let Some((sessions_dir, reader)) = ({
+        let Some(reader) = ({
             let ws = state.workspace.lock().unwrap();
-            ws.as_ref()
-                .map(|ws| (ws.metadata.sessions_dir(), ws.metadata.session_reader()))
+            ws.as_ref().map(|ws| ws.metadata.session_reader())
         }) else {
             return expected.values().all(Option::is_none);
+        };
+        // Remembered locations cannot be confirmed from refused records.
+        let Ok(sessions_dir) = reader.records_dir() else {
+            return false;
         };
         let snapshot = CapturedLocationSnapshot::capture(state, expected);
         let now = std::time::SystemTime::now();
         let Some(remembered_misses) = ({
             let dir_state = state.session_directory_state.lock().unwrap();
-            snapshot.collect_remembered_misses(&dir_state, &sessions_dir, now, expected)
+            snapshot.collect_remembered_misses(&dir_state, sessions_dir, now, expected)
         }) else {
             return false;
         };
@@ -1085,15 +1087,16 @@ impl SessionProjection {
             let metadata_root = ws.metadata.root_path();
             WorkspaceSnapshot {
                 metadata_root,
+                storage: ws.metadata.session_storage(),
                 workspace_path: ws.path.clone(),
             }
         });
 
         // State locks are released before constructing the reader or reading
         // metadata from disk.
-        let metadata = workspace
-            .as_ref()
-            .map(|snapshot| metadata::MetadataStore::new(&snapshot.metadata_root));
+        let metadata = workspace.as_ref().map(|snapshot| {
+            metadata::MetadataStore::with_storage(&snapshot.metadata_root, snapshot.storage)
+        });
         let metadata_map = read_live_metadata_map(metadata.as_ref(), &live_sessions)?;
         let remembered_sessions = metadata
             .as_ref()
@@ -1532,9 +1535,12 @@ impl SessionProjection {
             let workspace = self.state.workspace.lock().unwrap();
             (
                 workspace.as_ref().map(CapacityWorkspace::capture),
-                workspace
-                    .as_ref()
-                    .map(|w| metadata::MetadataStore::new(&w.metadata.root_path())),
+                workspace.as_ref().map(|w| {
+                    metadata::MetadataStore::with_storage(
+                        &w.metadata.root_path(),
+                        w.metadata.session_storage(),
+                    )
+                }),
             )
         };
         let mut inputs: Vec<_> = self
@@ -2721,7 +2727,7 @@ fn read_remembered_sessions(
     cache: &mut HashMap<String, CachedSessionFile>,
     mut prepared: Option<&mut cold_decode::PreparedHistory>,
 ) -> io::Result<Vec<Arc<metadata::SessionMetadata>>> {
-    let entries = match std::fs::read_dir(store.sessions_dir()) {
+    let entries = match std::fs::read_dir(store.session_records_dir()?) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             cache.clear();
