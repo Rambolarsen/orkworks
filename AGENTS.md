@@ -22,6 +22,13 @@ For an explicit request to prepare a fresh-session handover, use
 [handing-off-sessions](skills/handing-off-sessions/SKILL.md); it does not grant
 launch, task-transfer, or context-management authority.
 
+For implementation requests, start coding once you know the desired outcome,
+where to make the change, and how to check it. Use a focused test or small
+experiment to answer local questions. Ship working behavior and its tests
+in the same PR by default. Split out preparation only when the user asks or
+a concrete dependency or approval blocks implementation. Name that blocker
+and what would clear it. Respect requests for analysis, docs, or tests alone.
+
 Size preparation to the actual decisions and risks:
 
 | Work | Preparation before implementation |
@@ -107,7 +114,8 @@ Track implementation on the [issue board](https://github.com/Rambolarsen/orkwork
 Before picking work, read the [current priority and scope rules](docs/agents/development-workflow.md#issue-prioritization-and-scope).
 If the board is inaccessible, stop rather than guess priorities or close work.
 For work outside spec coverage, comment on the issue and request a spec update;
-create an issue before implementing specified work that has none.
+create an issue for untracked work unless it qualifies for the
+[routine path](skills/starting-work/SKILL.md#standalone-routine-work).
 
 Reuse successful availability checks within the same agent execution environment;
 follow [session availability checks](docs/agents/development-workflow.md#session-availability-checks).
@@ -138,8 +146,8 @@ Use `working-on-recommendation` when starting from one; never edit
 
 Every change, including docs, uses a branch and PR. Invoke
 [starting-work](skills/starting-work/SKILL.md) before editing. Check for
-overlapping task ownership, then publish and recheck a scoped advisory issue
-claim; checkout isolation alone does not establish logical task ownership.
+overlap on every task. Publish and recheck a scoped issue claim unless the
+routine path applies. Checkout isolation alone cannot establish ownership.
 Default to an owned sibling worktree; the primary-checkout exception requires
 the skill's residue check and explicit confirmation that it stays unshared. Do
 not commit on another owner's branch without authorization. Only the primary
