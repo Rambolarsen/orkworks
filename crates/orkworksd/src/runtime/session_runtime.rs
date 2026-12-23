@@ -924,6 +924,13 @@ pub(crate) struct SessionRuntime {
     // is flushed into output_buffer at runtime exit.
     pub(crate) pending_wrap_prefix: Option<String>,
     pub(crate) input_generation: u64,
+    /// The latest line that answered a prompt whose summary must stay. SQL
+    /// decides this after `input_generation` was assigned.
+    pub(crate) summary_kept_by_input: Option<u64>,
+    /// Completed lines whose topic was sent to SQL.
+    pub(crate) topic_lines: u64,
+    /// When the latest input answered in its SQL lane was accepted.
+    pub(crate) answered_in_lane_at: Option<DateTime<Utc>>,
     pub(crate) accepted_input_at: Option<DateTime<Utc>>,
     pub(crate) committed_input_at: Option<DateTime<Utc>>,
     pub(crate) committed_input_sequence: u64,
@@ -1163,6 +1170,9 @@ impl SessionRuntime {
                 terminal_size_persist: Arc::new(Mutex::new(TerminalSizePersistQueue::default())),
                 pending_wrap_prefix: None,
                 input_generation: 0,
+                summary_kept_by_input: None,
+                topic_lines: 0,
+                answered_in_lane_at: None,
                 accepted_input_at: None,
                 committed_input_at: None,
                 committed_input_sequence: 0,

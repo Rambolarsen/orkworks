@@ -659,6 +659,112 @@ fn evaluate_committed_input(
     }
 }
 
+fn committed_input_evidence(
+    handle: &SessionHandle,
+    decision: &CommittedInputDecision,
+) -> CommittedInputEvidence {
+    CommittedInputEvidence {
+        codex_permission_owned: decision.codex_permission_owned,
+        harness_permission_owned: decision.harness_permission_owned,
+        is_elicitation: decision.is_elicitation,
+        active_work_hook: handle.active_work_hook,
+        observed_status: handle.info.observed_status.clone(),
+        attention: handle.info.attention.clone(),
+    }
+}
+
+/// The SQL side of a delivered input, with what was true when it arrived.
+fn committed_input_step(
+    handle: &mut SessionHandle,
+    id: &str,
+    input: CommittedInput,
+    accepted_at: chrono::DateTime<chrono::Utc>,
+    generation: u64,
+    approval: Option<Option<u64>>,
+) -> crate::session_application::sql_writes::live_write::Step<()> {
+    use crate::session_application::sql_writes::live_write::{Step, Write};
+    let decision = evaluate_committed_input(handle, id, input);
+    if input.line_completed && !can_clear_input_summary(handle) {
+        handle.runtime.summary_kept_by_input = Some(generation);
+    }
+    if decision.committed_input {
+        // Input that did not look like an answer on arrival still ends older
+        // prompts. Its sequence stays as it was: counting it now would place it
+        // after prompts that were queued later.
+        handle.runtime.committed_input_at =
+            handle.runtime.committed_input_at.max(Some(accepted_at));
+        handle.runtime.answered_in_lane_at =
+            handle.runtime.answered_in_lane_at.max(Some(accepted_at));
+    }
+    if !decision.commit_working {
+        if decision.committed_input {
+            handle.runtime.active_prompt_kind = None;
+        }
+        return Step::Done(());
+    }
+    let evidence = committed_input_evidence(handle, &decision);
+    let id = id.to_owned();
+    Step::Write(Write {
+        intent: metadata::internal_mutations::InternalMutation::Attention(
+            AttentionMutation::CommittedInput(evidence),
+        ),
+        admitted: None,
+        recheck: Box::new(move |view| {
+            evaluate_committed_input(view.handle, &id, input)
+                .commit_working
+                .then_some(())
+                .ok_or(())
+        }),
+        publish: Box::new(move |view, stored, _| {
+            if stored.is_some() {
+                apply_process_transition_to_handle(
+                    &mut view.handle.info,
+                    &mut view.handle.runtime.attention_owner,
+                    &process_transition_fields(ProcessTransition::CommittedWorking),
+                );
+                view.handle.pending_work_signal = None;
+                // An approval reported since this input was accepted stays.
+                let tracker = view.handle.runtime.native_approval.as_mut();
+                if let Some(tracker) =
+                    tracker.filter(|tracker| Some(tracker.hook_revision()) == approval)
+                {
+                    tracker.invalidate();
+                }
+                view.handle.runtime.active_prompt_kind = None;
+            }
+        }),
+        afterwards: None,
+    })
+}
+
+/// A key that answered the shown prompt still ends older prompts when the store
+/// could not take its write.
+fn keep_answer_fence(
+    state: Arc<AppState>,
+    id: String,
+    runtime: crate::runtime::session_runtime::RuntimeIdentity,
+    accepted_at: chrono::DateTime<chrono::Utc>,
+    ticket: crate::session_application::sql_writes::live_write::Ticket<()>,
+) {
+    use crate::session_application::sql_writes::live_write::WriteFailure;
+    let Ok(tasks) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    tasks.spawn(async move {
+        if !matches!(ticket.finish().await, Err(WriteFailure::Store(_))) {
+            return;
+        }
+        let mut sessions = state.sessions.lock().unwrap();
+        let handle = sessions.get_mut(&id);
+        if let Some(handle) = handle.filter(|handle| handle.runtime.identity() == runtime) {
+            handle.runtime.committed_input_at =
+                handle.runtime.committed_input_at.max(Some(accepted_at));
+            handle.runtime.answered_in_lane_at =
+                handle.runtime.answered_in_lane_at.max(Some(accepted_at));
+        }
+    });
+}
+
 fn finish_input_fences(
     handle: &mut SessionHandle,
     next_generation: u64,
@@ -752,13 +858,74 @@ pub(crate) fn mark_committed_input_working_with_outcome(
         && !handle.runtime.terminal_status_active;
     let accepted_at = chrono::Utc::now();
     let cleared_auto_archive_warning = handle.runtime.record_interactive_activity(accepted_at);
-    if decision.committed_input {
+    let sql = ws_guard.as_ref().and_then(|ws| {
+        crate::session_application::sql_writes::SessionWrites::for_workspace(state, ws)
+    });
+    let writing = sql.as_ref().is_some_and(|writes| writes.is_writing(id));
+    // While a write waits, the shown prompt may already be answered, so whether
+    // a single key answers one is decided in the lane.
+    if decision.committed_input && (input.line_completed || !writing) {
         // The PTY accepted this input before this function was called. Advance
         // both in-memory ordering fences before metadata I/O, so a queued or
         // timestamped pre-input prompt cannot be replayed if persistence fails.
         handle.runtime.committed_input_sequence =
             handle.runtime.committed_input_sequence.saturating_add(1);
         handle.runtime.committed_input_at = Some(accepted_at);
+    }
+    if let Some(writes) = sql {
+        // An earlier write may still be waiting to show a prompt this input has
+        // answered, so anything it could change is decided in the lane.
+        let may_answer =
+            input.printable_keystroke || (input.mouse_button_event && handle.active_work_hook);
+        let undecided = decision.commit_working
+            || (writing && (decision.committed_input || (may_answer && writes.has_spare_places())));
+        finish_input_fences(
+            handle,
+            next_generation,
+            accepted_at,
+            input.output_boundary,
+            decision.committed_input && !undecided,
+        );
+        let runtime = handle.runtime.identity();
+        let approval = handle
+            .runtime
+            .native_approval
+            .as_ref()
+            .map(|tracker| tracker.hook_revision());
+        if undecided {
+            // Joins the lane before releasing the session, so a prompt that
+            // opens next cannot get ahead and look answered by this input.
+            let session = id.to_owned();
+            let ticket = writes.submit(id, runtime.clone(), move |view| {
+                committed_input_step(
+                    view.handle,
+                    &session,
+                    input,
+                    accepted_at,
+                    next_generation,
+                    approval,
+                )
+            });
+            if decision.committed_input && !input.line_completed && writing {
+                keep_answer_fence(state.clone(), id.to_owned(), runtime, accepted_at, ticket);
+            } else {
+                ticket.detach();
+            }
+        } else if input.line_completed && !can_clear_summary {
+            handle.runtime.summary_kept_by_input = Some(next_generation);
+        }
+        drop(sessions);
+        drop(ws_guard);
+        if cleared_auto_archive_warning {
+            state.updates.sessions_changed();
+        }
+        record_peon_output_touch(state, id);
+        // An answer still being saved may leave its prompt showing, so whether
+        // this line clears the summary is decided in the lane.
+        return CommittedInputOutcome {
+            can_clear_summary: input.line_completed,
+            plain_working,
+        };
     }
     if !decision.commit_working {
         finish_input_fences(
@@ -805,14 +972,7 @@ pub(crate) fn mark_committed_input_working_with_outcome(
         };
     }
     let ws = ws_guard.as_ref().expect("workspace checked above");
-    let evidence = CommittedInputEvidence {
-        codex_permission_owned: decision.codex_permission_owned,
-        harness_permission_owned: decision.harness_permission_owned,
-        is_elicitation: decision.is_elicitation,
-        active_work_hook: handle.active_work_hook,
-        observed_status: handle.info.observed_status.clone(),
-        attention: handle.info.attention.clone(),
-    };
+    let evidence = committed_input_evidence(handle, &decision);
     let persisted = ws
         .metadata
         .apply_attention(id, || AttentionMutation::CommittedInput(evidence))

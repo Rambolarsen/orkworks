@@ -1236,15 +1236,21 @@ fn spawn_prepared_peon_attempt(
             let privacy_admission = guarded_outcome.admission;
             if matches!(mode, InferenceMode::InputLabel) {
                 if let Some(inference) = provider_result.inference {
-                    if privacy_admission.as_ref().is_some_and(|receipt| {
-                        receipt.revalidate_for_publication(&state_clone).is_err()
-                    }) {
+                    let receipt = privacy_admission.map(Arc::new);
+                    let admitted = move || {
+                        receipt.as_ref().is_none_or(|receipt| {
+                            receipt.revalidate_for_publication(&state_clone).is_ok()
+                        })
+                    };
+                    let discard = |hint: Option<crate::LabelHint>| {
                         post_context
                             .discard_for_privacy(previous_last_success, Some(&provider_failure));
                         if let Some(hint) = hint {
                             requeue_privacy_blocked_label_hint(&post_context, hint);
                         }
-                        return;
+                    };
+                    if !admitted() {
+                        return discard(hint);
                     }
                     if let Some(label) = inference
                         .summary
@@ -1256,17 +1262,27 @@ fn spawn_prepared_peon_attempt(
                         })
                     {
                         if post_context.is_current() {
-                            if let Some(hint) = hint.as_ref() {
+                            if let Some(hint) = hint {
+                                let refused = Arc::new(AtomicBool::new(false));
+                                let seen = refused.clone();
                                 crate::session_application::SessionApplication::new(
                                     post_context.state().clone(),
                                 )
-                                .persist_input_label(
+                                .persist_admitted_input_label(
                                     &post_context,
                                     label,
                                     hint.epoch,
                                     hint.from_initial_prompt,
                                     !hint.context.is_empty(),
+                                    move || {
+                                        let admitted = admitted();
+                                        seen.store(!admitted, Ordering::Release);
+                                        admitted
+                                    },
                                 );
+                                if refused.load(Ordering::Acquire) {
+                                    discard(Some(hint));
+                                }
                             }
                         }
                     }
@@ -1931,6 +1947,22 @@ impl Drop for DiagnosticTestGuard {
             Err(poisoned) => poisoned.into_inner().clear(),
         }
     }
+}
+
+/// A current attempt for the session's runtime, as the Peon loop would hold it.
+#[cfg(test)]
+pub(crate) fn begin_test_attempt(
+    state: &Arc<AppState>,
+    id: &str,
+    runtime: RuntimeIdentity,
+) -> (AttemptContext, AttemptContextView) {
+    state.peon.mark_candidate(id);
+    state.peon.in_flight.write().unwrap().insert(id.into());
+    let attempt = state.peon.begin_attempt(id, runtime).unwrap();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let context = AttemptContext::new(state.clone(), id.into(), attempt, cancelled);
+    let view = context.view();
+    (context, view)
 }
 
 #[cfg(test)]

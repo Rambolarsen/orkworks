@@ -554,17 +554,24 @@ fn capture_pending_terminal_input(
     if reset || peon::is_descriptive_input(&line.chars().take(100).collect::<String>()) {
         let workspace = state.workspace.lock().unwrap();
         let sessions = state.sessions.lock().unwrap();
-        if let Some(workspace) = workspace.as_ref().filter(|_| {
-            sessions
-                .get(id)
-                .is_some_and(crate::runtime::observed_status::can_clear_input_summary)
-        }) {
-            match workspace.metadata.capture_summary_write_position(id) {
-                Ok(position) => pending.summary = position,
-                Err(error) => {
-                    tracing::warn!(session_id = %id, %error, "could not capture summary before input")
+        let handle = sessions.get(id);
+        let clearable =
+            handle.is_some_and(crate::runtime::observed_status::can_clear_input_summary);
+        match workspace.as_ref() {
+            // SQL decides in the session's lane whether the summary may go.
+            Some(workspace) if workspace.metadata.sql_store().is_some() => {
+                pending.summary = handle
+                    .and_then(|handle| metadata::SummaryWritePosition::from_live(&handle.info));
+            }
+            Some(workspace) if clearable => {
+                match workspace.metadata.capture_summary_write_position(id) {
+                    Ok(position) => pending.summary = position,
+                    Err(error) => {
+                        tracing::warn!(session_id = %id, %error, "could not capture summary before input")
+                    }
                 }
             }
+            _ => {}
         }
     }
     if reset {
@@ -1119,15 +1126,30 @@ fn record_terminal_input_impl(
         with_label_epoch_read(state, id, |epoch| {
             #[cfg(test)]
             stage(InputOwnerStage::BookkeepingRecordingTopic);
-            let (queue_topic_inference, sync) =
-                crate::session_application::SessionApplication::new(state.clone())
-                    .record_user_input_topic_with_sync(
-                        id,
-                        &label_line,
+            let application = crate::session_application::SessionApplication::new(state.clone());
+            if let Some(writes) = application.sql_writes() {
+                application.record_user_input_topic_sql(
+                    writes,
+                    id,
+                    crate::session_application::InputTopic {
+                        line,
+                        label_line: label_line.clone(),
                         label_worthy,
-                        summary.filter(|_| label_worthy),
-                        allow_deferred_sync,
-                    );
+                        summary: summary
+                            .filter(|_| label_worthy)
+                            .map(metadata::SummaryWritePosition::seen),
+                        epoch,
+                    },
+                );
+                return None;
+            }
+            let (queue_topic_inference, sync) = application.record_user_input_topic_with_sync(
+                id,
+                &label_line,
+                label_worthy,
+                summary.filter(|_| label_worthy),
+                allow_deferred_sync,
+            );
 
             // Reuses the same decision as the metadata write above (rather
             // than re-checking the in-memory label independently) so the two
@@ -1199,6 +1221,16 @@ fn queue_label_hint_at_epoch(
         .write()
         .unwrap()
         .insert(id.to_string());
+}
+
+/// Queues the hint only while `epoch` is still current. A reset in between has
+/// already dropped this line's topic.
+pub(crate) fn queue_input_label_hint(state: &Arc<AppState>, id: &str, line: String, epoch: u64) {
+    with_label_epoch_read(state, id, |current| {
+        if current == epoch {
+            queue_label_hint_at_epoch(state, id, line, epoch, false);
+        }
+    });
 }
 
 pub(crate) fn queue_initial_prompt_label_hint(state: &Arc<AppState>, id: &str, line: String) {

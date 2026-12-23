@@ -27,6 +27,18 @@ impl SeenSummary {
             current,
         })
     }
+    pub(crate) fn from_live(info: &crate::session_types::SessionInfo) -> Option<Self> {
+        let current = CurrentSummary {
+            text: info.summary.clone(),
+            source: info.provenance.summary_source.clone(),
+            confidence: info.provenance.summary_confidence,
+            observed_at: info.provenance.summary_observed_at.clone(),
+        };
+        (current != CurrentSummary::default()).then(|| Self {
+            created_at: info.created_at.clone(),
+            current,
+        })
+    }
     fn clear(&self, meta: &mut SessionMetadata) -> bool {
         if meta.lifecycle != "alive"
             || meta.lifecycle_phase != "active"
@@ -65,6 +77,32 @@ pub(crate) struct AgentAttention {
     pub(crate) source: String,
     pub(crate) confidence: f64,
     pub(crate) activate_work_hook: bool,
+}
+
+impl AgentAttention {
+    pub(crate) fn event(&self, status: &str, checkpoint: Option<String>) -> super::Event {
+        super::Event {
+            event_type: match self.plan_path {
+                PlanPathUpdate::Clear => "session.plan_path_cleared",
+                PlanPathUpdate::Set(_) => "session.plan_path_set",
+                PlanPathUpdate::Unchanged => "session.attention_reported",
+            }
+            .into(),
+            timestamp: self.timestamp.clone(),
+            status: status.to_string(),
+            observed_status: Some(self.status.clone()),
+            confidence: Some(self.confidence),
+            source: checkpoint.is_some().then(|| {
+                match self.source.as_str() {
+                    "opencode_hook" | "antigravity_hook" => "agent",
+                    source => source,
+                }
+                .to_string()
+            }),
+            summary: checkpoint,
+            recommendation_id: None,
+        }
+    }
 }
 
 /// What the live session showed when the PTY accepted the input.
