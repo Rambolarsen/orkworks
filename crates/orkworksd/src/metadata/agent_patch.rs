@@ -1020,23 +1020,26 @@ mod tests {
 
     #[test]
     fn reported_boundary_requires_safe_summary_and_preserves_explicit_evidence() {
-        let report = |fields| {
-            parse(json!({"metadataRevision": "0", "patch": {"agentMetadata": fields}}))
-        };
+        let report =
+            |fields| parse(json!({"metadataRevision": "0", "patch": {"agentMetadata": fields}}));
         for invalid in [
             json!({"checkpointBoundary": "commit", "summary": null}),
             json!({"checkpointBoundary": "commit", "summary": "PIN=1234"}),
+            json!({"checkpointBoundary": "commit", "summary": "src/a-sk-abcdefgh1234.ts"}),
             json!({"checkpointBoundary": "unknown", "summary": "ok"}),
             json!({"checkpointBoundary": null, "summary": "ok"}),
         ] {
             assert!(report(invalid).is_err());
         }
         let mut meta = live_meta("checkpoint", "/tmp");
-        let update = report(json!({"checkpointBoundary": "testsPassed", "summary": "cargo test"}))
-            .unwrap();
+        let update =
+            report(json!({"checkpointBoundary": "testsPassed", "summary": "cargo test"})).unwrap();
         update.patch.apply(&mut meta, None).unwrap();
         let saved = serde_json::to_value(&meta).unwrap();
-        assert_eq!(saved["handoverCheckpoint"]["reportedBoundary"], "testsPassed");
+        assert_eq!(
+            saved["handoverCheckpoint"]["reportedBoundary"],
+            "testsPassed"
+        );
         let note = "Progress: v2 | Decision: x | Tried/failed: y | Verification: z | Next: test";
         report(json!({"summary": note}))
             .unwrap()

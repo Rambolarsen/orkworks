@@ -69,7 +69,15 @@ pub(super) enum ReportedBoundary {
 fn safe_path(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     let sensitive = [
-        "secret", "token", "credential", "password", "key", "private", "transcript", "auth", "pin",
+        "secret",
+        "token",
+        "credential",
+        "password",
+        "key",
+        "private",
+        "transcript",
+        "auth",
+        "pin",
     ];
     path.len() <= 80
         && path.split('/').all(|part| {
@@ -187,7 +195,10 @@ pub(super) fn checkpoint_allowed(text: &str) -> bool {
         && !arguments.iter().any(|marker| lower.contains(marker))
         && !lower
             .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_'))
-            .any(|word| word.starts_with("sk-") && word.len() >= 11)
+            .any(|word| {
+                (word.starts_with("sk-") && word.len() >= 11)
+                    || word.split_once("-sk-").is_some_and(|(_, key)| key.len() >= 8)
+            })
         && !lower.split("://").skip(1).any(|part| {
             part.split('/')
                 .next()
@@ -426,7 +437,8 @@ fn git_samples_distinguish_committed_and_pending_paths() {
     let root = dir.path();
     let repo = git2::Repository::init(root).unwrap();
     let mut index = repo.index().unwrap();
-    for name in ["main.rs", "secret.ts", ".env.py"] {
+    let sensitive = "fixture-sk-abcdefgh12345678.ts";
+    for name in ["main.rs", "secret.ts", ".env.py", sensitive] {
         std::fs::write(root.join(name), "base").unwrap();
         index.add_path(std::path::Path::new(name)).unwrap();
     }
@@ -436,6 +448,7 @@ fn git_samples_distinguish_committed_and_pending_paths() {
     let oid = repo
         .commit(Some("HEAD"), &sig, &sig, "base", &tree, &[])
         .unwrap();
+    std::fs::write(root.join(sensitive), "edited").unwrap();
     std::fs::write(root.join("unknown.ts"), "untracked").unwrap();
     std::fs::write(root.join("pending.ts"), "staged").unwrap();
     index.add_path(std::path::Path::new("pending.ts")).unwrap();
