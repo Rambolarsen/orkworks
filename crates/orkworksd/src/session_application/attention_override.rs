@@ -1,7 +1,10 @@
 //! Desktop-authorized manual live session attention overrides (#473).
-use super::{iso_now, SessionApplication, SessionError, SessionTransactionError, WriteScope};
+use super::{iso_now, SessionApplication, SessionError, SessionTransactionError};
 use crate::{
-    metadata,
+    metadata::{
+        self,
+        attention_mutations::{is_peon_wait, AttentionEffect, AttentionMutation, OverrideChange},
+    },
     runtime::observed_status::{mirror_committed_attention, AttentionMirrorOptions},
 };
 
@@ -116,25 +119,15 @@ impl SessionApplication {
                 ));
             }
 
-            // The timestamp belongs to the displayed alert. A later prompt may
-            // already own either the runtime or the persisted record.
             let dismiss = action == AttentionOverrideAction::DismissPeon;
-            let matches_wait = |source: Option<&str>,
-                                stamp: Option<&str>,
-                                attention: Option<&str>,
-                                status: Option<&str>| {
-                source == Some("peon")
-                    && stamp == attention_updated_at
-                    && attention == Some("needs_you")
-                    && status == Some("waiting_for_input")
-            };
             let info = &handle.info;
             if dismiss
-                && (!matches_wait(
+                && (!is_peon_wait(
                     info.provenance.attention_source.as_deref(),
                     info.provenance.attention_updated_at.as_deref(),
                     info.attention.as_deref(),
                     info.observed_status.as_deref(),
+                    attention_updated_at.unwrap_or_default(),
                 ) || info.attention_reason.is_some()
                     || info.at_usage_limit == Some(true)
                     || handle.runtime.active_prompt_kind.is_some()
@@ -149,53 +142,16 @@ impl SessionApplication {
                 return Err(SessionError::Conflict);
             }
 
-            let mut not_live = false;
-            let mut unchanged_attention: Option<String> = None;
-            let saved = ws
+            let change = match (target, attention_updated_at) {
+                (Some(choice), _) => OverrideChange::Set(choice),
+                (None, Some(stamp)) => OverrideChange::DismissPeon {
+                    attention_updated_at: stamp.into(),
+                },
+                (None, None) => OverrideChange::Automatic,
+            };
+            let (saved, effect) = ws
                 .metadata
-                .mutate_session_optional(id, WriteScope::ATTENTION, |meta| {
-                    if meta.lifecycle != "alive" || meta.lifecycle_phase != "active" {
-                        not_live = true;
-                        return Ok(false);
-                    }
-                    match target {
-                        Some(choice) => {
-                            meta.observed_status = Some(choice.observed_status().into());
-                            meta.attention = Some(choice.canonical_attention().into());
-                            meta.needs_user_input = None;
-                            meta.detected_question = None;
-                            meta.suggested_options = None;
-                            meta.provenance.attention_source = Some("user".into());
-                            meta.provenance.attention_origin = Some("user".into());
-                            meta.provenance.attention_confidence = Some(1.0);
-                            Ok(true)
-                        }
-                        None => {
-                            if dismiss {
-                                if !matches_wait(
-                                    meta.provenance.attention_source.as_deref(),
-                                    meta.provenance.attention_updated_at.as_deref(),
-                                    meta.attention.as_deref(),
-                                    meta.observed_status.as_deref(),
-                                ) {
-                                    return Ok(false);
-                                }
-                            } else if meta.attention_source() != "user" {
-                                unchanged_attention = meta.attention.clone();
-                                return Ok(false);
-                            }
-                            meta.observed_status = None;
-                            meta.attention = None;
-                            meta.needs_user_input = None;
-                            meta.detected_question = None;
-                            meta.suggested_options = None;
-                            meta.provenance.attention_source = Some("unknown".into());
-                            meta.provenance.attention_origin = Some("process".into());
-                            meta.provenance.attention_confidence = None;
-                            Ok(true)
-                        }
-                    }
-                })
+                .apply_attention(id, || AttentionMutation::Override(change))
                 .map_err(|error| match error {
                     SessionTransactionError::Io(error)
                         if error.kind() == std::io::ErrorKind::NotFound =>
@@ -205,7 +161,7 @@ impl SessionApplication {
                     _ => SessionError::Internal("Could not save session status override."),
                 })?;
 
-            if not_live {
+            if effect == AttentionEffect::OverrideNotLive {
                 return Err(SessionError::ConflictWithMessage(
                     "Manual status override is only available for live sessions.",
                 ));
@@ -250,7 +206,10 @@ impl SessionApplication {
                 }
                 None if dismiss => return Err(SessionError::Conflict),
                 None => SessionAttentionOverride {
-                    attention: unchanged_attention,
+                    attention: match effect {
+                        AttentionEffect::OverrideUnchanged { attention } => attention,
+                        _ => None,
+                    },
                     automatic: true,
                 },
             };
@@ -267,6 +226,7 @@ impl SessionApplication {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::metadata::session_transactions::WriteScope;
     use crate::session_types::AttentionReason;
 
     fn live_fixture(

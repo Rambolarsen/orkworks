@@ -181,6 +181,19 @@ closures to the worker.
   revision, replaced runtime, cancellation and store failure publish nothing; a
   stalled store does not delay bytes reaching a real PTY.
 
+Implementation notes:
+
+- 3a is delivered in two parts. The first moves the attention and input rules
+  into typed intents (`metadata/attention_mutations.rs`) that the JSON writers
+  already use and the SQL worker accepts. A test runs every rule over the same
+  records in both stores. Nothing sends these intents to SQL yet.
+- The second part adds the owners that write them to SQL and routes the callers.
+  JSON callers write while holding workspace and session locks, so each needs a
+  separate capture, write and publish step. Input effects must also stay in order
+  per session without making the next keystroke wait for the store.
+- The prompt-identity retirement and prompt-tuple clear belong to 3a too: they
+  are part of the same prompt flow.
+
 ### 4. Route the remaining readers
 
 Owners: `session_projection.rs`, HTTP handlers, branch documents, Peon,

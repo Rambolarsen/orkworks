@@ -20,6 +20,7 @@ mod branch_documents_application;
 #[path = "session_actions.rs"]
 pub(crate) mod session_actions;
 
+use crate::metadata::attention_mutations::{AttentionEffect, AttentionMutation};
 use crate::metadata::lifecycle_mutations::{TerminalStatus, TransitionStatus};
 use crate::metadata::session_storage::SessionStorage;
 use crate::metadata::session_transactions::{SessionTransactionError, WriteScope};
@@ -652,22 +653,13 @@ fn persist_peon_input_label_metadata(
     };
     match workspace
         .metadata
-        .mutate_session_optional(session_id, WriteScope::NONE, |meta| {
-            if (from_initial_prompt && !meta.label_from_initial_prompt)
-                || !meta.label_source.accepts_peon()
-                || meta.label_context_refined
-            {
-                return Ok(false);
-            }
-            meta.label = label.to_string();
-            meta.label_source = if from_initial_prompt {
-                metadata::LabelSource::InitialPrompt
-            } else {
-                metadata::LabelSource::Peon
-            };
-            meta.label_context_refined = contextual;
-            Ok(true)
-        }) {
+        .apply_attention(session_id, || AttentionMutation::PeonInputLabel {
+            label: label.into(),
+            from_initial_prompt,
+            contextual,
+        })
+        .map(|(saved, _)| saved)
+    {
         Ok(Some(_)) => Some(true),
         Ok(None) => None,
         Err(SessionTransactionError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -2102,8 +2094,6 @@ impl SessionApplication {
     ) {
         #[cfg(not(unix))]
         let _ = allow_deferred_sync;
-        let mut seeded_label = false;
-        let mut summary_cleared = false;
         let workspace_guard = self.state.workspace.lock().unwrap();
         // Retain the live ownership check through the durable write and mirror.
         #[cfg(unix)]
@@ -2119,9 +2109,7 @@ impl SessionApplication {
             return (false, None);
         };
         let should_seed_label = |metadata: &metadata::SessionMetadata| {
-            label_worthy
-                && (is_placeholder_label(&metadata.label, id) || metadata.label_from_initial_prompt)
-                && metadata.label_source.accepts_peon()
+            label_worthy && metadata::attention_mutations::seeds_input_label(metadata)
         };
         #[cfg(unix)]
         if plain_candidate && workspace.adopted_identity.is_some() {
@@ -2149,24 +2137,21 @@ impl SessionApplication {
                 }
             }
         }
-        let saved = workspace.metadata.mutate_session_decided(id, |metadata| {
-            summary_cleared = workspace
-                .metadata
-                .clear_summary_at_position(metadata, expected_summary);
-            if should_seed_label(metadata) {
-                metadata.label = label_line.to_string();
-                metadata.label_source = metadata::LabelSource::TerminalInput;
-                metadata.label_from_initial_prompt = false;
-                metadata.label_context_refined = false;
-                seeded_label = true;
-            }
-            metadata.last_user_input = Some(label_line.to_string());
-            Ok(Some(WriteScope {
-                summary: summary_cleared,
-                ..WriteScope::NONE
-            }))
-        });
-        let Ok(Some(saved)) = saved else {
+        let saved = workspace
+            .metadata
+            .apply_attention(id, || AttentionMutation::UserInputTopic {
+                line: label_line.into(),
+                label_worthy,
+                summary: workspace.metadata.unreplaced_summary(id, expected_summary),
+            });
+        let Ok((
+            Some(saved),
+            AttentionEffect::Topic {
+                seeded_label,
+                summary_cleared,
+            },
+        )) = saved
+        else {
             return (false, None);
         };
         if !seeded_label && !summary_cleared {
@@ -2564,24 +2549,8 @@ impl SessionApplication {
         );
         let result = ws
             .metadata
-            .mutate_session_optional(id, WriteScope::ATTENTION, |meta| {
-                if meta.harness == "antigravity"
-                    || meta.status != "running"
-                    || meta.lifecycle != "alive"
-                    || meta.lifecycle_phase != "active"
-                    || !matches!(meta.observed_status.as_deref(), None | Some("working"))
-                    || !metadata::source_priority::can_overwrite(
-                        "process",
-                        meta.attention_source(),
-                        meta.attention_age_secs(),
-                    )
-                {
-                    return Ok(false);
-                }
-                crate::runtime::observed_status::apply_process_transition_to_meta(meta, &fields);
-                Ok(true)
-            });
-        if !matches!(result, Ok(Some(_))) {
+            .apply_attention(id, || AttentionMutation::IdleTimeout);
+        if !matches!(result, Ok((Some(_), _))) {
             return;
         }
         if let Some(handle) = sessions.get_mut(id) {
@@ -2645,25 +2614,23 @@ impl SessionApplication {
         });
         let mut cleared_summary = None;
         if let Some(ref ws) = *ws_guard {
-            let mut summary_cleared = false;
-            match ws.metadata.mutate_session_decided(id, |meta| {
-                summary_cleared = ws
-                    .metadata
-                    .clear_summary_at_position(meta, expected_summary);
-                if meta.label_source == metadata::LabelSource::User {
-                    placeholder = meta.label.clone();
-                } else {
-                    meta.label = placeholder.clone();
-                    meta.label_source = metadata::LabelSource::Placeholder;
-                    meta.label_from_initial_prompt = false;
-                    meta.label_context_refined = false;
+            match ws
+                .metadata
+                .apply_attention(id, || AttentionMutation::ResetTopic {
+                    summary: ws.metadata.unreplaced_summary(id, expected_summary),
+                }) {
+                Ok((Some(saved), effect)) => {
+                    placeholder.clone_from(&saved.metadata.label);
+                    if matches!(
+                        effect,
+                        AttentionEffect::Topic {
+                            summary_cleared: true,
+                            ..
+                        }
+                    ) {
+                        cleared_summary = Some(saved.metadata);
+                    }
                 }
-                Ok(Some(WriteScope {
-                    summary: summary_cleared,
-                    ..WriteScope::NONE
-                }))
-            }) {
-                Ok(Some(saved)) if summary_cleared => cleared_summary = Some(saved.metadata),
                 Err(SessionTransactionError::Io(error))
                     if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(_) => return false,
