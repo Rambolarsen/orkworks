@@ -1093,15 +1093,17 @@ mod tests {
             }
             let steps = Arc::new(AtomicUsize::new(0));
             let counter = steps.clone();
-            db.conn.progress_handler(
-                1,
-                Some(move || {
-                    counter.fetch_add(1, Ordering::Relaxed);
-                    false
-                }),
-            );
+            db.conn
+                .progress_handler(
+                    1,
+                    Some(move || {
+                        counter.fetch_add(1, Ordering::Relaxed);
+                        false
+                    }),
+                )
+                .unwrap();
             db.patch("row-0",serde_json::json!({"metadataRevision":revision,"patch":{"agentMetadata":{"summary":"same summary"}}})).unwrap();
-            db.conn.progress_handler(0, None::<fn() -> bool>);
+            db.conn.progress_handler(0, None::<fn() -> bool>).unwrap();
             measurements.push(steps.load(Ordering::Relaxed));
         }
         eprintln!("search maintenance VM steps at 100/1000 records: {measurements:?}");

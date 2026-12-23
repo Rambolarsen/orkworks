@@ -169,7 +169,24 @@ pub(super) fn tokens(conn: &Connection, text: &str) -> Result<Option<String>> {
             .join(" AND "),
     ))
 }
-pub(super) struct ReadBudget<'a>(&'a Connection);
+type Expired = Box<dyn FnMut() -> bool + Send>;
+/// Interrupts reads on `conn` once its time is up, until it is dropped.
+///
+/// `Connection::progress_handler` needs `&mut Connection`, which would bar the
+/// reads this guards. So it registers the handler itself and owns it.
+pub(super) struct ReadBudget<'a> {
+    conn: &'a Connection,
+    expired: *mut Expired,
+}
+unsafe extern "C" fn read_expired(expired: *mut std::ffi::c_void) -> std::ffi::c_int {
+    // SAFETY: `ReadBudget` keeps this allocation until it has removed the handler,
+    // and SQLite calls it only on the thread that is using the connection.
+    let expired = unsafe { &mut *expired.cast::<Expired>() };
+    // A panic must not cross into C. It ends the read.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(expired))
+        .unwrap_or(true)
+        .into()
+}
 impl<'a> ReadBudget<'a> {
     pub(super) fn new(conn: &'a Connection) -> Self {
         Self::with_deadline_and_clock(conn, Duration::from_millis(100), std::time::Instant::now)
@@ -189,13 +206,34 @@ impl<'a> ReadBudget<'a> {
         mut now: impl FnMut() -> std::time::Instant + Send + 'static,
     ) -> Self {
         let deadline = now() + limit;
-        conn.progress_handler(1000, Some(move || now() >= deadline));
-        Self(conn)
+        let expired: Expired = Box::new(move || now() >= deadline);
+        let expired = Box::into_raw(Box::new(expired));
+        // SAFETY: the handle is open for as long as `conn` is borrowed, and
+        // `expired` lives until `drop`. `Connection` is not `Sync`, so no other
+        // thread is using it.
+        unsafe {
+            rusqlite::ffi::sqlite3_progress_handler(
+                conn.handle(),
+                1000,
+                Some(read_expired),
+                expired.cast(),
+            );
+        }
+        Self { conn, expired }
     }
 }
 impl Drop for ReadBudget<'_> {
     fn drop(&mut self) {
-        self.0.progress_handler(0, None::<fn() -> bool>);
+        // SAFETY: as in `with_deadline_and_clock`. The handler goes before its state.
+        unsafe {
+            rusqlite::ffi::sqlite3_progress_handler(
+                self.conn.handle(),
+                0,
+                None,
+                std::ptr::null_mut(),
+            );
+            drop(Box::from_raw(self.expired));
+        }
     }
 }
 impl Database {
@@ -420,6 +458,11 @@ impl Database {
 mod tests {
     use super::super::tests::{closed_document, document};
     use super::*;
+    #[test]
+    fn bundled_sqlite_has_the_wal_page_size_fix() {
+        // RUSTSEC-2026-0459, fixed in 3.54.0 (ADR 0158).
+        assert!(rusqlite::version_number() >= 3_054_000);
+    }
     #[test]
     fn read_budget_interrupts_computation_instead_of_returning_an_empty_result() {
         let dir = tempfile::tempdir().unwrap();
@@ -823,19 +866,21 @@ mod tests {
         }
         use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
         // Enforce the summary-only read independently of elapsed wall time.
-        db.conn.authorizer(Some(|context: AuthContext<'_>| {
-            if matches!(
-                context.action,
-                AuthAction::Read {
-                    table_name: "sessions",
-                    column_name: "metadata"
+        db.conn
+            .authorizer(Some(|context: AuthContext<'_>| {
+                if matches!(
+                    context.action,
+                    AuthAction::Read {
+                        table_name: "sessions",
+                        column_name: "metadata"
+                    }
+                ) {
+                    Authorization::Deny
+                } else {
+                    Authorization::Allow
                 }
-            ) {
-                Authorization::Deny
-            } else {
-                Authorization::Allow
-            }
-        }));
+            }))
+            .unwrap();
         // Payload bounds do not depend on how long the test thread is descheduled.
         let started = std::time::Instant::now();
         let page = db
@@ -873,7 +918,8 @@ mod tests {
             Err(StoreError::Expired)
         ));
         db.conn
-            .authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
+            .authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+            .unwrap();
         // Both successful and interrupted queries must leave detail reads usable.
         assert_eq!(
             db.get("id-00").unwrap().unwrap()["label"]

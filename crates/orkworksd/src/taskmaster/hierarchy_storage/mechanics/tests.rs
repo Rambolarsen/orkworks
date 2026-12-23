@@ -808,11 +808,12 @@ fn process_exit_during_commit_recovers_spilled_pages() {
     const EXIT_AT_COMMIT: i32 = 73;
     if let Some(store) = commit_child_store() {
         {
-            let db = store.raw();
+            let mut db = store.raw();
             db.execute_batch("PRAGMA cache_size=1; PRAGMA cache_spill=ON;")
                 .unwrap();
             // Leave SQLite inside COMMIT without dropping the transaction or connection.
-            db.commit_hook(Some(|| -> bool { std::process::exit(EXIT_AT_COMMIT) }));
+            db.commit_hook(Some(|| -> bool { std::process::exit(EXIT_AT_COMMIT) }))
+                .unwrap();
         }
         write_configuration(&store).unwrap();
         panic!("SQLite did not invoke the commit hook");

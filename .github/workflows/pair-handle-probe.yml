@@ -35,7 +35,7 @@ jobs:
         id: build
         run: |
           $lock = Get-Content crates/orkworksd/Cargo.lock -Raw
-          foreach ($pin in @(@('rusqlite', '0.32.1'), @('libsqlite3-sys', '0.30.1'))) {
+          foreach ($pin in @(@('rusqlite', '0.41.1'), @('libsqlite3-sys', '0.39.1'))) {
             $pattern = '(?m)^name = "' + [regex]::Escape($pin[0]) + '"\r?\nversion = "' + [regex]::Escape($pin[1]) + '"\r?$'
             if ($lock -notmatch $pattern) { throw 'Planned SQLite dependency pin mismatch; no probe started' }
           }
@@ -154,8 +154,8 @@ jobs:
             plan_commit = '14c9de4e844589923218f5cb1ab2177863580f9f'
             executable_sha256 = $digest
             rustc = $rust; cargo = $cargo; runner_image_version = $image
-            runner_class = 'windows-latest'; sqlite_dependency = 'libsqlite3-sys-0.30.1'
-            rusqlite_dependency = '0.32.1'
+            runner_class = 'windows-latest'; sqlite_dependency = 'libsqlite3-sys-0.39.1'
+            rusqlite_dependency = '0.41.1'
             started_utc = $started; ended_utc = $ended
             native_process_starts = 1; timeout_seconds = 120
             terminated = $result.Terminated; timed_out = $result.TimedOut

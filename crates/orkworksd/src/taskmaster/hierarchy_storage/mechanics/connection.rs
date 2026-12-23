@@ -113,6 +113,8 @@ impl Connection {
             .sequence
             .checked_add(1)
             .ok_or(HierarchyStorageError("exhausted"))?;
+        let stored_sequence =
+            i64::try_from(sequence).map_err(|_| HierarchyStorageError("physical database"))?;
         ensure(latest.storage_epoch == self.epoch, "epoch")?;
         // Change entries, sorted uniquely by UTF-8 table name then canonical
         // key bytes. The header and the new proof are control effects and are
@@ -226,7 +228,7 @@ impl Connection {
             transaction
                 .execute(
                     &statement,
-                    rusqlite::params![key_bytes, value_bytes, commit_bytes, sequence],
+                    rusqlite::params![key_bytes, value_bytes, commit_bytes, stored_sequence],
                 )
                 .map_err(|error| match error {
                     rusqlite::Error::SqliteFailure(failure, _)
@@ -247,7 +249,7 @@ impl Connection {
         transaction
             .execute(
                 "INSERT INTO commit_proof (sequence, body, change_digest) VALUES (?1, ?2, ?3)",
-                rusqlite::params![sequence, manifest_bytes, change_digest],
+                rusqlite::params![stored_sequence, manifest_bytes, change_digest],
             )
             .map_err(|_| HierarchyStorageError("physical database"))?;
         transaction

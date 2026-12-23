@@ -164,6 +164,7 @@ pub(super) fn verify_chain(
     //    Its verified commit link must also cover this effect or a later
     //    update to the same key; an older valid row cannot satisfy it.
     for (sequence, manifest, _digest) in &manifests {
+        let sequence = i64::try_from(*sequence).map_err(|_| HierarchyStorageError("chain"))?;
         for entry in manifest["changes"]
             .as_array()
             .ok_or(HierarchyStorageError("chain"))?
