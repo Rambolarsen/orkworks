@@ -12,6 +12,15 @@ case "$(uname -s)" in
     ;;
 esac
 
+# The Linux CI job installs the desktop dependencies. Keep the Electron
+# bridge out of ordinary cargo test and run it without competing PTYs.
+if [[ "$(uname -s)" == Linux && "${GITHUB_ACTIONS:-}" == true ]]; then
+  bridge=http::session_handlers::tests::capped_electron_composer_to_claude_pty
+  listed="$(cargo test --locked --manifest-path "$manifest" --bin orkworksd -- --list --exact "$bridge")"
+  grep -Fqx "$bridge: test" <<<"$listed" || { echo "Missing $bridge" >&2; exit 1; }
+  cargo test --locked --manifest-path "$manifest" --bin orkworksd -- --exact "$bridge" --ignored --nocapture
+fi
+
 # Keep the 12 real publishers together, away from the bulk suite's disk
 # contention. The production lock budget and fsync calls still apply.
 listed="$(cargo test --locked --manifest-path "$manifest" --bin orkworksd -- --list --exact "$publisher_test")"

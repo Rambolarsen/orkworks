@@ -149,6 +149,7 @@ fi
 
 rust_runner="$repo_root/scripts/test-rust.sh"
 publisher_test=runtime::codex_hook_report_relay::completion::tests::completion_queue_accepts_real_parallel_publishers_without_receive_order_counters
+bridge_test=http::session_handlers::tests::capped_electron_composer_to_claude_pty
 mkdir -p "$fixture/bin"
 cat >"$fixture/bin/uname" <<'EOF'
 #!/usr/bin/env bash
@@ -222,7 +223,7 @@ GRAPH
   fi
 elif [[ "$*" == *' --list '* ]]; then
   if [[ "${RUST_RUNNER_HIDE_TEST:-0}" == 0 ]]; then
-    printf '%s: test\n' "$RUST_RUNNER_PUBLISHER"
+    printf '%s: test\n' "${!#}"
   fi
 elif [[ "$*" == *' --exact '* ]]; then
   exit "${RUST_RUNNER_EXACT_RESULT:-0}"
@@ -236,7 +237,7 @@ run_rust_fixture() (
   export RUST_RUNNER_EXACT_RESULT="${2:-0}"
   export RUST_RUNNER_HIDE_TEST="${3:-0}"
   export RUST_RUNNER_CALLS="$fixture/rust-calls"
-  export RUST_RUNNER_PUBLISHER="$publisher_test"
+  export GITHUB_ACTIONS="${4:-false}"
   : >"$RUST_RUNNER_CALLS"
   bash "$rust_runner"
 )
@@ -268,6 +269,19 @@ test "${#calls[@]}" -eq 3
 [[ "${calls[0]}" == *"test --locked --manifest-path"*"--list --exact $publisher_test" ]]
 [[ "${calls[1]}" == *"test --locked --manifest-path"*"--exact $publisher_test" ]]
 [[ "${calls[2]}" == *"test --locked --manifest-path"*"--skip $publisher_test" ]]
+
+run_rust_fixture Linux 0 0 true
+read_calls
+test "${#calls[@]}" -eq 5
+[[ "${calls[0]}" == *"--list --exact $bridge_test" ]]
+[[ "${calls[1]}" == *"--exact $bridge_test --ignored --nocapture" ]]
+[[ "${calls[4]}" == *"--skip $publisher_test" ]]
+
+if run_rust_fixture Linux 0 1 true >"$fixture/output" 2>&1; then
+  echo 'Rust CI silently skipped the missing composer bridge' >&2
+  exit 1
+fi
+grep -Fq "$bridge_test" "$fixture/output"
 
 if run_rust_fixture Linux 51; then
   echo 'Rust test runner ignored the isolated test failure' >&2
