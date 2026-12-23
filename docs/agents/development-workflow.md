@@ -38,8 +38,8 @@ Create future work as scoped, deliverable-sized issues with checkbox acceptance
 criteria. Keep issues synchronized with the codebase by closing completed work
 and updating changed scope. The product specifications remain authoritative:
 when an issue is not covered by a specification, request a spec update in an
-issue comment rather than implementing it; when a specification has no issue,
-create one before implementation.
+issue comment rather than implementing it; for untracked work, create an issue before implementation
+unless the standalone routine path below applies.
 
 If the issue board is inaccessible, do not guess at priorities. Stop and tell
 the user that board access is required before picking or closing work.
@@ -208,7 +208,8 @@ requires separate sessions and isolated worktrees, and review gates still apply.
 Do not launch another coding harness or bypass orchestrated task ownership,
 plan approval or worktree admission. Before editing, follow the task ownership
 preflight in `skills/starting-work/SKILL.md`: check overlapping issue claims
-and PRs, publish a scope-specific advisory claim, and recheck ownership. A
+and PRs. For [standalone routine work](https://github.com/Rambolarsen/orkworks/blob/main/skills/starting-work/SKILL.md#standalone-routine-work),
+track the change in the PR. Otherwise publish a scoped claim and recheck it. A
 different checkout or an empty local worktree list does not establish that
 the logical task is available across hosts. The skill also defines checkout
 ownership and isolation.
@@ -536,6 +537,10 @@ authority, or a specific product approval gate. A new or materially changed
 architecture, migration, or security design needs user approval before
 dependent implementation; reuse approval of an existing concrete design rather
 than requesting separate chat and written-spec approvals.
+
+For implementation requests, follow the root guide's default. Once the
+acceptance check is clear and required approvals are in place, implement the
+smallest useful change with its tests. A plan is optional for routine work.
 
 For features with meaningful choices, a short in-chat plan normally suffices.
 Save a written plan when it supports coordination, handoff, high-risk work, or

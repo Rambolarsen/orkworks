@@ -17,6 +17,9 @@ Use this skill before adding a new harness or changing an existing harness adapt
 
 ## Required Checks
 
+For a new adapter, work through the full list. For a fix, check the affected
+behavior and any contracts that depend on it. Keep required safety checks.
+
 1. Confirm the harness is covered by an authoritative OrkWorks spec or create/update the spec first.
 2. Record the launch command, required working directory behavior, model argument syntax, and whether OrkWorks must preserve the selected model string exactly.
 3. Prefer launching the harness binary directly in `command-template` definitions. Do not wrap it in a login shell (`bash -lc`, `sh -l`): login-shell profile output (nvm/rbenv init, MOTDs) arrives before the harness's first render and, for hookless harnesses, confounds first-turn work-signal inference. OrkWorks tolerates roughly the 2-second startup attention grace of banner output (issue #390), but a direct spawn avoids the class entirely.
@@ -44,7 +47,12 @@ Use this skill before adding a new harness or changing an existing harness adapt
 
 ## Output
 
-Before implementation, write a short harness adapter note in the relevant spec or plan with:
+For a routine fix that preserves the adapter contract, use the existing
+contract and test the affected behavior. Skip the adapter note.
+
+For a new adapter or a change to its contract, record the decisions below
+in the relevant spec or plan before implementation. Link existing answers
+and document only new or changed details. Keep all required approvals.
 
 - harness ID
 - adapter ID

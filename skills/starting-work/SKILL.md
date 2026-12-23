@@ -7,9 +7,8 @@ description: Use when starting a new piece of work in OrkWorks — picks the rig
 
 ## Overview
 
-OrkWorks is built to coordinate parallel AI sessions, and the dev workflow is parallel AI sessions. This skill is the procedural counterpart to the **Branch and PR workflow** section in `AGENTS.md` — that section defines the rules, this skill walks through executing them when you sit down to start a task.
-
-Use this skill at the start of any task that will produce changes (code or docs). Skip it for pure conversation, exploration, or read-only investigation.
+Use this skill before editing. Skip it for discussion and read-only work.
+Check task ownership first, then choose an isolated checkout.
 
 ## Session scope and supported handoff
 
@@ -68,10 +67,28 @@ remote Codex review as described above.
 
 ## Preflight: establish task ownership
 
-Checkout isolation prevents two writers on one branch, not two sessions doing
-the same issue. Before editing (including in a pre-provisioned worktree),
-resolve the tracked issue and the exact deliverable or acceptance-criteria
-slice. For a new task:
+Before editing, identify the exact deliverable. Check for overlap even in
+a pre-provisioned worktree. Reuse current results across the checks below.
+
+### Standalone routine work
+
+For a directly requested, bounded fix within existing spec coverage or a
+routine docs or config edit, search open issues, PRs (including drafts),
+remote branches and local worktrees for the affected behavior and scope.
+Use the PR alone to track the work only if all checks succeed and show no
+related issue or competing work. Exclude high-risk, gated, coordinated,
+delegated and Taskmaster work. A spec gap still requires the issue workflow.
+
+If eligible, skip issue creation and the claim. Continue to checkout ownership
+below. Describe the change and its verification in the PR. Recheck overlap
+before opening it. If scope grows or related work appears, pause and resolve
+ownership through the tracked path before continuing. Missing evidence never
+qualifies. All isolation, verification and review rules still apply.
+
+### Tracked work
+
+For all other changes, use the existing issue or create one if needed.
+Resolve missing evidence or unclear ownership before editing.
 
 1. Read the issue and its comment history, look for open PRs referencing the
    issue (including drafts and branch names), and inspect local
