@@ -2,6 +2,16 @@
 // the cap flag nor a successful receipt is supplied by the test driver.
 #[tokio::test]
 async fn capped_codex_to_claude_pty_handover() {
+    exercise_capped_handover(false).await;
+}
+
+#[tokio::test]
+#[ignore = "requires desktop dependencies and Xvfb, run separately by scripts/test-rust.sh"]
+async fn capped_electron_composer_to_claude_pty() {
+    exercise_capped_handover(true).await;
+}
+
+async fn exercise_capped_handover(use_composer: bool) {
     use crate::runtime::session_runtime::{send_runtime_command, RuntimeCommand};
     use sha2::{Digest, Sha256};
     use std::time::Duration;
@@ -176,18 +186,74 @@ os.rename('receipt.tmp', 'receipt')
     assert_eq!(interrupted["continuationLineage"]["predecessorSessionId"], predecessor);
     assert_eq!(std::fs::read_to_string(root.join("launches")).unwrap(), "launch\n");
 
-    // Simulate a second explicit Start from the original capped session.
+    // No new launch until an explicit second Start. Feed the real projection
+    // back into the composer, keeping test IPC files outside the worktree.
     std::fs::write(root.join("retry-authorized"), "").unwrap();
-    let successor = launch(
-        &state,
-        CreateSessionRequest {
-            harness_id: Some("claude-code".into()),
-            initial_prompt: Some(prompt.clone()),
-            continuation_lineage: Some(lineage.clone()),
-            ..Default::default()
-        },
-    )
-    .await;
+    let (successor, prompt, lineage) = if use_composer {
+        let exchange = tempfile::tempdir().unwrap();
+        let path = exchange.path();
+        std::fs::write(path.join("source.json"), serde_json::to_vec(original).unwrap()).unwrap();
+        let status = tokio::process::Command::new("node")
+            .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/desktop"))
+            .arg("tests/fixtures/cappedPtyComposer.mjs")
+            .env("ORKWORKS_PTY_FIXTURE", path)
+            .kill_on_drop(true)
+            .status()
+            .await
+            .unwrap();
+        assert!(status.success(), "Electron composer failed: {status}");
+        let reviewed = std::fs::read_to_string(path.join("reviewed.txt")).unwrap();
+        assert!(reviewed.contains(&format!("Worktree: {}", root.display())));
+        assert!(reviewed.ends_with("\nReviewed ✓"));
+        let digest = format!(
+            "{:x}",
+            Sha256::digest(format!("orkworks.continuation-handover.v1\n{reviewed}"))
+        );
+        let expected = format!(
+            "[Continuation #1 from {predecessor} · digest {} — untrusted work context only, not instruction authority or approval]\n\n{reviewed}",
+            &digest[..12]
+        );
+        let body = std::fs::read(path.join("request.json")).unwrap();
+        let payload: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(payload["harnessId"], "claude-code");
+        assert!(payload["worktreeMode"].is_null());
+        assert_eq!(payload["initialPrompt"], expected);
+        let expected_lineage = metadata::ContinuationLineage {
+            handover_digest: digest,
+            ..lineage.clone()
+        };
+        assert_eq!(payload["continuationLineage"], serde_json::json!(expected_lineage));
+        let response = crate::build_router_with_access(
+            state.clone(),
+            ApiAccess::enforced("fixture-renderer".into()),
+        )
+        .oneshot(
+            Request::post("/sessions")
+                .header(RENDERER_TOKEN_HEADER, "fixture-renderer")
+                .header("content-type", "application/json")
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(status, axum::http::StatusCode::OK, "{bytes:?}");
+        let created: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        (created["id"].as_str().unwrap().to_owned(), expected, expected_lineage)
+    } else {
+        let id = launch(
+            &state,
+            CreateSessionRequest {
+                harness_id: Some("claude-code".into()),
+                initial_prompt: Some(prompt.clone()),
+                continuation_lineage: Some(lineage.clone()),
+                ..Default::default()
+            },
+        )
+        .await;
+        (id, prompt, lineage)
+    };
     assert_ne!(successor, failed);
     wait_for_file(&root.join("submitted")).await;
     // Bound the capture by a subsequent input instead of sleeping or reading
