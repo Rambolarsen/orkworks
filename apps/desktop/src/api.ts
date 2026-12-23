@@ -213,6 +213,8 @@ export interface SessionInfo {
     text: string;
     kind: "automatic" | "structured";
     headChanged?: boolean;
+    reportedBoundary?: "testsPassed" | "commit";
+    changedPaths?: string[];
     observedAt: string;
     branch?: string | null;
   };

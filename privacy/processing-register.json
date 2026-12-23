@@ -101,7 +101,7 @@
     "sessions": {
       "purpose": "Resume and identify sessions",
       "people": "Operators and people referenced in workspace data",
-      "fields": "Titles, summaries, one bounded handover checkpoint with branch, observation time and optional Git commit ID, paths, native IDs and events",
+      "fields": "Titles, summaries, one bounded handover checkpoint with branch, observation time and optional Git commit ID, agent-reported test or commit boundary and up to three sampled tracked paths, paths, native IDs and events",
       "trigger": "Session creation and updates",
       "route": "Workspace sessions, session-state and events",
       "access": "Device user and authorized local processes",
