@@ -1156,7 +1156,7 @@ export default function NewSessionDialog({
   useLayoutEffect(() => { claudeEligible.current = Boolean(claude); }, [claude]);
 
   const handleConfirm = useCallback(async (invoker: HTMLElement, keyEvent?: React.KeyboardEvent, withoutRecovery = false, startClaude = false) => {
-    if (startClaude && (!claude || imagesRef.current.length)) return;
+    if (startClaude && (!claude || !initialPrompt.trim() || imagesRef.current.length)) return;
     const targetId = startClaude ? "claude-code" : draft.harnessId;
     const model = startClaude ? claude?.defaultModel ?? "" : modelChoice.model;
     const effort = startClaude ? "" : selectedEffort;
@@ -1343,7 +1343,7 @@ export default function NewSessionDialog({
               detecting={!detectionComplete}
               busy={confirmBusy || imageBusy}
               onSwitch={handleHarnessChange}
-              canStartClaude={canConfirm}
+              canStartClaude={canConfirm && Boolean(initialPrompt.trim())}
               onStartClaude={claude ? button => void handleConfirm(button, undefined, false, true) : undefined}
             />
           )}
