@@ -7817,6 +7817,7 @@ fn apply_session_effort(
 }
 
 struct CreateWorkspaceContext {
+    predecessor_created_at: Option<String>,
     adoption: Option<Weak<WorkspaceIdentity>>,
     cwd: String,
     parent_path: PathBuf,
@@ -7910,13 +7911,56 @@ fn option_lease_ptr_eq(a: &Option<Arc<WorkspaceLease>>, b: &Option<Arc<Workspace
     }
 }
 
+// Ordinary lineage is context, never permission to take a worktree. Check
+// both records because older managed sessions may lack a binding. Keep
+// detached lineage (no local predecessor) compatible with existing clients.
+fn ordinary_predecessor(
+    ws: &WorkspaceState,
+    lineage: &metadata::ContinuationLineage,
+) -> Result<Option<String>, SessionError> {
+    let id = &lineage.predecessor_session_id;
+    if !id
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(SessionError::BadRequest("Invalid predecessor session ID"));
+    }
+    let Some(record) = ws
+        .metadata
+        .try_read_revisioned_session(id)
+        .map_err(|_| SessionError::Conflict)?
+    else {
+        return Ok(None);
+    };
+    let meta = record.metadata;
+    if meta.id != *id
+        || meta.worktree_binding.is_some()
+        || ws
+            .metadata
+            .organization
+            .read(id, &meta.created_at)
+            .map_err(|_| SessionError::Conflict)?
+            .is_some_and(|entry| entry.managed_worktree.is_some())
+    {
+        return Err(SessionError::ConflictWithMessage(
+            "Ordinary continuation cannot transfer worktree ownership",
+        ));
+    }
+    Ok(Some(meta.created_at))
+}
+
 fn snapshot_create_workspace(
     state: &Arc<AppState>,
+    lineage: Option<&metadata::ContinuationLineage>,
 ) -> Result<CreateWorkspaceContext, SessionError> {
     let workspace = state.workspace.lock().unwrap();
     let ws = workspace.as_ref().ok_or(SessionError::Conflict)?;
     let cwd = ws.path.display().to_string();
     Ok(CreateWorkspaceContext {
+        predecessor_created_at: match lineage {
+            Some(source) => ordinary_predecessor(ws, source)?,
+            None => None,
+        },
         adoption: ws.adopted_identity.as_ref().map(Arc::downgrade),
         parent_path: PathBuf::from(&cwd),
         cwd,
@@ -8728,6 +8772,15 @@ where
             return Err(SessionError::Conflict);
         };
         if let Some(ws) = creation_workspace.as_ref() {
+            if let Some(lineage) = &info.continuation_lineage {
+                if ws.path != workspace_ctx.parent_path
+                    || !Arc::ptr_eq(&workspace_ctx.reader, &ws.metadata.session_reader())
+                    || !option_lease_ptr_eq(&workspace_ctx.lease, &ws.lease)
+                    || ordinary_predecessor(ws, lineage)? != workspace_ctx.predecessor_created_at
+                {
+                    return Err(SessionError::Conflict);
+                }
+            }
             runtime.bind_workspace_lease(ws.lease.as_ref());
             runtime.bind_output_recency_store(ws.metadata.session_reader());
         }
@@ -9037,7 +9090,7 @@ async fn admit_new_session(
     detect_git: impl Fn(&Path) -> git::GitContext + Send + Sync + 'static,
 ) -> Result<AdmittedCreatedSession, crate::session_application::SessionError> {
     let id = uuid::Uuid::new_v4().to_string();
-    let workspace_ctx = snapshot_create_workspace(&state)?;
+    let workspace_ctx = snapshot_create_workspace(&state, req.continuation_lineage.as_ref())?;
     let managed_worktree_base_ref = resolve_create_worktree_base_ref(&req, &workspace_ctx.cwd)?;
     let mut cwd = workspace_ctx.cwd.clone();
     let registry = state
