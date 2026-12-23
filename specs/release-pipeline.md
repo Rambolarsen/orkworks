@@ -124,7 +124,9 @@ through protected GitHub Actions secrets/environments. The implementation must
 document exact secret names and setup without exposing values. Signing secrets
 are available only to trusted release jobs, never pull-request builds. Missing,
 expired, or invalid credentials fail the release before publication; no unsigned
-fallback is permitted for either update channel. Do not embed a GitHub token in
+fallback is permitted for either update channel. The [proposed one-off
+alpha](#proposed-exception-one-off-unsigned-alpha-2026-12-23) sits outside both
+channels and does not relax this rule. Do not embed a GitHub token in
 the app. This design uses public release downloads; private distribution would
 require a separate authentication design.
 
@@ -263,6 +265,124 @@ audience and dedicated identity. State changes are additive with a separate
 profile and disposable workspace. Reversibility depends on stopping acquisition
 and rolling forward with a higher version. Handling of active shells during
 Store updates remains unverified and is part of the pilot.
+
+## Proposed exception: one-off unsigned alpha (2026-12-23)
+
+**Status: proposed.** The owner must approve this section before anyone
+implements it. Approval covers building one unsigned alpha, `v0.3.0-alpha.1`.
+Publishing it is a separate owner decision after the checks below pass.
+
+### Problem
+
+People outside the project cannot try current OrkWorks. The latest published
+installer is v0.2.0 from 2026-09-11, and `main` was 2,201 commits ahead of it on
+2026-12-23. The `v0.3.0` release run failed on 2026-11-26 because
+[the signing credentials were missing](https://github.com/Rambolarsen/orkworks/actions/runs/45760320028),
+and no nightly has been published. Signing remains the goal. This exception
+gets one current build to a small group of testers while the owner sets it up.
+
+### Decision
+
+- Publish at most one unsigned release, as a GitHub **prerelease** named
+  `v0.3.0-alpha.1`, for Apple Silicon macOS and Windows x64.
+- Leave the signed stable and nightly paths, their gates and
+  [ADR 0058](../docs/adr/0058-signed-release-artifacts-and-native-verification.md)
+  in force. A failed signed release never falls back to this path.
+- End the exception when the alpha is published or when a signed release is
+  published, whichever comes first. Another unsigned build, including a fix for
+  this one, needs new owner approval. A failed or rejected draft does not use up
+  the exception.
+
+### Version and source
+
+- Leave the existing `v0.3.0` tag where it is. It points at `a3891928` from
+  2026-11-25, more than 1,200 commits behind `main`, and has no published
+  release. The next stable release uses 0.3.1 or later.
+- Build from one recorded `main` commit. Stage `0.3.0-alpha.1` in the desktop
+  and Rust package files during CI only, as nightlies do. This replaces the
+  historical "no pre-release suffixes" rule below for this build.
+- The suffix keeps the build out of the update channels. The current updater
+  accepts only stable and nightly versions, so an alpha shows updates as
+  unavailable. The site's download links ignore prereleases and keep offering
+  v0.2.0.
+
+### Build and publication
+
+- Add a separate, manually dispatched workflow that runs only from `main`. It
+  does not use the `release` environment and receives no signing secrets.
+- Keep `forceCodeSigning`, notarization and publisher checks unchanged in the
+  default packaging configuration. Put the alpha's settings in a separate
+  configuration that only the alpha workflow selects.
+- On macOS, apply an ad-hoc signature to the app and sidecar. It lets macOS check
+  the bundle for damage. It does not identify the publisher.
+- Run Main CI on the exact source commit, then the existing package-content
+  checks, Windows installer smoke test and packaged privacy recovery check.
+  For the alpha only, replace the checks that require update files or a trusted
+  signature, including the one in the Windows smoke test. Confirm the ad-hoc
+  macOS signature and record the Windows files as unsigned. Keep every other
+  check.
+- Upload only the DMG, the Windows installer and `SHA256SUMS.txt` to a draft
+  prerelease. Leave out the updater ZIP, blockmaps and `latest` or `nightly`
+  metadata. Only the job that creates the draft gets `contents: write`.
+- Publishing the draft creates the tag, which matches the signed workflow's
+  `v*` trigger. Exclude `v*-alpha.*` from that trigger before publication.
+- Keep the `sqlite-activation` feature off, as in every packaged build.
+
+### Checks before publication
+
+Record the source commit, workflow run, file hashes, OS versions and result of
+each check in the implementation issue.
+
+| Check | Required result |
+| --- | --- |
+| Download the DMG in a browser on a clean macOS account and install it | macOS blocks the first launch. **System Settings → Privacy & Security → Open Anyway** opens the app. It is not reported as damaged. |
+| Download and run the installer on clean Windows 11 x64 | Any SmartScreen warning can be passed with **More info → Run anyway**. The app installs, starts and uninstalls. |
+| Open an empty test workspace on each platform and run one shell session | The app starts its bundled sidecar, and the session runs and ends. |
+| Install over v0.2.0 with disposable data on each platform | Existing sessions and settings still open. Record whether v0.2.0 can read the data afterwards. |
+| Open **Settings → Updates** | Updates are unavailable. |
+
+If one platform fails, do not publish that platform's file. Publish the other
+only if the owner agrees and the release notes name the missing platform. Do not
+ask testers to disable Gatekeeper, SmartScreen or antivirus software, or to
+remove the quarantine attribute.
+
+### Release notes
+
+The notes must say:
+
+- the build is unsigned, so the operating system cannot confirm who published it;
+- `SHA256SUMS.txt` detects a corrupted download, but someone able to replace the
+  installer on the release page could replace the checksums too;
+- the tested first-launch steps for each platform, and that testers on managed
+  computers may be unable to install it;
+- testers should back up `~/.orkworks` and their app settings before replacing
+  v0.2.0, with the recorded result of going back;
+- the app will not offer updates, so testers must check the releases page and
+  install the first signed build manually;
+- what OrkWorks stores and sends, including the signed-knowledge refresh, checked
+  against this build. Do not claim GDPR readiness, which
+  [#2171](https://github.com/Rambolarsen/orkworks/issues/2171) tracks;
+- the [rollup upgrade note](https://github.com/Rambolarsen/orkworks/issues/717),
+  where to report problems, and the source commit.
+
+### Risks and withdrawal
+
+- **Impersonation.** Someone could offer a modified copy that looks equally
+  unsigned. Link testers directly to the GitHub release and nowhere else.
+- **No update path.** A serious bug cannot be fixed through the app. Keep the
+  test group small enough to contact directly.
+- **Withdrawal.** For a security or data-loss bug, delete the installer files,
+  keep the tag and release page, state the reason at the top of the notes, and
+  tell the testers. Installed copies cannot be recalled.
+
+### Delivery
+
+1. The owner approves this section. Record the exception in an ADR and create an
+   implementation issue.
+2. Add the workflow, packaging configuration, tag exclusion and tests that show
+   the signed paths still reject unsigned builds.
+3. Build the draft and run the checks.
+4. The owner reviews the evidence and notes, then decides whether to publish.
 
 ## Existing alpha baseline (historical scope)
 
