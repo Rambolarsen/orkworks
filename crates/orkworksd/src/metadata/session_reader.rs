@@ -32,7 +32,7 @@ impl SessionReader {
     pub(crate) fn try_admit(&self) -> Option<OwnedSemaphorePermit> {
         self.admission.clone().try_acquire_owned().ok()
     }
-    pub(super) fn storage(&self) -> SessionStorage {
+    pub(crate) fn storage(&self) -> SessionStorage {
         self.records.storage()
     }
     pub(crate) fn records_dir(&self) -> io::Result<&Path> {

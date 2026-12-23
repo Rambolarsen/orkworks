@@ -98,6 +98,7 @@ pub(super) async fn finalize(state: &Arc<AppState>, writes: &Arc<SessionWrites>)
                 resume: None,
                 resumed_from: None,
                 timestamp: "2026-01-03T00:00:00Z".into(),
+                startup_failure: None,
             }),
         )
         .await

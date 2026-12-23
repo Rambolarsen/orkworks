@@ -263,8 +263,24 @@ Implementation notes:
   owner serves only the final scan. Peon still goes on to newer output, so
   evidence from that time is not collected later. Step 4 must store it before
   step 8 can switch a workspace.
-- `SessionWrites::peon` and `SessionWrites::native` have no production caller.
-  Remove them, with their tests, once 3c is complete.
+- `SessionWrites::peon`, `::native` and `::lifecycle` have no production caller.
+  Their tests also set up other SQL tests, so remove them in a change of their own.
+- The second part's routes are in `session_application/sql_lifecycle.rs`. Both
+  stores use the same start, resume and end rules
+  (`metadata/lifecycle_mutations.rs`).
+- A new session is saved, in one transaction with its managed worktree, before its
+  tool starts. If that fails, nothing starts and no session is left.
+- A resume reads the store before it takes any guard. It then reserves the session,
+  as archive and delete do, installs the new run, and saves it before its tool
+  starts. A failed save takes the new run back out; the saved record was never
+  touched, so SQL needs no rollback of it.
+- A resumed live session keeps the source of its saved summary, in SQL only. JSON
+  still starts without it.
+- A live session knows which store it is saved in. The start and exit paths ask it,
+  not the workspace, so they never wait for the workspace lock on a Tokio thread.
+- An evaluation is not scheduled after a SQL session's final scan, and the response
+  to a create or resume does not yet show the session's worktree or organization.
+  Steps 4 and 5 own those readers.
 - These 3c differences from JSON are intended:
   - A terminal status or a working state waits its turn. Newer attention saved
     meanwhile wins over a working state inferred from output.
@@ -275,6 +291,15 @@ Implementation notes:
     status or newer attention replaced it. The tool sends each status only once.
   - An identity report is saved even if its hook stops waiting. A temporary store
     failure answers 503, which the hook retries.
+  - The screen shows that a tool runs or has exited at once, even if the store
+    cannot save it. The save follows and is tried again. JSON tries only once.
+  - An end waits up to 2.5 seconds for lines accepted before it. A line the store
+    has not taken by then is lost.
+  - The final scan starts once the session's earlier saves are done, or after three
+    seconds. If the scan cannot finish, the session still ends without it. While the
+    store cannot answer, the session stays shown as ending.
+  - Creating or resuming a session goes on if the request is cancelled, so a saved
+    session is never left without its tool.
 
 ### 4. Route the remaining readers
 

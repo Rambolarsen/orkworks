@@ -31,7 +31,8 @@ mod legacy_admission;
 mod org_parity;
 mod org_parity_protection;
 pub(crate) use org_parity::{
-    EffectiveOrganizationLookup, OrganizationMutation, OrganizationMutationIntent,
+    EffectiveOrganizationLookup, EffectiveOrganizationView, OrganizationMutation,
+    OrganizationMutationIntent,
 };
 pub(crate) use org_parity_protection::{
     ManualDeleteRequest, ManualDeleteWorktreeOutcome, DELETE_PROGRESS_ALL_REQUIRED,
@@ -271,14 +272,27 @@ impl Database {
         Ok(OpeningIdentity { epoch })
     }
 
-    fn create_session(&mut self, mut document: serde_json::Value) -> Result<()> {
+    fn create_session(
+        &mut self,
+        mut document: serde_json::Value,
+        worktree: Option<crate::session_archive::ManagedWorktreeRecord>,
+    ) -> Result<()> {
         document
             .as_object_mut()
             .ok_or_else(|| StoreError::Invalid("metadata must be an object".into()))?
             .insert("metadataRevision".into(), serde_json::json!("1"));
-        self.insert(document)
+        self.insert_with_worktree(document, worktree)
     }
+    #[cfg(test)]
     fn insert(&mut self, document: serde_json::Value) -> Result<()> {
+        self.insert_with_worktree(document, None)
+    }
+    /// A session and the worktree made for it are saved together or not at all.
+    fn insert_with_worktree(
+        &mut self,
+        document: serde_json::Value,
+        worktree: Option<crate::session_archive::ManagedWorktreeRecord>,
+    ) -> Result<()> {
         let (document, record) = canonical(document)?;
         let tx = self
             .conn
@@ -295,6 +309,20 @@ impl Database {
             return Err(StoreError::Conflict);
         }
         persist(&tx, &document, &record)?;
+        if let Some(worktree) = worktree {
+            org_parity::apply_organization_mutation_in(
+                &tx,
+                org_parity::OrganizationMutation {
+                    id: record.metadata.id.clone(),
+                    created_at: record.metadata.created_at.clone(),
+                    expected_revision: 0,
+                    now: crate::workspace_runtime::iso_now(),
+                    intent: org_parity::OrganizationMutationIntent::AttachManagedWorktree {
+                        worktree,
+                    },
+                },
+            )?;
+        }
         bump_generation(&tx)?;
         tx.commit()?;
         self.record_committed_write();

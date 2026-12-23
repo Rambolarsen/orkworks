@@ -1192,6 +1192,7 @@ async fn legitimate_resume_and_reclose_preserves_creation_identity_and_recorded_
                 resume: Some(resume_mem.clone()),
                 resumed_from: Some("resumed-1".into()),
                 timestamp: "2026-01-01T00:10:00Z".into(),
+                startup_failure: None,
             },
         ),
     )
@@ -1218,6 +1219,7 @@ async fn legitimate_resume_and_reclose_preserves_creation_identity_and_recorded_
                 resume: None,
                 resumed_from: None,
                 timestamp: "2026-01-01T00:14:00Z".into(),
+                startup_failure: None,
             },
         ),
     )

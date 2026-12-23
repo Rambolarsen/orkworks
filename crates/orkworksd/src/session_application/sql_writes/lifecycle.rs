@@ -92,6 +92,7 @@ impl LifecycleWrite {
                     resume: h.info.resume.clone(),
                     resumed_from: h.info.resumed_from.clone(),
                     timestamp,
+                    startup_failure: None,
                 }
             }
             Self::Finalize {

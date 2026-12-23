@@ -63,6 +63,17 @@ pub(crate) enum LifecycleMutation {
         resume: Option<crate::harness::ResumeMemory>,
         resumed_from: Option<String>,
         timestamp: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        startup_failure: Option<crate::startup_failure::StartupFailure>,
+    },
+    /// A new run of an ended session.
+    Resume {
+        /// Whether the run continues the saved native conversation.
+        exact: bool,
+        resume: Option<crate::harness::ResumeMemory>,
+        resume_options: Vec<super::ResumeOption>,
+        resumed_from: Option<String>,
+        timestamp: String,
     },
     Finalize {
         snapshot: ObservedStatusSnapshotMetadata,
@@ -77,7 +88,7 @@ impl LifecycleMutation {
     pub(crate) fn valid(&self) -> bool {
         match self {
             Self::Transition { status, .. } => TransitionStatus::parse(status).is_some(),
-            Self::ReconcileOrphan { .. } => true,
+            Self::Resume { .. } | Self::ReconcileOrphan { .. } => true,
             Self::Finalize {
                 fallback_status,
                 snapshot,
@@ -99,6 +110,7 @@ impl LifecycleMutation {
                 resume,
                 resumed_from,
                 timestamp,
+                startup_failure,
             } => {
                 let is_terminal = matches!(status.as_str(), "killed" | "ended" | "error");
                 if (is_terminal
@@ -157,11 +169,56 @@ impl LifecycleMutation {
                 if resumed_from.is_some() {
                     meta.resumed_from = resumed_from.clone();
                 }
+                if startup_failure.is_some() {
+                    meta.startup_failure = startup_failure.clone();
+                }
                 Some(if is_terminal {
                     WriteScope::ATTENTION
                 } else {
                     WriteScope::NONE
                 })
+            }
+            Self::Resume {
+                exact,
+                resume,
+                resume_options,
+                resumed_from,
+                timestamp,
+            } => {
+                meta.status = "creating".into();
+                meta.lifecycle_phase = "creating".into();
+                meta.lifecycle = "creating".into();
+                meta.attention = None;
+                meta.pending_terminal_status = None;
+                meta.ending_observed_status_snapshot = None;
+                meta.final_observed_status_snapshot = None;
+                meta.observed_status = None;
+                // Agent attention from the previous Antigravity run and any
+                // manual live status override from the previous run cannot
+                // own the empty status of the replacement runtime.
+                if (meta.harness == "antigravity" && meta.attention_source() == "agent")
+                    || meta.attention_source() == "user"
+                {
+                    meta.needs_user_input = None;
+                    meta.detected_question = None;
+                    meta.suggested_options = None;
+                    meta.provenance.attention_source = Some("unknown".into());
+                    meta.provenance.attention_origin = Some("process".into());
+                    meta.provenance.attention_confidence = None;
+                }
+                meta.connectivity = connectivity_for_status("creating").into();
+                meta.terminal_outcome = None;
+                meta.startup_failure = None;
+                meta.last_activity = timestamp.clone();
+                meta.resume = resume.clone();
+                meta.resume_options = resume_options.clone();
+                if !exact {
+                    meta.harness_session_id_source = None;
+                    meta.harness_session_id_confidence = None;
+                    meta.harness_session_id_captured_at = None;
+                }
+                meta.resumed_from = resumed_from.clone();
+                Some(WriteScope::ATTENTION)
             }
             Self::Finalize {
                 snapshot,
@@ -220,6 +277,7 @@ mod tests {
                 resume: None,
                 resumed_from: None,
                 timestamp: "now".into(),
+                startup_failure: None,
             };
             assert!(intent.valid());
             assert_eq!(

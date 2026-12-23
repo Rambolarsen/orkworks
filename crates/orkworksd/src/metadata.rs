@@ -658,7 +658,7 @@ impl LabelSource {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Event {
     #[serde(rename = "type")]
     pub event_type: String,

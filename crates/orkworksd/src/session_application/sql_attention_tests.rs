@@ -65,6 +65,10 @@ impl Fixture {
                 metadata::MetadataStore::with_storage(&root, SessionStorage::ActivatedSql);
             ws.metadata.attach_sql_store(store.clone());
         }
+        let reader = {
+            let workspace = state.workspace.lock().unwrap();
+            workspace.as_ref().unwrap().metadata.session_reader()
+        };
         let resume = native.map(|native| harness::ResumeMemory {
             state: harness::ResumeState::Available,
             preferred_strategy: harness::ResumeStrategy::Exact,
@@ -93,7 +97,8 @@ impl Fixture {
         info.resume = resume;
         info.provenance = meta.provenance.clone();
         info.metadata_source = Some(meta.metadata_source.clone());
-        let (handle, commands) = live_handle(info);
+        let (mut handle, commands) = live_handle(info);
+        handle.runtime.bind_output_recency_store(reader);
         state.sessions.lock().unwrap().insert(id.into(), handle);
         Self {
             _dir: dir,

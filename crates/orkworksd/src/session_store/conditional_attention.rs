@@ -92,6 +92,7 @@ mod tests {
             resume: None,
             resumed_from: None,
             timestamp: "2026-01-04T00:00:00Z".into(),
+            startup_failure: None,
         })
     }
     #[tokio::test]
