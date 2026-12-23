@@ -9,6 +9,7 @@ import {
   frameUntrustedContinuationHandover,
   ordinaryContinuationBlockReason,
   recoverySource,
+  worktreeTransferSource,
   validateContinuationHandover,
 } from "../src/ordinaryContinuation.ts";
 import type { SessionInfo } from "../src/api.ts";
@@ -326,4 +327,17 @@ test("capped drafts separate agent reports and sampled Git paths", () => {
   assert.doesNotMatch(draft, /bad\.ts|\.env|secrets\.ts|c\.ts/);
   session.atUsageLimit = false;
   assert.doesNotMatch(buildOrdinaryContinuationDraft(session).handoverText, /src\/main.rs/);
+});
+
+test("worktree transfer requires a capped Codex session with a stable binding", () => {
+  const session = makeSession({
+    harnessId: "codex", lifecycle: "alive", atUsageLimit: true, sessionActionToken: "active",
+    branch: "feature", worktreeBinding: { root: "/linked", commonDir: "/repo/.git" },
+  });
+  assert.ok(ordinaryContinuationBlockReason(session));
+  assert.equal(worktreeTransferSource(session)?.root, "/linked");
+  for (const change of [{ harnessId: "other" }, { atUsageLimit: false }, { capacityCheckPending: true },
+    { sessionActionToken: null }, { worktreeBinding: undefined }, { branch: undefined }]) {
+    assert.equal(worktreeTransferSource({ ...session, ...change }), undefined);
+  }
 });

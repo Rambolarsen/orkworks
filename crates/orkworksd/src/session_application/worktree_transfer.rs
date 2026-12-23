@@ -44,11 +44,18 @@ pub(super) fn check_note(
         lineage.predecessor_session_id,
         &lineage.handover_digest[..12]
     );
-    let Some(note) = request.initial_prompt.as_deref().and_then(|p| p.strip_prefix(&prefix)) else {
+    let Some(note) = request
+        .initial_prompt
+        .as_deref()
+        .and_then(|p| p.strip_prefix(&prefix))
+    else {
         return Err(bad);
     };
     let digest = Sha256::digest(format!("orkworks.continuation-handover.v1\n{note}"));
-    if note.trim().is_empty() || note.len() > 8192 || format!("{digest:x}") != lineage.handover_digest {
+    if note.trim().is_empty()
+        || note.len() > 8192
+        || format!("{digest:x}") != lineage.handover_digest
+    {
         return Err(bad);
     }
     Ok(())
@@ -82,13 +89,17 @@ pub(super) fn inspect(
         || meta.lifecycle_phase != "ended"
         || meta.lifecycle != "dead"
         || previous.map_or(id, |p| &p.lineage_id) != &lineage.lineage_id
-        || previous.map_or(1, |p| p.continuation_index.saturating_add(1)) != lineage.continuation_index
+        || previous.map_or(1, |p| p.continuation_index.saturating_add(1))
+            != lineage.continuation_index
     {
         return Err(SessionError::Conflict);
     }
     let binding = meta.worktree_binding.ok_or(SessionError::Conflict)?;
     if binding.root != request.root
-        || WorktreeBinding::resolve(&request.workspace, &request.root).ok().as_ref() != Some(&binding)
+        || WorktreeBinding::resolve(&request.workspace, &request.root)
+            .ok()
+            .as_ref()
+            != Some(&binding)
     {
         return Err(SessionError::Conflict);
     }
@@ -102,13 +113,18 @@ pub(super) fn inspect(
     {
         return Err(SessionError::Conflict);
     }
-    let details = org.read_details(id, &meta.created_at, true, false).map_err(|_| SessionError::Conflict)?;
-    if details.state != SessionState::Closed || details.managed_worktree.as_ref().is_some_and(|record| {
-        record.cleanup_status != ManagedWorktreeCleanupStatus::Active
-            || record.branch != request.branch
-            || crate::session_location::normalize_windows_path(&record.root) != binding.root
-            || crate::session_location::normalize_windows_path(&record.common_dir) != binding.common_dir
-    }) {
+    let details = org
+        .read_details(id, &meta.created_at, true, false)
+        .map_err(|_| SessionError::Conflict)?;
+    if details.state != SessionState::Closed
+        || details.managed_worktree.as_ref().is_some_and(|record| {
+            record.cleanup_status != ManagedWorktreeCleanupStatus::Active
+                || record.branch != request.branch
+                || crate::session_location::normalize_windows_path(&record.root) != binding.root
+                || crate::session_location::normalize_windows_path(&record.common_dir)
+                    != binding.common_dir
+        })
+    {
         return Err(SessionError::Conflict);
     }
     let sessions = state.sessions.lock().unwrap();
@@ -116,12 +132,22 @@ pub(super) fn inspect(
     let pids = state.session_pids.lock().unwrap();
     let key = session_actions::runtime_key(handle);
     if !session_actions::runtime_closed(handle, pids.contains_key(id))
-        || org.project(id, &meta.created_at, true, false, &key).session_action_token.as_ref() != Some(&request.closed_token)
+        || org
+            .project(id, &meta.created_at, true, false, &key)
+            .session_action_token
+            .as_ref()
+            != Some(&request.closed_token)
         || crate::managed_worktree::other_live_session_uses_worktree(
-            id, &root, &sessions, &pids, &state.peon.reported_cwd.read().unwrap(),
+            id,
+            &root,
+            &sessions,
+            &pids,
+            &state.peon.reported_cwd.read().unwrap(),
         )
     {
-        return Err(SessionError::ConflictWithMessage("Worktree ownership changed or another session is still active"));
+        return Err(SessionError::ConflictWithMessage(
+            "Worktree ownership changed or another session is still active",
+        ));
     }
     Ok(Ownership {
         binding,
@@ -136,7 +162,10 @@ pub(crate) async fn start(
     request: CreateSessionCommand,
     transfer: Request,
 ) -> Result<SessionInfo, SessionError> {
-    let lineage = request.continuation_lineage.as_ref().ok_or(SessionError::Conflict)?;
+    let lineage = request
+        .continuation_lineage
+        .as_ref()
+        .ok_or(SessionError::Conflict)?;
     check_note(&request, lineage)?;
     let admitted = admit_with_transfer(state.clone(), request, git::detect, Some(transfer)).await?;
     Ok(start_admitted(state, admitted))

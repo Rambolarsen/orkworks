@@ -29,7 +29,7 @@ import {
 } from "../labels";
 import { pushToast } from "../feedback";
 import { useSessionDetailActions } from "../useSessionDetailActions";
-import { ordinaryContinuationBlockReason } from "../ordinaryContinuation";
+import { ordinaryContinuationBlockReason, worktreeTransferSource } from "../ordinaryContinuation";
 import {
   activityLabel,
   attentionBadgeText,
@@ -255,18 +255,19 @@ function SessionDetailPanel({ sessions, visibleSessionId, captureSelectionId, ha
   const waitReason = liveAttentionReason(active, attn);
   const badgeText = attentionBadgeText(active, attn, waitReason, now);
 
-  const continuationBlock = ordinaryContinuationBlockReason(active);
+  const transfer = worktreeTransferSource(active);
+  const continuationBlock = transfer ? null : ordinaryContinuationBlockReason(active);
   const promoteContinuation = attn === "capped" && !continuationBlock;
   const continuationButton = onContinueInFreshSession && (
     <button key="continue-fresh" type="button" className="session-menu-item" data-continue-fresh-session
       disabled={!actionsEnabled || !!continuationBlock}
-      title={continuationBlock || "Open an editable handover for a fresh session"}
+      title={transfer ? "Review before stopping Codex" : continuationBlock || "Open an editable handover for a fresh session"}
       onClick={() => onContinueInFreshSession(active)}>
       <span className="session-menu-icon"><History size={16} aria-hidden="true" /></span>
       <span className="session-menu-text">
-        <span className="session-menu-label">Continue in fresh session</span>
+        <span className="session-menu-label">{transfer ? "Transfer worktree to Claude Code" : "Continue in fresh session"}</span>
         <span className="session-menu-description">
-          {continuationBlock ? "Unavailable for this session" : promoteContinuation
+          {transfer ? "Review the note, stop Codex and confirm background work has ended." : continuationBlock ? "Unavailable for this session" : promoteContinuation
             ? "Review the handover and choose another coding tool before starting."
             : "Open Start with a compact handover (≤ 8 KiB)"}
         </span>

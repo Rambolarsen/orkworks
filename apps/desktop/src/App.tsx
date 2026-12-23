@@ -27,7 +27,8 @@ import {
 import { VOCAB } from "./labels";
 import { pushToast } from "./feedback";
 import { activeNewSessionHarnesses } from "./newSessionDialogState";
-import { buildOrdinaryContinuationDraft, ordinaryContinuationBlockReason, type OrdinaryContinuationDraft } from "./ordinaryContinuation";
+import WorktreeTransfer from "./components/WorktreeTransfer";
+import { buildOrdinaryContinuationDraft, ordinaryContinuationBlockReason, worktreeTransferSource, type OrdinaryContinuationDraft } from "./ordinaryContinuation";
 import { createCreationDraftRecovery, type CreationDraftRecoveryControls } from "./creationDraftRecovery";
 import {
   type SessionAction,
@@ -638,12 +639,14 @@ function App() {
   const handleContinueInFreshSession = useCallback((session: SessionInfo & {
     handoverCheckpoint?: { observedAt?: string } | null;
   }) => {
-    if (!workspaceSessionController.isAdmissionEnabled() || ordinaryContinuationBlockReason(session)) return;
+    const transferSource = worktreeTransferSource(session);
+    if (!workspaceSessionController.isAdmissionEnabled() || (!transferSource && ordinaryContinuationBlockReason(session))) return;
     composerIntent.current += 1;
     setRecommendationSeed(null);
     setProviderRuntime(null);
     setContinuationSeed({
-      ...buildOrdinaryContinuationDraft(session),
+      ...buildOrdinaryContinuationDraft(transferSource ? { ...session, cwd: transferSource.root, branch: transferSource.branch } : session),
+      transferSource,
       checkpointAt: session.handoverCheckpoint?.observedAt,
     });
     setNewSessionOpen(true);
@@ -1106,7 +1109,12 @@ function App() {
           onClear: () => shellNavigationController.clearDocumentPreview(),
         }}
         composer={{
-          content: showNewSession ? <NewSessionDialog
+          content: showNewSession && continuationSeed?.transferSource ? <WorktreeTransfer
+            key={`${shellNavigation.workspaceGeneration}:${continuationSeed.predecessorSessionId}`}
+            seed={continuationSeed} source={continuationSeed.transferSource} sessions={sessions}
+            workspace={workspace?.workspaceIdentity ?? ""} harnesses={filteredHarnesses} runtime={providerRuntime}
+            stop={handleSessionAction} start={handleConfirmNewSession} cancel={() => requestShellCommand("cancel-new-session")} />
+            : showNewSession ? <NewSessionDialog
             workspacePath={workspace?.workspaceIdentity ?? ""}
             workspaceDisplayPath={workspace?.path}
             key={`${shellNavigation.workspaceGeneration}:${continuationSeed?.predecessorSessionId ?? recommendationSeed?.key ?? "new"}`}

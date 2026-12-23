@@ -629,6 +629,7 @@ export interface ContinuationLineage {
 }
 
 export interface CreateSessionOptions extends Partial<TerminalColorLaunchOptions> {
+  transfer?: { root: string; branch: string; workspace: string; closedToken: string; backgroundJobsStopped: true };
   reasoningEffort?: string;
   initialImages?: Array<{name: string; mimeType: string; dataBase64: string}>;
   imageWorkspacePath?: string;

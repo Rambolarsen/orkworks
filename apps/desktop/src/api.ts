@@ -269,7 +269,7 @@ export async function createSession(
   baseUrl: string,
   opts?: import("./harnessTypes").CreateSessionOptions,
 ): Promise<SessionInfo> {
-  if (opts?.worktreeMode === "new") return window.orkworks.createManagedWorktreeSession(baseUrl, opts);
+  if (opts?.transfer || opts?.worktreeMode === "new") return window.orkworks.createManagedWorktreeSession(baseUrl, opts);
   if (opts?.initialImages?.length) return window.orkworks.createSessionWithImages(baseUrl, opts);
   const resp = await backendFetch(`${baseUrl}/sessions`, {
     method: "POST",

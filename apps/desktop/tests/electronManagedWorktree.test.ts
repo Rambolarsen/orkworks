@@ -123,3 +123,22 @@ test("normalizeRemoveManagedWorktree and submitRemoveManagedWorktree authenticat
     /uncommitted changes/i,
   );
 });
+
+test("explicit transfer uses the protected route and never forwards unrelated launch options", async () => {
+  const transfer = { workspace: "/ws", root: "/linked", branch: "work", closedToken: "token", backgroundJobsStopped: true };
+  const options = {
+    transfer, harnessId: "claude-code", initialPrompt: "reviewed", expectedWorkspacePath: "/ws",
+    continuationLineage: { predecessorSessionId: "source", lineageId: "source", continuationIndex: 1, handoverDigest: "a".repeat(64) },
+  };
+  assert.throws(() => normalizeManagedWorktreeCreation({ ...options, transfer: { ...transfer, backgroundJobsStopped: false } }));
+  assert.throws(() => normalizeManagedWorktreeCreation({ ...options, harnessId: "codex" }));
+  const request = normalizeManagedWorktreeCreation(options);
+  await submitManagedWorktreeSession(1234, "authority", request, undefined, async (url, init) => {
+    assert.ok(String(url).endsWith("/sessions/worktree-transfer"));
+    const body = JSON.parse(String(init?.body));
+    assert.deepEqual(body.transfer, transfer);
+    assert.equal(body.worktreeMode, undefined);
+    assert.equal(body.harnessId, undefined);
+    return new Response(JSON.stringify({ id: "successor" }));
+  });
+});

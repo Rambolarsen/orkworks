@@ -13,6 +13,7 @@ export interface OrdinaryContinuationDraft {
   model: string;
   handoverText: string;
   checkpointAt?: string;
+  transferSource?: { root: string; branch: string; createdAt: string; token: string };
 }
 
 export interface HandoverValidationResult {
@@ -62,6 +63,15 @@ export async function computeHandoverDigest(handoverText: string): Promise<strin
   return Array.from(new Uint8Array(hashBuffer))
     .map((byte) => byte.toString(16).padStart(2, "0"))
     .join("");
+}
+
+export function worktreeTransferSource(session: SessionInfo): OrdinaryContinuationDraft["transferSource"] {
+  const root = session.worktreeBinding?.root;
+  const branch = session.managedWorktree?.branch || session.branch;
+  if (!root || !branch || !session.sessionActionToken || !session.atUsageLimit || session.capacityCheckPending
+    || session.lifecycle !== "alive" || (session.harnessId ?? session.harness) !== "codex"
+    || (session.managedWorktree && session.managedWorktree.cleanupStatus !== "active")) return undefined;
+  return { root, branch, createdAt: session.created_at, token: session.sessionActionToken };
 }
 
 export function ordinaryContinuationBlockReason(session: SessionInfo): string | null {
