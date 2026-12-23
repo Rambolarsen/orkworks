@@ -57,6 +57,9 @@ jobs:
       contents: read
       issues: read
       pull-requests: read
+    env:
+      # Shared with the check below, so it tests the rules the agent ran with.
+      AUDIT_BLOCKED: "Read(//proc/**),Read(//sys/**),Read(//home/runner/.*/**)"
     outputs:
       skill: ${{ steps.pick.outputs.skill }}
     steps:
@@ -122,6 +125,12 @@ jobs:
             recently, and pick the least recently audited area that fits this
             skill. Say which area you chose and why.
 
+            Cover that one area only, and stay within about 60 tool calls,
+            batching reads and searches in parallel. The run stops at a hard
+            limit and everything is lost unless the report was returned first.
+            So return it once you have traced the most severe findings, and
+            name anything left unchecked in the summary.
+
             Return your result as the structured report. A later job checks it
             and applies the actions in order:
             - create: a new issue with title and body. Rank these most-severe
@@ -138,11 +147,17 @@ jobs:
             Put the skill's required summary in summary, and do not claim an
             action has already happened.
           claude_args: |
-            --max-turns 40
+            --max-turns 100
             --tools "Read,Grep,Glob"
             --allowedTools "Read,Grep,Glob"
-            --disallowedTools "Read(//proc/**),Read(//sys/**),Read(//home/runner/.*/**)"
+            --disallowedTools "${{ env.AUDIT_BLOCKED }}"
             --json-schema '{"type":"object","properties":{"summary":{"type":"string"},"actions":{"type":"array","items":{"type":"object","properties":{"type":{"type":"string","enum":["create","comment","close"]},"number":{"type":"integer"},"title":{"type":"string"},"body":{"type":"string"}},"required":["type","body"],"additionalProperties":false}}},"required":["summary","actions"],"additionalProperties":false}'
+
+      # Runs the executable the agent just used. A failure here stops the report,
+      # which is the agent's only way out of this job.
+      - name: Confirm the file blocks held
+        if: ${{ !cancelled() && steps.claude.outcome != 'skipped' }}
+        run: python3 -B scripts/quality_audit_probe.py "$HOME/.local/bin/claude" "$AUDIT_BLOCKED"
 
       - name: Collect the report
         env:

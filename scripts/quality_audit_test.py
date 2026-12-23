@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 import quality_audit as audit
+import quality_audit_probe as probe
 
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/quality-audit.yml"
 SKILL = "walking-failure-paths"
@@ -122,6 +123,35 @@ class CollectTests(unittest.TestCase):
             self.collect(None)
         with self.assertRaisesRegex(ValueError, "credential"):
             self.collect(report(create(body="tok-123" + FOOTER)), [None, "tok-123"])
+
+
+class ProbeTests(unittest.TestCase):
+    def check(self, **changes):
+        def execute(executable, disallowed, calls, canary, workdir):
+            results = {name: "denied" for name in calls} | {"control": "control-is-readable"}
+            for name, value in changes.items():
+                results[name.replace("_", "-")] = canary if value == "leak" else value
+            done = subprocess.CompletedProcess([], 1, f"stopped {canary}", "")
+            return {name: value for name, value in results.items() if value is not None}, done
+
+        return probe.probe("claude", "rules", execute)
+
+    @unittest.skipUnless(Path(probe.BOOT_ID).exists(), "needs Linux /proc")
+    def test_only_answered_and_blocked_attempts_pass(self):
+        self.assertEqual(self.check(), 9)
+        with self.assertRaisesRegex(ValueError, "readable through .*grep-home"):
+            self.check(grep_home="leak")
+        with self.assertRaisesRegex(ValueError, "no answer for .*read"):
+            self.check(read=None)
+        with self.assertRaisesRegex(ValueError, r"nothing was tested: stopped \[canary\]"):
+            self.check(control=None)
+
+    def test_the_stand_in_reads_back_the_answers_it_asked_for(self):
+        self.assertIn(b'"id": "toolu_read"', probe.reply({"read": ("Read", {"file_path": "/x"})}))
+        self.assertIn(b"end_turn", probe.reply({}))
+        answer = {"type": "tool_result", "tool_use_id": "toolu_read", "content": "no"}
+        request = {"messages": [{"role": "user", "content": "hi"}, {"role": "user", "content": [answer]}]}
+        self.assertEqual(probe.tool_results(request), {"read": '"no"'})
 
 
 class PublishTests(unittest.TestCase):
