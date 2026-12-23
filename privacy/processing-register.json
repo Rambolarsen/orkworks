@@ -161,9 +161,9 @@
     "worktrees": {
       "purpose": "Isolate tasks",
       "people": "Operators and people referenced in workspace data",
-      "fields": "Branch, path, hooks and repository files",
-      "trigger": "Opt-in launch",
-      "route": "Managed worktrees and Git metadata",
+      "fields": "Branch, path, hooks, repository files, local transfer session IDs and hashed worktree root",
+      "trigger": "Opt-in launch or confirmed worktree transfer",
+      "route": "Managed worktrees, session-state ownership records and Git metadata",
       "access": "Device user and authorized local processes",
       "recipient": "local",
       "retention": "git",

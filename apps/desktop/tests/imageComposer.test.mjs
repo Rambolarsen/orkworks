@@ -649,6 +649,27 @@ if (process.versions.electron) {
       await wait(switchButton + '?.textContent.includes("Switch to Other")');
       writeFileSync(process.env.ORKWORKS_IMAGE_UI_DIR + '/submissions.json',
         JSON.stringify(await evaluate('fixture.submitted')));
+      progress("evaluate: worktree transfer");
+      await evaluate('fixture.transfer=true;fixture.show()');
+      const primary = 'document.querySelector(".new-session-confirm")';
+      const confirmJobs = 'document.querySelector(".new-session-body input[type=checkbox]")';
+      await wait(primary + '?.textContent==="Stop Codex"');
+      await evaluate(primary + '.click()');
+      await wait('!!' + confirmJobs);
+      assert.equal(await evaluate(primary + '.disabled'), true);
+      assert.equal(await evaluate('fixture.transferStarts.length'), 0);
+      await evaluate(confirmJobs + '.click()');
+      await wait('!' + primary + '.disabled');
+      await evaluate('fixture.changeOwner()');
+      await wait(primary + '.disabled && !' + confirmJobs + '.checked');
+      await evaluate(confirmJobs + '.click()');
+      await evaluate('(() => {const b=' + primary + '; b.click(); b.click()})()');
+      await wait('fixture.transferStarts.length===1');
+      const transferRequest = await evaluate('fixture.transferStarts[0]');
+      assert.equal(transferRequest.transfer.closedToken, "closed-2");
+      assert.equal(transferRequest.transfer.root, "/linked");
+      assert.equal(transferRequest.continuationLineage.predecessorSessionId, "source");
+      assert.equal(transferRequest.harnessId, "claude-code");
       assert.deepEqual(await evaluate('fixture.errors'),[]);
     } catch (error) {
       console.error(error);
@@ -682,6 +703,7 @@ if (process.versions.electron) {
       const bundle=await build({stdin:{resolveDir:fileURLToPath(new URL('../',import.meta.url)),loader:'tsx',contents:`
         import React,{useState} from 'react';import{createRoot}from'react-dom/client';
         import {APPEARANCE_PALETTE_OPTIONS} from './src/theme';
+        import WorktreeTransfer from './src/components/WorktreeTransfer';
         import Composer from './src/components/NewSessionDialog';import './src/styles/tokens.css';import './src/App.css';
         window.fixture={png:'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',submitted:[],revoked:0,pickerClicks:0,errors:[]};
         const fixture=window.fixture;
@@ -742,10 +764,22 @@ if (process.versions.electron) {
         ]};
         const continuation=${JSON.stringify(draft)};
         const session=${JSON.stringify(source)};
+        function TransferFixture(){
+          const [token,setToken]=useState("live");
+          fixture.changeOwner=()=>setToken("closed-2");
+          const closed=token!=="live";
+          const source={root:"/linked",branch:"work",createdAt:"then",token:"live"};
+          const row={...session,id:"source",created_at:"then",branch:"work",atUsageLimit:true,capacityCheckPending:false,
+            lifecycle:closed?"dead":"alive",sessionState:closed?"closed":"active",sessionActionToken:token,worktreeBinding:{root:source.root}};
+          return <WorktreeTransfer seed={continuation} source={source} sessions={[row]} workspace="/repo"
+            harnesses={[{id:"claude-code"}]} runtime={{providers:[]}} stop={async()=>setToken("closed-1")}
+            start={async options=>fixture.transferStarts.push(options)} cancel={()=>{}}/>;
+        }
+        fixture.transferStarts=[];
         function App(){
           const [runtime,setRuntime]=useState(null);
           fixture.resolveRuntime=capped=>setRuntime(capped?providerRuntime:{appliedRevision:1,providers:[]});
-          const[visible,setVisible]=useState(true);const[generation,setGeneration]=useState(0);fixture.hide=()=>setVisible(false);fixture.show=()=>{setGeneration(n=>n+1);setVisible(true)};return visible?<Composer key={generation} workspacePath={fixture.capTrial ? session.cwd : '/tmp/image-workspace'} harnesses={[{id:'codex',name:'Codex',launch:{command:'codex',args:[]}},{id:'claude-code',name:'Claude Code',command:'claude',args:[]},{id:'other',name:'Other',defaultModel:'unlisted-default',launch:{command:'other',args:[]}},{id:'generic-shell',name:'Shell',launch:{command:'sh',args:[]}}]} providerRuntime={fixture.capTrial ? runtime : providerRuntime}
+          const[visible,setVisible]=useState(true);const[generation,setGeneration]=useState(0);fixture.hide=()=>setVisible(false);fixture.show=()=>{setGeneration(n=>n+1);setVisible(true)};if(fixture.transfer)return <TransferFixture/>;return visible?<Composer key={generation} workspacePath={fixture.capTrial ? session.cwd : '/tmp/image-workspace'} harnesses={[{id:'codex',name:'Codex',launch:{command:'codex',args:[]}},{id:'claude-code',name:'Claude Code',command:'claude',args:[]},{id:'other',name:'Other',defaultModel:'unlisted-default',launch:{command:'other',args:[]}},{id:'generic-shell',name:'Shell',launch:{command:'sh',args:[]}}]} providerRuntime={fixture.capTrial ? runtime : providerRuntime}
           continuationSeed={fixture.capTrial ? continuation : null} capacitySessions={fixture.capTrial ? [session] : []}
           onCancel={()=>setVisible(false)} onConfirm={async options=>{if(fixture.fail)throw new Error('fixture creation failed');fixture.submitted.push(options)}}/>:<p>Closed</p>}
         createRoot(root).render(<App/>);

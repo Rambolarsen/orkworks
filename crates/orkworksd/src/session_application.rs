@@ -6933,7 +6933,10 @@ pub(crate) fn try_install_claimed_resume_handle(
         return Err(());
     }
     if ws.metadata.organization.pending(id)
-        || !ws.metadata.organization.permits_directory(&replacement.info.cwd, id)
+        || !ws
+            .metadata
+            .organization
+            .permits_directory(&replacement.info.cwd, id)
         || replacement
             .info
             .worktree_binding

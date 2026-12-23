@@ -259,3 +259,30 @@ owner-authorized actual-source fixture passed on 2026-11-05;
 source preparation is enabled for this qualified profile. See the
 [qualification record](../validation/harness-workspace-signals.md#actual-source-native-qualification-2026-11-05).
 Source changes alone do not update installed assets or existing session environments.
+
+## Manual worktree transfer
+
+[Issue #3879](https://github.com/Rambolarsen/orkworks/issues/3879) applies the
+manual stop and predecessor fencing rules from [ADR 0146](../adr/0146-bounded-fresh-session-continuation.md)
+to ordinary Codex sessions. Automated orchestration stays disabled.
+
+1. The desktop keeps the editable note in memory. Stop uses the active row's
+   close token. Close waits for process and terminal shutdown. It never runs
+   archive or deletion. The operator checks for background writers after exit.
+2. Electron posts the confirmed closed-row token, workspace, linked root,
+   branch, framed note and lineage to the protected session transfer route.
+   The sidecar fixes the destination to Claude Code, verifies the digest and
+   requires the next continuation index. It rechecks workspace identity, Git
+   common directory, branch, HEAD, session state, owner and competing sessions
+   before admission. The closed token must still match.
+3. The workspace lock serializes admission against resume and cleanup. Exclusive
+   local files in session-state fence the predecessor, block the successor during
+   startup and identify the successor by a hash of the canonical root. The
+   owner value is a session ID. The root claim prevents conflicting bindings
+   and resume beneath the linked root. The old session remains fenced after
+   successful launch. Managed cleanup metadata follows the successor.
+4. Success removes only the successor startup fence. A partial claim, failed
+   launch or crash preserves the checkout and any written fences. Restart never
+   spawns a replacement. Recovery requires inspecting the recorded owner and
+   checking for writers. This protocol does not control external tools or prove
+   that the OS has no remaining background processes.

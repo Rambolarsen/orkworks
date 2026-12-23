@@ -1075,9 +1075,11 @@ impl OrganizationStore {
     pub(crate) fn permits_directory(&self, cwd: &str, id: &str) -> bool {
         let path = Path::new(cwd);
         let canonical = crate::session_location::canonical_git_path(path);
-        canonical.as_deref().unwrap_or(path).ancestors().all(|dir| {
-            dir.to_str().is_some_and(|root| self.permits_root(root, id))
-        })
+        canonical
+            .as_deref()
+            .unwrap_or(path)
+            .ancestors()
+            .all(|dir| dir.to_str().is_some_and(|root| self.permits_root(root, id)))
     }
 
     pub(crate) fn permits_root(&self, root: &str, id: &str) -> bool {

@@ -10616,9 +10616,12 @@ mod tests {
             let workspace = dir.path().join("project");
             let linked = dir.path().join("linked");
             let repo = git2::Repository::init(&workspace).unwrap();
-            let tree = repo.find_tree(repo.index().unwrap().write_tree().unwrap()).unwrap();
+            let tree = repo
+                .find_tree(repo.index().unwrap().write_tree().unwrap())
+                .unwrap();
             let sig = git2::Signature::now("test", "test@example.com").unwrap();
-            repo.commit(Some("HEAD"), &sig, &sig, "base", &tree, &[]).unwrap();
+            repo.commit(Some("HEAD"), &sig, &sig, "base", &tree, &[])
+                .unwrap();
             repo.worktree("linked", &linked, None).unwrap();
             let wt = git2::Repository::open(&linked).unwrap();
             let file = linked.join("edit");
@@ -10634,7 +10637,8 @@ mod tests {
             source.lifecycle_phase = "ended".into();
             source.lifecycle = "dead".into();
             source.status = "done".into();
-            let binding = WorktreeBinding::resolve(&source.workspace, linked.to_str().unwrap()).unwrap();
+            let binding =
+                WorktreeBinding::resolve(&source.workspace, linked.to_str().unwrap()).unwrap();
             source.worktree_binding = Some(binding.clone());
             let org = {
                 let guard = state.workspace.lock().unwrap();
@@ -10653,10 +10657,13 @@ mod tests {
                     hook_note: None,
                     managed_hook_files: vec![],
                 };
-                org.set_managed_worktree(&source.id, &source.created_at, record).unwrap();
+                org.set_managed_worktree(&source.id, &source.created_at, record)
+                    .unwrap();
             }
-            let token = org.project(&source.id, &source.created_at, true, false, "remembered")
-                .session_action_token.unwrap();
+            let token = org
+                .project(&source.id, &source.created_at, true, false, "remembered")
+                .session_action_token
+                .unwrap();
             let transfer = || Transfer {
                 workspace: source.workspace.clone(),
                 branch: "linked".into(),
@@ -10665,7 +10672,10 @@ mod tests {
                 background_jobs_stopped: true,
             };
             let command = || {
-                let digest = format!("{:x}", Sha256::digest(b"orkworks.continuation-handover.v1\nreviewed"));
+                let digest = format!(
+                    "{:x}",
+                    Sha256::digest(b"orkworks.continuation-handover.v1\nreviewed")
+                );
                 crate::session_application::CreateSessionCommand {
                     harness_id: Some("claude-code".into()),
                     initial_prompt: Some(format!(
@@ -10683,10 +10693,14 @@ mod tests {
             };
             let mut wrong = transfer();
             wrong.branch = "changed".into();
-            assert!(admit_for_test(state.clone(), command(), wrong).await.is_err());
+            assert!(admit_for_test(state.clone(), command(), wrong)
+                .await
+                .is_err());
             let mut missing = transfer();
             missing.background_jobs_stopped = false;
-            assert!(admit_for_test(state.clone(), command(), missing).await.is_err());
+            assert!(admit_for_test(state.clone(), command(), missing)
+                .await
+                .is_err());
             assert!(!org.pending(&source.id));
             let (first, second) = tokio::join!(
                 admit_for_test(state.clone(), command(), transfer()),
@@ -10698,10 +10712,21 @@ mod tests {
             assert_eq!(owner.worktree_binding, Some(binding));
             assert!(org.pending(&source.id));
             assert!(org.pending(&owner.id));
-            assert_eq!(org.has_active_managed_worktree(&owner.id, &owner.created_at).unwrap(), managed);
+            assert_eq!(
+                org.has_active_managed_worktree(&owner.id, &owner.created_at)
+                    .unwrap(),
+                managed
+            );
             assert_eq!(std::fs::read_to_string(file).unwrap(), "unstaged");
-            assert_eq!(std::fs::read_to_string(linked.join("extra")).unwrap(), "untracked");
-            let staged = wt.index().unwrap().get_path(std::path::Path::new("edit"), 0).unwrap();
+            assert_eq!(
+                std::fs::read_to_string(linked.join("extra")).unwrap(),
+                "untracked"
+            );
+            let staged = wt
+                .index()
+                .unwrap()
+                .get_path(std::path::Path::new("edit"), 0)
+                .unwrap();
             assert_eq!(wt.find_blob(staged.id).unwrap().content(), b"staged");
         }
     }
