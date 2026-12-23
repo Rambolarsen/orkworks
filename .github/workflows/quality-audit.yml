@@ -125,8 +125,9 @@ jobs:
             recently, and pick the least recently audited area that fits this
             skill. Say which area you chose and why.
 
-            Cover that one area only, and stay within about 60 tool calls,
-            batching reads and searches in parallel. The run stops at a hard
+            Cover that one area only. The exception is grooming-the-board, which
+            has no area: run all of its checks across the whole board. Aim for
+            about 60 turns, batching reads and searches in parallel. The run stops at a hard
             limit and everything is lost unless the report was returned first.
             So return it once you have traced the most severe findings, and
             name anything left unchecked in the summary.

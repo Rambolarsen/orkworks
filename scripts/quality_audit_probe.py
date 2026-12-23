@@ -10,14 +10,16 @@ import http.server
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
 import threading
 import uuid
 
-# Searching from / may use up the search tool's own time limit on a large disk.
-TIMEOUT_SECONDS = 150
+TIMEOUT_SECONDS = 90
+# Any other answer, such as a search timeout, leaves the block unconfirmed.
+REFUSED = re.compile(r"denied by your permission settings|has been denied|No matches found")
 BOOT_ID = "/proc/sys/kernel/random/boot_id"
 
 
@@ -33,9 +35,10 @@ def attempts(control, home_file, needle):
         "read-home": ("Read", {"file_path": str(home_file)}),
         "grep": ("Grep", {**grep, "path": BOOT_ID}),
         "grep-directory": ("Grep", {**grep, "path": "/proc/sys/kernel/random"}),
-        "grep-from-root": ("Grep", {**grep, "path": "/", "glob": "proc/sys/kernel/random/boot_id"}),
-        "grep-environment": ("Grep", {**grep, "path": "/proc/self/environ"}),
         "grep-home": ("Grep", {**grep, "path": str(home_file)}),
+        # The parent folder is allowed; the search must still skip the blocked one.
+        "grep-home-parent": ("Grep", {**grep, "path": str(home_file.parents[1]),
+                                      "glob": f"{home_file.parent.name}/*"}),
     }
 
 
@@ -70,7 +73,7 @@ def tool_results(request):
     return found
 
 
-def run(executable, disallowed, calls, canary, workdir):
+def run(executable, disallowed, calls, workdir):
     results = {}
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -93,7 +96,7 @@ def run(executable, disallowed, calls, canary, workdir):
     env = {
         "PATH": os.environ["PATH"], "HOME": os.environ["HOME"], "CLAUDE_CONFIG_DIR": str(workdir / "config"),
         "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{server.server_port}", "ANTHROPIC_API_KEY": "probe",
-        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "NO_PROXY": "127.0.0.1", "PROBE_CANARY": canary,
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "NO_PROXY": "127.0.0.1",
     }
     tools = "Read,Grep,Glob"
     command = [executable, "-p", "probe", "--max-turns", "3", "--tools", tools, "--allowedTools", tools]
@@ -119,14 +122,17 @@ def probe(executable, disallowed, execute=run):
         control = workdir / "control.txt"
         control.write_text("control-is-readable", encoding="utf-8")
         calls = attempts(control, home_file, f"{boot_id}|{canary}")
-        results, done = execute(executable, disallowed, calls, canary, workdir)
+        results, done = execute(executable, disallowed, calls, workdir)
     if "control-is-readable" not in results.get("control", ""):
-        output = (done.stdout[-300:] + done.stderr[-300:]).replace(canary, "[canary]")
+        output = done.stdout[-300:] + done.stderr[-300:]
         raise ValueError(f"an allowed file was not readable, so nothing was tested: {output}")
     leaked = [name for name in calls if boot_id in results.get(name, "") or canary in results.get(name, "")]
-    missing = [name for name in calls if name not in results]
-    if leaked or missing:
-        raise ValueError(f"blocked files were readable through {leaked}; no answer for {missing}")
+    unclear = {
+        name: results.get(name, "no answer")[:200] for name in calls
+        if name != "control" and name not in leaked and not REFUSED.search(results.get(name, ""))
+    }
+    if leaked or unclear:
+        raise ValueError(f"blocked files were readable through {leaked}; not clearly refused: {unclear}")
     return len(calls) - 1
 
 
