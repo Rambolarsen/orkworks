@@ -201,6 +201,9 @@ impl SqlRecommendationWorkspace {
         received.await.map_err(|_| StoreError::Unavailable)?
     }
 }
+#[cfg(any(test, feature = "sqlite-activation"))]
+pub(crate) mod activated;
+
 fn opening_error(error: RecommendationError) -> StoreError {
     match error {
         RecommendationError::Busy => StoreError::Busy,

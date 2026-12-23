@@ -110,6 +110,27 @@ pub(crate) fn dismissed_record(
     recommendation
 }
 
+/// Every session a recommendation cites; losing any one makes it an orphan.
+fn referenced_session_ids(recommendation: &Recommendation) -> impl Iterator<Item = &String> {
+    let improvement = &recommendation.workflow_improvement;
+    recommendation
+        .source_session_ids
+        .iter()
+        .chain(improvement.affected_session_ids.iter())
+        .chain(
+            improvement
+                .dismissal_watermark
+                .iter()
+                .flat_map(|watermark| watermark.affected_session_ids.iter()),
+        )
+        .chain(
+            recommendation
+                .evidence
+                .iter()
+                .map(|evidence| &evidence.session_id),
+        )
+}
+
 #[derive(Clone)]
 pub(crate) struct RecommendationStore {
     dir: PathBuf,
@@ -974,6 +995,16 @@ impl RecommendationStore {
     ) -> Result<Vec<String>, StoreError> {
         let _operation = self.try_operation()?;
         self.recover_transactions()?;
+        self.release_dead_executions(live_session_ids, protected_recommendation_ids, recovered_at)
+    }
+
+    /// The caller holds the operation and has recovered pending transactions.
+    fn release_dead_executions(
+        &self,
+        live_session_ids: &HashSet<String>,
+        protected_recommendation_ids: &HashSet<String>,
+        recovered_at: String,
+    ) -> Result<Vec<String>, StoreError> {
         let stored = self.read_all_stored_by_id()?;
         let mut expected = BTreeMap::new();
         let mut replacements = BTreeMap::new();
@@ -1047,36 +1078,59 @@ impl RecommendationStore {
         self.recover_transactions()?;
         let recommendations = self.read_all()?;
         validate_graph_records(&recommendations)?;
-        let mut ids = BTreeSet::new();
-        for recommendation in &recommendations {
-            let mut referenced_session_ids = recommendation
-                .source_session_ids
-                .iter()
-                .chain(
-                    recommendation
-                        .workflow_improvement
-                        .affected_session_ids
-                        .iter(),
-                )
-                .chain(
-                    recommendation
-                        .workflow_improvement
-                        .dismissal_watermark
-                        .iter()
-                        .flat_map(|watermark| watermark.affected_session_ids.iter()),
-                )
-                .chain(
-                    recommendation
-                        .evidence
-                        .iter()
-                        .map(|evidence| &evidence.session_id),
-                );
-            let orphaned = referenced_session_ids.any(|id| !retained_session_ids.contains(id));
-            if orphaned {
-                ids.insert(recommendation.id.clone());
-            }
-        }
+        let ids = recommendations
+            .iter()
+            .filter(|recommendation| {
+                referenced_session_ids(recommendation).any(|id| !retained_session_ids.contains(id))
+            })
+            .map(|recommendation| recommendation.id.clone())
+            .collect();
         self.delete_graph_records(&recommendations, ids)
+    }
+
+    /// What a JSON open does to recommendation files, for a SQL workspace. The
+    /// caller holds the SQL operation, so this must not claim the legacy one. A
+    /// pending SQL deletion journal stops before any change, and a failed
+    /// lookup before any removal.
+    #[cfg(all(
+        any(test, feature = "sqlite-activation"),
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    fn recover_after_restart(
+        &self,
+        live_session_ids: &HashSet<String>,
+        protected_recommendation_ids: &HashSet<String>,
+        recovered_at: String,
+        missing: impl FnOnce(Vec<String>) -> Result<HashSet<String>, StoreError>,
+    ) -> Result<usize, StoreError> {
+        self.preflight_transactions()?;
+        self.migrate_legacy_rollup_filenames()?;
+        self.recover_transactions()?;
+        self.release_dead_executions(live_session_ids, protected_recommendation_ids, recovered_at)?;
+        let recommendations = self.read_all()?;
+        validate_graph_records(&recommendations)?;
+        let referenced = recommendations
+            .iter()
+            .flat_map(referenced_session_ids)
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        if referenced.is_empty() {
+            return Ok(0);
+        }
+        let missing = missing(referenced.into_iter().collect())?;
+        let ids = recommendations
+            .iter()
+            .filter(|recommendation| {
+                referenced_session_ids(recommendation).any(|id| missing.contains(id))
+            })
+            .map(|recommendation| recommendation.id.clone())
+            .collect::<BTreeSet<_>>();
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let orphans = ids.len();
+        self.delete_graph_records(&recommendations, ids)?;
+        Ok(orphans)
     }
 
     fn path_for(&self, id: &str) -> PathBuf {

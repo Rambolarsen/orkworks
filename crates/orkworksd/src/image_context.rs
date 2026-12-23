@@ -106,6 +106,8 @@ pub(crate) fn validate(
 
 mod storage;
 pub(crate) use storage::recover;
+#[cfg(all(unix, any(test, feature = "sqlite-activation")))]
+pub(crate) use storage::recover_with;
 pub(crate) use storage::{bind_sql_cleanup, ImageCleanupGuard, SqlImageCleanup};
 pub(crate) use storage::{prepare_cleanup, ImageBundle};
 

@@ -1629,6 +1629,20 @@ impl SessionStore {
             _ => Err(StoreError::Unavailable),
         }
     }
+    /// The worker accepts nothing more: closed on purpose, or gone.
+    #[cfg(any(test, feature = "sqlite-activation"))]
+    pub(crate) fn is_closed(&self) -> bool {
+        self.finished.has_changed().is_err()
+            || *self.finished.borrow()
+            || self.shared.queue.lock().map_or(true, |queue| queue.closed)
+    }
+    /// For callers that others queue behind: a stalled disk must not hold them.
+    /// An expired wait leaves the worker closing on its own.
+    pub(crate) async fn close_briefly(&self) -> Result<()> {
+        tokio::time::timeout(CLOSE_WAIT, self.close())
+            .await
+            .unwrap_or(Err(StoreError::Busy))
+    }
     pub(crate) async fn close(&self) -> Result<()> {
         {
             let mut queue = self
@@ -1649,6 +1663,7 @@ impl SessionStore {
         Ok(())
     }
 }
+const CLOSE_WAIT: Duration = Duration::from_secs(5);
 impl Drop for SessionStore {
     fn drop(&mut self) {
         if let Ok(mut q) = self.shared.queue.lock() {

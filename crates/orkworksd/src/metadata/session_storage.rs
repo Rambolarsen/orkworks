@@ -13,8 +13,7 @@ use std::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SessionStorage {
     LegacyJson,
-    /// Not selected by any production path until activated workspaces can open.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Selected only by the feature-gated activated opener.
     ActivatedSql,
 }
 

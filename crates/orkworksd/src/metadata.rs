@@ -855,6 +855,11 @@ pub(crate) fn canonical_null_snapshot(
     }
 }
 
+/// Statuses that need a live process; without one the session is orphaned.
+pub(crate) fn is_orphan_candidate(status: &str) -> bool {
+    matches!(status, "running" | "creating")
+}
+
 /// Completes the lifecycle of a session orphaned by a previous daemon run.
 ///
 /// Sessions found "running"/"creating" on workspace open have no live process.
@@ -1321,6 +1326,7 @@ impl IntegrationMetadata {
 }
 
 pub struct MetadataStore {
+    sql_store: Option<Arc<crate::session_store::SessionStore>>,
     workspace_memory: Arc<workspace_memory::Owner>,
     session_reader: Arc<session_reader::SessionReader>,
     hook_observations: Arc<hook_observation::Store>,
@@ -1393,6 +1399,7 @@ impl MetadataStore {
         let session_write_locks = Arc::new(Mutex::new(HashMap::new()));
         Self {
             workspace_memory: workspace_memory::Owner::new(root),
+            sql_store: None,
             session_reader: session_reader::SessionReader::new(
                 root,
                 storage,
@@ -1420,6 +1427,7 @@ impl MetadataStore {
     // metadata readers/owners are rebuilt for the new workspace generation.
     pub(crate) fn reopen_with_shared_workspace_memory(&self) -> Self {
         let mut reopened = Self::with_storage(&self.root, self.session_storage());
+        reopened.sql_store = self.sql_store.clone();
         reopened.workspace_memory = self.workspace_memory.clone();
         reopened.terminal_output_locks = self.terminal_output_locks.clone();
         reopened
@@ -1465,6 +1473,17 @@ impl MetadataStore {
 
     pub(crate) fn session_records_dir(&self) -> std::io::Result<&Path> {
         self.session_reader.records_dir()
+    }
+
+    /// The open SQL owner of an activated workspace. Kept beside the storage
+    /// selection so the two cannot disagree.
+    pub(crate) fn sql_store(&self) -> Option<&Arc<crate::session_store::SessionStore>> {
+        self.sql_store.as_ref()
+    }
+
+    pub(crate) fn attach_sql_store(&mut self, store: Arc<crate::session_store::SessionStore>) {
+        debug_assert_eq!(self.session_storage(), SessionStorage::ActivatedSql);
+        self.sql_store = Some(store);
     }
 
     pub(crate) fn session_storage(&self) -> SessionStorage {

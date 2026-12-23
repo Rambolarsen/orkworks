@@ -464,6 +464,19 @@ mod unix {
         root: &Path,
         metadata: &crate::metadata::MetadataStore,
     ) -> std::io::Result<()> {
+        recover_with(root, |id| {
+            let sessions = metadata.session_records_dir()?;
+            let absent = |name: String| matches!(fs::symlink_metadata(sessions.join(name)), Err(error) if error.kind() == std::io::ErrorKind::NotFound);
+            Ok(!(absent(format!("{id}.json")) && absent(format!("{id}.json.corrupt"))))
+        })
+    }
+
+    /// Removes bundles whose session is proven absent. An error from `exists`
+    /// stops recovery, so an unavailable store never looks like a missing session.
+    pub(crate) fn recover_with(
+        root: &Path,
+        mut exists: impl FnMut(&str) -> std::io::Result<bool>,
+    ) -> std::io::Result<()> {
         if !root.join("session-images").try_exists()? {
             return Ok(());
         }
@@ -496,15 +509,16 @@ mod unix {
             {
                 continue;
             }
-            let sessions = metadata.session_records_dir()?;
-            let absent=[sessions.join(format!("{}.json",manifest.session)),sessions.join(format!("{}.json.corrupt",manifest.session))].iter().all(|path|matches!(fs::symlink_metadata(path),Err(error) if error.kind()==std::io::ErrorKind::NotFound));
-            if absent {
+            if !exists(&manifest.session)? {
                 root.remove(&name)?;
             }
         }
         Ok(())
     }
 }
+#[cfg(unix)]
+#[cfg(any(test, feature = "sqlite-activation"))]
+pub(crate) use unix::recover_with;
 #[cfg(unix)]
 pub(crate) use unix::{prepare_cleanup, recover, ImageBundle};
 #[cfg(not(any(unix, all(windows, target_arch = "x86_64"))))]

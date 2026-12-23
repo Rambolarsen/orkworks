@@ -1535,6 +1535,27 @@ pub(crate) fn detect_unexpected_legacy_writes(
             )));
         }
     };
+    compare_with_import(workspace_root, expected_workspace, &marker)
+}
+
+/// The same check while the store is open. It reads the marker and the import
+/// manifest only: opening and closing the database file here would drop the
+/// locks SQLite holds on it in this process.
+#[cfg(any(test, feature = "sqlite-activation"))]
+pub(crate) fn detect_unexpected_legacy_writes_while_open(
+    workspace_root: &Path,
+    expected_workspace: &str,
+) -> std::result::Result<LegacyWriteDiagnostic, ActivationError> {
+    let (marker, _) = inspect_activation_files(workspace_root, expected_workspace)
+        .map_err(|blocked| ActivationError::InvalidMarker(format!("{blocked:?}")))?;
+    compare_with_import(workspace_root, expected_workspace, &marker)
+}
+
+fn compare_with_import(
+    workspace_root: &Path,
+    expected_workspace: &str,
+    marker: &FormatActivationMarker,
+) -> std::result::Result<LegacyWriteDiagnostic, ActivationError> {
     let retained = read_retained_import_record(workspace_root, expected_workspace)
         .map_err(ActivationError::InvalidMarker)?;
     if retained.manifest.epoch != marker.epoch
@@ -2205,6 +2226,10 @@ mod tests {
         std::fs::remove_file(root.join("session-state/s2.json")).unwrap();
 
         let diag = detect_unexpected_legacy_writes(root, WORKSPACE).unwrap();
+        assert_eq!(
+            detect_unexpected_legacy_writes_while_open(root, WORKSPACE).unwrap(),
+            diag
+        );
         assert!(!diag.is_clean());
         assert_eq!(
             diag.changed_or_added_paths,

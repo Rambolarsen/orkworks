@@ -1129,6 +1129,12 @@ retains producer, backup, recovery and performance gates. The [private adapter f
 writer integration and activation remain pending. The paths and source behavior
 below still describe format 1.
 
+An already switched workspace opens only in a build with the `sqlite-activation`
+Cargo feature, which no packaged build enables. Its owners are prepared before
+the projection fence and adopted under it; every blocked state keeps the current
+workspace. The [activation plan](../superpowers/plans/2026-12-22-sqlite-activation.md)
+lists what is still missing before such a workspace is usable.
+
 Format-1 metadata replacement uses a unique, exclusively created staging file
 in the destination directory. It writes and syncs the file before the final
 admission check, then replaces the destination and syncs its directory on Unix.
@@ -2440,7 +2446,7 @@ reopening uses that checked path. File operation exclusivity and the session
 lane end at definitive read settlement; immutable data retains its full file-job
 reservation and original owner. Cancellation, original deadline expiry and late
 polling never deliver a replacement or partial snapshot. Workflow deletion composition, assessment input construction and production
-routing remain pending. Production stays JSON.
+routing remain pending. Packaged builds stay JSON.
 
 Private pure retry/eviction rules now operate on complete session records,
 including tombstones. A qualified retry requires the same original scope and
@@ -2457,7 +2463,7 @@ memory-only operation intended for the short checked application callback;
 subsequent persistence runs outside application guards. Read admission cannot
 be upgraded into this grant. Its sealed write token is minted only by the
 private captured producer after original-source/currentness checks; the file layer does not independently
-establish source currentness. Production has no SQL selection path.
+establish source currentness. Packaged builds have no SQL selection path.
 
 Writer inventory retains compact UUID/sequence and target-offset indices,
 including tombstones, rather than selected observation payloads. Existing strict

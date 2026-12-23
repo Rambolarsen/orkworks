@@ -29,7 +29,7 @@ fn seed(state: &Arc<AppState>) -> RecommendationStore {
     }
     store
 }
-fn recommendation(id: &str, session_id: &str) -> Recommendation {
+pub(super) fn recommendation(id: &str, session_id: &str) -> Recommendation {
     let evidence = WorkflowObservationEvidence {
         observation_id: format!("observation-{id}"),
         sequence: 4,

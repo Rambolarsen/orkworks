@@ -536,3 +536,25 @@ fn sql_image_cleanup_finishes_with_one_blocking_worker() {
     runtime.shutdown_timeout(std::time::Duration::from_secs(2));
     assert!(result.is_ok_and(|r| r.is_ok_and(|receipt| matches!(receipt.progress, Some(Ok(36))))));
 }
+
+#[tokio::test]
+async fn sql_image_recovery_keeps_bundles_until_absence_is_proven() {
+    if isolated_case("sql_image_recovery_keeps_bundles_until_absence_is_proven").await {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    for id in [IMAGE_ID, OTHER_ID] {
+        publish(dir.path(), id).accept();
+    }
+    let bundle = |id: &str| dir.path().join("session-images").join(id);
+
+    assert!(crate::image_context::recover_with(dir.path(), |_| {
+        Err(std::io::Error::other("store unavailable"))
+    })
+    .is_err());
+    assert!(bundle(IMAGE_ID).exists() && bundle(OTHER_ID).exists());
+
+    crate::image_context::recover_with(dir.path(), |id| Ok(id == IMAGE_ID)).unwrap();
+    assert!(bundle(IMAGE_ID).exists());
+    assert!(!bundle(OTHER_ID).exists());
+}

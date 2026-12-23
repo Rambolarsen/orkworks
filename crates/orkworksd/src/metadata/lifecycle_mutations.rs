@@ -69,11 +69,15 @@ pub(crate) enum LifecycleMutation {
         fallback_status: String,
         timestamp: String,
     },
+    /// Startup only: the process that ran this session is gone.
+    #[cfg_attr(not(any(test, feature = "sqlite-activation")), allow(dead_code))]
+    ReconcileOrphan { timestamp: String },
 }
 impl LifecycleMutation {
     pub(crate) fn valid(&self) -> bool {
         match self {
             Self::Transition { status, .. } => TransitionStatus::parse(status).is_some(),
+            Self::ReconcileOrphan { .. } => true,
             Self::Finalize {
                 fallback_status,
                 snapshot,
@@ -183,6 +187,13 @@ impl LifecycleMutation {
                 meta.observed_status = None;
                 meta.clear_manual_attention_ownership();
                 meta.last_activity = timestamp.clone();
+                Some(WriteScope::ATTENTION)
+            }
+            Self::ReconcileOrphan { timestamp } => {
+                if !super::is_orphan_candidate(&meta.status) {
+                    return None;
+                }
+                *meta = super::reconcile_orphaned_session(meta.clone(), timestamp);
                 Some(WriteScope::ATTENTION)
             }
         }

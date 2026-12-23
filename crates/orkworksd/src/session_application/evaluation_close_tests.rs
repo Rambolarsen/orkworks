@@ -737,6 +737,7 @@ fn evaluation_close_workspace_snapshot_cannot_overwrite_acknowledged_harness_mut
     let opening = std::thread::spawn(move || {
         SessionApplication::new(opening_state).open_workspace_inner(
             identity,
+            None,
             Some(&|| {
                 loaded_tx.send(()).unwrap();
                 release_rx

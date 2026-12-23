@@ -129,6 +129,41 @@ the existing SQL recommendation and observation openers.
 - Check: open, reopen, failed switch keeping the current workspace, interrupted
   delete completing on restart, and refusal of each blocked state.
 
+Implementation notes:
+
+- The Cargo feature is `sqlite-activation`. No packaging script enables it. PR CI
+  compiles it so that it cannot rot unnoticed.
+- One opener prepares one store and one lease, then takes the recommendation and
+  observation files over from their legacy owners. The store sits beside the
+  storage selection in the metadata store. Reopening the current workspace keeps
+  all of them; leaving it closes the store so its lease is released.
+- Orphaned sessions are ended before adoption, through one typed intent that
+  shares the JSON rule. That part of step 3c is therefore done.
+  A session that exits between that pass and adoption is ended just after it.
+- Deletions resume and recommendations are recovered after adoption, in the
+  background. Failures there keep the workspace open and wait for the next open.
+- One such recovery runs at a time per workspace. Reopening that workspace waits
+  up to 10 seconds for it, so a quick switch back does not meet its own lease or
+  file claims. Preparing a workspace gives up as busy after 60 seconds, because
+  other opens queue behind it.
+- Reopening the current workspace ends sessions that exited since. A store whose
+  worker has stopped is refused there: only leaving the workspace releases the
+  lease, and only a fresh lease proves that the old worker is gone.
+- Finding archived sessions still recorded as running reads every archived row
+  once per open, in bounded pages. Step 9 must include that in the open budget.
+- Workspace GC needed no change: it already keeps every directory with cutover
+  evidence.
+- An open is refused as a conflict while a recommendation handoff for that
+  workspace is being delivered, as the accepted reopen design requires. The HTTP
+  message still names another sidecar; step 6 should word it better.
+- Changed legacy files and worktrees kept by a resumed delete are only logged.
+  Step 6 must show both in the desktop.
+- Legacy Taskmaster and workflow-observation calls stay refused in a SQL
+  workspace until steps 3 and 4 route them. This includes redacting assessment
+  evidence after context access narrows. Saving Taskmaster settings needs that
+  redaction for every known workspace, so it is refused while any switched one
+  exists, open or not. Step 4 must fix this before step 8 can switch one.
+
 ### 3. Route the remaining writers
 
 Add typed store intents that share the existing JSON reducers. Do not pass
