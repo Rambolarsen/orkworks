@@ -152,6 +152,8 @@ jobs:
 
       - name: Qualify packaged privacy recovery
         working-directory: apps/desktop
+        # As in PR CI: PowerShell 7 would pass its module path to Windows PowerShell.
+        shell: bash
         run: pnpm qualify:packaged-privacy -- --build-id "${{ github.sha }}"
 
       - name: Generate checksums

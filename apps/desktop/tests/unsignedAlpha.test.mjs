@@ -229,6 +229,8 @@ test("alpha workflow is manual, holds no signing secrets and only drafts", () =>
     "Qualify packaged privacy recovery",
   ]) assert.ok(steps.indexOf(name) >= 0 && steps.indexOf(name) < upload, name);
 
+  assert.equal(build.steps.find((step) => step.name === "Qualify packaged privacy recovery").shell, "bash");
+
   const names = draft.steps.map((step) => step.name);
   assert.ok(names.indexOf("Recheck that the exception is still open") < names.indexOf("Create draft prerelease"));
   assert.match(draft.steps.at(-1).run, /--draft --prerelease/);
