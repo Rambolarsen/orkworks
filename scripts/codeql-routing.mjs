@@ -11,6 +11,7 @@ function unrelated(path) {
   if (path.split('/').includes('fixtures')) return false;
   if (path === 'apps/desktop/src/startupDiagnostics.ts') return false;
   if (path.startsWith('apps/desktop/src/')) return /\.(?:[cm]?[jt]sx?|vue|css|scss|svg|png|jpe?g|webp|ico)$/.test(path);
+  if (path === 'AGENTS.md') return true;
   return /^(?:docs|specs|skills)\/.+\.md$/.test(path);
 }
 
