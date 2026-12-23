@@ -197,7 +197,9 @@ pub(super) fn checkpoint_allowed(text: &str) -> bool {
             .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_'))
             .any(|word| {
                 (word.starts_with("sk-") && word.len() >= 11)
-                    || word.split_once("-sk-").is_some_and(|(_, key)| key.len() >= 8)
+                    || word
+                        .split_once("-sk-")
+                        .is_some_and(|(_, key)| key.len() >= 8)
             })
         && !lower.split("://").skip(1).any(|part| {
             part.split('/')
