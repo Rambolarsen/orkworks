@@ -353,16 +353,21 @@ async fn reopening_ends_a_session_that_exited_since_the_first_open() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn reopening_replaces_a_store_that_has_stopped() {
+async fn a_stopped_store_is_replaced_only_after_leaving_the_workspace() {
     let _serial = crate::runtime::peon_runtime::diagnostic_test_guard();
     let home = tempfile::tempdir().unwrap();
     let ws = activated(home.path(), &[("done", "ended")]);
-    let (_current, state) = app();
+    let (current, state) = app();
     open(&state, home.path(), &ws.path).await.unwrap();
     let stopped = current_store(&state);
     drop(begin_opening(&ws.path).await);
     stopped.close().await.unwrap();
 
+    let reopened = open(&state, home.path(), &ws.path).await;
+    assert_eq!(reopened.err(), Some(STORAGE_STOPPED));
+    assert_eq!(current_path(&state), ws.path);
+
+    open(&state, home.path(), current.path()).await.unwrap();
     open(&state, home.path(), &ws.path).await.unwrap();
 
     let store = current_store(&state);
@@ -384,9 +389,18 @@ async fn a_store_that_will_not_close_does_not_block_later_opens() {
 
     let reopened = open(&state, home.path(), &ws.path).await;
 
-    assert_eq!(reopened.err(), Some(SessionError::Conflict));
+    assert_eq!(reopened.err(), Some(STORAGE_STOPPED));
     open(&state, home.path(), current.path()).await.unwrap();
+    // The old worker still runs, so its lease must keep a second one out.
+    let early = open(&state, home.path(), &ws.path).await;
+    assert_eq!(early.err(), Some(SessionError::Conflict));
     drop(stalled);
+    store.close().await.unwrap();
+    drop(store);
+    eventually("the old worker lets go", || {
+        WorkspaceLease::acquire(&ws.root).is_ok()
+    })
+    .await;
     open(&state, home.path(), &ws.path).await.unwrap();
 }
 

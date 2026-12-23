@@ -146,8 +146,9 @@ Implementation notes:
   up to 10 seconds for it, so a quick switch back does not meet its own lease or
   file claims. Preparing a workspace gives up as busy after 60 seconds, because
   other opens queue behind it.
-- Reopening the current workspace ends sessions that exited since, and replaces
-  a store whose worker has stopped.
+- Reopening the current workspace ends sessions that exited since. A store whose
+  worker has stopped is refused there: only leaving the workspace releases the
+  lease, and only a fresh lease proves that the old worker is gone.
 - Finding archived sessions still recorded as running reads every archived row
   once per open, in bounded pages. Step 9 must include that in the open budget.
 - Workspace GC needed no change: it already keeps every directory with cutover

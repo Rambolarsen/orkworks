@@ -17,6 +17,9 @@ use crate::workflow_observations::{FileClaim, SqlCandidate, WorkflowObservationS
 use std::collections::{BTreeMap, HashSet};
 
 const CANDIDATE_PAGE: usize = 256;
+const STORAGE_STOPPED: SessionError = SessionError::Internal(
+    "workspace storage has stopped; open another workspace and come back, or restart OrkWorks",
+);
 const READ_ATTEMPTS: usize = 8;
 /// Other opens queue behind these reads, so a stalled disk ends them early.
 const READ_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -183,7 +186,9 @@ async fn prepare_owners(
 }
 
 /// A second store would split the per-session write lanes, so reopening the
-/// current workspace keeps its owners unless its store has stopped.
+/// current workspace keeps its owners. A stopped store is not replaced here: this
+/// process already holds the lease, so nothing would prove that the old worker
+/// is gone. Leaving the workspace releases it, and returning takes a fresh one.
 async fn already_open(
     state: &AppState,
     path: &Path,
@@ -207,13 +212,7 @@ async fn already_open(
     };
     match orphan_candidates(&open.store).await {
         Ok(candidates) => open.unsettled = Arc::new(std::sync::Mutex::new(candidates)),
-        Err(_) if open.store.is_closed() => {
-            // Let the worker let go of the database before a new one takes over.
-            if matches!(open.store.close_briefly().await, Err(StoreError::Busy)) {
-                return Err(SessionError::Conflict);
-            }
-            return Ok(None);
-        }
+        Err(_) if open.store.is_closed() => return Err(STORAGE_STOPPED),
         Err(error) => tracing::warn!(%error, "orphaned sessions could not be read on reopen"),
     }
     Ok(Some(open))
@@ -302,14 +301,9 @@ fn admit_files(
     let recommendations = {
         let _projection = state.projection_lock.lock().unwrap();
         let workspace = state.workspace.lock().unwrap();
-        let still_in_use = workspace.as_ref().is_some_and(|ws| {
-            ws.path == path
-                && !ws
-                    .metadata
-                    .sql_store()
-                    .is_some_and(|store| store.is_closed())
-        });
-        if still_in_use || !recommendation_deliveries_in_flight_for_workspace(path).is_empty() {
+        if workspace.as_ref().is_some_and(|ws| ws.path == path)
+            || !recommendation_deliveries_in_flight_for_workspace(path).is_empty()
+        {
             return Err(StoreError::Conflict);
         }
         observations.admit(ObservationOpenAdmission { _private: () }, &FileClaim::new())?;

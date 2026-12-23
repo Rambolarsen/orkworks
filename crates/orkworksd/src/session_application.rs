@@ -313,19 +313,6 @@ pub(crate) struct ActivatedStorage {
     pub(crate) reused: bool,
 }
 
-impl ActivatedStorage {
-    /// Reopening keeps the current store, or replaces one that has stopped.
-    fn succeeds(&self, current: &Arc<crate::session_store::SessionStore>) -> bool {
-        if self.reused {
-            return Arc::ptr_eq(current, &self.store);
-        }
-        #[cfg(any(test, feature = "sqlite-activation"))]
-        return current.is_closed();
-        #[cfg(not(any(test, feature = "sqlite-activation")))]
-        false
-    }
-}
-
 const WORKSPACE_OPEN_INTERRUPTED: SessionError =
     SessionError::Internal("workspace opening was interrupted");
 
@@ -3699,7 +3686,8 @@ impl SessionApplication {
                 Some(ws) => {
                     ws.metadata
                         .sql_store()
-                        .is_some_and(|store| activated.succeeds(store))
+                        .is_some_and(|store| Arc::ptr_eq(store, &activated.store))
+                        && activated.reused
                         && ws
                             .lease
                             .as_ref()
