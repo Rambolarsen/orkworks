@@ -231,4 +231,4 @@ Decision records and their original rationale and consequences.
 - [Separate packaged Git inspection from the sidecar](0155-git-scanner.md) — Accepted macOS helper qualification boundary for #2173.
 - [Validate the suspended Git scanner before resuming it](0156-scanner-identity.md) — Accepted qualification-only process identity check for #2173.
 - [Compare Claude delegated work through authenticated hooks](0157-claude-job-comparison.md) — Comparison only for #3856.
-- [Upgrade the bundled SQLite before storage qualification](0158-bundled-sqlite-upgrade.md) — Accepted move to 3.54.0 or later, replacing the 3.46.0 pin in ADR 0119; implementation pending.
+- [Upgrade the bundled SQLite before storage qualification](0158-bundled-sqlite-upgrade.md) — Accepted move to 3.54.0 or later, replacing the 3.46.0 pin in ADR 0119; implemented with SQLite 3.54.1.

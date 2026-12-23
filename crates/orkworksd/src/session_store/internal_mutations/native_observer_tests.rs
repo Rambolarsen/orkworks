@@ -174,13 +174,15 @@ fn native_clear_expiring_after_sql_staging_rolls_back_and_preserves_the_proof() 
     let proof = shown.attention_proof.unwrap();
     let staged = Arc::new(AtomicBool::new(false));
     let observed = staged.clone();
-    db.conn.update_hook(Some(
-        move |action: rusqlite::hooks::Action, _: &str, table: &str, _: i64| {
-            if action == rusqlite::hooks::Action::SQLITE_UPDATE && table == "sessions" {
-                observed.store(true, Ordering::SeqCst);
-            }
-        },
-    ));
+    db.conn
+        .update_hook(Some(
+            move |action: rusqlite::hooks::Action, _: &str, table: &str, _: i64| {
+                if action == rusqlite::hooks::Action::SQLITE_UPDATE && table == "sessions" {
+                    observed.store(true, Ordering::SeqCst);
+                }
+            },
+        ))
+        .unwrap();
     let started = Instant::now();
     let result = db.mutate_internal_owned_with_clock(
         "native-rollback",

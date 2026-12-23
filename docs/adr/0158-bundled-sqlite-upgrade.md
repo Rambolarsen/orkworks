@@ -8,7 +8,7 @@ status: stable
 
 # Upgrade the bundled SQLite before storage qualification
 
-- Status: accepted; implementation pending
+- Status: accepted; implemented with `rusqlite` 0.41.1 and `libsqlite3-sys` 0.39.1 (SQLite 3.54.1)
 - Deciders: repository owner, 2026-12-23
 - Date: 2026-12-23
 - Tracking: [#1244](https://github.com/Rambolarsen/orkworks/issues/1244), [#1176](https://github.com/Rambolarsen/orkworks/issues/1176)

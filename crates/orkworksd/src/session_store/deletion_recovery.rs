@@ -749,7 +749,7 @@ mod tests {
     #[test]
     fn recovery_pages_seek_the_job_index_without_reading_session_payloads() {
         let dir = tempfile::tempdir().unwrap();
-        let db = Database::create(&dir.path().join("v1.sqlite"), "/workspace").unwrap();
+        let mut db = Database::create(&dir.path().join("v1.sqlite"), "/workspace").unwrap();
         let mut statement = db.conn.prepare("EXPLAIN QUERY PLAN SELECT j.id,j.created_at,j.progress,s.deleted FROM deletion_jobs j LEFT JOIN sessions s ON s.id=j.id AND s.created_at=j.created_at WHERE j.id>?1 ORDER BY j.id LIMIT ?2").unwrap();
         let plan = statement
             .query_map(rusqlite::params!["a", 101], |r| r.get::<_, String>(3))
@@ -760,6 +760,7 @@ mod tests {
         assert!(plan.contains("SEARCH j USING INDEX"), "{plan}");
         assert!(plan.contains("SEARCH s USING INDEX"), "{plan}");
         assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+        drop(statement);
         // Deny any canonical payload read. Discovery must still work; selected
         // reads are the only recovery operation allowed to load that payload.
         db.conn
@@ -775,7 +776,8 @@ mod tests {
                 } else {
                     rusqlite::hooks::Authorization::Allow
                 }
-            }));
+            }))
+            .unwrap();
         assert!(db.pending_deletions(None, 100).unwrap().jobs.is_empty());
     }
     #[test]

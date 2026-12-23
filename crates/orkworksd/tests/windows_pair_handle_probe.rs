@@ -483,13 +483,13 @@ fn partial_creation() -> Result<()> {
 fn qualify_windows_pair_handles() -> Result<()> {
     let result = (|| {
         // Version mismatch is unavailable, before creating any SQL fixtures.
-        if rusqlite::version() != "3.46.0" {
+        if rusqlite::version() != "3.54.1" {
             return Err(Failure {
                 phase: "sqlite_version",
                 code: ffi::SQLITE_MISMATCH as i64,
             });
         }
-        record(serde_json::json!({"runtime":"sqlite","version":"3.46.0"}))?;
+        record(serde_json::json!({"runtime":"sqlite","version":"3.54.1"}))?;
         original_and_sharing()?;
         directory_sharing()?;
         query_failure()?;
