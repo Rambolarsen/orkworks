@@ -123,8 +123,10 @@ export function buildOrdinaryContinuationDraft(session: SessionInfo): OrdinaryCo
   ];
   if (checkpoint?.text) {
     const kind = checkpoint.kind === "structured" ? "structured" : "automatic";
+    const head = checkpoint.headChanged === true ? "HEAD changed, verify before use"
+      : checkpoint.headChanged === false ? "HEAD matched at last check" : "HEAD unverified";
     const warning = checkpoint.branch && session.branch && checkpoint.branch !== session.branch
-      ? "branch changed, verify before use" : "verify against current HEAD";
+      ? `branch changed, ${head}` : head;
     lines.push(`Checkpoint (${kind}, ${observationTime(checkpoint.observedAt)}, ${warning}): ${field(checkpoint.text, 2048)}`);
   }
   const summary = session.summary?.trim();

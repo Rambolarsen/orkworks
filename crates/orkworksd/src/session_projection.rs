@@ -2855,6 +2855,7 @@ fn enrich_sessions_with_git_context_using(
     // Root discovery opens/parses Git configuration too, so deduplicate it
     // before consulting the root-keyed status cache. Keep this request-local
     // so repository creation/removal is observed on the next projection.
+    let mut heads = HashMap::new();
     let mut roots: HashMap<String, String> = HashMap::new();
     let mut contexts: HashMap<String, git::GitContext> = HashMap::new();
     // Like root discovery, binding validation opens Git configuration. Share
@@ -2862,6 +2863,9 @@ fn enrich_sessions_with_git_context_using(
     // checks retain their own fresh validation passes.
     let mut bindings: HashMap<(String, String), bool> = HashMap::new();
     for info in infos.iter_mut() {
+        if let Some(checkpoint) = &mut info.provenance.handover_checkpoint {
+            checkpoint.head_changed = None;
+        }
         if info.worktree_binding.as_ref().is_some_and(|binding| {
             !*bindings
                 .entry((binding.root.clone(), binding.common_dir.clone()))
@@ -2885,6 +2889,20 @@ fn enrich_sessions_with_git_context_using(
         if let Some(reason) = &ctx.unavailable_reason {
             clear_session_git_context(info, reason.clone());
             continue;
+        }
+        if info.at_usage_limit == Some(true)
+            && info.worktree_binding.is_none()
+            && info.organization.managed_worktree.is_none()
+            && ctx.repo_root.as_deref().map(Path::new) == Some(Path::new(&info.cwd))
+        {
+            if let Some(checkpoint) = &mut info.provenance.handover_checkpoint {
+                if let Some(saved) = &checkpoint.head_oid {
+                    let current = heads.entry(info.cwd.clone()).or_insert_with(|| {
+                        crate::metadata::provenance::checkpoint_head(Path::new(&info.cwd))
+                    });
+                    checkpoint.head_changed = current.as_ref().map(|oid| oid != saved);
+                }
+            }
         }
         info.repo_root = ctx.repo_root.clone();
         info.branch = ctx.branch.clone();

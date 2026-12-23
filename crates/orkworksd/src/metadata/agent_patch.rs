@@ -76,6 +76,8 @@ impl TryFrom<RawEnvelope> for AgentPatchEnvelope {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct AgentPatch {
+    #[serde(skip)]
+    observed_head: Option<(std::path::PathBuf, String)>,
     #[serde(default, deserialize_with = "present_object")]
     attention_state: Option<AttentionState>,
     #[serde(default, deserialize_with = "present_object")]
@@ -213,6 +215,19 @@ fn valid_text(value: &str) -> bool {
 }
 
 impl AgentPatch {
+    pub(crate) fn observe_checkpoint(&mut self, root: std::path::PathBuf) {
+        let Some(AgentMetadata {
+            summary: FieldUpdate::Set(text),
+            ..
+        }) = &self.agent_metadata
+        else {
+            return;
+        };
+        if super::provenance::structured_note(text) && !self.touches_worktree_binding() {
+            self.observed_head = super::provenance::checkpoint_head(&root).map(|oid| (root, oid));
+        }
+    }
+
     fn validate(&self) -> Result<(), &'static str> {
         if self.attention_state.is_none() && self.agent_metadata.is_none() {
             return Err("empty patch");
@@ -464,6 +479,16 @@ impl AgentPatch {
                             || work.failed_command.is_some()
                             || work.work_phase == "review"
                     }));
+                    if let Some((root, oid)) = &self.observed_head {
+                        if meta.worktree_binding.is_none()
+                            && Path::new(&meta.cwd) == root.as_path()
+                            && Path::new(&meta.workspace) == root.as_path()
+                        {
+                            if let Some(checkpoint) = &mut meta.provenance.handover_checkpoint {
+                                checkpoint.head_oid = Some(oid.clone());
+                            }
+                        }
+                    }
                 }
             }
             match &agent.plan_path {
