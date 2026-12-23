@@ -192,7 +192,7 @@ test("the draft contains exactly two installers and matching checksums", (t) => 
 });
 
 test("draft notes name the source and stay marked as unfinished", () => {
-  const notes = renderAlphaNotes(readText(".github/unsigned-alpha-notes.md"), SHA);
+  const notes = renderAlphaNotes(readText("apps/desktop/unsigned-alpha-notes.md"), SHA);
   assert.match(notes, new RegExp(`Built from commit ${SHA}`));
   assert.match(notes, /^> \*\*DRAFT\. Do not publish yet\.\*\*/);
   assert.match(notes, /This build is unsigned/);

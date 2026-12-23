@@ -210,7 +210,7 @@ jobs:
           cat artifacts/unsigned-alpha-*/SHA256SUMS.txt | sort > artifacts/publish/SHA256SUMS.txt
           node apps/desktop/scripts/unsignedAlpha.mjs --check-assets artifacts/publish
           ORKWORKS_SOURCE_SHA="$GITHUB_SHA" \
-            node apps/desktop/scripts/unsignedAlpha.mjs --notes .github/unsigned-alpha-notes.md > artifacts/notes.md
+            node apps/desktop/scripts/unsignedAlpha.mjs --notes apps/desktop/unsigned-alpha-notes.md > artifacts/notes.md
 
       # This token can read drafts, so the check also refuses a second draft.
       - name: Recheck that the exception is still open
