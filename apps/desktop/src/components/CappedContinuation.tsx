@@ -14,6 +14,8 @@ interface Props {
   providerRuntime: ProviderRuntimeResponse | null;
   detecting: boolean;
   busy: boolean;
+  onStartClaude?: (button: HTMLButtonElement) => void;
+  canStartClaude: boolean;
   onSwitch: (id: string) => void;
 }
 
@@ -23,7 +25,7 @@ function age(timestamp: string | undefined, now: Date) {
 }
 
 export default function CappedContinuation({
-  predecessorId, sessions, checkpointAt, selectable, selectedId, providerRuntime, detecting, busy, onSwitch,
+  predecessorId, sessions, checkpointAt, selectable, selectedId, providerRuntime, detecting, busy, onSwitch, onStartClaude, canStartClaude,
 }: Props) {
   const advice = cappedContinuation(predecessorId, sessions, selectable, providerRuntime?.providers ?? null);
   const now = useStableRelativeTimeNow(current => {
@@ -48,6 +50,10 @@ export default function CappedContinuation({
         : <>
           {!selected && <Button size="sm" disabled={busy} onClick={() => onSwitch(alternative.id)}>
             Switch to {alternative.name}
+          </Button>}
+          {onStartClaude && <Button size="sm" disabled={busy || !canStartClaude}
+            onClick={event => onStartClaude(event.currentTarget)}>
+            Start with Claude Code
           </Button>}
           {" "}Remaining quota unknown. Review before starting.
         </>}

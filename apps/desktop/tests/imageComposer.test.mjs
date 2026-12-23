@@ -616,6 +616,32 @@ if (process.versions.electron) {
       assert.equal(result.reasoningEffort, undefined);
       assert.equal(result.continuationLineage.predecessorSessionId, 'source');
       assert.ok(result.initialPrompt.endsWith(reviewed));
+      // Exercise the direct path through the same downstream delivery verification.
+      const quick = 'Array.from(document.querySelectorAll("[data-capped-continuation] button")).find(b=>b.textContent==="Start with Claude Code")';
+      await evaluate('fixture.submitted.length=0;fixture.show()');
+      await wait(quick + '?.disabled===false && !!document.querySelector("#nsd-effort")');
+      await evaluate('fixture.clearPrompt()');
+      await wait(quick + '?.disabled===true');
+      await evaluate('fixture.setPrompt(' + JSON.stringify(reviewed) + ');fixture.choose("#nsd-effort","high")');
+      await wait(quick + '?.disabled===false');
+      await evaluate('fixture.holdClaude=true;' + quick + '.click()');
+      await wait('!!fixture.releaseClaude');
+      await evaluate('fixture.resolveRuntime(true)');
+      await wait('!'+quick);
+      await evaluate('fixture.holdClaude=false;fixture.releaseClaude()');
+      await wait('document.querySelector(".new-session-launch-error")?.textContent.includes("availability changed")');
+      assert.equal(await evaluate('fixture.submitted.length'), 0);
+      assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'), reviewed);
+      await evaluate('fixture.resolveRuntime(false)');
+      await wait(quick + '?.disabled===false');
+      await evaluate('(() => { const start = ' + quick + '; start.click(); start.click(); })()');
+      await wait('fixture.submitted.length===1');
+      const direct = await evaluate('fixture.submitted[0]');
+      assert.equal(direct.harnessId, 'claude-code');
+      assert.equal(direct.model, '');
+      assert.equal(direct.reasoningEffort, undefined);
+      assert.deepEqual(direct.continuationLineage, result.continuationLineage);
+      assert.equal(direct.initialPrompt, result.initialPrompt);
       await evaluate('fixture.sourceMissing=true;fixture.resolveRuntime(true);fixture.show()');
       await wait('document.querySelector("#nsd-harness")?.selectedOptions[0]?.textContent==="Choose a coding tool"');
       assert.equal(await evaluate('document.querySelector(".new-session-confirm").disabled'), true);
@@ -687,6 +713,7 @@ if (process.versions.electron) {
             return {models:[]};
           },
           getHarnessIntegrationStatus:async id=>{
+            if(fixture.holdClaude && id==='claude-code') await new Promise(resolve=>fixture.releaseClaude=resolve);
             if(fixture.sourceMissing && id==='codex') return {ok:true,status:{toolDetected:false}};
             if(id==='other'&&!fixture.finishDetection) return new Promise(resolve=>fixture.finishDetection=resolve);
             if(fixture.detectionFailure==='throw') throw new Error('detection transport failed');
