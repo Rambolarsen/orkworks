@@ -43,7 +43,7 @@ import os, pathlib, select, signal, sys, time, tty
 if sys.argv[1:] == ['--help']:
     print('Usage: source-double [--model MODEL]')
     sys.exit(0)
-signal.alarm(45)
+signal.alarm(75)
 tty.setraw(0)
 pathlib.Path('ready').touch()
 while not pathlib.Path('cap').exists():
@@ -64,6 +64,20 @@ signal.pause()
 import os, pathlib, signal, tty
 signal.alarm(30)
 tty.setraw(0)
+with pathlib.Path('launches').open('a') as log:
+    log.write('launch\n')
+if not pathlib.Path('retry-authorized').exists():
+    # Fail after a prefix of the paste, before Enter. A session ID alone
+    # cannot prove receipt. Never execute or interpret the prompt.
+    os.write(1, b'\x1b[?2004h')
+    prefix = bytearray()
+    while len(prefix) < 12:
+        chunk = os.read(0, 12 - len(prefix))
+        if not chunk:
+            raise SystemExit(1)
+        prefix.extend(chunk)
+    pathlib.Path('partial').write_bytes(prefix)
+    raise SystemExit(23)
 pathlib.Path('started').open('x').close()
 os.write(1, b'\x1b[?2004h')
 received = bytearray()
@@ -118,7 +132,7 @@ os.rename('receipt.tmp', 'receipt')
     })
     .await
     .expect("Codex PTY output must cause a real capacity transition");
-    assert!(!root.join("started").exists());
+    assert!(!root.join("launches").exists());
 
     // Stand in for explicit Start. The desktop test exercises the review UI.
     let reviewed = "Waiting another microtask failed.\nCompare plan versions. Reviewed ✓";
@@ -136,6 +150,34 @@ os.rename('receipt.tmp', 'receipt')
         continuation_index: 1,
         handover_digest: digest,
     };
+    let edit = root.join("notes.txt");
+    std::fs::write(&edit, "unrelated local edit\n").unwrap();
+    let failed = launch(
+        &state,
+        CreateSessionRequest {
+            harness_id: Some("claude-code".into()),
+            initial_prompt: Some(prompt.clone()),
+            continuation_lineage: Some(lineage.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
+    wait_for_file(&root.join("partial")).await;
+    wait_for_session_status(&state, &failed, "error").await;
+    assert_eq!(std::fs::read(root.join("partial")).unwrap(), b"\x1b[200~[Conti");
+    assert!(!root.join("receipt").exists());
+    assert_eq!(std::fs::read_to_string(&edit).unwrap(), "unrelated local edit\n");
+    let rows = listed_sessions(state.clone()).await;
+    assert_eq!(rows.len(), 2);
+    let original = rows.iter().find(|row| row["id"] == predecessor).unwrap();
+    assert_eq!(original["atUsageLimit"], true);
+    let interrupted = rows.iter().find(|row| row["id"] == failed).unwrap();
+    assert_eq!(interrupted["status"], "error");
+    assert_eq!(interrupted["continuationLineage"]["predecessorSessionId"], predecessor);
+    assert_eq!(std::fs::read_to_string(root.join("launches")).unwrap(), "launch\n");
+
+    // Simulate a second explicit Start from the original capped session.
+    std::fs::write(root.join("retry-authorized"), "").unwrap();
     let successor = launch(
         &state,
         CreateSessionRequest {
@@ -146,6 +188,7 @@ os.rename('receipt.tmp', 'receipt')
         },
     )
     .await;
+    assert_ne!(successor, failed);
     wait_for_file(&root.join("submitted")).await;
     // Bound the capture by a subsequent input instead of sleeping or reading
     // only enough bytes for one copy, which could hide a duplicate paste.
@@ -169,6 +212,11 @@ os.rename('receipt.tmp', 'receipt')
     assert_eq!(
         std::fs::read_to_string(root.join("receipt")).unwrap(),
         format!("\x1b[200~{prompt}\x1b[201~\rEND-OF-TEST\r")
+    );
+    assert_eq!(std::fs::read_to_string(&edit).unwrap(), "unrelated local edit\n");
+    assert_eq!(
+        std::fs::read_to_string(root.join("launches")).unwrap(),
+        "launch\nlaunch\n"
     );
     let projected = SessionProjection::new(state.clone())
         .list_with_transient_retries()

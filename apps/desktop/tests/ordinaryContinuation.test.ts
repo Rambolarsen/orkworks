@@ -8,6 +8,7 @@ import {
   computeHandoverDigest,
   frameUntrustedContinuationHandover,
   ordinaryContinuationBlockReason,
+  recoverySource,
   validateContinuationHandover,
 } from "../src/ordinaryContinuation.ts";
 import type { SessionInfo } from "../src/api.ts";
@@ -273,4 +274,23 @@ test("sensitive metadata never reaches a reviewed continuation through a fallbac
     assert.equal(validateContinuationHandover(draft.handoverText).valid, true);
     assert.equal(validateContinuationHandover(value).valid, false);
   }
+});
+
+test("recovery only offers the matching ordinary predecessor of a failed continuation", () => {
+  const source = makeSession({ atUsageLimit: true });
+  const failed = makeSession({
+    id: "failed", status: "error", harnessId: "claude-code",
+    continuationLineage: {
+      lineageId: source.id, predecessorSessionId: source.id, continuationIndex: 1, handoverDigest: "a".repeat(64),
+    },
+  });
+  assert.equal(recoverySource(failed, [source, failed]), source);
+  assert.equal(recoverySource({ ...failed, status: "running" }, [source]), undefined);
+  assert.equal(recoverySource(failed, []), undefined);
+  for (const candidate of [
+    { ...source, cwd: "/another/repo" },
+    { ...source, harnessId: "generic-shell" },
+    { ...source, worktreeBinding: { root: source.cwd } } as SessionInfo,
+    { ...source, continuationLineage: failed.continuationLineage },
+  ]) assert.equal(recoverySource(failed, [candidate]), undefined);
 });

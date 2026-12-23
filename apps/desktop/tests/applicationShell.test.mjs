@@ -2061,6 +2061,19 @@ if (process.versions.electron) {
         await evaluate('fixture.setSessionState({attention:"idle"})');
         await waitFor(`document.querySelector('${continuation}:last-child')?.disabled === false`);
         assert.doesNotMatch(await evaluate(`document.querySelector('${continuation}').textContent`), /choose another coding tool/i);
+        await evaluate(`fixture.continuationSource=null;fixture.setSessionOverrides({
+          coding:{status:'error',lifecycle:'dead',harnessId:'claude-code',continuationLineage:{
+            lineageId:'other',predecessorSessionId:'other',continuationIndex:1,handoverDigest:'a'.repeat(64)}},
+          other:{atUsageLimit:true,attention:'capped'}
+        })`);
+        await waitFor('!!document.querySelector("[data-review-source]")');
+        assert.equal(await evaluate('fixture.continuationSource'), null);
+        assert.match(await evaluate('document.querySelector(".startup-failure-notice").textContent'), /may have received/);
+        await evaluate('document.querySelector("[data-review-source]").click()');
+        assert.equal(await evaluate('fixture.continuationSource'), 'other');
+        assert.deepEqual(await evaluate('fixture.resumed'), []);
+        await evaluate('fixture.setSessionSourceStatus("loading")');
+        await waitFor('!document.querySelector("[data-review-source]")');
         assert.deepEqual(await evaluate('fixture.errors'), []);
         return;
       } else if (scenario === 'session-capacity-checking') {

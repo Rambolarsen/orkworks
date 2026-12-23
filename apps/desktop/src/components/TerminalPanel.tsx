@@ -12,11 +12,12 @@ interface TerminalPanelProps {
   session: SessionInfo | null;
   workspaceIdentity?: string | null;
   onBackendUnavailable: () => void;
+  onReviewSource?: () => void;
   onRetryBackend: () => void;
   onSelectPlan?: (sessionId: string, path: string) => Promise<void>;
 }
 
-function TerminalPanel({ backendStatus, session, workspaceIdentity, onBackendUnavailable, onRetryBackend, onSelectPlan }: TerminalPanelProps) {
+function TerminalPanel({ backendStatus, session, workspaceIdentity, onBackendUnavailable, onRetryBackend, onReviewSource, onSelectPlan }: TerminalPanelProps) {
   if (!session) {
     return <EmptyState message="Select a session to open its terminal." />;
   }
@@ -34,12 +35,18 @@ function TerminalPanel({ backendStatus, session, workspaceIdentity, onBackendUna
     />
   );
   const diagnostic = startupFailureMessage(session.startupFailure);
-  return diagnostic ? (
+  const failedContinuation = session.status === "error" && Boolean(session.continuationLineage);
+  return diagnostic || failedContinuation ? (
     <div className="terminal-session-view">
       <aside className="startup-failure-notice" role="status">
-        <strong>Session could not start</strong>
-        <p>{diagnostic}</p>
-        <StartupBugReportComposer session={session} />
+        <strong>{failedContinuation ? "Continuation failed" : "Session could not start"}</strong>
+        {diagnostic && <p>{diagnostic}</p>}
+        {diagnostic && <StartupBugReportComposer session={session} />}
+        {failedContinuation && <p>Check the terminal and workspace before retrying. The tool may have received the handover.</p>}
+        {onReviewSource && <>
+          <p>A new draft uses the original session’s current notes. Reapply any edits before Start.</p>
+          <button type="button" onClick={onReviewSource} data-review-source>Review original handover</button>
+        </>}
       </aside>
       {terminal}
     </div>

@@ -1,3 +1,4 @@
+import { recoverySource } from "../ordinaryContinuation";
 import { isSessionAlive } from "../sessionRuntimeState";
 import {
   useCallback,
@@ -1180,6 +1181,9 @@ function ShellTerminalRegion(props: Readonly<{
   documentInvokerSessionId: RefObject<string | null>;
 }>) {
   const { workspace, sessions, review, session, sourcesReady, bannerAction, documentInvokerSessionId } = props;
+  const source = session && sourcesReady && sessions.sourceStatus === "ready"
+    ? recoverySource(session, sessions.items) : undefined;
+  const reviewSource = sessions.onContinueInFreshSession;
   const autoArchiveWarning = resolveAutoArchiveWarning(session);
   const workspaceIdentity = workspace.isSwitching ? null : (workspace.info?.workspaceIdentity ?? workspace.info?.path ?? null);
   return <section className="shell-region shell-region--central" aria-label="Terminal" data-shell-region="terminal">
@@ -1189,6 +1193,7 @@ function ShellTerminalRegion(props: Readonly<{
       onArchiveNow={() => bannerAction.runAction(session.id, session.sessionActionToken, "archive", "Could not archive session.")} />}
     <TerminalPanel key={`${session?.id ?? "none"}-${sessions.resumeTick}`} backendStatus={workspace.backendStatus} session={session}
       workspaceIdentity={workspaceIdentity}
+      onReviewSource={source && reviewSource ? () => reviewSource(source) : undefined}
       onBackendUnavailable={workspace.onBackendUnavailable} onRetryBackend={workspace.onRetryBackend} onSelectPlan={(id, path) => {
         documentInvokerSessionId.current = null;
         return review.onSelectPlan?.(id, path) ?? Promise.reject(new Error("Document selection is unavailable."));
