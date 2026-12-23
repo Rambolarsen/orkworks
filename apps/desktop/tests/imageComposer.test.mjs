@@ -597,7 +597,17 @@ if (process.versions.electron) {
       await evaluate('fixture.setPrompt(' + JSON.stringify(reviewed) + ');fixture.choose("#nsd-effort","high")');
       await evaluate(switchButton + '.click()');
       await wait('document.querySelector("#nsd-harness").value==="claude-code" && !document.querySelector(".new-session-confirm").disabled');
-      await evaluate('(() => { const start = document.querySelector(".new-session-confirm"); start.click(); start.click(); })()');
+      // Losing Claude after selection must leave the reviewed text available.
+      await evaluate('fixture.detectionFailure="missing";document.querySelector(".new-session-confirm").click()');
+      await wait('document.querySelector(".new-session-launch-error")?.textContent.includes("could not be found")');
+      assert.equal(await evaluate('fixture.submitted.length'), 0);
+      assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'), reviewed);
+      await evaluate('fixture.detectionFailure=null;fixture.fail=true;document.querySelector(".new-session-confirm").click()');
+      await wait('document.querySelector(".new-session-launch-error")?.textContent.includes("Handover unconfirmed")');
+      assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'), reviewed);
+      assert.equal(await evaluate('document.querySelector("#nsd-harness").value'), 'claude-code');
+      assert.equal(await evaluate('fixture.submitted.length'), 0);
+      await evaluate('fixture.fail=false;(() => { const start = document.querySelector(".new-session-confirm"); start.click(); start.click(); })()');
       await wait('fixture.submitted.length===1');
       const result = await evaluate('fixture.submitted[0]');
       assert.equal(result.harnessId, 'claude-code');

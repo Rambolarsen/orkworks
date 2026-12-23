@@ -1185,7 +1185,11 @@ export default function NewSessionDialog({
         reservationOutcome.attemptId,
       );
     } catch (error) {
-      if (generation === confirmationGeneration.current) setLaunchError(formatLaunchError(error));
+      if (generation === confirmationGeneration.current) {
+        setLaunchError(continuationSeed
+          ? "Handover unconfirmed. Check the session list and workspace before starting again. Your draft is still here."
+          : formatLaunchError(error));
+      }
     } finally {
       confirmBusyRef.current = false;
       if (generation === confirmationGeneration.current) setConfirmBusy(false);
