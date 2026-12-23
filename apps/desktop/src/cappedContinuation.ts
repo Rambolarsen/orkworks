@@ -45,3 +45,15 @@ export function cappedContinuation(
   const alternative = candidates.find(tool => tool.id === preferredId) ?? candidates[0];
   return { alternative, candidates, detectedAt, inherited: source.usageLimitInherited, sourceId };
 }
+
+// Only offer the shortcut while the source tool is still selected. A manual
+// choice belongs to the normal Start action, including its model and effort.
+export function claudeStartTarget<T extends Tool>(
+  predecessorId: string, sessions: readonly CapacitySession[],
+  detected: readonly T[], providers: readonly Runtime[] | null, selectedId: string,
+): T | undefined {
+  if (selectedId !== "codex") return undefined;
+  const advice = cappedContinuation(predecessorId, sessions, detected, providers);
+  if (advice?.sourceId !== "codex" || advice.alternative?.id !== "claude-code") return undefined;
+  return detected.find(tool => tool === advice.alternative);
+}

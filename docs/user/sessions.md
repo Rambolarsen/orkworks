@@ -588,13 +588,20 @@ and redrawing the warning leaves that time unchanged.
 In current source builds, open **Details** on a Capped session to find
 **Continue in fresh session** first in the session menu when available.
 Review the handover and choose a different coding tool if you want to switch.
+For a capped Codex session, review or edit the note and click **Start with
+Claude Code** to send it once in the same directory using Claude's defaults.
+This leaves your saved tool choice alone. The shortcut appears while Codex is
+selected, Claude is detected without a known cap, and the draft has no images.
+To choose a model first, use **Switch to Claude Code** and then **Start session**.
+
 When OrkWorks detects another coding tool without a known cap, select
 **Switch to** to use its model defaults and keep your edited handover.
 Remaining quota is unknown. The dialog shows when the cap was detected and
 the checkpoint age when available. If the cap clears, the suggestion goes
 away and your selection stays put. If there is no suggestion, check tool
 usage or enable another coding tool in Settings.
-The new session starts only when you select **Start session** or **Start in
+The new session starts only when you select **Start with Claude Code**,
+**Start session** or **Start in
 new worktree**. The original session stays open. This option is unavailable
 for plain shells and sessions with a managed or bound worktree.
 

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { cappedContinuation, type CapacitySession } from "../src/cappedContinuation.ts";
+import { claudeStartTarget, cappedContinuation, type CapacitySession } from "../src/cappedContinuation.ts";
 
 const codex = { id: "codex", name: "Codex", retired: false };
 const claude = { id: "claude-code", name: "Claude Code", retired: false };
@@ -51,4 +51,21 @@ test("unresolved provider state cannot recommend a tool before the cap lookup fi
     { id: "claude-code", effectiveState: "capped" },
   ]);
   assert.equal(resolved?.alternative?.id, "other");
+});
+
+test("direct Start requires a live capped Codex source and selectable Claude", () => {
+  const target = (sessions: CapacitySession[], selected = "codex") =>
+    claudeStartTarget("source", sessions, tools, [], selected);
+  assert.equal(target([source]), claude);
+  assert.equal(target([{ ...source, usageLimitInherited: true }]), claude);
+  assert.equal(target([source], "other"), undefined);
+  assert.equal(target([{ ...source, atUsageLimit: false }]), undefined);
+  assert.equal(target([{ ...source, harnessId: "other" }]), undefined);
+  assert.equal(target([source, { ...source, id: "peer", harnessId: "claude-code" }]), undefined);
+  assert.equal(claudeStartTarget("source", [source], tools, null, "codex"), undefined);
+  assert.equal(claudeStartTarget("source", [source], [codex, other], [], "codex"), undefined);
+  for (const effectiveState of ["capped", "disabled", "checking_capacity"] as const) {
+    const runtime = [{ id: "claude-code", effectiveState }];
+    assert.equal(claudeStartTarget("source", [source], tools, runtime, "codex"), undefined);
+  }
 });

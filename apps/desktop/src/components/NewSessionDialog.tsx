@@ -1,5 +1,5 @@
 import CappedContinuation from "./CappedContinuation";
-import type { CapacitySession } from "../cappedContinuation";
+import { claudeStartTarget, type CapacitySession } from "../cappedContinuation";
 import Button from "./Button";
 import { backendFetch } from "../backendAccess.ts";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -1147,19 +1147,32 @@ export default function NewSessionDialog({
     promptRef.current?.focus();
   }
 
-  const handleConfirm = useCallback(async (invoker: HTMLElement, keyEvent?: React.KeyboardEvent, withoutRecovery = false) => {
-    if (isConfirmBlocked(canConfirm, confirmBusyRef.current, imageBusyRef.current, imagesRef.current.length, imageTools, draft.harnessId)) return;
+  const claude = continuationSeed && detectionComplete && !startInWorktree && !images.length
+    ? claudeStartTarget(continuationSeed.predecessorSessionId, capacitySessions, selectable,
+      providerRuntime?.providers ?? null, draft.harnessId)
+    : undefined;
+  // Capacity may change while checking the executable or hashing the note.
+  const claudeEligible = useRef(false);
+  useLayoutEffect(() => { claudeEligible.current = Boolean(claude); }, [claude]);
+
+  const handleConfirm = useCallback(async (invoker: HTMLElement, keyEvent?: React.KeyboardEvent, withoutRecovery = false, startClaude = false) => {
+    if (startClaude && (!claude || !initialPrompt.trim() || imagesRef.current.length)) return;
+    const targetId = startClaude ? "claude-code" : draft.harnessId;
+    const model = startClaude ? claude?.defaultModel ?? "" : modelChoice.model;
+    const effort = startClaude ? "" : selectedEffort;
+    const custom = !startClaude && modelChoice.custom;
+    if (isConfirmBlocked(canConfirm, confirmBusyRef.current, imageBusyRef.current, imagesRef.current.length, imageTools, targetId)) return;
     keyEvent?.preventDefault();
     const snapshot = buildRecoverySubmissionSnapshot(
       startInWorktree || imagesRef.current.length > 0 || Boolean(continuationSeed) || Boolean(recommendationSeed),
-      initialPrompt, draft.harnessId, modelChoice.model, selectedEffort, modelChoice.custom,
+      initialPrompt, targetId, model, effort, custom,
     );
     const reservationOutcome = resolveReservationOutcome(recovery?.begin(snapshot, withoutRecovery, acknowledgedOutcome));
     if (reservationOutcome.action === "abort") return;
     if (reservationOutcome.action === "unavailable") { setRecoveryUnavailable(true); return; }
     setRecoveryUnavailable(false);
     confirmBusyRef.current = true;
-    const selectedHarness = selectable.find((harness) => harness.id === draft.harnessId);
+    const selectedHarness = selectable.find((harness) => harness.id === targetId);
     const generation = confirmationGeneration.current;
     launchInvoker.current = document.activeElement === invoker ? invoker : null;
     setConfirmBusy(true);
@@ -1172,15 +1185,18 @@ export default function NewSessionDialog({
       if (verification.kind === "ok") {
         setDetectionStatuses((current) => ({ ...current, [verification.harnessId]: verification.freshStatus }));
       }
-      const harnessId = draft.harnessId || undefined;
-      const model = modelChoice.model;
-      persistNewSessionSelection(harnessId, model, modelChoice.custom);
+      const harnessId = targetId || undefined;
       const trimmedHandover = initialPrompt.trim();
       const continuationLineage = await buildContinuationLineage(continuationSeed, trimmedHandover);
       if (generation !== confirmationGeneration.current) return;
+      if (startClaude && !claudeEligible.current) {
+        setLaunchError("Claude Code handover availability changed. Review the draft before starting.");
+        return;
+      }
+      if (!startClaude) persistNewSessionSelection(harnessId, model, custom);
       await onConfirm(
         buildCreateSessionOptions({
-          harnessId, model, selectedEffort, trimmedHandover, continuationLineage, startInWorktree, baseRef, workspacePath, images: imagesRef.current,
+          harnessId, model, selectedEffort: effort, trimmedHandover, continuationLineage, startInWorktree, baseRef, workspacePath, images: imagesRef.current,
         }),
         reservationOutcome.attemptId,
       );
@@ -1194,7 +1210,7 @@ export default function NewSessionDialog({
       confirmBusyRef.current = false;
       if (generation === confirmationGeneration.current) setConfirmBusy(false);
     }
-  }, [selectedEffort, canConfirm, draft.harnessId, modelChoice.model, modelChoice.custom, imageTools, initialPrompt, onConfirm, selectable, workspacePath, startInWorktree, baseRef, recovery, acknowledgedOutcome, continuationSeed, recommendationSeed]);
+  }, [claude, selectedEffort, canConfirm, draft.harnessId, modelChoice.model, modelChoice.custom, imageTools, initialPrompt, onConfirm, selectable, workspacePath, startInWorktree, baseRef, recovery, acknowledgedOutcome, continuationSeed, recommendationSeed]);
 
   useLayoutEffect(() => {
     if (confirmBusy) return;
@@ -1327,6 +1343,8 @@ export default function NewSessionDialog({
               detecting={!detectionComplete}
               busy={confirmBusy || imageBusy}
               onSwitch={handleHarnessChange}
+              canStartClaude={canConfirm && Boolean(initialPrompt.trim())}
+              onStartClaude={claude ? button => void handleConfirm(button, undefined, false, true) : undefined}
             />
           )}
           {recommendationSeed && !continuationSeed && (
