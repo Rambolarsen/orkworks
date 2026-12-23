@@ -132,11 +132,28 @@ async fn prepare_owners(
     if format_1 {
         return Ok(None);
     }
-    // File cleanup refuses a directory reached through a link, so resolve one
-    // before any owner captures the path.
-    let root = &std::fs::canonicalize(root).map_err(|error| storage_unavailable(root, &error))?;
-    let lease =
-        SessionApplication::new(state.clone()).acquire_workspace_lease(identity, &path, root)?;
+    let (opening_state, opening_path) = (state.clone(), path.clone());
+    let (given, workspace) = (root.to_path_buf(), path.to_string_lossy().into_owned());
+    let (root, lease) = blocking(move || {
+        // File cleanup refuses a directory reached through a link, so resolve
+        // one before any owner captures the path.
+        let root =
+            std::fs::canonicalize(&given).map_err(|error| storage_unavailable(&given, &error))?;
+        // Adoption revalidates the identity this open was requested with.
+        let identity = WorkspaceIdentity::resolve(&opening_path)
+            .map_err(|_| SessionError::BadRequest("workspace identity changed before adoption"))?;
+        let lease = SessionApplication::new(opening_state).acquire_workspace_lease(
+            &identity,
+            &opening_path,
+            &root,
+        )?;
+        // Before the store opens: this reads the database file directly, and
+        // closing that file would drop the locks of a store in this process.
+        report_legacy_writes(&root, &workspace);
+        Ok::<_, SessionError>((root, lease))
+    })
+    .await??;
+    let root = root.as_path();
     let store = SessionStore::open_activated_workspace(
         root.to_path_buf(),
         path.to_string_lossy().into_owned(),
@@ -466,9 +483,6 @@ async fn finish_startup(
     store: Arc<SessionStore>,
     unsettled: Vec<OrphanCandidate>,
 ) {
-    let (root, workspace) = store.location();
-    let (root, workspace) = (root.to_path_buf(), workspace.to_owned());
-    let _ = blocking(move || report_legacy_writes(&root, &workspace)).await;
     if !unsettled.is_empty() {
         end_orphans(&store, unsettled).await;
         state.updates.sessions_changed();
