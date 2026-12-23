@@ -1,5 +1,6 @@
 //! Strict, field-scoped agent mutation of the canonical session record.
 
+use super::provenance::{checkpoint_allowed, snapshot, structured_note, ReportedBoundary};
 use super::session_transactions::{
     MetadataRevision, RevisionedSession, SessionTransactionError, WriteScope,
 };
@@ -77,7 +78,7 @@ impl TryFrom<RawEnvelope> for AgentPatchEnvelope {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct AgentPatch {
     #[serde(skip)]
-    observed_head: Option<(std::path::PathBuf, String)>,
+    observed_head: Option<(std::path::PathBuf, String, Vec<String>)>,
     #[serde(default, deserialize_with = "present_object")]
     attention_state: Option<AttentionState>,
     #[serde(default, deserialize_with = "present_object")]
@@ -129,6 +130,8 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for FieldUpdate<T> {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AgentMetadata {
+    #[serde(default, deserialize_with = "present_object")]
+    checkpoint_boundary: Option<ReportedBoundary>,
     #[serde(default, deserialize_with = "present_object")]
     work_fields: Option<WorkFields>,
     #[serde(default)]
@@ -218,13 +221,17 @@ impl AgentPatch {
     pub(crate) fn observe_checkpoint(&mut self, root: std::path::PathBuf) {
         let Some(AgentMetadata {
             summary: FieldUpdate::Set(text),
+            checkpoint_boundary,
             ..
         }) = &self.agent_metadata
         else {
             return;
         };
-        if super::provenance::structured_note(text) && !self.touches_worktree_binding() {
-            self.observed_head = super::provenance::checkpoint_head(&root).map(|oid| (root, oid));
+        if (structured_note(text) || checkpoint_boundary.is_some())
+            && !self.touches_worktree_binding()
+        {
+            let commit = *checkpoint_boundary == Some(ReportedBoundary::Commit);
+            self.observed_head = snapshot(&root, commit).map(|(oid, paths)| (root, oid, paths));
         }
     }
 
@@ -236,6 +243,19 @@ impl AgentPatch {
             attention.validate()?;
         }
         if let Some(agent) = &self.agent_metadata {
+            if agent.checkpoint_boundary.is_some() {
+                let FieldUpdate::Set(text) = &agent.summary else {
+                    return Err("checkpoint requires a fresh summary");
+                };
+                if structured_note(text)
+                    || !checkpoint_allowed(text)
+                    || agent.work_fields.as_ref().is_some_and(|work| {
+                        work.failed_test.is_some() || work.failed_command.is_some()
+                    })
+                {
+                    return Err("invalid checkpoint boundary");
+                }
+            }
             if agent.work_fields.is_none()
                 && matches!(agent.summary, FieldUpdate::Omitted)
                 && matches!(agent.plan_path, FieldUpdate::Omitted)
@@ -474,19 +494,22 @@ impl AgentPatch {
                 }
                 FieldUpdate::Set(value) => {
                     meta.replace_current_summary(value, "agent", 1.0, &iso_now());
-                    meta.checkpoint_summary(agent.work_fields.as_ref().is_some_and(|work| {
-                        work.failed_test.is_some()
-                            || work.failed_command.is_some()
-                            || work.work_phase == "review"
-                    }));
-                    if let Some((root, oid)) = &self.observed_head {
-                        if meta.worktree_binding.is_none()
+                    let boundary = agent.checkpoint_boundary.is_some()
+                        || agent.work_fields.as_ref().is_some_and(|work| {
+                            work.failed_test.is_some()
+                                || work.failed_command.is_some()
+                                || work.work_phase == "review"
+                        });
+                    let observed = self.observed_head.as_ref().filter(|(root, _, _)| {
+                        meta.worktree_binding.is_none()
                             && Path::new(&meta.cwd) == root.as_path()
                             && Path::new(&meta.workspace) == root.as_path()
-                        {
-                            if let Some(checkpoint) = &mut meta.provenance.handover_checkpoint {
-                                checkpoint.head_oid = Some(oid.clone());
-                            }
+                    });
+                    if let Some(checkpoint) = meta.capture_checkpoint(boundary) {
+                        checkpoint.reported_boundary = agent.checkpoint_boundary;
+                        if let Some((_, oid, paths)) = observed {
+                            checkpoint.head_oid = Some(oid.clone());
+                            checkpoint.changed_paths.clone_from(paths);
                         }
                     }
                 }
@@ -993,6 +1016,38 @@ mod tests {
         assert_eq!(meta.provenance.summary_source.as_deref(), Some("agent"));
         assert_eq!(meta.metadata_source, "user");
         assert_eq!(meta.provenance.attention_source.as_deref(), Some("peon"));
+    }
+
+    #[test]
+    fn reported_boundary_requires_safe_summary_and_preserves_explicit_evidence() {
+        let report = |fields| {
+            parse(json!({"metadataRevision": "0", "patch": {"agentMetadata": fields}}))
+        };
+        for invalid in [
+            json!({"checkpointBoundary": "commit", "summary": null}),
+            json!({"checkpointBoundary": "commit", "summary": "PIN=1234"}),
+            json!({"checkpointBoundary": "unknown", "summary": "ok"}),
+            json!({"checkpointBoundary": null, "summary": "ok"}),
+        ] {
+            assert!(report(invalid).is_err());
+        }
+        let mut meta = live_meta("checkpoint", "/tmp");
+        let update = report(json!({"checkpointBoundary": "testsPassed", "summary": "cargo test"}))
+            .unwrap();
+        update.patch.apply(&mut meta, None).unwrap();
+        let saved = serde_json::to_value(&meta).unwrap();
+        assert_eq!(saved["handoverCheckpoint"]["reportedBoundary"], "testsPassed");
+        let note = "Progress: v2 | Decision: x | Tried/failed: y | Verification: z | Next: test";
+        report(json!({"summary": note}))
+            .unwrap()
+            .patch
+            .apply(&mut meta, None)
+            .unwrap();
+        let before = meta.provenance.handover_checkpoint.clone();
+        let mut later = report(json!({"checkpointBoundary": "commit", "summary": "done"})).unwrap();
+        later.patch.observed_head = Some(("/tmp".into(), "abc".into(), vec!["a.rs".into()]));
+        later.patch.apply(&mut meta, None).unwrap();
+        assert_eq!(meta.provenance.handover_checkpoint, before);
     }
 
     #[test]

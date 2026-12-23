@@ -34,6 +34,10 @@ pub(crate) struct HandoverCheckpoint {
     branch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) head_oid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) reported_boundary: Option<ReportedBoundary>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) changed_paths: Vec<String>,
     // A comparison is valid only for this projection. Never trust a stored result.
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub(crate) head_changed: Option<bool>,
@@ -42,12 +46,90 @@ pub(crate) struct HandoverCheckpoint {
 /// Only inspect the ordinary workspace root. Never discover a parent repository
 /// or follow an agent-supplied worktree path to attribute a checkpoint.
 pub(crate) fn checkpoint_head(root: &std::path::Path) -> Option<String> {
+    let repo = workspace_repo(root)?;
+    let commit = repo.head().ok()?.peel_to_commit().ok()?;
+    Some(commit.id().to_string())
+}
+
+fn workspace_repo(root: &std::path::Path) -> Option<git2::Repository> {
     let repo = git2::Repository::open(root).ok()?;
     if repo.is_bare() || repo.workdir()?.canonicalize().ok()? != root.canonicalize().ok()? {
         return None;
     }
-    let commit = repo.head().ok()?.peel_to_commit().ok()?;
-    Some(commit.id().to_string())
+    Some(repo)
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum ReportedBoundary {
+    TestsPassed,
+    Commit,
+}
+
+fn safe_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    let sensitive = [
+        "secret", "token", "credential", "password", "key", "private", "transcript", "auth", "pin",
+    ];
+    path.len() <= 80
+        && path.split('/').all(|part| {
+            !part.is_empty()
+                && !part.starts_with('.')
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
+        })
+        && matches!(
+            path.rsplit_once('.').map(|(_, ext)| ext),
+            Some("rs" | "ts" | "tsx" | "js" | "mjs" | "cs" | "py" | "md")
+        )
+        && !sensitive.iter().any(|marker| lower.contains(*marker))
+        && checkpoint_allowed(path)
+}
+
+fn sample(repo: &git2::Repository, head: &git2::Commit<'_>, commit: bool) -> Option<Vec<String>> {
+    if commit {
+        let tree = head.tree().ok()?;
+        let parent = if head.parent_count() > 0 {
+            Some(head.parent(0).ok()?.tree().ok()?)
+        } else {
+            None
+        };
+        let diff = repo
+            .diff_tree_to_tree(parent.as_ref(), Some(&tree), None)
+            .ok()?;
+        let paths = diff
+            .deltas()
+            .filter_map(|delta| {
+                let path = delta.new_file().path()?.to_str()?;
+                safe_path(path).then(|| path.to_owned())
+            })
+            .take(3)
+            .collect();
+        return Some(paths);
+    }
+    let mut options = git2::StatusOptions::new();
+    options.include_untracked(false).include_ignored(false);
+    let statuses = repo.statuses(Some(&mut options)).ok()?;
+    let paths = statuses
+        .iter()
+        .filter_map(|entry| {
+            let path = entry.path()?;
+            safe_path(path).then(|| path.to_owned())
+        })
+        .take(3)
+        .collect();
+    Some(paths)
+}
+
+pub(super) fn snapshot(root: &std::path::Path, commit: bool) -> Option<(String, Vec<String>)> {
+    let repo = workspace_repo(root)?;
+    let head = repo.head().ok()?.peel_to_commit().ok()?;
+    let paths = sample(&repo, &head, commit).unwrap_or_default();
+    if repo.head().ok()?.peel_to_commit().ok()?.id() != head.id() {
+        return None;
+    }
+    Some((head.id().to_string(), paths))
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
@@ -117,12 +199,12 @@ impl super::SessionMetadata {
     /// Called only within an admitted summary mutation. Never retain terminal
     /// excerpts or carry forward a previous failure as a new boundary.
     pub(super) fn checkpoint_summary(&mut self, boundary: bool) {
-        let Some(text) = self.summary.as_deref() else {
-            return;
-        };
-        let Some(observed_at) = self.provenance.summary_observed_at.as_ref() else {
-            return;
-        };
+        let _ = self.capture_checkpoint(boundary);
+    }
+
+    pub(super) fn capture_checkpoint(&mut self, boundary: bool) -> Option<&mut HandoverCheckpoint> {
+        let text = self.summary.as_deref()?;
+        let observed_at = self.provenance.summary_observed_at.as_ref()?;
         let from_agent = self.provenance.summary_source.as_deref() == Some("agent");
         let structured = from_agent && structured_note(text);
         let previous = self.provenance.handover_checkpoint.as_ref();
@@ -131,10 +213,10 @@ impl super::SessionMetadata {
         } else if boundary && !previous.is_some_and(|c| c.kind == CheckpointKind::Structured) {
             CheckpointKind::Automatic
         } else {
-            return;
+            return None;
         };
         if !checkpoint_allowed(text) {
-            return;
+            return None;
         }
         self.provenance.handover_checkpoint = Some(HandoverCheckpoint {
             text: text.to_owned(),
@@ -143,7 +225,10 @@ impl super::SessionMetadata {
             branch: self.branch.clone().filter(|name| checkpoint_allowed(name)),
             head_oid: None,
             head_changed: None,
+            reported_boundary: None,
+            changed_paths: Vec::new(),
         });
+        self.provenance.handover_checkpoint.as_mut()
     }
 }
 
@@ -333,4 +418,30 @@ mod tests {
             assert_eq!(summary.display_text(), None);
         }
     }
+}
+
+#[test]
+fn git_samples_distinguish_committed_and_pending_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let repo = git2::Repository::init(root).unwrap();
+    let mut index = repo.index().unwrap();
+    for name in ["main.rs", "secret.ts", ".env.py"] {
+        std::fs::write(root.join(name), "base").unwrap();
+        index.add_path(std::path::Path::new(name)).unwrap();
+    }
+    index.write().unwrap();
+    let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+    let sig = git2::Signature::now("test", "test@example.com").unwrap();
+    let oid = repo
+        .commit(Some("HEAD"), &sig, &sig, "base", &tree, &[])
+        .unwrap();
+    std::fs::write(root.join("unknown.ts"), "untracked").unwrap();
+    std::fs::write(root.join("pending.ts"), "staged").unwrap();
+    index.add_path(std::path::Path::new("pending.ts")).unwrap();
+    index.write().unwrap();
+    let (observed, committed) = snapshot(root, true).unwrap();
+    assert_eq!(observed, oid.to_string());
+    assert_eq!(committed, ["main.rs"]);
+    assert_eq!(snapshot(root, false).unwrap().1, ["pending.ts"]);
 }

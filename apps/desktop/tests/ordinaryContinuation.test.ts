@@ -309,3 +309,21 @@ test("a capped draft distinguishes changed, matching and unverified checkpoint H
   assert.match(draft(false, "other"), /branch changed/);
   assert.doesNotMatch(draft(true), /HEAD matched/);
 });
+
+test("capped drafts separate agent reports and sampled Git paths", () => {
+  const session = makeSession({
+    atUsageLimit: true,
+    handoverCheckpoint: {
+      text: "cargo test passed for issue #3877 and PR #3900, issue #3877",
+      kind: "automatic", reportedBoundary: "testsPassed", observedAt: "2026-12-22T09:00:00Z",
+      changedPaths: ["../bad.ts", ".env.ts", "secrets.ts", "src/main.rs", "a.ts", "b.ts", "c.ts"],
+    },
+  });
+  const draft = buildOrdinaryContinuationDraft(session).handoverText;
+  assert.match(draft, /Agent reported: tests passed/);
+  assert.match(draft, /References: issue #3877, PR #3900\n/);
+  assert.match(draft, /Tracked changes at checkpoint \(sample\): src\/main.rs, a.ts, b.ts\n/);
+  assert.doesNotMatch(draft, /bad\.ts|\.env|secrets\.ts|c\.ts/);
+  session.atUsageLimit = false;
+  assert.doesNotMatch(buildOrdinaryContinuationDraft(session).handoverText, /src\/main.rs/);
+});
