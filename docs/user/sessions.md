@@ -598,6 +598,12 @@ The new session starts only when you select **Start session** or **Start in
 new worktree**. The original session stays open. This option is unavailable
 for plain shells and sessions with a managed or bound worktree.
 
+When an explicit checkpoint is saved at an ordinary Git workspace root,
+OrkWorks records the commit ID. A capped handover warns if HEAD changed,
+even on the same branch. A match only covers the last check. Review
+uncommitted edits separately. **HEAD unverified** means the comparison
+was unavailable, including for older or automatic checkpoints.
+
 A resumed session whose limit status is not yet known shows a muted **Checking
 capacity** note instead of presenting its prior attention as verified; the
 note disappears when the state settles. Published installers may summarize or

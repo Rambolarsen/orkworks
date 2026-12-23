@@ -41,6 +41,36 @@ pub(crate) fn perform(
     token: &str,
     operation: MetadataOperation,
 ) -> Result<serde_json::Value, MetadataAccessError> {
+    let operation = match operation {
+        MetadataOperation::Patch {
+            body,
+            validate_only,
+        } => {
+            if !verify_workflow_report_token(id, token) {
+                return Err(MetadataAccessError::Unauthorized);
+            }
+            let mut envelope = serde_json::from_slice::<AgentPatchEnvelope>(&body)
+                .map_err(|_| MetadataAccessError::BadRequest)?;
+            if !validate_only {
+                // Clone the trusted root and release its lock before opening Git.
+                // Recheck session, token, workspace and revision at admission below.
+                let root = state
+                    .workspace
+                    .lock()
+                    .map_err(|_| MetadataAccessError::Internal)?
+                    .as_ref()
+                    .ok_or(MetadataAccessError::Unauthorized)?
+                    .path
+                    .clone();
+                envelope.patch.observe_checkpoint(root);
+            }
+            ParsedOperation::Patch {
+                envelope,
+                validate_only,
+            }
+        }
+        MetadataOperation::Read => ParsedOperation::Read,
+    };
     // Keep workspace and session identity stable through the store transaction.
     // The order matches existing application code: workspace, then sessions.
     let workspace_guard = state
@@ -63,20 +93,6 @@ pub(crate) fn perform(
     if !live || !verify_workflow_report_token(id, token) {
         return Err(MetadataAccessError::Unauthorized);
     }
-    let operation = match operation {
-        MetadataOperation::Patch {
-            body,
-            validate_only,
-        } => {
-            let envelope = serde_json::from_slice::<AgentPatchEnvelope>(&body)
-                .map_err(|_| MetadataAccessError::BadRequest)?;
-            ParsedOperation::Patch {
-                envelope,
-                validate_only,
-            }
-        }
-        MetadataOperation::Read => ParsedOperation::Read,
-    };
     let record = workspace
         .metadata
         .try_read_revisioned_session(id)

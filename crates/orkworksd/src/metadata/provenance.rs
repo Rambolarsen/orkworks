@@ -32,6 +32,22 @@ pub(crate) struct HandoverCheckpoint {
     kind: CheckpointKind,
     observed_at: String,
     branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) head_oid: Option<String>,
+    // A comparison is valid only for this projection. Never trust a stored result.
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub(crate) head_changed: Option<bool>,
+}
+
+/// Only inspect the ordinary workspace root. Never discover a parent repository
+/// or follow an agent-supplied worktree path to attribute a checkpoint.
+pub(crate) fn checkpoint_head(root: &std::path::Path) -> Option<String> {
+    let repo = git2::Repository::open(root).ok()?;
+    if repo.is_bare() || repo.workdir()?.canonicalize().ok()? != root.canonicalize().ok()? {
+        return None;
+    }
+    let commit = repo.head().ok()?.peel_to_commit().ok()?;
+    Some(commit.id().to_string())
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
@@ -125,6 +141,8 @@ impl super::SessionMetadata {
             kind,
             observed_at: observed_at.clone(),
             branch: self.branch.clone().filter(|name| checkpoint_allowed(name)),
+            head_oid: None,
+            head_changed: None,
         });
     }
 }

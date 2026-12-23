@@ -518,7 +518,16 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn checkpoint_survives_reopening_the_workspace_store() {
-        let (state, id, _dir) = fixture().await;
+        let (state, id, dir) = fixture().await;
+        let repo = git2::Repository::init(dir.path()).unwrap();
+        repo.set_head("refs/heads/main").unwrap();
+        let sig = git2::Signature::now("test", "test@example.com").unwrap();
+        let tree = repo
+            .find_tree(repo.index().unwrap().write_tree().unwrap())
+            .unwrap();
+        let first = repo
+            .commit(Some("HEAD"), &sig, &sig, "base", &tree, &[])
+            .unwrap();
         let (status, record) = request(state.clone(), &id, "GET", None, "secret").await;
         assert_eq!(status, StatusCode::OK);
         let note = json!({
@@ -573,6 +582,26 @@ mod tests {
         let saved = store.read_session(&id).unwrap();
         assert_eq!(saved.summary.as_deref(), Some("Checking formatting"));
         let checkpoint = saved.provenance.handover_checkpoint.as_ref().unwrap();
+        assert_eq!(checkpoint.head_oid, Some(first.to_string()));
+        assert_eq!(checkpoint.head_changed, None);
+        let compare = || {
+            let mut info = test_session_info(&id, "test", &saved.cwd, "running", "now");
+            info.provenance = saved.provenance.clone();
+            info.at_usage_limit = Some(true);
+            crate::session_projection::enrich_sessions_with_git_context(
+                std::slice::from_mut(&mut info),
+                &Default::default(),
+                crate::git::detect,
+            );
+            info.provenance.handover_checkpoint.unwrap().head_changed
+        };
+        assert_eq!(compare(), Some(false));
+        let parent = repo.find_commit(first).unwrap();
+        repo.commit(Some("HEAD"), &sig, &sig, "next", &tree, &[&parent])
+            .unwrap();
+        assert_eq!(compare(), Some(true));
+        repo.set_head("refs/heads/unborn").unwrap();
+        assert_eq!(compare(), None);
         assert_eq!(
             checkpoint.text,
             concat!(

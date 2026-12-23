@@ -294,3 +294,18 @@ test("recovery only offers the matching ordinary predecessor of a failed continu
     { ...source, continuationLineage: failed.continuationLineage },
   ]) assert.equal(recoverySource(failed, [candidate]), undefined);
 });
+
+test("a capped draft distinguishes changed, matching and unverified checkpoint HEADs", () => {
+  const draft = (headChanged?: boolean, branch = "main") => buildOrdinaryContinuationDraft(makeSession({
+    atUsageLimit: true, branch, handoverCheckpoint: {
+      text: "Keep version 2", observedAt: "2026-12-22T10:00:00Z",
+      kind: "structured", branch: "main", headChanged,
+    },
+  })).handoverText;
+  assert.match(draft(true), /HEAD changed/);
+  assert.match(draft(false), /HEAD matched at last check/);
+  assert.match(draft(), /HEAD unverified/);
+  assert.match(draft(true, "other"), /branch changed.*HEAD changed/);
+  assert.match(draft(false, "other"), /branch changed/);
+  assert.doesNotMatch(draft(true), /HEAD matched/);
+});

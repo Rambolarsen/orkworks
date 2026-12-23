@@ -212,6 +212,7 @@ export interface SessionInfo {
   handoverCheckpoint?: {
     text: string;
     kind: "automatic" | "structured";
+    headChanged?: boolean;
     observedAt: string;
     branch?: string | null;
   };
