@@ -55,12 +55,12 @@ rustls-pki-types v1.14.1
 rustls-webpki feature "alloc"
 rustls-webpki feature "ring"
 rustls-webpki feature "std"
-rustls-webpki v0.103.15
+rustls-webpki v0.103.17
 tokio-rustls feature "ring"
 tokio-rustls feature "tls12"
 tokio-rustls v0.26.4
 webpki-roots feature "default"
-webpki-roots v1.0.8
+webpki-roots v1.0.12
 GRAPH
 )"
 if [[ "$actual" != "$expected" ]] || grep -Eq 'feature "(client-proxy-system|system-proxy)"' <<<"$graph"; then
