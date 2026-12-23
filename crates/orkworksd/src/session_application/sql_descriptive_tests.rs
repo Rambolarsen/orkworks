@@ -590,19 +590,20 @@ async fn branch_documents_follow_the_order_of_their_records() {
 #[test]
 fn printed_plans_keep_their_order_and_stay_bounded() {
     let plan = |path: &str| PrintedPlan {
-        path: path.into(),
         document: metadata::PlanReference {
             worktree_root: None,
             relative_path: path.into(),
             source: PlanSource::TerminalFallback,
         },
+        branch: None,
         cwd: String::new(),
         binding: None,
     };
-    let rest = |plans: &mut crate::runtime::session_runtime::PrintedPlans| -> Vec<String> {
-        std::iter::from_fn(|| plans.next().map(|plan| plan.path)).collect()
+    let rest = |plans: &mut PrintedPlans| -> Vec<String> {
+        let next = || plans.next().map(|(plan, _)| plan.document.relative_path);
+        std::iter::from_fn(next).collect()
     };
-    let mut plans = crate::runtime::session_runtime::PrintedPlans::default();
+    let mut plans = PrintedPlans::default();
     for path in ["a", "b", "a"] {
         plans.printed(plan(path));
     }
@@ -611,6 +612,16 @@ fn printed_plans_keep_their_order_and_stay_bounded() {
     plans.failed(first);
     assert_eq!(rest(&mut plans), ["a", "b"]);
     assert!(!plans.saving);
+    // The same path from another directory is another plan.
+    let mut elsewhere = plan("a");
+    elsewhere.cwd = "/elsewhere".into();
+    plans.printed(plan("a"));
+    plans.printed(elsewhere);
+    plans.decide();
+    let (_, printed) = plans.next().unwrap();
+    assert!(!plans.is_current(printed));
+    plans.stop();
+    assert!(rest(&mut plans).is_empty());
     for path in 0..100 {
         plans.printed(plan(&path.to_string()));
     }
@@ -620,6 +631,76 @@ fn printed_plans_keep_their_order_and_stay_bounded() {
     plans.printed(plan("101"));
     let kept = rest(&mut plans);
     assert_eq!((kept.len(), kept[0].as_str()), (33, "0"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plan_cleared_after_it_was_printed_stays_cleared() {
+    let f = in_repository("sql-plan-patched").await;
+    let _token = Token::issue(f.id);
+    let revision = f.revision().await;
+    // The patch is first in the lane. Both plans were printed before it is saved.
+    let mut held = test_worker::hold_next_internal(&f.store, f.id);
+    let clear = json!({"agentMetadata": {"planPath": null}});
+    let clear = f.patch(&revision, clear);
+    let print = async {
+        held.entered().await;
+        f.print_plan(PLAN).await;
+        f.print_plan(OTHER_PLAN).await;
+        drop(held);
+    };
+    let (cleared, ()) = tokio::join!(clear, print);
+    cleared.unwrap();
+    f.plans_saved().await;
+    assert_eq!(f.record().await.plan_path, None);
+    assert!(!f.documents().is_empty());
+    // One printed later is the session's again.
+    f.print_plan(PLAN).await;
+    f.plans_saved().await;
+    assert_eq!(f.record().await.plan_path.unwrap().relative_path, PLAN);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plan_printed_on_one_branch_is_not_listed_on_the_next() {
+    let f = in_repository("sql-plan-branch").await;
+    let lane = f.store.session_lane(f.id).unwrap().lock_owned().await;
+    f.print_plan(PLAN).await;
+    let repo = git2::Repository::open(f._dir.path()).unwrap();
+    let head = repo.head().unwrap().peel_to_commit().unwrap();
+    repo.branch("next", &head, false).unwrap();
+    repo.set_head("refs/heads/next").unwrap();
+    drop(lane);
+    f.plans_saved().await;
+    assert!(f.record().await.plan_path.is_some());
+    assert!(f.documents().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_title_neither_ends_naming_nor_survives_a_reset() {
+    let f = Fixture::new("sql-title-lost", "generic", None).await;
+    crate::runtime::terminal_runtime::record_terminal_input(
+        &f.state,
+        f.id,
+        "repair the login redirect\r",
+    );
+    f.settled().await;
+    let hint = |f: &Fixture| f.state.peon.label_hint.read().unwrap().get(f.id).cloned();
+    let epoch = |f: &Fixture| f.state.peon.label_epochs.read().unwrap()[f.id];
+    assert!(hint(&f).is_some());
+    let held = test_worker::pause(&f.store);
+    let lost = f.title(TitleAction::Set, Some("Lost")).await;
+    assert!(matches!(lost, Err(SessionError::Internal(_))));
+    assert_eq!(hint(&f).unwrap().epoch, epoch(&f));
+
+    let (app, id) = (SessionApplication::new(f.state.clone()), f.id);
+    let reset = move || app.reset_session_topic(id, None);
+    tokio::task::spawn_blocking(reset).await.unwrap();
+    // This fails while the reset waits for its second attempt.
+    let lost = f.title(TitleAction::Set, Some("Lost again")).await;
+    assert!(matches!(lost, Err(SessionError::Internal(_))));
+    drop(held);
+    let placeholder = crate::session_types::placeholder_label(f.id);
+    f.until("reset label", |saved| saved.label == placeholder)
+        .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

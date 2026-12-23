@@ -870,12 +870,13 @@ enum StartupFault {
     TerminalWriter,
 }
 
-/// A plan path as the tool printed it, resolved where the tool worked then.
+/// A plan the tool printed, resolved where the tool worked then.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PrintedPlan {
-    pub(crate) path: String,
     pub(crate) document: crate::metadata::PlanReference,
-    /// Where the session was. The path is dropped if that has changed.
+    /// Its branch then. Another branch must not list it.
+    pub(crate) branch: Option<crate::branch_documents::Identity>,
+    /// Where the session was. The plan is dropped if that has changed.
     pub(crate) cwd: String,
     pub(crate) binding: Option<crate::session_location::WorktreeBinding>,
 }
@@ -884,7 +885,11 @@ pub(crate) struct PrintedPlan {
 /// first one becomes the session's plan.
 #[derive(Debug, Default)]
 pub(crate) struct PrintedPlans {
-    waiting: std::collections::VecDeque<PrintedPlan>,
+    /// Each with the value of `decided` when it was printed.
+    waiting: std::collections::VecDeque<(PrintedPlan, u64)>,
+    /// Counts how often the session's plan was set or cleared. A plan printed
+    /// before that only joins its branch, as it would have if saved at once.
+    decided: u64,
     /// Whether a task is saving them.
     pub(crate) saving: bool,
 }
@@ -892,32 +897,42 @@ pub(crate) struct PrintedPlans {
 impl PrintedPlans {
     const MAX: usize = 32;
 
-    pub(crate) fn is_waiting(&self, path: &str) -> bool {
-        self.waiting.iter().any(|plan| plan.path == path)
-    }
-
-    /// A redraw prints the same path again and again. It keeps its place.
+    /// A redraw prints the same plan again and again. It keeps its place.
     pub(crate) fn printed(&mut self, plan: PrintedPlan) {
-        if self.is_waiting(&plan.path) {
+        if self.waiting.iter().any(|(waiting, _)| *waiting == plan) {
             return;
         }
         if self.waiting.len() >= Self::MAX {
             tracing::warn!("too many printed plan paths are waiting; ignored the latest");
             return;
         }
-        self.waiting.push_back(plan);
+        self.waiting.push_back((plan, self.decided));
     }
 
-    /// The next path to save. Ends the saving when there is none.
-    pub(crate) fn next(&mut self) -> Option<PrintedPlan> {
+    pub(crate) fn decide(&mut self) {
+        self.decided += 1;
+    }
+
+    /// Whether a plan printed at `decided` may still become the session's.
+    pub(crate) fn is_current(&self, decided: u64) -> bool {
+        self.decided == decided
+    }
+
+    pub(crate) fn stop(&mut self) {
+        self.waiting.clear();
+        self.saving = false;
+    }
+
+    /// The next plan to save. Ends the saving when there is none.
+    pub(crate) fn next(&mut self) -> Option<(PrintedPlan, u64)> {
         let next = self.waiting.pop_front();
         self.saving = next.is_some();
         next
     }
 
-    /// Puts back a path that could not be saved, ahead of later ones.
-    pub(crate) fn failed(&mut self, plan: PrintedPlan) {
-        self.waiting.retain(|waiting| waiting.path != plan.path);
+    /// Puts back a plan that could not be saved, ahead of later ones.
+    pub(crate) fn failed(&mut self, plan: (PrintedPlan, u64)) {
+        self.waiting.retain(|(waiting, _)| *waiting != plan.0);
         self.waiting.push_front(plan);
     }
 }
@@ -983,6 +998,8 @@ pub(crate) struct SessionRuntime {
     pub(crate) topic_lines: u64,
     /// Conversation resets submitted to a SQL workspace.
     pub(crate) topic_resets: u64,
+    /// The label epoch of the latest title saved in a SQL workspace.
+    pub(crate) titled_epoch: u64,
     /// Plan paths the tool printed that a SQL workspace has not saved yet.
     /// The task that saves them keeps them after this runtime is gone.
     pub(crate) printed_plans: Arc<Mutex<PrintedPlans>>,
@@ -1230,6 +1247,7 @@ impl SessionRuntime {
                 summary_kept_by_input: None,
                 topic_lines: 0,
                 topic_resets: 0,
+                titled_epoch: 0,
                 printed_plans: Arc::default(),
                 answered_in_lane_at: None,
                 accepted_input_at: None,

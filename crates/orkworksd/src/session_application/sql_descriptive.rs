@@ -15,7 +15,7 @@ use super::*;
 use crate::metadata::agent_patch::{AgentPatchEnvelope, AgentPatchError};
 use crate::metadata::internal_mutations::InternalMutation;
 use crate::metadata::session_transactions::RevisionedSession;
-use crate::runtime::session_runtime::{PrintedPlan, RuntimeIdentity};
+use crate::runtime::session_runtime::{PrintedPlan, PrintedPlans, RuntimeIdentity};
 use crate::session_store::StoreError;
 use std::sync::mpsc;
 
@@ -173,9 +173,6 @@ impl SessionApplication {
             };
             (handle.info.clone(), handle.runtime.printed_plans.clone())
         };
-        if plans.lock().unwrap().is_waiting(printed_path) {
-            return;
-        }
         let Ok(location) = PlanLocation::of(&self.state, &info) else {
             return;
         };
@@ -184,14 +181,16 @@ impl SessionApplication {
         let Some(document) = document else {
             return;
         };
+        let root = document.worktree_root.as_deref().map(Path::new);
+        let branch = root.and_then(|root| crate::branch_documents::identity(root).ok());
         if PlanLocation::of(&self.state, &info).ok() != Some(location) {
             return;
         }
         {
             let mut plans = plans.lock().unwrap();
             plans.printed(PrintedPlan {
-                path: printed_path.to_owned(),
                 document,
+                branch,
                 cwd: info.cwd,
                 binding: info.worktree_binding,
             });
@@ -205,15 +204,16 @@ impl SessionApplication {
             loop {
                 if writes.with_workspace(|_| ()).is_err() {
                     // Another workspace is open; a later print starts afresh.
-                    plans.lock().unwrap().saving = false;
+                    plans.lock().unwrap().stop();
                     return;
                 }
                 let Some(plan) = plans.lock().unwrap().next() else {
                     return;
                 };
                 let outcome = if writes.has_spare_places() {
-                    let (writes, id, plan) = (writes.clone(), id.clone(), plan.clone());
-                    let save = move || save_printed_plan(&writes, &id, plan);
+                    let (writes, id) = (writes.clone(), id.clone());
+                    let (plans, plan) = (plans.clone(), plan.clone());
+                    let save = move || save_printed_plan(&writes, &id, plans, plan);
                     let saved = tokio::task::spawn_blocking(save).await;
                     saved.unwrap_or(Err(StoreError::Unavailable.into()))
                 } else {
@@ -287,10 +287,12 @@ impl SessionApplication {
 fn save_printed_plan(
     writes: &Arc<SessionWrites>,
     id: &str,
-    plan: PrintedPlan,
+    plans: Arc<Mutex<PrintedPlans>>,
+    (plan, decided): (PrintedPlan, u64),
 ) -> Result<(), WriteFailure> {
     let (keep, saved) = mpsc::channel();
     let (owner, finisher) = (writes.clone(), writes.clone());
+    let (branch, plans_then) = (plan.branch.clone(), plans.clone());
     let ticket = writes.submit_for_session(
         id,
         SessionWrite {
@@ -302,13 +304,15 @@ fn save_printed_plan(
                 {
                     return Err(None);
                 }
-                if meta.plan_path.is_some() {
+                let current = plans_then.lock().unwrap().is_current(decided);
+                if meta.plan_path.is_some() || !current {
                     return Err(Some((plan.document, owner.document_turn(&meta.id))));
                 }
                 Ok(InternalMutation::PlanPath(plan.document))
             })),
             publish: Box::new(|_, _| None),
             afterwards: Some(Box::new(move |_, _, saved| {
+                plans.lock().unwrap().decide();
                 if let Some(reference) = &saved.record.plan_path {
                     let turn = finisher.document_turn(&saved.record.id);
                     let _ = keep.send((reference.clone(), turn));
@@ -322,7 +326,18 @@ fn save_printed_plan(
         Err(_) => outcome?,
     };
     if let Some((reference, turn)) = document {
-        if let Err(error) = in_turn(turn, || publish_document(writes, &reference)) {
+        if let Err(error) = in_turn(turn, || {
+            let root = reference.worktree_root.as_deref().map(Path::new);
+            let now = root.and_then(|root| crate::branch_documents::identity(root).ok());
+            if now != branch {
+                tracing::debug!(
+                    session_id = id,
+                    "printed plan's branch is no longer checked out"
+                );
+                return Ok(());
+            }
+            publish_document(writes, &reference)
+        }) {
             tracing::warn!(
                 session_id = id,
                 ?error,
@@ -394,6 +409,7 @@ pub(super) fn apply_agent_patch_sql(
     } = envelope;
     let patch = Box::new(patch);
     let (scope, updates_summary) = (patch.scope(), patch.updates_summary());
+    let clears_plan = patch.clears_plan();
     let (saved_record, saved) = mpsc::channel();
     let (owner, finisher) = (writes.clone(), writes.clone());
     let (paths, documented) = mpsc::channel();
@@ -425,6 +441,9 @@ pub(super) fn apply_agent_patch_sql(
                     .ok_or(Err(AgentPatchError::Unauthorized))
             }),
             publish: Box::new(move |view, stored, _| {
+                if clears_plan {
+                    view.handle.runtime.printed_plans.lock().unwrap().decide();
+                }
                 if let Some(stored) = stored {
                     crate::runtime::observed_status::mirror_agent_metadata_patch(
                         view.handle,

@@ -216,8 +216,8 @@ impl SessionApplication {
                 Step::Write(Write {
                     intent: attention(AttentionMutation::ResetTopic {
                         summary: summary.filter(|_| input_clears_summary(view.handle, input)),
-                        // Only a title chosen since moves the epoch without a reset.
-                        keep_label: again && view.label_epoch != epoch,
+                        // A title asked for since then, and saved, stays.
+                        keep_label: again && view.handle.runtime.titled_epoch > epoch,
                     }),
                     admitted: None,
                     recheck: Box::new(move |view| (!replaced(view)).then_some(()).ok_or(())),

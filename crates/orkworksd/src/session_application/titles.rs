@@ -101,6 +101,8 @@ impl SessionApplication {
         // Older label work ends now, so a line typed while this is saved counts as
         // newer. The guard keeps epochs in the order of the lane.
         let mut epochs = self.state.peon.label_epochs.write().unwrap();
+        let hint = self.state.peon.label_hint.read().unwrap().get(id).cloned();
+        let pending = self.state.peon.label_pending.read().unwrap().contains(id);
         let epoch = retire_label_work(&self.state, id, &mut epochs);
         let ticket = writes.submit_for_session(
             id,
@@ -110,6 +112,7 @@ impl SessionApplication {
                     let title = SessionTitle::of(stored?);
                     if let Some(handle) = view.handle.as_deref_mut() {
                         handle.info.label.clone_from(&title.title);
+                        handle.runtime.titled_epoch = epoch;
                         // Not after a newer title or a conversation reset.
                         if view.label_epoch == epoch {
                             hint_at_title(view.state, &session, &title, epoch);
@@ -121,7 +124,23 @@ impl SessionApplication {
             },
         );
         drop(epochs);
-        match ticket.wait() {
+        let outcome = ticket.wait();
+        if matches!(outcome, Err(WriteFailure::Store(ref error)) if !matches!(error, StoreError::Missing))
+        {
+            // No title was saved, so the naming it interrupted goes on.
+            let epochs = self.state.peon.label_epochs.read().unwrap();
+            let mut hints = self.state.peon.label_hint.write().unwrap();
+            if epochs.get(id) == Some(&epoch) && !hints.contains_key(id) {
+                if let Some(hint) = hint {
+                    hints.insert(id.to_owned(), crate::LabelHint { epoch, ..hint });
+                }
+                if pending {
+                    let mut pending = self.state.peon.label_pending.write().unwrap();
+                    pending.insert(id.to_owned());
+                }
+            }
+        }
+        match outcome {
             Ok(title) => title.ok_or(SessionError::Internal("Could not save session title.")),
             Err(WriteFailure::Store(StoreError::Missing)) => {
                 self.state.peon.label_epochs.write().unwrap().remove(id);

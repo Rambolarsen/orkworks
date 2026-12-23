@@ -232,7 +232,8 @@ Implementation notes:
   - Terminal output waits while a printed path is resolved, as in JSON, but not
     while the plan is saved. Each runtime saves its printed plans one at a time, in
     order, and tries again after a store failure. At most 32 wait; a further one is
-    ignored with a warning.
+    ignored with a warning. If its branch is no longer checked out by then, the plan
+    is saved for the session but not listed for the branch.
   - The provider that answered is saved after its Peon attempt ends, unless newer
     input arrived first.
   - A title chosen while a conversation reset is being retried stays. The reset
