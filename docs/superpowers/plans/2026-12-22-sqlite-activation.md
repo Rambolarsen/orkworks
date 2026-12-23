@@ -142,8 +142,10 @@ Implementation notes:
   A session that exits between that pass and adoption is ended just after it.
 - Deletions resume and recommendations are recovered after adoption, in the
   background. Failures there keep the workspace open and wait for the next open.
-- One such recovery runs at a time. A new open waits up to 10 seconds for it, so
-  a quick switch back does not meet its own lease or file claims.
+- One such recovery runs at a time per workspace. Reopening that workspace waits
+  up to 10 seconds for it, so a quick switch back does not meet its own lease or
+  file claims. Preparing a workspace gives up as busy after 60 seconds, because
+  other opens queue behind it.
 - Reopening the current workspace ends sessions that exited since, and replaces
   a store whose worker has stopped.
 - Finding archived sessions still recorded as running reads every archived row

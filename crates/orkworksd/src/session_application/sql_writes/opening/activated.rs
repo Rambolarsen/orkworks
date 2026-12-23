@@ -14,7 +14,7 @@ use crate::session_store::{
     RETAINED_MEMBERSHIP_MAX_IDS,
 };
 use crate::workflow_observations::{FileClaim, SqlCandidate, WorkflowObservationStore};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 const CANDIDATE_PAGE: usize = 256;
 const READ_ATTEMPTS: usize = 8;
@@ -40,42 +40,48 @@ impl OrphanCandidate {
     }
 }
 
-/// One activated open at a time, plus the last one's recovery task. JSON opens
-/// queue on the projection fence, but a SQL open takes its lease before that
-/// fence, so without this a repeated request would meet its own sidecar's lease
-/// and report a foreign owner.
-static OPENING: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>> =
-    tokio::sync::Mutex::const_new(None);
+/// One activated open at a time, plus each workspace's recovery task. JSON
+/// opens queue on the projection fence, but a SQL open takes its lease before
+/// that fence, so without this a repeated request would meet its own sidecar's
+/// lease and report a foreign owner.
+static OPENING: tokio::sync::Mutex<Recoveries> = tokio::sync::Mutex::const_new(BTreeMap::new());
+type Recoveries = BTreeMap<PathBuf, tokio::task::JoinHandle<()>>;
 const RECOVERY_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+/// Covers a slow disk; other opens queue behind this one.
+const PREPARE_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
-pub(crate) type Opening = tokio::sync::MutexGuard<'static, Option<tokio::task::JoinHandle<()>>>;
+pub(crate) type Opening = tokio::sync::MutexGuard<'static, Recoveries>;
 
 /// Recovery holds the lease and file claims of the workspace it works on, so a
-/// new open lets it finish first. A long one is only waited for briefly.
-pub(crate) async fn begin_opening() -> Opening {
+/// new open of that workspace lets it finish first, for a bounded time.
+pub(crate) async fn begin_opening(path: &Path) -> Opening {
     let mut opening = OPENING.lock().await;
-    if let Some(recovery) = opening.as_mut() {
+    opening.retain(|_, recovery| !recovery.is_finished());
+    if let Some(recovery) = opening.get_mut(path) {
         if tokio::time::timeout(RECOVERY_WAIT, recovery).await.is_ok() {
-            *opening = None;
+            opening.remove(path);
         }
     }
     opening
 }
 
-/// Runs after any recovery that is still going, never beside it.
+/// Runs after any recovery of this workspace that is still going, never beside
+/// it. Another workspace's recovery shares nothing with it.
 pub(crate) fn start_recovery(
     opening: &mut Opening,
+    path: PathBuf,
     state: Arc<AppState>,
     store: Arc<SessionStore>,
     unsettled: Vec<OrphanCandidate>,
 ) {
-    let previous = opening.take();
-    **opening = Some(tokio::spawn(async move {
+    let previous = opening.remove(&path);
+    let recovery = tokio::spawn(async move {
         if let Some(previous) = previous {
             let _ = previous.await;
         }
         finish_startup(state, store, unsettled).await;
-    }));
+    });
+    opening.insert(path, recovery);
 }
 
 pub(crate) fn is_current(state: &AppState, store: &Arc<SessionStore>) -> bool {
@@ -90,6 +96,27 @@ pub(crate) fn is_current(state: &AppState, store: &Arc<SessionStore>) -> bool {
 /// evidence check under its lease. Nothing here changes the current workspace,
 /// so any error keeps it open.
 pub(crate) async fn prepare(
+    state: &Arc<AppState>,
+    identity: &WorkspaceIdentity,
+    root: &Path,
+) -> Result<Option<ActivatedStorage>, SessionError> {
+    prepare_within(PREPARE_WAIT, state, identity, root).await
+}
+
+/// Giving up drops the new store, which then closes itself. Sessions already
+/// ended stay ended, so a retry has less to do.
+async fn prepare_within(
+    limit: std::time::Duration,
+    state: &Arc<AppState>,
+    identity: &WorkspaceIdentity,
+    root: &Path,
+) -> Result<Option<ActivatedStorage>, SessionError> {
+    tokio::time::timeout(limit, prepare_owners(state, identity, root))
+        .await
+        .unwrap_or_else(|_| Err(refused(root, StoreError::Expired)))
+}
+
+async fn prepare_owners(
     state: &Arc<AppState>,
     identity: &WorkspaceIdentity,
     root: &Path,
@@ -196,9 +223,6 @@ async fn recover(
     ),
     SessionError,
 > {
-    let (check_root, workspace) = (root.to_path_buf(), path.to_string_lossy().into_owned());
-    blocking(move || report_legacy_writes(&check_root, &workspace)).await?;
-
     let (owner_state, owner_path, owner_root, owner_lease) = (
         state.clone(),
         path.to_path_buf(),
@@ -384,7 +408,8 @@ fn live_sessions(state: &AppState) -> HashSet<String> {
 async fn end_orphans(store: &SessionStore, orphans: Vec<OrphanCandidate>) -> Vec<OrphanCandidate> {
     let timestamp = iso_now();
     let mut failed = Vec::new();
-    for orphan in orphans {
+    let mut orphans = orphans.into_iter();
+    while let Some(orphan) = orphans.next() {
         let ended = store
             .mutate_internal(
                 orphan.id.clone(),
@@ -399,6 +424,11 @@ async fn end_orphans(store: &SessionStore, orphans: Vec<OrphanCandidate>) -> Vec
         if let Err(error) = ended {
             tracing::warn!(session_id = %orphan.id, %error, "session from an earlier process could not be ended");
             failed.push(orphan);
+            // Each further write would wait just as long.
+            if is_busy(&error) {
+                failed.extend(orphans);
+                break;
+            }
         }
     }
     failed
@@ -436,6 +466,9 @@ async fn finish_startup(
     store: Arc<SessionStore>,
     unsettled: Vec<OrphanCandidate>,
 ) {
+    let (root, workspace) = store.location();
+    let (root, workspace) = (root.to_path_buf(), workspace.to_owned());
+    let _ = blocking(move || report_legacy_writes(&root, &workspace)).await;
     if !unsettled.is_empty() {
         end_orphans(&store, unsettled).await;
         state.updates.sessions_changed();

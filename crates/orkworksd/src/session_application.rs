@@ -3604,7 +3604,7 @@ impl SessionApplication {
             // so SQLite owners are ready before the ordinary path takes it.
             #[cfg(any(test, feature = "sqlite-activation"))]
             let mut opening = match allow_activated {
-                true => Some(sql_writes::activated::begin_opening().await),
+                true => Some(sql_writes::activated::begin_opening(identity.canonical_path()).await),
                 false => None,
             };
             #[cfg(any(test, feature = "sqlite-activation"))]
@@ -3625,6 +3625,8 @@ impl SessionApplication {
                 let _ = allow_activated;
                 None
             };
+            #[cfg(any(test, feature = "sqlite-activation"))]
+            let path = identity.canonical_path().to_path_buf();
             #[cfg(any(test, feature = "sqlite-activation"))]
             let opened = activated
                 .as_ref()
@@ -3651,7 +3653,7 @@ impl SessionApplication {
             if let (Some(opening), Some((store, reused))) = (opening.as_mut(), opened) {
                 if adopted.is_ok() {
                     let unsettled = std::mem::take(&mut *unsettled.lock().unwrap());
-                    sql_writes::activated::start_recovery(opening, state, store, unsettled);
+                    sql_writes::activated::start_recovery(opening, path, state, store, unsettled);
                 } else if !reused && !sql_writes::activated::is_current(&state, &store) {
                     let _ = store.close_briefly().await;
                 }
