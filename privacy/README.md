@@ -37,7 +37,10 @@ Use lowercase activity IDs. Explain the before and after for changed processing.
 Update the register and link synthetic checks, notice impact and the review
 decision in the PR. If existing entries already cover the change, explain why.
 Maintainers can add declarations to automated PRs. Editing the description
-reruns the check. Check the latest description and run before merging.
+reruns the declaration check without restarting the macOS and Windows
+checkpoints. New commits and changes to the target branch into main run both
+checkpoints. Before merging, check the latest declaration and both native
+results for the current commit. A skipped job supplies no native evidence.
 
 The privacy job compares the merged register with the PR base. Its summary
 lists added, edited and removed IDs, including activities linked to changed

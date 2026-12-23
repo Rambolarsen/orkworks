@@ -8,12 +8,11 @@ name: Privacy review
 permissions:
   contents: read
 
-concurrency:
-  group: privacy-review-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
-
 jobs:
   privacy:
+    concurrency:
+      group: privacy-declaration-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
     name: Processing register and PR declaration
     runs-on: ubuntu-latest
     steps:
@@ -31,6 +30,11 @@ jobs:
       - run: python3 -B scripts/privacy_review.py --pr
 
   native-checkpoint:
+    # Skip only known text edits. Retargets and missing change details still run.
+    if: github.event.action != 'edited' || github.event.changes.base || !(github.event.changes.body || github.event.changes.title)
+    concurrency:
+      group: privacy-native-${{ github.event.pull_request.number }}-${{ matrix.os }}
+      cancel-in-progress: true
     name: Disposable checkpoint (${{ matrix.os }})
     strategy:
       fail-fast: false
