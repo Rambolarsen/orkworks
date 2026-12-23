@@ -219,8 +219,8 @@ Implementation notes:
   which `build_resumed_session_info` leaves empty today. Without it, new input
   would not retire the resumed summary.
 - Claude clear stays offline qualification only and has no production caller.
-- 3b resolves plan paths, worktrees and branch documents in the session's lane,
-  from the saved record. The store then gets a finished change
+- 3b resolves reported and chosen plans and worktrees in the session's lane, from
+  the saved record. The store then gets a finished change
   (`metadata/internal_mutations.rs`) and refuses it if the record's revision has
   moved. No file or Git work runs on the store thread or under a guard. The routes
   are in `session_application/sql_descriptive.rs`; the plan rules both stores use
@@ -229,9 +229,10 @@ Implementation notes:
   runtime. They are saved for an ended session too, and a resume meanwhile does
   not discard them. A report, provider or agent patch needs its own live runtime.
 - These 3b differences from JSON are intended:
-  - Terminal output does not wait for a printed plan to be saved. Each runtime
-    saves its printed paths one at a time, in order, and tries again after a store
-    failure. At most 32 paths wait; a further one is ignored with a warning.
+  - Terminal output waits while a printed path is resolved, as in JSON, but not
+    while the plan is saved. Each runtime saves its printed plans one at a time, in
+    order, and tries again after a store failure. At most 32 wait; a further one is
+    ignored with a warning.
   - The provider that answered is saved after its Peon attempt ends, unless newer
     input arrived first.
   - A title chosen while a conversation reset is being retried stays. The reset
@@ -240,13 +241,14 @@ Implementation notes:
     the session's other reports still get through. Until the stalled read returns,
     that session's other plan and patch writes fail at once.
   - Branch documents are written after the session's lane is free again, in the
-    order their records were saved.
+    order their records were saved. A report's or selection's event is written
+    first, in the lane.
   - A saved agent patch is acknowledged even if its session ends before it is
     shown.
 - Peon's own findings (`InternalMutation::Peon`) have an SQL owner but no caller,
   and no step named them. 3c must connect them, with the context-based title that
   follows (`queue_contextual_title`). Until then a SQL workspace saves only the
-  provider that answered.
+  provider that answered, and Peon reads the same output again each time.
 
 ### 4. Route the remaining readers
 

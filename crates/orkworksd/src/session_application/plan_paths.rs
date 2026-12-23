@@ -14,13 +14,14 @@ pub(super) struct PlanLocation {
 
 impl PlanLocation {
     pub(super) fn capture(state: &AppState, meta: &SessionMetadata) -> Result<Self, String> {
-        let (directory, _) = crate::session_location::effective_directory(
-            state,
-            &SessionInfo::baseline_from_metadata(meta),
-        )?;
-        if meta.worktree_binding.is_none() && git::worktree_root(Path::new(&meta.cwd)).is_some() {
+        Self::of(state, &SessionInfo::baseline_from_metadata(meta))
+    }
+
+    pub(super) fn of(state: &AppState, info: &SessionInfo) -> Result<Self, String> {
+        let (directory, _) = crate::session_location::effective_directory(state, info)?;
+        if info.worktree_binding.is_none() && git::worktree_root(Path::new(&info.cwd)).is_some() {
             crate::session_location::WorktreeBinding::resolve(
-                &meta.cwd,
+                &info.cwd,
                 directory.to_str().ok_or("Unsupported directory.")?,
             )
             .map_err(str::to_owned)?;
@@ -105,29 +106,24 @@ pub(super) fn reported_plan(
     })
 }
 
-pub(super) fn printed_plan(
-    meta: &SessionMetadata,
+/// The document a tool printed, or `None` if the path is not one it may use. It
+/// becomes the plan of a session that has none.
+pub(super) fn printed_document(
+    bound: bool,
     root: &PathBuf,
     path: &str,
     home: Option<&Path>,
-) -> PlanChange {
-    let Ok((worktree_root, relative_path)) = resolve_printed_plan_path_with_home(root, path, home)
-    else {
-        return PlanChange::Keep;
-    };
-    if meta.worktree_binding.is_some() && &worktree_root != root {
-        return PlanChange::Keep;
+) -> Option<PlanReference> {
+    let (worktree_root, relative_path) =
+        resolve_printed_plan_path_with_home(root, path, home).ok()?;
+    if bound && &worktree_root != root {
+        return None;
     }
-    let reference = PlanReference {
+    Some(PlanReference {
         worktree_root: Some(worktree_root.to_string_lossy().into_owned()),
         relative_path,
         source: PlanSource::TerminalFallback,
-    };
-    if meta.plan_path.is_some() {
-        PlanChange::DocumentOnly(reference)
-    } else {
-        PlanChange::Set(reference)
-    }
+    })
 }
 
 pub(super) fn selected_plan(
@@ -148,32 +144,22 @@ pub(super) fn selected_plan(
     })
 }
 
-/// Follows a saved report: its branch document, then its event.
-pub(super) fn finish_plan_report(
+/// Adds the plan of a saved record to its branch's documents.
+pub(super) fn publish_saved_plan(
     documents: &BranchDocuments,
-    events: &metadata::MetadataStore,
-    id: &str,
     meta: &SessionMetadata,
 ) -> Result<(), SessionError> {
-    if let Some(reference) = &meta.plan_path {
-        crate::branch_documents::publish(documents, reference)
-            .map_err(|_| SessionError::Conflict)?;
-    }
-    events.append_event(id, &plan_event(meta, "session.plan_path_hooked", "agent"));
-    Ok(())
+    meta.plan_path.as_ref().map_or(Ok(()), |reference| {
+        crate::branch_documents::publish(documents, reference).map_err(|_| SessionError::Conflict)
+    })
 }
 
-/// Follows a saved selection: its branch document, its event and its answer.
-pub(super) fn finish_plan_selection(
+/// Adds a saved selection to its branch's documents and describes it.
+pub(super) fn publish_selected_plan(
     documents: &BranchDocuments,
-    events: &metadata::MetadataStore,
-    id: &str,
     meta: &SessionMetadata,
 ) -> Result<PlanSelectionResult, SessionError> {
-    if let Some(reference) = &meta.plan_path {
-        crate::branch_documents::publish(documents, reference)
-            .map_err(|_| SessionError::Conflict)?;
-    }
+    publish_saved_plan(documents, meta)?;
     let document = meta.plan_path.as_ref().and_then(|reference| {
         let root = Path::new(reference.worktree_root.as_deref()?);
         crate::branch_documents::document(root, &reference.relative_path, reference.source, true)
@@ -187,15 +173,19 @@ pub(super) fn finish_plan_selection(
                 )
             })
     });
-    events.append_event(
-        id,
-        &plan_event(meta, "session.plan_selected_by_user", "user"),
-    );
     Ok(PlanSelectionResult {
         kind: document.as_ref().map(|d| d.0),
         branch: document.as_ref().and_then(|d| d.2.clone()),
         selection_id: document.map(|d| d.1),
     })
+}
+
+pub(super) fn reported_event(meta: &SessionMetadata) -> metadata::Event {
+    plan_event(meta, "session.plan_path_hooked", "agent")
+}
+
+pub(super) fn selected_event(meta: &SessionMetadata) -> metadata::Event {
+    plan_event(meta, "session.plan_selected_by_user", "user")
 }
 
 fn plan_event(meta: &SessionMetadata, event_type: &str, source: &str) -> metadata::Event {

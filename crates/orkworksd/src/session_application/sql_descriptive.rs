@@ -3,19 +3,19 @@
 //! Paths and Git are read in the session's lane, against the saved record, so the
 //! store only ever applies a finished change to exactly that record.
 use super::plan_paths::{
-    finish_plan_report, finish_plan_selection, printed_plan, report_root, reported_plan,
-    selected_plan, PlanChange, PlanLocation,
+    printed_document, publish_saved_plan, publish_selected_plan, report_root, reported_event,
+    reported_plan, selected_event, selected_plan, PlanChange, PlanLocation,
 };
 use super::sql_attention::{RETRY_FIRST, RETRY_LAST};
 use super::sql_writes::live_write::{
-    DocumentTurn, Resolved, SessionIntent, SessionWrite, Step, View, Write, WriteFailure,
+    DocumentTurn, Resolved, SessionIntent, SessionWrite, Step, View, WriteFailure,
 };
 use super::sql_writes::SessionWrites;
 use super::*;
 use crate::metadata::agent_patch::{AgentPatchEnvelope, AgentPatchError};
 use crate::metadata::internal_mutations::InternalMutation;
 use crate::metadata::session_transactions::RevisionedSession;
-use crate::runtime::session_runtime::RuntimeIdentity;
+use crate::runtime::session_runtime::{PrintedPlan, RuntimeIdentity};
 use crate::session_store::StoreError;
 use std::sync::mpsc;
 
@@ -126,7 +126,9 @@ impl SessionApplication {
                 }),
                 recheck: Box::new(|_| Ok(())),
                 publish: Box::new(|_, _, _| Ok(None)),
-                afterwards: Some(Box::new(move |_, _, saved| {
+                afterwards: Some(Box::new(move |_, files, saved| {
+                    // In the lane, so it cannot follow the session's deletion.
+                    files.append_event(&saved.record.id, &reported_event(saved.record));
                     let _ = keep.send((
                         saved.record.clone(),
                         finisher.document_turn(&saved.record.id),
@@ -139,7 +141,7 @@ impl SessionApplication {
         if let Ok((record, turn)) = saved.try_recv() {
             return in_turn(turn, || {
                 let documents = writes.branch_documents().ok_or(SessionError::Conflict)?;
-                finish_plan_report(&documents, &writes.events(), id, &record)
+                publish_saved_plan(&documents, &record)
             });
         }
         match outcome.map_err(SessionError::from)?? {
@@ -150,9 +152,10 @@ impl SessionApplication {
         }
     }
 
-    /// Never waits: this is called while a terminal's output is being read. One
-    /// task per runtime saves the paths in order, and tries again after a store
-    /// failure, because a tool may print its plan only once, as it exits.
+    /// Resolves the path at once, as JSON does, because the tool may move on or
+    /// exit. Never waits for the store: this is called while a terminal's output
+    /// is being read. One task per runtime saves the plans in order, and tries
+    /// again after a store failure, because a tool may print its plan only once.
     pub(super) fn persist_printed_plan_fallback_sql(
         &self,
         writes: Arc<SessionWrites>,
@@ -163,21 +166,40 @@ impl SessionApplication {
         let Ok(tasks) = tokio::runtime::Handle::try_current() else {
             return;
         };
-        let plans = {
+        let (info, plans) = {
             let sessions = self.state.sessions.lock().unwrap();
             let Some(handle) = sessions.get(id) else {
                 return;
             };
-            handle.runtime.printed_plans.clone()
+            (handle.info.clone(), handle.runtime.printed_plans.clone())
         };
+        if plans.lock().unwrap().is_waiting(printed_path) {
+            return;
+        }
+        let Ok(location) = PlanLocation::of(&self.state, &info) else {
+            return;
+        };
+        let bound = info.worktree_binding.is_some();
+        let document = printed_document(bound, &location.directory, printed_path, home);
+        let Some(document) = document else {
+            return;
+        };
+        if PlanLocation::of(&self.state, &info).ok() != Some(location) {
+            return;
+        }
         {
             let mut plans = plans.lock().unwrap();
-            plans.printed(printed_path);
+            plans.printed(PrintedPlan {
+                path: printed_path.to_owned(),
+                document,
+                cwd: info.cwd,
+                binding: info.worktree_binding,
+            });
             if std::mem::replace(&mut plans.saving, true) {
                 return;
             }
         }
-        let (state, id, home) = (self.state.clone(), id.to_owned(), home.map(Path::to_owned));
+        let id = id.to_owned();
         tasks.spawn(async move {
             let mut delay = RETRY_FIRST;
             loop {
@@ -186,13 +208,12 @@ impl SessionApplication {
                     plans.lock().unwrap().saving = false;
                     return;
                 }
-                let Some(path) = plans.lock().unwrap().next() else {
+                let Some(plan) = plans.lock().unwrap().next() else {
                     return;
                 };
                 let outcome = if writes.has_spare_places() {
-                    let (writes, state) = (writes.clone(), state.clone());
-                    let (id, path, home) = (id.clone(), path.clone(), home.clone());
-                    let save = move || save_printed_plan(&writes, &state, &id, path, home);
+                    let (writes, id, plan) = (writes.clone(), id.clone(), plan.clone());
+                    let save = move || save_printed_plan(&writes, &id, plan);
                     let saved = tokio::task::spawn_blocking(save).await;
                     saved.unwrap_or(Err(StoreError::Unavailable.into()))
                 } else {
@@ -205,7 +226,7 @@ impl SessionApplication {
                             tracing::warn!(session_id = %id, "gave up saving printed plan paths");
                             return;
                         }
-                        plans.lock().unwrap().failed(path);
+                        plans.lock().unwrap().failed(plan);
                         tokio::time::sleep(delay).await;
                         delay = (delay * 2).min(RETRY_LAST);
                     }
@@ -240,7 +261,9 @@ impl SessionApplication {
                     Ok(InternalMutation::PlanPath(reference))
                 })),
                 publish: Box::new(|_, _| Ok(())),
-                afterwards: Some(Box::new(move |_, _, saved| {
+                afterwards: Some(Box::new(move |_, files, saved| {
+                    // In the lane, so it cannot follow the session's deletion.
+                    files.append_event(&saved.record.id, &selected_event(saved.record));
                     let _ = keep.send((
                         saved.record.clone(),
                         finisher.document_turn(&saved.record.id),
@@ -252,7 +275,7 @@ impl SessionApplication {
         if let Ok((record, turn)) = saved.try_recv() {
             return in_turn(turn, || {
                 let documents = writes.branch_documents().ok_or(SessionError::Conflict)?;
-                finish_plan_selection(&documents, &writes.events(), id, &record)
+                publish_selected_plan(&documents, &record)
             });
         }
         outcome.map_err(SessionError::from)??;
@@ -263,33 +286,26 @@ impl SessionApplication {
 /// Waits for the record and then writes the branch document.
 fn save_printed_plan(
     writes: &Arc<SessionWrites>,
-    state: &Arc<AppState>,
     id: &str,
-    path: String,
-    home: Option<PathBuf>,
+    plan: PrintedPlan,
 ) -> Result<(), WriteFailure> {
     let (keep, saved) = mpsc::channel();
-    let (state, owner, finisher) = (state.clone(), writes.clone(), writes.clone());
+    let (owner, finisher) = (writes.clone(), writes.clone());
     let ticket = writes.submit_for_session(
         id,
         SessionWrite {
             intent: SessionIntent::Resolve(Box::new(move |record| {
                 let meta = &record.metadata;
-                let location = PlanLocation::capture(&state, meta).map_err(|_| None)?;
-                if owner.events().plan_path_is_explicitly_cleared(&meta.id) {
+                if meta.cwd != plan.cwd
+                    || meta.worktree_binding != plan.binding
+                    || owner.events().plan_path_is_explicitly_cleared(&meta.id)
+                {
                     return Err(None);
                 }
-                let change = printed_plan(meta, &location.directory, &path, home.as_deref());
-                if !location.matches(&state, meta) {
-                    return Err(None);
+                if meta.plan_path.is_some() {
+                    return Err(Some((plan.document, owner.document_turn(&meta.id))));
                 }
-                match change {
-                    PlanChange::Set(reference) => Ok(InternalMutation::PlanPath(reference)),
-                    PlanChange::DocumentOnly(reference) => {
-                        Err(Some((reference, owner.document_turn(&meta.id))))
-                    }
-                    PlanChange::Keep => Err(None),
-                }
+                Ok(InternalMutation::PlanPath(plan.document))
             })),
             publish: Box::new(|_, _| None),
             afterwards: Some(Box::new(move |_, _, saved| {
@@ -340,9 +356,20 @@ pub(super) fn persist_provider_context(
             if !current(view) {
                 return Step::Done(());
             }
-            Step::Write(Write {
-                intent: InternalMutation::ProviderContext(provider),
-                admitted: None,
+            Step::Resolved(Resolved {
+                // The same answer again must not move the revision that agents
+                // hold for their patches.
+                intent: Box::new(move |record| {
+                    let meta = &record.metadata;
+                    let known = meta.provider_id.as_ref() == Some(&provider.provider_id)
+                        && meta.provider_label.as_ref() == Some(&provider.provider_label)
+                        && meta.provider_model == provider.provider_model
+                        && meta.provider_state.as_ref() == Some(&provider.provider_state);
+                    if known {
+                        return Err(());
+                    }
+                    Ok(InternalMutation::ProviderContext(provider))
+                }),
                 recheck: Box::new(move |view| current(view).then_some(()).ok_or(())),
                 // JSON does not show the provider on the live session either.
                 publish: Box::new(|_, _, _| ()),

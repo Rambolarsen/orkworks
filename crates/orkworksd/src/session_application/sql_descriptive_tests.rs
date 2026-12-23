@@ -6,7 +6,7 @@ use crate::providers::ProviderObservation;
 use crate::runtime::terminal_runtime::{clear_workflow_report_token, set_workflow_report_token};
 use crate::session_application::metadata_access::{self, MetadataAccessError, MetadataOperation};
 use crate::session_application::sql_attention::tests::{live_handle, Fixture, CREATED, TOKEN};
-use crate::session_application::sql_writes::live_write::Resolved;
+use crate::session_application::sql_writes::live_write::{Resolved, Write};
 use crate::session_application::titles::SessionTitle;
 use crate::session_store::test_worker;
 use serde_json::{json, Value};
@@ -263,6 +263,30 @@ async fn a_reset_during_a_title_write_still_retires_the_old_topic() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_line_typed_during_a_title_write_still_refines_the_title() {
+    let f = Fixture::new("sql-title-then-line", "generic", None).await;
+    let mut held = test_worker::hold_next_internal(&f.store, f.id);
+    let title = f.title(TitleAction::Automatic, None);
+    let line = async {
+        held.entered().await;
+        crate::runtime::terminal_runtime::record_terminal_input(
+            &f.state,
+            f.id,
+            "repair the login redirect\r",
+        );
+        drop(held);
+    };
+    let (title, ()) = tokio::join!(title, line);
+    title.unwrap();
+    f.settled().await;
+    assert_eq!(f.record().await.label, "repair the login redirect");
+    let hints = f.state.peon.label_hint.read().unwrap();
+    let epochs = f.state.peon.label_epochs.read().unwrap();
+    assert_eq!(hints[f.id].text, "repair the login redirect");
+    assert_eq!(hints[f.id].epoch, epochs[f.id]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stalled_files_fail_only_their_own_write() {
     let f = Fixture::new("sql-resolve-stalled", "generic", None).await;
     let writes = f.application.sql_writes().unwrap();
@@ -362,6 +386,7 @@ async fn an_ended_session_can_be_renamed_and_given_a_plan() {
     f.id = "sql-missing";
     let missing = f.title(TitleAction::Set, Some("Nobody")).await;
     assert!(matches!(missing, Err(SessionError::NotFound)));
+    assert_eq!(f.state.peon.label_epochs.read().unwrap().get(f.id), None);
     let missing = f.title(TitleAction::Read, None).await;
     assert!(matches!(missing, Err(SessionError::NotFound)));
     assert_eq!(f.select(PLAN).await, Err(SessionError::NotFound));
@@ -387,7 +412,6 @@ async fn a_title_the_store_refused_is_not_shown() {
     let refused = f.title(TitleAction::Set, Some("Lost")).await;
     assert!(matches!(refused, Err(SessionError::Internal(_))));
     f.live(|handle| assert_eq!(handle.info.label, label));
-    assert!(!f.state.peon.label_epochs.read().unwrap().contains_key(f.id));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -507,10 +531,27 @@ async fn a_plan_printed_once_is_saved_after_the_store_recovers() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_plan_printed_as_the_tool_exits_is_still_saved() {
     let f = in_repository("sql-plan-exit").await;
+    // The tool works in a worktree known only from its own reports. The launch
+    // directory holds a file of the same name.
+    let tasks = tempfile::tempdir().unwrap();
+    let feature = tasks.path().join("feature");
+    let repo = git2::Repository::open(f._dir.path()).unwrap();
+    repo.worktree("feature", &feature, None).unwrap();
+    let file = feature.join(PLAN);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, "# Feature plan\n").unwrap();
+    let feature = feature.canonicalize().unwrap();
+    let feature = feature.to_string_lossy().into_owned();
+    let reported = &f.state.peon.reported_cwd;
+    reported
+        .write()
+        .unwrap()
+        .insert(f.id.into(), feature.clone());
     let lane = f.store.session_lane(f.id).unwrap().lock_owned().await;
     f.print_plan(PLAN).await;
     let plans = f.live(|handle| handle.runtime.printed_plans.clone());
     drop(f.state.sessions.lock().unwrap().remove(f.id));
+    reported.write().unwrap().remove(f.id);
     drop(lane);
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while plans.lock().unwrap().saving {
@@ -519,7 +560,8 @@ async fn a_plan_printed_as_the_tool_exits_is_still_saved() {
     }
     let plan = f.record().await.plan_path.unwrap();
     assert_eq!(plan.relative_path, PLAN);
-    assert_eq!(f.documents().len(), 1);
+    assert_eq!(plan.worktree_root, Some(feature));
+    assert!(f.documents().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -547,24 +589,36 @@ async fn branch_documents_follow_the_order_of_their_records() {
 
 #[test]
 fn printed_plans_keep_their_order_and_stay_bounded() {
+    let plan = |path: &str| PrintedPlan {
+        path: path.into(),
+        document: metadata::PlanReference {
+            worktree_root: None,
+            relative_path: path.into(),
+            source: PlanSource::TerminalFallback,
+        },
+        cwd: String::new(),
+        binding: None,
+    };
+    let rest = |plans: &mut crate::runtime::session_runtime::PrintedPlans| -> Vec<String> {
+        std::iter::from_fn(|| plans.next().map(|plan| plan.path)).collect()
+    };
     let mut plans = crate::runtime::session_runtime::PrintedPlans::default();
     for path in ["a", "b", "a"] {
-        plans.printed(path);
-    }
-    assert_eq!(plans.next().as_deref(), Some("a"));
-    plans.printed("a");
-    plans.failed("a".into());
-    let order: Vec<_> = std::iter::from_fn(|| plans.next()).collect();
-    assert_eq!(order, ["a", "b"]);
-    assert!(!plans.saving);
-    for path in 0..100 {
-        plans.printed(&path.to_string());
+        plans.printed(plan(path));
     }
     let first = plans.next().unwrap();
-    plans.printed("100");
+    plans.printed(plan("a"));
     plans.failed(first);
-    plans.printed("101");
-    let kept: Vec<_> = std::iter::from_fn(|| plans.next()).collect();
+    assert_eq!(rest(&mut plans), ["a", "b"]);
+    assert!(!plans.saving);
+    for path in 0..100 {
+        plans.printed(plan(&path.to_string()));
+    }
+    let first = plans.next().unwrap();
+    plans.printed(plan("100"));
+    plans.failed(first);
+    plans.printed(plan("101"));
+    let kept = rest(&mut plans);
     assert_eq!((kept.len(), kept[0].as_str()), (33, "0"));
 }
 
@@ -822,11 +876,15 @@ async fn provider_context_is_saved_only_for_the_current_attempt() {
     assert_eq!(f.record().await.provider_id.as_deref(), Some("local"));
 
     assert!(observe("ended").await.is_none());
+    let revision = f.revision().await;
 
-    // New input makes the result stale while its write waits.
+    // The same answer changes nothing. New input makes a result stale.
     let (_attempt, view) =
         crate::runtime::peon_runtime::begin_test_attempt(&f.state, f.id, runtime.clone());
     let observe = |provider| observe_as(&f, &view, &capture, provider);
+    assert!(observe("local").await.is_some());
+    f.settled().await;
+    assert_eq!(f.revision().await, revision);
     let lane = f.store.session_lane(f.id).unwrap().lock_owned().await;
     assert!(observe("stale").await.is_some());
     f.live(|handle| handle.runtime.input_generation += 1);

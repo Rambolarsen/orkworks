@@ -870,11 +870,21 @@ enum StartupFault {
     TerminalWriter,
 }
 
-/// Printed plan paths waiting to be saved, in the order they first appeared: the
+/// A plan path as the tool printed it, resolved where the tool worked then.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PrintedPlan {
+    pub(crate) path: String,
+    pub(crate) document: crate::metadata::PlanReference,
+    /// Where the session was. The path is dropped if that has changed.
+    pub(crate) cwd: String,
+    pub(crate) binding: Option<crate::session_location::WorktreeBinding>,
+}
+
+/// Printed plans waiting to be saved, in the order they first appeared: the
 /// first one becomes the session's plan.
 #[derive(Debug, Default)]
 pub(crate) struct PrintedPlans {
-    waiting: std::collections::VecDeque<String>,
+    waiting: std::collections::VecDeque<PrintedPlan>,
     /// Whether a task is saving them.
     pub(crate) saving: bool,
 }
@@ -882,29 +892,33 @@ pub(crate) struct PrintedPlans {
 impl PrintedPlans {
     const MAX: usize = 32;
 
+    pub(crate) fn is_waiting(&self, path: &str) -> bool {
+        self.waiting.iter().any(|plan| plan.path == path)
+    }
+
     /// A redraw prints the same path again and again. It keeps its place.
-    pub(crate) fn printed(&mut self, path: &str) {
-        if self.waiting.iter().any(|waiting| waiting == path) {
+    pub(crate) fn printed(&mut self, plan: PrintedPlan) {
+        if self.is_waiting(&plan.path) {
             return;
         }
         if self.waiting.len() >= Self::MAX {
             tracing::warn!("too many printed plan paths are waiting; ignored the latest");
             return;
         }
-        self.waiting.push_back(path.to_owned());
+        self.waiting.push_back(plan);
     }
 
     /// The next path to save. Ends the saving when there is none.
-    pub(crate) fn next(&mut self) -> Option<String> {
+    pub(crate) fn next(&mut self) -> Option<PrintedPlan> {
         let next = self.waiting.pop_front();
         self.saving = next.is_some();
         next
     }
 
     /// Puts back a path that could not be saved, ahead of later ones.
-    pub(crate) fn failed(&mut self, path: String) {
-        self.waiting.retain(|waiting| *waiting != path);
-        self.waiting.push_front(path);
+    pub(crate) fn failed(&mut self, plan: PrintedPlan) {
+        self.waiting.retain(|waiting| waiting.path != plan.path);
+        self.waiting.push_front(plan);
     }
 }
 

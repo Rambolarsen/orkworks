@@ -113,7 +113,7 @@ pub(crate) enum Step<T> {
 /// is live.
 pub(crate) struct SessionView<'a> {
     pub(crate) state: &'a Arc<AppState>,
-    pub(crate) label_epochs: &'a mut std::collections::HashMap<String, u64>,
+    pub(crate) label_epoch: u64,
     pub(crate) handle: Option<&'a mut crate::SessionHandle>,
 }
 
@@ -216,8 +216,7 @@ impl DocumentTurn {
             Place::Owned(turn) => turn,
             Place::Queued(queued) => tokio::runtime::Handle::try_current()
                 .map_err(|_| StoreError::Unavailable)?
-                .block_on(async { tokio::time::timeout(LANE_WAIT, queued).await })
-                .map_err(|_| StoreError::Expired)?,
+                .block_on(queued),
         };
         Ok(write())
     }
@@ -345,13 +344,14 @@ impl SessionWrites {
             grant: Box::new(|owner, _, request| owner.with_workspace(|_| Ok(request.grant()))),
             show: Box::new(move |owner, record, _| {
                 // Delayed label work holds these epochs before the workspace.
-                let mut label_epochs = owner.state.peon.label_epochs.write().unwrap();
+                let label_epochs = owner.state.peon.label_epochs.read().unwrap();
+                let label_epoch = label_epochs.get(&id).copied().unwrap_or(0);
                 owner.with_workspace(|_| {
                     let mut sessions = owner.state.sessions.lock().unwrap();
                     publish(
                         &mut SessionView {
                             state: &owner.state,
-                            label_epochs: &mut label_epochs,
+                            label_epoch,
                             handle: sessions.get_mut(&id),
                         },
                         record,

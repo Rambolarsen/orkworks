@@ -4403,12 +4403,11 @@ impl SessionApplication {
         let Some(record) = result else {
             return Ok(());
         };
-        plan_paths::finish_plan_report(
-            &workspace.metadata.branch_documents,
-            &workspace.metadata,
-            id,
-            &record.metadata,
-        )
+        let metadata = record.metadata;
+        plan_paths::publish_saved_plan(&workspace.metadata.branch_documents, &metadata)?;
+        let event = plan_paths::reported_event(&metadata);
+        workspace.metadata.append_event(id, &event);
+        Ok(())
     }
 
     /// Whether the session's own plan changed. A SQL workspace answers `false`
@@ -4468,8 +4467,8 @@ impl SessionApplication {
                     {
                         return Ok(false);
                     }
-                    let change = plan_paths::printed_plan(
-                        metadata,
+                    let document = plan_paths::printed_document(
+                        metadata.worktree_binding.is_some(),
                         &location.directory,
                         printed_path,
                         home_dir,
@@ -4477,11 +4476,10 @@ impl SessionApplication {
                     if !location.matches(&self.state, metadata) {
                         return Ok(false);
                     }
-                    let (reference, set) = match change {
-                        PlanChange::Set(reference) => (reference, true),
-                        PlanChange::DocumentOnly(reference) => (reference, false),
-                        PlanChange::Keep => return Ok(false),
+                    let Some(reference) = document else {
+                        return Ok(false);
                     };
+                    let set = metadata.plan_path.is_none();
                     crate::branch_documents::publish(
                         &workspace.metadata.branch_documents,
                         &reference,
@@ -5159,12 +5157,11 @@ impl SessionApplication {
                     Ok(())
                 })
                 .map_err(metadata_transaction_error)?;
-            plan_paths::finish_plan_selection(
-                &workspace.metadata.branch_documents,
-                &workspace.metadata,
-                &id,
-                &record.metadata,
-            )
+            let documents = &workspace.metadata.branch_documents;
+            let selected = plan_paths::publish_selected_plan(documents, &record.metadata)?;
+            let event = plan_paths::selected_event(&record.metadata);
+            workspace.metadata.append_event(&id, &event);
+            Ok(selected)
         })
         .await
         .map_err(|_| SessionError::Internal("application operation failed"))?
