@@ -18,6 +18,8 @@ use std::collections::HashSet;
 
 const CANDIDATE_PAGE: usize = 256;
 const READ_ATTEMPTS: usize = 8;
+/// Other opens queue behind these reads, so a stalled disk ends them early.
+const READ_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Minted only after the current-workspace checks in `recover_recommendations`.
 pub(crate) struct RecommendationRecoveryAdmission {
@@ -297,12 +299,18 @@ fn refused(root: &Path, error: StoreError) -> SessionError {
 async fn undisturbed<T, F: std::future::Future<Output = Result<T, StoreError>>>(
     mut read: impl FnMut() -> F,
 ) -> Result<T, StoreError> {
+    let started = tokio::time::Instant::now();
+    let mut pause = std::time::Duration::from_millis(10);
     for _ in 1..READ_ATTEMPTS {
         match read().await {
-            Err(StoreError::Conflict) => {}
-            Err(error) if is_busy(&error) => {}
+            Err(error)
+                if (is_busy(&error) || matches!(error, StoreError::Conflict))
+                    && started.elapsed() < READ_WAIT => {}
             settled => return settled,
         }
+        // A full queue refuses at once, so give the worker time to drain it.
+        tokio::time::sleep(pause).await;
+        pause *= 2;
     }
     read().await
 }

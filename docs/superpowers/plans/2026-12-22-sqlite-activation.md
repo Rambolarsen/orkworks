@@ -156,7 +156,10 @@ Implementation notes:
 - Changed legacy files and worktrees kept by a resumed delete are only logged.
   Step 6 must show both in the desktop.
 - Legacy Taskmaster and workflow-observation calls stay refused in a SQL
-  workspace until steps 3 and 4 route them.
+  workspace until steps 3 and 4 route them. This includes redacting assessment
+  evidence after context access narrows. Saving Taskmaster settings needs that
+  redaction for every known workspace, so it is refused while any switched one
+  exists, open or not. Step 4 must fix this before step 8 can switch one.
 
 ### 3. Route the remaining writers
 

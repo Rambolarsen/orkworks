@@ -408,6 +408,15 @@ async fn a_read_disturbed_by_writes_is_started_over_but_not_forever() {
         Err(StoreError::Conflict)
     ));
     assert_eq!(attempts.get(), READ_ATTEMPTS);
+
+    // A queue that drains shortly after must not use up every attempt first.
+    let started = std::time::Instant::now();
+    let drained = undisturbed(|| async move {
+        (started.elapsed() > std::time::Duration::from_millis(100))
+            .then_some(())
+            .ok_or(StoreError::QueueFull)
+    });
+    assert!(drained.await.is_ok());
 }
 
 #[test]
