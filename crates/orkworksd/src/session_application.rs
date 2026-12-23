@@ -6933,6 +6933,7 @@ pub(crate) fn try_install_claimed_resume_handle(
         return Err(());
     }
     if ws.metadata.organization.pending(id)
+        || !ws.metadata.organization.permits_directory(&replacement.info.cwd, id)
         || replacement
             .info
             .worktree_binding
@@ -6986,6 +6987,11 @@ fn check_resume_lifecycle_state(
     id: &str,
     meta: &metadata::SessionMetadata,
 ) -> Result<Option<crate::runtime::session_runtime::RuntimeGeneration>, SessionError> {
+    if ws.metadata.organization.transfer_blocked(id) {
+        return Err(SessionError::ConflictWithMessage(
+            "Worktree transferred or launch interrupted. Check the successor before recovery.",
+        ));
+    }
     if ws.metadata.organization.pending(id) {
         return Err(SessionError::ConflictWithMessage(
             crate::resume_diagnostics::REASON_SESSION_ACTION_PENDING,

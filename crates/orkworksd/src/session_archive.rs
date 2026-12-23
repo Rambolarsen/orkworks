@@ -1031,9 +1031,53 @@ impl OrganizationStore {
             .unwrap_or(true)
     }
 
+    // Cleanup can be off-lock under another session's reservation. A bound
+    // session must never take a directory managed by that other record.
+    pub(crate) fn another_manager(&self, root: &Path, id: &str) -> io::Result<bool> {
+        let entries = match fs::read_dir(self.records.path()?) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        for entry in entries {
+            let entry = entry?;
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+                return Ok(true);
+            };
+            let Some(other) = name.strip_suffix(".json") else {
+                continue;
+            };
+            if other == id {
+                continue;
+            }
+            if !entry.file_type()?.is_file() || !is_valid_session_id(other) {
+                return Ok(true);
+            }
+            let Some(record) = read_record_file(&path, other)?.managed_worktree else {
+                continue;
+            };
+            if record.cleanup_status.protects_from_deletion() {
+                let other_root = Path::new(&record.root);
+                if other_root == root || other_root.canonicalize().ok().as_deref() == Some(root) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
     fn root_claim(&self, root: &str) -> io::Result<PathBuf> {
         let digest = Sha256::digest(root.as_bytes());
         Ok(self.records.path()?.join(format!("root-{digest:x}.owner")))
+    }
+
+    pub(crate) fn permits_directory(&self, cwd: &str, id: &str) -> bool {
+        let path = Path::new(cwd);
+        let canonical = crate::session_location::canonical_git_path(path);
+        canonical.as_deref().unwrap_or(path).ancestors().all(|dir| {
+            dir.to_str().is_some_and(|root| self.permits_root(root, id))
+        })
     }
 
     pub(crate) fn permits_root(&self, root: &str, id: &str) -> bool {
@@ -2275,4 +2319,34 @@ fn interrupted_transfer_keeps_both_sessions_fenced_across_restart() {
     assert!(!reopened.pending("claude"));
     assert!(reopened.permits_root("root", "claude"));
     assert!(reopened.pending("codex"));
+}
+
+#[test]
+fn transfer_rejects_another_manager_even_during_cleanup() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(OrganizationStore::new(dir.path()));
+    let root = dir.path().join("linked");
+    fs::create_dir(&root).unwrap();
+    let path = root.to_str().unwrap();
+    let record = ManagedWorktreeRecord {
+        root: path.into(),
+        common_dir: "common".into(),
+        branch: "test".into(),
+        base_ref: "main".into(),
+        cleanup_status: ManagedWorktreeCleanupStatus::Active,
+        cleanup_note: None,
+        hook_note: None,
+        managed_hook_files: vec![],
+    };
+    store.set_managed_worktree("owner", "now", record).unwrap();
+    let _cleanup = store.reserve("owner").unwrap();
+    assert!(store.another_manager(&root, "bound").unwrap());
+    assert!(!store.another_manager(&root, "owner").unwrap());
+    let canonical = crate::session_location::canonical_git_path(&root).unwrap();
+    let key = canonical.to_str().unwrap();
+    store.reserve_transfer("owner", "next", key).unwrap();
+    let child = root.join("nested");
+    fs::create_dir(&child).unwrap();
+    assert!(!store.permits_directory(child.to_str().unwrap(), "peer"));
+    assert!(store.permits_directory(child.to_str().unwrap(), "next"));
 }

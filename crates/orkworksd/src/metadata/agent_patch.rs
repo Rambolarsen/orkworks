@@ -682,6 +682,17 @@ impl MetadataStore {
                     return Err(semantic_error(PatchSemanticError::Conflict));
                 }
                 let paths = patch.resolve_paths(meta, Some(&self.branch_documents))?;
+                if patch.touches_worktree_binding()
+                    && (self.organization.transfer_blocked(id)
+                        || paths.binding.as_ref().is_some_and(|binding| {
+                            !self.organization.permits_root(&binding.root, id)
+                        })
+                        || meta.worktree_binding.as_ref().is_some_and(|binding| {
+                            !self.organization.permits_root(&binding.root, "")
+                        }))
+                {
+                    return Err(semantic_error(PatchSemanticError::Conflict));
+                }
                 patch.commit(meta, &paths);
                 resolved = Some(paths);
                 Ok(())

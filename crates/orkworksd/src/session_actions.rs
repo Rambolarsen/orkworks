@@ -149,6 +149,9 @@ impl SessionApplication {
                         "This session does not have a managed worktree.",
                     ));
                 };
+                if !ws.metadata.organization.permits_directory(&wt.root, id) {
+                    return Err(SessionError::Conflict);
+                }
                 if wt.cleanup_status == ManagedWorktreeCleanupStatus::Removed {
                     return Ok(projected);
                 }
@@ -504,13 +507,15 @@ impl SessionApplication {
                 .filter(|wt| wt.cleanup_status != ManagedWorktreeCleanupStatus::Removed)
             {
                 let reported_cwds = self.state.peon.reported_cwd.read().unwrap();
-                if other_live_session_uses_worktree(
-                    id,
-                    Path::new(&wt.root),
-                    &sessions,
-                    &session_pids,
-                    &reported_cwds,
-                ) {
+                if !ws.metadata.organization.permits_directory(&wt.root, id)
+                    || other_live_session_uses_worktree(
+                        id,
+                        Path::new(&wt.root),
+                        &sessions,
+                        &session_pids,
+                        &reported_cwds,
+                    )
+                {
                     WorktreeCleanupStep::BlockedByLiveSession(wt)
                 } else {
                     WorktreeCleanupStep::RunOffLock {

@@ -21,7 +21,7 @@ interface Props {
 
 export default function WorktreeTransfer({ seed, source, sessions, workspace, harnesses, runtime, stop, start, cancel }: Props) {
   const [note, setNote] = useState(seed.handoverText);
-  const [confirmed, setConfirmed] = useState(false);
+  const [confirmedToken, setConfirmedToken] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const lock = useRef(false);
@@ -35,6 +35,8 @@ export default function WorktreeTransfer({ seed, source, sessions, workspace, ha
   const closed = row?.sessionState === "closed" && row.lifecycle === "dead";
   const token = row?.sessionActionToken;
   const unchanged = row?.worktreeBinding?.root === source.root && (row.managedWorktree?.branch || row.branch) === source.branch;
+  const confirmed = closed && !!token && confirmedToken === token;
+  useEffect(() => { setConfirmedToken(undefined); }, [closed, token, unchanged]);
   const available = runtime && harnesses.some(h => h.id === "claude-code" && !h.retired)
     && !runtime.providers.some(p => (p.harnessId ?? p.id) === "claude-code"
       && ["disabled", "capped", "checking_capacity"].includes(p.effectiveState))
@@ -93,7 +95,7 @@ export default function WorktreeTransfer({ seed, source, sessions, workspace, ha
             disabled={busy} value={note} onChange={e => setNote(e.target.value)} />
         </div>
         {closed && <label><input type="checkbox" checked={confirmed} disabled={busy}
-          onChange={e => setConfirmed(e.target.checked)} /> I verified that no background jobs are writing to this worktree.</label>}
+          onChange={e => setConfirmedToken(e.target.checked ? token ?? undefined : undefined)} /> I verified that no background jobs are writing to this worktree.</label>}
         <p role="status">{error || validation.error || (!unchanged ? "Worktree changed. Reopen the handover."
           : !available ? "Checking Claude Code availability. Check usage and settings if unavailable." : "")}</p>
       </div>

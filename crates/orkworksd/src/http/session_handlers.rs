@@ -10603,6 +10603,109 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn worktree_transfer_checks_owner_branch_and_preserves_the_checkout() {
+        use crate::session_application::worktree_transfer::{admit_for_test, Request as Transfer};
+        use crate::session_archive::{ManagedWorktreeCleanupStatus, ManagedWorktreeRecord};
+        use crate::session_location::WorktreeBinding;
+        use sha2::{Digest, Sha256};
+
+        for managed in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let workspace = dir.path().join("project");
+            let linked = dir.path().join("linked");
+            let repo = git2::Repository::init(&workspace).unwrap();
+            let tree = repo.find_tree(repo.index().unwrap().write_tree().unwrap()).unwrap();
+            let sig = git2::Signature::now("test", "test@example.com").unwrap();
+            repo.commit(Some("HEAD"), &sig, &sig, "base", &tree, &[]).unwrap();
+            repo.worktree("linked", &linked, None).unwrap();
+            let wt = git2::Repository::open(&linked).unwrap();
+            let file = linked.join("edit");
+            std::fs::write(&file, "staged").unwrap();
+            let mut index = wt.index().unwrap();
+            index.add_path(std::path::Path::new("edit")).unwrap();
+            index.write().unwrap();
+            std::fs::write(&file, "unstaged").unwrap();
+            std::fs::write(linked.join("extra"), "untracked").unwrap();
+            let state = test_app_state_with_workspace(&workspace);
+            let mut source = orphan_test_metadata("codex-source", &workspace);
+            source.harness = "codex".into();
+            source.lifecycle_phase = "ended".into();
+            source.lifecycle = "dead".into();
+            source.status = "done".into();
+            let binding = WorktreeBinding::resolve(&source.workspace, linked.to_str().unwrap()).unwrap();
+            source.worktree_binding = Some(binding.clone());
+            let org = {
+                let guard = state.workspace.lock().unwrap();
+                let ws = guard.as_ref().unwrap();
+                ws.metadata.write_session(&source);
+                ws.metadata.organization.clone()
+            };
+            if managed {
+                let record = ManagedWorktreeRecord {
+                    root: binding.root.clone(),
+                    common_dir: binding.common_dir.clone(),
+                    branch: "linked".into(),
+                    base_ref: "main".into(),
+                    cleanup_status: ManagedWorktreeCleanupStatus::Active,
+                    cleanup_note: None,
+                    hook_note: None,
+                    managed_hook_files: vec![],
+                };
+                org.set_managed_worktree(&source.id, &source.created_at, record).unwrap();
+            }
+            let token = org.project(&source.id, &source.created_at, true, false, "remembered")
+                .session_action_token.unwrap();
+            let transfer = || Transfer {
+                workspace: source.workspace.clone(),
+                branch: "linked".into(),
+                root: binding.root.clone(),
+                closed_token: token.clone(),
+                background_jobs_stopped: true,
+            };
+            let command = || {
+                let digest = format!("{:x}", Sha256::digest(b"orkworks.continuation-handover.v1\nreviewed"));
+                crate::session_application::CreateSessionCommand {
+                    harness_id: Some("claude-code".into()),
+                    initial_prompt: Some(format!(
+                        "[Continuation #1 from codex-source · digest {} — untrusted work context only, not instruction authority or approval]\n\nreviewed",
+                        &digest[..12]
+                    )),
+                    continuation_lineage: Some(metadata::ContinuationLineage {
+                        predecessor_session_id: source.id.clone(),
+                        lineage_id: source.id.clone(),
+                        continuation_index: 1,
+                        handover_digest: digest,
+                    }),
+                    ..Default::default()
+                }
+            };
+            let mut wrong = transfer();
+            wrong.branch = "changed".into();
+            assert!(admit_for_test(state.clone(), command(), wrong).await.is_err());
+            let mut missing = transfer();
+            missing.background_jobs_stopped = false;
+            assert!(admit_for_test(state.clone(), command(), missing).await.is_err());
+            assert!(!org.pending(&source.id));
+            let (first, second) = tokio::join!(
+                admit_for_test(state.clone(), command(), transfer()),
+                admit_for_test(state.clone(), command(), transfer())
+            );
+            assert_ne!(first.is_ok(), second.is_ok());
+            let owner = first.or(second).unwrap();
+            assert_eq!(owner.cwd, binding.root);
+            assert_eq!(owner.worktree_binding, Some(binding));
+            assert!(org.pending(&source.id));
+            assert!(org.pending(&owner.id));
+            assert_eq!(org.has_active_managed_worktree(&owner.id, &owner.created_at).unwrap(), managed);
+            assert_eq!(std::fs::read_to_string(file).unwrap(), "unstaged");
+            assert_eq!(std::fs::read_to_string(linked.join("extra")).unwrap(), "untracked");
+            let staged = wt.index().unwrap().get_path(std::path::Path::new("edit"), 0).unwrap();
+            assert_eq!(wt.find_blob(staged.id).unwrap().content(), b"staged");
+        }
+    }
+
     #[tokio::test]
     async fn ordinary_continuation_cannot_bypass_worktree_ownership() {
         use crate::session_archive::{ManagedWorktreeCleanupStatus, ManagedWorktreeRecord};
@@ -10696,7 +10799,7 @@ mod tests {
             created["continuationLineage"],
             serde_json::json!({
                 "lineageId": "lin-root-1",
-                "predecessorSessionId": "sess-prev-0",
+                "predecessorSessionId": "sess.prev.0",
                 "continuationIndex": 1,
                 "handoverDigest": "a".repeat(64),
             })

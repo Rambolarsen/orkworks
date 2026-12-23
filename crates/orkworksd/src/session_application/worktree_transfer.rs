@@ -106,7 +106,8 @@ pub(super) fn inspect(
     let root = binding.validate().map_err(|_| SessionError::Conflict)?;
     let repo = git2::Repository::open(&root).map_err(|_| SessionError::Conflict)?;
     let head = repo.head().map_err(|_| SessionError::Conflict)?;
-    if !repo.is_worktree()
+    if org.another_manager(&root, id).unwrap_or(true)
+        || !repo.is_worktree()
         || !head.is_branch()
         || head.shorthand() != Some(request.branch.as_str())
         || canonical_git_path(&ws.path).ok().as_deref() == Some(Path::new(&binding.root))
@@ -169,4 +170,16 @@ pub(crate) async fn start(
     check_note(&request, lineage)?;
     let admitted = admit_with_transfer(state.clone(), request, git::detect, Some(transfer)).await?;
     Ok(start_admitted(state, admitted))
+}
+
+#[cfg(all(test, unix))]
+pub(crate) async fn admit_for_test(
+    state: Arc<AppState>,
+    request: CreateSessionCommand,
+    transfer: Request,
+) -> Result<SessionInfo, SessionError> {
+    check_note(&request, request.continuation_lineage.as_ref().unwrap())?;
+    let admitted = admit_with_transfer(state, request, git::detect, Some(transfer)).await?;
+    assert!(admitted.startup.startup_managed_rollback.is_none());
+    Ok(admitted.info)
 }
