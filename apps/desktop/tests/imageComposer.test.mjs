@@ -604,6 +604,7 @@ if (process.versions.electron) {
       assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'), reviewed);
       await evaluate('fixture.detectionFailure=null;fixture.fail=true;document.querySelector(".new-session-confirm").click()');
       await wait('document.querySelector(".new-session-launch-error")?.textContent.includes("Handover unconfirmed")');
+      assert.match(await evaluate('document.querySelector(".new-session-launch-error").textContent'), /Copy your edits before leaving/);
       assert.equal(await evaluate('document.querySelector("#nsd-prompt").value'), reviewed);
       assert.equal(await evaluate('document.querySelector("#nsd-harness").value'), 'claude-code');
       assert.equal(await evaluate('fixture.submitted.length'), 0);

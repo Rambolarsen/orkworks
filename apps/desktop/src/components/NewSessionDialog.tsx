@@ -7,7 +7,7 @@ import { ArrowUpRight, ChevronDown, Paperclip } from "lucide-react";
 import type { HarnessConfig, CreateSessionOptions, IntegrationStatusResult } from "../harnessTypes";
 import type { ProviderModelsResponse } from "../providerTypes";
 import type { CreationDraftOutcome, CreationDraftRecoveryControls } from "../creationDraftRecovery";
-import { getWorkspaceGitBranches, type ProviderRuntimeResponse, type WorkspaceGitBranchOption, type WorkspaceGitBranchesResponse } from "../api";
+import { CreateSessionError, getWorkspaceGitBranches, type ProviderRuntimeResponse, type WorkspaceGitBranchOption, type WorkspaceGitBranchesResponse } from "../api";
 import { getHarnessDetectionStatus } from "../harnessDetection";
 import { CUSTOM_MODEL_VALUE, canStartNewSession, detectedSelectableHarnesses, resolveModelChoice, syncDraftWithHarnesses, type NewSessionDraft } from "../newSessionDialogState";
 import { unverifiedAdviceWarning } from "../advice.ts";
@@ -1186,8 +1186,8 @@ export default function NewSessionDialog({
       );
     } catch (error) {
       if (generation === confirmationGeneration.current) {
-        setLaunchError(continuationSeed
-          ? "Handover unconfirmed. Check the session list and workspace before starting again. Your draft is still here."
+        setLaunchError(continuationSeed && !(error instanceof CreateSessionError && error.reason === "workspace-conflict")
+          ? "Handover unconfirmed. Copy your edits before leaving this draft. Check for a new session and any changes before starting again."
           : formatLaunchError(error));
       }
     } finally {
