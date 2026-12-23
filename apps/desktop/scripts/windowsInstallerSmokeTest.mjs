@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { assertUnsignedAlphaVersion } from "./unsignedAlpha.mjs";
 import { createReleaseArtifactExpectation } from "./verifyReleaseArtifact.mjs";
 
 const packageJsonPath = join(import.meta.dirname, "..", "package.json");
@@ -52,7 +53,9 @@ export function createWindowsInstallerExpectation({
   installDir,
   productName,
   expectedPublisher,
+  unsignedAlpha = false,
 }) {
+  if (unsignedAlpha) assertUnsignedAlphaVersion(version);
   const packaged = createReleaseArtifactExpectation("win32", "x64", version, releaseDir);
   const scriptsDir = join(installDir, "resources", "scripts");
   return {
@@ -62,6 +65,7 @@ export function createWindowsInstallerExpectation({
     uninstallerPath: join(installDir, `Uninstall ${productName}.exe`),
     sidecarPath: join(installDir, "resources", "orkworksd.exe"),
     expectedPublisher,
+    unsignedAlpha,
     scriptsDir,
     scriptPaths: packaged.scriptPaths.map((path) => join(scriptsDir, basename(path))),
   };
@@ -108,7 +112,14 @@ export function verifyInstalledWindowsApp(
 ) {
   assertNonEmptyFile(fsModule, expectation.appPath, "installed application");
   assertNonEmptyFile(fsModule, expectation.sidecarPath, "installed Rust sidecar");
-  if (expectation.expectedPublisher) {
+  if (expectation.unsignedAlpha) {
+    for (const path of [expectation.installerPath, expectation.appPath, expectation.sidecarPath]) {
+      const status = signatureVerifier(path)?.status;
+      if (status !== "NotSigned") {
+        throw new Error(`Windows installer smoke test failed: expected an unsigned alpha file, got ${status ?? "unknown"} for ${path}`);
+      }
+    }
+  } else if (expectation.expectedPublisher) {
     for (const path of [expectation.appPath, expectation.sidecarPath]) {
       const signature = signatureVerifier(path);
       if (signature?.status !== "Valid") {
@@ -209,6 +220,7 @@ export async function runWindowsInstallerSmokeTest(options = {}) {
     installDir = createDefaultInstallDir(),
     productName = packageJson.productName,
     expectedPublisher,
+    unsignedAlpha = false,
     fsModule = fs,
     execFileSync = defaultExecFileSync,
     signatureVerifier,
@@ -227,6 +239,7 @@ export async function runWindowsInstallerSmokeTest(options = {}) {
     installDir,
     productName,
     expectedPublisher,
+    unsignedAlpha,
   });
 
   if (fsModule.existsSync(installDir)) {
@@ -256,9 +269,14 @@ export async function runWindowsInstallerSmokeTest(options = {}) {
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  const args = process.argv.slice(2);
+  const unsignedAlpha = args.length === 1 && args[0] === "--unsigned-alpha";
+  if (args.length && !unsignedAlpha) {
+    throw new Error(`Unsupported Windows installer smoke-test arguments: ${args.join(" ")}`);
+  }
   const expectedPublisher = process.env.WIN_EXPECTED_PUBLISHER;
-  if (!expectedPublisher) {
+  if (!unsignedAlpha && !expectedPublisher) {
     throw new Error("Windows installer smoke test failed: WIN_EXPECTED_PUBLISHER is required");
   }
-  await runWindowsInstallerSmokeTest({ expectedPublisher });
+  await runWindowsInstallerSmokeTest({ expectedPublisher, unsignedAlpha });
 }

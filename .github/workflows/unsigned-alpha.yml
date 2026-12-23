@@ -1,0 +1,230 @@
+name: Unsigned alpha draft
+
+# Builds the one unsigned release approved in ADR 0159 as a draft prerelease.
+# It has no signing secrets, and only the owner can publish the draft.
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: unsigned-alpha
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Reject non-main ref
+        if: ${{ github.ref != 'refs/heads/main' }}
+        shell: bash
+        run: |
+          echo "The unsigned alpha must be built from refs/heads/main" >&2
+          exit 1
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "12.18.0"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+
+      - name: Install release contract dependencies
+        working-directory: apps/desktop
+        run: pnpm install --frozen-lockfile
+
+      - name: Check that the exception is still open
+        working-directory: apps/desktop
+        run: node scripts/unsignedAlpha.mjs --check-open
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+  validate:
+    needs: preflight
+    uses: ./.github/workflows/main-ci.yml
+    with:
+      source_sha: ${{ github.sha }}
+
+  build:
+    needs: validate
+    env:
+      ORKWORKS_RELEASE_CHANNEL: unsigned-alpha
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+    strategy:
+      matrix:
+        include:
+          - os: macos-latest
+            target: mac
+            arch: arm64
+          - os: windows-latest
+            target: win
+            arch: x64
+      fail-fast: false
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "12.18.0"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/orkworksd
+
+      - name: Install frontend deps
+        working-directory: apps/desktop
+        run: pnpm install --frozen-lockfile
+
+      - name: Stage alpha package versions
+        working-directory: apps/desktop
+        run: node scripts/unsignedAlpha.mjs --stage
+
+      - name: Build frontend
+        working-directory: apps/desktop
+        run: pnpm build
+
+      - name: Verify runner architecture
+        shell: bash
+        run: test "$(node -p process.arch)" = "${{ matrix.arch }}"
+
+      - name: Package unsigned alpha
+        working-directory: apps/desktop
+        run: pnpm package:release
+
+      - name: Verify packaged contents and absence of update files
+        working-directory: apps/desktop
+        run: node scripts/unsignedAlpha.mjs --verify
+
+      - name: Verify ad-hoc macOS signatures
+        if: matrix.target == 'mac'
+        working-directory: apps/desktop/release
+        shell: bash
+        run: |
+          set -euo pipefail
+          MOUNT_DIR="$(mktemp -d)"
+          MOUNTED=0
+          cleanup() {
+            if [ "$MOUNTED" -eq 1 ]; then hdiutil detach "$MOUNT_DIR"; fi
+          }
+          trap cleanup EXIT
+          verify_app() {
+            local path details
+            for path in "$1" "$1/Contents/Resources/orkworksd"; do
+              codesign --verify --deep --strict --verbose=2 "$path"
+              details="$(codesign --display --verbose=2 "$path" 2>&1)"
+              grep -qx 'Signature=adhoc' <<<"$details"
+            done
+          }
+          verify_app mac-arm64/OrkWorks.app
+          hdiutil attach OrkWorks-*-mac-arm64.dmg -readonly -nobrowse -mountpoint "$MOUNT_DIR"
+          MOUNTED=1
+          verify_app "$MOUNT_DIR/OrkWorks.app"
+
+      - name: Smoke-test unsigned Windows installer
+        if: matrix.target == 'win'
+        working-directory: apps/desktop
+        run: node scripts/windowsInstallerSmokeTest.mjs --unsigned-alpha
+        env:
+          ORKWORKS_INSTALLER_SMOKE_DIR: ${{ runner.temp }}\orkworks-installer-smoke-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Qualify packaged privacy recovery
+        working-directory: apps/desktop
+        run: pnpm qualify:packaged-privacy -- --build-id "${{ github.sha }}"
+
+      - name: Generate checksums
+        working-directory: apps/desktop
+        run: node scripts/unsignedAlpha.mjs --checksums
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-alpha-${{ matrix.target }}
+          path: |
+            apps/desktop/release/OrkWorks-*.${{ matrix.target == 'mac' && 'dmg' || 'exe' }}
+            apps/desktop/release/SHA256SUMS.txt
+          if-no-files-found: error
+
+  draft:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "12.18.0"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+
+      - name: Install release contract dependencies
+        working-directory: apps/desktop
+        run: pnpm install --frozen-lockfile
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          pattern: unsigned-alpha-*
+          merge-multiple: false
+
+      - name: Assemble exact alpha assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/publish
+          cp artifacts/unsigned-alpha-mac/OrkWorks-*.dmg artifacts/unsigned-alpha-win/OrkWorks-*.exe artifacts/publish/
+          cat artifacts/unsigned-alpha-*/SHA256SUMS.txt | sort > artifacts/publish/SHA256SUMS.txt
+          node apps/desktop/scripts/unsignedAlpha.mjs --check-assets artifacts/publish
+          ORKWORKS_SOURCE_SHA="$GITHUB_SHA" \
+            node apps/desktop/scripts/unsignedAlpha.mjs --notes .github/unsigned-alpha-notes.md > artifacts/notes.md
+
+      # This token can read drafts, so the check also refuses a second draft.
+      - name: Recheck that the exception is still open
+        id: exception
+        working-directory: apps/desktop
+        run: node scripts/unsignedAlpha.mjs --check-open
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+      - name: Create draft prerelease
+        shell: bash
+        run: >-
+          gh release create "$ALPHA_TAG" artifacts/publish/*
+          --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA"
+          --draft --prerelease --title "OrkWorks $ALPHA_TAG (unsigned alpha)"
+          --notes-file artifacts/notes.md
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ALPHA_TAG: ${{ steps.exception.outputs.tag }}

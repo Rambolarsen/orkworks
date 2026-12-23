@@ -16,6 +16,11 @@ release notes does not itself authorize tag creation, a nightly dispatch,
 protected-environment changes or publication. Reuse existing authorization for
 covered steps; resolve missing scope before a dependent external action.
 
+For the one-off unsigned `v0.3.0-alpha.1`, follow its
+[approved exception](../../specs/release-pipeline.md#approved-exception-one-off-unsigned-alpha-2026-12-23)
+instead of the signed steps below. Building the draft does not authorize
+publication, and the exception covers no other version.
+
 ## Prepare the source
 
 Follow the repository's [branch and PR workflow](../../AGENTS.md#branch-and-pr-workflow),

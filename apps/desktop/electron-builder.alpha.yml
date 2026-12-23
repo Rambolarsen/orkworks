@@ -1,0 +1,18 @@
+# One-off unsigned v0.3.0-alpha.1 only (ADR 0159). Signed stable and nightly
+# builds use electron-builder.yml. Null publish settings leave out update files.
+extends: ./electron-builder.yml
+publish: null
+# electron-builder merges lists, so packageReleaseConfig.mjs selects the DMG alone.
+mac:
+  # Ad-hoc signature: detects damage, but does not identify the publisher.
+  identity: "-"
+  hardenedRuntime: false
+  notarize: false
+  forceCodeSigning: false
+  bundleVersion: 0.3.0
+win:
+  publish: null
+  verifyUpdateCodeSignature: false
+  forceCodeSigning: false
+nsis:
+  differentialPackage: false

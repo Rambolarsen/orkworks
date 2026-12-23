@@ -226,6 +226,10 @@ cd apps/desktop && pnpm build:rust
 cd apps/desktop && pnpm package:release
 ```
 
+One unsigned alpha, `v0.3.0-alpha.1`, is approved outside the signed path. Its
+[separate workflow](.github/workflows/unsigned-alpha.yml) only creates a draft;
+see [ADR 0159](docs/adr/0159-unsigned-alpha.md).
+
 Stable GitHub Releases are tag-driven: pushing a protected `vX.Y.Z` tag runs
 `.github/workflows/release.yml`. The same workflow runs a serialized nightly
 path from `main` at 03:23 UTC and by manual dispatch. An unchanged source exits

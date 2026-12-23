@@ -124,8 +124,8 @@ through protected GitHub Actions secrets/environments. The implementation must
 document exact secret names and setup without exposing values. Signing secrets
 are available only to trusted release jobs, never pull-request builds. Missing,
 expired, or invalid credentials fail the release before publication; no unsigned
-fallback is permitted for either update channel. The [proposed one-off
-alpha](#proposed-exception-one-off-unsigned-alpha-2026-12-23) sits outside both
+fallback is permitted for either update channel. The [approved one-off
+alpha](#approved-exception-one-off-unsigned-alpha-2026-12-23) sits outside both
 channels and does not relax this rule. Do not embed a GitHub token in
 the app. This design uses public release downloads; private distribution would
 require a separate authentication design.
@@ -266,11 +266,13 @@ profile and disposable workspace. Reversibility depends on stopping acquisition
 and rolling forward with a higher version. Handling of active shells during
 Store updates remains unverified and is part of the pilot.
 
-## Proposed exception: one-off unsigned alpha (2026-12-23)
+## Approved exception: one-off unsigned alpha (2026-12-23)
 
-**Status: proposed.** The owner must approve this section before anyone
-implements it. Approval covers building one unsigned alpha, `v0.3.0-alpha.1`.
-Publishing it is a separate owner decision after the checks below pass.
+**Status: approved by the owner on 2026-12-23.** Approval covers building one
+unsigned alpha, `v0.3.0-alpha.1`. Publishing it is a separate owner decision
+after the checks below pass. [ADR 0159](../docs/adr/0159-unsigned-alpha.md)
+records the decision and [#3914](https://github.com/Rambolarsen/orkworks/issues/3914)
+tracks the work. The workflow is implemented; it has not yet built a draft.
 
 ### Problem
 
@@ -308,8 +310,9 @@ gets one current build to a small group of testers while the owner sets it up.
 
 ### Build and publication
 
-- Add a separate, manually dispatched workflow that runs only from `main`. It
-  does not use the `release` environment and receives no signing secrets.
+- Use the separate [unsigned alpha workflow](../.github/workflows/unsigned-alpha.yml),
+  which is dispatched manually and runs only from `main`. It does not use the
+  `release` environment and receives no signing secrets.
 - Keep `forceCodeSigning`, notarization and publisher checks unchanged in the
   default packaging configuration. Put the alpha's settings in a separate
   configuration that only the alpha workflow selects.
@@ -377,9 +380,8 @@ The notes must say:
 
 ### Delivery
 
-1. The owner approves this section. Record the exception in an ADR and create an
-   implementation issue.
-2. Add the workflow, packaging configuration, tag exclusion and tests that show
+1. Done: the owner approved this section, and the ADR and issue exist.
+2. Done: the workflow, packaging configuration, tag exclusion and tests that show
    the signed paths still reject unsigned builds.
 3. Build the draft and run the checks.
 4. The owner reviews the evidence and notes, then decides whether to publish.

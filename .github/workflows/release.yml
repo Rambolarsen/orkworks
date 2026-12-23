@@ -5,6 +5,7 @@ on:
     tags:
       - "v*"
       - "!v*-nightly.*"
+      - "!v*-alpha.*"
   schedule:
     - cron: "23 3 * * *"
   workflow_dispatch:

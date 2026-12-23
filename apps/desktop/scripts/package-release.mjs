@@ -1,8 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdirSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
 import { createReleaseBuildPlan, electronBuilderInvocation } from "./packageReleaseConfig.mjs";
+import { assertUnsignedAlphaVersion } from "./unsignedAlpha.mjs";
 
 const appRoot = resolve(import.meta.dirname, "..");
 const repoRoot = resolve(appRoot, "..", "..");
@@ -21,6 +22,11 @@ function stageSidecarBinary(step) {
   copyFileSync(source, destination);
 }
 
+const channel = process.env.ORKWORKS_RELEASE_CHANNEL ?? "latest";
+if (channel === "unsigned-alpha") {
+  assertUnsignedAlphaVersion(JSON.parse(readFileSync(resolve(appRoot, "package.json"), "utf8")).version);
+}
+
 for (const step of createReleaseBuildPlan(process.platform, process.arch)) {
   const cargoArgs = ["build", "--release", "--manifest-path", sidecarManifestPath, "--target", step.rustTarget];
   if (step.builderTarget === "mac") {
@@ -30,7 +36,7 @@ for (const step of createReleaseBuildPlan(process.platform, process.arch)) {
   run("cargo", cargoArgs, repoRoot);
   stageSidecarBinary(step);
   const { command, args } = electronBuilderInvocation(process.execPath, electronBuilderCliPath, step, {
-    channel: process.env.ORKWORKS_RELEASE_CHANNEL ?? "latest",
+    channel,
     buildVersion: process.env.ORKWORKS_BUILD_VERSION,
     macBundleVersion: process.env.ORKWORKS_MAC_BUNDLE_VERSION,
   });
