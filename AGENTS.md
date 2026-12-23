@@ -48,6 +48,9 @@ Docs/config-only changes do not require TDD. Use `receiving-code-review` when
 responding to feedback and `requesting-code-review` for substantial code work
 before PR handoff.
 
+Follow the [writing standard](docs/agents/development-workflow.md#writing-standard)
+when drafting or reviewing plans, specs, issues, PRs, reviews, and handovers.
+
 For written plans, use `writing-plans` under the
 [local plan policy](docs/agents/development-workflow.md#plan-complexity-and-quality)
 and [reviewing-plans](skills/reviewing-plans/SKILL.md). Review once before

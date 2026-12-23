@@ -496,7 +496,37 @@ evidence, recovery/compatibility constraints, and remaining risks in the same
 design or plan. Do not create a separate assessment document. An unresolved
 product spec gap still follows the issue/spec workflow.
 
+## Writing standard
+
+1. Skip clichés. Describe what happens.
+2. Choose short, familiar words when they carry the same meaning.
+3. Cut words that add no information.
+4. Use active voice. Name who acts or which component does the work.
+5. Use everyday language where you can. Keep exact names, commands, and
+   technical terms when they help the reader act.
+6. Break any of these rules if following it would make the text awkward,
+   unclear, or wrong.
+
+When writing or reviewing a plan, check four things:
+
+- **Problem.** Who is affected, and what goes wrong or needs to change?
+- **Steps.** Name the component, the action, and the result of each step.
+- **Success.** Give a check and the result that would show the change works.
+- **Evidence.** Separate what you know from what you assume. Say how to
+  resolve any uncertainty that could change the plan.
+
+For example, “Improve session sync” leaves the reader guessing. A clearer
+plan might say:
+
+> People who rename a session in one window still see the old name in another.
+> Have the session list refresh the matching row when it receives a rename
+> event. First check whether both windows receive that event. To verify the
+> fix, open the same session in two windows and rename it in one. Both lists
+> should show the new name without a reload.
+
 ## Plan complexity and quality
+
+Apply the [writing standard](#writing-standard) to both chat and saved plans.
 
 The root guide's preparation tiers govern all plan skills, including external
 `writing-plans`. Multiple steps, files, or tests do not by themselves require a
