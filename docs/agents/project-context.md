@@ -287,6 +287,8 @@ GitHub Actions separates validation, releases, documentation and audits into wor
   agent job has read-only tools, no write token, and a board snapshot limited to
   the owner, collaborators, and this repository's own bots. It proposes actions
   that a separate job validates and applies through `scripts/quality_audit.py`.
+  After each run `scripts/quality_audit_probe.py` confirms the agent's file
+  blocks against the same Claude Code executable; if they fail, nothing is published.
   It requires the `CLAUDE_CODE_OAUTH_TOKEN` repository secret; the workflow header documents the `ANTHROPIC_API_KEY` alternative.
 - `.github/workflows/pr-review.yml` posts an informational automated first-pass
   review when a relevant-code pull request is opened, reopened, marked ready

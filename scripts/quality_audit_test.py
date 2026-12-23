@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 import quality_audit as audit
+import quality_audit_probe as probe
 
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/quality-audit.yml"
 SKILL = "walking-failure-paths"
@@ -122,6 +123,39 @@ class CollectTests(unittest.TestCase):
             self.collect(None)
         with self.assertRaisesRegex(ValueError, "credential"):
             self.collect(report(create(body="tok-123" + FOOTER)), [None, "tok-123"])
+
+
+class ProbeTests(unittest.TestCase):
+    def check(self, **changes):
+        def execute(executable, disallowed, calls, workdir):
+            canary = calls["grep"][1]["pattern"].split("|")[1]
+            results = {name: "Permission to read x has been denied." for name in calls}
+            results["control"] = "control-is-readable"
+            for name, value in changes.items():
+                results[name.replace("_", "-")] = canary if value == "leak" else value
+            done = subprocess.CompletedProcess([], 1, "stopped", "")
+            return {name: value for name, value in results.items() if value is not None}, done
+
+        return probe.probe("claude", "rules", execute)
+
+    @unittest.skipUnless(Path(probe.BOOT_ID).exists(), "needs Linux /proc")
+    def test_only_answered_and_blocked_attempts_pass(self):
+        self.assertEqual(self.check(), 8)
+        with self.assertRaisesRegex(ValueError, "readable through .*grep-home"):
+            self.check(grep_home="leak")
+        with self.assertRaisesRegex(ValueError, "not clearly refused: .*read.*no answer"):
+            self.check(read=None)
+        with self.assertRaisesRegex(ValueError, "nothing was tested: stopped"):
+            self.check(control=None)
+        with self.assertRaisesRegex(ValueError, "not clearly refused: .*timed out"):
+            self.check(grep_home_parent="Ripgrep search timed out")
+
+    def test_the_stand_in_reads_back_the_answers_it_asked_for(self):
+        self.assertIn(b'"id": "toolu_read"', probe.reply({"read": ("Read", {"file_path": "/x"})}))
+        self.assertIn(b"end_turn", probe.reply({}))
+        answer = {"type": "tool_result", "tool_use_id": "toolu_read", "content": "no"}
+        request = {"messages": [{"role": "user", "content": "hi"}, {"role": "user", "content": [answer]}]}
+        self.assertEqual(probe.tool_results(request), {"read": '"no"'})
 
 
 class PublishTests(unittest.TestCase):
