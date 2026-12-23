@@ -25,9 +25,11 @@ use std::time::{Duration, Instant};
 const MAX_WAITING: usize = 256;
 static WAITING: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> =
     std::sync::LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(MAX_WAITING)));
-/// Longer than one store deadline, so one stalled write does not fail the next.
-const LANE_WAIT: Duration = Duration::from_secs(5);
-/// Shorter than `LANE_WAIT`, so files or Git that stall do not fail the next write.
+/// Longer than two slow writes in a row, each with its reads and its store
+/// deadline, so they do not fail the next one.
+const LANE_WAIT: Duration = Duration::from_secs(12);
+/// Much shorter than `LANE_WAIT`, so files or Git that stall do not fail the next
+/// write.
 const RESOLVE_WAIT: Duration = Duration::from_secs(3);
 
 /// Sessions whose files or Git are being read. A read that ran out of time stays

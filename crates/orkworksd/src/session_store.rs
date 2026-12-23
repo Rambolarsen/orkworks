@@ -87,11 +87,18 @@ pub(crate) enum StoreError {
 impl StoreError {
     /// Whether the same write may succeed later.
     pub(crate) fn is_temporary(&self) -> bool {
+        use rusqlite::ErrorCode::{CannotOpen, SystemIoFailure};
         use StoreError::*;
-        matches!(
-            self,
-            Conflict | Busy | DiskFull | QueueFull | Expired | Cancelled | Unavailable | Io(_)
-        )
+        match self {
+            Conflict | Busy | DiskFull | QueueFull | Expired | Cancelled | Unavailable | Io(_) => {
+                true
+            }
+            Sql(error) => matches!(
+                error.sqlite_error_code(),
+                Some(CannotOpen | SystemIoFailure)
+            ),
+            _ => false,
+        }
     }
 }
 impl std::fmt::Display for StoreError {

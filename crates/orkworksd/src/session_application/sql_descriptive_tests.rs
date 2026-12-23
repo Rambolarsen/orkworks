@@ -617,9 +617,13 @@ fn printed_plans_keep_their_order_and_stay_bounded() {
     elsewhere.cwd = "/elsewhere".into();
     plans.printed(plan("a"));
     plans.printed(elsewhere);
-    plans.decide();
-    let (_, printed) = plans.next().unwrap();
-    assert!(!plans.is_current(printed));
+    plans.marks.decided += 1;
+    let old = plans.next().unwrap();
+    assert_ne!(old.1, plans.marks);
+    // Printing it again makes it new, also while its save fails.
+    plans.printed(plan("a"));
+    plans.failed(old);
+    assert_eq!(plans.next().unwrap().1, plans.marks);
     plans.stop();
     assert!(rest(&mut plans).is_empty());
     for path in 0..100 {
@@ -657,6 +661,27 @@ async fn a_plan_cleared_after_it_was_printed_stays_cleared() {
     f.print_plan(PLAN).await;
     f.plans_saved().await;
     assert_eq!(f.record().await.plan_path.unwrap().relative_path, PLAN);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_late_printed_plan_does_not_replace_a_reported_one_on_its_branch() {
+    let f = in_repository("sql-plan-late").await;
+    // The report is first in the lane. The path was printed before it is saved.
+    let mut held = test_worker::hold_next_internal(&f.store, f.id);
+    let report = f.report_plan(OTHER_PLAN);
+    let print = async {
+        held.entered().await;
+        f.print_plan(PLAN).await;
+        f.print_plan(SPEC).await;
+        drop(held);
+    };
+    let (reported, ()) = tokio::join!(report, print);
+    reported.unwrap();
+    f.plans_saved().await;
+    let plan = f.record().await.plan_path.unwrap();
+    assert_eq!(plan.relative_path, OTHER_PLAN);
+    let documents: Vec<_> = f.documents().into_iter().map(|doc| doc.0).collect();
+    assert_eq!(documents, [OTHER_PLAN, SPEC]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

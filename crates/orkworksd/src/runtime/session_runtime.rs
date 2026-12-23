@@ -881,15 +881,23 @@ pub(crate) struct PrintedPlan {
     pub(crate) binding: Option<crate::session_location::WorktreeBinding>,
 }
 
+/// What has happened to the session's plan so far. A plan printed earlier must
+/// not undo it: saved at once, it would have come first.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct PlanMarks {
+    /// The plan was set or cleared.
+    pub(crate) decided: u64,
+    /// The agent named a plan itself.
+    pub(crate) reported: u64,
+}
+
 /// Printed plans waiting to be saved, in the order they first appeared: the
 /// first one becomes the session's plan.
 #[derive(Debug, Default)]
 pub(crate) struct PrintedPlans {
-    /// Each with the value of `decided` when it was printed.
-    waiting: std::collections::VecDeque<(PrintedPlan, u64)>,
-    /// Counts how often the session's plan was set or cleared. A plan printed
-    /// before that only joins its branch, as it would have if saved at once.
-    decided: u64,
+    /// Each with the marks at its latest print.
+    waiting: std::collections::VecDeque<(PrintedPlan, PlanMarks)>,
+    pub(crate) marks: PlanMarks,
     /// Whether a task is saving them.
     pub(crate) saving: bool,
 }
@@ -899,23 +907,16 @@ impl PrintedPlans {
 
     /// A redraw prints the same plan again and again. It keeps its place.
     pub(crate) fn printed(&mut self, plan: PrintedPlan) {
-        if self.waiting.iter().any(|(waiting, _)| *waiting == plan) {
+        let mut waiting = self.waiting.iter_mut();
+        if let Some((_, marks)) = waiting.find(|(waiting, _)| *waiting == plan) {
+            *marks = self.marks;
             return;
         }
         if self.waiting.len() >= Self::MAX {
             tracing::warn!("too many printed plan paths are waiting; ignored the latest");
             return;
         }
-        self.waiting.push_back((plan, self.decided));
-    }
-
-    pub(crate) fn decide(&mut self) {
-        self.decided += 1;
-    }
-
-    /// Whether a plan printed at `decided` may still become the session's.
-    pub(crate) fn is_current(&self, decided: u64) -> bool {
-        self.decided == decided
+        self.waiting.push_back((plan, self.marks));
     }
 
     pub(crate) fn stop(&mut self) {
@@ -924,16 +925,21 @@ impl PrintedPlans {
     }
 
     /// The next plan to save. Ends the saving when there is none.
-    pub(crate) fn next(&mut self) -> Option<(PrintedPlan, u64)> {
+    pub(crate) fn next(&mut self) -> Option<(PrintedPlan, PlanMarks)> {
         let next = self.waiting.pop_front();
         self.saving = next.is_some();
         next
     }
 
     /// Puts back a plan that could not be saved, ahead of later ones.
-    pub(crate) fn failed(&mut self, plan: (PrintedPlan, u64)) {
-        self.waiting.retain(|(waiting, _)| *waiting != plan.0);
-        self.waiting.push_front(plan);
+    pub(crate) fn failed(&mut self, plan: (PrintedPlan, PlanMarks)) {
+        let again = self
+            .waiting
+            .iter()
+            .position(|(waiting, _)| *waiting == plan.0);
+        // A later print of the same plan has the newer marks.
+        let again = again.and_then(|place| self.waiting.remove(place));
+        self.waiting.push_front(again.unwrap_or(plan));
     }
 }
 

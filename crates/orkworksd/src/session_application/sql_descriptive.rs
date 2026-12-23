@@ -15,7 +15,7 @@ use super::*;
 use crate::metadata::agent_patch::{AgentPatchEnvelope, AgentPatchError};
 use crate::metadata::internal_mutations::InternalMutation;
 use crate::metadata::session_transactions::RevisionedSession;
-use crate::runtime::session_runtime::{PrintedPlan, PrintedPlans, RuntimeIdentity};
+use crate::runtime::session_runtime::{PlanMarks, PrintedPlan, PrintedPlans, RuntimeIdentity};
 use crate::session_store::StoreError;
 use std::sync::mpsc;
 
@@ -67,6 +67,14 @@ fn publish_live_document(
     publish_document(writes, reference)
 }
 
+/// The agent named or cleared the plan. Runs for every saved change, even if its
+/// session has just ended.
+fn mark_named_plan(printed: &Mutex<PrintedPlans>) {
+    let marks = &mut printed.lock().unwrap().marks;
+    marks.decided += 1;
+    marks.reported += 1;
+}
+
 fn in_turn<R>(
     turn: Result<DocumentTurn, StoreError>,
     write: impl FnOnce() -> Result<R, SessionError>,
@@ -102,6 +110,7 @@ impl SessionApplication {
         let (owner, finisher) = (writes.clone(), writes.clone());
         let ticket = writes.submit(id, runtime.clone(), move |view| {
             let (state, info) = (view.state.clone(), view.handle.info.clone());
+            let printed = view.handle.runtime.printed_plans.clone();
             Step::Resolved(Resolved {
                 intent: Box::new(move |record| {
                     let meta = &record.metadata;
@@ -129,6 +138,7 @@ impl SessionApplication {
                 afterwards: Some(Box::new(move |_, files, saved| {
                     // In the lane, so it cannot follow the session's deletion.
                     files.append_event(&saved.record.id, &reported_event(saved.record));
+                    mark_named_plan(&printed);
                     let _ = keep.send((
                         saved.record.clone(),
                         finisher.document_turn(&saved.record.id),
@@ -288,11 +298,11 @@ fn save_printed_plan(
     writes: &Arc<SessionWrites>,
     id: &str,
     plans: Arc<Mutex<PrintedPlans>>,
-    (plan, decided): (PrintedPlan, u64),
+    (plan, then): (PrintedPlan, PlanMarks),
 ) -> Result<(), WriteFailure> {
     let (keep, saved) = mpsc::channel();
     let (owner, finisher) = (writes.clone(), writes.clone());
-    let (branch, plans_then) = (plan.branch.clone(), plans.clone());
+    let (branch, plans_now) = (plan.branch.clone(), plans.clone());
     let ticket = writes.submit_for_session(
         id,
         SessionWrite {
@@ -304,15 +314,25 @@ fn save_printed_plan(
                 {
                     return Err(None);
                 }
-                let current = plans_then.lock().unwrap().is_current(decided);
-                if meta.plan_path.is_some() || !current {
+                let now = plans_now.lock().unwrap().marks;
+                if meta.plan_path.is_some() || now.decided != then.decided {
+                    let kind = crate::branch_documents::kind_for_path;
+                    let named = meta
+                        .plan_path
+                        .as_ref()
+                        .filter(|_| now.reported != then.reported);
+                    if named.is_some_and(|named| {
+                        kind(&named.relative_path) == kind(&plan.document.relative_path)
+                    }) {
+                        return Err(None);
+                    }
                     return Err(Some((plan.document, owner.document_turn(&meta.id))));
                 }
                 Ok(InternalMutation::PlanPath(plan.document))
             })),
             publish: Box::new(|_, _| None),
             afterwards: Some(Box::new(move |_, _, saved| {
-                plans.lock().unwrap().decide();
+                plans.lock().unwrap().marks.decided += 1;
                 if let Some(reference) = &saved.record.plan_path {
                     let turn = finisher.document_turn(&saved.record.id);
                     let _ = keep.send((reference.clone(), turn));
@@ -409,7 +429,7 @@ pub(super) fn apply_agent_patch_sql(
     } = envelope;
     let patch = Box::new(patch);
     let (scope, updates_summary) = (patch.scope(), patch.updates_summary());
-    let clears_plan = patch.clears_plan();
+    let changes_plan = patch.changes_plan();
     let (saved_record, saved) = mpsc::channel();
     let (owner, finisher) = (writes.clone(), writes.clone());
     let (paths, documented) = mpsc::channel();
@@ -417,6 +437,7 @@ pub(super) fn apply_agent_patch_sql(
         if !admit(view.handle) {
             return Step::Done(Err(AgentPatchError::Unauthorized));
         }
+        let printed = view.handle.runtime.printed_plans.clone();
         Step::Resolved(Resolved {
             intent: Box::new(move |record| {
                 if !accepts(record) {
@@ -441,9 +462,6 @@ pub(super) fn apply_agent_patch_sql(
                     .ok_or(Err(AgentPatchError::Unauthorized))
             }),
             publish: Box::new(move |view, stored, _| {
-                if clears_plan {
-                    view.handle.runtime.printed_plans.lock().unwrap().decide();
-                }
                 if let Some(stored) = stored {
                     crate::runtime::observed_status::mirror_agent_metadata_patch(
                         view.handle,
@@ -459,6 +477,9 @@ pub(super) fn apply_agent_patch_sql(
                     metadata: saved.record.clone(),
                     revision: saved.revision.clone(),
                 };
+                if changes_plan {
+                    mark_named_plan(&printed);
+                }
                 let turn = finisher.document_turn(&record.metadata.id);
                 let _ = saved_record.send((record, turn));
             })),

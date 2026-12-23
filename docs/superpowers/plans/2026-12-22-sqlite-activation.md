@@ -238,6 +238,8 @@ Implementation notes:
     input arrived first.
   - A title chosen while a conversation reset is being retried stays. The reset
     still clears the old summary.
+  - A rename that fails to save can end naming that Peon has already started. The
+    next line the user types starts it again.
   - Files and Git that stall for three seconds fail the write that needed them, so
     the session's other reports still get through. Until the stalled read returns,
     that session's other plan and patch writes fail at once.

@@ -321,9 +321,9 @@ impl AgentPatch {
         }
     }
 
-    pub(crate) fn clears_plan(&self) -> bool {
+    pub(crate) fn changes_plan(&self) -> bool {
         let agent = self.agent_metadata.as_ref();
-        agent.is_some_and(|agent| matches!(agent.plan_path, FieldUpdate::Clear))
+        agent.is_some_and(|agent| !matches!(agent.plan_path, FieldUpdate::Omitted))
     }
 
     pub(crate) fn updates_summary(&self) -> bool {
