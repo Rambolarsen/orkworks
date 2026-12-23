@@ -1251,6 +1251,8 @@ mod tests {
 
     include!("copilot_attention_tests.rs");
     include!("claude_attention_tests.rs");
+    #[cfg(target_os = "linux")]
+    include!("capped_handover_tests.rs");
 
     #[test]
     fn unchanged_codex_reports_refresh_native_titles_but_preserve_user_titles() {
