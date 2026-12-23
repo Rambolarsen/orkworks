@@ -645,6 +645,21 @@ async fn an_agent_patch_is_saved_shown_and_revisioned() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reported_checkpoint_keeps_its_git_evidence() {
+    let f = in_repository("sql-patch-checkpoint").await;
+    let _token = Token::issue(f.id);
+    let head = git2::Repository::open(f._dir.path()).unwrap();
+    let head = head.head().unwrap().target().unwrap().to_string();
+    let commit = json!({"agentMetadata": {
+        "checkpointBoundary": "commit", "summary": "Committed the port change"}});
+    f.patch(&f.revision().await, commit).await.unwrap();
+    let saved = f.store.get(f.id.into()).await.unwrap().unwrap();
+    let checkpoint = &saved["handoverCheckpoint"];
+    assert_eq!(checkpoint["reportedBoundary"], "commit");
+    assert_eq!(checkpoint["headOid"], head);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_cannot_leave_a_worktree_orkworks_manages() {
     let f = in_repository("sql-patch-managed").await;
     let attach = crate::session_store::testing_managed_worktree_mutation(f.id, CREATED);
