@@ -65,6 +65,7 @@ enum Command {
     },
     InternalInventoryPage(InternalInventoryQuery),
     Retention(i64, usize),
+    #[cfg(test)]
     Patch {
         id: String,
         envelope: serde_json::Value,
@@ -181,7 +182,9 @@ impl Command {
     }
     fn result_bound(&self) -> usize {
         match self {
-            Self::Get(_) | Self::Patch { .. } => MAX_RECORD,
+            Self::Get(_) => MAX_RECORD,
+            #[cfg(test)]
+            Self::Patch { .. } => MAX_RECORD,
             Self::OrganizationState(_) | Self::DeletionRecord(..) => MAX_RECORD + 4096,
             Self::OpeningIdentity
             | Self::ValidateObservationSource(_)
@@ -295,6 +298,7 @@ impl Command {
                 db.internal_inventory_page(query)?,
             )),
             Self::Retention(before, limit) => Ok(Reply::Candidates(db.retention(before, limit)?)),
+            #[cfg(test)]
             Self::Patch { id, envelope } => Ok(Reply::Detail(Some(db.patch(&id, envelope)?))),
             Self::Organization {
                 id,
@@ -1295,6 +1299,7 @@ impl SessionStore {
             _ => Err(StoreError::Unavailable),
         }
     }
+    #[cfg(test)]
     pub(crate) async fn patch(
         &self,
         id: String,

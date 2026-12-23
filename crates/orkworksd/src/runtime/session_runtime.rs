@@ -870,6 +870,44 @@ enum StartupFault {
     TerminalWriter,
 }
 
+/// Printed plan paths waiting to be saved, in the order they first appeared: the
+/// first one becomes the session's plan.
+#[derive(Debug, Default)]
+pub(crate) struct PrintedPlans {
+    waiting: std::collections::VecDeque<String>,
+    /// Whether a task is saving them.
+    pub(crate) saving: bool,
+}
+
+impl PrintedPlans {
+    const MAX: usize = 32;
+
+    /// A redraw prints the same path again and again. It keeps its place.
+    pub(crate) fn printed(&mut self, path: &str) {
+        if self.waiting.iter().any(|waiting| waiting == path) {
+            return;
+        }
+        if self.waiting.len() >= Self::MAX {
+            tracing::warn!("too many printed plan paths are waiting; ignored the latest");
+            return;
+        }
+        self.waiting.push_back(path.to_owned());
+    }
+
+    /// The next path to save. Ends the saving when there is none.
+    pub(crate) fn next(&mut self) -> Option<String> {
+        let next = self.waiting.pop_front();
+        self.saving = next.is_some();
+        next
+    }
+
+    /// Puts back a path that could not be saved, ahead of later ones.
+    pub(crate) fn failed(&mut self, path: String) {
+        self.waiting.retain(|waiting| *waiting != path);
+        self.waiting.push_front(path);
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct SessionRuntime {
     waiter_state: Option<Arc<std::sync::atomic::AtomicU8>>,
@@ -929,6 +967,11 @@ pub(crate) struct SessionRuntime {
     pub(crate) summary_kept_by_input: Option<u64>,
     /// Completed lines whose topic was sent to SQL.
     pub(crate) topic_lines: u64,
+    /// Conversation resets submitted to a SQL workspace.
+    pub(crate) topic_resets: u64,
+    /// Plan paths the tool printed that a SQL workspace has not saved yet.
+    /// The task that saves them keeps them after this runtime is gone.
+    pub(crate) printed_plans: Arc<Mutex<PrintedPlans>>,
     /// When the latest input answered in its SQL lane was accepted.
     pub(crate) answered_in_lane_at: Option<DateTime<Utc>>,
     pub(crate) accepted_input_at: Option<DateTime<Utc>>,
@@ -1172,6 +1215,8 @@ impl SessionRuntime {
                 input_generation: 0,
                 summary_kept_by_input: None,
                 topic_lines: 0,
+                topic_resets: 0,
+                printed_plans: Arc::default(),
                 answered_in_lane_at: None,
                 accepted_input_at: None,
                 committed_input_at: None,

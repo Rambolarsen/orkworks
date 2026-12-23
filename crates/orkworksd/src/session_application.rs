@@ -65,42 +65,6 @@ fn metadata_transaction_error(error: SessionTransactionError) -> SessionError {
     }
 }
 
-#[derive(PartialEq)]
-struct PlanLocation {
-    directory: PathBuf,
-    branch: Option<crate::branch_documents::Identity>,
-    head: Option<git2::Oid>,
-}
-
-impl PlanLocation {
-    fn capture(state: &AppState, meta: &metadata::SessionMetadata) -> Result<Self, String> {
-        let (directory, _) = crate::session_location::effective_directory(
-            state,
-            &SessionInfo::baseline_from_metadata(meta),
-        )?;
-        if meta.worktree_binding.is_none() && git::worktree_root(Path::new(&meta.cwd)).is_some() {
-            crate::session_location::WorktreeBinding::resolve(
-                &meta.cwd,
-                directory.to_str().ok_or("Unsupported directory.")?,
-            )
-            .map_err(str::to_owned)?;
-        }
-        let branch = crate::branch_documents::identity(&directory).ok();
-        let head = git2::Repository::discover(&directory)
-            .ok()
-            .and_then(|repo| repo.head().ok().and_then(|h| h.target()));
-        Ok(Self {
-            directory,
-            branch,
-            head,
-        })
-    }
-
-    fn matches(&self, state: &AppState, meta: &metadata::SessionMetadata) -> bool {
-        Self::capture(state, meta).is_ok_and(|now| now == *self)
-    }
-}
-
 fn workspace_memory_error(error: std::io::Error) -> SessionError {
     if error.kind() == std::io::ErrorKind::WouldBlock {
         SessionError::Conflict
@@ -646,7 +610,10 @@ fn refresh_rollup_parent_projection(
 static TERMINAL_SIZE_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 mod attention_override;
+mod plan_paths;
 mod sql_attention;
+mod sql_descriptive;
+use plan_paths::{PlanChange, PlanLocation};
 pub(crate) use sql_attention::InputTopic;
 pub(crate) mod sql_writes;
 pub(crate) use attention_override::{AttentionOverrideAction, ManualAttention};
@@ -1584,6 +1551,20 @@ impl SessionApplication {
             });
         };
         let workspace_path = Some(workspace.path.clone());
+        if let Some(writes) = sql_writes::SessionWrites::for_workspace(&self.state, workspace) {
+            if let (Some((context, capture)), Some(provider)) =
+                (output_attempt, provider_observation)
+            {
+                sql_descriptive::persist_provider_context(&writes, context, capture, provider);
+            }
+            // Peon's own findings are not connected to the store yet.
+            return Some(PeonInferencePersistenceResult {
+                inference_persisted: false,
+                permanent_hold: false,
+                label_update: None,
+                workspace_path,
+            });
+        }
 
         if let Some(handle) = sessions_guard
             .get_mut(session_id)
@@ -2622,6 +2603,7 @@ impl SessionApplication {
                 .metadata
                 .apply_attention(id, || AttentionMutation::ResetTopic {
                     summary: ws.metadata.unreplaced_summary(id, expected_summary),
+                    keep_label: false,
                 }) {
                 Ok((Some(saved), effect)) => {
                     placeholder.clone_from(&saved.metadata.label);
@@ -4365,6 +4347,9 @@ impl SessionApplication {
         id: &str,
         reported_path: &str,
     ) -> Result<(), SessionError> {
+        if let Some(writes) = self.sql_writes() {
+            return self.report_plan_path_sql(writes, id, reported_path);
+        }
         let (expected_store, expected_meta, legacy_root) = {
             let workspace = self.state.workspace.lock().unwrap();
             let workspace = workspace.as_ref().ok_or(SessionError::Conflict)?;
@@ -4377,22 +4362,11 @@ impl SessionApplication {
                 workspace.path.clone(),
             )
         };
-        let report_root = if let Some(binding) = &expected_meta.worktree_binding {
-            binding.validate().map_err(|_| SessionError::Conflict)?
-        } else {
-            crate::session_location::subject(&self.state, id)
-                .map(|(root, _)| root)
-                .unwrap_or(legacy_root)
+        let follow = || {
+            let subject = crate::session_location::subject(&self.state, id);
+            Ok(subject.map(|(root, _)| root).ok())
         };
-        if expected_meta.worktree_binding.is_none()
-            && crate::git::worktree_root(Path::new(&expected_meta.cwd)).is_some()
-        {
-            crate::session_location::WorktreeBinding::resolve(
-                &expected_meta.cwd,
-                report_root.to_str().ok_or(SessionError::Conflict)?,
-            )
-            .map_err(|_| SessionError::Conflict)?;
-        }
+        let report_root = plan_paths::report_root(&expected_meta, follow, legacy_root)?;
         let branch = crate::branch_documents::identity(&report_root).ok();
         let workspace_guard = self.state.workspace.lock().unwrap();
         let workspace = workspace_guard.as_ref().ok_or(SessionError::Conflict)?;
@@ -4409,72 +4383,36 @@ impl SessionApplication {
                 {
                     return Err(std::io::Error::other("session location changed"));
                 }
-                if metadata.lifecycle != "alive" {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::PermissionDenied,
-                        "session not active",
-                    ));
+                match plan_paths::reported_plan(metadata, &report_root, reported_path)? {
+                    PlanChange::Set(reference) => {
+                        metadata.plan_path = Some(reference);
+                        Ok(true)
+                    }
+                    PlanChange::DocumentOnly(reference) => {
+                        crate::branch_documents::publish(
+                            &workspace.metadata.branch_documents,
+                            &reference,
+                        )
+                        .map_err(std::io::Error::other)?;
+                        Ok(false)
+                    }
+                    PlanChange::Keep => Ok(false),
                 }
-                if metadata
-                    .plan_path
-                    .as_ref()
-                    .is_some_and(|reference| reference.source == metadata::PlanSource::UserSelected)
-                {
-                    // The legacy single reference remains pinned, but a fresh
-                    // report for the other branch slot is independent of it.
-                    let Ok(relative_path) =
-                        normalize_reported_plan_path(&report_root, reported_path)
-                    else {
-                        return Ok(false);
-                    };
-                    let reference = metadata::PlanReference {
-                        worktree_root: Some(report_root.to_string_lossy().into_owned()),
-                        relative_path,
-                        source: metadata::PlanSource::HookReported,
-                    };
-                    crate::branch_documents::publish(
-                        &workspace.metadata.branch_documents,
-                        &reference,
-                    )
-                    .map_err(std::io::Error::other)?;
-                    return Ok(false);
-                }
-                let relative =
-                    normalize_reported_plan_path(&report_root, reported_path).map_err(|_| {
-                        std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid plan path")
-                    })?;
-                metadata.plan_path = Some(metadata::PlanReference {
-                    worktree_root: Some(report_root.to_string_lossy().into_owned()),
-                    relative_path: relative,
-                    source: metadata::PlanSource::HookReported,
-                });
-                Ok(true)
             })
             .map_err(metadata_transaction_error)?;
         let Some(record) = result else {
             return Ok(());
         };
-        let metadata = record.metadata;
-        if let Some(reference) = &metadata.plan_path {
-            crate::branch_documents::publish(&workspace.metadata.branch_documents, reference)
-                .map_err(|_| SessionError::Conflict)?;
-        }
-        workspace.metadata.append_event(
+        plan_paths::finish_plan_report(
+            &workspace.metadata.branch_documents,
+            &workspace.metadata,
             id,
-            &metadata::Event {
-                event_type: "session.plan_path_hooked".into(),
-                timestamp: iso_now(),
-                status: metadata.status.clone(),
-                observed_status: metadata.observed_status.clone(),
-                confidence: Some(1.0),
-                summary: None,
-                source: Some("agent".into()),
-                recommendation_id: None,
-            },
-        );
-        Ok(())
+            &record.metadata,
+        )
     }
 
+    /// Whether the session's own plan changed. A SQL workspace answers `false`
+    /// and saves it afterwards.
     pub(crate) fn persist_printed_plan_fallback(
         &self,
         session_id: &str,
@@ -4490,6 +4428,10 @@ impl SessionApplication {
         printed_path: &str,
         home_dir: Option<&Path>,
     ) -> bool {
+        if let Some(writes) = self.sql_writes() {
+            self.persist_printed_plan_fallback_sql(writes, session_id, printed_path, home_dir);
+            return false;
+        }
         let (expected_store, expected_meta) = {
             let workspace = self.state.workspace.lock().unwrap();
             let Some(workspace) = workspace.as_ref() else {
@@ -4526,33 +4468,29 @@ impl SessionApplication {
                     {
                         return Ok(false);
                     }
-                    let root = &location.directory;
-                    let Ok((worktree_root, relative_path)) =
-                        resolve_printed_plan_path_with_home(root, printed_path, home_dir)
-                    else {
-                        return Ok(false);
-                    };
-                    if metadata.worktree_binding.is_some() && &worktree_root != root {
-                        return Ok(false);
-                    }
+                    let change = plan_paths::printed_plan(
+                        metadata,
+                        &location.directory,
+                        printed_path,
+                        home_dir,
+                    );
                     if !location.matches(&self.state, metadata) {
                         return Ok(false);
                     }
-                    let reference = metadata::PlanReference {
-                        worktree_root: Some(worktree_root.to_string_lossy().into_owned()),
-                        relative_path,
-                        source: metadata::PlanSource::TerminalFallback,
+                    let (reference, set) = match change {
+                        PlanChange::Set(reference) => (reference, true),
+                        PlanChange::DocumentOnly(reference) => (reference, false),
+                        PlanChange::Keep => return Ok(false),
                     };
                     crate::branch_documents::publish(
                         &workspace.metadata.branch_documents,
                         &reference,
                     )
                     .map_err(std::io::Error::other)?;
-                    if metadata.plan_path.is_some() {
-                        return Ok(false);
+                    if set {
+                        metadata.plan_path = Some(reference);
                     }
-                    metadata.plan_path = Some(reference);
-                    Ok(true)
+                    Ok(set)
                 }),
             Ok(Some(_))
         )
@@ -5175,6 +5113,10 @@ impl SessionApplication {
         let state = self.state.clone();
         let id = id.to_string();
         tokio::task::spawn_blocking(move || {
+            let application = Self::new(state.clone());
+            if let Some(writes) = application.sql_writes() {
+                return application.select_plan_sql(writes, &id, printed_path);
+            }
             let (expected_store, expected_meta) = {
                 let workspace = state.workspace.lock().unwrap();
                 let workspace = workspace.as_ref().ok_or(SessionError::Conflict)?;
@@ -5205,75 +5147,24 @@ impl SessionApplication {
                             "session location changed",
                         ));
                     }
-                    let root = &location.directory;
-                    let (worktree_root, relative_path) =
-                        resolve_printed_plan_path(root, &printed_path).map_err(|_| {
-                            std::io::Error::new(
-                                std::io::ErrorKind::PermissionDenied,
-                                "plan path resolution failed",
-                            )
-                        })?;
-                    if meta.worktree_binding.is_some() && &worktree_root != root {
-                        return Err(std::io::Error::new(
-                            std::io::ErrorKind::PermissionDenied,
-                            "document is outside the bound worktree",
-                        ));
-                    }
+                    let reference =
+                        plan_paths::selected_plan(meta, &location.directory, &printed_path)?;
                     if !location.matches(&state, meta) {
                         return Err(std::io::Error::new(
                             std::io::ErrorKind::PermissionDenied,
                             "session location changed",
                         ));
                     }
-                    meta.plan_path = Some(metadata::PlanReference {
-                        worktree_root: Some(worktree_root.to_string_lossy().into_owned()),
-                        relative_path,
-                        source: metadata::PlanSource::UserSelected,
-                    });
+                    meta.plan_path = Some(reference);
                     Ok(())
                 })
                 .map_err(metadata_transaction_error)?;
-            let meta = record.metadata;
-            if let Some(reference) = &meta.plan_path {
-                crate::branch_documents::publish(&workspace.metadata.branch_documents, reference)
-                    .map_err(|_| SessionError::Conflict)?;
-            }
-            let document = meta.plan_path.as_ref().and_then(|reference| {
-                let root = Path::new(reference.worktree_root.as_deref()?);
-                crate::branch_documents::document(
-                    root,
-                    &reference.relative_path,
-                    reference.source,
-                    true,
-                )
-                .ok()
-                .map(|doc| {
-                    let branch = crate::branch_documents::identity(root).ok();
-                    (
-                        doc.kind,
-                        doc.selection_id(branch.as_ref()),
-                        branch.map(|id| id.branch.trim_start_matches("refs/heads/").to_owned()),
-                    )
-                })
-            });
-            workspace.metadata.append_event(
+            plan_paths::finish_plan_selection(
+                &workspace.metadata.branch_documents,
+                &workspace.metadata,
                 &id,
-                &metadata::Event {
-                    event_type: "session.plan_selected_by_user".into(),
-                    timestamp: iso_now(),
-                    status: meta.status,
-                    observed_status: meta.observed_status,
-                    confidence: Some(1.0),
-                    summary: None,
-                    source: Some("user".into()),
-                    recommendation_id: None,
-                },
-            );
-            Ok(PlanSelectionResult {
-                kind: document.as_ref().map(|d| d.0),
-                branch: document.as_ref().and_then(|d| d.2.clone()),
-                selection_id: document.map(|d| d.1),
-            })
+                &record.metadata,
+            )
         })
         .await
         .map_err(|_| SessionError::Internal("application operation failed"))?

@@ -64,6 +64,12 @@ pub(crate) enum InternalMutation {
     UserTitle {
         title: Option<String>,
     },
+    /// Already resolved against the record it is applied to.
+    PlanPath(super::PlanReference),
+    AgentPatch {
+        patch: Box<super::agent_patch::AgentPatch>,
+        paths: super::agent_patch::ResolvedPaths,
+    },
 }
 #[derive(Debug, Serialize)]
 pub(crate) enum Disposition {
@@ -194,6 +200,20 @@ impl InternalMutation {
                 })
             }
             Self::UserTitle { title } => apply_user_title(meta, title.as_deref()),
+            Self::PlanPath(reference) => {
+                meta.plan_path = Some(reference.clone());
+                Ok(Decision {
+                    scope: Some(WriteScope::NONE),
+                    disposition: Disposition::Applied,
+                })
+            }
+            Self::AgentPatch { patch, paths } => {
+                patch.commit(meta, paths);
+                Ok(Decision {
+                    scope: Some(patch.scope()),
+                    disposition: Disposition::Applied,
+                })
+            }
         }
     }
 }

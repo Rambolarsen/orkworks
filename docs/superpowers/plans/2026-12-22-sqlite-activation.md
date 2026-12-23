@@ -219,6 +219,34 @@ Implementation notes:
   which `build_resumed_session_info` leaves empty today. Without it, new input
   would not retire the resumed summary.
 - Claude clear stays offline qualification only and has no production caller.
+- 3b resolves plan paths, worktrees and branch documents in the session's lane,
+  from the saved record. The store then gets a finished change
+  (`metadata/internal_mutations.rs`) and refuses it if the record's revision has
+  moved. No file or Git work runs on the store thread or under a guard. The routes
+  are in `session_application/sql_descriptive.rs`; the plan rules both stores use
+  are in `session_application/plan_paths.rs`.
+- A title, a chosen plan and a printed plan belong to the session, not to its
+  runtime. They are saved for an ended session too, and a resume meanwhile does
+  not discard them. A report, provider or agent patch needs its own live runtime.
+- These 3b differences from JSON are intended:
+  - Terminal output does not wait for a printed plan to be saved. Each runtime
+    saves its printed paths one at a time, in order, and tries again after a store
+    failure. At most 32 paths wait; a further one is ignored with a warning.
+  - The provider that answered is saved after its Peon attempt ends, unless newer
+    input arrived first.
+  - A title chosen while a conversation reset is being retried stays. The reset
+    still clears the old summary.
+  - Files and Git that stall for three seconds fail the write that needed them, so
+    the session's other reports still get through. Until the stalled read returns,
+    that session's other plan and patch writes fail at once.
+  - Branch documents are written after the session's lane is free again, in the
+    order their records were saved.
+  - A saved agent patch is acknowledged even if its session ends before it is
+    shown.
+- Peon's own findings (`InternalMutation::Peon`) have an SQL owner but no caller,
+  and no step named them. 3c must connect them, with the context-based title that
+  follows (`queue_contextual_title`). Until then a SQL workspace saves only the
+  provider that answered.
 
 ### 4. Route the remaining readers
 

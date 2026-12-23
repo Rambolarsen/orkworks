@@ -5,11 +5,17 @@
 //! the lane it reads live state, which by then shows every earlier write, and
 //! chooses its intent. It checks again when the store is ready to run, and
 //! publishes only to the runtime it was submitted for.
+//!
+//! A write that needs the saved record, files or Git reads them once it owns the
+//! lane, and is refused if the record changed since. A write that belongs to the
+//! session rather than to one runtime (a title, a chosen plan) works the same
+//! way for a session that has ended.
 use super::*;
 use crate::metadata::internal_mutations::Disposition;
 use crate::metadata::session_storage::SessionStorage;
+use crate::metadata::session_transactions::{MetadataRevision, RevisionedSession};
 use crate::runtime::session_runtime::RuntimeIdentity;
-use crate::session_store::InternalCompletion;
+use crate::session_store::{ExecutionGrant, ExecutionRequest, InternalCompletion};
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -21,6 +27,35 @@ static WAITING: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> =
     std::sync::LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(MAX_WAITING)));
 /// Longer than one store deadline, so one stalled write does not fail the next.
 const LANE_WAIT: Duration = Duration::from_secs(5);
+/// Shorter than `LANE_WAIT`, so files or Git that stall do not fail the next write.
+const RESOLVE_WAIT: Duration = Duration::from_secs(3);
+
+/// Sessions whose files or Git are being read. A read that ran out of time stays
+/// here until it returns, and until then the session's other such writes fail at
+/// once: they would only hold up the lane and another thread.
+static RESOLVING: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashSet<(usize, String)>>,
+> = std::sync::LazyLock::new(Default::default);
+/// Keeps the store alive, so its address stays unique.
+struct Resolving(Arc<SessionStore>, String);
+impl Resolving {
+    fn begin(store: &Arc<SessionStore>, id: &str) -> Option<Self> {
+        let key = Self::key(store, id);
+        let begun = RESOLVING.lock().unwrap().insert(key);
+        begun.then(|| Self(store.clone(), id.to_owned()))
+    }
+    fn key(store: &Arc<SessionStore>, id: &str) -> (usize, String) {
+        (Arc::as_ptr(store) as usize, id.to_owned())
+    }
+}
+impl Drop for Resolving {
+    fn drop(&mut self) {
+        RESOLVING
+            .lock()
+            .unwrap()
+            .remove(&Self::key(&self.0, &self.1));
+    }
+}
 
 /// The current session, under the projection, transition, label, workspace and
 /// session guards. No file or store work is allowed here.
@@ -35,8 +70,11 @@ type Publish<T> =
     Box<dyn FnOnce(&mut View<'_>, Option<&metadata::SessionMetadata>, &Disposition) -> T + Send>;
 type Afterwards = Box<dyn FnOnce(&Arc<AppState>, &metadata::MetadataStore, &Saved<'_>) + Send>;
 
+type Resolve<T> = Box<dyn FnOnce(&RevisionedSession) -> Result<InternalMutation, T> + Send>;
+
 pub(crate) struct Saved<'a> {
     pub(crate) record: &'a metadata::SessionMetadata,
+    pub(crate) revision: &'a MetadataRevision,
     pub(crate) disposition: &'a Disposition,
     pub(crate) published: bool,
 }
@@ -54,14 +92,78 @@ pub(crate) struct Write<T> {
     pub(crate) afterwards: Option<Afterwards>,
 }
 
+/// A live write whose intent depends on the saved record.
+pub(crate) struct Resolved<T> {
+    /// Runs without guards and may read files and Git, for at most
+    /// `RESOLVE_WAIT`. An error ends the write. It must change nothing itself,
+    /// because it may finish after its write has failed.
+    pub(crate) intent: Resolve<T>,
+    pub(crate) recheck: Recheck<T>,
+    pub(crate) publish: Publish<T>,
+    pub(crate) afterwards: Option<Afterwards>,
+}
+
 pub(crate) enum Step<T> {
     Done(T),
     Write(Write<T>),
+    Resolved(Resolved<T>),
+}
+
+/// The open workspace while a session write is shown, whether or not the session
+/// is live.
+pub(crate) struct SessionView<'a> {
+    pub(crate) state: &'a Arc<AppState>,
+    pub(crate) label_epochs: &'a mut std::collections::HashMap<String, u64>,
+    pub(crate) handle: Option<&'a mut crate::SessionHandle>,
+}
+
+pub(crate) enum SessionIntent<T> {
+    Ready(InternalMutation),
+    /// As in `Resolved`.
+    Resolve(Resolve<T>),
+}
+
+/// A write that belongs to the session, not to its current runtime.
+pub(crate) struct SessionWrite<T> {
+    pub(crate) intent: SessionIntent<T>,
+    pub(crate) publish:
+        Box<dyn FnOnce(&mut SessionView<'_>, Option<&metadata::SessionMetadata>) -> T + Send>,
+    pub(crate) afterwards: Option<Afterwards>,
+}
+
+enum Choice<T> {
+    Ready(
+        InternalMutation,
+        Option<Box<dyn FnOnce() -> Result<(), T> + Send>>,
+    ),
+    Resolve(Resolve<T>),
+}
+type Granted<T> = Result<Result<ExecutionGrant, StoreError>, T>;
+/// One write, with its guards bound to a runtime or to the session.
+struct Planned<T> {
+    choice: Choice<T>,
+    /// The creation time of the live session, if the write needs one.
+    created: Option<String>,
+    lease: Option<Arc<WorkspaceLease>>,
+    grant: Box<
+        dyn FnOnce(&SessionWrites, Instant, ExecutionRequest) -> Result<Granted<T>, WriteFailure>
+            + Send,
+    >,
+    show: Box<
+        dyn FnOnce(
+                &SessionWrites,
+                Option<&metadata::SessionMetadata>,
+                &Disposition,
+            ) -> Result<T, WriteFailure>
+            + Send,
+    >,
+    afterwards: Option<Afterwards>,
 }
 
 #[derive(Debug)]
 pub(crate) enum WriteFailure {
-    /// The workspace or runtime was replaced first. Nothing was saved.
+    /// The workspace, or the runtime of a live write, was replaced first.
+    /// Nothing was saved.
     Superseded,
     /// Saved, but the session it belongs to is no longer live.
     Detached,
@@ -103,10 +205,27 @@ enum Place {
     Queued(std::pin::Pin<Box<dyn Future<Output = LaneGuard> + Send>>),
 }
 
+/// A place in the order in which a session's branch documents are written. Taken
+/// in the lane, so documents follow the order of their records, and used after
+/// the lane is free, so files that stall hold up only other documents.
+pub(crate) struct DocumentTurn(Place);
+impl DocumentTurn {
+    /// Only for a blocking thread that holds no application guard.
+    pub(crate) fn run<R>(self, write: impl FnOnce() -> R) -> Result<R, StoreError> {
+        let _turn = match self.0 {
+            Place::Owned(turn) => turn,
+            Place::Queued(queued) => tokio::runtime::Handle::try_current()
+                .map_err(|_| StoreError::Unavailable)?
+                .block_on(async { tokio::time::timeout(LANE_WAIT, queued).await })
+                .map_err(|_| StoreError::Expired)?,
+        };
+        Ok(write())
+    }
+}
+
 struct Submission<T> {
     owner: Arc<SessionWrites>,
     id: String,
-    runtime: RuntimeIdentity,
     result: oneshot::Sender<Result<T, WriteFailure>>,
     detached: Arc<AtomicBool>,
 }
@@ -116,6 +235,13 @@ impl SessionWrites {
     pub(crate) fn for_workspace(state: &Arc<AppState>, ws: &WorkspaceState) -> Option<Arc<Self>> {
         let store = ws.metadata.sql_store()?.clone();
         Self::from_workspace(state.clone(), ws, store).ok()
+    }
+
+    /// Only while the caller owns the session's lane.
+    pub(crate) fn document_turn(&self, id: &str) -> Result<DocumentTurn, StoreError> {
+        // No session ID contains a colon.
+        let lane = self.store.session_lane(&format!("documents:{id}"))?;
+        Ok(DocumentTurn(take_place(lane)))
     }
 
     /// Whether an earlier write still owns or waits for this session's lane.
@@ -136,6 +262,187 @@ impl SessionWrites {
         id: &str,
         runtime: RuntimeIdentity,
         build: impl FnOnce(&mut View<'_>) -> Step<T> + Send + 'static,
+    ) -> Ticket<T> {
+        self.enqueue(id, move |owner, id, until| {
+            owner.plan_live(id, runtime, until, build)
+        })
+    }
+
+    pub(crate) fn submit_for_session<T: Send + 'static>(
+        self: &Arc<Self>,
+        id: &str,
+        write: SessionWrite<T>,
+    ) -> Ticket<T> {
+        self.enqueue(id, move |owner, id, _| {
+            owner.plan_for_session(id, write).map(Ok)
+        })
+    }
+
+    fn plan_live<T: Send + 'static>(
+        &self,
+        id: &str,
+        runtime: RuntimeIdentity,
+        until: Instant,
+        build: impl FnOnce(&mut View<'_>) -> Step<T>,
+    ) -> Result<Result<Planned<T>, T>, WriteFailure> {
+        let (step, created, lease) = self.live_view(id, &runtime, Some(until), |ws, view| {
+            (
+                build(view),
+                view.handle.info.created_at.clone(),
+                ws.lease.clone(),
+            )
+        })?;
+        let (choice, recheck, publish, afterwards) = match step {
+            Step::Done(value) => return Ok(Err(value)),
+            Step::Write(write) => (
+                Choice::Ready(write.intent, write.admitted),
+                write.recheck,
+                write.publish,
+                write.afterwards,
+            ),
+            Step::Resolved(write) => (
+                Choice::Resolve(write.intent),
+                write.recheck,
+                write.publish,
+                write.afterwards,
+            ),
+        };
+        let (checked, shown) = ((id.to_owned(), runtime.clone()), (id.to_owned(), runtime));
+        Ok(Ok(Planned {
+            choice,
+            created: Some(created),
+            lease,
+            grant: Box::new(move |owner, deadline, request| {
+                let (id, runtime) = checked;
+                owner.live_view(&id, &runtime, Some(deadline), |_, view| {
+                    recheck(view).map(|()| request.grant())
+                })
+            }),
+            show: Box::new(move |owner, record, disposition| {
+                let (id, runtime) = shown;
+                owner.live_view(&id, &runtime, None, |_, view| {
+                    publish(view, record, disposition)
+                })
+            }),
+            afterwards,
+        }))
+    }
+
+    fn plan_for_session<T: Send + 'static>(
+        &self,
+        id: &str,
+        write: SessionWrite<T>,
+    ) -> Result<Planned<T>, WriteFailure> {
+        let lease = self.with_workspace(|ws| ws.lease.clone())?;
+        let (id, publish) = (id.to_owned(), write.publish);
+        Ok(Planned {
+            choice: match write.intent {
+                SessionIntent::Ready(intent) => Choice::Ready(intent, None),
+                SessionIntent::Resolve(resolve) => Choice::Resolve(resolve),
+            },
+            created: None,
+            lease,
+            grant: Box::new(|owner, _, request| owner.with_workspace(|_| Ok(request.grant()))),
+            show: Box::new(move |owner, record, _| {
+                // Delayed label work holds these epochs before the workspace.
+                let mut label_epochs = owner.state.peon.label_epochs.write().unwrap();
+                owner.with_workspace(|_| {
+                    let mut sessions = owner.state.sessions.lock().unwrap();
+                    publish(
+                        &mut SessionView {
+                            state: &owner.state,
+                            label_epochs: &mut label_epochs,
+                            handle: sessions.get_mut(&id),
+                        },
+                        record,
+                    )
+                })
+            }),
+            afterwards: write.afterwards,
+        })
+    }
+
+    /// Runs only while the workspace these writes belong to is still open.
+    pub(crate) fn with_workspace<R>(
+        &self,
+        apply: impl FnOnce(&WorkspaceState) -> R,
+    ) -> Result<R, WriteFailure> {
+        let workspace = self.state.workspace.lock().unwrap();
+        let ws = workspace.as_ref().ok_or(WriteFailure::Superseded)?;
+        if !self.owns_workspace(ws) {
+            return Err(WriteFailure::Superseded);
+        }
+        Ok(apply(ws))
+    }
+
+    /// Whether this runtime is still its session's running one.
+    pub(crate) fn is_live(&self, id: &str, runtime: &RuntimeIdentity) -> bool {
+        self.with_workspace(|_| {
+            let sessions = self.state.sessions.lock().unwrap();
+            sessions.get(id).is_some_and(|handle| {
+                handle.runtime.identity() == *runtime && handle.info.lifecycle == "alive"
+            })
+        })
+        .unwrap_or(false)
+    }
+
+    /// Reopening the same workspace replaces its metadata object but keeps the
+    /// store, the lease and the live sessions.
+    fn owns_workspace(&self, ws: &WorkspaceState) -> bool {
+        let store = ws.metadata.sql_store();
+        store.is_some_and(|store| Arc::ptr_eq(store, &self.store)) && self.workspace.matches(ws)
+    }
+
+    /// The saved record, normalized as every rule sees it.
+    async fn read_record(&self, id: &str) -> Result<RevisionedSession, StoreError> {
+        let document = self.store.get(id.to_owned()).await?;
+        let mut record: RevisionedSession =
+            serde_json::from_value(document.ok_or(StoreError::Missing)?)?;
+        record.metadata = metadata::normalize_session_metadata(record.metadata);
+        Ok(record)
+    }
+
+    /// The event files of this workspace, which stay files in SQL.
+    pub(crate) fn events(&self) -> metadata::MetadataStore {
+        metadata::MetadataStore::with_storage(self.store.location().0, SessionStorage::ActivatedSql)
+    }
+
+    /// Only for a blocking thread that holds no application guard.
+    pub(crate) fn record(&self, id: &str) -> Result<RevisionedSession, StoreError> {
+        tokio::runtime::Handle::try_current()
+            .map_err(|_| StoreError::Unavailable)?
+            .block_on(self.read_record(id))
+    }
+
+    /// The managed worktree OrkWorks created for a session. Only for a blocking
+    /// thread that holds no application guard.
+    pub(crate) fn managed_worktree(
+        &self,
+        id: &str,
+        created: &str,
+    ) -> Result<Option<crate::session_archive::ManagedWorktreeRecord>, StoreError> {
+        let lookup = self
+            .store
+            .effective_organization(id.to_owned(), created.to_owned(), true);
+        let lookup = tokio::runtime::Handle::try_current()
+            .map_err(|_| StoreError::Unavailable)?
+            .block_on(lookup)?;
+        match lookup {
+            crate::session_store::EffectiveOrganizationLookup::Known(view) => {
+                Ok(view.managed_worktree_custody)
+            }
+            crate::session_store::EffectiveOrganizationLookup::SessionMissing => {
+                Err(StoreError::Missing)
+            }
+        }
+    }
+
+    fn enqueue<T: Send + 'static>(
+        self: &Arc<Self>,
+        id: &str,
+        plan: impl FnOnce(&SessionWrites, &str, Instant) -> Result<Result<Planned<T>, T>, WriteFailure>
+            + Send
+            + 'static,
     ) -> Ticket<T> {
         let (result, received) = oneshot::channel();
         let detached = Arc::new(AtomicBool::new(false));
@@ -163,13 +470,12 @@ impl SessionWrites {
         let submission = Submission {
             owner: self.clone(),
             id: id.to_owned(),
-            runtime,
             result,
             detached,
         };
         tasks.spawn(async move {
             let _slot = slot;
-            submission.run(place, build).await;
+            submission.run(place, plan).await;
         });
         ticket
     }
@@ -200,13 +506,7 @@ impl SessionWrites {
         let label_epoch = epochs.get(id).copied().unwrap_or(0);
         let workspace = self.state.workspace.lock().unwrap();
         let ws = workspace.as_ref().ok_or(WriteFailure::Superseded)?;
-        // Reopening the same workspace replaces its metadata object but keeps the
-        // store, the lease and the live sessions.
-        let same_store = ws
-            .metadata
-            .sql_store()
-            .is_some_and(|store| Arc::ptr_eq(store, &self.store));
-        if !same_store || !self.workspace.matches(ws) {
+        if !self.owns_workspace(ws) {
             return Err(WriteFailure::Superseded);
         }
         let mut sessions = self.state.sessions.lock().unwrap();
@@ -251,9 +551,11 @@ impl<T: Send + 'static> Submission<T> {
     async fn run(
         mut self,
         place: Place,
-        build: impl FnOnce(&mut View<'_>) -> Step<T> + Send + 'static,
+        plan: impl FnOnce(&SessionWrites, &str, Instant) -> Result<Result<Planned<T>, T>, WriteFailure>
+            + Send
+            + 'static,
     ) {
-        let outcome = self.execute(place, build).await;
+        let outcome = self.execute(place, plan).await;
         if let Err(error) = &outcome {
             match error {
                 WriteFailure::Superseded => {
@@ -279,7 +581,9 @@ impl<T: Send + 'static> Submission<T> {
     async fn execute(
         &mut self,
         place: Place,
-        build: impl FnOnce(&mut View<'_>) -> Step<T> + Send + 'static,
+        plan: impl FnOnce(&SessionWrites, &str, Instant) -> Result<Result<Planned<T>, T>, WriteFailure>
+            + Send
+            + 'static,
     ) -> Result<T, WriteFailure> {
         let until = Instant::now() + LANE_WAIT;
         let lane = match place {
@@ -291,34 +595,53 @@ impl<T: Send + 'static> Submission<T> {
                     lane.map_err(|_| StoreError::Expired)?,
             },
         };
-        let (owner, id, runtime) = (self.owner.clone(), self.id.clone(), self.runtime.clone());
-        let built = blocking(move || {
-            owner.live_view(&id, &runtime, Some(until), |ws, view| {
-                (
-                    build(view),
-                    view.handle.info.created_at.clone(),
-                    ws.lease.clone(),
-                )
-            })
-        })
-        .await?;
-        let (step, created, lease) = built?;
-        let write = match step {
-            Step::Done(value) => return Ok(value),
-            Step::Write(write) => write,
+        let (owner, id) = (self.owner.clone(), self.id.clone());
+        let planned = match blocking(move || plan(&owner, &id, until)).await?? {
+            Ok(planned) => planned,
+            Err(value) => return Ok(value),
         };
-        if let Some(admitted) = write.admitted {
-            if let Err(value) = blocking(admitted).await? {
-                return Ok(value);
+        let (intent, created, expected) = match planned.choice {
+            Choice::Ready(intent, admitted) => {
+                if let Some(admitted) = admitted {
+                    if let Err(value) = blocking(admitted).await? {
+                        return Ok(value);
+                    }
+                }
+                let created = match planned.created {
+                    Some(created) => created,
+                    None => self.owner.read_record(&self.id).await?.metadata.created_at,
+                };
+                (intent, Some(created), None)
             }
-        }
-        let prepared = self
-            .owner
-            .store
-            .prepare_internal(self.id.clone(), created, write.intent)?;
+            Choice::Resolve(resolve) => {
+                let record = self.owner.read_record(&self.id).await?;
+                let created = record.metadata.created_at.clone();
+                let expected = record.revision.clone();
+                let resolving = Resolving::begin(&self.owner.store, &self.id);
+                let resolving = resolving.ok_or(StoreError::Expired)?;
+                let resolved = blocking(move || {
+                    let _resolving = resolving;
+                    resolve(&record)
+                });
+                let resolved = tokio::time::timeout(RESOLVE_WAIT, resolved)
+                    .await
+                    .map_err(|_| StoreError::Expired)?;
+                match resolved? {
+                    Ok(intent) => (intent, planned.created.or(Some(created)), Some(expected)),
+                    Err(value) => return Ok(value),
+                }
+            }
+        };
+        let prepared = self.owner.store.prepare_internal_owned(
+            self.id.clone(),
+            created.ok_or(StoreError::Unavailable)?,
+            expected,
+            None,
+            intent,
+        )?;
         let deadline = prepared.deadline();
         let _cancellation = prepared.cancellation();
-        let (ticket, ready) = prepared.enqueue(RuntimeWriteResources::new(lane, lease))?;
+        let (ticket, ready) = prepared.enqueue(RuntimeWriteResources::new(lane, planned.lease))?;
         let mut finished = Box::pin(ticket.finish());
         let mut delivered = None;
         let request = tokio::select! {
@@ -332,13 +655,8 @@ impl<T: Send + 'static> Submission<T> {
             if self.is_abandoned() {
                 return Err(StoreError::Cancelled.into());
             }
-            let (owner, id, runtime) = (self.owner.clone(), self.id.clone(), self.runtime.clone());
-            let recheck = write.recheck;
-            let mut granting = Box::pin(blocking(move || {
-                owner.live_view(&id, &runtime, Some(deadline), |_, view| {
-                    recheck(view).map(|()| request.grant())
-                })
-            }));
+            let (owner, grant) = (self.owner.clone(), planned.grant);
+            let mut granting = Box::pin(blocking(move || grant(&owner, deadline, request)));
             // The store may expire the write while the check waits for a guard.
             // Its answer is final, so take whichever comes first.
             tokio::select! {
@@ -356,7 +674,7 @@ impl<T: Send + 'static> Submission<T> {
             Some(completion) => completion?,
             None => finished.await?,
         });
-        self.publish(completion, write.publish, write.afterwards)
+        self.publish(completion, planned.show, planned.afterwards)
             .await
     }
 
@@ -364,40 +682,41 @@ impl<T: Send + 'static> Submission<T> {
     async fn publish(
         &self,
         completion: Arc<InternalCompletion>,
-        publish: Publish<T>,
+        show: impl FnOnce(
+                &SessionWrites,
+                Option<&metadata::SessionMetadata>,
+                &Disposition,
+            ) -> Result<T, WriteFailure>
+            + Send
+            + 'static,
         afterwards: Option<Afterwards>,
     ) -> Result<T, WriteFailure> {
         let record = completion
             .outcome
             .document
             .clone()
-            .map(serde_json::from_value::<metadata::SessionMetadata>)
+            .map(serde_json::from_value::<RevisionedSession>)
             .transpose()
             .map_err(|error| {
                 tracing::warn!(session_id = %self.id, %error, "saved session cannot be shown");
                 WriteFailure::Detached
-            })?
-            .map(Arc::new);
-        let (owner, id, runtime) = (self.owner.clone(), self.id.clone(), self.runtime.clone());
+            })?;
+        let owner = self.owner.clone();
         blocking(move || {
             let disposition = &completion.outcome.decision.disposition;
-            let published = owner.live_view(&id, &runtime, None, |_, view| {
-                publish(view, record.as_deref(), disposition)
-            });
-            if let Some(record) = record.as_deref() {
+            let shown = record.as_ref().map(|record| &record.metadata);
+            let published = show(&owner, shown, disposition);
+            if let Some(record) = &record {
                 if published.is_ok() {
                     owner.state.updates.sessions_changed();
                 }
                 if let Some(afterwards) = afterwards {
-                    let files = metadata::MetadataStore::with_storage(
-                        owner.store.location().0,
-                        SessionStorage::ActivatedSql,
-                    );
                     afterwards(
                         &owner.state,
-                        &files,
+                        &owner.events(),
                         &Saved {
-                            record,
+                            record: &record.metadata,
+                            revision: &record.revision,
                             disposition,
                             published: published.is_ok(),
                         },
@@ -412,9 +731,4 @@ impl<T: Send + 'static> Submission<T> {
         })
         .await?
     }
-}
-
-#[cfg(test)]
-pub(crate) fn waiting_slots() -> &'static Arc<tokio::sync::Semaphore> {
-    &WAITING
 }

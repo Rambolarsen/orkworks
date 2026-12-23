@@ -61,9 +61,9 @@ use std::{path::Path, time::Duration};
 pub(crate) use worker::testing as test_worker;
 #[allow(unused_imports)] // Format selection is intentionally not enabled here.
 pub(crate) use worker::{
-    ExecutionRequest, InternalCompletion, InternalMutationTicket, LiveResponseBytes,
-    OrganizationChange, OrganizationCompletion, PreparedInternalMutation, PreparedOrganization,
-    RuntimeWriteResources, SessionStore,
+    ExecutionGrant, ExecutionRequest, InternalCompletion, InternalMutationTicket,
+    LiveResponseBytes, OrganizationChange, OrganizationCompletion, PreparedInternalMutation,
+    PreparedOrganization, RuntimeWriteResources, SessionStore,
 };
 
 #[derive(Debug)]
@@ -83,6 +83,16 @@ pub(crate) enum StoreError {
     Unavailable,
     Io(std::io::Error),
     Sql(rusqlite::Error),
+}
+impl StoreError {
+    /// Whether the same write may succeed later.
+    pub(crate) fn is_temporary(&self) -> bool {
+        use StoreError::*;
+        matches!(
+            self,
+            Conflict | Busy | DiskFull | QueueFull | Expired | Cancelled | Unavailable | Io(_)
+        )
+    }
 }
 impl std::fmt::Display for StoreError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -288,6 +298,8 @@ impl Database {
         let _budget = queries::ReadBudget::new(&self.conn);
         read_document(&self.conn, id, false)
     }
+    // Production patches are resolved first and arrive as an internal mutation.
+    #[cfg(test)]
     fn patch(&mut self, id: &str, envelope: serde_json::Value) -> Result<serde_json::Value> {
         let patch: crate::metadata::agent_patch::AgentPatchEnvelope =
             serde_json::from_value(envelope)?;
@@ -304,7 +316,7 @@ impl Database {
         let old = serde_json::to_value(&record)?;
         patch
             .patch
-            .apply_checked(&mut record.metadata)
+            .apply(&mut record.metadata, None)
             .map_err(|e| match e {
                 crate::metadata::agent_patch::AgentPatchError::Conflict => StoreError::Conflict,
                 crate::metadata::agent_patch::AgentPatchError::Unauthorized => {

@@ -145,6 +145,8 @@ pub(crate) enum AttentionMutation {
     },
     ResetTopic {
         summary: Option<SeenSummary>,
+        /// The title was chosen after the reset, so it stays.
+        keep_label: bool,
     },
     IdleTimeout,
     Override(OverrideChange),
@@ -227,9 +229,12 @@ impl AttentionMutation {
                 meta.last_user_input = Some(line.clone());
                 topic(seeded_label, summary_cleared)
             }
-            Self::ResetTopic { summary } => {
+            Self::ResetTopic {
+                summary,
+                keep_label,
+            } => {
                 let summary_cleared = summary.as_ref().is_some_and(|seen| seen.clear(meta));
-                if meta.label_source != LabelSource::User {
+                if !keep_label && meta.label_source != LabelSource::User {
                     let placeholder = crate::session_types::placeholder_label(&meta.id);
                     set_label(meta, placeholder, LabelSource::Placeholder);
                 }
