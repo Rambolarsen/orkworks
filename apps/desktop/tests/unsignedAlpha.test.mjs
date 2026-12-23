@@ -21,7 +21,11 @@ import {
   verifyUnsignedAlphaArtifact,
 } from "../scripts/unsignedAlpha.mjs";
 import { createReleaseArtifactExpectation } from "../scripts/verifyReleaseArtifact.mjs";
-import { createWindowsInstallerExpectation, verifyInstalledWindowsApp } from "../scripts/windowsInstallerSmokeTest.mjs";
+import {
+  createWindowsInstallerExpectation,
+  readAuthenticodeSignature,
+  verifyInstalledWindowsApp,
+} from "../scripts/windowsInstallerSmokeTest.mjs";
 
 const desktopRoot = resolve(import.meta.dirname, "..");
 const repoRoot = resolve(desktopRoot, "..", "..");
@@ -154,6 +158,23 @@ test("Windows smoke verification requires every alpha file to be unsigned", () =
   assert.throws(() => createWindowsInstallerExpectation({
     version: "0.3.0", releaseDir: "r", installDir: "i", productName: "OrkWorks", unsignedAlpha: true,
   }), /approved only for/);
+});
+
+test("signature checks do not inherit PowerShell 7 modules", (t) => {
+  const previous = process.env.PSModulePath;
+  process.env.PSModulePath = "powershell-7-modules";
+  t.after(() => {
+    if (previous === undefined) delete process.env.PSModulePath;
+    else process.env.PSModulePath = previous;
+  });
+  let childEnv;
+  const result = readAuthenticodeSignature("app.exe", (_command, _args, options) => {
+    childEnv = options.env;
+    return '{"status":"NotSigned","publisher":""}';
+  });
+  assert.equal(result.status, "NotSigned");
+  assert.equal(childEnv.ORKWORKS_SIGNATURE_PATH, "app.exe");
+  assert.equal(Object.keys(childEnv).some((name) => name.toLowerCase() === "psmodulepath"), false);
 });
 
 test("the draft contains exactly two installers and matching checksums", (t) => {

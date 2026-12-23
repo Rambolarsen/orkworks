@@ -77,6 +77,11 @@ export function readAuthenticodeSignature(path, execFileSync = defaultExecFileSy
     "$publisher = if ($signature.SignerCertificate) { $signature.SignerCertificate.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false) } else { '' }",
     "[pscustomobject]@{ status = [string]$signature.Status; publisher = [string]$publisher } | ConvertTo-Json -Compress",
   ].join("; ");
+  // Windows PowerShell may fail to load its security module with the module path
+  // that PowerShell 7, the default runner shell, passes down.
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => name.toLowerCase() !== "psmodulepath"),
+  );
   let output;
   try {
     output = execFileSync("powershell.exe", [
@@ -86,7 +91,7 @@ export function readAuthenticodeSignature(path, execFileSync = defaultExecFileSy
       script,
     ], {
       encoding: "utf8",
-      env: { ...process.env, ORKWORKS_SIGNATURE_PATH: path },
+      env: { ...env, ORKWORKS_SIGNATURE_PATH: path },
       stdio: ["ignore", "pipe", "inherit"],
       shell: false,
       windowsHide: true,
