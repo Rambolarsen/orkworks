@@ -15,18 +15,41 @@ for the current phase; the root guide governs preparation size and approval reus
 ## Issue prioritization and scope
 
 All implementation work is tracked in the
-[GitHub issue board](https://github.com/Rambolarsen/orkworks/issues). The current
-user-directed priority is the agent hierarchy, orchestrator preparation and
-configuration-learning initiative: [#738](https://github.com/Rambolarsen/orkworks/issues/738),
-#740–#746 and their tracked prerequisites, including #610 scope alignment.
-Directly related bugs and stabilization are part of this focus. Pick related
-bugs/stabilization and ready prerequisites before dependent feature work, then
-break ties by user impact. A related issue identifies the affected contract or
-component and links to this initiative; a broad Taskmaster label alone is not
-sufficient. This priority does not authorize blocked runtime work: spec review,
-capability evidence, dependencies and implementation approval remain binding.
+[GitHub issue board](https://github.com/Rambolarsen/orkworks/issues). The owner
+set this priority order on 2026-12-23:
 
-When no work in that focus is actionable, prioritize GitHub Copilot harness
+1. **Release.** Publish a current build that people outside the project can
+   install and try: [#510](https://github.com/Rambolarsen/orkworks/issues/510),
+   [#3357](https://github.com/Rambolarsen/orkworks/issues/3357) and
+   [#511](https://github.com/Rambolarsen/orkworks/issues/511), plus the
+   privacy notice in [#2177](https://github.com/Rambolarsen/orkworks/issues/2177).
+2. **Session performance.** Finish the SQLite cutover and paged history so that
+   archived sessions no longer slow the session list or terminal input:
+   [#1240](https://github.com/Rambolarsen/orkworks/issues/1240) and its
+   delivery tasks, [#3401](https://github.com/Rambolarsen/orkworks/issues/3401)
+   and [#1222](https://github.com/Rambolarsen/orkworks/issues/1222).
+3. **Cross-tool handover.** Demonstrate a Codex-to-Claude takeover on a real
+   task and transfer worktree ownership safely:
+   [#3876](https://github.com/Rambolarsen/orkworks/issues/3876) and its work plan.
+4. **Status bugs.** Fix wrong or missing session information, starting with
+   [#3165](https://github.com/Rambolarsen/orkworks/issues/3165) (Copilot stays
+   Working while idle) and
+   [#2989](https://github.com/Rambolarsen/orkworks/issues/2989) (Windows
+   Changes times out).
+5. **Agent hierarchy and orchestration.** Continue
+   [#738](https://github.com/Rambolarsen/orkworks/issues/738), #740–#746 and
+   their tracked prerequisites, including #610 scope alignment.
+
+Pick the first item with actionable work. When an item waits only on the owner,
+such as signing credentials, report what is missing and move to the next item.
+Bugs and prerequisites that block an item rank with it; do them before dependent
+feature work, then break ties by user impact. A related issue names the affected
+contract or component and links to the item; a broad Taskmaster label alone is
+not sufficient. This order governs which work to pick next. It does not cancel
+claimed work or authorize blocked work: spec review, capability evidence,
+dependencies and implementation approval remain binding.
+
+When no work in that order is actionable, prioritize GitHub Copilot harness
 work, including resume, model selection, capacity signals, native voice,
 session-ID capture and attention/integration coverage. Once none is actionable,
 prioritize stabilization: user-visible bugs, regressions, failing tests, and
