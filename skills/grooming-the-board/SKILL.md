@@ -30,6 +30,8 @@ Run each; skip none silently.
 
 ## Output
 
+Use the [writing standard](../../docs/agents/development-workflow.md#writing-standard) for issue edits and board summaries.
+
 End with a summary: actions taken (closed/commented/filed/fixed, with links), disagreements found but left for the owner (with reasons), and checks that came back clean. A clean check is a result — report it.
 
 ## Red flags — stop and reconsider

@@ -10,6 +10,8 @@ human to give a fresh agent; it is not task completion, a launch, or authority.
 
 ## Produce the note
 
+Follow the [writing standard](../../docs/agents/development-workflow.md#writing-standard). Distinguish verified results from open questions.
+
 1. Choose a coherent checkpoint (plan ready, implementation slice tested, PR
    opened, or a documented blocker). If edits or commands remain in flight,
    say so; do not stop, clean, commit, or push merely to create a checkpoint.

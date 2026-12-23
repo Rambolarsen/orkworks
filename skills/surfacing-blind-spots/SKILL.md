@@ -80,6 +80,8 @@ Every candidate finding passes this gate before becoming an issue. Findings that
 
 ## Phase 4 — File the issues
 
+Use the [writing standard](../../docs/agents/development-workflow.md#writing-standard) to separate observed gaps from possible risks.
+
 Use the standard format:
 
 ```markdown
