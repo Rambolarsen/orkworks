@@ -964,15 +964,30 @@ fn peon_capture_access_child() {
         })
         .await
         .unwrap();
-        let reserve = main(sid, json!({"action":"reserve"})).await.unwrap();
+        // The in-flight attempt briefly locks the sessions map on every currency
+        // poll. Capture access refuses with 409 instead of waiting for that lock
+        // and leaves the slot untouched, so retry like a real caller. A lasting
+        // conflict still reaches the caller's status assertion.
+        let main = &main;
+        let main_when_free = |body: Value| async move {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+            loop {
+                let response = main(sid, body.clone()).await.unwrap();
+                if response.status() != StatusCode::CONFLICT
+                    || tokio::time::Instant::now() >= deadline
+                {
+                    return response;
+                }
+                tokio::time::sleep(Duration::from_millis(3)).await;
+            }
+        };
+        let reserve = main_when_free(json!({"action":"reserve"})).await;
         assert_eq!(reserve.status(), StatusCode::OK);
         let body: Value =
             serde_json::from_slice(&to_bytes(reserve.into_body(), 2048).await.unwrap()).unwrap();
         let id = body["captureId"].as_str().unwrap().to_owned();
         assert_eq!(body["state"], "reserved");
-        let arm = main(sid, json!({"action":"arm","captureId":id}))
-            .await
-            .unwrap();
+        let arm = main_when_free(json!({"action":"arm","captureId":id})).await;
         assert_eq!(arm.status(), StatusCode::OK);
         let body: Value =
             serde_json::from_slice(&to_bytes(arm.into_body(), 2048).await.unwrap()).unwrap();
