@@ -870,6 +870,79 @@ enum StartupFault {
     TerminalWriter,
 }
 
+/// A plan the tool printed, resolved where the tool worked then.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PrintedPlan {
+    pub(crate) document: crate::metadata::PlanReference,
+    /// Its branch then. Another branch must not list it.
+    pub(crate) branch: Option<crate::branch_documents::Identity>,
+    /// Where the session was. The plan is dropped if that has changed.
+    pub(crate) cwd: String,
+    pub(crate) binding: Option<crate::session_location::WorktreeBinding>,
+}
+
+/// What has happened to the session's plan so far. A plan printed earlier must
+/// not undo it: saved at once, it would have come first.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct PlanMarks {
+    /// The plan was set or cleared.
+    pub(crate) decided: u64,
+    /// The agent named a plan itself.
+    pub(crate) reported: u64,
+}
+
+/// Printed plans waiting to be saved, in the order they first appeared: the
+/// first one becomes the session's plan.
+#[derive(Debug, Default)]
+pub(crate) struct PrintedPlans {
+    /// Each with the marks at its latest print.
+    waiting: std::collections::VecDeque<(PrintedPlan, PlanMarks)>,
+    pub(crate) marks: PlanMarks,
+    /// Whether a task is saving them.
+    pub(crate) saving: bool,
+}
+
+impl PrintedPlans {
+    const MAX: usize = 32;
+
+    /// A redraw prints the same plan again and again. It keeps its place.
+    pub(crate) fn printed(&mut self, plan: PrintedPlan) {
+        let mut waiting = self.waiting.iter_mut();
+        if let Some((_, marks)) = waiting.find(|(waiting, _)| *waiting == plan) {
+            *marks = self.marks;
+            return;
+        }
+        if self.waiting.len() >= Self::MAX {
+            tracing::warn!("too many printed plan paths are waiting; ignored the latest");
+            return;
+        }
+        self.waiting.push_back((plan, self.marks));
+    }
+
+    pub(crate) fn stop(&mut self) {
+        self.waiting.clear();
+        self.saving = false;
+    }
+
+    /// The next plan to save. Ends the saving when there is none.
+    pub(crate) fn next(&mut self) -> Option<(PrintedPlan, PlanMarks)> {
+        let next = self.waiting.pop_front();
+        self.saving = next.is_some();
+        next
+    }
+
+    /// Puts back a plan that could not be saved, ahead of later ones.
+    pub(crate) fn failed(&mut self, plan: (PrintedPlan, PlanMarks)) {
+        let again = self
+            .waiting
+            .iter()
+            .position(|(waiting, _)| *waiting == plan.0);
+        // A later print of the same plan has the newer marks.
+        let again = again.and_then(|place| self.waiting.remove(place));
+        self.waiting.push_front(again.unwrap_or(plan));
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct SessionRuntime {
     waiter_state: Option<Arc<std::sync::atomic::AtomicU8>>,
@@ -929,6 +1002,13 @@ pub(crate) struct SessionRuntime {
     pub(crate) summary_kept_by_input: Option<u64>,
     /// Completed lines whose topic was sent to SQL.
     pub(crate) topic_lines: u64,
+    /// Conversation resets submitted to a SQL workspace.
+    pub(crate) topic_resets: u64,
+    /// The label epoch of the latest title saved in a SQL workspace.
+    pub(crate) titled_epoch: u64,
+    /// Plan paths the tool printed that a SQL workspace has not saved yet.
+    /// The task that saves them keeps them after this runtime is gone.
+    pub(crate) printed_plans: Arc<Mutex<PrintedPlans>>,
     /// When the latest input answered in its SQL lane was accepted.
     pub(crate) answered_in_lane_at: Option<DateTime<Utc>>,
     pub(crate) accepted_input_at: Option<DateTime<Utc>>,
@@ -1172,6 +1252,9 @@ impl SessionRuntime {
                 input_generation: 0,
                 summary_kept_by_input: None,
                 topic_lines: 0,
+                topic_resets: 0,
+                titled_epoch: 0,
+                printed_plans: Arc::default(),
                 answered_in_lane_at: None,
                 accepted_input_at: None,
                 committed_input_at: None,

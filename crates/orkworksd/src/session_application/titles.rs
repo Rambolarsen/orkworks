@@ -1,6 +1,12 @@
 //! User-owned title operations. Label epochs fence delayed automatic work.
+use super::sql_writes::live_write::{SessionIntent, SessionWrite, WriteFailure};
+use super::sql_writes::SessionWrites;
 use super::{SessionApplication, SessionError, SessionTransactionError, WriteScope};
-use crate::{metadata::LabelSource, peon};
+use crate::metadata::internal_mutations::InternalMutation;
+use crate::metadata::{LabelSource, SessionMetadata};
+use crate::session_store::StoreError;
+use crate::{peon, AppState, SessionHandle};
+use std::sync::Arc;
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -16,7 +22,136 @@ pub(crate) struct SessionTitle {
     pub(crate) automatic: bool,
 }
 
+impl SessionTitle {
+    fn of(meta: &SessionMetadata) -> Self {
+        Self {
+            title: meta.label.clone(),
+            automatic: meta.label_source != LabelSource::User,
+        }
+    }
+}
+
+/// Ends label work that started before this title.
+fn retire_label_work(
+    state: &AppState,
+    id: &str,
+    epochs: &mut std::collections::HashMap<String, u64>,
+) -> u64 {
+    let epoch = epochs.entry(id.to_owned()).or_default();
+    *epoch = epoch.saturating_add(1);
+    state.peon.label_hint.write().unwrap().remove(id);
+    state.peon.label_pending.write().unwrap().remove(id);
+    *epoch
+}
+
+/// Lets Peon improve an automatic title.
+fn hint_at_title(state: &AppState, id: &str, title: &SessionTitle, epoch: u64) {
+    if !title.automatic || !peon::is_descriptive_input(&title.title) {
+        return;
+    }
+    state.peon.label_hint.write().unwrap().insert(
+        id.to_owned(),
+        crate::LabelHint {
+            text: title.title.clone(),
+            epoch,
+            from_initial_prompt: false,
+            context: Vec::new(),
+        },
+    );
+    let mut pending = state.peon.label_pending.write().unwrap();
+    pending.insert(id.to_owned());
+}
+
+/// Retires label work that started before this title, then shows it.
+fn show_title(
+    state: &AppState,
+    id: &str,
+    title: &SessionTitle,
+    epochs: &mut std::collections::HashMap<String, u64>,
+    handle: Option<&mut SessionHandle>,
+) {
+    let epoch = retire_label_work(state, id, epochs);
+    if let Some(handle) = handle {
+        handle.info.label.clone_from(&title.title);
+        hint_at_title(state, id, title, epoch);
+    }
+}
+
 impl SessionApplication {
+    /// A title belongs to the session, so an ended one can have it too.
+    fn session_title_sql(
+        &self,
+        writes: Arc<SessionWrites>,
+        id: &str,
+        expected_workspace: &str,
+        changing: bool,
+        title: Option<String>,
+    ) -> Result<SessionTitle, SessionError> {
+        let path = writes.with_workspace(|ws| ws.path.clone())?;
+        let path = path.canonicalize().map_err(|_| SessionError::Conflict)?;
+        if path.to_string_lossy() != expected_workspace {
+            return Err(SessionError::Conflict);
+        }
+        if !changing {
+            let record = writes.record(id).map_err(WriteFailure::from)?;
+            return Ok(SessionTitle::of(&record.metadata));
+        }
+        crate::codex_session_store::invalidate_label_refresh_generation(id);
+        let session = id.to_owned();
+        // Older label work ends now, so a line typed while this is saved counts as
+        // newer. The guard keeps epochs in the order of the lane.
+        let mut epochs = self.state.peon.label_epochs.write().unwrap();
+        let hint = self.state.peon.label_hint.read().unwrap().get(id).cloned();
+        let pending = self.state.peon.label_pending.read().unwrap().contains(id);
+        let epoch = retire_label_work(&self.state, id, &mut epochs);
+        let ticket = writes.submit_for_session(
+            id,
+            SessionWrite {
+                intent: SessionIntent::Ready(InternalMutation::UserTitle { title }),
+                publish: Box::new(move |view, stored| {
+                    let title = SessionTitle::of(stored?);
+                    if let Some(handle) = view.handle.as_deref_mut() {
+                        handle.info.label.clone_from(&title.title);
+                        handle.runtime.titled_epoch = epoch;
+                        // Not after a newer title or a conversation reset.
+                        if view.label_epoch == epoch {
+                            hint_at_title(view.state, &session, &title, epoch);
+                        }
+                    }
+                    Some(title)
+                }),
+                afterwards: None,
+            },
+        );
+        drop(epochs);
+        let outcome = ticket.wait();
+        if matches!(outcome, Err(WriteFailure::Store(ref error)) if !matches!(error, StoreError::Missing))
+        {
+            // No title was saved, so the naming it interrupted goes on.
+            let epochs = self.state.peon.label_epochs.read().unwrap();
+            let mut hints = self.state.peon.label_hint.write().unwrap();
+            if epochs.get(id) == Some(&epoch) && !hints.contains_key(id) {
+                if let Some(hint) = hint {
+                    hints.insert(id.to_owned(), crate::LabelHint { epoch, ..hint });
+                }
+                if pending {
+                    let mut pending = self.state.peon.label_pending.write().unwrap();
+                    pending.insert(id.to_owned());
+                }
+            }
+        }
+        match outcome {
+            Ok(title) => title.ok_or(SessionError::Internal("Could not save session title.")),
+            Err(WriteFailure::Store(StoreError::Missing)) => {
+                self.state.peon.label_epochs.write().unwrap().remove(id);
+                Err(SessionError::NotFound)
+            }
+            // The workspace was closed, before or after the title was saved.
+            Err(WriteFailure::Superseded | WriteFailure::Detached) => Err(SessionError::Conflict),
+            Err(_) => Err(SessionError::Internal("Could not save session title.")),
+        }
+    }
+
     pub(crate) fn session_title(
         &self,
         id: &str,
@@ -50,6 +185,9 @@ impl SessionApplication {
             }
         };
         let changing = !matches!(action, TitleAction::Read);
+        if let Some(writes) = self.sql_writes() {
+            return self.session_title_sql(writes, id, expected_workspace, changing, title);
+        }
         // Match the native gate -> epoch -> workspace -> sessions lock ordering.
         if changing {
             crate::codex_session_store::invalidate_label_refresh_generation(id);
@@ -68,20 +206,14 @@ impl SessionApplication {
         }
         if !changing {
             let meta = ws.metadata.read_session(id).ok_or(SessionError::NotFound)?;
-            return Ok(SessionTitle {
-                title: meta.label,
-                automatic: meta.label_source != LabelSource::User,
-            });
+            return Ok(SessionTitle::of(&meta));
         }
         let mut selected = None;
         let saved = ws
             .metadata
             .mutate_session_optional(id, WriteScope::NONE, |meta| {
                 crate::metadata::internal_mutations::apply_user_title(meta, title.as_deref())?;
-                selected = Some(SessionTitle {
-                    title: meta.label.clone(),
-                    automatic: meta.label_source != LabelSource::User,
-                });
+                selected = Some(SessionTitle::of(meta));
                 Ok(true)
             })
             .map_err(|error| match error {
@@ -96,30 +228,13 @@ impl SessionApplication {
             return Err(SessionError::NotFound);
         }
         let selected = selected.ok_or(SessionError::Internal("Could not save session title."))?;
-        let epoch = epochs.entry(id.to_owned()).or_default();
-        *epoch = epoch.saturating_add(1);
-        self.state.peon.label_hint.write().unwrap().remove(id);
-        self.state.peon.label_pending.write().unwrap().remove(id);
-        if let Some(handle) = self.state.sessions.lock().unwrap().get_mut(id) {
-            handle.info.label = selected.title.clone();
-            if selected.automatic && peon::is_descriptive_input(&selected.title) {
-                self.state.peon.label_hint.write().unwrap().insert(
-                    id.to_owned(),
-                    crate::LabelHint {
-                        text: selected.title.clone(),
-                        epoch: *epoch,
-                        from_initial_prompt: false,
-                        context: Vec::new(),
-                    },
-                );
-                self.state
-                    .peon
-                    .label_pending
-                    .write()
-                    .unwrap()
-                    .insert(id.to_owned());
-            }
-        }
+        show_title(
+            &self.state,
+            id,
+            &selected,
+            &mut epochs,
+            self.state.sessions.lock().unwrap().get_mut(id),
+        );
         self.state.updates.sessions_changed();
         Ok(selected)
     }

@@ -19,8 +19,8 @@ use crate::runtime::prompt_authority::registry;
 use crate::runtime::session_runtime::{RuntimeGeneration, RuntimeIdentity};
 use crate::session_store::StoreError;
 
-const RETRY_FIRST: std::time::Duration = std::time::Duration::from_millis(250);
-const RETRY_LAST: std::time::Duration = std::time::Duration::from_secs(5);
+pub(super) const RETRY_FIRST: std::time::Duration = std::time::Duration::from_millis(250);
+pub(super) const RETRY_LAST: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// One delivered line, classified by the terminal path.
 pub(crate) struct InputTopic {
@@ -34,7 +34,7 @@ pub(crate) struct InputTopic {
 impl From<WriteFailure> for SessionError {
     fn from(failure: WriteFailure) -> Self {
         match failure {
-            WriteFailure::Superseded => Self::Conflict,
+            WriteFailure::Superseded | WriteFailure::Store(StoreError::Conflict) => Self::Conflict,
             WriteFailure::Store(StoreError::Missing) => Self::NotFound,
             // Not a conflict: the record may have changed.
             WriteFailure::Detached | WriteFailure::Store(_) => {
@@ -111,7 +111,7 @@ impl SessionApplication {
         ))
     }
 
-    fn live_runtime(&self, id: &str) -> Option<RuntimeIdentity> {
+    pub(super) fn live_runtime(&self, id: &str) -> Option<RuntimeIdentity> {
         Some(self.live_position(id)?.0)
     }
 
@@ -184,18 +184,20 @@ impl SessionApplication {
         epoch: u64,
     ) {
         let position = {
-            let sessions = self.state.sessions.lock().unwrap();
-            sessions.get(id).map(|handle| {
-                let runtime = &handle.runtime;
+            let mut sessions = self.state.sessions.lock().unwrap();
+            sessions.get_mut(id).map(|handle| {
+                let runtime = &mut handle.runtime;
+                runtime.topic_resets += 1;
                 (
                     runtime.identity(),
                     runtime.input_generation,
+                    runtime.topic_resets,
                     runtime.topic_lines,
                     handle.info.label.clone(),
                 )
             })
         };
-        let Some((runtime, input, lines, label)) = position else {
+        let Some((runtime, input, resets, lines, label)) = position else {
             return;
         };
         let id = id.to_owned();
@@ -206,7 +208,7 @@ impl SessionApplication {
                 let replaced = move |view: &View<'_>| {
                     let renamed =
                         view.handle.runtime.topic_lines != lines && view.handle.info.label != label;
-                    again && (view.label_epoch != epoch || renamed)
+                    again && (view.handle.runtime.topic_resets != resets || renamed)
                 };
                 if replaced(view) {
                     return Step::Done(());
@@ -214,6 +216,8 @@ impl SessionApplication {
                 Step::Write(Write {
                     intent: attention(AttentionMutation::ResetTopic {
                         summary: summary.filter(|_| input_clears_summary(view.handle, input)),
+                        // A title asked for since then, and saved, stays.
+                        keep_label: again && view.handle.runtime.titled_epoch > epoch,
                     }),
                     admitted: None,
                     recheck: Box::new(move |view| (!replaced(view)).then_some(()).ok_or(())),
@@ -802,4 +806,4 @@ fn publish_prompt_clear(view: &mut View<'_>, stored: Option<&metadata::SessionMe
 
 #[cfg(test)]
 #[path = "sql_attention_tests.rs"]
-mod tests;
+pub(super) mod tests;

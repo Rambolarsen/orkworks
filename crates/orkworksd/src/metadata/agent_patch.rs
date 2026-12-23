@@ -9,7 +9,7 @@ use super::{
 };
 use crate::plan_handoff::resolve_printed_plan_path;
 use crate::workspace_runtime::iso_now;
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::io;
 use std::path::Path;
 
@@ -74,7 +74,7 @@ impl TryFrom<RawEnvelope> for AgentPatchEnvelope {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct AgentPatch {
     #[serde(skip)]
@@ -85,7 +85,7 @@ pub(crate) struct AgentPatch {
     agent_metadata: Option<AgentMetadata>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AttentionState {
     #[serde(deserialize_with = "nullable")]
@@ -110,7 +110,7 @@ fn present_object<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     T::deserialize(deserializer).map(Some)
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize)]
 enum FieldUpdate<T> {
     #[default]
     Omitted,
@@ -127,7 +127,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for FieldUpdate<T> {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AgentMetadata {
     #[serde(default, deserialize_with = "present_object")]
@@ -142,7 +142,7 @@ struct AgentMetadata {
     worktree_path: FieldUpdate<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct WorkFields {
     task: String,
@@ -215,6 +215,14 @@ impl AttentionState {
 
 fn valid_text(value: &str) -> bool {
     !value.trim().is_empty() && !value.chars().any(char::is_control)
+}
+
+/// Where a patch's paths lead for one saved record. Finding this out reads files
+/// and Git, so it happens before the record is changed.
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct ResolvedPaths {
+    binding: Option<crate::session_location::WorktreeBinding>,
+    plan: Option<PlanReference>,
 }
 
 impl AgentPatch {
@@ -311,6 +319,11 @@ impl AgentPatch {
                 .is_some_and(|agent| agent.work_fields.is_some()),
             summary: self.updates_summary(),
         }
+    }
+
+    pub(crate) fn changes_plan(&self) -> bool {
+        let agent = self.agent_metadata.as_ref();
+        agent.is_some_and(|agent| !matches!(agent.plan_path, FieldUpdate::Omitted))
     }
 
     pub(crate) fn updates_summary(&self) -> bool {
@@ -439,18 +452,29 @@ impl AgentPatch {
         }))
     }
 
-    pub(crate) fn apply_checked(&self, meta: &mut SessionMetadata) -> Result<(), AgentPatchError> {
-        // The private SQLite adapter has no branch-document store yet.
-        self.apply(meta, None)
-            .map(|_| ())
+    /// The checks and paths of a patch to one saved record.
+    pub(crate) fn resolve(
+        &self,
+        record: &RevisionedSession,
+        expected: &MetadataRevision,
+        has_managed_worktree: impl FnOnce() -> bool,
+        branch_store: &crate::branch_documents_store::Store,
+    ) -> Result<ResolvedPaths, AgentPatchError> {
+        if &record.revision != expected {
+            return Err(AgentPatchError::Conflict);
+        }
+        if self.touches_worktree_binding() && has_managed_worktree() {
+            return Err(AgentPatchError::Conflict);
+        }
+        self.resolve_paths(&record.metadata, Some(branch_store))
             .map_err(|error| map_error(SessionTransactionError::Io(error)))
     }
 
-    fn apply(
+    fn resolve_paths(
         &self,
-        meta: &mut SessionMetadata,
+        meta: &SessionMetadata,
         branch_store: Option<&crate::branch_documents_store::Store>,
-    ) -> io::Result<Option<PlanReference>> {
+    ) -> io::Result<ResolvedPaths> {
         require_live(meta)?;
         let plan = self.validate_current(meta, true, branch_store)?;
         let binding = match self.agent_metadata.as_ref().map(|a| &a.worktree_path) {
@@ -460,6 +484,46 @@ impl AgentPatch {
             ),
             _ => None,
         };
+        Ok(ResolvedPaths { binding, plan })
+    }
+
+    /// Checks a patch that will not be saved.
+    pub(crate) fn validate_record(
+        &self,
+        record: &RevisionedSession,
+        expected: &MetadataRevision,
+        has_managed_worktree: impl FnOnce() -> bool,
+        branch_store: &crate::branch_documents_store::Store,
+    ) -> Result<(), AgentPatchError> {
+        if &record.revision != expected {
+            return Err(AgentPatchError::Conflict);
+        }
+        require_live(&record.metadata)
+            .map_err(|error| map_error(SessionTransactionError::Io(error)))?;
+        if self.touches_worktree_binding() && has_managed_worktree() {
+            return Err(AgentPatchError::Conflict);
+        }
+        self.validate_current(&record.metadata, false, Some(branch_store))
+            .map(|_| ())
+            .map_err(|error| map_error(SessionTransactionError::Io(error)))
+    }
+
+    /// Resolves and applies in one step, for tests of the rules.
+    #[cfg(test)]
+    pub(crate) fn apply(
+        &self,
+        meta: &mut SessionMetadata,
+        branch_store: Option<&crate::branch_documents_store::Store>,
+    ) -> Result<(), AgentPatchError> {
+        let paths = self
+            .resolve_paths(meta, branch_store)
+            .map_err(|error| map_error(SessionTransactionError::Io(error)))?;
+        self.commit(meta, &paths);
+        Ok(())
+    }
+
+    /// Applies a resolved patch. Reads no files.
+    pub(crate) fn commit(&self, meta: &mut SessionMetadata, paths: &ResolvedPaths) {
         if let Some(attention) = &self.attention_state {
             meta.observed_status = attention.observed_status.clone();
             meta.needs_user_input = attention.needs_user_input;
@@ -474,7 +538,7 @@ impl AgentPatch {
         }
         if let Some(agent) = &self.agent_metadata {
             if !matches!(agent.worktree_path, FieldUpdate::Omitted) {
-                meta.worktree_binding = binding;
+                meta.worktree_binding.clone_from(&paths.binding);
             }
             if let Some(work) = &agent.work_fields {
                 meta.task = work.task.clone();
@@ -523,13 +587,30 @@ impl AgentPatch {
                         .as_ref()
                         .is_some_and(|reference| reference.source == PlanSource::UserSelected)
                     {
-                        meta.plan_path = plan.clone();
+                        meta.plan_path.clone_from(&paths.plan);
                     }
                 }
             }
         }
         meta.last_activity = iso_now();
-        Ok(plan)
+    }
+}
+
+impl ResolvedPaths {
+    pub(crate) fn sets_plan(&self) -> bool {
+        self.plan.is_some()
+    }
+
+    /// Adds a reported plan to its branch's documents. The patch is saved by
+    /// now, so its acknowledgement must reach the caller even if this fails;
+    /// discovery can retry it.
+    pub(crate) fn publish_plan(&self, id: &str, documents: &crate::branch_documents_store::Store) {
+        let Some(reference) = &self.plan else {
+            return;
+        };
+        if let Err(error) = crate::branch_documents::publish(documents, reference) {
+            tracing::warn!(session_id = id, %error, "Accepted metadata patch could not publish its branch document");
+        }
     }
 }
 
@@ -573,22 +654,12 @@ impl MetadataStore {
                         "session record missing",
                     ))
                 })?;
-            if &record.revision != expected {
-                return Err(AgentPatchError::Conflict);
-            }
-            require_live(&record.metadata)
-                .map_err(|error| map_error(SessionTransactionError::Io(error)))?;
-            if patch.touches_worktree_binding()
-                && self
-                    .organization
+            let managed = || {
+                self.organization
                     .has_active_managed_worktree(id, &record.metadata.created_at)
                     .unwrap_or(true)
-            {
-                return Err(AgentPatchError::Conflict);
-            }
-            patch
-                .validate_current(&record.metadata, false, Some(&self.branch_documents))
-                .map_err(|error| map_error(SessionTransactionError::Io(error)))?;
+            };
+            patch.validate_record(&record, expected, managed, &self.branch_documents)?;
             Ok(record.revision)
         })
     }
@@ -599,7 +670,7 @@ impl MetadataStore {
         expected: &MetadataRevision,
         patch: &AgentPatch,
     ) -> Result<RevisionedSession, AgentPatchError> {
-        let mut reported = None;
+        let mut resolved = None;
         let updated = self
             .try_update_session_scoped(id, expected, patch.scope(), |meta| {
                 if patch.touches_worktree_binding()
@@ -610,25 +681,14 @@ impl MetadataStore {
                 {
                     return Err(semantic_error(PatchSemanticError::Conflict));
                 }
-                reported = patch.apply(meta, Some(&self.branch_documents))?;
+                let paths = patch.resolve_paths(meta, Some(&self.branch_documents))?;
+                patch.commit(meta, &paths);
+                resolved = Some(paths);
                 Ok(())
             })
             .map_err(map_error)?;
-        if patch
-            .agent_metadata
-            .as_ref()
-            .is_some_and(|agent| matches!(agent.plan_path, FieldUpdate::Set(_)))
-        {
-            if let Some(reference) = &reported {
-                if let Err(error) =
-                    crate::branch_documents::publish(&self.branch_documents, reference)
-                {
-                    // The revisioned patch has committed. Its acknowledgement
-                    // must reach runtime bookkeeping even if supplementary
-                    // branch publication is unavailable; discovery can retry it.
-                    tracing::warn!(session_id = id, %error, "Accepted metadata patch could not publish its branch document");
-                }
-            }
+        if let Some(resolved) = resolved {
+            resolved.publish_plan(id, &self.branch_documents);
         }
         Ok(updated)
     }

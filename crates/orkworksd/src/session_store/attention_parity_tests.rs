@@ -104,8 +104,18 @@ fn mutations(seen: Option<SeenSummary>) -> Vec<AttentionMutation> {
         label(true),
         topic(true, seen.clone()),
         topic(false, replaced),
-        AttentionMutation::ResetTopic { summary: seen },
-        AttentionMutation::ResetTopic { summary: None },
+        AttentionMutation::ResetTopic {
+            summary: seen,
+            keep_label: false,
+        },
+        AttentionMutation::ResetTopic {
+            summary: None,
+            keep_label: false,
+        },
+        AttentionMutation::ResetTopic {
+            summary: None,
+            keep_label: true,
+        },
         AttentionMutation::IdleTimeout,
         AttentionMutation::Override(OverrideChange::Set(ManualAttention::Blocked)),
         AttentionMutation::Override(OverrideChange::Automatic),
@@ -261,5 +271,149 @@ async fn a_replaced_session_and_a_non_finite_confidence_change_nothing() {
     assert!(matches!(invalid, Err(super::StoreError::Invalid(_))));
 
     assert_eq!(sql.get("session".into()).await.unwrap().unwrap(), before);
+    sql.close().await.unwrap();
+}
+
+/// The descriptive writers, through the owners production uses for JSON.
+#[tokio::test]
+async fn titles_plans_providers_and_patches_leave_the_same_record_in_both_stores() {
+    use crate::metadata::agent_patch::AgentPatchEnvelope;
+    use crate::metadata::session_transactions::{RevisionedSession, WriteScope};
+    use crate::metadata::{internal_mutations::apply_user_title, PlanReference, PlanSource};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let repo = git2::Repository::init(&root).unwrap();
+    let sig = git2::Signature::now("test", "test@example.com").unwrap();
+    let tree = repo.index().unwrap().write_tree().unwrap();
+    let tree = repo.find_tree(tree).unwrap();
+    repo.commit(Some("HEAD"), &sig, &sig, "base", &tree, &[])
+        .unwrap();
+    std::fs::create_dir(root.join("specs")).unwrap();
+    std::fs::write(root.join("specs/plan.md"), "# Plan\n").unwrap();
+    let sql = SessionStore::initialize(dir.path().join("sql"), "/workspace".into())
+        .await
+        .unwrap();
+    let files = MetadataStore::new(&dir.path().join("files"));
+    let provider = crate::providers::ProviderObservation {
+        provider_id: "local".into(),
+        provider_label: "Local".into(),
+        provider_model: Some("small".into()),
+        provider_state: "healthy".into(),
+    };
+    let plan = PlanReference {
+        worktree_root: Some("/workspace".into()),
+        relative_path: "specs/plan.md".into(),
+        source: PlanSource::UserSelected,
+    };
+    let work = json!({"task": "Move the port", "nextAction": null, "workPhase": "debugging",
+        "blockerDescription": "Port taken", "failedCommand": "make", "failedTest": null});
+    let patches = [
+        json!({"attentionState": {"observedStatus": "waiting_for_input", "needsUserInput": true,
+            "detectedQuestion": "Which port?", "suggestedOptions": ["80"]}}),
+        json!({"attentionState": {"observedStatus": null, "needsUserInput": null,
+            "detectedQuestion": null, "suggestedOptions": null}}),
+        json!({"agentMetadata": {"workFields": work, "summary": "Port is taken"}}),
+        json!({"agentMetadata": {"summary": null, "planPath": "specs/plan.md"}}),
+        json!({"agentMetadata": {"planPath": null}}),
+    ];
+    let simple = [
+        InternalMutation::UserTitle {
+            title: Some("My title".into()),
+        },
+        InternalMutation::UserTitle { title: None },
+        InternalMutation::ProviderContext(provider),
+        InternalMutation::PlanPath(plan),
+    ];
+    let (mut case, mut saved, mut refused) = (0, 0, 0);
+    let mut accepted = std::collections::BTreeSet::new();
+    for fixture in fixtures() {
+        for rule in 0..simple.len() + patches.len() {
+            case += 1;
+            let id = format!("session-{case}");
+            let mut start = fixture.clone();
+            start["id"] = json!(id);
+            start["cwd"] = json!(root);
+            files
+                .try_write_session(&serde_json::from_value(start.clone()).unwrap())
+                .unwrap();
+            sql.create(start).await.unwrap();
+            let context = format!("rule {rule} on {fixture}");
+            let before = sql.get(id.clone()).await.unwrap().unwrap();
+            let (expected, intent, written) = if let Some(intent) = simple.get(rule) {
+                let written = match intent {
+                    InternalMutation::UserTitle { title } => files
+                        .mutate_session(&id, WriteScope::NONE, |meta| {
+                            apply_user_title(meta, title.as_deref()).map(|_| ())
+                        })
+                        .is_ok(),
+                    InternalMutation::ProviderContext(provider) => {
+                        files.persist_provider_context(&id, provider);
+                        true
+                    }
+                    InternalMutation::PlanPath(plan) => files
+                        .mutate_session(&id, WriteScope::NONE, |meta| {
+                            meta.plan_path = Some(plan.clone());
+                            Ok(())
+                        })
+                        .is_ok(),
+                    _ => unreachable!(),
+                };
+                (None, Ok(intent.clone()), written)
+            } else {
+                let envelope = |revision: &Value| -> AgentPatchEnvelope {
+                    let patch = &patches[rule - simple.len()];
+                    serde_json::from_value(json!({"metadataRevision": revision, "patch": patch}))
+                        .unwrap()
+                };
+                let current = files.try_read_revisioned_session(&id).unwrap().unwrap();
+                let json = envelope(&json!(current.revision));
+                let written = files
+                    .apply_agent_patch(&id, &json.metadata_revision, &json.patch)
+                    .is_ok();
+                let AgentPatchEnvelope {
+                    metadata_revision,
+                    patch,
+                } = envelope(&before["metadataRevision"]);
+                let record: RevisionedSession = serde_json::from_value(before.clone()).unwrap();
+                let documents = &files.branch_documents;
+                let paths = patch.resolve(&record, &metadata_revision, || false, documents);
+                let intent = paths.map(|paths| InternalMutation::AgentPatch {
+                    patch: Box::new(patch),
+                    paths,
+                });
+                (Some(metadata_revision), intent, written)
+            };
+            assert_eq!(intent.is_ok(), written, "{context}");
+            let Ok(intent) = intent else {
+                refused += 1;
+                continue;
+            };
+            let outcome = sql.mutate_internal(id.clone(), CREATED.into(), expected, intent);
+            assert!(outcome.await.unwrap().document.is_some(), "{context}");
+            saved += 1;
+            accepted.insert(rule);
+            let json = std::fs::read(files.sessions_dir().join(format!("{id}.json"))).unwrap();
+            let stored = sql.get(id).await.unwrap().unwrap();
+            let comparable = |record: Value| {
+                let mut record = without_clocks(record);
+                let fields = record.as_object_mut().unwrap();
+                // Set to the moment of each write, or counted by each store.
+                for field in ["lastActivity", "summaryObservedAt", "metadataRevision"] {
+                    fields.remove(field);
+                }
+                if let Some(checkpoint) = fields.get_mut("handoverCheckpoint") {
+                    checkpoint.as_object_mut().unwrap().remove("observedAt");
+                }
+                record
+            };
+            assert_eq!(
+                comparable(stored),
+                comparable(serde_json::from_slice(&json).unwrap()),
+                "{context}"
+            );
+        }
+    }
+    assert_eq!(accepted, (0..simple.len() + patches.len()).collect());
+    assert!(saved > refused && refused > 0, "{saved} {refused}");
     sql.close().await.unwrap();
 }

@@ -99,7 +99,16 @@ pub(crate) fn subject(
 ) -> Result<(PathBuf, crate::session_location::GitLocationSource), String> {
     let info = subject_info(state, id, None)?;
     ensure_managed_worktree_not_removed(state, id, &info.created_at)?;
-    let (cwd, source) = effective_directory(state, &info)?;
+    worktree_of(state, &info)
+}
+
+/// The Git worktree a session works in. The caller has made sure that OrkWorks
+/// did not remove it.
+pub(crate) fn worktree_of(
+    state: &crate::AppState,
+    info: &crate::session_types::SessionInfo,
+) -> Result<(PathBuf, GitLocationSource), String> {
+    let (cwd, source) = effective_directory(state, info)?;
     git_changes_root(&cwd).map(|root| (root, source))
 }
 

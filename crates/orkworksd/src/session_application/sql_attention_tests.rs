@@ -11,20 +11,20 @@ use crate::runtime::terminal_runtime::{
 use crate::session_store::{test_worker, SessionStore};
 use std::time::Duration;
 
-const CREATED: &str = "2026-01-01T00:00:00Z";
-const TOKEN: &str = "sql-attention-token";
+pub(crate) const CREATED: &str = "2026-01-01T00:00:00Z";
+pub(crate) const TOKEN: &str = "sql-attention-token";
 const GENERATION: &str = "sql-attention-generation";
 
-struct Fixture {
-    _dir: tempfile::TempDir,
-    state: Arc<AppState>,
-    store: Arc<SessionStore>,
-    application: SessionApplication,
-    id: &'static str,
+pub(crate) struct Fixture {
+    pub(crate) _dir: tempfile::TempDir,
+    pub(crate) state: Arc<AppState>,
+    pub(crate) store: Arc<SessionStore>,
+    pub(crate) application: SessionApplication,
+    pub(crate) id: &'static str,
     commands: tokio::sync::mpsc::Receiver<RuntimeCommand>,
 }
 
-fn live_handle(
+pub(crate) fn live_handle(
     info: crate::session_types::SessionInfo,
 ) -> (SessionHandle, tokio::sync::mpsc::Receiver<RuntimeCommand>) {
     let (runtime, commands) = SessionRuntime::live(24, 80);
@@ -44,7 +44,7 @@ fn live_handle(
 }
 
 impl Fixture {
-    async fn new(id: &'static str, harness: &str, native: Option<&str>) -> Self {
+    pub(crate) async fn new(id: &'static str, harness: &str, native: Option<&str>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let state = crate::test_support::test_app_state_with_workspace(dir.path());
         let (root, path) = {
@@ -77,6 +77,7 @@ impl Fixture {
             id, &label, &path, "running", CREATED, CREATED,
         );
         meta.harness = harness.into();
+        meta.cwd.clone_from(&path);
         meta.lifecycle = "alive".into();
         meta.lifecycle_phase = "active".into();
         meta.label_source = metadata::LabelSource::Placeholder;
@@ -84,6 +85,7 @@ impl Fixture {
         let record = serde_json::to_value(&meta).unwrap();
         store.create(record).await.unwrap();
         let mut info = crate::test_support::test_session_info(id, &label, path, "running", CREATED);
+        info.cwd.clone_from(&meta.cwd);
         info.harness = Some(harness.into());
         info.harness_id = Some(harness.into());
         info.lifecycle = "alive".into();
@@ -104,23 +106,23 @@ impl Fixture {
     }
 
     /// Everything submitted earlier has finished once this returns.
-    async fn settled(&self) {
+    pub(crate) async fn settled(&self) {
         let writes = self.application.sql_writes().unwrap();
         let runtime = self.application.live_runtime(self.id).unwrap();
         let after = writes.submit(self.id, runtime, |_| Step::Done(()));
         after.finish().await.unwrap();
     }
 
-    async fn record(&self) -> metadata::SessionMetadata {
+    pub(crate) async fn record(&self) -> metadata::SessionMetadata {
         let record = self.store.get(self.id.into()).await.unwrap().unwrap();
         serde_json::from_value(record).unwrap()
     }
 
-    async fn revision(&self) -> serde_json::Value {
+    pub(crate) async fn revision(&self) -> serde_json::Value {
         self.store.get(self.id.into()).await.unwrap().unwrap()["metadataRevision"].clone()
     }
 
-    fn live<R>(&self, read: impl FnOnce(&mut SessionHandle) -> R) -> R {
+    pub(crate) fn live<R>(&self, read: impl FnOnce(&mut SessionHandle) -> R) -> R {
         read(
             self.state
                 .sessions
@@ -131,7 +133,7 @@ impl Fixture {
         )
     }
 
-    async fn blocking<R: Send + 'static>(
+    pub(crate) async fn blocking<R: Send + 'static>(
         &self,
         work: impl FnOnce(SessionApplication) -> R + Send + 'static,
     ) -> R {
@@ -195,7 +197,7 @@ impl Fixture {
     }
 
     /// A current summary, as an accepted Peon inference would leave it.
-    async fn report_summary(&self, summary: &str) {
+    pub(crate) async fn report_summary(&self, summary: &str) {
         let writes = self.application.sql_writes().unwrap();
         let runtime = self.application.live_runtime(self.id).unwrap();
         let report = AgentAttention {
@@ -224,11 +226,11 @@ impl Fixture {
     }
 
     /// Writes that hold or wait for this session's lane.
-    fn places(&self) -> usize {
+    pub(crate) fn places(&self) -> usize {
         Arc::strong_count(&self.store.session_lane(self.id).unwrap())
     }
 
-    fn events(&self) -> Vec<serde_json::Value> {
+    pub(crate) fn events(&self) -> Vec<serde_json::Value> {
         let workspace = self.state.workspace.lock().unwrap();
         let events = workspace.as_ref().unwrap().metadata.events_dir();
         let text = std::fs::read_to_string(events.join(format!("{}.ndjson", self.id)));
@@ -238,7 +240,11 @@ impl Fixture {
             .collect()
     }
 
-    async fn until(&self, what: &str, done: impl Fn(&metadata::SessionMetadata) -> bool) {
+    pub(crate) async fn until(
+        &self,
+        what: &str,
+        done: impl Fn(&metadata::SessionMetadata) -> bool,
+    ) {
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         while !done(&self.record().await) {
             assert!(
