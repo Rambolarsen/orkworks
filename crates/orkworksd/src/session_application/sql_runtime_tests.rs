@@ -405,3 +405,88 @@ async fn a_codex_title_follows_only_the_identity_it_was_read_for() {
     assert_eq!(f.record().await.label, "Move the port");
     clear_workflow_report_token(f.id);
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stalled_store_does_not_hold_up_terminal_output() {
+    use crate::runtime::session_runtime::{
+        start_session_runtime, RuntimeCommand, RuntimeEvent, SessionRuntime, SessionRuntimeLaunch,
+    };
+    let f = codex("sql-real-pty").await;
+    let (runtime, control_rx) = SessionRuntime::live(24, 80);
+    let (control, output) = (runtime.control_tx.clone(), runtime.output_tx.clone());
+    let mut events = output.subscribe();
+    let (kill, kill_rx) = tokio::sync::watch::channel(false);
+    f.live(|handle| {
+        handle.runtime = runtime;
+        handle.kill_tx = kill.clone();
+    });
+    let generation = f.generation();
+    f.application.bind_output_recency_store(f.id, generation);
+    let script = r"import os, signal, tty
+signal.alarm(20)
+tty.setraw(0)
+os.write(1, b'READY')
+os.read(0, 1)
+os.write(1, b'\x1b]7501;state=working:app=codex\x1b\\FIRST')
+os.read(0, 1)
+os.write(1, b'SECOND')
+os.read(0, 1)";
+    let launch = SessionRuntimeLaunch {
+        id: f.id.into(),
+        command: harness::CommandSpec {
+            program: "/usr/bin/python3".into(),
+            args: vec!["-u".into(), "-c".into(), script.into()],
+            cwd: f._dir.path().display().to_string(),
+        },
+        initial_prompt: None,
+        control_rx,
+        output_tx: output,
+        kill_rx,
+        initial_size: PtySize {
+            rows: 24,
+            cols: 80,
+            pixel_width: 0,
+            pixel_height: 0,
+        },
+    };
+    start_session_runtime(f.state.clone(), launch)
+        .await
+        .unwrap();
+    let mut seen = String::new();
+    let mut until = async |text: &str| {
+        let arrived = async {
+            while !seen.contains(text) {
+                if let RuntimeEvent::Output { chunk, .. } = events.recv().await.unwrap() {
+                    seen.push_str(&String::from_utf8_lossy(&chunk));
+                }
+            }
+        };
+        // Less than any store deadline.
+        tokio::time::timeout(Duration::from_secs(2), arrived)
+            .await
+            .unwrap_or_else(|_| panic!("the store held up {text}"));
+    };
+    let press = async || {
+        let data = "x".into();
+        let accepted = None;
+        control
+            .send(RuntimeCommand::Input { data, accepted })
+            .await
+            .unwrap();
+    };
+    until("READY").await;
+    let held = test_worker::pause(&f.store);
+    press().await;
+    until("FIRST").await;
+    press().await;
+    until("SECOND").await;
+    f.live(|handle| assert_eq!(handle.info.attention, None));
+    drop(held);
+    f.until("terminal status and output time", |saved| {
+        saved.attention_origin() == "codex_terminal" && saved.last_output_at.is_some()
+    })
+    .await;
+    assert_eq!(f.shown().as_deref(), Some("working"));
+    kill.send(true).unwrap();
+}
