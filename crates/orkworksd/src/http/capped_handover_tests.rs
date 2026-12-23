@@ -38,7 +38,11 @@ async fn capped_codex_to_claude_pty_handover() {
     write_test_executable(
         &source,
         r#"#!/usr/bin/env python3
-import os, pathlib, signal, time, tty
+import os, pathlib, select, signal, sys, time, tty
+# The sidecar probes isolation support before allocating a PTY.
+if sys.argv[1:] == ['--help']:
+    print('Usage: source-double [--model MODEL]')
+    sys.exit(0)
 signal.alarm(45)
 tty.setraw(0)
 pathlib.Path('ready').touch()
@@ -46,8 +50,12 @@ while not pathlib.Path('cap').exists():
     time.sleep(.02)
 os.write(1, b"You've hit your usage limit\r\n")
 # No more output or model turns after the cap.
-if os.read(0, 1):
+while not pathlib.Path('check-input').exists():
+    time.sleep(.02)
+if select.select([0], [], [], .15)[0]:
     pathlib.Path('unexpected-input').touch()
+pathlib.Path('input-checked').touch()
+signal.pause()
 "#,
     );
     write_test_executable(
@@ -152,6 +160,8 @@ os.rename('receipt.tmp', 'receipt')
     .await
     .unwrap();
     wait_for_file(&root.join("receipt")).await;
+    std::fs::write(root.join("check-input"), "").unwrap();
+    wait_for_file(&root.join("input-checked")).await;
     send_runtime_command(&state, &predecessor, RuntimeCommand::Kill)
         .await
         .unwrap();
