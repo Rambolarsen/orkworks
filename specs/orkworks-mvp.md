@@ -856,7 +856,7 @@ Peon must not:
 
 The first MVP autonomy level for Peon is observer-only.
 
-Later versions may add suggested terminal input, but it must be gated by explicit user approval.
+Suggested terminal input requires explicit user approval. See [Next Prompt](#next-prompt-proposed).
 
 OpenCode form-wait recovery ([#2045](https://github.com/Rambolarsen/orkworks/issues/2045))
 uses the existing reporter's native client when available: a recognized work,
@@ -889,6 +889,64 @@ compatibility design. Runtime consistency work is tracked in [#313](https://gith
 - Activity keeps reading append-ordered entries, including recommendation
   links, through `GET /sessions/:id/summary-log`. Existing producers continue
   writing the event log. Current-summary changes do not erase its history.
+
+### Next Prompt (proposed)
+
+When a user returns to a live coding session or a turn finishes while focused,
+show at most one optional follow-up below the terminal. For example, after a
+failed regression test, offer “Investigate the failing session refresh test and
+rerun it.” Silence is preferable to a generic “continue”. This is ephemeral
+session context. It creates no Taskmaster recommendation or attention event.
+
+**Generation and ownership**
+
+- Use the existing permitted Peon observation only. Focus reads cached state.
+  No additional inference, terminal capture, provider, or background job.
+  Respect existing sensitivity checks and revoke on disable or privacy changes.
+- Allow an optional `promptSuggestion` with plain-language `prompt`, short
+  `reason`, `kind` (continue, verify, review, debug or handover), and finite
+  `confidence` from 0 to 1. Initially suppress below 0.8. Require a concrete
+  unresolved step grounded in the observed work. Omit approvals, answers to
+  pending questions, commands, secrets and speculative work.
+- Accept a single visible line of at most 240 Unicode code points. Reject
+  control characters, line separators and bidirectional formatting controls
+  before display and again on acceptance. Drop invalid suggestions independently
+  of other metadata. Keep drafts in memory and out of logs and session history.
+- The runtime owns workspace generation, session, launch, turn, input generation
+  and observation ordering. Bind the result to the snapshot taken before
+  inference. Reject late results and clear on a newer observation with no valid
+  candidate. Never infer freshness from legacy `nextAction` or summary timestamps.
+  Older peers with missing evidence show nothing.
+
+**Display and acceptance**
+
+- Require the selected, focused, connected live terminal and positive native
+  evidence of turn completion. Peon confidence and quiet output cannot establish
+  readiness. Suppress during startup, work, waits, approvals, capacity blocks,
+  sensitive input, replay, disconnect or uncertain state.
+- Hide on blur. Invalidate on typing, paste, composition, new work or loss of
+  authority. Dismissal survives refocus and repeated polls for the same turn.
+  A session switch must never transfer a draft or a pending acceptance.
+- Offer keyboard-accessible Edit and Dismiss controls. Edit opens a local draft.
+  Escape closes the focused editor. Leave terminal Tab, Escape, Enter and native
+  shortcuts alone. Avoid terminal resize or focus theft when suggestions change.
+- Only an explicit Insert action may place the reviewed text in a verified empty
+  harness editor. Recheck identity, freshness and readiness at delivery. Require
+  a harness capability that guarantees editable insertion without submission.
+  Where unavailable, offer explicit Copy only. Never simulate Enter, append a
+  newline, answer a modal or send text through an unverified PTY.
+
+**Acceptance scenarios**
+
+1. Complete a turn in the background and refocus twice. Show one current
+   suggestion with zero additional inference requests. Dismiss and refocus
+   again. The suggestion stays hidden.
+2. Deliver observation B before A, including B with no suggestion. A cannot
+   replace B. Repeat after typing, restart and workspace switch with reused IDs.
+3. Change to an approval wait between editing and insertion. Deliver zero
+   terminal bytes. Repeat with malformed text, existing input and lost focus.
+4. On a supported editor, explicit insertion leaves the text editable and
+   unsent. On an unsupported one, copying leaves the terminal untouched.
 
 ## Workflow observations
 
