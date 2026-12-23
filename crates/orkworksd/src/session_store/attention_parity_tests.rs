@@ -117,6 +117,15 @@ fn mutations(seen: Option<SeenSummary>) -> Vec<AttentionMutation> {
             keep_label: true,
         },
         AttentionMutation::IdleTimeout,
+        AttentionMutation::CommittedWorking,
+        AttentionMutation::TerminalStatus {
+            observed: Some("waiting_for_input"),
+            origin: "codex_terminal",
+        },
+        AttentionMutation::TerminalStatus {
+            observed: None,
+            origin: "process",
+        },
         AttentionMutation::Override(OverrideChange::Set(ManualAttention::Blocked)),
         AttentionMutation::Override(OverrideChange::Automatic),
         AttentionMutation::Override(OverrideChange::DismissPeon {
@@ -274,12 +283,15 @@ async fn a_replaced_session_and_a_non_finite_confidence_change_nothing() {
     sql.close().await.unwrap();
 }
 
-/// The descriptive writers, through the owners production uses for JSON.
+/// The descriptive and running-session writers, through the owners production uses for JSON.
 #[tokio::test]
-async fn titles_plans_providers_and_patches_leave_the_same_record_in_both_stores() {
+async fn descriptive_and_runtime_writes_leave_the_same_record_in_both_stores() {
     use crate::metadata::agent_patch::AgentPatchEnvelope;
-    use crate::metadata::session_transactions::{RevisionedSession, WriteScope};
-    use crate::metadata::{internal_mutations::apply_user_title, PlanReference, PlanSource};
+    use crate::metadata::internal_mutations::{apply_user_title, PeonPolicy};
+    use crate::metadata::session_transactions::{
+        RevisionedSession, StagedOutputRecency, WriteScope,
+    };
+    use crate::metadata::{PlanReference, PlanSource};
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let repo = git2::Repository::init(&root).unwrap();
@@ -323,6 +335,27 @@ async fn titles_plans_providers_and_patches_leave_the_same_record_in_both_stores
         InternalMutation::UserTitle { title: None },
         InternalMutation::ProviderContext(provider),
         InternalMutation::PlanPath(plan),
+        InternalMutation::OutputRecency("2026-01-03T00:00:00Z".into()),
+        InternalMutation::HarnessReport {
+            report: crate::metadata::HarnessSessionReport {
+                harness_session_id: "native-one".into(),
+                source: "claude_hook".into(),
+                confidence: 0.98,
+            },
+            timestamp: CREATED.into(),
+            allow_codex_identity_replacement: false,
+        },
+        InternalMutation::Peon {
+            inference: crate::peon::parse_inference(
+                r#"{"observedStatus":"waiting_for_input","needsUserInput":true,
+                "detectedQuestion":"Which port?","workPhase":"debugging","confidence":0.8}"#,
+            )
+            .unwrap(),
+            timestamp: "2026-01-03T00:00:00Z".into(),
+            provider: None,
+            history_summary: Some("Moved the port".into()),
+            policy: PeonPolicy::Infer,
+        },
     ];
     let (mut case, mut saved, mut refused) = (0, 0, 0);
     let mut accepted = std::collections::BTreeSet::new();
@@ -355,6 +388,35 @@ async fn titles_plans_providers_and_patches_leave_the_same_record_in_both_stores
                             meta.plan_path = Some(plan.clone());
                             Ok(())
                         })
+                        .is_ok(),
+                    InternalMutation::OutputRecency(timestamp) => {
+                        let path = files.sessions_dir().join(format!("{id}.json"));
+                        let staged = StagedOutputRecency::prepare(&path, &id, timestamp);
+                        files
+                            .publish_output_recency(&id, &staged.unwrap().unwrap())
+                            .is_ok()
+                    }
+                    InternalMutation::HarnessReport {
+                        report, timestamp, ..
+                    } => files
+                        .merge_harness_session_identity(&id, report, timestamp, false)
+                        .identity
+                        .is_some(),
+                    InternalMutation::Peon {
+                        inference,
+                        timestamp,
+                        history_summary,
+                        policy,
+                        ..
+                    } => files
+                        .merge_peon_inference_with_history_policy_scoped(
+                            &id,
+                            inference,
+                            timestamp,
+                            None,
+                            history_summary.as_deref(),
+                            policy.borrowed(),
+                        )
                         .is_ok(),
                     _ => unreachable!(),
                 };

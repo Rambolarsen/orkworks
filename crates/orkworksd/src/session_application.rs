@@ -21,6 +21,7 @@ mod branch_documents_application;
 pub(crate) mod session_actions;
 
 use crate::metadata::attention_mutations::{AttentionEffect, AttentionMutation};
+use crate::metadata::internal_mutations::PeonPolicy;
 use crate::metadata::lifecycle_mutations::{TerminalStatus, TransitionStatus};
 use crate::metadata::session_storage::SessionStorage;
 use crate::metadata::session_transactions::{SessionTransactionError, WriteScope};
@@ -613,6 +614,7 @@ mod attention_override;
 mod plan_paths;
 mod sql_attention;
 mod sql_descriptive;
+mod sql_runtime;
 use plan_paths::{PlanChange, PlanLocation};
 pub(crate) use sql_attention::InputTopic;
 pub(crate) mod sql_writes;
@@ -1490,14 +1492,24 @@ impl SessionApplication {
         timestamp: &str,
         output_attempt: Option<(&AttemptContextView, &PeonOutputCaptureIdentity)>,
     ) -> Option<PeonInferencePersistenceResult> {
-        let result = self.persist_peon_observation_inner_locked(
-            session_id,
-            inference,
-            provider_observation,
-            history_summary,
-            timestamp,
-            output_attempt,
-        )?;
+        let result = match self.sql_writes() {
+            Some(writes) => self.persist_peon_observation_sql(
+                &writes,
+                inference,
+                provider_observation,
+                history_summary,
+                timestamp,
+                output_attempt,
+            )?,
+            None => self.persist_peon_observation_inner_locked(
+                session_id,
+                inference,
+                provider_observation,
+                history_summary,
+                timestamp,
+                output_attempt,
+            )?,
+        };
         let authority = crate::runtime::prompt_authority::registry();
         let clear_pending = self
             .state
@@ -1510,6 +1522,62 @@ impl SessionApplication {
             self.commit_prompt_identity_reset(session_id);
         }
         Some(result)
+    }
+
+    fn persist_peon_observation_sql(
+        &self,
+        writes: &Arc<sql_writes::SessionWrites>,
+        inference: Option<&peon::PeonInference>,
+        provider: Option<&crate::providers::ProviderObservation>,
+        history_summary: Option<&str>,
+        timestamp: &str,
+        output_attempt: Option<(&AttemptContextView, &PeonOutputCaptureIdentity)>,
+    ) -> Option<PeonInferencePersistenceResult> {
+        use sql_runtime::PeonSaved;
+        // Every production result belongs to a captured attempt.
+        let (context, capture) = output_attempt?;
+        let current = {
+            let sessions = self.state.sessions.lock().unwrap();
+            sessions.get(context.session_id()).is_some_and(|handle| {
+                context.is_current_with_session(handle)
+                    && capture.is_current(
+                        handle.runtime.input_generation,
+                        handle.runtime.min_peon_output_revision,
+                        &context.attempt().runtime_identity,
+                    )
+            })
+        };
+        if !current {
+            return None;
+        }
+        if let Some(provider) = provider {
+            sql_descriptive::persist_provider_context(writes, context, capture, provider);
+        }
+        let workspace_path = {
+            let workspace = self.state.workspace.lock().unwrap();
+            workspace.as_ref().map(|workspace| workspace.path.clone())
+        };
+        let saved = inference.map(|inference| {
+            let findings = sql_runtime::PeonFindings {
+                context: context.clone(),
+                capture: capture.clone(),
+                inference: inference.clone(),
+                provider: provider.cloned(),
+                history_summary: history_summary.map(str::to_owned),
+                timestamp: timestamp.to_owned(),
+            };
+            self.persist_peon_findings_sql(writes, findings)
+        });
+        if matches!(saved, Some(PeonSaved::Superseded)) {
+            return None;
+        }
+        Some(PeonInferencePersistenceResult {
+            inference_persisted: matches!(saved, Some(PeonSaved::Saved)),
+            permanent_hold: matches!(saved, Some(PeonSaved::Held { permanent: true })),
+            // The live title already follows every saved one.
+            label_update: None,
+            workspace_path,
+        })
     }
 
     fn persist_peon_observation_inner_locked(
@@ -1551,21 +1619,6 @@ impl SessionApplication {
             });
         };
         let workspace_path = Some(workspace.path.clone());
-        if let Some(writes) = sql_writes::SessionWrites::for_workspace(&self.state, workspace) {
-            if let (Some((context, capture)), Some(provider)) =
-                (output_attempt, provider_observation)
-            {
-                sql_descriptive::persist_provider_context(&writes, context, capture, provider);
-            }
-            // Peon's own findings are not connected to the store yet.
-            return Some(PeonInferencePersistenceResult {
-                inference_persisted: false,
-                permanent_hold: false,
-                label_update: None,
-                workspace_path,
-            });
-        }
-
         if let Some(handle) = sessions_guard
             .get_mut(session_id)
             .filter(|handle| handle.runtime.prompt_tuple_clear_pending)
@@ -1599,52 +1652,15 @@ impl SessionApplication {
                 .as_deref()
                 .or(handle.info.harness.as_deref())
         });
-        let attention_policy = match (live_handle, live_harness_id) {
-            (Some(handle), _) if handle.runtime.terminal_status_active => {
-                metadata::PeonAttentionPolicy::PreserveAttention
-            }
-            (Some(_), Some("antigravity")) => metadata::PeonAttentionPolicy::PreserveAttention,
-            (None, _)
-                if workspace
-                    .metadata
-                    .read_session(session_id)
-                    .is_some_and(|meta| meta.harness == "antigravity") =>
-            {
-                metadata::PeonAttentionPolicy::PreserveAttention
-            }
-            (Some(handle), Some("opencode"))
-                if handle.active_work_hook
-                    && handle.info.lifecycle == "alive"
-                    && handle.info.lifecycle_phase == "active" =>
-            {
-                metadata::PeonAttentionPolicy::PreserveAttention
-            }
-            (Some(handle), Some("claude-code" | "copilot"))
-                if crate::runtime::prompt_authority::registry().is_active(session_id)
-                    && handle.info.lifecycle == "alive"
-                    && handle.info.lifecycle_phase == "active" =>
-            {
-                Self::hook_attention_policy(&handle.info)
-            }
-            (Some(handle), Some("codex" | "opencode")) => handle
-                .runtime
-                .native_approval
-                .as_ref()
-                .filter(|tracker| {
-                    tracker.protects_permission_wait(&handle.runtime.attention_owner, &handle.info)
-                })
-                .map_or(metadata::PeonAttentionPolicy::NonPrompt, |_| {
-                    Self::hook_attention_policy(&handle.info)
-                }),
-            (None, _)
-                if workspace
-                    .metadata
-                    .read_session(session_id)
-                    .is_some_and(|meta| matches!(meta.harness.as_str(), "codex" | "opencode")) =>
-            {
-                metadata::PeonAttentionPolicy::NonPrompt
-            }
-            _ => metadata::PeonAttentionPolicy::Infer,
+        let attention_policy = match live_handle {
+            Some(handle) => sql_runtime::peon_policy(session_id, handle),
+            None => match workspace.metadata.read_session(session_id) {
+                Some(meta) if meta.harness == "antigravity" => PeonPolicy::PreserveAttention,
+                Some(meta) if matches!(meta.harness.as_str(), "codex" | "opencode") => {
+                    PeonPolicy::NonPrompt
+                }
+                _ => PeonPolicy::Infer,
+            },
         };
 
         if let Some(observation) = provider_observation {
@@ -1682,7 +1698,7 @@ impl SessionApplication {
                 timestamp,
                 provider_observation,
                 history_summary,
-                attention_policy,
+                attention_policy.borrowed(),
             );
 
         Some(match merge_result {
@@ -1728,19 +1744,6 @@ impl SessionApplication {
                 }
             }
         })
-    }
-
-    fn hook_attention_policy(
-        info: &crate::session_types::SessionInfo,
-    ) -> metadata::PeonAttentionPolicy<'_> {
-        match (info.observed_status.as_deref(), info.attention_source()) {
-            (Some(status), Some(source)) => metadata::PeonAttentionPolicy::PreserveHook {
-                status,
-                confidence: info.attention_confidence().unwrap_or(1.0),
-                source,
-            },
-            _ => metadata::PeonAttentionPolicy::NonPrompt,
-        }
     }
 
     /// Persists the final Peon scan under one workspace snapshot.
@@ -1937,6 +1940,18 @@ impl SessionApplication {
             };
         };
         if !workspace_path_matches(&workspace.path, captured_workspace_path) {
+            return PeonObservationRecordResult {
+                accepted_observation: false,
+                output_range_completed: true,
+            };
+        }
+
+        if workspace.metadata.sql_store().is_some() {
+            // Step 4 of the activation plan stores this evidence. Without it the
+            // range must still end, or Peon would read only this output again.
+            if !candidates.is_empty() {
+                tracing::debug!(session_id, "workflow evidence is not stored in SQL yet");
+            }
             return PeonObservationRecordResult {
                 accepted_observation: false,
                 output_range_completed: true,
@@ -2318,6 +2333,22 @@ impl SessionApplication {
     pub(crate) fn persist_output_recency(&self, target: OutputRecencyTarget, timestamp: String) {
         use metadata::session_transactions::{SessionTransactionError, StagedOutputRecency};
 
+        if let Some(writes) = self.sql_writes() {
+            let current = {
+                let workspace = self.state.workspace.lock().unwrap();
+                let sessions = self.state.sessions.lock().unwrap();
+                workspace
+                    .as_ref()
+                    .is_some_and(|ws| Arc::ptr_eq(&target.reader, &ws.metadata.session_reader()))
+                    && sessions
+                        .get(&target.id)
+                        .is_some_and(|handle| handle.runtime.run_generation() == target.generation)
+            };
+            if current {
+                Self::persist_output_recency_sql(&writes, &target.id, timestamp);
+            }
+            return;
+        }
         let Ok(path) = target.reader.record_path(&target.id) else {
             return;
         };
@@ -4503,6 +4534,9 @@ impl SessionApplication {
         status: crate::runtime::terminal_status::Status,
     ) -> bool {
         use crate::runtime::terminal_status::Status;
+        if let Some(writes) = self.sql_writes() {
+            return self.apply_terminal_status_sql(writes, id, generation, status);
+        }
         let workspace = self.state.workspace.lock().unwrap();
         let Some(workspace) = workspace.as_ref() else {
             return false;
@@ -4515,14 +4549,7 @@ impl SessionApplication {
             return false;
         };
         if handle.runtime.run_generation() != generation
-            || handle.info.lifecycle != "alive"
-            || handle.info.lifecycle_phase != "active"
-            || handle
-                .info
-                .harness_id
-                .as_deref()
-                .or(handle.info.harness.as_deref())
-                != Some(profile.harness())
+            || !sql_runtime::accepts_terminal_status(handle, profile)
         {
             return false;
         }
@@ -4530,56 +4557,18 @@ impl SessionApplication {
             return false;
         }
         handle.runtime.terminal_status_active = true;
-        let can_replace = |source: &str, origin: &str| match (source, origin) {
-            ("user", _) => false,
-            ("agent", origin) if origin != "harness_hook" => false,
-            (_, origin) if origin == profile.origin() => true,
-            _ => status != Status::Unknown,
-        };
-        if !can_replace(
-            handle.info.attention_source().unwrap_or("unknown"),
-            handle.info.attention_origin().unwrap_or("legacy_unknown"),
-        ) {
+        if !sql_runtime::shows_replaceable_status(handle, profile, status) {
             return false;
         }
-        let observed = match status {
-            Status::Working => Some("working"),
-            Status::Blocked(_) => Some("waiting_for_input"),
-            Status::Idle => Some("idle"),
-            Status::Failed => Some("failed"),
-            Status::Unknown => None,
-        };
-        let result =
-            workspace
-                .metadata
-                .mutate_session_optional(id, WriteScope::ATTENTION, |meta| {
-                    if meta.lifecycle != "alive"
-                        || meta.lifecycle_phase != "active"
-                        || !can_replace(meta.attention_source(), meta.attention_origin())
-                    {
-                        return Ok(false);
-                    }
-                    meta.observed_status = observed.map(str::to_owned);
-                    meta.attention = metadata::canonical_attention(observed);
-                    meta.needs_user_input = None;
-                    meta.detected_question = None;
-                    meta.suggested_options = None;
-                    meta.provenance.attention_source = Some(
-                        if observed.is_some() {
-                            "backend_inference"
-                        } else {
-                            "unknown"
-                        }
-                        .into(),
-                    );
-                    meta.provenance.attention_origin = Some(profile.origin().into());
-                    meta.provenance.attention_confidence = Some(0.8);
-                    meta.provenance.attention_updated_at = Some(iso_now());
-                    Ok(true)
-                });
+        let result = workspace
+            .metadata
+            .apply_attention(id, || AttentionMutation::TerminalStatus {
+                observed: status.observed_status(),
+                origin: profile.origin(),
+            });
         let stored = match result {
-            Ok(Some(record)) => record.metadata,
-            Ok(None) => return false,
+            Ok((Some(record), _)) => record.metadata,
+            Ok((None, _)) => return false,
             Err(error) => {
                 tracing::warn!(session_id = id, %error, "could not persist native terminal status");
                 return false;
@@ -4592,14 +4581,7 @@ impl SessionApplication {
                 status.attention_reason(),
             ),
         );
-        // The driver delivers native status before recording the same PTY chunk.
-        // Recheck that fresh window so a renewed quota row still wins.
-        if profile == crate::runtime::terminal_status::Profile::Antigravity
-            && status == Status::Working
-            && handle.capacity.session_only_latch
-        {
-            handle.capacity.arm_recheck();
-        }
+        sql_runtime::recheck_capacity(handle, profile, status);
         self.state.updates.output_changed();
         true
     }
@@ -4612,15 +4594,19 @@ impl SessionApplication {
         expected_generation: Option<u64>,
         transition: crate::runtime::observed_status::ProcessTransition,
     ) -> bool {
+        if let Some(writes) = self.sql_writes() {
+            // The idle timeout has its own writer.
+            return matches!(
+                transition,
+                crate::runtime::observed_status::ProcessTransition::CommittedWorking
+            ) && self.commit_working_sql(writes, session_id, expected_generation);
+        }
         let workspace_guard = self.state.workspace.lock().unwrap();
         let mut sessions = self.state.sessions.lock().unwrap();
         if expected_generation.is_some_and(|generation| {
             !sessions.get(session_id).is_some_and(|handle| {
                 handle.runtime.run_generation() == generation
-                    && handle.info.lifecycle == "alive"
-                    && !handle.active_work_hook
-                    && !handle.runtime.terminal_status_active
-                    && handle.info.attention_source() != Some("user")
+                    && sql_runtime::may_commit_working(handle)
             })
         }) {
             return false;
@@ -4655,25 +4641,7 @@ impl SessionApplication {
         let Some(handle) = sessions.get_mut(session_id) else {
             return true;
         };
-        crate::runtime::observed_status::apply_process_transition_to_handle(
-            &mut handle.info,
-            &mut handle.runtime.attention_owner,
-            &fields,
-        );
-        if let Some(metadata) = committed {
-            handle.info.provenance = metadata.provenance;
-            if let Some(at) = chrono::DateTime::parse_from_rfc3339(&metadata.last_activity)
-                .ok()
-                .map(|parsed| parsed.with_timezone(&chrono::Utc))
-                .filter(|at| *at > handle.runtime.last_interactive_at)
-            {
-                handle.runtime.record_interactive_activity(at);
-            }
-        }
-        if fields.observed_status == "working" {
-            handle.runtime.clear_auto_archive_warning();
-        }
-        handle.pending_work_signal = None;
+        sql_runtime::publish_process_transition(handle, &fields, committed.as_ref());
         true
     }
 
@@ -5085,13 +5053,8 @@ impl SessionApplication {
             return Err(SessionError::EmptyBadRequest);
         }
         let is_codex = self
-            .state
-            .workspace
-            .lock()
-            .unwrap()
-            .as_ref()
-            .and_then(|workspace| workspace.metadata.read_session(id))
-            .is_some_and(|session| session.harness == "codex");
+            .harness_identity(id)
+            .is_some_and(|(harness, _)| harness == "codex");
         if !is_codex {
             return Err(SessionError::EmptyBadRequest);
         }

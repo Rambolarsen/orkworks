@@ -110,17 +110,7 @@ impl Completion {
         else {
             return;
         };
-        if h.info
-            .resume
-            .as_ref()
-            .and_then(|r| r.harness_session_id.as_ref())
-            != resume.harness_session_id.as_ref()
-        {
-            if let Some(tracker) = h.runtime.native_approval.as_mut() {
-                tracker.identity_changed();
-            }
-        }
-        h.info.resume = Some(resume.clone());
+        super::sql_runtime::publish_identity(h, resume);
     }
     pub(crate) fn reserve_codex_label_refresh(
         &self,
@@ -204,6 +194,14 @@ impl Completion {
         h: &SessionHandle,
         native_id: &str,
     ) -> bool {
+        self.context
+            .as_ref()
+            .is_some_and(|context| context.current_workspace(state, ws))
+            && self.can_refresh_live_codex_label(h, native_id)
+    }
+
+    /// For a caller that has already checked its workspace.
+    pub(super) fn can_refresh_live_codex_label(&self, h: &SessionHandle, native_id: &str) -> bool {
         let (Some(context), Some(identity)) = (&self.context, &self.identity) else {
             return false;
         };
@@ -214,7 +212,6 @@ impl Completion {
                 .as_ref()
                 .and_then(|r| r.harness_session_id.as_deref())
                 == Some(native_id)
-            && context.current_workspace(state, ws)
             && context.current_runtime(h, identity)
             && h.info.lifecycle_phase == "active"
             && h.info.harness.as_deref() == Some("codex")

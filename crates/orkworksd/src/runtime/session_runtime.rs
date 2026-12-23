@@ -2267,29 +2267,6 @@ pub(crate) async fn handle_runtime_exit(
     true
 }
 
-async fn drain_codex_reports_before_exit(
-    state: Arc<AppState>,
-    relay: Option<&super::codex_hook_report_relay::CodexHookReportRelay>,
-    session_id: &str,
-    report_token: &str,
-    runtime_generation: u64,
-) -> super::codex_hook_report_relay::RelayOutcome {
-    let Some(relay) = relay else {
-        return super::codex_hook_report_relay::RelayOutcome::default();
-    };
-    let outcome = relay
-        .consume_ready(state, session_id, report_token, runtime_generation)
-        .await;
-    if outcome.reports_consumed > 0 {
-        tracing::debug!(
-            reports_consumed = outcome.reports_consumed,
-            reports_accepted = outcome.reports_accepted,
-            "drained Codex hook reports before PTY exit"
-        );
-    }
-    outcome
-}
-
 /// Aborts a child that crossed the PTY-spawn boundary but could not finish
 /// startup. A delete may already have moved this same generation to `ending`;
 /// in that case the normal terminal finalizer owns its durable completion.
@@ -2398,6 +2375,7 @@ impl NativeObserverSnapshot {
 }
 
 struct NativeObserverControl {
+    #[cfg(test)]
     storage_error: tokio::sync::watch::Receiver<Option<Arc<crate::session_store::StoreError>>>,
     stop: tokio::sync::watch::Sender<bool>,
     failed: tokio::sync::watch::Receiver<Option<NativeObserverFailure>>,
@@ -2477,16 +2455,27 @@ impl NativeObserverLoopContext {
             .await
         {
             Ok(Some(snapshot)) => {
-                self.storage_errors
-                    .send_if_modified(|error| error.take().is_some());
+                self.note_storage(None);
                 Ok(Some(NativeObserverSnapshot::Sql(sql.clone(), snapshot)))
             }
             Ok(None) | Err(crate::session_store::StoreError::Conflict) => Ok(None),
             Err(error) => {
-                let _ = self.storage_errors.send(Some(Arc::new(error)));
+                self.note_storage(Some(error));
                 Ok(None)
             }
         }
+    }
+
+    /// The observer polls, so it warns once for each run of failures.
+    fn note_storage(&self, error: Option<crate::session_store::StoreError>) {
+        self.storage_errors.send_if_modified(|noted| {
+            if let Some(error) = error.as_ref().filter(|_| noted.is_none()) {
+                tracing::warn!(session_id = %self.id, %error, "could not save Codex's native state");
+            }
+            let changed = noted.is_some() || error.is_some();
+            *noted = error.map(Arc::new);
+            changed
+        });
     }
 
     async fn capture_json_snapshot(&self) -> Result<Option<NativeObserverSnapshot>, ()> {
@@ -2542,14 +2531,9 @@ impl NativeObserverLoopContext {
             }
             NativeObserverSnapshot::Sql(sql, snapshot) => {
                 match sql.finish_native_observation(snapshot, result).await {
-                    Ok(_) => {
-                        self.storage_errors
-                            .send_if_modified(|error| error.take().is_some());
-                    }
+                    Ok(_) => self.note_storage(None),
                     Err(crate::session_store::StoreError::Conflict) => {}
-                    Err(error) => {
-                        let _ = self.storage_errors.send(Some(Arc::new(error)));
-                    }
+                    Err(error) => self.note_storage(Some(error)),
                 }
             }
         }
@@ -2648,7 +2632,6 @@ async fn run_native_observer_loop(
 }
 
 impl NativeObserverControl {
-    /// Source-only SQL scheduling. Production startup still calls start().
     fn start_sql(
         state: Arc<AppState>,
         id: String,
@@ -2659,23 +2642,9 @@ impl NativeObserverControl {
         if !writes.native_matches_state(&state) {
             return Err(crate::session_store::StoreError::Conflict);
         }
-        Ok(Self::start_inner(
-            state,
-            id,
-            generation,
-            native,
-            Some(writes),
-        ))
+        Ok(Self::start(state, id, generation, native, Some(writes)))
     }
     fn start(
-        state: Arc<AppState>,
-        id: String,
-        generation: u64,
-        native: super::codex_native::OwnedNativeRuntime,
-    ) -> Self {
-        Self::start_inner(state, id, generation, native, None)
-    }
-    fn start_inner(
         state: Arc<AppState>,
         id: String,
         generation: u64,
@@ -2684,7 +2653,7 @@ impl NativeObserverControl {
     ) -> Self {
         let (stop, stop_rx) = tokio::sync::watch::channel(false);
         let (failed_tx, failed) = tokio::sync::watch::channel(None);
-        let (storage_errors, storage_error) = tokio::sync::watch::channel(None);
+        let (storage_errors, _storage_error) = tokio::sync::watch::channel(None);
         let cancelled = Arc::new(AtomicBool::new(false));
         let context = NativeObserverLoopContext {
             state,
@@ -2705,7 +2674,8 @@ impl NativeObserverControl {
             pause_rx,
         ));
         Self {
-            storage_error,
+            #[cfg(test)]
+            storage_error: _storage_error,
             stop,
             failed,
             task: Some(task),
@@ -4034,7 +4004,7 @@ fn start_native_observer_control(
     run_generation: RuntimeGeneration,
     native: Option<super::codex_native::OwnedNativeRuntime>,
 ) -> Option<NativeObserverControl> {
-    native.map(|owned| {
+    native.and_then(|owned| {
         if let Some(handle) = state
             .sessions
             .lock()
@@ -4050,7 +4020,21 @@ fn start_native_observer_control(
                 tracker.diagnostic = handle.runtime.native_diagnostic.clone();
             }
         }
-        NativeObserverControl::start(state.clone(), id.to_string(), run_generation, owned)
+        let writes =
+            crate::session_application::SessionApplication::new(state.clone()).sql_writes();
+        let (state, id) = (state.clone(), id.to_string());
+        let Some(writes) = writes else {
+            return Some(NativeObserverControl::start(
+                state,
+                id,
+                run_generation,
+                owned,
+                None,
+            ));
+        };
+        NativeObserverControl::start_sql(state, id.clone(), run_generation, owned, writes)
+            .map_err(|error| tracing::warn!(session_id = %id, %error, "native observer refused"))
+            .ok()
     })
 }
 
@@ -4164,7 +4148,7 @@ struct SessionDriver {
     native_failure_handled: bool,
     native_server_failed: bool,
     initial_prompt_failed: bool,
-    codex_hook_report_relay: Option<super::codex_hook_report_relay::CodexHookReportRelay>,
+    codex_mailbox: Option<super::codex_hook_report_relay::MailboxReader>,
     report_token: String,
     codex_report_interval: super::codex_hook_report_relay::MailboxPoller,
     writer: Option<Box<dyn Write + Send>>,
@@ -4477,25 +4461,18 @@ impl SessionDriver {
         if !owns_live_runtime {
             return;
         }
-        let Some(relay) = self.codex_hook_report_relay.as_ref() else {
+        let Some(mailbox) = self.codex_mailbox.as_mut() else {
             return;
         };
-        let outcome = relay
-            .consume_ready(
+        mailbox
+            .tick(
                 self.state.clone(),
                 &self.id,
                 &self.report_token,
                 self.run_generation,
             )
             .await;
-        self.codex_report_interval.pass_completed(relay);
-        if outcome.reports_consumed > 0 {
-            tracing::debug!(
-                reports_consumed = outcome.reports_consumed,
-                reports_accepted = outcome.reports_accepted,
-                "processed Codex hook report mailbox"
-            );
-        }
+        self.codex_report_interval.pass_completed(mailbox.relay());
     }
 
     fn handle_kill_watch_change(
@@ -4886,14 +4863,12 @@ impl SessionDriver {
             .child_exit
             .take()
             .expect("child exit should be present");
-        let _ = drain_codex_reports_before_exit(
-            self.state.clone(),
-            self.codex_hook_report_relay.as_ref(),
-            &self.id,
-            &self.report_token,
-            self.run_generation,
-        )
-        .await;
+        if let Some(mailbox) = self.codex_mailbox.as_mut() {
+            let run = self.run_generation;
+            let _ = mailbox
+                .drain(self.state.clone(), &self.id, &self.report_token, run)
+                .await;
+        }
 
         let mut final_persist_batches = std::mem::take(&mut self.pending_persist_batches);
         Self::flush_trailing_persist_buffer(
@@ -4984,7 +4959,7 @@ impl SessionDriver {
                 result = async { self.pending_write.as_mut().expect("pending write").finish_join().await }, if self.pending_write.is_some() => {
                     self.handle_pending_write_result(result).await;
                 }
-                _ = self.codex_report_interval.tick(), if self.codex_hook_report_relay.is_some() => {
+                _ = self.codex_report_interval.tick(), if self.codex_mailbox.is_some() => {
                     self.handle_codex_mailbox_tick().await;
                 }
                 kill_change = self.kill_rx.changed(), if self.child_exit.is_none() => {
@@ -5232,7 +5207,8 @@ async fn run_session_runtime(
         native_failure_handled: false,
         native_server_failed: false,
         initial_prompt_failed: false,
-        codex_hook_report_relay,
+        codex_mailbox: codex_hook_report_relay
+            .map(super::codex_hook_report_relay::MailboxReader::new),
         report_token,
         codex_report_interval,
         writer: Some(writer),
@@ -7361,8 +7337,8 @@ printf '%s\n' "$@" > "$ORKWORKS_SESSION_ID.args.tmp" &&
             let poller = super::super::codex_hook_report_relay::MailboxPoller::new(Some(&relay));
             drop(poller);
         }
-        let outcome =
-            drain_codex_reports_before_exit(state, Some(&relay), &id, &token, generation).await;
+        let mut mailbox = crate::runtime::codex_hook_report_relay::MailboxReader::new(relay);
+        let outcome = mailbox.drain(state, &id, &token, generation).await;
 
         crate::runtime::terminal_runtime::clear_workflow_report_token(&id);
         assert_eq!(outcome.reports_consumed, 1);

@@ -83,6 +83,9 @@ fn retry_until_saved(mut ticket: Ticket<()>, submit: impl Fn() -> Ticket<()> + S
     });
 }
 
+/// A hook named the new conversation after its reset was accepted.
+const RESET_IDENTITY_CONFIDENCE: f64 = 0.98;
+
 impl SessionApplication {
     /// `None` unless the open workspace keeps its sessions in SQLite.
     pub(crate) fn sql_writes(&self) -> Option<Arc<SessionWrites>> {
@@ -601,8 +604,6 @@ impl SessionApplication {
 
     /// Moves an acknowledged conversation reset to its end, one write at a time.
     /// Each step reads how far the reset got, so concurrent callers are safe.
-    /// A reset whose new conversation is not saved yet stops here, and the
-    /// owner that publishes that identity calls this again.
     pub(super) fn settle_prompt_reset_sql(
         &self,
         writes: Arc<SessionWrites>,
@@ -692,7 +693,48 @@ impl SessionApplication {
                     afterwards: None,
                 });
             }
-            Some(_) if candidate != live => return Step::Done(false),
+            Some(candidate) if live.as_ref() != Some(candidate) => {
+                let source = view.handle.info.harness_id.as_deref();
+                let source = match source.or(view.handle.info.harness.as_deref()) {
+                    Some("claude-code") => "claude_hook",
+                    Some("copilot") => "copilot_hook",
+                    _ => return Step::Done(false),
+                };
+                let (candidate, timestamp) = (candidate.clone(), iso_now());
+                let captured_at = timestamp.clone();
+                return Step::Write(Write {
+                    intent: InternalMutation::HarnessReport {
+                        report: metadata::HarnessSessionReport {
+                            harness_session_id: candidate.clone(),
+                            source: source.into(),
+                            confidence: RESET_IDENTITY_CONFIDENCE,
+                        },
+                        timestamp,
+                        allow_codex_identity_replacement: false,
+                    },
+                    admitted: None,
+                    recheck: Box::new(move |view| {
+                        pending()?;
+                        (native_id(view.handle) == live.as_deref())
+                            .then_some(())
+                            .ok_or(true)
+                    }),
+                    publish: Box::new(move |view, stored, _| {
+                        let resume = stored.and_then(|stored| stored.resume.as_ref());
+                        if let Some(resume) = resume {
+                            super::sql_runtime::publish_identity(view.handle, resume);
+                        }
+                        native_id(view.handle) == Some(candidate.as_str())
+                    }),
+                    afterwards: Some(Box::new(move |_, files, saved| {
+                        files.append_identity_event(
+                            saved.record,
+                            RESET_IDENTITY_CONFIDENCE,
+                            &captured_at,
+                        );
+                    })),
+                });
+            }
             _ => {}
         }
         if !registry().reset_prompt_tuple_clear_applied(&id) && !current(view.handle) {

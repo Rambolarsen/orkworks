@@ -128,8 +128,10 @@ pub(crate) enum SessionIntent<T> {
 /// A write that belongs to the session, not to its current runtime.
 pub(crate) struct SessionWrite<T> {
     pub(crate) intent: SessionIntent<T>,
-    pub(crate) publish:
-        Box<dyn FnOnce(&mut SessionView<'_>, Option<&metadata::SessionMetadata>) -> T + Send>,
+    pub(crate) publish: Box<
+        dyn FnOnce(&mut SessionView<'_>, Option<&metadata::SessionMetadata>, &Disposition) -> T
+            + Send,
+    >,
     pub(crate) afterwards: Option<Afterwards>,
 }
 
@@ -344,7 +346,7 @@ impl SessionWrites {
             created: None,
             lease,
             grant: Box::new(|owner, _, request| owner.with_workspace(|_| Ok(request.grant()))),
-            show: Box::new(move |owner, record, _| {
+            show: Box::new(move |owner, record, disposition| {
                 // Delayed label work holds these epochs before the workspace.
                 let label_epochs = owner.state.peon.label_epochs.read().unwrap();
                 let label_epoch = label_epochs.get(&id).copied().unwrap_or(0);
@@ -357,6 +359,7 @@ impl SessionWrites {
                             handle: sessions.get_mut(&id),
                         },
                         record,
+                        disposition,
                     )
                 })
             }),

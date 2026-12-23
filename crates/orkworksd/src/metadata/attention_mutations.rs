@@ -149,6 +149,12 @@ pub(crate) enum AttentionMutation {
         keep_label: bool,
     },
     IdleTimeout,
+    /// Output or a finished startup prompt implies the tool is working.
+    CommittedWorking,
+    TerminalStatus {
+        observed: Option<&'static str>,
+        origin: &'static str,
+    },
     Override(OverrideChange),
     /// Blocks resume of the bound conversation before a native clear.
     #[cfg_attr(not(test), allow(dead_code))] // Offline qualification only.
@@ -241,6 +247,10 @@ impl AttentionMutation {
                 topic(false, summary_cleared)
             }
             Self::IdleTimeout => attention(apply_idle_timeout(meta)),
+            Self::CommittedWorking => attention(apply_committed_working(meta)),
+            Self::TerminalStatus { observed, origin } => {
+                attention(apply_terminal_status(meta, *observed, origin))
+            }
             Self::Override(change) => apply_override(meta, change),
             Self::ClaudeDisarmResume { bound } => descriptive(claude_disarm(meta, bound)),
             Self::ClaudeRetireIdentity { retired } => descriptive(claude_retire(meta, retired)),
@@ -479,6 +489,57 @@ fn apply_committed_input(meta: &mut SessionMetadata, input: &CommittedInputEvide
         meta,
         &process_transition_fields(ProcessTransition::CommittedWorking),
     );
+    true
+}
+
+fn apply_committed_working(meta: &mut SessionMetadata) -> bool {
+    if !process_may_overwrite(meta) {
+        return false;
+    }
+    apply_process_transition_to_meta(
+        meta,
+        &process_transition_fields(ProcessTransition::CommittedWorking),
+    );
+    true
+}
+
+/// Terminal evidence can replace its tool's hooks, never separate user or agent
+/// attention. An unknown status (`observed` is `None`) only withdraws its own.
+pub(crate) fn terminal_status_may_replace(
+    observed: Option<&str>,
+    own_origin: &str,
+    source: &str,
+    origin: &str,
+) -> bool {
+    match (source, origin) {
+        ("user", _) => false,
+        ("agent", origin) if origin != "harness_hook" => false,
+        (_, origin) if origin == own_origin => true,
+        _ => observed.is_some(),
+    }
+}
+
+fn apply_terminal_status(
+    meta: &mut SessionMetadata,
+    observed: Option<&str>,
+    own_origin: &str,
+) -> bool {
+    if meta.lifecycle != "alive"
+        || meta.lifecycle_phase != "active"
+        || !terminal_status_may_replace(
+            observed,
+            own_origin,
+            meta.attention_source(),
+            meta.attention_origin(),
+        )
+    {
+        return false;
+    }
+    meta.observed_status = observed.map(str::to_owned);
+    meta.attention = canonical_attention(observed);
+    clear_question(meta);
+    let source = observed.map_or("unknown", |_| "backend_inference");
+    set_attention_owner(meta, source, own_origin, Some(0.8));
     true
 }
 

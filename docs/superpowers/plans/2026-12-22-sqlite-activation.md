@@ -206,14 +206,14 @@ Implementation notes:
     enters the store. The save itself can then take up to its two-second limit.
   - An attention report for a session that is no longer live is refused. JSON
     still saves some of these.
-- A conversation reset waits until its new native identity is saved. 3c must call
-  `commit_prompt_identity_reset` after publishing that identity.
+- A conversation reset saves its new native identity as one of its own steps, so
+  the queued prompt never appears before that identity is saved.
 - A write is refused unless the session is alive when its turn comes. 3c owns
   starting and ending, so it must save a line accepted while the session starts,
   and must let lines accepted before the end be saved before it marks the end.
 - A prompt queued during a reset is shown only once the new identity is saved. A
   single key pressed before then does not count as its answer, in either store.
-  3c should decide whether it must.
+  3c keeps that rule.
 - An input retires only the summary shown when it arrived, matched by text and
   provenance. 3c must give a resumed live session its saved summary provenance,
   which `build_resumed_session_info` leaves empty today. Without it, new input
@@ -248,10 +248,29 @@ Implementation notes:
     first, in the lane.
   - A saved agent patch is acknowledged even if its session ends before it is
     shown.
-- Peon's own findings (`InternalMutation::Peon`) have an SQL owner but no caller,
-  and no step named them. 3c must connect them, with the context-based title that
-  follows (`queue_contextual_title`). Until then a SQL workspace saves only the
-  provider that answered, and Peon reads the same output again each time.
+- 3c is delivered in two parts. The first covers a session while it runs:
+  terminal status, output and its time, Peon's findings and the title that
+  follows, native identities, Codex titles, the Codex mailbox and the native
+  observer. The routes are in `session_application/sql_runtime.rs`. The second
+  covers creation, resume and rollback, status transitions and endings.
+- The PTY driver leaves its writes in the session's lane and never waits for the
+  store. A Codex mailbox pass runs beside the driver, one at a time, and stops
+  early when the store cannot answer; the reports stay in the mailbox.
+- A Codex session without a native plan has no approval tracker. Its identity
+  uses the same route as every other coding tool.
+- The time of the latest output had no step. 3c saves it.
+- Peon does not store workflow evidence in a SQL workspace yet. The existing SQL
+  owner serves only the final scan. Peon still goes on to newer output, so
+  evidence from that time is not collected later. Step 4 must store it before
+  step 8 can switch a workspace.
+- `SessionWrites::peon` and `SessionWrites::native` have no production caller.
+  Remove them, with their tests, once 3c is complete.
+- These 3c differences from JSON are intended:
+  - A terminal status or a working state waits its turn. Newer attention saved
+    meanwhile wins over a working state inferred from output.
+  - A native identity Peon reads from the output is saved after its findings. It
+    is dropped while a conversation reset waits for the new identity.
+  - A Codex report the store could not take is tried again. JSON drops it.
 
 ### 4. Route the remaining readers
 

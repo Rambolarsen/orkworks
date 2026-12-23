@@ -1136,6 +1136,17 @@ pub(crate) struct HarnessSessionIdentity {
     pub(crate) resume: Option<ResumeMemory>,
     pub(crate) label_source: LabelSource,
 }
+impl HarnessSessionIdentity {
+    pub(crate) fn read(meta: &SessionMetadata) -> Self {
+        Self {
+            id: meta.id.clone(),
+            created_at: meta.created_at.clone(),
+            harness: meta.harness.clone(),
+            resume: meta.resume.clone(),
+            label_source: meta.label_source,
+        }
+    }
+}
 pub(crate) struct HarnessSessionMerge {
     pub(crate) result: HarnessSessionMergeResult,
     pub(crate) identity: Option<HarnessSessionIdentity>,
@@ -2249,29 +2260,11 @@ impl MetadataStore {
             Err(_) => return HarnessSessionMerge::status(HarnessSessionMergeResult::PersistFailed),
         };
         if disposition != HarnessSessionMergeResult::IgnoredUnchanged {
-            self.append_event(
-                id,
-                &Event {
-                    event_type: "session.harness_session_captured".into(),
-                    timestamp: timestamp.to_string(),
-                    status: meta.status.clone(),
-                    observed_status: None,
-                    confidence: Some(report.confidence),
-                    summary: None,
-                    source: None,
-                    recommendation_id: None,
-                },
-            );
+            self.append_identity_event(&meta, report.confidence, timestamp);
         }
         HarnessSessionMerge {
             result: disposition,
-            identity: Some(HarnessSessionIdentity {
-                id: meta.id,
-                created_at: meta.created_at,
-                harness: meta.harness,
-                resume: meta.resume,
-                label_source: meta.label_source,
-            }),
+            identity: Some(HarnessSessionIdentity::read(&meta)),
         }
     }
 
@@ -2590,31 +2583,56 @@ impl MetadataStore {
             Err(error) => return Err(std::io::Error::other(error)),
         };
 
-        let checkpoint = self.summary_checkpoint(id, history_summary);
-        let checkpoint_source = checkpoint.as_ref().map(|_| "peon".to_string());
-
-        let event = Event {
-            event_type: "peon.inference".into(),
-            timestamp: timestamp.to_string(),
-            status: meta.status.clone(),
-            observed_status: meta.observed_status.clone(),
-            confidence: Some(inf.confidence),
-            summary: checkpoint,
-            source: checkpoint_source,
-            recommendation_id: None,
-        };
-        if event.summary.is_some() {
-            if let Err(error) = self.try_append_event(id, &event) {
-                warn!("failed to persist Peon checkpoint for {id}: {error}");
-            }
-        } else {
-            self.append_event(id, &event);
-        }
+        self.append_peon_event(&meta, inf.confidence, history_summary, timestamp);
 
         if let Some(report) = peon_harness_session_report {
             let _ = self.merge_harness_session_report(id, &report, timestamp);
         }
         Ok((PeonMergeOutcome::Applied, attention_written))
+    }
+
+    pub(crate) fn append_peon_event(
+        &self,
+        meta: &SessionMetadata,
+        confidence: f64,
+        history_summary: Option<&str>,
+        timestamp: &str,
+    ) {
+        let checkpoint = self.summary_checkpoint(&meta.id, history_summary);
+        self.append_event(
+            &meta.id,
+            &Event {
+                event_type: "peon.inference".into(),
+                timestamp: timestamp.to_string(),
+                status: meta.status.clone(),
+                observed_status: meta.observed_status.clone(),
+                confidence: Some(confidence),
+                source: checkpoint.as_ref().map(|_| "peon".to_string()),
+                summary: checkpoint,
+                recommendation_id: None,
+            },
+        );
+    }
+
+    pub(crate) fn append_identity_event(
+        &self,
+        meta: &SessionMetadata,
+        confidence: f64,
+        timestamp: &str,
+    ) {
+        self.append_event(
+            &meta.id,
+            &Event {
+                event_type: "session.harness_session_captured".into(),
+                timestamp: timestamp.to_string(),
+                status: meta.status.clone(),
+                observed_status: None,
+                confidence: Some(confidence),
+                summary: None,
+                source: None,
+                recommendation_id: None,
+            },
+        );
     }
 
     fn terminal_output_path(&self, id: &str) -> PathBuf {
