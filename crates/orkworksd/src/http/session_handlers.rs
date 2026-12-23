@@ -10568,6 +10568,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ordinary_continuation_cannot_bypass_worktree_ownership() {
+        use crate::session_archive::{ManagedWorktreeCleanupStatus, ManagedWorktreeRecord};
+
+        for managed in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = test_app_state_with_workspace(dir.path());
+            let mut meta = orphan_test_metadata("previous", dir.path());
+            meta.harness = "codex".into();
+            let root = dir.path().join("linked").display().to_string();
+            let common_dir = dir.path().join(".git").display().to_string();
+            {
+                let workspace = state.workspace.lock().unwrap();
+                let store = &workspace.as_ref().unwrap().metadata;
+                if !managed {
+                    meta.worktree_binding = Some(crate::session_location::WorktreeBinding {
+                        root: root.clone(),
+                        common_dir: common_dir.clone(),
+                    });
+                }
+                store.write_session(&meta);
+                if managed {
+                    let record = ManagedWorktreeRecord {
+                        root,
+                        common_dir,
+                        branch: "feature/transfer".into(),
+                        base_ref: "main".into(),
+                        cleanup_status: ManagedWorktreeCleanupStatus::Active,
+                        cleanup_note: None,
+                        hook_note: None,
+                        managed_hook_files: Vec::new(),
+                    };
+                    store
+                        .organization
+                        .set_managed_worktree(&meta.id, &meta.created_at, record)
+                        .unwrap();
+                }
+            }
+            let response = create_session(
+                State(state.clone()),
+                HeaderMap::new(),
+                Json(CreateSessionRequest {
+                    harness_id: Some("claude-code".into()),
+                    initial_prompt: Some("Reviewed note".into()),
+                    continuation_lineage: Some(metadata::ContinuationLineage {
+                        lineage_id: meta.id.clone(),
+                        predecessor_session_id: meta.id.clone(),
+                        continuation_index: 1,
+                        handover_digest: "a".repeat(64),
+                    }),
+                    ..Default::default()
+                }),
+            )
+            .await;
+            assert_eq!(response.status(), axum::http::StatusCode::CONFLICT);
+            assert!(state.sessions.lock().unwrap().is_empty());
+        }
+    }
+
+    #[tokio::test]
     async fn create_session_persists_and_projects_optional_continuation_lineage() {
         let dir = tempfile::tempdir().unwrap();
         let state = test_app_state_with_workspace(dir.path());
