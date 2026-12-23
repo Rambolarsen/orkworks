@@ -24,6 +24,8 @@ pub(crate) enum HookTransition {
 #[derive(Clone, Debug, Serialize)]
 pub(crate) enum InternalMutation {
     Lifecycle(super::lifecycle_mutations::LifecycleMutation),
+    #[cfg_attr(not(test), allow(dead_code))] // Routed with the SQL owners.
+    Attention(super::attention_mutations::AttentionMutation),
     NativeShowWait {
         timestamp: String,
     },
@@ -67,6 +69,7 @@ pub(crate) enum InternalMutation {
 #[derive(Debug, Serialize)]
 pub(crate) enum Disposition {
     Applied,
+    Attention(super::attention_mutations::AttentionEffect),
     NativeLabel { accepted: bool },
     PeonSkipped { permanent_hold: bool },
     HarnessReport(HarnessSessionMergeResult),
@@ -101,6 +104,19 @@ impl InternalMutation {
                 Ok(Decision {
                     scope: intent.apply(meta),
                     disposition: Disposition::Applied,
+                })
+            }
+            Self::Attention(intent) => {
+                if !intent.valid() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "non-finite metadata confidence",
+                    ));
+                }
+                let (scope, effect) = intent.apply(meta);
+                Ok(Decision {
+                    scope,
+                    disposition: Disposition::Attention(effect),
                 })
             }
             Self::NativeShowWait { timestamp } => Ok(Decision {

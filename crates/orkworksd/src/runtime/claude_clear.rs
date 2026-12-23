@@ -3,6 +3,7 @@
 //! and monotonic time can be injected or sampled from an owned test child.
 //! No Claude CLI, hook or attention writes.
 use super::claude_inventory::observation;
+use crate::metadata::attention_mutations::AttentionMutation;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -73,8 +74,6 @@ impl<'a> Armed<'a> {
         bound: &str,
         inventory: &[u8],
     ) -> Option<Self> {
-        use crate::harness::{ResumeState, ResumeStrategy};
-        use crate::metadata::session_transactions::WriteScope;
         let id = Uuid::parse_str(bound).ok()?;
         if root.os_start == 0 || id.is_nil() || id.to_string() != bound {
             return None;
@@ -82,24 +81,11 @@ impl<'a> Armed<'a> {
         // Claude's inventory clock is independent of OS process time.
         let inventory_start = observation(inventory, root.pid, bound).ok()?.started_at;
         store
-            .mutate_session_optional(session, WriteScope::NONE, |meta| {
-                let Some(memory) = meta.resume.as_mut() else {
-                    return Ok(false);
-                };
-                if meta.harness != "claude-code"
-                    || meta.lifecycle != "alive"
-                    || meta.lifecycle_phase != "active"
-                    || memory.state != ResumeState::Available
-                    || memory.harness_session_id.as_deref() != Some(bound)
-                {
-                    return Ok(false);
-                }
-                memory.state = ResumeState::Unavailable;
-                memory.latest_fallback = false;
-                memory.preferred_strategy = ResumeStrategy::Exact;
-                Ok(true)
+            .apply_attention(session, || AttentionMutation::ClaudeDisarmResume {
+                bound: bound.into(),
             })
-            .ok()??;
+            .ok()?
+            .0?;
         Some(Self {
             store,
             session,
@@ -180,28 +166,12 @@ struct Retired(Clear);
 
 impl Clear {
     fn retire(self, store: &crate::metadata::MetadataStore, session: &str) -> Option<Retired> {
-        use crate::metadata::session_transactions::WriteScope;
-        let expected = self.retired.to_string();
         store
-            .mutate_session_optional(session, WriteScope::NONE, |meta| {
-                let Some(memory) = meta.resume.as_mut() else {
-                    return Ok(false);
-                };
-                if meta.harness != "claude-code"
-                    || meta.lifecycle != "alive"
-                    || meta.lifecycle_phase != "active"
-                    || memory.state != crate::harness::ResumeState::Unavailable
-                    || memory.latest_fallback
-                    || memory.harness_session_id.as_deref() != Some(expected.as_str())
-                {
-                    return Ok(false);
-                }
-                memory.harness_session_id = None;
-                memory.latest_fallback = false;
-                memory.preferred_strategy = crate::harness::ResumeStrategy::Exact;
-                Ok(true)
+            .apply_attention(session, || AttentionMutation::ClaudeRetireIdentity {
+                retired: self.retired.to_string(),
             })
-            .ok()??;
+            .ok()?
+            .0?;
         Some(Retired(self))
     }
 }

@@ -1307,6 +1307,8 @@ fn testing_delete_request(
 }
 
 #[cfg(test)]
+mod attention_parity_tests;
+#[cfg(test)]
 mod close_first_tests;
 
 mod observation_sources;

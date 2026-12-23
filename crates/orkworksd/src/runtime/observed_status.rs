@@ -1,6 +1,7 @@
 //! Owns every write to `observed_status`/`attention` across the live session
 //! handle and persisted metadata. See ADR 0027.
 
+use crate::metadata::attention_mutations::{AttentionMutation, CommittedInputEvidence};
 use crate::metadata::session_transactions::WriteScope;
 use crate::metadata::{self, canonical_attention};
 use crate::runtime::session_runtime::RuntimePromptKind;
@@ -804,48 +805,18 @@ pub(crate) fn mark_committed_input_working_with_outcome(
         };
     }
     let ws = ws_guard.as_ref().expect("workspace checked above");
-    let live_observed_status = handle.info.observed_status.clone();
-    let live_attention = handle.info.attention.clone();
-    let active_work_hook = handle.active_work_hook;
+    let evidence = CommittedInputEvidence {
+        codex_permission_owned: decision.codex_permission_owned,
+        harness_permission_owned: decision.harness_permission_owned,
+        is_elicitation: decision.is_elicitation,
+        active_work_hook: handle.active_work_hook,
+        observed_status: handle.info.observed_status.clone(),
+        attention: handle.info.attention.clone(),
+    };
     let persisted = ws
         .metadata
-        .mutate_session_optional(id, WriteScope::ATTENTION, |meta| {
-            if meta.lifecycle != "alive" || meta.attention_source() == "user" {
-                return Ok(false);
-            }
-            let matching_codex_permission = decision.codex_permission_owned
-                && meta.observed_status.as_deref() == Some("waiting_for_input")
-                && meta.attention.as_deref() == Some("needs_you")
-                && meta.attention_source() == "agent"
-                && matches!(meta.attention_origin(), "native_codex" | "harness_hook");
-            let matching_harness_permission = decision.harness_permission_owned
-                && meta.observed_status.as_deref() == Some("waiting_for_input")
-                && meta.attention.as_deref() == Some("needs_you")
-                && meta.attention_source() == "process"
-                && meta.attention_origin() == "process";
-            let matching_input_wait = !decision.is_elicitation
-                && (!active_work_hook
-                    || matches!(
-                        meta.attention_source(),
-                        "unknown" | "debug" | "backend_inference" | "process" | "peon"
-                    ))
-                && meta.observed_status == live_observed_status
-                && meta.attention == live_attention
-                && matches!(meta.observed_status.as_deref(), Some("waiting_for_input"));
-            if !matching_codex_permission
-                && !matching_harness_permission
-                && !matching_input_wait
-                && !metadata::source_priority::can_overwrite(
-                    "process",
-                    meta.attention_source(),
-                    meta.attention_age_secs(),
-                )
-            {
-                return Ok(false);
-            }
-            apply_process_transition_to_meta(meta, &fields);
-            Ok(true)
-        });
+        .apply_attention(id, || AttentionMutation::CommittedInput(evidence))
+        .map(|(saved, _)| saved);
     let attention_committed = match persisted {
         Ok(Some(_)) => true,
         Ok(None) => false,

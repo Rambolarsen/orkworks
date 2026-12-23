@@ -1,5 +1,6 @@
 pub(crate) mod agent_patch;
 pub(crate) mod atomic_write;
+pub(crate) mod attention_mutations;
 pub(crate) mod hook_observation;
 pub(crate) mod internal_mutations;
 pub(crate) mod lifecycle_mutations;
@@ -223,7 +224,7 @@ fn decode_terminal_output_record(line: &str) -> TerminalOutputRecord {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub(crate) enum PlanPathUpdate {
     #[default]
     Unchanged,
@@ -1254,11 +1255,10 @@ pub(crate) struct SessionWriteToken {
 /// identity distinguishes identical accepted writes without changing JSON.
 pub(crate) struct SummaryWritePosition {
     owner: Arc<()>,
-    created_at: String,
-    snapshot: CurrentSummary,
+    seen: attention_mutations::SeenSummary,
 }
 
-#[derive(Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 struct CurrentSummary {
     text: Option<String>,
     source: Option<String>,
@@ -1759,10 +1759,9 @@ impl MetadataStore {
             let Some(record) = self.try_read_revisioned_session(id)? else {
                 return Ok(None);
             };
-            let snapshot = CurrentSummary::read(&record.metadata);
-            if snapshot == CurrentSummary::default() {
+            let Some(seen) = attention_mutations::SeenSummary::read(&record.metadata) else {
                 return Ok(None);
-            }
+            };
             let owner = self
                 .summary_writes
                 .lock()
@@ -1770,39 +1769,24 @@ impl MetadataStore {
                 .entry(id.to_owned())
                 .or_insert_with(|| Arc::new(()))
                 .clone();
-            Ok(Some(SummaryWritePosition {
-                owner,
-                created_at: record.metadata.created_at,
-                snapshot,
-            }))
+            Ok(Some(SummaryWritePosition { owner, seen }))
         })
     }
 
-    /// Called inside a metadata mutation. The snapshot comparison is an extra
-    /// check for legacy writes that do not participate in the sidecar lane.
-    pub(crate) fn clear_summary_at_position(
+    /// Call inside the write lane. `None` once another summary was accepted. The
+    /// rule compares the text too, for legacy writes outside the sidecar lane.
+    pub(crate) fn unreplaced_summary(
         &self,
-        meta: &mut SessionMetadata,
+        id: &str,
         expected: Option<&SummaryWritePosition>,
-    ) -> bool {
-        let Some(expected) = expected else {
-            return false;
-        };
-        if meta.lifecycle != "alive"
-            || meta.lifecycle_phase != "active"
-            || meta.created_at != expected.created_at
-            || !self
-                .summary_writes
-                .lock()
-                .unwrap()
-                .get(&meta.id)
-                .is_some_and(|owner| Arc::ptr_eq(owner, &expected.owner))
-            || CurrentSummary::read(meta) != expected.snapshot
-        {
-            return false;
-        }
-        meta.clear_current_summary();
-        true
+    ) -> Option<attention_mutations::SeenSummary> {
+        let expected = expected?;
+        self.summary_writes
+            .lock()
+            .unwrap()
+            .get(id)
+            .is_some_and(|owner| Arc::ptr_eq(owner, &expected.owner))
+            .then(|| expected.seen.clone())
     }
 
     /// Serializes the ownership check and replacement with cooperating writers
@@ -2324,122 +2308,34 @@ impl MetadataStore {
         confidence: f64,
         activate_work_hook: bool,
     ) -> (AttentionMergeResult, bool) {
-        use session_transactions::{SessionTransactionError, WriteScope};
+        use session_transactions::SessionTransactionError;
         let event_type = match plan_path {
             PlanPathUpdate::Clear => "session.plan_path_cleared",
             PlanPathUpdate::Set(_) => "session.plan_path_set",
             PlanPathUpdate::Unchanged => "session.attention_reported",
         };
-        // Only the application path with validated OpenCode/Antigravity authority supplies these tags.
-        // Durable source priority and provenance remain at the existing agent tier.
-        let antigravity_hook = source == "antigravity_hook";
-        let opencode_hook = source == "opencode_hook" || antigravity_hook;
-        let source = if opencode_hook { "agent" } else { source };
+        let intent =
+            attention_mutations::AttentionMutation::Agent(attention_mutations::AgentAttention {
+                status: status.into(),
+                message: message.map(str::to_owned),
+                plan_path: plan_path.clone(),
+                timestamp: timestamp.into(),
+                source: source.into(),
+                confidence,
+                activate_work_hook,
+            });
+        let source = match source {
+            "opencode_hook" | "antigravity_hook" => "agent",
+            source => source,
+        };
         let mut checkpoint_written = false;
-        let mut plan_changed = false;
+        let mut effect = attention_mutations::AttentionEffect::None;
         let result = self.mutate_session_decided_before_replace(
             id,
             |meta| {
-                let mut summary_changed = message.is_some();
-                let existing = meta.provenance.attention_source_or(&meta.metadata_source);
-                if !source_priority::can_overwrite(
-                    source,
-                    existing,
-                    meta.provenance.attention_age_secs(),
-                ) {
-                    return Ok(None);
-                }
-                // A prompt message is a snapshot of a resolved request, not ongoing work.
-                // Preserve newer descriptive snapshots and incomplete/unknown provenance.
-                let prompt_summary = matches!(
-                    meta.summary.as_deref(),
-                    Some("OpenCode is asking for an answer")
-                        | Some("OpenCode is asking for a permission decision")
-                        | Some("OpenCode needs an answer or permission decision")
-                );
-                let summary_precedes_attention = meta
-                    .provenance
-                    .summary_observed_at
-                    .as_deref()
-                    .zip(meta.provenance.attention_updated_at.as_deref())
-                    .and_then(|(summary, attention)| {
-                        Some(
-                            chrono::DateTime::parse_from_rfc3339(summary).ok()?
-                                <= chrono::DateTime::parse_from_rfc3339(attention).ok()?,
-                        )
-                    })
-                    .unwrap_or(false);
-                if opencode_hook
-                    && meta.harness == "opencode"
-                    && matches!(status, "working" | "idle")
-                    && message.is_none()
-                    && meta.provenance.summary_source.as_deref() == Some("agent")
-                    && prompt_summary
-                    && summary_precedes_attention
-                {
-                    meta.clear_current_summary();
-                    summary_changed = true;
-                }
-                meta.observed_status = Some(status.to_string());
-                if meta.lifecycle == "alive" {
-                    meta.attention = canonical_attention(Some(status));
-                }
-                if let Some(msg) = message {
-                    meta.replace_current_summary(msg, source, confidence, timestamp);
-                }
-                let preserve_user_selection = source != "user"
-                    && meta
-                        .plan_path
-                        .as_ref()
-                        .is_some_and(|reference| reference.source == PlanSource::UserSelected);
-                match plan_path {
-                    PlanPathUpdate::Unchanged => {}
-                    PlanPathUpdate::Clear if !preserve_user_selection => {
-                        plan_changed = meta.plan_path.take().is_some();
-                    }
-                    PlanPathUpdate::Set(path) if !preserve_user_selection => {
-                        let reference = Some(PlanReference {
-                            worktree_root: None,
-                            relative_path: path.clone(),
-                            source: PlanSource::HookReported,
-                        });
-                        plan_changed = meta.plan_path != reference;
-                        meta.plan_path = reference;
-                    }
-                    PlanPathUpdate::Clear | PlanPathUpdate::Set(_) => {}
-                }
-                meta.last_activity = timestamp.to_string();
-                meta.provenance.attention_source = Some(
-                    if source == "codex_hook" {
-                        "agent"
-                    } else {
-                        source
-                    }
-                    .to_string(),
-                );
-                meta.provenance.attention_confidence = Some(confidence);
-                meta.provenance.attention_origin = Some(
-                    match source {
-                        "codex_hook" => "harness_hook",
-                        "agent" if antigravity_hook => "harness_hook",
-                        "agent" => "direct_agent",
-                        "user" => "user",
-                        "peon" => "peon",
-                        "debug" => "debug",
-                        "process" => "process",
-                        _ => "backend_inference",
-                    }
-                    .to_string(),
-                );
-                if activate_work_hook {
-                    meta.needs_user_input = None;
-                    meta.detected_question = None;
-                    meta.suggested_options = None;
-                }
-                Ok(Some(WriteScope {
-                    summary: summary_changed,
-                    ..WriteScope::ATTENTION
-                }))
+                let (scope, applied) = intent.apply(meta);
+                effect = applied;
+                Ok(scope)
             },
             |meta| {
                 if let Some(checkpoint) = self.summary_checkpoint(id, message) {
@@ -2491,6 +2387,10 @@ impl MetadataStore {
             );
         }
 
+        let plan_changed = matches!(
+            effect,
+            attention_mutations::AttentionEffect::Agent { plan_changed: true }
+        );
         (AttentionMergeResult::Accepted, plan_changed)
     }
 
@@ -2511,7 +2411,7 @@ impl MetadataStore {
         &self,
         id: &str,
     ) -> Result<Option<session_transactions::RevisionedSession>, AttentionMergeResult> {
-        self.merge_prompt_authority_status_record(id, "waiting_for_input")
+        self.merge_prompt_authority_status_record(id, attention_mutations::PromptStatus::Wait)
     }
 
     /// An authenticated submission or matched elicitation clear changes attention only. Preserve
@@ -2520,42 +2420,31 @@ impl MetadataStore {
         &self,
         id: &str,
     ) -> Result<Option<session_transactions::RevisionedSession>, AttentionMergeResult> {
-        self.merge_prompt_authority_status_record(id, "working")
+        self.merge_prompt_authority_status_record(id, attention_mutations::PromptStatus::Work)
     }
 
     pub(crate) fn merge_prompt_authority_idle_record(
         &self,
         id: &str,
     ) -> Result<Option<session_transactions::RevisionedSession>, AttentionMergeResult> {
-        self.merge_prompt_authority_status_record(id, "idle")
+        self.merge_prompt_authority_status_record(id, attention_mutations::PromptStatus::Idle)
     }
 
     fn merge_prompt_authority_status_record(
         &self,
         id: &str,
-        status: &str,
+        status: attention_mutations::PromptStatus,
     ) -> Result<Option<session_transactions::RevisionedSession>, AttentionMergeResult> {
-        match self.mutate_session_optional(
-            id,
-            session_transactions::WriteScope::ATTENTION,
-            |meta| {
-                if meta.attention_source() == "user" {
-                    return Ok(false);
-                }
-                meta.observed_status = Some(status.into());
-                if meta.lifecycle == "alive" {
-                    meta.attention = canonical_attention(Some(status));
-                }
-                meta.needs_user_input = None;
-                meta.detected_question = None;
-                meta.suggested_options = None;
-                meta.provenance.attention_source = Some("process".into());
-                meta.provenance.attention_confidence = Some(1.0);
-                meta.provenance.attention_origin = Some("process".into());
-                Ok(true)
-            },
-        ) {
-            Ok(record) => Ok(record),
+        self.apply_prompt_mutation(id, attention_mutations::AttentionMutation::Prompt(status))
+    }
+
+    fn apply_prompt_mutation(
+        &self,
+        id: &str,
+        intent: attention_mutations::AttentionMutation,
+    ) -> Result<Option<session_transactions::RevisionedSession>, AttentionMergeResult> {
+        match self.apply_attention(id, || intent) {
+            Ok((record, _)) => Ok(record),
             Err(session_transactions::SessionTransactionError::Io(error))
                 if error.kind() == std::io::ErrorKind::NotFound =>
             {
@@ -2566,53 +2455,20 @@ impl MetadataStore {
     }
 
     pub fn clear_prompt_authority_tuple(&self, id: &str) -> AttentionMergeResult {
-        match self.mutate_session_optional(
-            id,
-            session_transactions::WriteScope::ATTENTION,
-            |meta| {
-                if meta.attention_source() == "user" {
-                    return Ok(false);
-                }
-                meta.observed_status = None;
-                meta.attention = None;
-                meta.needs_user_input = None;
-                meta.detected_question = None;
-                meta.suggested_options = None;
-                meta.provenance.attention_source = Some("unknown".into());
-                meta.provenance.attention_confidence = None;
-                meta.provenance.attention_origin = Some("process".into());
-                Ok(true)
-            },
-        ) {
+        match self.apply_prompt_mutation(id, attention_mutations::AttentionMutation::ClearPrompt) {
             Ok(_) => AttentionMergeResult::Accepted,
-            Err(session_transactions::SessionTransactionError::Io(error))
-                if error.kind() == std::io::ErrorKind::NotFound =>
-            {
-                AttentionMergeResult::NotFound
-            }
-            Err(_) => AttentionMergeResult::PersistFailed,
+            Err(result) => result,
         }
     }
 
     pub fn retire_prompt_authority_native_id(&self, id: &str) -> AttentionMergeResult {
-        match self.mutate_session_optional(id, session_transactions::WriteScope::NONE, |meta| {
-            let Some(resume) = meta.resume.as_mut() else {
-                return Ok(false);
-            };
-            if resume.harness_session_id.is_none() {
-                return Ok(false);
-            }
-            resume.harness_session_id = None;
-            Ok(true)
-        }) {
+        match self.apply_prompt_mutation(
+            id,
+            attention_mutations::AttentionMutation::RetirePromptIdentity,
+        ) {
             Ok(Some(_)) => AttentionMergeResult::Accepted,
             Ok(None) => AttentionMergeResult::Ignored,
-            Err(session_transactions::SessionTransactionError::Io(error))
-                if error.kind() == std::io::ErrorKind::NotFound =>
-            {
-                AttentionMergeResult::NotFound
-            }
-            Err(_) => AttentionMergeResult::PersistFailed,
+            Err(result) => result,
         }
     }
 
