@@ -802,6 +802,9 @@ impl SessionStore {
     pub(crate) fn runtime_lane(&self, id: &str) -> Result<Arc<tokio::sync::Mutex<()>>> {
         Self::shared_lane(&self.shared, id)
     }
+    pub(crate) fn session_lane(&self, id: &str) -> Result<Arc<tokio::sync::Mutex<()>>> {
+        Self::shared_lane(&self.shared, id)
+    }
     fn shared_lane(shared: &Shared, id: &str) -> Result<Arc<tokio::sync::Mutex<()>>> {
         let mut lanes = shared.lanes.lock().map_err(|_| StoreError::Unavailable)?;
         lanes.retain(|_, lane| lane.strong_count() > 0);

@@ -1254,8 +1254,20 @@ pub(crate) struct SessionWriteToken {
 /// An input can retire only the summary it saw before dispatch. A volatile
 /// identity distinguishes identical accepted writes without changing JSON.
 pub(crate) struct SummaryWritePosition {
-    owner: Arc<()>,
+    /// `None` in a SQL workspace, which compares the summary alone.
+    owner: Option<Arc<()>>,
     seen: attention_mutations::SeenSummary,
+}
+
+impl SummaryWritePosition {
+    /// From live state, so terminal input never waits for the store.
+    pub(crate) fn from_live(info: &crate::session_types::SessionInfo) -> Option<Self> {
+        attention_mutations::SeenSummary::from_live(info).map(|seen| Self { owner: None, seen })
+    }
+
+    pub(crate) fn seen(&self) -> attention_mutations::SeenSummary {
+        self.seen.clone()
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -1769,7 +1781,10 @@ impl MetadataStore {
                 .entry(id.to_owned())
                 .or_insert_with(|| Arc::new(()))
                 .clone();
-            Ok(Some(SummaryWritePosition { owner, seen }))
+            Ok(Some(SummaryWritePosition {
+                owner: Some(owner),
+                seen,
+            }))
         })
     }
 
@@ -1781,11 +1796,12 @@ impl MetadataStore {
         expected: Option<&SummaryWritePosition>,
     ) -> Option<attention_mutations::SeenSummary> {
         let expected = expected?;
+        let expected_owner = expected.owner.as_ref()?;
         self.summary_writes
             .lock()
             .unwrap()
             .get(id)
-            .is_some_and(|owner| Arc::ptr_eq(owner, &expected.owner))
+            .is_some_and(|owner| Arc::ptr_eq(owner, expected_owner))
             .then(|| expected.seen.clone())
     }
 
@@ -2309,25 +2325,16 @@ impl MetadataStore {
         activate_work_hook: bool,
     ) -> (AttentionMergeResult, bool) {
         use session_transactions::SessionTransactionError;
-        let event_type = match plan_path {
-            PlanPathUpdate::Clear => "session.plan_path_cleared",
-            PlanPathUpdate::Set(_) => "session.plan_path_set",
-            PlanPathUpdate::Unchanged => "session.attention_reported",
+        let report = attention_mutations::AgentAttention {
+            status: status.into(),
+            message: message.map(str::to_owned),
+            plan_path: plan_path.clone(),
+            timestamp: timestamp.into(),
+            source: source.into(),
+            confidence,
+            activate_work_hook,
         };
-        let intent =
-            attention_mutations::AttentionMutation::Agent(attention_mutations::AgentAttention {
-                status: status.into(),
-                message: message.map(str::to_owned),
-                plan_path: plan_path.clone(),
-                timestamp: timestamp.into(),
-                source: source.into(),
-                confidence,
-                activate_work_hook,
-            });
-        let source = match source {
-            "opencode_hook" | "antigravity_hook" => "agent",
-            source => source,
-        };
+        let intent = attention_mutations::AttentionMutation::Agent(report.clone());
         let mut checkpoint_written = false;
         let mut effect = attention_mutations::AttentionEffect::None;
         let result = self.mutate_session_decided_before_replace(
@@ -2339,19 +2346,7 @@ impl MetadataStore {
             },
             |meta| {
                 if let Some(checkpoint) = self.summary_checkpoint(id, message) {
-                    self.try_append_event(
-                        id,
-                        &Event {
-                            event_type: event_type.into(),
-                            timestamp: timestamp.to_string(),
-                            status: meta.status.clone(),
-                            observed_status: Some(status.to_string()),
-                            confidence: Some(confidence),
-                            summary: Some(checkpoint),
-                            source: Some(source.to_string()),
-                            recommendation_id: None,
-                        },
-                    )?;
+                    self.try_append_event(id, &report.event(&meta.status, Some(checkpoint)))?;
                     checkpoint_written = true;
                 }
                 Ok(())
@@ -2372,19 +2367,7 @@ impl MetadataStore {
         };
 
         if !checkpoint_written {
-            self.append_event(
-                id,
-                &Event {
-                    event_type: event_type.into(),
-                    timestamp: timestamp.to_string(),
-                    status: meta.status.clone(),
-                    observed_status: Some(status.to_string()),
-                    confidence: Some(confidence),
-                    summary: None,
-                    source: None,
-                    recommendation_id: None,
-                },
-            );
+            self.append_event(id, &report.event(&meta.status, None));
         }
 
         let plan_changed = matches!(
@@ -2392,6 +2375,17 @@ impl MetadataStore {
             attention_mutations::AttentionEffect::Agent { plan_changed: true }
         );
         (AttentionMergeResult::Accepted, plan_changed)
+    }
+
+    /// SQL saves the record first, so here a lost event cannot undo the write.
+    pub(crate) fn append_agent_attention_event(
+        &self,
+        id: &str,
+        status: &str,
+        report: &attention_mutations::AgentAttention,
+    ) {
+        let checkpoint = self.summary_checkpoint(id, report.message.as_deref());
+        self.append_event(id, &report.event(status, checkpoint));
     }
 
     /// Applies the initial Claude/Copilot prompt wait without changing

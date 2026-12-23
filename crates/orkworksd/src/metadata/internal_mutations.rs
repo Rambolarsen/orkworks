@@ -24,7 +24,6 @@ pub(crate) enum HookTransition {
 #[derive(Clone, Debug, Serialize)]
 pub(crate) enum InternalMutation {
     Lifecycle(super::lifecycle_mutations::LifecycleMutation),
-    #[cfg_attr(not(test), allow(dead_code))] // Routed with the SQL owners.
     Attention(super::attention_mutations::AttentionMutation),
     NativeShowWait {
         timestamp: String,

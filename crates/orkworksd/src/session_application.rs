@@ -512,6 +512,16 @@ pub(crate) struct AttentionMergeSignal {
     pub(crate) debug_hint_mutation: Option<DebugHintMutation>,
 }
 
+impl AttentionMergeSignal {
+    fn merge_source(&self) -> &str {
+        match self.opencode_authority.as_ref().map(|a| a.harness) {
+            Some("antigravity") => "antigravity_hook",
+            Some(_) => "opencode_hook",
+            None => &self.source,
+        }
+    }
+}
+
 /// Report-token authority for hook sources whose harness has no installed
 /// prompt contract (OpenCode and Antigravity). `harness` is the one live
 /// session harness the report was validated against.
@@ -636,10 +646,27 @@ fn refresh_rollup_parent_projection(
 static TERMINAL_SIZE_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 mod attention_override;
+mod sql_attention;
+pub(crate) use sql_attention::InputTopic;
 pub(crate) mod sql_writes;
 pub(crate) use attention_override::{AttentionOverrideAction, ManualAttention};
 mod titles;
 pub(crate) use titles::TitleAction;
+
+fn may_time_out(handle: &SessionHandle) -> bool {
+    let info = &handle.info;
+    info.status == "running"
+        && info.lifecycle == "alive"
+        && info.lifecycle_phase == "active"
+        && !handle.active_work_hook
+        && !handle
+            .runtime
+            .claude_background
+            .active(std::time::Instant::now())
+        && !handle.runtime.terminal_status_active
+        && info.harness_id.as_deref().or(info.harness.as_deref()) != Some("antigravity")
+        && matches!(info.observed_status.as_deref(), None | Some("working"))
+}
 
 fn persist_peon_input_label_metadata(
     workspace: Option<&crate::WorkspaceState>,
@@ -2509,6 +2536,9 @@ impl SessionApplication {
         id: &str,
         expected_generation: Option<crate::runtime::session_runtime::RuntimeGeneration>,
     ) {
+        if let Some(writes) = self.sql_writes() {
+            return self.apply_idle_timeout_sql(writes, id, expected_generation);
+        }
         let _transition = self.state.prompt_transition_lock.lock().unwrap();
         if crate::runtime::prompt_authority::registry().is_active(id) {
             return;
@@ -2521,27 +2551,8 @@ impl SessionApplication {
         let handle = sessions.get(id);
         if expected_generation.is_some_and(|generation| {
             !handle.is_some_and(|handle| handle.runtime.run_generation() == generation)
-        }) || handle.is_some_and(|handle| {
-            handle.info.status != "running"
-                || handle.info.lifecycle != "alive"
-                || handle.info.lifecycle_phase != "active"
-                || handle.active_work_hook
-                || handle
-                    .runtime
-                    .claude_background
-                    .active(std::time::Instant::now())
-                || handle.runtime.terminal_status_active
-                || handle
-                    .info
-                    .harness_id
-                    .as_deref()
-                    .or(handle.info.harness.as_deref())
-                    == Some("antigravity")
-                || !matches!(
-                    handle.info.observed_status.as_deref(),
-                    None | Some("working")
-                )
-        }) {
+        }) || handle.is_some_and(|handle| !may_time_out(handle))
+        {
             return;
         }
         let fields = crate::runtime::observed_status::process_transition_fields(
@@ -2572,19 +2583,7 @@ impl SessionApplication {
         expected_summary: Option<&metadata::SummaryWritePosition>,
     ) -> bool {
         let mut placeholder = crate::session_types::placeholder_label(id);
-        let harness_identity = self
-            .state
-            .workspace
-            .lock()
-            .unwrap()
-            .as_ref()
-            .and_then(|workspace| workspace.metadata.read_session(id))
-            .map(|metadata| {
-                (
-                    metadata.harness,
-                    metadata.resume.and_then(|resume| resume.harness_session_id),
-                )
-            });
+        let harness_identity = self.harness_identity(id);
         // Codex's identity grant is prepared before PTY delivery. Other
         // harnesses retain the existing post-delivery label-refresh block.
         if let Some((_, native_session_id)) =
@@ -2603,6 +2602,11 @@ impl SessionApplication {
         self.state.peon.label_hint.write().unwrap().remove(id);
         self.state.peon.label_pending.write().unwrap().remove(id);
 
+        if let Some(writes) = self.sql_writes() {
+            let summary = expected_summary.map(metadata::SummaryWritePosition::seen);
+            self.reset_topic_sql(writes, id, summary, *epoch);
+            return true;
+        }
         let ws_guard = self.state.workspace.lock().unwrap();
         // Retain the live ownership check through the durable write and mirror.
         let mut summary_sessions = expected_summary.map(|_| self.state.sessions.lock().unwrap());
@@ -2657,14 +2661,9 @@ impl SessionApplication {
     /// no current Codex native identity to replace.
     pub(crate) fn prepare_codex_identity_reset(&self, id: &str) -> bool {
         let previous_native_session_id = self
-            .state
-            .workspace
-            .lock()
-            .unwrap()
-            .as_ref()
-            .and_then(|workspace| workspace.metadata.read_session(id))
-            .filter(|metadata| metadata.harness == "codex")
-            .and_then(|metadata| metadata.resume.and_then(|resume| resume.harness_session_id));
+            .harness_identity(id)
+            .filter(|(harness, _)| harness == "codex")
+            .and_then(|(_, native_session_id)| native_session_id);
         let Some(native_session_id) = previous_native_session_id else {
             return false;
         };
@@ -2690,15 +2689,7 @@ impl SessionApplication {
 
     pub(crate) fn prepare_prompt_identity_reset(&self, id: &str, command: &str) -> bool {
         let _transition = self.state.prompt_transition_lock.lock().unwrap();
-        let harness_id = self
-            .state
-            .workspace
-            .lock()
-            .unwrap()
-            .as_ref()
-            .and_then(|workspace| workspace.metadata.read_session(id))
-            .map(|metadata| metadata.harness);
-        let Some(harness_id) = harness_id else {
+        let Some((harness_id, _)) = self.harness_identity(id) else {
             return false;
         };
         crate::runtime::prompt_authority::registry().reserve_reset(id, &harness_id, command)
@@ -2819,6 +2810,9 @@ impl SessionApplication {
         let Some(candidate) = authority.acknowledge_reset(id) else {
             return;
         };
+        if let Some(writes) = self.sql_writes() {
+            return self.settle_prompt_reset_sql(writes, id, schedule_retry);
+        }
         let harness_id = self
             .state
             .workspace
@@ -3105,26 +3099,13 @@ impl SessionApplication {
         if !authority.activate(id, &harness_id, &generation, native_id) {
             return false;
         }
-        handle.pending_work_signal = None;
-        if let Some(committed) = committed {
-            crate::runtime::observed_status::mirror_committed_attention(
-                handle,
-                &committed.metadata,
-                crate::runtime::observed_status::AttentionMirrorOptions::prompt_commit(Some(
-                    queued.prompt_kind,
-                )),
-            );
-        }
-        handle.runtime.last_hook_attention_at = queued.observed_at;
-        handle.runtime.last_hook_attention_sequence = Some(queued.receipt_sequence);
-        if let Some(cwd) = queued.cwd.as_deref() {
-            self.state
-                .peon
-                .reported_cwd
-                .write()
-                .unwrap()
-                .insert(id.to_string(), cwd.to_string());
-        }
+        publish_queued_prompt_wait(
+            &self.state,
+            id,
+            handle,
+            committed.as_ref().map(|committed| &committed.metadata),
+            queued,
+        );
         true
     }
 
@@ -3221,6 +3202,7 @@ impl SessionApplication {
             return Ok(());
         }
         let mut sessions = self.state.sessions.lock().unwrap();
+        let sql = sql_writes::SessionWrites::for_workspace(&self.state, workspace);
         let mut persistence_failed = false;
         let mut retry_ids = Vec::new();
         for (session_id, harness_id, generation) in snapshot.targets {
@@ -3235,6 +3217,10 @@ impl SessionApplication {
                 &harness_id,
                 &generation,
             ) {
+                continue;
+            }
+            if let Some(writes) = &sql {
+                self.revoke_prompt_authority_sql(writes, &session_id, &generation, handle);
                 continue;
             }
             if Self::revoke_session_prompt_authority_locked(
@@ -3298,15 +3284,8 @@ impl SessionApplication {
     /// the session's persisted harness. The workspace lock is released before
     /// consulting the harness catalog so the two stores never overlap.
     pub(crate) fn is_persisted_harness_label_reset(&self, id: &str, line: &str) -> bool {
-        let harness_id = {
-            let workspace_guard = self.state.workspace.lock().unwrap();
-            let Some(workspace) = workspace_guard.as_ref() else {
-                return false;
-            };
-            let Some(metadata) = workspace.metadata.read_session(id) else {
-                return false;
-            };
-            metadata.harness
+        let Some((harness_id, _)) = self.harness_identity(id) else {
+            return false;
         };
         if harness_id.is_empty() {
             return false;
@@ -3412,6 +3391,7 @@ impl SessionApplication {
         updated
     }
 
+    #[cfg(test)]
     pub(crate) fn persist_input_label(
         &self,
         context: &crate::runtime::peon_runtime::AttemptContextView,
@@ -3420,7 +3400,39 @@ impl SessionApplication {
         from_initial_prompt: bool,
         contextual: bool,
     ) -> bool {
+        self.persist_admitted_input_label(
+            context,
+            label,
+            captured_epoch,
+            from_initial_prompt,
+            contextual,
+            || true,
+        )
+    }
+
+    /// `still_admitted` repeats the caller's privacy check after a SQL write has
+    /// waited. JSON writes at once, right after the caller's own check.
+    pub(crate) fn persist_admitted_input_label(
+        &self,
+        context: &crate::runtime::peon_runtime::AttemptContextView,
+        label: String,
+        captured_epoch: u64,
+        from_initial_prompt: bool,
+        contextual: bool,
+        still_admitted: impl FnOnce() -> bool + Send + 'static,
+    ) -> bool {
         let id = context.session_id();
+        if let Some(writes) = self.sql_writes() {
+            return self.persist_input_label_sql(
+                writes,
+                context.clone(),
+                label,
+                captured_epoch,
+                from_initial_prompt,
+                contextual,
+                still_admitted,
+            );
+        }
         let epochs = self.state.peon.label_epochs.read().unwrap();
         let current_epoch = epochs.get(id).copied().unwrap_or(0);
         if captured_epoch != current_epoch {
@@ -4243,6 +4255,9 @@ impl SessionApplication {
         &self,
         signal: AttentionMergeSignal,
     ) -> Result<metadata::AttentionMergeResult, SessionError> {
+        if let Some(writes) = self.sql_writes() {
+            return self.apply_attention_signal_sql(writes, signal);
+        }
         // Serialize plan-reference writes with projection admission. Ordinary
         // attention reports keep the existing workspace/session lock path.
         let _projection = (signal.plan_path != metadata::PlanPathUpdate::Unchanged).then(|| {
@@ -4253,43 +4268,14 @@ impl SessionApplication {
         let workspace_guard = self.state.workspace.lock().unwrap();
         let workspace = workspace_guard.as_ref().ok_or(SessionError::Conflict)?;
         let mut sessions = self.state.sessions.lock().unwrap();
-        let handle = sessions.get(&signal.session_id);
-        if let Some(stop) = suppress_codex_hook_terminal(handle, &signal) {
-            return Ok(stop);
-        }
-        reject_agent_prompt_harness(&signal, handle)?;
-        validate_activation_authority(&signal)?;
-        reject_mismatched_opencode_authority(handle, &signal)?;
-        require_alive_session(workspace, handle, &signal)?;
-        let hook_harness = signal
-            .opencode_authority
+        let session = sessions.get_mut(&signal.session_id);
+        let accepted_input_at = session
             .as_ref()
-            .map(|authority| authority.harness);
-        if let Some(stop) = suppress_active_work_opencode(handle, &signal)
-            .or_else(|| reject_stale_hook_observation(handle, &signal))
-        {
+            .and_then(|handle| handle.runtime.accepted_input_at);
+        if let Some(stop) = admit_attention_signal(session, &signal, accepted_input_at, |handle| {
+            require_alive_session(workspace, handle, &signal)
+        })? {
             return Ok(stop);
-        }
-        if hook_harness == Some("antigravity") {
-            if let Some(handle) = sessions.get_mut(&signal.session_id) {
-                // Only authenticated PreInvocation can report Working. A new
-                // invocation can occur without another native Working frame.
-                if signal.observed_status == "working"
-                    && handle.capacity.session_only_latch
-                    && signal
-                        .observed_at
-                        .zip(handle.runtime.usage_limit_latched_at)
-                        .is_some_and(|(observed, capped)| observed > capped)
-                {
-                    handle.capacity.arm_recheck();
-                }
-                if terminal_status_active_for(
-                    Some(handle),
-                    crate::runtime::terminal_status::Profile::Antigravity,
-                ) {
-                    return Ok(metadata::AttentionMergeResult::Ignored);
-                }
-            }
         }
         let (result, plan_changed) = workspace.metadata.merge_agent_attention_with_plan_effect(
             &signal.session_id,
@@ -4297,17 +4283,14 @@ impl SessionApplication {
             signal.message.as_deref(),
             &signal.plan_path,
             &signal.timestamp,
-            match hook_harness {
-                Some("antigravity") => "antigravity_hook",
-                Some(_) => "opencode_hook",
-                None => &signal.source,
-            },
+            signal.merge_source(),
             signal.confidence,
             signal.activate_work_hook,
         );
         if result == metadata::AttentionMergeResult::Accepted {
             if let Some(handle) = sessions.get_mut(&signal.session_id) {
-                bind_accepted_attention(handle, workspace, &signal);
+                let stored = workspace.metadata.read_session(&signal.session_id);
+                bind_accepted_attention(handle, stored.as_ref(), &signal);
             }
             if plan_changed {
                 self.state.updates.session_inputs_changed();
@@ -5056,7 +5039,19 @@ impl SessionApplication {
             cwd,
             ..
         } = request;
-        let prompt_wait = action == PromptEvent::Open;
+        let report = PromptReport {
+            id: id.into(),
+            harness_id,
+            action,
+            generation: generation.into(),
+            native_session_id: native_session_id.into(),
+            notification_type: notification_type.map(str::to_owned),
+            observed_at,
+            cwd: cwd.map(str::to_owned),
+        };
+        if let Some(writes) = self.sql_writes() {
+            return self.apply_prompt_attention_sql(writes, report, write_attempted);
+        }
 
         let _transition = self.state.prompt_transition_lock.lock().unwrap();
         let workspace = self.state.workspace.lock().unwrap();
@@ -5075,66 +5070,21 @@ impl SessionApplication {
             .get_mut(id)
             .filter(|handle| handle_is_active_for_harness(handle, harness_id))
             .ok_or(SessionError::EmptyBadRequest)?;
-        handle.runtime.hook_receipt_sequence =
-            handle.runtime.hook_receipt_sequence.saturating_add(1);
-        let receipt_sequence = handle.runtime.hook_receipt_sequence;
-        let authority = crate::runtime::prompt_authority::registry();
-        if prompt_stale(handle, observed_at, receipt_sequence)
-            || !authority.generation_matches(id, harness_id, generation)
-        {
-            return Err(SessionError::EmptyBadRequest);
-        }
-        if prompt_wait
-            && authority.queue_prompt_wait(
-                id,
-                harness_id,
-                generation,
-                native_session_id,
-                notification_type.expect("validated prompt notification type"),
-                observed_at,
-                receipt_sequence,
-                handle.runtime.committed_input_sequence,
-                cwd,
-            )
-        {
-            return Err(SessionError::Accepted);
-        }
-        if authority.identity_reset_pending(id)
-            || native_id != Some(native_session_id)
-            || !authority.native_id_matches(id, harness_id, generation, native_session_id)
-        {
-            return Err(SessionError::EmptyBadRequest);
-        }
-        // A turn event cannot establish prompt authority or suppress Peon's
-        // fallback through an attention write before the first real prompt.
-        if !prompt_wait && !authority.is_active(id) {
-            // Still retain the authenticated event order: asynchronous older
-            // prompt notifications must not activate a superseded wait.
-            handle.runtime.last_hook_attention_at = observed_at;
-            handle.runtime.last_hook_attention_sequence = Some(receipt_sequence);
-            return Ok(());
-        }
-        let PromptKindTransition::Apply(next_kind) = resolve_next_prompt_kind(
-            harness_id,
-            action,
-            handle.runtime.active_prompt_kind,
-            notification_type,
-        ) else {
+        let receipt_sequence = report.receive(handle)?;
+        let Some(next_kind) = report.admit(handle, native_id, receipt_sequence)? else {
             return Ok(());
         };
         // A failure from here can follow a durable write even if the live
         // authority or projection was not updated.
         *write_attempted = true;
         let committed = merge_prompt_record(&workspace.metadata, id, action)?;
-        if prompt_wait && !authority.activate(id, harness_id, generation, native_session_id) {
-            return Err(SessionError::EmptyBadRequest);
-        }
-        handle.pending_work_signal = None;
-        apply_prompt_commit(handle, committed, next_kind, observed_at, receipt_sequence);
-        if let Some(cwd) = cwd.filter(|cwd| !cwd.is_empty()) {
-            update_reported_attention_cwd(&self.state, id, cwd.to_string());
-        }
-        Ok(())
+        report.publish(
+            &self.state,
+            handle,
+            committed.as_ref().map(|committed| &committed.metadata),
+            next_kind,
+            receipt_sequence,
+        )
     }
 
     fn validate_codex_hook_signal(
@@ -5406,6 +5356,7 @@ impl SessionApplication {
         }
         let authority = crate::runtime::prompt_authority::registry();
         let mut sessions = self.state.sessions.lock().unwrap();
+        let sql = sql_writes::SessionWrites::for_workspace(&self.state, workspace);
         let mut persistence_failed = false;
         for (session_id, handle) in sessions.iter_mut() {
             if !disabled_prompt_harnesses
@@ -5417,6 +5368,10 @@ impl SessionApplication {
             let Some((_, generation)) = authority.generation_for_launch(session_id) else {
                 continue;
             };
+            if let Some(writes) = &sql {
+                self.revoke_prompt_authority_sql(writes, session_id, &generation, handle);
+                continue;
+            }
             if Self::revoke_session_prompt_authority_locked(
                 workspace,
                 session_id,
@@ -6106,6 +6061,7 @@ fn prompt_stale(
     handle: &SessionHandle,
     observed_at: Option<chrono::DateTime<chrono::Utc>>,
     receipt_sequence: u64,
+    committed_input_at: Option<chrono::DateTime<chrono::Utc>>,
 ) -> bool {
     let Some(timestamp) = observed_at else {
         return false;
@@ -6121,10 +6077,7 @@ fn prompt_stale(
                         .last_hook_attention_sequence
                         .is_some_and(|previous| receipt_sequence <= previous))
         })
-        || handle
-            .runtime
-            .committed_input_at
-            .is_some_and(|accepted_at| timestamp <= accepted_at)
+        || committed_input_at.is_some_and(|accepted_at| timestamp <= accepted_at)
 }
 
 /// Commit one prompt-authority record; errors map to session errors.
@@ -6151,7 +6104,7 @@ fn merge_prompt_record(
 /// Apply one committed prompt record to the live handle and its hook receipt.
 fn apply_prompt_commit(
     handle: &mut SessionHandle,
-    committed: Option<metadata::session_transactions::RevisionedSession>,
+    committed: Option<&metadata::SessionMetadata>,
     next_kind: Option<crate::runtime::session_runtime::RuntimePromptKind>,
     observed_at: Option<chrono::DateTime<chrono::Utc>>,
     receipt_sequence: u64,
@@ -6159,13 +6112,166 @@ fn apply_prompt_commit(
     if let Some(committed) = committed {
         crate::runtime::observed_status::mirror_committed_attention(
             handle,
-            &committed.metadata,
+            committed,
             crate::runtime::observed_status::AttentionMirrorOptions::prompt_commit(next_kind),
         );
     }
     if let Some(observed_at) = observed_at {
         handle.runtime.last_hook_attention_at = Some(observed_at);
         handle.runtime.last_hook_attention_sequence = Some(receipt_sequence);
+    }
+}
+
+fn publish_queued_prompt_wait(
+    state: &AppState,
+    id: &str,
+    handle: &mut SessionHandle,
+    committed: Option<&metadata::SessionMetadata>,
+    queued: &crate::runtime::prompt_authority::QueuedPromptWait,
+) {
+    handle.pending_work_signal = None;
+    if let Some(committed) = committed {
+        crate::runtime::observed_status::mirror_committed_attention(
+            handle,
+            committed,
+            crate::runtime::observed_status::AttentionMirrorOptions::prompt_commit(Some(
+                queued.prompt_kind,
+            )),
+        );
+    }
+    handle.runtime.last_hook_attention_at = queued.observed_at;
+    handle.runtime.last_hook_attention_sequence = Some(queued.receipt_sequence);
+    if let Some(cwd) = queued.cwd.as_deref() {
+        state
+            .peon
+            .reported_cwd
+            .write()
+            .unwrap()
+            .insert(id.to_string(), cwd.to_string());
+    }
+}
+
+/// One validated prompt event, checked against the live session it names.
+struct PromptReport {
+    id: String,
+    harness_id: &'static str,
+    action: PromptEvent,
+    generation: String,
+    native_session_id: String,
+    notification_type: Option<String>,
+    observed_at: Option<chrono::DateTime<chrono::Utc>>,
+    cwd: Option<String>,
+}
+
+impl PromptReport {
+    /// Gives the event its place in arrival order. An open identity reset keeps
+    /// a new prompt until it is committed.
+    fn receive(&self, handle: &mut SessionHandle) -> Result<u64, SessionError> {
+        handle.runtime.hook_receipt_sequence =
+            handle.runtime.hook_receipt_sequence.saturating_add(1);
+        let receipt_sequence = handle.runtime.hook_receipt_sequence;
+        let authority = crate::runtime::prompt_authority::registry();
+        let committed = handle.runtime.committed_input_at;
+        if prompt_stale(handle, self.observed_at, receipt_sequence, committed)
+            || !authority.generation_matches(&self.id, self.harness_id, &self.generation)
+        {
+            return Err(SessionError::EmptyBadRequest);
+        }
+        if self.action == PromptEvent::Open
+            && authority.queue_prompt_wait(
+                &self.id,
+                self.harness_id,
+                &self.generation,
+                &self.native_session_id,
+                self.notification_type
+                    .as_deref()
+                    .expect("validated prompt notification type"),
+                self.observed_at,
+                receipt_sequence,
+                handle.runtime.committed_input_sequence,
+                self.cwd.as_deref(),
+            )
+        {
+            return Err(SessionError::Accepted);
+        }
+        Ok(receipt_sequence)
+    }
+
+    /// The prompt kind to commit, or `None` when nothing needs saving.
+    fn admit(
+        &self,
+        handle: &mut SessionHandle,
+        native_id: Option<&str>,
+        receipt_sequence: u64,
+    ) -> Result<Option<Option<crate::runtime::session_runtime::RuntimePromptKind>>, SessionError>
+    {
+        let authority = crate::runtime::prompt_authority::registry();
+        if authority.identity_reset_pending(&self.id)
+            || native_id != Some(self.native_session_id.as_str())
+            || !authority.native_id_matches(
+                &self.id,
+                self.harness_id,
+                &self.generation,
+                &self.native_session_id,
+            )
+        {
+            return Err(SessionError::EmptyBadRequest);
+        }
+        // A turn event cannot establish prompt authority or suppress Peon's
+        // fallback through an attention write before the first real prompt.
+        if self.action != PromptEvent::Open && !authority.is_active(&self.id) {
+            // Still retain the authenticated event order: asynchronous older
+            // prompt notifications must not activate a superseded wait.
+            handle.runtime.last_hook_attention_at = self.observed_at;
+            handle.runtime.last_hook_attention_sequence = Some(receipt_sequence);
+            return Ok(None);
+        }
+        Ok(
+            match resolve_next_prompt_kind(
+                self.harness_id,
+                self.action,
+                handle.runtime.active_prompt_kind,
+                self.notification_type.as_deref(),
+            ) {
+                PromptKindTransition::Apply(next_kind) => Some(next_kind),
+                PromptKindTransition::Skip => None,
+            },
+        )
+    }
+
+    fn publish(
+        &self,
+        state: &AppState,
+        handle: &mut SessionHandle,
+        committed: Option<&metadata::SessionMetadata>,
+        next_kind: Option<crate::runtime::session_runtime::RuntimePromptKind>,
+        receipt_sequence: u64,
+    ) -> Result<(), SessionError> {
+        let authority = crate::runtime::prompt_authority::registry();
+        if !authority.generation_matches(&self.id, self.harness_id, &self.generation)
+            || (self.action == PromptEvent::Open
+                && (authority.identity_reset_pending(&self.id)
+                    || !authority.activate(
+                        &self.id,
+                        self.harness_id,
+                        &self.generation,
+                        &self.native_session_id,
+                    )))
+        {
+            return Err(SessionError::EmptyBadRequest);
+        }
+        handle.pending_work_signal = None;
+        apply_prompt_commit(
+            handle,
+            committed,
+            next_kind,
+            self.observed_at,
+            receipt_sequence,
+        );
+        if let Some(cwd) = self.cwd.as_deref().filter(|cwd| !cwd.is_empty()) {
+            update_reported_attention_cwd(state, &self.id, cwd.to_string());
+        }
+        Ok(())
     }
 }
 
@@ -6273,6 +6379,50 @@ fn terminal_status_active_for(
         handle.runtime.terminal_status_active
             && handle.runtime.terminal_status_profile == Some(profile)
     })
+}
+
+/// Every live check before an attention merge. `Some` ends it without a write.
+fn admit_attention_signal(
+    mut session: Option<&mut SessionHandle>,
+    signal: &AttentionMergeSignal,
+    accepted_input_at: Option<chrono::DateTime<chrono::Utc>>,
+    require_alive: impl FnOnce(Option<&SessionHandle>) -> Result<(), SessionError>,
+) -> Result<Option<metadata::AttentionMergeResult>, SessionError> {
+    let handle = session.as_deref();
+    if let Some(stop) = suppress_codex_hook_terminal(handle, signal) {
+        return Ok(Some(stop));
+    }
+    reject_agent_prompt_harness(signal, handle)?;
+    validate_activation_authority(signal)?;
+    reject_mismatched_opencode_authority(handle, signal)?;
+    require_alive(handle)?;
+    if let Some(stop) = suppress_active_work_opencode(handle, signal)
+        .or_else(|| reject_stale_hook_observation(handle, signal, accepted_input_at))
+    {
+        return Ok(Some(stop));
+    }
+    if signal.merge_source() == "antigravity_hook" {
+        if let Some(handle) = session.as_deref_mut() {
+            // Only authenticated PreInvocation can report Working. A new
+            // invocation can occur without another native Working frame.
+            if signal.observed_status == "working"
+                && handle.capacity.session_only_latch
+                && signal
+                    .observed_at
+                    .zip(handle.runtime.usage_limit_latched_at)
+                    .is_some_and(|(observed, capped)| observed > capped)
+            {
+                handle.capacity.arm_recheck();
+            }
+            if terminal_status_active_for(
+                Some(handle),
+                crate::runtime::terminal_status::Profile::Antigravity,
+            ) {
+                return Ok(Some(metadata::AttentionMergeResult::Ignored));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// The terminal-status recorder owns live attention for its window; a hook
@@ -6387,6 +6537,7 @@ fn suppress_active_work_opencode(
 fn reject_stale_hook_observation(
     handle: Option<&SessionHandle>,
     signal: &AttentionMergeSignal,
+    accepted_input_at: Option<chrono::DateTime<chrono::Utc>>,
 ) -> Option<metadata::AttentionMergeResult> {
     if !signal.reject_stale_observed_at {
         return None;
@@ -6406,10 +6557,7 @@ fn reject_stale_hook_observation(
                                     .is_none_or(|previous| sequence <= previous)
                             }))
                 })
-                || handle
-                    .runtime
-                    .accepted_input_at
-                    .is_some_and(|accepted_at| timestamp <= accepted_at)
+                || accepted_input_at.is_some_and(|accepted_at| timestamp <= accepted_at)
         })
     }) {
         return Some(metadata::AttentionMergeResult::Ignored);
@@ -6420,7 +6568,7 @@ fn reject_stale_hook_observation(
 /// Apply one accepted attention merge to the live handle.
 fn bind_accepted_attention(
     handle: &mut SessionHandle,
-    workspace: &WorkspaceState,
+    stored: Option<&metadata::SessionMetadata>,
     signal: &AttentionMergeSignal,
 ) {
     apply_live_attention_fields(
@@ -6438,12 +6586,12 @@ fn bind_accepted_attention(
             .as_ref()
             .and_then(|authority| authority.attention_reason),
     );
-    if let Some(stored) = workspace.metadata.read_session(&signal.session_id) {
+    if let Some(stored) = stored {
         if signal.opencode_authority.is_some() {
-            handle.info.summary = stored.summary;
+            handle.info.summary = stored.summary.clone();
         }
-        handle.info.provenance = stored.provenance;
-        handle.info.metadata_source = Some(stored.metadata_source);
+        handle.info.provenance = stored.provenance.clone();
+        handle.info.metadata_source = Some(stored.metadata_source.clone());
         handle.info.metadata_confidence = Some(stored.metadata_confidence);
         if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(&stored.last_activity) {
             let at = parsed.with_timezone(&chrono::Utc);

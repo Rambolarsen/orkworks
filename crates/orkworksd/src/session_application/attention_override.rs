@@ -6,6 +6,7 @@ use crate::{
         attention_mutations::{is_peon_wait, AttentionEffect, AttentionMutation, OverrideChange},
     },
     runtime::observed_status::{mirror_committed_attention, AttentionMirrorOptions},
+    SessionHandle,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
@@ -55,6 +56,114 @@ pub(crate) struct SessionAttentionOverride {
     pub(crate) automatic: bool,
 }
 
+pub(super) const NOT_LIVE: SessionError = SessionError::ConflictWithMessage(
+    "Manual status override is only available for live sessions.",
+);
+
+/// `dismissed_at` is set only when dismissing one displayed Peon alert.
+pub(super) fn override_refusal(
+    handle: &SessionHandle,
+    dismissed_at: Option<&str>,
+) -> Result<(), SessionError> {
+    let info = &handle.info;
+    if info.lifecycle != "alive" || info.lifecycle_phase != "active" {
+        return Err(NOT_LIVE);
+    }
+    let Some(dismissed_at) = dismissed_at else {
+        return Ok(());
+    };
+    let tracker = handle.runtime.native_approval.as_ref();
+    if !is_peon_wait(
+        info.provenance.attention_source.as_deref(),
+        info.provenance.attention_updated_at.as_deref(),
+        info.attention.as_deref(),
+        info.observed_status.as_deref(),
+        dismissed_at,
+    ) || info.attention_reason.is_some()
+        || info.at_usage_limit == Some(true)
+        || handle.runtime.active_prompt_kind.is_some()
+        || tracker.is_some_and(|tracker| {
+            tracker.protects_permission_wait(&handle.runtime.attention_owner, info)
+        })
+    {
+        return Err(SessionError::Conflict);
+    }
+    Ok(())
+}
+
+pub(super) fn override_change(
+    target: Option<ManualAttention>,
+    dismissed_at: Option<&str>,
+) -> OverrideChange {
+    match (target, dismissed_at) {
+        (Some(choice), _) => OverrideChange::Set(choice),
+        (None, Some(stamp)) => OverrideChange::DismissPeon {
+            attention_updated_at: stamp.into(),
+        },
+        (None, None) => OverrideChange::Automatic,
+    }
+}
+
+pub(super) fn publish_override(
+    handle: &mut SessionHandle,
+    saved: Option<&metadata::SessionMetadata>,
+    effect: &AttentionEffect,
+    dismiss: bool,
+) -> Result<SessionAttentionOverride, SessionError> {
+    if *effect == AttentionEffect::OverrideNotLive {
+        return Err(NOT_LIVE);
+    }
+    let Some(saved) = saved else {
+        if dismiss {
+            return Err(SessionError::Conflict);
+        }
+        return Ok(SessionAttentionOverride {
+            attention: match effect {
+                AttentionEffect::OverrideUnchanged { attention } => attention.clone(),
+                _ => None,
+            },
+            automatic: true,
+        });
+    };
+    mirror_committed_attention(
+        handle,
+        saved,
+        if dismiss {
+            AttentionMirrorOptions::prompt_commit(None)
+        } else {
+            AttentionMirrorOptions::user_override()
+        },
+    );
+    Ok(SessionAttentionOverride {
+        attention: saved.attention.clone(),
+        automatic: saved.attention_source() != "user",
+    })
+}
+
+pub(super) fn override_event(
+    saved: &metadata::SessionMetadata,
+    target: Option<ManualAttention>,
+    dismiss: bool,
+) -> metadata::Event {
+    metadata::Event {
+        event_type: if dismiss {
+            "session.peon_alert_dismissed"
+        } else if target.is_some() {
+            "session.attention_override"
+        } else {
+            "session.attention_automatic"
+        }
+        .into(),
+        timestamp: iso_now(),
+        status: saved.status.clone(),
+        observed_status: saved.observed_status.clone(),
+        confidence: saved.provenance.attention_confidence,
+        summary: None,
+        source: Some("user".into()),
+        recommendation_id: None,
+    }
+}
+
 impl SessionApplication {
     pub(crate) fn session_attention_override(
         &self,
@@ -87,6 +196,16 @@ impl SessionApplication {
             }
         };
 
+        if let Some(writes) = self.sql_writes() {
+            return self.attention_override_sql(
+                writes,
+                id,
+                expected_workspace,
+                target,
+                attention_updated_at,
+            );
+        }
+
         let result = {
             let _projection = self
                 .state
@@ -113,42 +232,9 @@ impl SessionApplication {
                 }
                 return Err(SessionError::NotFound);
             };
-            if handle.info.lifecycle != "alive" || handle.info.lifecycle_phase != "active" {
-                return Err(SessionError::ConflictWithMessage(
-                    "Manual status override is only available for live sessions.",
-                ));
-            }
-
             let dismiss = action == AttentionOverrideAction::DismissPeon;
-            let info = &handle.info;
-            if dismiss
-                && (!is_peon_wait(
-                    info.provenance.attention_source.as_deref(),
-                    info.provenance.attention_updated_at.as_deref(),
-                    info.attention.as_deref(),
-                    info.observed_status.as_deref(),
-                    attention_updated_at.unwrap_or_default(),
-                ) || info.attention_reason.is_some()
-                    || info.at_usage_limit == Some(true)
-                    || handle.runtime.active_prompt_kind.is_some()
-                    || handle
-                        .runtime
-                        .native_approval
-                        .as_ref()
-                        .is_some_and(|tracker| {
-                            tracker.protects_permission_wait(&handle.runtime.attention_owner, info)
-                        }))
-            {
-                return Err(SessionError::Conflict);
-            }
-
-            let change = match (target, attention_updated_at) {
-                (Some(choice), _) => OverrideChange::Set(choice),
-                (None, Some(stamp)) => OverrideChange::DismissPeon {
-                    attention_updated_at: stamp.into(),
-                },
-                (None, None) => OverrideChange::Automatic,
-            };
+            override_refusal(handle, attention_updated_at)?;
+            let change = override_change(target, attention_updated_at);
             let (saved, effect) = ws
                 .metadata
                 .apply_attention(id, || AttentionMutation::Override(change))
@@ -161,58 +247,16 @@ impl SessionApplication {
                     _ => SessionError::Internal("Could not save session status override."),
                 })?;
 
-            if effect == AttentionEffect::OverrideNotLive {
-                return Err(SessionError::ConflictWithMessage(
-                    "Manual status override is only available for live sessions.",
-                ));
+            let response = publish_override(
+                handle,
+                saved.as_ref().map(|s| &s.metadata),
+                &effect,
+                dismiss,
+            )?;
+            if let Some(committed) = &saved {
+                ws.metadata
+                    .append_event(id, &override_event(&committed.metadata, target, dismiss));
             }
-
-            let response = match saved {
-                Some(committed) => {
-                    mirror_committed_attention(
-                        handle,
-                        &committed.metadata,
-                        if dismiss {
-                            AttentionMirrorOptions::prompt_commit(None)
-                        } else {
-                            AttentionMirrorOptions::user_override()
-                        },
-                    );
-                    let event_type = if dismiss {
-                        "session.peon_alert_dismissed"
-                    } else if target.is_some() {
-                        "session.attention_override"
-                    } else {
-                        "session.attention_automatic"
-                    };
-                    ws.metadata.append_event(
-                        id,
-                        &metadata::Event {
-                            event_type: event_type.into(),
-                            timestamp: iso_now(),
-                            status: committed.metadata.status.clone(),
-                            observed_status: committed.metadata.observed_status.clone(),
-                            confidence: committed.metadata.provenance.attention_confidence,
-                            summary: None,
-                            source: Some("user".into()),
-                            recommendation_id: None,
-                        },
-                    );
-                    let automatic = committed.metadata.attention_source() != "user";
-                    SessionAttentionOverride {
-                        attention: committed.metadata.attention,
-                        automatic,
-                    }
-                }
-                None if dismiss => return Err(SessionError::Conflict),
-                None => SessionAttentionOverride {
-                    attention: match effect {
-                        AttentionEffect::OverrideUnchanged { attention } => attention,
-                        _ => None,
-                    },
-                    automatic: true,
-                },
-            };
             drop(sessions);
             drop(ws_guard);
             response

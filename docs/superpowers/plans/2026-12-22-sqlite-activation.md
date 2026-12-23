@@ -187,12 +187,38 @@ Implementation notes:
   into typed intents (`metadata/attention_mutations.rs`) that the JSON writers
   already use and the SQL worker accepts. A test runs every rule over the same
   records in both stores. Nothing sends these intents to SQL yet.
-- The second part adds the owners that write them to SQL and routes the callers.
-  JSON callers write while holding workspace and session locks, so each needs a
-  separate capture, write and publish step. Input effects must also stay in order
-  per session without making the next keystroke wait for the store.
+- The second part routes the callers. A SQL write joins its session's lane when
+  it is submitted, then captures, saves and publishes without holding a lock
+  while it waits (`sql_writes/live_write.rs`). Input therefore keeps its order,
+  and the next keystroke never waits for the store. The routes are in
+  `session_application/sql_attention.rs`.
 - The prompt-identity retirement and prompt-tuple clear belong to 3a too: they
   are part of the same prompt flow.
+- These differences from JSON are intended:
+  - The screen shows a change only after it is saved. A failed write is logged
+    and changes nothing visible.
+  - Disabling a coding tool withdraws its prompt authority at once. Clearing the
+    saved prompt follows and is retried, so a slow store no longer fails the
+    Settings change.
+  - A topic reset the store could not take is retried. A line saved before that
+    retry does not name the new conversation; the next descriptive line does.
+  - Peon's privacy check runs again when a label's turn comes, just before it
+    enters the store. The save itself can then take up to its two-second limit.
+  - An attention report for a session that is no longer live is refused. JSON
+    still saves some of these.
+- A conversation reset waits until its new native identity is saved. 3c must call
+  `commit_prompt_identity_reset` after publishing that identity.
+- A write is refused unless the session is alive when its turn comes. 3c owns
+  starting and ending, so it must save a line accepted while the session starts,
+  and must let lines accepted before the end be saved before it marks the end.
+- A prompt queued during a reset is shown only once the new identity is saved. A
+  single key pressed before then does not count as its answer, in either store.
+  3c should decide whether it must.
+- An input retires only the summary shown when it arrived, matched by text and
+  provenance. 3c must give a resumed live session its saved summary provenance,
+  which `build_resumed_session_info` leaves empty today. Without it, new input
+  would not retire the resumed summary.
+- Claude clear stays offline qualification only and has no production caller.
 
 ### 4. Route the remaining readers
 

@@ -1,4 +1,5 @@
 use super::claude_process::{Owner, Root, Sample};
+use super::observed_status::AttentionWriteToken;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -21,6 +22,10 @@ struct ResetReservation {
     superseded: Option<Box<ResetReservation>>,
     created_at: chrono::DateTime<chrono::Utc>,
     queued_prompt_wait: Option<QueuedPromptWait>,
+    /// What the session showed when a SQL workspace began this reset.
+    attention: Option<AttentionWriteToken>,
+    /// A prompt was open when this acknowledged reset ended its authority.
+    ended_prompt: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -627,6 +632,21 @@ impl PromptAuthorityRegistry {
         true
     }
 
+    /// The attention this reset ends. Only the first call sets it, so a retry
+    /// cannot mistake something newer for the old conversation's.
+    pub(crate) fn note_reset_attention(
+        &self,
+        session_id: &str,
+        shown: Option<AttentionWriteToken>,
+    ) -> Option<AttentionWriteToken> {
+        let mut sessions = self.sessions.lock().unwrap();
+        let reset = sessions.get_mut(session_id)?.reset.as_mut()?;
+        if reset.attention.is_none() {
+            reset.attention = shown;
+        }
+        reset.attention.clone()
+    }
+
     pub(crate) fn note_reset_submission_input_sequence(
         &self,
         session_id: &str,
@@ -653,10 +673,20 @@ impl PromptAuthorityRegistry {
 
     pub(crate) fn deactivate_for_reset(&self, session_id: &str) {
         if let Some(entry) = self.sessions.lock().unwrap().get_mut(session_id) {
-            if !entry.revoked && entry.reset.is_some() {
+            if let Some(reset) = entry.reset.as_mut().filter(|_| !entry.revoked) {
+                reset.ended_prompt |= entry.active;
                 entry.active = false;
             }
         }
+    }
+
+    /// A reset ended a prompt that may still be saved and shown.
+    pub(crate) fn reset_owes_prompt_clear(&self, session_id: &str) -> bool {
+        let sessions = self.sessions.lock().unwrap();
+        sessions
+            .get(session_id)
+            .and_then(|entry| entry.reset.as_ref())
+            .is_some_and(|reset| reset.ended_prompt && !reset.prompt_tuple_clear_applied)
     }
 
     pub(crate) fn finish_queued_prompt_wait(

@@ -84,28 +84,28 @@ impl SessionWrites {
         state: Arc<AppState>,
         store: Arc<SessionStore>,
     ) -> Result<Arc<Self>, StoreError> {
-        let (workspace, hook_observations, reader) = {
-            let guard = state.workspace.lock().unwrap();
-            let ws = guard.as_ref().ok_or(StoreError::Conflict)?;
-            if ws.lease.is_none() {
-                return Err(StoreError::Conflict);
-            }
-            let (root, path) = store.location();
-            if root != ws.metadata.root_path() || path != ws.path.to_string_lossy() {
-                return Err(StoreError::Conflict);
-            }
-            (
-                RecommendationDeliveryWorkspace::capture(ws),
-                ws.metadata.hook_observation_owner(),
-                ws.metadata.session_reader(),
-            )
-        };
+        let guard = state.workspace.lock().unwrap();
+        let ws = guard.as_ref().ok_or(StoreError::Conflict)?;
+        Self::from_workspace(state.clone(), ws, store)
+    }
+    fn from_workspace(
+        state: Arc<AppState>,
+        ws: &WorkspaceState,
+        store: Arc<SessionStore>,
+    ) -> Result<Arc<Self>, StoreError> {
+        if ws.lease.is_none() {
+            return Err(StoreError::Conflict);
+        }
+        let (root, path) = store.location();
+        if root != ws.metadata.root_path() || path != ws.path.to_string_lossy() {
+            return Err(StoreError::Conflict);
+        }
         Ok(Arc::new(Self {
             state,
             store,
-            workspace,
-            hook_observations,
-            reader,
+            workspace: RecommendationDeliveryWorkspace::capture(ws),
+            hook_observations: ws.metadata.hook_observation_owner(),
+            reader: ws.metadata.session_reader(),
             #[cfg(test)]
             observation_root: std::sync::Mutex::new(None),
             #[cfg(test)]
@@ -406,6 +406,7 @@ pub(crate) use native::label::{NativeLabelRefresh, SqlLabelOutcome};
 
 pub(crate) mod lifecycle;
 pub(crate) mod live_read;
+pub(crate) mod live_write;
 
 #[cfg(test)]
 mod organization_tests;

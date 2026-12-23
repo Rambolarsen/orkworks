@@ -134,7 +134,7 @@ fn accepted_root(meta: &crate::metadata::SessionMetadata) -> Option<&str> {
 }
 
 impl NativeApprovalState {
-    #[cfg(test)]
+    /// Changes with every hook report and invalidation. `None` once exhausted.
     pub(crate) fn hook_revision(&self) -> Option<u64> {
         self.hook_revision
     }
