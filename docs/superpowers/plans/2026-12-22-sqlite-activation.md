@@ -285,6 +285,20 @@ modules. It exits before any router, runtime or background task starts.
 The live sample in #1240 had about 1 GiB of replay files, so the backup needs at
 least the workspace's own size in free space.
 
+### 8a. Upgrade the bundled SQLite
+
+Contract: [ADR 0158](../../adr/0158-bundled-sqlite-upgrade.md), accepted on
+2026-12-23. Step 9 then qualifies the version that will ship.
+
+- Move `rusqlite` and `libsqlite3-sys` to versions that bundle SQLite 3.54.0 or
+  later, which fixes RUSTSEC-2026-0459. Update the version checks in the Windows
+  pair probe and its workflow. Do not run that probe.
+- This also covers the Codex and OpenCode databases the app already reads, so it
+  may go ahead of the other steps.
+- Check: the full suite and both feature builds on Linux, macOS and Windows; a
+  database written by 3.46.0, with and without a leftover `-wal`, opens and keeps
+  its data; Codex and OpenCode lookups still work; the advisory scan is clean.
+
 ### 9. Prove it
 
 Owner: [#1247](https://github.com/Rambolarsen/orkworks/issues/1247). Use a macOS
@@ -318,8 +332,8 @@ only after no supported platform needs it.
 ## Order
 
 Steps 1 and 2 come first. After them, 3, 4 and 5 can proceed one PR at a time in
-any order; 6 needs 4 and 5. Steps 7 and 8 depend only on 1 and 2. Step 9 needs
-all of 1–8. Release 10.1 is independent and useful now.
+any order; 6 needs 4 and 5. Steps 7 and 8 depend only on 1 and 2. Step 8a
+depends on none of them. Step 9 needs all of 1–8a. Release 10.1 is independent and useful now.
 
 ## Risks
 

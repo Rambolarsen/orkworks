@@ -13,6 +13,7 @@ status: draft
 - Date: 2026-11-24
 - Tracking: [#1176](https://github.com/Rambolarsen/orkworks/issues/1176)
 - Supersedes: [ADR 0112](0112-pair-native-enforcement.md) only for the unamended bundled-feature candidate assumption; refines its early bootstrap custody
+- Superseded in part by: [ADR 0158](0158-bundled-sqlite-upgrade.md), only for the 3.46.0 version pin in decision 1
 - Preserves: [ADR 0118](0118-pair-resource-assurance.md) and the original worker/VFS/router/PairCore/source constraints
 - Canonical contract: [accepted build/startup recipe](../superpowers/specs/2026-11-24-pair-build-startup-design.md#scoped-build-and-startup-acceptance--2026-11-24)
 
