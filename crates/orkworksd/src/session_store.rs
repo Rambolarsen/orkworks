@@ -20,7 +20,7 @@ pub(crate) use internal_inventory::{
 pub(crate) use internal_mutations::InternalMutationResult;
 mod activation;
 #[cfg(any(test, feature = "sqlite-activation"))]
-pub(crate) use activation::detect_unexpected_legacy_writes;
+pub(crate) use activation::detect_unexpected_legacy_writes_while_open;
 #[cfg(test)]
 pub(crate) use activation::{activate_store_fixture, publish_staged_activation};
 mod assessment_sources;

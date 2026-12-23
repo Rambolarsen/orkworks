@@ -133,7 +133,7 @@ async fn prepare_owners(
         return Ok(None);
     }
     let (opening_state, opening_path) = (state.clone(), path.clone());
-    let (given, workspace) = (root.to_path_buf(), path.to_string_lossy().into_owned());
+    let given = root.to_path_buf();
     let (root, lease) = blocking(move || {
         // File cleanup refuses a directory reached through a link, so resolve
         // one before any owner captures the path.
@@ -147,9 +147,6 @@ async fn prepare_owners(
             &opening_path,
             &root,
         )?;
-        // Before the store opens: this reads the database file directly, and
-        // closing that file would drop the locks of a store in this process.
-        report_legacy_writes(&root, &workspace);
         Ok::<_, SessionError>((root, lease))
     })
     .await??;
@@ -164,6 +161,10 @@ async fn prepare_owners(
     .map_err(|error| refused(root, error))?;
     match recover(state, &path, root, &lease, &store).await {
         Ok((workflow_observations, recommendation_store, unsettled)) => {
+            // Hashes every old record, but only to log. Nothing waits for it.
+            let (root, workspace) = store.location();
+            let (root, workspace) = (root.to_path_buf(), workspace.to_owned());
+            tokio::task::spawn_blocking(move || report_legacy_writes(&root, &workspace));
             Ok(Some(ActivatedStorage {
                 store,
                 workflow_observations,
@@ -268,7 +269,7 @@ async fn recover(
 
 /// Changed JSON is never merged. It means something still writes the old files.
 fn report_legacy_writes(root: &Path, workspace: &str) {
-    match crate::session_store::detect_unexpected_legacy_writes(root, workspace) {
+    match crate::session_store::detect_unexpected_legacy_writes_while_open(root, workspace) {
         Ok(found) if found.is_clean() => {}
         Ok(found) => tracing::warn!(
             path = %root.display(),
@@ -456,8 +457,14 @@ async fn recover_images(root: &Path, store: &Arc<SessionStore>) -> Result<(), Se
     {
         let (root, store) = (root.to_path_buf(), store.clone());
         let handle = tokio::runtime::Handle::current();
+        // An abandoned open must let go of the store and its lease.
+        let wanted = Arc::new(());
+        let still_wanted = Arc::downgrade(&wanted);
         let recovered = blocking(move || {
             crate::image_context::recover_with(&root, |id| {
+                if still_wanted.strong_count() == 0 {
+                    return Err(std::io::ErrorKind::Interrupted.into());
+                }
                 handle
                     .block_on(store.membership_batch(vec![id.into()], None))
                     .map(|found| !found.existing_ids.is_empty())
