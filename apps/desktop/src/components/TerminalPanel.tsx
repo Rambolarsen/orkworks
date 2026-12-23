@@ -41,12 +41,12 @@ function TerminalPanel({ backendStatus, session, workspaceIdentity, onBackendUna
       <aside className="startup-failure-notice" role="status">
         <strong>{failedContinuation ? "Continuation failed" : "Session could not start"}</strong>
         {diagnostic && <p>{diagnostic}</p>}
+        {diagnostic && <StartupBugReportComposer session={session} />}
         {failedContinuation && <p>Check the terminal and workspace before retrying. The tool may have received the handover.</p>}
         {onReviewSource && <>
           <p>A new draft uses the original session’s current notes. Reapply any edits before Start.</p>
           <button type="button" onClick={onReviewSource} data-review-source>Review original handover</button>
         </>}
-        {diagnostic && <StartupBugReportComposer session={session} />}
       </aside>
       {terminal}
     </div>
