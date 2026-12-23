@@ -66,7 +66,10 @@ fn input_clears_summary(handle: &SessionHandle, input: u64) -> bool {
 }
 
 /// Submits again after a store failure. A step that no longer applies ends it.
-fn retry_until_saved(mut ticket: Ticket<()>, submit: impl Fn() -> Ticket<()> + Send + 'static) {
+pub(super) fn retry_until_saved(
+    mut ticket: Ticket<()>,
+    submit: impl Fn() -> Ticket<()> + Send + 'static,
+) {
     let Ok(tasks) = tokio::runtime::Handle::try_current() else {
         return;
     };

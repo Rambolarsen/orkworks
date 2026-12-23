@@ -2,6 +2,7 @@
 
 use crate::metadata;
 use crate::runtime::terminal_runtime::verify_workflow_report_token;
+use crate::session_application::sql_runtime::IdentityFailure;
 use crate::session_application::{self, SessionApplication};
 use crate::AppState;
 use serde::Deserialize;
@@ -370,16 +371,18 @@ pub(crate) async fn report_harness_session(
     // place among the session's writes; non-Codex routes have no asynchronous
     // work below this cutoff except that save.
     drop(_prompt_transition);
-    let completion = match submitted {
-        Ok(submitted) => submitted.finish().await,
-        Err(error) => Err(error),
-    };
-    let completion = match completion {
-        Ok(result) => result,
+    let submitted = match submitted {
+        Ok(submitted) => submitted,
         Err(session_application::SessionError::Conflict) => {
             return HarnessReportOutcome::Conflict;
         }
         Err(_) => return HarnessReportOutcome::InternalError,
+    };
+    let completion = match submitted.finish().await {
+        Ok(completion) => completion,
+        Err(IdentityFailure::Superseded) => return HarnessReportOutcome::Conflict,
+        Err(IdentityFailure::Temporary) => return HarnessReportOutcome::ServiceUnavailable,
+        Err(IdentityFailure::Permanent) => return HarnessReportOutcome::InternalError,
     };
 
     let result = completion.result;

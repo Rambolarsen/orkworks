@@ -108,6 +108,37 @@ async fn terminal_status_respects_the_users_choice_and_its_own_runtime() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_terminal_status_the_store_missed_is_saved_later_unless_replaced() {
+    let f = codex("sql-terminal-retry").await;
+    let blocked = Status::Blocked(BlockedKind::Permission);
+    // Longer than a write may take, so the first attempt is given up.
+    let expire = || tokio::time::sleep(Duration::from_millis(2300));
+    let held = test_worker::pause(&f.store);
+    f.status(blocked);
+    expire().await;
+    drop(held);
+    f.until("retried status", |saved| {
+        saved.attention.as_deref() == Some("needs_you")
+    })
+    .await;
+    assert_eq!(f.shown().as_deref(), Some("needs_you"));
+
+    let held = test_worker::pause(&f.store);
+    f.status(Status::Working);
+    expire().await;
+    f.live(|handle| handle.runtime.attention_owner.accepted_write());
+    let revision = {
+        drop(held);
+        f.settled().await;
+        f.revision().await
+    };
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    f.settled().await;
+    assert_eq!(f.revision().await, revision);
+    assert_eq!(f.shown().as_deref(), Some("needs_you"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn output_marks_a_session_working_unless_newer_attention_is_saved() {
     let f = Fixture::new("sql-committed-working", "generic", None).await;
     assert!(f.commit_working());
@@ -330,8 +361,30 @@ async fn a_reported_identity_is_saved_before_it_is_answered() {
     let wrong = report_harness_session(f.state.clone(), wrong).await;
     assert_eq!(wrong, HarnessReportOutcome::BadRequest);
 
+    // The hook gives up long before the store must answer. Its report counts.
+    let held = test_worker::pause(&f.store);
+    let another = identity(f.id, "native-one", "claude_hook");
+    let another = HarnessSessionReportCommand {
+        req: HarnessSessionReportRequest {
+            confidence: 1.0,
+            ..another.req
+        },
+        ..another
+    };
+    let report_later = report_harness_session(f.state.clone(), another);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), report_later)
+            .await
+            .is_err()
+    );
+    drop(held);
+    f.until("identity its hook gave up on", |saved| {
+        saved.harness_session_id_confidence == Some(1.0)
+    })
+    .await;
+
     f.store.close().await.unwrap();
-    assert_eq!(report().await, HarnessReportOutcome::InternalError);
+    assert_eq!(report().await, HarnessReportOutcome::ServiceUnavailable);
     withdraw_authority(f.id);
 }
 
@@ -489,4 +542,23 @@ os.read(0, 1)";
     .await;
     assert_eq!(f.shown().as_deref(), Some("working"));
     kill.send(true).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_report_waits_in_its_mailbox_while_the_store_is_away() {
+    let f = Fixture::new("sql-codex-outage", "codex", None).await;
+    set_workflow_report_token(f.id, TOKEN.into());
+    let relay = CodexHookReportRelay::new().unwrap();
+    let name = format!("{}.json", uuid::Uuid::new_v4().simple());
+    let report = relay.mailbox_path().join(name);
+    let body = json!({"report": {"harnessSessionId": "codex-root", "source": "codex_hook",
+        "confidence": 0.98, "hookFingerprint": "a".repeat(64)}});
+    std::fs::write(&report, body.to_string()).unwrap();
+    f.store.close().await.unwrap();
+    let (writes, cancelled) = (f.application.sql_writes().unwrap(), Arc::default());
+    let generation = f.generation();
+    let pass = relay.consume_ready_sql(f.state.clone(), f.id, TOKEN, generation, writes, cancelled);
+    assert!(pass.await.storage_error.is_some());
+    assert!(report.exists());
+    clear_workflow_report_token(f.id);
 }

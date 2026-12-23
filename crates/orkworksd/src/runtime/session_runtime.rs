@@ -971,6 +971,8 @@ pub(crate) struct SessionRuntime {
     #[cfg(test)]
     diagnostic_cleanup: Option<tokio::sync::watch::Receiver<bool>>,
     pub(crate) terminal_status_active: bool,
+    /// Counts reported statuses, so a retried save never replaces a newer one.
+    pub(crate) terminal_status_sequence: u64,
     pub(crate) terminal_color: Option<super::terminal_color::TerminalColorBinding>,
     pub(crate) terminal_status_profile: Option<super::terminal_status::Profile>,
     pub(crate) terminal_status_request: Option<super::terminal_status_launch::LaunchRequest>,
@@ -1223,6 +1225,7 @@ impl SessionRuntime {
                 managed_worktree_root: None,
                 attention_owner: super::observed_status::AttentionOwner::default(),
                 terminal_status_active: false,
+                terminal_status_sequence: 0,
                 terminal_color: None,
                 terminal_status_profile: None,
                 terminal_status_request: None,

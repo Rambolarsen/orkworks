@@ -4,6 +4,7 @@
 //! The PTY driver never waits for the store. It leaves its evidence in the
 //! session's lane, in the order it arrived, and goes on with the next bytes.
 use super::identity_completion::Completion;
+use super::sql_attention::retry_until_saved;
 use super::sql_writes::live_write::{
     SessionIntent, SessionWrite, Step, Ticket, View, Write, WriteFailure,
 };
@@ -33,15 +34,36 @@ pub(super) enum IdentityReport {
 }
 
 impl IdentityReport {
-    pub(super) async fn finish(self) -> Result<Completion, SessionError> {
-        match self {
-            Self::Settled(completion) => Ok(completion),
-            Self::Saving(ticket) => match ticket.finish().await {
-                Ok(completion) => Ok(completion),
-                Err(failure) => identity_failure(failure).map(unsaved_identity),
-            },
+    /// A reporter may give up first. Its accepted identity is still saved.
+    pub(super) async fn finish(self) -> Result<Completion, IdentityFailure> {
+        let ticket = match self {
+            Self::Settled(completion) => return Ok(completion),
+            Self::Saving(ticket) => ticket,
+        };
+        let saved = tokio::spawn(ticket.finish());
+        match saved.await.map_err(|_| IdentityFailure::Permanent)? {
+            Ok(completion) => Ok(completion),
+            Err(WriteFailure::Store(StoreError::Missing)) => Ok(unsaved_identity(
+                metadata::HarnessSessionMergeResult::NotFound,
+            )),
+            Err(WriteFailure::Superseded | WriteFailure::Detached) => {
+                Err(IdentityFailure::Superseded)
+            }
+            Err(WriteFailure::Store(error)) if error.is_temporary() => {
+                Err(IdentityFailure::Temporary)
+            }
+            Err(WriteFailure::Store(_)) => Err(IdentityFailure::Permanent),
         }
     }
+}
+
+#[derive(Debug)]
+pub(super) enum IdentityFailure {
+    /// The workspace was replaced.
+    Superseded,
+    /// The same report may succeed later.
+    Temporary,
+    Permanent,
 }
 
 fn unsaved_identity(result: metadata::HarnessSessionMergeResult) -> Completion {
@@ -118,12 +140,30 @@ impl SessionApplication {
         if shows_replaceable_status(handle, profile, status) {
             recheck_capacity(handle, profile, status);
         }
-        let current = move |view: &View<'_>| {
-            accepts_terminal_status(view.handle, profile)
-                && shows_replaceable_status(view.handle, profile, status)
-        };
-        writes
-            .submit(id, handle.runtime.identity(), move |view| {
+        handle.runtime.terminal_status_sequence += 1;
+        let sequence = handle.runtime.terminal_status_sequence;
+        let runtime = handle.runtime.identity();
+        let session = id.to_owned();
+        // What this status was about to replace. The tool sends it once, so a
+        // failed save is tried again until something newer is shown.
+        let replaces = Arc::new(Mutex::new(handle.runtime.attention_owner.snapshot()));
+        let submit = move |retry: bool| {
+            let replaces_at_turn = replaces.clone();
+            let replaces = replaces.clone();
+            let current = move |view: &View<'_>| {
+                accepts_terminal_status(view.handle, profile)
+                    && shows_replaceable_status(view.handle, profile, status)
+                    && (!retry
+                        || (view.handle.runtime.terminal_status_sequence == sequence
+                            && replaces.lock().unwrap().as_ref().is_none_or(|shown| {
+                                view.handle.runtime.attention_owner.owns(shown)
+                            })))
+            };
+            let first = (!retry).then(|| replaces_at_turn.clone());
+            writes.submit(&session, runtime.clone(), move |view| {
+                if let Some(first) = first {
+                    *first.lock().unwrap() = view.handle.runtime.attention_owner.snapshot();
+                }
                 if !current(view) {
                     return Step::Done(());
                 }
@@ -146,7 +186,8 @@ impl SessionApplication {
                     afterwards: None,
                 })
             })
-            .detach();
+        };
+        retry_until_saved(submit(false), move || submit(true));
         true
     }
 
@@ -489,20 +530,6 @@ pub(super) fn publish_identity(handle: &mut SessionHandle, resume: &harness::Res
         }
     }
     handle.info.resume = Some(resume.clone());
-}
-
-fn identity_failure(
-    failure: WriteFailure,
-) -> Result<metadata::HarnessSessionMergeResult, SessionError> {
-    match failure {
-        WriteFailure::Superseded => Err(SessionError::Conflict),
-        WriteFailure::Store(StoreError::Missing) => {
-            Ok(metadata::HarnessSessionMergeResult::NotFound)
-        }
-        WriteFailure::Detached | WriteFailure::Store(_) => {
-            Ok(metadata::HarnessSessionMergeResult::PersistFailed)
-        }
-    }
 }
 
 pub(super) fn may_commit_working(handle: &SessionHandle) -> bool {

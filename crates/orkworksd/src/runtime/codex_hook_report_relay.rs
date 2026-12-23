@@ -522,14 +522,15 @@ impl CodexHookReportRelay {
                                 if report_outcome == HarnessReportOutcome::Ok {
                                     outcome.reports_accepted += 1;
                                 } else if report_outcome == HarnessReportOutcome::ServiceUnavailable
-                                    || (sql.is_some()
-                                        && report_outcome == HarnessReportOutcome::InternalError)
                                 {
                                     // Bounded target-read admission or the SQL store
                                     // did not apply identity.
                                     // Retry with the retained receipt/overflow floor;
                                     // never acquire a fresh clear epoch.
                                     keep = true;
+                                    if sql.is_some() {
+                                        result.storage_error.get_or_insert(StoreError::Busy);
+                                    }
                                 }
                             }
                         }

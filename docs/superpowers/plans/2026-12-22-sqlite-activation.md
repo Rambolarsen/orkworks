@@ -271,6 +271,10 @@ Implementation notes:
   - A native identity Peon reads from the output is saved after its findings. It
     is dropped while a conversation reset waits for the new identity.
   - A Codex report the store could not take is tried again. JSON drops it.
+  - A terminal status the store could not take is saved later, unless a newer
+    status or newer attention replaced it. The tool sends each status only once.
+  - An identity report is saved even if its hook stops waiting. A temporary store
+    failure answers 503, which the hook retries.
 
 ### 4. Route the remaining readers
 
