@@ -249,6 +249,14 @@ pub(crate) fn with_label_refresh_generation<T>(
     matches.then(operation)
 }
 
+/// For a caller that already holds application guards, which the gate above must
+/// never be waited for under.
+pub(crate) fn label_refresh_generation_is(session_id: &str, expected_generation: u64) -> bool {
+    let generations = LABEL_REFRESH_GENERATIONS.lock().unwrap();
+    let current = generations.get(session_id).map(|value| value.number);
+    current.unwrap_or(0) == expected_generation
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum CodexLabelField {
     Name,

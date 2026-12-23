@@ -108,7 +108,7 @@ impl SessionApplication {
             id,
             SessionWrite {
                 intent: SessionIntent::Ready(InternalMutation::UserTitle { title }),
-                publish: Box::new(move |view, stored| {
+                publish: Box::new(move |view, stored, _| {
                     let title = SessionTitle::of(stored?);
                     if let Some(handle) = view.handle.as_deref_mut() {
                         handle.info.label.clone_from(&title.title);
@@ -247,6 +247,15 @@ impl SessionApplication {
         output: &[String],
     ) -> bool {
         let id = attempt.session_id();
+        // Only this attempt refines the title, and a new title or topic moves the
+        // epoch checked below, so the saved record may be read first.
+        let saved = match self.sql_writes() {
+            Some(writes) => match writes.record(id) {
+                Ok(record) => Some(record.metadata),
+                Err(_) => return false,
+            },
+            None => None,
+        };
         let epochs = self.state.peon.label_epochs.read().unwrap();
         if epochs.get(id).copied().unwrap_or(0) != expected_epoch || output.is_empty() {
             return false;
@@ -263,10 +272,11 @@ impl SessionApplication {
         }) {
             return false;
         };
-        let Some(meta) = workspace
-            .as_ref()
-            .and_then(|ws| ws.metadata.read_session(id))
-        else {
+        let Some(meta) = saved.or_else(|| {
+            workspace
+                .as_ref()
+                .and_then(|ws| ws.metadata.read_session(id))
+        }) else {
             return false;
         };
         if meta.label_context_refined

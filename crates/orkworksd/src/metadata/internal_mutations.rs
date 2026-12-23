@@ -3,7 +3,7 @@ use super::session_transactions::WriteScope;
 use super::{HarnessSessionMergeResult, HarnessSessionReport, SessionMetadata};
 use serde::Serialize;
 use std::io;
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub(crate) enum PeonPolicy {
     Infer,
     NonPrompt,
@@ -60,6 +60,8 @@ pub(crate) enum InternalMutation {
         label: String,
     },
     ProviderContext(crate::providers::ProviderObservation),
+    /// The latest time the session printed something.
+    OutputRecency(String),
     EndingProviderContext(crate::providers::ProviderObservation),
     UserTitle {
         title: Option<String>,
@@ -74,6 +76,7 @@ pub(crate) enum InternalMutation {
 #[derive(Debug, Serialize)]
 pub(crate) enum Disposition {
     Applied,
+    PeonApplied { attention: bool },
     Attention(super::attention_mutations::AttentionEffect),
     NativeLabel { accepted: bool },
     PeonSkipped { permanent_hold: bool },
@@ -199,6 +202,10 @@ impl InternalMutation {
                     disposition: Disposition::Applied,
                 })
             }
+            Self::OutputRecency(timestamp) => Ok(Decision {
+                scope: apply_output_recency(meta, timestamp).then_some(WriteScope::NONE),
+                disposition: Disposition::Applied,
+            }),
             Self::UserTitle { title } => apply_user_title(meta, title.as_deref()),
             Self::PlanPath(reference) => {
                 meta.plan_path = Some(reference.clone());
@@ -218,7 +225,7 @@ impl InternalMutation {
     }
 }
 impl PeonPolicy {
-    fn borrowed(&self) -> super::PeonAttentionPolicy<'_> {
+    pub(crate) fn borrowed(&self) -> super::PeonAttentionPolicy<'_> {
         match self {
             Self::Infer => super::PeonAttentionPolicy::Infer,
             Self::NonPrompt => super::PeonAttentionPolicy::NonPrompt,
@@ -243,6 +250,19 @@ pub(crate) fn apply_provider(
     meta.provider_label = Some(provider.provider_label.clone());
     meta.provider_model = provider.provider_model.clone();
     meta.provider_state = Some(provider.provider_state.clone());
+}
+/// Time never moves back. A stored time that cannot be read is replaced.
+pub(crate) fn apply_output_recency(meta: &mut SessionMetadata, timestamp: &str) -> bool {
+    let read = |time: &str| chrono::DateTime::parse_from_rfc3339(time).ok();
+    let Some(incoming) = read(timestamp) else {
+        return false;
+    };
+    let stored = meta.last_output_at.as_deref().and_then(read);
+    if stored.is_some_and(|stored| incoming < stored) {
+        return false;
+    }
+    meta.last_output_at = Some(timestamp.to_owned());
+    true
 }
 pub(crate) fn normalize_user_title(title: &str) -> io::Result<String> {
     if title.chars().any(char::is_control)
@@ -602,10 +622,11 @@ pub(crate) fn apply_peon(
     })()?;
     Ok(Decision {
         scope,
-        disposition: if scope.is_some() {
-            Disposition::Applied
-        } else {
-            Disposition::PeonSkipped { permanent_hold }
+        disposition: match scope {
+            Some(scope) => Disposition::PeonApplied {
+                attention: scope.attention,
+            },
+            None => Disposition::PeonSkipped { permanent_hold },
         },
     })
 }
