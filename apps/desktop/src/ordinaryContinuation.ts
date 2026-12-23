@@ -102,6 +102,13 @@ function observationTime(observed?: string): string {
     && Number.isFinite(Date.parse(observed)) ? observed : "unknown";
 }
 
+function safePath(path: unknown): path is string {
+  return typeof path === "string" && path.length <= 80
+    && /^(?:[\w-][\w.-]*\/)*[\w-][\w.-]*\.(?:rs|ts|tsx|js|mjs|cs|py|md)$/.test(path)
+    && !/secret|token|credential|password|key|private|transcript|auth|pin/i.test(path)
+    && screened(path) === path;
+}
+
 function cappedEvidence(session: SessionInfo): string[] {
   return [
     `Summary observed: ${observationTime(session.summaryObservedAt)}`,
@@ -128,6 +135,21 @@ export function buildOrdinaryContinuationDraft(session: SessionInfo): OrdinaryCo
     const warning = checkpoint.branch && session.branch && checkpoint.branch !== session.branch
       ? `branch changed, ${head}` : head;
     lines.push(`Checkpoint (${kind}, ${observationTime(checkpoint.observedAt)}, ${warning}): ${field(checkpoint.text, 2048)}`);
+    const commit = checkpoint.reportedBoundary === "commit";
+    if (commit || checkpoint.reportedBoundary === "testsPassed") {
+      lines.push(`Agent reported: ${commit ? "commit" : "tests passed"}`);
+    }
+    const refs = new Set<string>();
+    for (const match of field(checkpoint.text, 2048).matchAll(/\b(issue|pr) #([1-9]\d{0,8})\b/gi)) {
+      refs.add((match[1].toLowerCase() === "pr" ? "PR #" : "issue #") + match[2]);
+      if (refs.size === 4) break;
+    }
+    if (refs.size) lines.push("References: " + [...refs].join(", "));
+    if (Array.isArray(checkpoint.changedPaths)) {
+      const paths = checkpoint.changedPaths.filter(safePath).slice(0, 3);
+      const label = commit ? "Paths at observed HEAD" : "Tracked changes at checkpoint";
+      if (paths.length) lines.push(label + " (sample): " + paths.join(", "));
+    }
   }
   const summary = session.summary?.trim();
   if (!checkpoint?.text || checkpoint.text.trim() !== summary) {

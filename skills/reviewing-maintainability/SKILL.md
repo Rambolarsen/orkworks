@@ -27,6 +27,8 @@ repository's normal correctness review for merge gates and
 
 ## Report findings
 
+Follow the [writing standard](../../docs/agents/development-workflow.md#writing-standard). Name the affected code and explain the impact.
+
 Lead with the strongest finding. For each finding, give a file and line, the
 evidence from the call path or contract, the smallest useful change, and a check
 that would demonstrate preserved behavior. Omit speculative or cosmetic findings.

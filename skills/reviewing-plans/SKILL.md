@@ -12,6 +12,8 @@ approved context and review only material changes in later revisions.
 
 ## Plan shape and review
 
+Use the [writing standard](../../docs/agents/development-workflow.md#writing-standard) to flag vague steps, missing checks, and unstated assumptions.
+
 Use concise OKF metadata (`type`, `title`, `description`, `tags`, `status`) for
 saved plans. Lead with the user outcome and pass condition. Link the issue,
 specs, concepts, and dependencies instead of copying their contents.
