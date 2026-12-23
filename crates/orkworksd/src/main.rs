@@ -629,6 +629,10 @@ pub(crate) fn build_router_with_access(
         )
         .route("/sessions", get(list_sessions))
         .route(
+            "/sessions/worktree-transfer",
+            post(http::session_handlers::transfer_worktree).layer(DefaultBodyLimit::max(65536)),
+        )
+        .route(
             "/sessions/:id/images",
             post(attach_session_images).layer(DefaultBodyLimit::max(image_context::BODY_LIMIT)),
         )

@@ -621,6 +621,42 @@ pub(crate) async fn attach_session_images(
     Json(serde_json::json!({ "paths": path_strings })).into_response()
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct TransferRequest {
+    transfer: crate::session_application::worktree_transfer::Request,
+    continuation_lineage: metadata::ContinuationLineage,
+    initial_prompt: String,
+    #[serde(default)]
+    terminal_color_mode: serde_json::Value,
+    #[serde(default)]
+    terminal_color_reply_version: serde_json::Value,
+}
+
+pub(crate) async fn transfer_worktree(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<TransferRequest>,
+) -> Response {
+    if let Err(status) = authorize_plan_request(&headers) {
+        return status.into_response();
+    }
+    let command = crate::session_application::CreateSessionCommand {
+        harness_id: Some("claude-code".into()),
+        continuation_lineage: Some(req.continuation_lineage),
+        initial_prompt: Some(req.initial_prompt),
+        terminal_color: crate::runtime::terminal_color::TerminalColorRequest::from_request(
+            &req.terminal_color_mode,
+            Some(&req.terminal_color_reply_version),
+        ),
+        ..Default::default()
+    };
+    match crate::session_application::worktree_transfer::start(state, command, req.transfer).await {
+        Ok(info) => Json(info).into_response(),
+        Err(error) => application_error_response(error),
+    }
+}
+
 pub(crate) async fn create_session(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -10632,7 +10668,7 @@ mod tests {
         let state = test_app_state_with_workspace(dir.path());
         let lineage = metadata::ContinuationLineage {
             lineage_id: "lin-root-1".into(),
-            predecessor_session_id: "sess-prev-0".into(),
+            predecessor_session_id: "sess.prev.0".into(),
             continuation_index: 1,
             handover_digest: "a".repeat(64),
         };

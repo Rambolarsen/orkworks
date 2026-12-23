@@ -1018,10 +1018,72 @@ impl OrganizationStore {
         self.cache.lock().unwrap().invalidate(id);
         result
     }
+    fn transfer_marker(&self, id: &str) -> io::Result<PathBuf> {
+        Ok(self.path(id)?.with_extension("handover"))
+    }
+
+    pub(crate) fn transfer_blocked(&self, id: &str) -> bool {
+        if !is_valid_session_id(id) || self.records.path().is_err() {
+            return false;
+        }
+        self.transfer_marker(id)
+            .and_then(|path| path.try_exists())
+            .unwrap_or(true)
+    }
+
+    fn root_claim(&self, root: &str) -> io::Result<PathBuf> {
+        let digest = Sha256::digest(root.as_bytes());
+        Ok(self.records.path()?.join(format!("root-{digest:x}.owner")))
+    }
+
+    pub(crate) fn permits_root(&self, root: &str, id: &str) -> bool {
+        let Ok(path) = self.root_claim(root) else {
+            return false;
+        };
+        match fs::read(path) {
+            Ok(owner) => owner == id.as_bytes(),
+            Err(error) => error.kind() == io::ErrorKind::NotFound,
+        }
+    }
+
+    // All callers hold the workspace lock. Exclusive creation is the durable
+    // boundary even when two independent processes attempt the same transfer.
+    pub(crate) fn reserve_transfer(&self, from: &str, to: &str, root: &str) -> io::Result<()> {
+        let dir = self.records.path()?;
+        fs::create_dir_all(dir)?;
+        if let Some(parent) = dir.parent() {
+            sync_directory(parent)?;
+        }
+        let claim = |path: PathBuf| -> io::Result<()> {
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)?;
+            file.write_all(to.as_bytes())?;
+            file.sync_all()?;
+            sync_directory(dir)
+        };
+        claim(self.transfer_marker(from)?)?;
+        claim(self.transfer_marker(to)?)?;
+        claim(self.root_claim(root)?)
+    }
+
+    pub(crate) fn finish_transfer(&self, id: &str) -> io::Result<()> {
+        let marker = self.transfer_marker(id)?;
+        if fs::read(&marker)? != id.as_bytes() {
+            return Err(io::Error::other("Worktree owner mismatch"));
+        }
+        fs::remove_file(marker)?;
+        sync_directory(self.records.path()?)
+    }
+
     pub(crate) fn pending(&self, id: &str) -> bool {
-        self.pending.lock().unwrap().contains(id)
+        self.transfer_blocked(id) || self.pending.lock().unwrap().contains(id)
     }
     pub(crate) fn reserve(self: &Arc<Self>, id: &str) -> Option<Reservation> {
+        if self.transfer_blocked(id) {
+            return None;
+        }
         self.pending
             .lock()
             .unwrap()
@@ -2196,4 +2258,21 @@ mod tests {
         assert!(invalid.session_state_error.is_some());
         assert_eq!(invalid.session_state, None);
     }
+}
+
+#[test]
+fn interrupted_transfer_keeps_both_sessions_fenced_across_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = OrganizationStore::new(dir.path());
+    store.reserve_transfer("codex", "claude", "root").unwrap();
+    let reopened = Arc::new(OrganizationStore::new(dir.path()));
+    assert!(reopened.reserve("codex").is_none());
+    assert!(reopened.pending("claude"));
+    assert!(!reopened.permits_root("root", "someone-else"));
+    assert!(reopened.reserve_transfer("codex", "other", "root").is_err());
+    assert!(reopened.finish_transfer("codex").is_err());
+    reopened.finish_transfer("claude").unwrap();
+    assert!(!reopened.pending("claude"));
+    assert!(reopened.permits_root("root", "claude"));
+    assert!(reopened.pending("codex"));
 }
