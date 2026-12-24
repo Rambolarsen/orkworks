@@ -57,6 +57,9 @@ before PR handoff.
 
 Follow the [writing standard](docs/agents/development-workflow.md#writing-standard)
 when drafting or reviewing plans, specs, issues, PRs, reviews, and handovers.
+Prefer [Gherkin scenarios](docs/agents/development-workflow.md#behavioral-acceptance-criteria)
+for new or changed behavior. Use them to guide implementation and tests, not
+as a separate preparation phase.
 
 For written plans, use `writing-plans` under the
 [local plan policy](docs/agents/development-workflow.md#plan-complexity-and-quality)
