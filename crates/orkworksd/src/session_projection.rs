@@ -17,6 +17,9 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 mod cold_decode;
+mod saved;
+
+use saved::SavedSessions;
 
 const GIT_CONTEXT_TTL: Duration = Duration::from_secs(5);
 const MAX_GIT_CONTEXT_ENTRIES: usize = 512;
@@ -333,6 +336,28 @@ impl ProjectionError {
     }
 }
 
+fn with_transient_retries<T>(
+    mut project: impl FnMut() -> Result<T, ProjectionError>,
+) -> Result<T, ProjectionError> {
+    const MAX_TRANSIENT_LOCATION_RETRIES: usize = 2;
+    let mut retries = 0;
+    loop {
+        match project() {
+            Err(error)
+                if error.is_transient_location_change()
+                    && retries < MAX_TRANSIENT_LOCATION_RETRIES =>
+            {
+                retries += 1;
+                tracing::debug!(
+                    attempt = retries + 1,
+                    "retrying session projection after transient session location change"
+                );
+            }
+            result => return result,
+        }
+    }
+}
+
 impl std::fmt::Display for ProjectionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -635,11 +660,14 @@ impl LocationInputs {
         }) else {
             return expected.values().all(Option::is_none);
         };
-        // Remembered locations cannot be confirmed from refused records.
-        let Ok(sessions_dir) = reader.records_dir() else {
-            return false;
-        };
         let snapshot = CapturedLocationSnapshot::capture(state, expected);
+        // A SQL workspace lists live sessions only. Remembered locations cannot be
+        // confirmed from refused records.
+        let Ok(sessions_dir) = reader.records_dir() else {
+            return expected
+                .iter()
+                .all(|(id, expected)| snapshot.live_location(id) == *expected);
+        };
         let now = std::time::SystemTime::now();
         let Some(remembered_misses) = ({
             let dir_state = state.session_directory_state.lock().unwrap();
@@ -739,24 +767,27 @@ impl CapturedLocationSnapshot {
         now: std::time::SystemTime,
         id: &str,
     ) -> Option<LocationInputs> {
-        let reported_cwd = self.reported_cwds.get(id).cloned();
-        let pid = self.pids.get(id).copied();
-        if let Some(entry) = self.live_snapshot.get(id) {
-            return Some(LocationInputs {
-                cwd: entry.cwd.clone(),
-                binding: entry.binding.clone(),
-                reported_cwd,
-                pid,
-                runtime: Some(entry.runtime.clone()),
-            });
+        if let Some(live) = self.live_location(id) {
+            return Some(live);
         }
         let (cwd, binding) = dir_state.cached_location(sessions_dir, id, now)?;
         Some(LocationInputs {
             cwd,
             binding,
-            reported_cwd,
-            pid,
+            reported_cwd: self.reported_cwds.get(id).cloned(),
+            pid: self.pids.get(id).copied(),
             runtime: None,
+        })
+    }
+
+    fn live_location(&self, id: &str) -> Option<LocationInputs> {
+        let entry = self.live_snapshot.get(id)?;
+        Some(LocationInputs {
+            cwd: entry.cwd.clone(),
+            binding: entry.binding.clone(),
+            reported_cwd: self.reported_cwds.get(id).cloned(),
+            pid: self.pids.get(id).copied(),
+            runtime: Some(entry.runtime.clone()),
         })
     }
 
@@ -1063,7 +1094,8 @@ impl SessionProjection {
         &self,
         resolve: &mut impl FnMut(&Path, &metadata::PlanReference) -> Result<PathBuf, String>,
     ) -> io::Result<ProjectionSnapshot> {
-        self.snapshot_with_plan_resolver_mode(resolve, true, None)
+        self.snapshot_with_plan_resolver_mode(resolve, true, None, None)
+            .map_err(io::Error::other)
     }
 
     fn snapshot_with_plan_resolver_mode(
@@ -1071,7 +1103,8 @@ impl SessionProjection {
         resolve: &mut impl FnMut(&Path, &metadata::PlanReference) -> Result<PathBuf, String>,
         resolve_codex_saved: bool,
         cold_history: Option<&mut cold_decode::PreparedHistory>,
-    ) -> io::Result<ProjectionSnapshot> {
+        saved: Option<&SavedSessions>,
+    ) -> Result<ProjectionSnapshot, ProjectionError> {
         let registry = self
             .state
             .harness_catalog
@@ -1097,10 +1130,16 @@ impl SessionProjection {
 
         // State locks are released before constructing the reader or reading
         // metadata from disk.
-        let metadata = workspace.as_ref().map(|snapshot| {
-            metadata::MetadataStore::with_storage(&snapshot.metadata_root, snapshot.storage)
-        });
-        let metadata_map = read_live_metadata_map(metadata.as_ref(), &live_sessions)?;
+        let metadata = workspace
+            .as_ref()
+            .filter(|_| saved.is_none())
+            .map(|snapshot| {
+                metadata::MetadataStore::with_storage(&snapshot.metadata_root, snapshot.storage)
+            });
+        let metadata_map = match saved {
+            Some(saved) => saved.records_of(&live_sessions)?,
+            None => read_live_metadata_map(metadata.as_ref(), &live_sessions)?,
+        };
         let remembered_sessions = metadata
             .as_ref()
             .map(|store| {
@@ -1112,7 +1151,11 @@ impl SessionProjection {
             })
             .transpose()?
             .unwrap_or_default();
-        let live_ids: HashSet<String> = live_sessions.iter().map(|info| info.id.clone()).collect();
+        let live_ids: HashSet<String> = live_sessions
+            .iter()
+            .filter(|info| saved.is_none() || info.has_live_runtime())
+            .map(|info| info.id.clone())
+            .collect();
         let (saved_codex_session_ids, codex_resume_states) = if resolve_codex_saved {
             (
                 collect_saved_codex_session_ids(
@@ -1237,31 +1280,19 @@ impl SessionProjection {
     }
 
     pub(crate) fn list_with_transient_retries(&self) -> Result<Vec<SessionInfo>, ProjectionError> {
-        const MAX_TRANSIENT_LOCATION_RETRIES: usize = 2;
-        let mut retries = 0;
-        loop {
-            match self.list() {
-                Ok(infos) => return Ok(infos),
-                Err(error)
-                    if error.is_transient_location_change()
-                        && retries < MAX_TRANSIENT_LOCATION_RETRIES =>
-                {
-                    retries += 1;
-                    tracing::debug!(
-                        attempt = retries + 1,
-                        "retrying session projection after transient session location change"
-                    );
-                }
-                Err(error) => return Err(error),
-            }
-        }
+        with_transient_retries(|| self.list())
     }
 
     pub(crate) fn stream_projection(
         &self,
         enrich: bool,
     ) -> Result<StreamProjection, ProjectionError> {
-        self.prepare_projection(|cache, inputs| cache.analyze(inputs), enrich)
+        let project = || self.prepare_projection(|cache, inputs| cache.analyze(inputs), enrich);
+        if enrich {
+            // The update stream counts and retries stale inspections itself.
+            return project();
+        }
+        with_transient_retries(project)
     }
 
     // Tests can stall capacity analysis without adding runtime race switches.
@@ -1311,6 +1342,7 @@ impl SessionProjection {
         before_scan: impl FnOnce(),
         observe: impl FnOnce(usize),
     ) -> Result<StreamProjection, ProjectionError> {
+        let saved = SavedSessions::read(&self.state)?;
         let analysis = self
             .state
             .session_directory_state
@@ -1327,7 +1359,7 @@ impl SessionProjection {
             let _fence = self.state.lock_projection_fence(
                 crate::input_fence_metrics::FenceHolder::ProjectionCaptureCapacity,
             );
-            self.capture_capacity()?
+            self.capture_capacity(saved.as_ref())?
         };
         let prepared = analyze(&mut cache, inputs);
         drop(cache);
@@ -1361,7 +1393,11 @@ impl SessionProjection {
                 (Some(expected), Some(current)) => expected.matches(current),
                 _ => false,
             };
-            if !matches {
+            let is_saved_here = match (&saved, current.as_ref()) {
+                (Some(saved), Some(current)) => saved.matches(current),
+                (saved, _) => saved.is_none(),
+            };
+            if !matches || !is_saved_here {
                 return Err(ProjectionError::WorkspaceChanged(
                     "workspace changed during capacity analysis",
                 ));
@@ -1383,20 +1419,37 @@ impl SessionProjection {
             &mut |_, _| Err("not inspected".into()),
             false,
             cold_history.as_mut().filter(|_| prepared_is_current),
+            saved.as_ref(),
         )?;
         let mut infos = self.project_capacity(infos, &prepared)?;
         #[cfg(test)]
         let defer_tokens = EAGER_TOKEN_BENCH.with(|eager| !eager.get());
         #[cfg(not(test))]
         let defer_tokens = true;
-        let mut deferred = self.project_organization_prepared(
-            &mut infos,
-            cold_history
-                .as_mut()
-                .filter(|_| prepared_is_current)
-                .and_then(cold_decode::PreparedHistory::organization_mut),
-            defer_tokens,
-        );
+        let mut deferred = match &saved {
+            Some(saved) => {
+                // Ended sessions stay in memory, where their output still tells of a
+                // usage limit. The list leaves them to the paged history.
+                infos.retain(|info| live_ids.contains(&info.id));
+                let mut deferred = Vec::new();
+                self.project_organization_with(&mut infos, |store, index, info, _, _, key| {
+                    let organization = saved.organization(info);
+                    let (projection, token) =
+                        store.project_saved(&info.id, &info.created_at, key, organization);
+                    deferred.extend(token.map(|token| (index, token)));
+                    projection
+                });
+                deferred
+            }
+            None => self.project_organization_prepared(
+                &mut infos,
+                cold_history
+                    .as_mut()
+                    .filter(|_| prepared_is_current)
+                    .and_then(cold_decode::PreparedHistory::organization_mut),
+                defer_tokens,
+            ),
+        };
         if self.exclude_archived {
             // Tokens refer to positions before filtering. Remap them before
             // capturing locations so subsequent work sees only retained rows.
@@ -1534,13 +1587,16 @@ impl SessionProjection {
         })
     }
 
-    fn capture_capacity(&self) -> io::Result<(Option<CapacityWorkspace>, Vec<CapacityInput>)> {
+    fn capture_capacity(
+        &self,
+        saved: Option<&SavedSessions>,
+    ) -> io::Result<(Option<CapacityWorkspace>, Vec<CapacityInput>)> {
         let registry = self.state.harness_catalog.read().unwrap().clone();
         let (workspace, metadata) = {
             let workspace = self.state.workspace.lock().unwrap();
             (
                 workspace.as_ref().map(CapacityWorkspace::capture),
-                workspace.as_ref().map(|w| {
+                workspace.as_ref().filter(|_| saved.is_none()).map(|w| {
                     metadata::MetadataStore::with_storage(
                         &w.metadata.root_path(),
                         w.metadata.session_storage(),
@@ -1576,13 +1632,12 @@ impl SessionProjection {
                 .as_ref()
                 .map(|store| store.try_read_revisioned_session(&input.id))
                 .transpose()?
-                .flatten();
-            let harness_id = persisted
-                .as_ref()
-                .and_then(|record| {
-                    (!record.metadata.harness.is_empty())
-                        .then_some(record.metadata.harness.as_str())
-                })
+                .flatten()
+                .map(|record| record.metadata);
+            let harness_id = saved
+                .and_then(|saved| saved.record(&input.id))
+                .or(persisted.as_ref())
+                .and_then(|record| (!record.harness.is_empty()).then_some(record.harness.as_str()))
                 .or(live_harness.as_deref());
             let resolved = resolve_harness_or_generic_shell(&registry, harness_id);
             input.fingerprint = capacity_fingerprint(resolved);
@@ -1610,7 +1665,13 @@ impl SessionProjection {
             tracing::warn!(session_id = %info.id, %error, "session organization could not be read");
         });
         self.project_organization_with(std::slice::from_mut(info), |store, _, info, _, _, key| {
-            store.project_saved(&info.id, &info.created_at, &key, saved.as_ref().ok())
+            let saved = saved.as_ref().ok();
+            let (mut projection, token) =
+                store.project_saved(&info.id, &info.created_at, key, saved);
+            if let Some(token) = token {
+                projection.session_action_token = Some(token.settle());
+            }
+            projection
         });
     }
 

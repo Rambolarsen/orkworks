@@ -9,6 +9,11 @@ struct State {
     busy: bool,
     /// Deletions allowed to remove a session's evidence from a SQL workspace.
     removals: u64,
+    /// Writes allowed to add evidence to a SQL workspace.
+    saves: u64,
+    /// Sessions' accepted observations when last read, if that worked, and at which
+    /// change.
+    counts: HashMap<String, (u64, Option<usize>)>,
     domain: Option<DomainState>,
 }
 struct DomainState {
@@ -407,6 +412,10 @@ impl SqlCandidate {
             return Err(crate::session_store::StoreError::Conflict);
         }
         self.admit_file(claim)?;
+        let state = self.owner.state.lock();
+        let mut state = state.map_err(|_| crate::session_store::StoreError::Unavailable)?;
+        state.saves += 1;
+        drop(state);
         Ok(SqlWriter {
             candidate: self,
             admission,
@@ -533,6 +542,44 @@ impl WorkflowObservationStore {
         let state = self.owner.state.lock();
         let state = state.map_err(|_| crate::session_store::StoreError::Unavailable)?;
         Ok(state.removals)
+    }
+
+    /// The change up to which evidence that is read from now on is complete.
+    pub(crate) fn sql_change(&self) -> SqlResult<u64> {
+        let state = self.owner.state.lock();
+        let state = state.map_err(|_| crate::session_store::StoreError::Unavailable)?;
+        Ok(state.saves + state.removals)
+    }
+
+    pub(crate) fn sql_count_is_current(&self, id: &str) -> bool {
+        let Ok(state) = self.owner.state.lock() else {
+            return false;
+        };
+        let counted = state.counts.get(id).map(|(change, _)| *change);
+        counted == Some(state.saves + state.removals)
+    }
+
+    /// Keeps the counts of `ids` only, so that those of ended sessions do not pile up,
+    /// and adds the ones read now. `None` is a count that cannot be read. It is not
+    /// tried again until the next change.
+    pub(crate) fn set_sql_counts(
+        &self,
+        ids: &[String],
+        change: u64,
+        counts: Vec<(String, Option<usize>)>,
+    ) {
+        if let Ok(mut state) = self.owner.state.lock() {
+            state.counts.retain(|id, _| ids.contains(id));
+            let counts = counts.into_iter();
+            let counts = counts.map(|(id, count)| (id, (change, count)));
+            state.counts.extend(counts);
+        }
+    }
+
+    /// The last count read in a SQL workspace.
+    pub(super) fn sql_count(&self, id: &str) -> Option<usize> {
+        let state = self.owner.state.lock().ok().filter(|state| state.sql)?;
+        state.counts.get(id).and_then(|(_, count)| *count)
     }
 
     pub(crate) fn sql_candidate(

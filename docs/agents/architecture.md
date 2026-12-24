@@ -1133,7 +1133,9 @@ An already switched workspace opens only in a build with the `sqlite-activation`
 Cargo feature, which no packaged build enables. Its owners are prepared before
 the projection fence and adopted under it; every blocked state keeps the current
 workspace. The [activation plan](../superpowers/plans/2026-12-22-sqlite-activation.md)
-lists what is still missing before such a workspace is usable.
+lists what is still missing before such a workspace is usable. Its session list
+and update stream hold live sessions only, with their records read from the store
+before any lock.
 
 Format-1 metadata replacement uses a unique, exclusively created staging file
 in the destination directory. It writes and syncs the file before the final

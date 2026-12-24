@@ -63,6 +63,11 @@ impl Operation<'_> {
             .map_err(|_| StoreError::Expired)?
     }
 
+    fn time_left(&self) -> Duration {
+        let deadline = self.claim.deadline;
+        deadline.saturating_duration_since(Instant::now())
+    }
+
     fn pending(&self) -> Result<(), StoreError> {
         Ok(self.claim.pending()?)
     }
@@ -172,10 +177,7 @@ impl SessionWrites {
             .into_iter()
             .map(|item| (item.origin, item.key, item.candidate))
             .collect();
-        let time_left = operation
-            .claim
-            .deadline
-            .saturating_duration_since(Instant::now());
+        let time_left = operation.time_left();
         let settled = |error: WriteError| match error {
             WriteError::Storage(StoreError::Expired) if time_left >= FAIR_READ => {
                 WriteError::Storage(StoreError::TooLarge)
@@ -212,7 +214,45 @@ impl SessionWrites {
         operation.while_open(|_, _| {
             files.admit(ObservationOpenAdmission { _private: () }, &operation.claim)
         })?;
-        files.read_session(scan, &source)
+        let time_left = operation.time_left();
+        files
+            .read_session(scan, &source)
+            .map_err(|error| match error {
+                StoreError::Expired if time_left >= FAIR_READ => StoreError::TooLarge,
+                error => error,
+            })
+    }
+
+    /// Counts again the evidence of these sessions, if any evidence changed since.
+    pub(crate) fn refresh_evidence_counts(&self, ids: &[String]) {
+        let workflow = {
+            let workspace = self.state.workspace.lock().unwrap();
+            let ws = workspace.as_ref().filter(|ws| self.owns(ws));
+            ws.map(|ws| ws.workflow_observations.clone())
+        };
+        let Some(workflow) = workflow else { return };
+        if ids.iter().all(|id| workflow.sql_count_is_current(id)) {
+            return;
+        }
+        let Ok(change) = workflow.sql_change() else {
+            return;
+        };
+        let mut counts = Vec::new();
+        for id in ids {
+            let count = match self.read_evidence(id) {
+                Ok(evidence) => Some(evidence.len()),
+                Err(StoreError::Missing) => Some(0),
+                // For example, another operation uses the files. The counts stay as they
+                // were, and the next call tries again. One wait is enough for this one.
+                Err(error) if error.is_temporary() => break,
+                Err(error) => {
+                    tracing::debug!(session_id = %id, %error, "evidence could not be counted");
+                    None
+                }
+            };
+            counts.push((id.clone(), count));
+        }
+        workflow.set_sql_counts(ids, change, counts);
     }
 
     /// The workspace's newest evidence of sessions that still exist, oldest first.

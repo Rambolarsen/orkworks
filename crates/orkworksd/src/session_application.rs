@@ -617,6 +617,8 @@ mod attention_override;
 mod plan_paths;
 pub(crate) mod saved_record;
 mod sql_attention;
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+pub(crate) use sql_attention::tests as sql_fixture;
 mod sql_descriptive;
 mod sql_evidence;
 mod sql_lifecycle;
