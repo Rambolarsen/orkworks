@@ -325,4 +325,38 @@ cmp "$unrelated_admin/HEAD" "$fixture/unrelated-head"
 cmp "$unrelated_admin/gitdir" "$fixture/unrelated-gitdir"
 git -C "$repo" show-ref --verify --quiet refs/heads/unrelated
 
+# Simulate an installed but signed-out CLI. Stub only the public transport.
+git -C "$repo" remote add origin https://github.com/Rambolarsen/orkworks.git
+git -C "$repo" worktree add -q -b public-feature "$fixture/public-worktree" main
+export PUBLIC_HEAD="$(git -C "$repo" rev-parse main)"
+mkdir "$fixture/public-bin"
+printf '#!/bin/sh\nexit 4\n' > "$fixture/public-bin/gh"
+cat > "$fixture/public-bin/python3" <<'EOF'
+#!/usr/bin/env bash
+set -eu
+[[ "$1" == -I && "$2" == */finish_pr_public.py ]]
+case "$3" in
+  view)
+    [[ "$4" == https://github.com/Rambolarsen/orkworks.git && "$5" == 446 ]]
+    printf '446\nMERGED\nmain\npublic-feature\n%s\nRambolarsen/orkworks\nfalse\n' "$PUBLIC_HEAD" ;;
+  open)
+    [[ "$4" == public-feature && "$ALLOW_EMPTY" == yes ]]
+    echo verified ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod +x "$fixture/public-bin/"*
+if (cd "$repo" && PATH="$fixture/public-bin:$PATH" ALLOW_EMPTY=no "$helper" 446); then
+  echo 'finish-pr ignored an unverified open PR inventory' >&2
+  exit 1
+fi
+test -d "$fixture/public-worktree"
+git -C "$repo" show-ref --verify --quiet refs/heads/public-feature
+(cd "$repo" && PATH="$fixture/public-bin:$PATH" ALLOW_EMPTY=yes "$helper" 446)
+test ! -e "$fixture/public-worktree"
+if git -C "$repo" show-ref --verify --quiet refs/heads/public-feature; then
+  exit 1
+fi
+
+python3 -B "$repo_root/scripts/finish_pr_public_test.py"
 echo 'finish-pr fixtures passed'
