@@ -138,6 +138,13 @@ product ownership protocol, or permission grant. Missing or incomplete evidence
 report the limitation and obtain explicit coordination before editing. Follow
 existing approved orchestration ownership and worktree admission rules.
 
+## Opening the PR
+
+Read [the PR template](../../.github/pull_request_template.md) before opening
+a PR, including through a CLI or API. Fill in the required sections and
+include exactly one standalone [privacy declaration](../../privacy/README.md#on-each-pull-request-to-main)
+that describes the change.
+
 ## Preflight: establish checkout ownership
 
 ### OrkWorks-managed worktree check
