@@ -13,6 +13,9 @@ documents the credentials and native checks required for a credential-backed
 release; it does not claim that those external prerequisites are currently
 available.
 
+The one-off unsigned `v0.3.0-alpha.1` does not use this workflow, environment or
+credentials. See its [approved exception](../../specs/release-pipeline.md#approved-exception-one-off-unsigned-alpha-2026-12-23).
+
 ## Release contract
 
 The protected `release` environment is used by every signing or release-write
