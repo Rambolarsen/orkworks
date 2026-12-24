@@ -259,10 +259,8 @@ Implementation notes:
 - A Codex session without a native plan has no approval tracker. Its identity
   uses the same route as every other coding tool.
 - The time of the latest output had no step. 3c saves it.
-- Peon does not store workflow evidence in a SQL workspace yet. The existing SQL
-  owner serves only the final scan. Peon still goes on to newer output, so
-  evidence from that time is not collected later. Step 4 must store it before
-  step 8 can switch a workspace.
+- 3c left Peon's workflow evidence from a running session unsaved, because the
+  existing SQL owner served only the final scan. Step 4 saves it.
 - `SessionWrites::peon`, `::native` and `::lifecycle` have no production caller.
   Their tests also set up other SQL tests, so remove them in a change of their own.
 - The second part's routes are in `session_application/sql_lifecycle.rs`. Both
@@ -313,14 +311,20 @@ Taskmaster and conflict consumers.
 
 Implementation notes:
 
-- Step 4 is delivered in two parts. The first covers readers of one session: plan
+- Step 4 is delivered in four parts. The first covers readers of one session: plan
   content and review, branch documents, Git inspection, summary log, usage reports,
   image targets, startup diagnostics, and the worktree and organization in the
   response to a create or resume. They share
   `session_application/saved_record.rs`.
-- The second part covers the session list, conflicts, Taskmaster, Peon's workflow
-  evidence, the evaluation after a final scan, and a session's workflow
-  observations.
+- The second part covers workflow evidence: what Peon sees in a running session,
+  what an agent reports, and reading one session's evidence. The routes are in
+  `session_application/sql_evidence.rs`.
+- The third part covers Taskmaster: its recommendation files, the evaluation that
+  follows new evidence or a final scan, accepting and completing a recommendation,
+  and redaction for every known workspace. Until then an evaluation in a SQL
+  workspace does nothing.
+- The fourth part covers the session list and conflicts. It also shows a session's
+  number of accepted observations, which stays empty in a SQL workspace until then.
 - A reader asks the store before it takes any guard, then checks that the same
   workspace is still open. A reader that acts on the answer holds the session's lane
   from the read until it has acted, so no write can change the record in between.
@@ -330,6 +334,14 @@ Implementation notes:
   - A store that does not answer is an error of its own, never an unknown session
     or an empty log. The HTTP routes that can say so answer 503. A running session
     still answers startup diagnostics itself.
+  - One operation at a time uses a workspace's evidence files. Others wait for it, up
+    to two seconds. Peon then offers the same output again, and an agent's report is
+    refused with 503. JSON keeps the evidence in memory.
+  - Damaged evidence files refuse new evidence, and Peon goes on to newer output. A
+    session whose own file is intact can still be read.
+  - A report that reuses a key from before the switch is refused as a conflict.
+  - Saving evidence reads the evidence of the whole workspace. Step 9 must measure it
+    on a large history. The background trim of repeated evidence belongs to step 5.
   - A review request whose terminal takes no input for three seconds is refused, so
     it does not hold up the session's other writes. JSON waits.
 

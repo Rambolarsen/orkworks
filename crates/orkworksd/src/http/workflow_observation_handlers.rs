@@ -174,9 +174,10 @@ pub(crate) async fn report_workflow_observation(
             duplicate: true,
         })
         .into_response(),
-        Err(WorkflowObservationPersistenceError::NoWorkspace) => {
-            StatusCode::SERVICE_UNAVAILABLE.into_response()
-        }
+        Err(
+            WorkflowObservationPersistenceError::NoWorkspace
+            | WorkflowObservationPersistenceError::Unavailable,
+        ) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
         Err(WorkflowObservationPersistenceError::SessionNotInWorkspace) => {
             StatusCode::UNAUTHORIZED.into_response()
         }

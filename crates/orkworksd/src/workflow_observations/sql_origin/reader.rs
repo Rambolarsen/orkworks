@@ -71,7 +71,15 @@ impl ScanRequest {
         validate_scope(self.deadline, epoch, workspace)?;
         #[cfg(test)]
         INVENTORY_SCANS.with(|n| n.set(n.get() + 1));
-        let scanned = native::scan(directory, self.deadline, epoch, workspace, false, visit)?;
+        let scanned = native::scan(
+            directory,
+            self.deadline,
+            epoch,
+            workspace,
+            None,
+            false,
+            visit,
+        )?;
         check(self.deadline)?;
         Ok(Inventory {
             sequence: scanned.sequence,
@@ -103,6 +111,7 @@ impl ScanRequest {
             self.deadline,
             epoch,
             workspace_hash,
+            None,
             true,
             |_, _, _, _, _| Ok(()),
         )?;
@@ -112,6 +121,29 @@ impl ScanRequest {
             sequence: scanned.sequence,
             _capacity: self.capacity,
         })
+    }
+    pub(crate) fn read_session_at(
+        self,
+        directory: &File,
+        source: &crate::session_store::ObservationSource,
+    ) -> Result<Vec<super::WorkflowObservation>> {
+        let (epoch, workspace) = (source.database_epoch(), source.workspace_sha256());
+        validate_scope(self.deadline, epoch, workspace)?;
+        let mut found = Vec::new();
+        native::scan(
+            directory,
+            self.deadline,
+            epoch,
+            workspace,
+            Some(source.session_id()),
+            false,
+            |_, record, _, _, _| {
+                found.extend(record.observation().cloned());
+                Ok(())
+            },
+        )?;
+        found.sort_by_key(|observation| observation.sequence);
+        Ok(found)
     }
 }
 fn validate_scope(deadline: Instant, epoch: &str, workspace: &str) -> Result<()> {
@@ -334,6 +366,7 @@ mod native {
         deadline: Instant,
         epoch: &str,
         workspace: &str,
+        only: Option<&str>,
         retain: bool,
         mut visit: impl FnMut(&str, &RecordData, u64, usize, Stamp) -> Result<()>,
     ) -> Result<Scanned> {
@@ -359,6 +392,9 @@ mod native {
                     .strip_suffix(".ndjson")
                     .filter(|id| valid_id(id))
                     .ok_or(StoreError::Corrupt)?;
+                if only.is_some_and(|only| only != session) {
+                    continue;
+                }
                 add(&mut counts.segments, 1, MAX_SEGMENTS)?;
                 Some(session)
             };
@@ -478,6 +514,7 @@ mod native {
         _: Instant,
         _: &str,
         _: &str,
+        _: Option<&str>,
         _: bool,
         _: impl FnMut(&str, &RecordData, u64, usize, Stamp) -> Result<()>,
     ) -> Result<Scanned> {

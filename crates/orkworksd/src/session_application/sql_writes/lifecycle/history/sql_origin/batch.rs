@@ -1,5 +1,6 @@
 //! The original captured owner is the only producer of an admitted SQL file batch.
 use super::*;
+use crate::session_application::sql_writes::evidence::files_when_free;
 use crate::workflow_observations::{sql_origin::WriteError, ObservationCandidate, RecordOutcome};
 #[derive(Debug)]
 pub(crate) enum SqlCandidateResult {
@@ -87,7 +88,9 @@ impl CapturedSqlObservation {
                     return Err(StoreError::Cancelled);
                 }
                 validate_root_lease(&root_identity, &ending.lease)?;
-                let mut candidate = Some(ending.workflow.sql_candidate(&ending.lease)?);
+                let mut candidate = Some(files_when_free(&ending.workflow, &ending.lease, || {
+                    Ok(job_claim.pending()?)
+                })?);
                 #[cfg(test)]
                 enter_replay_gate(&ending.owner.observation_before_admit);
                 handle.block_on(async {

@@ -470,6 +470,7 @@ pub(crate) fn reserve_observation_read() -> Result<ObservationReadCapacity, Stor
     })
 }
 
+pub(crate) mod evidence;
 pub(crate) mod observation_opening;
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]

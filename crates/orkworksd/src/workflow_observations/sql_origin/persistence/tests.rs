@@ -416,7 +416,7 @@ async fn complete_inventory_preserves_legacy_refusal_and_foreign_creation_retry_
         let before = fs::read(root.path().join("workflow-observations/s.ndjson")).unwrap();
         assert!(matches!(
             write(&directory, &source, "key"),
-            Err(WriteError::Storage(StoreError::Conflict))
+            Err(WriteError::Candidate(RecordError::IdempotencyConflict))
         ));
         assert_eq!(
             fs::read(root.path().join("workflow-observations/s.ndjson")).unwrap(),

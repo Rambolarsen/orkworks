@@ -62,7 +62,10 @@ async fn batch_preserves_candidate_indices_validation_and_conflict_results() {
     .unwrap();
     assert!(matches!(
         &results[0],
-        (0, Err(WriteError::Storage(StoreError::Conflict)))
+        (
+            0,
+            Err(WriteError::Candidate(RecordError::IdempotencyConflict))
+        )
     ));
     assert!(matches!(
         &results[1],

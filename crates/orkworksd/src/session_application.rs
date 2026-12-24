@@ -214,6 +214,8 @@ pub(crate) enum SessionError {
 #[derive(Debug)]
 pub(crate) enum WorkflowObservationPersistenceError {
     NoWorkspace,
+    /// The store or the evidence files could not answer. The report may be sent again.
+    Unavailable,
     SessionNotInWorkspace,
     Record(crate::workflow_observations::RecordError),
 }
@@ -616,8 +618,10 @@ mod plan_paths;
 pub(crate) mod saved_record;
 mod sql_attention;
 mod sql_descriptive;
+mod sql_evidence;
 mod sql_lifecycle;
 use saved_record::{record_in, Lent, ReadFailure, SavedRecord};
+use sql_evidence::record_agent_evidence_sql;
 pub(crate) use sql_lifecycle::{is_saved_in_sql, EXIT_GRACE};
 use sql_lifecycle::{PendingCreation, SavedSession};
 mod sql_runtime;
@@ -1946,6 +1950,16 @@ impl SessionApplication {
         candidates: &[peon::PeonWorkflowObservation],
         attempt: Option<&crate::runtime::peon_runtime::AttemptContextView>,
     ) -> PeonObservationRecordResult {
+        if let Some(writes) = self.sql_writes() {
+            return self.record_peon_evidence_sql(
+                &writes,
+                captured_workspace_path,
+                session_id,
+                output_range,
+                grounded_candidates(session_id, captured_output, candidates),
+                |handle| attempt.is_none_or(|attempt| attempt.is_current_with_session(handle)),
+            );
+        }
         let workspace_guard = self.state.workspace.lock().unwrap();
         let Some(workspace) = workspace_guard.as_ref() else {
             return PeonObservationRecordResult {
@@ -1954,18 +1968,6 @@ impl SessionApplication {
             };
         };
         if !workspace_path_matches(&workspace.path, captured_workspace_path) {
-            return PeonObservationRecordResult {
-                accepted_observation: false,
-                output_range_completed: true,
-            };
-        }
-
-        if workspace.metadata.sql_store().is_some() {
-            // Step 4 of the activation plan stores this evidence. Without it the
-            // range must still end, or Peon would read only this output again.
-            if !candidates.is_empty() {
-                tracing::debug!(session_id, "workflow evidence is not stored in SQL yet");
-            }
             return PeonObservationRecordResult {
                 accepted_observation: false,
                 output_range_completed: true,
@@ -2004,35 +2006,15 @@ impl SessionApplication {
 
         let mut accepted_observation = false;
         let mut output_range_completed = true;
-        for (candidate_index, candidate) in candidates.iter().enumerate() {
-            if !peon::evidence_is_grounded(&candidate.evidence, captured_output) {
-                tracing::warn!(
-                    session_id,
-                    candidate_index,
-                    "dropping peon workflow observation: evidence not grounded in captured terminal output"
-                );
-                continue;
-            }
-            let key = peon_observation_key(
-                &output_range.runtime_instance_id,
-                session_id,
-                output_range.run_generation,
-                output_range.first_revision,
-                output_range.last_revision,
-                candidate_index,
-            );
+        for (candidate_index, candidate) in
+            grounded_candidates(session_id, captured_output, candidates)
+        {
+            let key = output_range.key(session_id, candidate_index);
             let result = workspace.workflow_observations.record_observation(
                 session_id,
                 crate::workflow_observations::ObservationOrigin::Peon,
                 &key,
-                crate::workflow_observations::ObservationCandidate {
-                    kind: candidate.kind,
-                    description: candidate.description.clone(),
-                    evidence: candidate.evidence.clone(),
-                    problem_area: candidate.problem_area.clone(),
-                    reported_impact: candidate.reported_impact,
-                    confidence: Some(candidate.confidence),
-                },
+                candidate,
             );
             if matches!(
                 &result,
@@ -2065,6 +2047,9 @@ impl SessionApplication {
         candidate: crate::workflow_observations::ObservationCandidate,
     ) -> Result<crate::workflow_observations::RecordOutcome, WorkflowObservationPersistenceError>
     {
+        if let Some(writes) = self.sql_writes() {
+            return record_agent_evidence_sql(&writes, session_id, idempotency_key, candidate);
+        }
         let workspace_guard = self.state.workspace.lock().unwrap();
         let Some(workspace) = workspace_guard.as_ref() else {
             return Err(WorkflowObservationPersistenceError::NoWorkspace);
@@ -2536,22 +2521,29 @@ impl SessionApplication {
 
     /// Returns one session's raw `WorkflowObservation` evidence records,
     /// ascending by `sequence`. Empty when there is no active workspace, the
-    /// session is unknown, or the session has no recorded observations.
+    /// session is unknown, or the session has no recorded observations. A SQL
+    /// workspace whose storage does not answer is an error.
     pub(crate) fn get_session_workflow_observations(
         &self,
         session_id: &str,
-    ) -> Vec<crate::workflow_observations::WorkflowObservation> {
+    ) -> Result<Vec<crate::workflow_observations::WorkflowObservation>, ReadFailure> {
+        if let Some(writes) = self.sql_writes() {
+            return match writes.read_evidence(session_id).map_err(ReadFailure::from) {
+                Err(ReadFailure::Missing) => Ok(Vec::new()),
+                read => read,
+            };
+        }
         let workspace_guard = self.state.workspace.lock().unwrap();
         let Some(workspace) = workspace_guard.as_ref() else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         if workspace.metadata.read_session(session_id).is_none() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
-        workspace
+        Ok(workspace
             .workflow_observations
             .session_observations(session_id)
-            .unwrap_or_default()
+            .unwrap_or_default())
     }
 
     /// Applies the Peon idle-timeout transition to persisted metadata and the
@@ -5485,6 +5477,51 @@ impl SessionApplication {
 
 fn workspace_path_matches(active_path: &Path, captured_path: Option<&Path>) -> bool {
     captured_path.is_some_and(|captured| captured == active_path)
+}
+
+impl PeonObservationOutputRange {
+    fn key(&self, session_id: &str, candidate_index: usize) -> String {
+        peon_observation_key(
+            &self.runtime_instance_id,
+            session_id,
+            self.run_generation,
+            self.first_revision,
+            self.last_revision,
+            candidate_index,
+        )
+    }
+}
+
+/// Peon's candidates whose evidence the captured output shows, with their place.
+fn grounded_candidates(
+    session_id: &str,
+    captured_output: &[String],
+    candidates: &[peon::PeonWorkflowObservation],
+) -> Vec<(usize, crate::workflow_observations::ObservationCandidate)> {
+    let grounded = candidates.iter().enumerate().filter(|(index, candidate)| {
+        let is_grounded = peon::evidence_is_grounded(&candidate.evidence, captured_output);
+        if !is_grounded {
+            tracing::warn!(
+                session_id,
+                candidate_index = index,
+                "dropping peon workflow observation: evidence not grounded in captured terminal output"
+            );
+        }
+        is_grounded
+    });
+    grounded
+        .map(|(index, candidate)| {
+            let candidate = crate::workflow_observations::ObservationCandidate {
+                kind: candidate.kind,
+                description: candidate.description.clone(),
+                evidence: candidate.evidence.clone(),
+                problem_area: candidate.problem_area.clone(),
+                reported_impact: candidate.reported_impact,
+                confidence: Some(candidate.confidence),
+            };
+            (index, candidate)
+        })
+        .collect()
 }
 
 fn peon_observation_key(

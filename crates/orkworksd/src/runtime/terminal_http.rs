@@ -114,30 +114,33 @@ pub(crate) async fn get_session_workflow_observations(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let observations = tokio::task::spawn_blocking(move || {
-        SessionApplication::new(state)
-            .get_session_workflow_observations(&id)
-            .into_iter()
-            .map(|obs| WorkflowObservationEntry {
-                id: obs.id,
-                sequence: obs.sequence,
-                observed_at: obs.observed_at,
-                kind: obs.kind,
-                description: obs.description,
-                evidence: obs.evidence,
-                problem_area: obs.problem_area,
-                reported_impact: obs.reported_impact,
-                source: obs.source,
-                confidence: obs.confidence,
-            })
-            .collect()
+    let read = tokio::task::spawn_blocking(move || {
+        SessionApplication::new(state).get_session_workflow_observations(&id)
     })
     .await
     .unwrap_or_else(|error| {
         tracing::error!(%error, "workflow-observations metadata task failed");
-        Vec::new()
+        Ok(Vec::new())
     });
-    Json(WorkflowObservationsResponse { observations })
+    let Ok(observations) = read else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let observations = observations
+        .into_iter()
+        .map(|obs| WorkflowObservationEntry {
+            id: obs.id,
+            sequence: obs.sequence,
+            observed_at: obs.observed_at,
+            kind: obs.kind,
+            description: obs.description,
+            evidence: obs.evidence,
+            problem_area: obs.problem_area,
+            reported_impact: obs.reported_impact,
+            source: obs.source,
+            confidence: obs.confidence,
+        })
+        .collect();
+    Json(WorkflowObservationsResponse { observations }).into_response()
 }
 
 #[derive(Deserialize)]

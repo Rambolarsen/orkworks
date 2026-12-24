@@ -1,5 +1,6 @@
 //! Exact captured Workflow job, original canonical file owner, finite settlement.
 use super::*;
+use crate::session_application::sql_writes::evidence::files_when_free;
 use crate::session_application::sql_writes::observation_opening::validate_root_lease;
 impl Claim {
     fn pending(&self) -> Result<(), StoreError> {
@@ -50,7 +51,9 @@ impl CapturedDeletion {
                     return Err(StoreError::Cancelled);
                 }
                 validate_root_lease(&root, &lease)?;
-                let mut candidate = Some(self.workflow.sql_candidate(&lease)?);
+                let mut candidate = Some(files_when_free(&self.workflow, &lease, || {
+                    job_claim.pending()
+                })?);
                 #[cfg(test)]
                 enter_replay_gate(&self.owner.replay_before);
                 job_claim.pending()?;
