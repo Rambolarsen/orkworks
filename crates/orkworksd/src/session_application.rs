@@ -8307,7 +8307,7 @@ async fn reconcile_provisioned_worktree_hooks(
             .retain(|old| old.relative_path != file.relative_path);
         record.managed_hook_files.push(file);
     }
-    record.hook_note = outcome.hook_note.or(record.hook_note.take());
+    record.hook_note = outcome.hook_note;
     Ok(())
 }
 
@@ -9019,6 +9019,7 @@ where
         transfer_store.as_ref(),
         transfer.and_then(|(_, owner)| owner.managed.clone()),
     ) {
+        record.hook_note = None;
         let result = reconcile_provisioned_worktree_hooks(
             state,
             &workspace_ctx.parent_path,
@@ -9037,7 +9038,17 @@ where
         }
         let mut sessions = state.sessions.lock().unwrap();
         let handle = sessions.get_mut(id).ok_or(SessionError::Conflict)?;
-        handle.active_work_hook = resolved_launch.active_work_hook;
+        if handle.active_work_hook && !resolved_launch.active_work_hook {
+            handle.active_work_hook = false;
+            if let Some(prompt) = initial_prompt.as_deref().filter(|p| !p.is_empty()) {
+                let signal = crate::runtime::session_runtime::arm_pending_work_signal(
+                    prompt,
+                    tokio::time::Instant::now(),
+                    std::time::Duration::ZERO,
+                );
+                handle.pending_work_signal = Some(signal);
+            }
+        }
     }
 
     Ok(AdmittedCreatedSession {
