@@ -100,6 +100,9 @@ impl SessionApplication {
         id: &str,
         token: &str,
     ) -> Result<OrganizationProjection, SessionError> {
+        if let Some(writes) = self.sql_writes() {
+            return Self::remove_managed_worktree_sql(writes, id, token).await;
+        }
         let (store, workspace_path, created_at, expected_revision, wt_record, _reservation) =
             {
                 let _projection = self
@@ -241,6 +244,9 @@ impl SessionApplication {
         request: SessionActionRequest,
         wait: Duration,
     ) -> Result<SessionActionOutcome, SessionError> {
+        if let Some(writes) = self.sql_writes() {
+            return Self::session_action_sql(writes, id, request, wait).await;
+        }
         if matches!(
             request.action,
             SessionAction::Favorite | SessionAction::Unfavorite

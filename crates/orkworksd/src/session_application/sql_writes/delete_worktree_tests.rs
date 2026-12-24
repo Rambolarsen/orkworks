@@ -16,6 +16,14 @@ async fn private_home(test: &str) -> Option<PathBuf> {
 }
 
 async fn provision(state: &Arc<AppState>, store: &SessionStore) -> ManagedWorktreeRecord {
+    provision_for(state, store, ID).await
+}
+
+pub(crate) async fn provision_for(
+    state: &Arc<AppState>,
+    store: &SessionStore,
+    id: &str,
+) -> ManagedWorktreeRecord {
     let workspace = state
         .workspace
         .lock()
@@ -48,7 +56,7 @@ async fn provision(state: &Arc<AppState>, store: &SessionStore) -> ManagedWorktr
             .record;
     store
         .apply_organization_mutation(crate::session_store::testing_attach_worktree(
-            ID,
+            id,
             CREATED,
             record.clone(),
         ))

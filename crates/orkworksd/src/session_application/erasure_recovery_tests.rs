@@ -157,7 +157,9 @@ fn exercise(removal: Removal, rollback: Rollback) -> Evidence {
         .build()
         .unwrap();
     match removal {
-        Removal::Forget => runtime.block_on(app.forget_session("target")).unwrap(),
+        Removal::Forget => {
+            runtime.block_on(app.forget_session("target")).unwrap();
+        }
         Removal::Expiry => runtime.block_on(expire(&app)),
     }
     drop(runtime);

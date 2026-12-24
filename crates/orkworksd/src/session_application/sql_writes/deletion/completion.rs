@@ -62,6 +62,20 @@ impl SessionWrites {
         self.capture_deletion(id, created).await?.complete().await
     }
 
+    /// Finish an admitted deletion now. False leaves its job for a later resume:
+    /// the next deletion that is held up, or the next open of the workspace.
+    pub(crate) async fn settle_deletion(self: &Arc<Self>, id: &str, created: &str) -> bool {
+        let done = self.finish_deletion(id.into(), created.into()).await;
+        let Err(error) = done else {
+            return true;
+        };
+        // Another job may hold the journal this one needs.
+        tracing::warn!(session_id=%id,%error,"deletion cleanup held up; resuming every pending one");
+        let _ = self.resume_pending_deletions().await;
+        let record = self.store.deletion_record(id.into(), created.into()).await;
+        matches!(record, Ok(None))
+    }
+
     async fn run_stage(
         self: &Arc<Self>,
         id: &str,

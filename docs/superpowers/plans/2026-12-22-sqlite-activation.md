@@ -371,6 +371,16 @@ deletion owners.
 - Return the actual refusal reason and any kept worktree to the desktop.
 - Check: parity with JSON over the same fixture set; unknown state never permits
   automatic archive or delete.
+- First part, manual actions: close, archive, restore, delete, forget, Favorites and
+  removing a managed worktree. Decisions made while building it:
+  - The rules and messages are those of JSON. When the store does not answer, the
+    action is refused with a message that says so.
+  - Forget also removes a clean managed worktree, as Delete does. JSON leaves it on
+    disk without a record of it.
+  - A delete whose files cannot all be removed reports that the session is deleted,
+    that some files remain, and any kept worktree. The rest is retried at the next
+    delete that is held up and when the workspace is next opened.
+- Second part: automatic archive and cleanup, and trimming repeated evidence.
 
 ### 6. Serve and show it
 

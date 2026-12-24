@@ -207,7 +207,11 @@ pub(crate) enum SessionError {
     ConflictWithMessage(&'static str),
     ConflictOwned(String),
     NotFound,
-    CleanupIncomplete { record_removed: bool },
+    CleanupIncomplete {
+        record_removed: bool,
+    },
+    /// The session is deleted; removing its files is retried later.
+    DeletionPending(Option<session_actions::PreservedWorktreeNotice>),
     Internal(&'static str),
 }
 
@@ -616,6 +620,7 @@ static TERMINAL_SIZE_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(()
 mod attention_override;
 mod plan_paths;
 pub(crate) mod saved_record;
+pub(crate) mod sql_actions;
 mod sql_attention;
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 pub(crate) use sql_attention::tests as sql_fixture;
@@ -5435,7 +5440,13 @@ impl SessionApplication {
         Ok(())
     }
 
-    pub(crate) async fn forget_session(&self, id: &str) -> Result<(), SessionError> {
+    pub(crate) async fn forget_session(
+        &self,
+        id: &str,
+    ) -> Result<session_actions::SessionActionOutcome, SessionError> {
+        if let Some(writes) = self.sql_writes() {
+            return Self::forget_session_sql(writes, id).await;
+        }
         let _projection = self
             .state
             .lock_projection_fence(crate::input_fence_metrics::FenceHolder::SessionApplication);
@@ -5516,7 +5527,7 @@ impl SessionApplication {
 
         self.state.sessions.lock().unwrap().remove(id);
         self.clear_forgotten_session_tracking(id);
-        Ok(())
+        Ok(session_actions::SessionActionOutcome::Empty)
     }
 }
 
