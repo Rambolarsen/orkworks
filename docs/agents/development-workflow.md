@@ -282,6 +282,12 @@ helper with the concrete PR number or URL:
 bash scripts/finish-pr.sh <PR_NUMBER_OR_URL>
 ```
 
+If `gh` is missing or cannot identify the repository, the helper uses Python 3
+and the public GitHub API for the OrkWorks origin. It needs no token. A rate
+limit, incomplete response, or open PR on the same branch stops cleanup.
+When publishing through a connector, use the actual published commit locally.
+Matching file contents alone do not prove branch ownership.
+
 It verifies that the PR is merged into `main`, refuses current, ambiguous, or
 dirty worktrees, and then removes the clean matching worktree and local branch.
 

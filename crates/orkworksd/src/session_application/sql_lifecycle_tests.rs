@@ -450,3 +450,18 @@ async fn a_real_session_starts_ends_and_resumes_while_the_store_stalls() {
         );
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ordinary_continuation_reads_its_predecessor_from_sql() {
+    let f = ended("sql-predecessor").await;
+    let mut request = git_creation_request(&f.state);
+    request.continuation_lineage = Some(crate::metadata::ContinuationLineage {
+        lineage_id: f.id.into(),
+        predecessor_session_id: f.id.into(),
+        continuation_index: 1,
+        handover_digest: "a".repeat(64),
+    });
+    let info = f.application.create_session(request).await.unwrap();
+    let lineage = info.continuation_lineage.unwrap();
+    assert_eq!(lineage.predecessor_session_id, f.id);
+}

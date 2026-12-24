@@ -9,7 +9,8 @@ export interface ManagedWorktreeCreation {
   reasoningEffort?: string;
   initialPrompt?: string;
   expectedWorkspacePath: string;
-  worktreeMode: "new";
+  worktreeMode: "new" | "transfer";
+  transfer?: { root: string; branch: string; workspace: string; closedToken: string; backgroundJobsStopped: true };
   baseRef?: string;
   initialImages?: Array<{ name: string; mimeType: string; dataBase64: string }>;
   continuationLineage?: ContinuationLineage;
@@ -20,6 +21,23 @@ export function normalizeManagedWorktreeCreation(value: unknown): ManagedWorktre
     throw new Error("Invalid managed worktree session request.");
   }
   const input = value as Record<string, unknown>;
+  if (input.transfer !== undefined) {
+    const data = input.transfer as Record<string, unknown> | null;
+    const lineage = normalizeContinuationLineage(input);
+    const { root, branch, workspace, closedToken, backgroundJobsStopped } = data ?? {};
+    if (typeof root !== "string" || !root || typeof branch !== "string" || !branch
+      || typeof workspace !== "string" || !workspace || workspace !== input.expectedWorkspacePath
+      || typeof closedToken !== "string" || !closedToken || backgroundJobsStopped !== true
+      || !lineage.continuationLineage || input.harnessId !== "claude-code" || input.worktreeMode
+      || input.initialImages || input.baseRef || typeof input.initialPrompt !== "string" || !input.initialPrompt.trim()) {
+      throw new Error("Invalid worktree transfer.");
+    }
+    return {
+      ...normalizeTerminalColor(input), ...lineage, worktreeMode: "transfer",
+      expectedWorkspacePath: workspace, initialPrompt: input.initialPrompt,
+      transfer: { root, branch, workspace, closedToken, backgroundJobsStopped },
+    };
+  }
   if (input.worktreeMode !== "new") {
     throw new Error("Managed worktree session creation requires worktreeMode='new'.");
   }
@@ -100,9 +118,10 @@ export async function submitManagedWorktreeSession(
     signal?.throwIfAborted();
   }
 
-  const created = await sidecarSend(port, "sessions", {
+  const { transfer, continuationLineage, initialPrompt, terminalColorMode, terminalColorReplyVersion } = request;
+  const created = await sidecarSend(port, transfer ? "sessions/worktree-transfer" : "sessions", {
     method: "POST",
-    jsonBody: request,
+    jsonBody: transfer ? { transfer, continuationLineage, initialPrompt, terminalColorMode, terminalColorReplyVersion } : request,
     token,
     signal,
     fetchImpl,
