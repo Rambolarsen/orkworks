@@ -1177,6 +1177,7 @@ pub(crate) mod test_support {
             peon_last_inference: None,
             prompt_suggestion: None,
             peon_diagnostics: None,
+            next_prompt_enabled: None,
             provider: None,
             provider_model: None,
             provider_state: None,

@@ -198,6 +198,11 @@ fn current(handle: &SessionHandle, pending: &Pending) -> bool {
 
 // Revalidate outside the sessions lock. A grant check can acquire workspace locks.
 pub(crate) fn project(state: &AppState, infos: &mut [SessionInfo]) {
+    // The renderer fits the terminal before the first inference can finish.
+    // Provider diagnostics may be absent or change during that inference.
+    for info in infos.iter_mut() {
+        info.next_prompt_enabled = state.peon.config.enabled.then_some(true);
+    }
     let Ok(mut sessions) = state.sessions.lock() else {
         return;
     };

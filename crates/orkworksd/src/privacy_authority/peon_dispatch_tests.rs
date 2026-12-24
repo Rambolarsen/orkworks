@@ -3117,6 +3117,7 @@ fn next_prompt_attention_child() {
         let _ = crate::runtime::terminal_runtime::record_terminal_input(&state, id, frame);
     }
     crate::next_prompt::project(&state, std::slice::from_mut(&mut info));
+    assert_eq!(info.next_prompt_enabled, Some(true));
     assert!(info.prompt_suggestion.is_some());
     assert_eq!(server.hits(), 1);
 

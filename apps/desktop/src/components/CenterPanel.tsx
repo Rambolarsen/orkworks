@@ -26,25 +26,17 @@ interface CenterPanelProps {
   workspaceIdentity?: string | null;
   starting: boolean;
   suggestion?: PromptSuggestion | null;
-  hasPeonProvider?: boolean;
+  nextPromptEnabled?: boolean;
   onBackendUnavailable: () => void;
   onRetryBackend: () => void;
   onSelectPlan?: (sessionId: string, path: string) => Promise<void>;
 }
 
-function CenterPanel({ hasPeonProvider, suggestion, backendStatus, sessionId, workspaceIdentity = null, starting, onBackendUnavailable, onRetryBackend, onSelectPlan }: CenterPanelProps) {
+function CenterPanel({ nextPromptEnabled, suggestion, backendStatus, sessionId, workspaceIdentity = null, starting, onBackendUnavailable, onRetryBackend, onSelectPlan }: CenterPanelProps) {
   const readyTerminal = useSyncExternalStore(
     subscribePromptReadiness,
     () => promptTerminal(sessionId, suggestion?.observedAt),
   );
-  // Reserve the footer once per mounted session. Ordinary terminals keep
-  // their full height and dismissal or loss of focus never refits the grid.
-  const footerScope = JSON.stringify([workspaceIdentity, sessionId]);
-  const [reservedFor, setReservedFor] = useState<string | null>(null);
-  const reserveFooter = Boolean(hasPeonProvider || suggestion || reservedFor === footerScope);
-  useEffect(() => {
-    setReservedFor(reserveFooter ? footerScope : null);
-  }, [footerScope, reserveFooter]);
   const containerRef = useRef<HTMLDivElement>(null);
   const activeIdRef = useRef<string | null>(null);
   const fitOnFocus = useRef<ReturnType<typeof getTerminal>>(undefined);
@@ -354,7 +346,7 @@ function CenterPanel({ hasPeonProvider, suggestion, backendStatus, sessionId, wo
   return (
     <div
       className="terminal-shell"
-      data-prompt-footer={reserveFooter || undefined}
+      data-prompt-footer={nextPromptEnabled || undefined}
       data-terminal-drop-active={fileDragDepth > 0 && interactive ? "true" : undefined}
       onDragEnter={(event) => {
         if (event.dataTransfer.types.includes("Files")) {

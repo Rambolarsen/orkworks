@@ -7401,6 +7401,7 @@ fn build_resumed_session_info(
         recommendation: None,
         peon_last_inference: None,
         peon_diagnostics: None,
+        next_prompt_enabled: None,
         prompt_suggestion: None,
         memory_state: MemoryState::Live,
         resume_strategy: prepared.strategy.clone(),
@@ -7764,6 +7765,7 @@ async fn resume_session_workflow(
         );
     }
 
+    info.next_prompt_enabled = state.peon.config.enabled.then_some(true);
     Ok(info)
 }
 
@@ -8514,6 +8516,7 @@ fn build_created_session_info(
         recommendation: None,
         peon_last_inference: None,
         peon_diagnostics: None,
+        next_prompt_enabled: None,
         prompt_suggestion: None,
         memory_state: MemoryState::Live,
         resume_strategy: harness::ResumeStrategy::None,
@@ -9324,6 +9327,7 @@ fn start_admitted(state: Arc<AppState>, mut admitted: AdmittedCreatedSession) ->
     // the generation guards that keep it correct against concurrent deletion.
     spawn_created_session_startup(admitted.startup);
 
+    admitted.info.next_prompt_enabled = state.peon.config.enabled.then_some(true);
     admitted.info
 }
 

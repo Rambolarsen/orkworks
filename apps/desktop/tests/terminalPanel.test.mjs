@@ -60,7 +60,7 @@ for (const lifecycle of [undefined, "creating", "alive", "stopping"]) {
       const view = TerminalPanel({ ...props, session: { id: "live", lifecycle, status } });
       assert.equal(view.type, children["./CenterPanel"]);
       assert.deepEqual(view.props, {
-        ...props, sessionId: "live", workspaceIdentity: null, hasPeonProvider: false, suggestion: null, starting: status === "creating",
+        ...props, sessionId: "live", workspaceIdentity: null, nextPromptEnabled: false, suggestion: null, starting: status === "creating",
       });
     });
   }
@@ -90,11 +90,13 @@ test("a live native completion passes its current suggestion to the terminal", (
   const session = {
     id: "live", lifecycle: "alive", status: "running", connectivity: "online", memoryState: "live",
     attention: "idle", observedStatus: "done", attentionSource: "agent", attentionOrigin: "harness_hook",
-    attentionUpdatedAt: promptSuggestion.observedAt, promptSuggestion,
+    attentionUpdatedAt: promptSuggestion.observedAt, promptSuggestion, nextPromptEnabled: true,
+    peonDiagnostics: { providerId: "ollama" },
   };
   assert.equal(TerminalPanel({ ...props, session }).props.suggestion, promptSuggestion);
-  const observing = { ...session, promptSuggestion: null, peonDiagnostics: { providerId: "ollama" } };
-  assert.equal(TerminalPanel({ ...props, session: observing }).props.hasPeonProvider, true);
+  const observing = { ...session, promptSuggestion: null, peonDiagnostics: { providerId: null } };
+  assert.equal(TerminalPanel({ ...props, session: observing }).props.nextPromptEnabled, true);
+  assert.equal(TerminalPanel({ ...props, session }).props.nextPromptEnabled, true);
   const waiting = { ...session, attention: "needs_you", attentionReason: "approval" };
   assert.equal(TerminalPanel({ ...props, session: waiting }).props.suggestion, null);
 });
