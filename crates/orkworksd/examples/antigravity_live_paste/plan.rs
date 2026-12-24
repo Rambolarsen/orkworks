@@ -122,7 +122,7 @@ impl Observation {
                 Status::Working => self.working = self.working.saturating_add(1),
                 Status::Idle => self.idle = self.idle.saturating_add(1),
                 Status::Blocked(_) => self.blocked = true,
-                Status::Failed | Status::Unknown => self.failed = true,
+                Status::Failed | Status::Unknown | Status::CodexDone => self.failed = true,
             }
             self.last = Some(status);
         }
