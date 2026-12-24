@@ -29,6 +29,7 @@ function TerminalPanel({ backendStatus, session, workspaceIdentity, onBackendUna
       backendStatus={backendStatus}
       sessionId={session.id}
       workspaceIdentity={workspaceIdentity ?? null}
+      hasPeonProvider={Boolean(session.peonDiagnostics?.providerId)}
       suggestion={nextPrompt(session)}
       starting={isSessionStarting(session)}
       onBackendUnavailable={onBackendUnavailable}

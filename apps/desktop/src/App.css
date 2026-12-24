@@ -5358,7 +5358,7 @@ button.settings-config-item {
 .peon-health p { margin-top: var(--space-1); }
 
 /* Reserve a footer across focus and suggestion changes. Keep all xterm rows visible. */
-.terminal-shell {
+.terminal-shell[data-prompt-footer] {
   padding-bottom: 44px;
   box-sizing: border-box;
 }
