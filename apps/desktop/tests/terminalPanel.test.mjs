@@ -18,6 +18,7 @@ const { outputText } = transpileModule(source, {
 const component = { exports: {} };
 new Function("require", "module", "exports", outputText)((id) => {
   if (id in children) return { default: children[id] };
+  if (id === "../nextPrompt") return require("../src/nextPrompt.ts");
   if (id === "../sessionRuntimeState") return require("../src/sessionRuntimeState.ts");
   if (id === "../terminalPresentation") return require("../src/terminalPresentation.ts");
   if (id === "../startupDiagnostics") return require("../src/startupDiagnostics.ts");
@@ -59,7 +60,7 @@ for (const lifecycle of [undefined, "creating", "alive", "stopping"]) {
       const view = TerminalPanel({ ...props, session: { id: "live", lifecycle, status } });
       assert.equal(view.type, children["./CenterPanel"]);
       assert.deepEqual(view.props, {
-        ...props, sessionId: "live", workspaceIdentity: null, starting: status === "creating",
+        ...props, sessionId: "live", workspaceIdentity: null, suggestion: null, starting: status === "creating",
       });
     });
   }
@@ -79,4 +80,19 @@ test("archived session with stale alive metadata selects read-only history", () 
   const view = TerminalPanel({...props, session:{id:"saved",sessionState:"archived",lifecycle:"alive",status:"running"}});
   assert.equal(view.type, children["./HistoricalTerminal"]);
   assert.deepEqual(view.props, {sessionId:"saved", onSelectPlan: props.onSelectPlan});
+});
+
+test("a live native completion passes its current suggestion to the terminal", () => {
+  const promptSuggestion = {
+    turn: "run:4", revision: "9", observedAt: "2026-12-22T10:00:00Z",
+    prompt: "Review the latest test.", reason: "Test added.", kind: "review", confidence: 0.9,
+  };
+  const session = {
+    id: "live", lifecycle: "alive", status: "running", connectivity: "online", memoryState: "live",
+    attention: "idle", observedStatus: "done", attentionSource: "agent", attentionOrigin: "harness_hook",
+    attentionUpdatedAt: promptSuggestion.observedAt, promptSuggestion,
+  };
+  assert.equal(TerminalPanel({ ...props, session }).props.suggestion, promptSuggestion);
+  const waiting = { ...session, attention: "needs_you", attentionReason: "approval" };
+  assert.equal(TerminalPanel({ ...props, session: waiting }).props.suggestion, null);
 });
