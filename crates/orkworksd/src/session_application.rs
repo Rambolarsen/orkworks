@@ -6953,10 +6953,9 @@ fn install_resume_handle(
     // ownership records. Only the file-backed path can transfer a worktree.
     let org = &ws.metadata.organization;
     let binding = replacement.info.worktree_binding.as_ref();
-    if ws.metadata.session_storage() == SessionStorage::LegacyJson
-        && (org.pending(id)
-            || !org.permits_directory(&replacement.info.cwd, id)
-            || binding.is_some_and(|entry| !org.permits_root(&entry.root, id)))
+    if (ws.metadata.session_storage() == SessionStorage::LegacyJson && org.pending(id))
+        || !org.permits_directory(&replacement.info.cwd, id)
+        || binding.is_some_and(|entry| !org.permits_root(&entry.root, id))
     {
         return Err(());
     }
@@ -8060,6 +8059,9 @@ async fn snapshot_create_workspace(
     let workspace = state.workspace.lock().unwrap();
     let ws = workspace.as_ref().ok_or(SessionError::Conflict)?;
     let cwd = ws.path.display().to_string();
+    if !ws.metadata.organization.permits_directory(&cwd, "") {
+        return Err(SessionError::Conflict);
+    }
     Ok(CreateWorkspaceContext {
         transfer: None,
         predecessor_created_at: match lineage {
@@ -8248,7 +8250,7 @@ async fn reconcile_provisioned_worktree_hooks(
     parent_ws: &Path,
     session_harness: Option<&crate::harness::registry::ResolvedHarness>,
     resolved_launch: &mut ResolvedSessionLaunch,
-    provisioned: &mut crate::managed_worktree::ProvisionedWorktree,
+    record: &mut crate::session_archive::ManagedWorktreeRecord,
 ) -> Result<(), SessionError> {
     let (Some(binding), Some(harness_id_str)) = (
         session_harness.and_then(|h| h.definition.integration.clone()),
@@ -8279,7 +8281,7 @@ async fn reconcile_provisioned_worktree_hooks(
         return Ok(());
     };
     let parent_ws_owned = parent_ws.to_path_buf();
-    let wt_path_owned = PathBuf::from(&provisioned.record.root);
+    let wt_path_owned = PathBuf::from(&record.root);
     let orkworks_root = home.join(".orkworks");
     let outcome = tokio::task::spawn_blocking(move || {
         crate::managed_worktree::reconcile_worktree_hooks(
@@ -8299,8 +8301,13 @@ async fn reconcile_provisioned_worktree_hooks(
         // PTY-inferred working/idle transitions for this launch.
         resolved_launch.active_work_hook = false;
     }
-    provisioned.record.managed_hook_files = outcome.managed_hook_files;
-    provisioned.record.hook_note = outcome.hook_note;
+    for file in outcome.managed_hook_files {
+        record
+            .managed_hook_files
+            .retain(|old| old.relative_path != file.relative_path);
+        record.managed_hook_files.push(file);
+    }
+    record.hook_note = outcome.hook_note.or(record.hook_note.take());
     Ok(())
 }
 
@@ -8321,7 +8328,7 @@ async fn provision_create_session_worktree(
         parent_ws,
         session_harness,
         resolved_launch,
-        &mut provisioned,
+        &mut provisioned.record,
     )
     .await
     {
@@ -8889,6 +8896,12 @@ where
             return Err(SessionError::Conflict);
         };
         if let Some(ws) = creation_workspace.as_ref() {
+            let org = &ws.metadata.organization;
+            if !org.permits_directory(&ws.path.to_string_lossy(), id)
+                || !org.permits_directory(&info.cwd, id)
+            {
+                return Err(SessionError::Conflict);
+            }
             if let Some(lineage) = &info.continuation_lineage {
                 if ws.path != workspace_ctx.parent_path
                     || !Arc::ptr_eq(&workspace_ctx.reader, &ws.metadata.session_reader())
@@ -8901,7 +8914,6 @@ where
                     if &current != owner || info.cwd != current.binding.root {
                         return Err(SessionError::Conflict);
                     }
-                    let org = &ws.metadata.organization;
                     transfer_store = Some(org.clone());
                     org.reserve_transfer(
                         &lineage.predecessor_session_id,
@@ -9000,6 +9012,33 @@ where
     drop(staged_images.bundle);
     #[cfg(all(windows, target_arch = "x86_64"))]
     drop((staged_images.record_directory, staged_images.namespace));
+
+    // Only touch the existing checkout after durable admission. Never roll it
+    // back as a newly provisioned directory, even if hook setup fails.
+    if let (Some(org), Some(mut record)) = (
+        transfer_store.as_ref(),
+        transfer.and_then(|(_, owner)| owner.managed.clone()),
+    ) {
+        let result = reconcile_provisioned_worktree_hooks(
+            state,
+            &workspace_ctx.parent_path,
+            session_harness,
+            &mut resolved_launch,
+            &mut record,
+        )
+        .await
+        .and_then(|()| {
+            org.set_managed_worktree(id, &info.created_at, record)
+                .map_err(|_| SessionError::Conflict)
+        });
+        if let Err(error) = result {
+            retire_failed_created_session(state, id, run_generation);
+            return Err(error);
+        }
+        let mut sessions = state.sessions.lock().unwrap();
+        let handle = sessions.get_mut(id).ok_or(SessionError::Conflict)?;
+        handle.active_work_hook = resolved_launch.active_work_hook;
+    }
 
     Ok(AdmittedCreatedSession {
         original,

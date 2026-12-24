@@ -69,7 +69,8 @@ pub(super) fn inspect(
 ) -> Result<Ownership, SessionError> {
     let id = &lineage.predecessor_session_id;
     let org = &ws.metadata.organization;
-    if !request.background_jobs_stopped
+    if ws.metadata.session_storage() != SessionStorage::LegacyJson
+        || !request.background_jobs_stopped
         || request.workspace != ws.path.to_string_lossy()
         || org.pending(id)
         || !org.permits_root(&request.root, id)

@@ -237,6 +237,7 @@ impl DeferredActionToken {
 
 pub(crate) struct OrganizationStore {
     records: JsonRecordDir,
+    claim_dir: PathBuf,
     pub(crate) instance_id: String,
     pending: Mutex<HashSet<String>>,
     cache: Mutex<OrganizationCache>,
@@ -561,6 +562,14 @@ impl OrganizationStore {
     pub(crate) fn with_storage(root: &Path, storage: SessionStorage) -> Self {
         Self {
             records: JsonRecordDir::organization(root, storage),
+            // Workspace metadata lives under workspaces/<workspace hash>.
+            // A linked checkout opened separately must see the same claim.
+            claim_dir: match root.file_name().and_then(|s| s.to_str()) {
+                Some(name) if name.len() == 16 && name.bytes().all(|b| b.is_ascii_hexdigit()) => {
+                    root.parent().unwrap_or(root).to_path_buf()
+                }
+                _ => root.to_path_buf(),
+            },
             instance_id: uuid::Uuid::new_v4().to_string(),
             pending: Mutex::new(HashSet::new()),
             cache: Mutex::new(OrganizationCache::default()),
@@ -1076,7 +1085,7 @@ impl OrganizationStore {
 
     fn root_claim(&self, root: &str) -> io::Result<PathBuf> {
         let digest = Sha256::digest(root.as_bytes());
-        Ok(self.records.path()?.join(format!("root-{digest:x}.owner")))
+        Ok(self.claim_dir.join(format!("root-{digest:x}.owner")))
     }
 
     // The workspace lock serializes cleanup and admission. Never release
@@ -1086,7 +1095,7 @@ impl OrganizationStore {
         match fs::read(&path) {
             Ok(owner) if owner == id.as_bytes() => {
                 fs::remove_file(path)?;
-                sync_directory(self.records.path()?)
+                sync_directory(&self.claim_dir)
             }
             Ok(_) => Ok(()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -1109,7 +1118,7 @@ impl OrganizationStore {
             return false;
         };
         match fs::read(path) {
-            Ok(owner) => owner == id.as_bytes(),
+            Ok(owner) => !id.is_empty() && owner == id.as_bytes(),
             Err(error) => error.kind() == io::ErrorKind::NotFound,
         }
     }
@@ -1133,7 +1142,8 @@ impl OrganizationStore {
         };
         claim(self.transfer_marker(from)?)?;
         claim(self.transfer_marker(to)?)?;
-        claim(self.root_claim(root)?)
+        claim(self.root_claim(root)?)?;
+        sync_directory(&self.claim_dir)
     }
 
     pub(crate) fn finish_transfer(&self, id: &str) -> io::Result<()> {
@@ -2353,7 +2363,7 @@ fn interrupted_transfer_keeps_both_sessions_fenced_across_restart() {
 #[test]
 fn transfer_rejects_another_manager_even_during_cleanup() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Arc::new(OrganizationStore::new(dir.path()));
+    let store = Arc::new(OrganizationStore::new(&dir.path().join("0123456789abcdef")));
     let root = dir.path().join("linked");
     fs::create_dir(&root).unwrap();
     let path = root.to_str().unwrap();
@@ -2376,6 +2386,8 @@ fn transfer_rejects_another_manager_even_during_cleanup() {
     store.reserve_transfer("owner", "next", key).unwrap();
     let child = root.join("nested");
     fs::create_dir(&child).unwrap();
+    let sibling = OrganizationStore::new(&dir.path().join("fedcba9876543210"));
+    assert!(!sibling.permits_directory(child.to_str().unwrap(), "peer"));
     assert!(!store.permits_directory(child.to_str().unwrap(), "peer"));
     assert!(store.permits_directory(child.to_str().unwrap(), "next"));
 }
