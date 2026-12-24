@@ -322,8 +322,8 @@ Implementation notes:
   and redaction for every known workspace. The handle that a workspace is opened with
   may use the recommendation files while that workspace holds its lease. Every other
   handle stays refused.
-- The fourth part covers the session list and conflicts. It also shows a session's
-  number of accepted observations, which stays empty in a SQL workspace until then.
+- The fourth part covers the session list, conflict warnings and the number of a
+  session's accepted observations. The reads are in `session_projection/saved.rs`.
 - A reader asks the store before it takes any guard, then checks that the same
   workspace is still open. A reader that acts on the answer holds the session's lane
   from the read until it has acted, so no write can change the record in between.
@@ -348,6 +348,12 @@ Implementation notes:
     workspace open, or while a switched workspace that is not open has an unfinished
     deletion in its recommendation files. Opening that workspace finishes it.
   - Brain analysis is refused if the evidence cannot be read, not run without it.
+  - The session list and the update stream hold live sessions only, so a refresh does
+    not grow with the history. Step 6 adds the ended ones as pages. Until then the
+    number of sessions that share branch documents counts live sessions only.
+  - The list is an error while the store does not answer, never an empty list.
+  - The number of accepted observations is read when evidence changed, for sessions
+    that Peon observes. If it cannot be read, it stays empty until the next change.
   - A review request whose terminal takes no input for three seconds is refused, so
     it does not hold up the session's other writes. JSON waits.
 

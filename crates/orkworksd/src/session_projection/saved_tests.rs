@@ -1,0 +1,191 @@
+//! The session list of an activated SQL workspace.
+use super::super::{LocationInputs, SessionProjection};
+use super::*;
+use crate::runtime::peon_runtime::{begin_test_attempt, diagnostic_test_guard};
+use crate::session_application::sql_fixture::{live_handle, Fixture};
+use crate::session_archive::SessionState;
+use crate::session_store::test_worker;
+use crate::workflow_observations::{Impact, ObservationCandidate, ObservationKind};
+use std::time::Duration;
+
+const OTHER: &str = "sql-list-other";
+
+impl Fixture {
+    async fn listed(&self) -> Result<Vec<SessionInfo>, ProjectionError> {
+        let state = self.state.clone();
+        let list = move || SessionProjection::new(state).list_with_transient_retries();
+        tokio::task::spawn_blocking(list).await.unwrap()
+    }
+
+    /// A second saved session at the same place, running if `is_live`.
+    async fn add_other(&self, is_live: bool) {
+        let mut record = self.record().await;
+        record.id = OTHER.into();
+        record.label = "Another task".into();
+        self.store
+            .create(serde_json::to_value(&record).unwrap())
+            .await
+            .unwrap();
+        if is_live {
+            let mut info = self.live(|handle| handle.info.clone());
+            info.id = OTHER.into();
+            let (handle, _) = live_handle(info);
+            let mut sessions = self.state.sessions.lock().unwrap();
+            sessions.insert(OTHER.into(), handle);
+        }
+    }
+
+    async fn add_evidence(&self, key: &'static str) -> bool {
+        let id = self.id;
+        let evidence = ObservationCandidate {
+            kind: ObservationKind::Obstacle,
+            description: "The setup blocks progress".into(),
+            evidence: format!("{key} failure"),
+            problem_area: None,
+            reported_impact: Impact::Medium,
+            confidence: None,
+        };
+        self.blocking(move |app| app.record_agent_workflow_observation(id, key, evidence))
+            .await
+            .is_ok()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_sessions_are_listed_with_their_saved_records() {
+    let _guard = diagnostic_test_guard();
+    let f = Fixture::new("sql-list", "generic", None).await;
+    f.add_other(false).await;
+    f.report_summary("Fixing the login").await;
+    let rows = f.listed().await.unwrap();
+    // The other session has no runtime; the paged history shows it.
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        (rows[0].id.as_str(), rows[0].status.as_str()),
+        (f.id, "running")
+    );
+    assert_eq!(rows[0].summary.as_deref(), Some("Fixing the login"));
+    let organization = &rows[0].organization;
+    assert_eq!(organization.session_state, Some(SessionState::Active));
+    assert!(organization.session_action_token.is_some());
+    assert!(organization.session_state_error.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn running_sessions_in_one_dirty_worktree_are_warned() {
+    let _guard = diagnostic_test_guard();
+    let f = Fixture::new("sql-list-conflict", "generic", None).await;
+    git2::Repository::init(f._dir.path()).unwrap();
+    std::fs::write(f._dir.path().join("changed.txt"), "edit").unwrap();
+    f.add_other(false).await;
+    assert!(f.listed().await.unwrap()[0].conflict_warning.is_none());
+    let info = f.live(|handle| {
+        let mut info = handle.info.clone();
+        info.id = OTHER.into();
+        info
+    });
+    let (handle, _commands) = live_handle(info);
+    f.state
+        .sessions
+        .lock()
+        .unwrap()
+        .insert(OTHER.into(), handle);
+    let rows = f.listed().await.unwrap();
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        assert_eq!(
+            row.conflict_warning.as_deref(),
+            Some("2 sessions in this dirty workspace")
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stalled_store_is_an_error_and_holds_no_guard() {
+    let _guard = diagnostic_test_guard();
+    let f = Fixture::new("sql-list-stalled", "generic", None).await;
+    let held = test_worker::pause(&f.store);
+    let probe = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        drop(f.state.workspace.try_lock().unwrap());
+        drop(f.state.sessions.try_lock().unwrap());
+    };
+    let (listed, ()) = tokio::join!(f.listed(), probe);
+    assert!(matches!(listed, Err(ProjectionError::Io(_))));
+    drop(held);
+    assert_eq!(f.listed().await.unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn observations_are_counted_only_when_evidence_changed() {
+    let _guard = diagnostic_test_guard();
+    let f = Fixture::new("sql-list-count", "generic", None).await;
+    let runtime = f.live(|handle| handle.runtime.identity());
+    let _attempt = begin_test_attempt(&f.state, f.id, runtime);
+    let count = |rows: Vec<SessionInfo>| {
+        let diagnostics = rows[0].peon_diagnostics.clone();
+        diagnostics.unwrap().observation_count
+    };
+    assert!(f.add_evidence("first").await);
+    assert_eq!(count(f.listed().await.unwrap()), Some(1));
+    {
+        // Someone else uses the files; an unchanged count does not need them.
+        let _busy = {
+            let workspace = f.state.workspace.lock().unwrap();
+            let ws = workspace.as_ref().unwrap();
+            let lease = ws.lease.as_ref().unwrap();
+            ws.workflow_observations.sql_candidate(lease).unwrap()
+        };
+        let started = std::time::Instant::now();
+        assert_eq!(count(f.listed().await.unwrap()), Some(1));
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+    assert!(f.add_evidence("second").await);
+    assert_eq!(count(f.listed().await.unwrap()), Some(2));
+    // A damaged file shows no count, and the sessions are still listed.
+    let root = f.store.location().0.to_owned();
+    let path = root.join(format!("workflow-observations/{}.ndjson", f.id));
+    std::fs::write(path, "damaged\n").unwrap();
+    assert!(!f.add_evidence("third").await);
+    assert_eq!(count(f.listed().await.unwrap()), None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_started_after_the_read_is_not_listed_without_its_record() {
+    let _guard = diagnostic_test_guard();
+    let f = Fixture::new("sql-list-late", "generic", None).await;
+    let state = f.state.clone();
+    let read = tokio::task::spawn_blocking(move || SavedSessions::read(&state));
+    let saved = read.await.unwrap().unwrap().unwrap();
+    f.add_other(true).await;
+    let live: Vec<_> = {
+        let sessions = f.state.sessions.lock().unwrap();
+        sessions
+            .values()
+            .map(|handle| handle.info.clone())
+            .collect()
+    };
+    assert!(matches!(
+        saved.records_of(&live),
+        Err(ProjectionError::SessionLocationChanged)
+    ));
+    assert_eq!(f.listed().await.unwrap().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn captured_locations_are_checked_against_the_live_sessions() {
+    let _guard = diagnostic_test_guard();
+    let f = Fixture::new("sql-list-moved", "generic", None).await;
+    let state = f.state.clone();
+    let prepare = move || SessionProjection::new(state).stream_projection(false);
+    let prepared = tokio::task::spawn_blocking(prepare).await.unwrap().unwrap();
+    assert!(LocationInputs::matches_captured(
+        &f.state,
+        &prepared.locations
+    ));
+    f.live(|handle| handle.info.cwd.push_str("/elsewhere"));
+    assert!(!LocationInputs::matches_captured(
+        &f.state,
+        &prepared.locations
+    ));
+}

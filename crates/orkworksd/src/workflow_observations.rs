@@ -585,7 +585,11 @@ impl WorkflowObservationStore {
 
     /// Returns the number of retained accepted observations for one session.
     /// Tombstones and duplicate reports are intentionally excluded.
+    /// A SQL workspace answers from the last read, without using the files.
     pub(crate) fn session_observation_count(&self, session_id: &str) -> Result<usize, StoreError> {
+        if let Some(count) = self.sql_count(session_id) {
+            return Ok(count);
+        }
         let _operation = self.owner.legacy()?;
         let inner = self.inner.lock().unwrap();
         Ok(inner

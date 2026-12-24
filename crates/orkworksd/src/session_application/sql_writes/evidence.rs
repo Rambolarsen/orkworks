@@ -215,6 +215,40 @@ impl SessionWrites {
         files.read_session(scan, &source)
     }
 
+    /// Counts again the evidence of these sessions, if any evidence changed since.
+    pub(crate) fn refresh_evidence_counts(&self, ids: &[String]) {
+        let workflow = {
+            let workspace = self.state.workspace.lock().unwrap();
+            let ws = workspace.as_ref().filter(|ws| self.owns(ws));
+            ws.map(|ws| ws.workflow_observations.clone())
+        };
+        let Some(workflow) = workflow else { return };
+        if ids.iter().all(|id| workflow.sql_count_is_current(id)) {
+            return;
+        }
+        let Ok(change) = workflow.sql_change() else {
+            return;
+        };
+        let mut in_use = false;
+        let counts = ids.iter().map(|id| {
+            // One wait for the files is enough for a list.
+            let read = (!in_use).then(|| self.read_evidence(id));
+            let count = match read {
+                None => None,
+                Some(Ok(evidence)) => Some(evidence.len()),
+                Some(Err(StoreError::Missing)) => Some(0),
+                Some(Err(error)) => {
+                    in_use = matches!(error, StoreError::Busy | StoreError::Expired);
+                    tracing::debug!(session_id = %id, %error, "evidence could not be counted");
+                    None
+                }
+            };
+            (id.clone(), count)
+        });
+        let counts = counts.collect();
+        workflow.set_sql_counts(change, counts);
+    }
+
     /// The workspace's newest evidence of sessions that still exist, oldest first.
     pub(crate) fn read_workspace_evidence(&self) -> Result<WorkspaceEvidence, StoreError> {
         let operation = self.evidence_operation()?;

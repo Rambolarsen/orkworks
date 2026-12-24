@@ -862,4 +862,4 @@ fn publish_prompt_clear(view: &mut View<'_>, stored: Option<&metadata::SessionMe
 
 #[cfg(test)]
 #[path = "sql_attention_tests.rs"]
-pub(super) mod tests;
+pub(crate) mod tests;
