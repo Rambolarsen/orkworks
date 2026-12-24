@@ -105,6 +105,63 @@ impl JournalReceipt {
 pub(crate) struct SqlCleanupClaim {
     operation: Arc<operation::Operation>,
     binding: BoundCleanup,
+    access: Option<Arc<SqlAccess>>,
+}
+
+/// What the recommendation files of an open SQL workspace are checked against at
+/// every operation. It must not keep the workspace leased: a run that outlives the
+/// workspace is refused instead.
+pub(super) struct SqlAccess {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    root: fs::File,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    records: (u64, u64),
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    lease: std::sync::Weak<WorkspaceLease>,
+}
+
+impl SqlAccess {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn capture(binding: &Binding) -> io::Result<Option<Arc<Self>>> {
+        let Some(records) = &binding.records else {
+            return Ok(None);
+        };
+        Ok(Some(Arc::new(Self {
+            root: binding.root.try_clone()?,
+            records: unix::identity(records)?,
+            lease: Arc::downgrade(&binding._lease),
+        })))
+    }
+
+    pub(super) fn check(&self, dir: &std::path::Path) -> Result<(), StoreError> {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let lease = self
+                .lease
+                .upgrade()
+                .ok_or(StoreError::SqlAuthorityRequired)?;
+            lease
+                .validate_directory(&self.root)
+                .map_err(StoreError::Io)?;
+            // The files are used by path, so the path must still lead to them.
+            let found = fs::symlink_metadata(dir).map_err(StoreError::Io)?;
+            if (found.dev(), found.ino()) != self.records
+                || unix::entry(&self.root, c"recommendations").map_err(StoreError::Io)?
+                    != Some(self.records)
+            {
+                return Err(StoreError::Recovery(
+                    "recommendation directory changed after open".into(),
+                ));
+            }
+            Ok(())
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            let _ = dir;
+            Err(unsupported())
+        }
+    }
 }
 
 /// Admitted SQL work; not constructible from an identity or journal bytes.
@@ -134,6 +191,7 @@ impl RecommendationStore {
             let store = Self {
                 owner: operation::for_root(&root)?,
                 dir: root.join("recommendations"),
+                sql: None,
             };
             store.capture_cleanup().bind(lease)
         }
@@ -196,6 +254,7 @@ impl BoundCleanup {
             Ok(SqlCleanupClaim {
                 operation: Arc::new(self.0.store.owner.claim_sql()?),
                 binding: self.clone(),
+                access: None,
             })
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -204,10 +263,15 @@ impl BoundCleanup {
 
     /// Read-only original binding validation under the retained operation.
     pub(crate) fn claim_sql_open(&self) -> Result<SqlCleanupClaim, StoreError> {
-        let claim = self.claim_sql_cleanup()?;
         #[cfg(any(target_os = "macos", target_os = "linux"))]
-        unix::current(&self.0).map_err(StoreError::Io)?;
-        Ok(claim)
+        {
+            let mut claim = self.claim_sql_cleanup()?;
+            unix::current(&self.0).map_err(StoreError::Io)?;
+            claim.access = SqlAccess::capture(&self.0).map_err(StoreError::Io)?;
+            Ok(claim)
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        self.claim_sql_cleanup()
     }
 
     // Trusted store-layer fixture only; production must hand off checked admission.
@@ -253,7 +317,10 @@ impl SqlCleanupClaim {
         _proof: crate::session_application::sql_writes::RecommendationOpenAdmission,
     ) -> RecommendationStore {
         self.operation.revoke_legacy();
-        self.binding.0.store.clone()
+        RecommendationStore {
+            sql: self.access.clone(),
+            ..self.binding.0.store.clone()
+        }
     }
 
     /// Startup recovery: old filenames, handoffs to dead sessions and records
@@ -310,7 +377,9 @@ impl SqlCleanup {
         self,
         identity: &crate::session_store::SqlDeletionIdentity,
     ) -> JournalReceipt {
-        let SqlCleanupClaim { operation, binding } = self.0;
+        let SqlCleanupClaim {
+            operation, binding, ..
+        } = self.0;
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         let result = (|| {
             protocol::recover_sql(&binding.0, identity).map_err(StoreError::Io)?;

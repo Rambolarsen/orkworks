@@ -32,10 +32,8 @@ async fn sql_open_revokes_before_return_even_without_pending_jobs_and_has_no_fil
         .unwrap()
         .jobs
         .is_empty());
-    assert!(matches!(
-        opened.recommendations.list(),
-        Err(RecommendationError::SqlAuthorityRequired)
-    ));
+    let listed = opened.recommendations.list();
+    assert!(listed.is_ok(), "{listed:?}");
     assert!(matches!(
         RecommendationStore::open(root.clone()),
         Err(RecommendationError::SqlAuthorityRequired)
@@ -294,10 +292,8 @@ async fn sql_open_all_progress_bits_remain_sql_owned_without_finalizing() {
     let opened = SqlRecommendationWorkspace::open(state, path, workspace, lease)
         .await
         .unwrap();
-    assert!(matches!(
-        opened.recommendations.list(),
-        Err(RecommendationError::SqlAuthorityRequired)
-    ));
+    let listed = opened.recommendations.list();
+    assert!(listed.is_ok(), "{listed:?}");
     let jobs = opened
         .store
         .pending_deletions(None, 100)

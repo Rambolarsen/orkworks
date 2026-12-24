@@ -1769,15 +1769,21 @@ pub(crate) mod testing {
         }
     }
     pub(crate) fn pause(store: &SessionStore) -> Pause {
+        queue_pause(store)()
+    }
+    /// Queues a pause behind the work that is already there. The result waits for it.
+    pub(crate) fn queue_pause(store: &SessionStore) -> impl FnOnce() -> Pause + Send {
         let (entered_tx, entered_rx) = std::sync::mpsc::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         let ticket = store
             .submit(Command::Pause(entered_tx, release_rx))
             .unwrap();
-        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        Pause {
-            release: Some(release_tx),
-            _ticket: ticket,
+        move || {
+            entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            Pause {
+                release: Some(release_tx),
+                _ticket: ticket,
+            }
         }
     }
     fn queue_debug_snapshot(store: &SessionStore, started: Instant) -> String {

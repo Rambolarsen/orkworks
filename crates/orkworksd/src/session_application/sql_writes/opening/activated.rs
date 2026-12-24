@@ -9,10 +9,7 @@ use crate::metadata::{
 use crate::session_application::{
     storage_unavailable, ActivatedStorage, WORKSPACE_OPEN_INTERRUPTED,
 };
-use crate::session_store::{
-    InternalInventoryFilter, InternalInventoryQuery, InternalSessionState,
-    RETAINED_MEMBERSHIP_MAX_IDS,
-};
+use crate::session_store::{InternalInventoryFilter, InternalInventoryQuery, InternalSessionState};
 use crate::workflow_observations::{FileClaim, SqlCandidate, WorkflowObservationStore};
 use std::collections::{BTreeMap, HashSet};
 
@@ -20,10 +17,6 @@ const CANDIDATE_PAGE: usize = 256;
 const STORAGE_STOPPED: SessionError = SessionError::Internal(
     "workspace storage has stopped; open another workspace and come back, or restart OrkWorks",
 );
-const READ_ATTEMPTS: usize = 8;
-/// Other opens queue behind these reads, so a stalled disk ends them early.
-const READ_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
-
 /// Minted only after the current-workspace checks in `recover_recommendations`.
 pub(crate) struct RecommendationRecoveryAdmission {
     _private: (),
@@ -292,7 +285,9 @@ fn admit_files(
     root: &Path,
     lease: Arc<WorkspaceLease>,
 ) -> Result<(WorkflowObservationStore, RecommendationStore), StoreError> {
-    std::fs::create_dir_all(root.join("workflow-observations"))?;
+    for files in ["workflow-observations", "recommendations"] {
+        std::fs::create_dir_all(root.join(files))?;
+    }
     let recommendations = RecommendationStore::bind_cleanup_recovery(root.into(), lease.clone())
         .and_then(|binding| binding.claim_sql_open())
         .map_err(opening_error)?;
@@ -312,15 +307,6 @@ fn admit_files(
     Ok((observations.into_store(root)?, recommendations))
 }
 
-/// Healthy storage that could not answer in time. `Conflict` is not listed: at
-/// open it means the marker and the database disagree.
-fn is_busy(error: &StoreError) -> bool {
-    matches!(
-        error,
-        StoreError::Busy | StoreError::QueueFull | StoreError::Expired
-    )
-}
-
 /// A slow disk must not read as damage that needs recovery.
 fn refused(root: &Path, error: StoreError) -> SessionError {
     if !is_busy(&error) {
@@ -328,27 +314,6 @@ fn refused(root: &Path, error: StoreError) -> SessionError {
     }
     tracing::warn!(path = %root.display(), %error, "workspace storage is busy");
     SessionError::Internal("workspace storage is busy; try again")
-}
-
-/// Multi-page reads refuse with `Conflict` when anything is written between two
-/// pages. Live sessions write often, so start such a read over a few times.
-async fn undisturbed<T, F: std::future::Future<Output = Result<T, StoreError>>>(
-    mut read: impl FnMut() -> F,
-) -> Result<T, StoreError> {
-    let started = tokio::time::Instant::now();
-    let mut pause = std::time::Duration::from_millis(10);
-    for _ in 1..READ_ATTEMPTS {
-        match read().await {
-            Err(error)
-                if (is_busy(&error) || matches!(error, StoreError::Conflict))
-                    && started.elapsed() < READ_WAIT => {}
-            settled => return settled,
-        }
-        // A full queue refuses at once, so give the worker time to drain it.
-        tokio::time::sleep(pause).await;
-        pause *= 2;
-    }
-    read().await
 }
 
 /// Every session recorded as running. A failed read is an error, never "no
@@ -575,16 +540,12 @@ impl SessionWrites {
                         .into_iter()
                         .partition(|id| crate::session_store::valid_session_id(id));
                     let mut missing = HashSet::from_iter(malformed);
-                    for ids in valid.chunks(RETAINED_MEMBERSHIP_MAX_IDS) {
-                        let found = handle
-                            .block_on(undisturbed(|| {
-                                owner.store.retained_membership(ids.to_vec())
-                            }))
-                            .map_err(|error| {
-                                RecommendationError::Io(std::io::Error::other(error))
-                            })?;
-                        missing.extend(found.missing_ids);
-                    }
+                    let found = handle.block_on(missing_sessions(&owner.store, &valid));
+                    missing.extend(
+                        found.map_err(|error| {
+                            RecommendationError::Io(std::io::Error::other(error))
+                        })?,
+                    );
                     Ok(missing)
                 })
                 .map_err(|error| {

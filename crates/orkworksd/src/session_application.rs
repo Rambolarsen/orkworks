@@ -620,10 +620,12 @@ mod sql_attention;
 mod sql_descriptive;
 mod sql_evidence;
 mod sql_lifecycle;
+mod sql_recommendations;
 use saved_record::{record_in, Lent, ReadFailure, SavedRecord};
 use sql_evidence::record_agent_evidence_sql;
 pub(crate) use sql_lifecycle::{is_saved_in_sql, EXIT_GRACE};
 use sql_lifecycle::{PendingCreation, SavedSession};
+use sql_recommendations::storage_failed;
 mod sql_runtime;
 use plan_paths::{PlanChange, PlanLocation};
 pub(crate) use sql_attention::InputTopic;
@@ -765,33 +767,42 @@ impl SessionApplication {
         &self,
         expected: Option<(u64, u64, Arc<WorkspaceLease>)>,
     ) {
+        let is_expected = |workspace: &WorkspaceState| {
+            expected
+                .as_ref()
+                .is_none_or(|(instance, generation, lease)| {
+                    workspace.workflow_observations.instance_id() == *instance
+                        && workspace.workflow_observations.evaluation_generation() == *generation
+                        && workspace
+                            .lease
+                            .as_ref()
+                            .is_some_and(|current| Arc::ptr_eq(current, lease))
+                })
+        };
+        if let Some(writes) = self.sql_writes() {
+            return self.refresh_recommendations_sql(&writes, is_expected);
+        }
         let workspace_guard = self.state.workspace.lock().unwrap();
-        let Some(workspace) = workspace_guard.as_ref() else {
+        let Some(workspace) = workspace_guard.as_ref().filter(|ws| is_expected(ws)) else {
             return;
         };
-        if expected
-            .as_ref()
-            .is_some_and(|(instance, generation, lease)| {
-                workspace.workflow_observations.instance_id() != *instance
-                    || workspace.workflow_observations.evaluation_generation() != *generation
-                    || !workspace
-                        .lease
-                        .as_ref()
-                        .is_some_and(|current| Arc::ptr_eq(current, lease))
-            })
-        {
-            return;
-        }
         let Ok(observations) = workspace.workflow_observations.workspace_observations() else {
             return;
         };
+        Self::evaluate_workflow_evidence(workspace, &observations);
+    }
+
+    fn evaluate_workflow_evidence(
+        workspace: &WorkspaceState,
+        observations: &[crate::workflow_observations::WorkflowObservation],
+    ) {
         let Ok((existing, existing_hashes)) = workspace.recommendation_store.list_with_hashes()
         else {
             return;
         };
         let now = chrono::Utc::now().to_rfc3339();
         let proposals = crate::taskmaster::evaluate_workflow_improvements(
-            &observations,
+            observations,
             &existing,
             &workspace.path.display().to_string(),
             &now,
@@ -1118,6 +1129,11 @@ impl SessionApplication {
         prompt_override: Option<String>,
         packet_mutation: Option<CompletionMutationRequest>,
     ) -> Result<Option<crate::taskmaster::Recommendation>, RecommendationAcceptError> {
+        let saved = SavedRecord::hold(&self.state, session_id).await;
+        let saved = saved.map_err(|failure| match failure {
+            ReadFailure::Missing => RecommendationAcceptError::SessionNotFound,
+            failure => RecommendationAcceptError::Store(storage_failed(failure)),
+        })?;
         let prepared = crate::taskmaster::assessment_access::with_recommendations(
             &self.state,
             true,
@@ -1136,9 +1152,7 @@ impl SessionApplication {
                 {
                     return Err(RecommendationAcceptError::Conflict);
                 }
-                let metadata = workspace
-                    .metadata
-                    .read_session(session_id)
+                let metadata = record_in(workspace, saved.as_ref(), session_id)
                     .ok_or(RecommendationAcceptError::SessionNotFound)?;
                 if metadata.lifecycle != "alive" {
                     return Err(RecommendationAcceptError::Conflict);
@@ -1231,6 +1245,8 @@ impl SessionApplication {
             },
         )?
         .ok_or(RecommendationAcceptError::Conflict)?;
+        // The delivery and the session's other writes need its lane.
+        drop(saved);
         let Some((prompt, title, delivery_guard, target)) = prepared else {
             return Ok(None);
         };
@@ -1317,25 +1333,22 @@ impl SessionApplication {
         token: &str,
         summary: Option<String>,
     ) -> Result<Option<Recommendation>, RecommendationCompleteError> {
+        let saved = self.reporting_session(session_id)?;
         let workspace_guard = self.state.workspace.lock().unwrap();
         let workspace = workspace_guard
             .as_ref()
             .ok_or(RecommendationCompleteError::Conflict)?;
-        if !workspace
-            .metadata
-            .read_session(session_id)
-            .is_some_and(|metadata| {
-                metadata.lifecycle == "alive" && metadata.lifecycle_phase == "active"
+        if !record_in(workspace, saved.as_ref(), session_id).is_some_and(|metadata| {
+            metadata.lifecycle == "alive" && metadata.lifecycle_phase == "active"
+        }) || !self
+            .state
+            .sessions
+            .lock()
+            .unwrap()
+            .get(session_id)
+            .is_some_and(|handle| {
+                handle.info.lifecycle == "alive" && handle.info.lifecycle_phase == "active"
             })
-            || !self
-                .state
-                .sessions
-                .lock()
-                .unwrap()
-                .get(session_id)
-                .is_some_and(|handle| {
-                    handle.info.lifecycle == "alive" && handle.info.lifecycle_phase == "active"
-                })
             || !crate::runtime::terminal_runtime::verify_workflow_report_token(session_id, token)
         {
             return Err(RecommendationCompleteError::Conflict);
@@ -1369,10 +1382,14 @@ impl SessionApplication {
         summary: Option<String>,
         packet_mutation: Option<CompletionMutationRequest>,
     ) -> Result<Option<crate::taskmaster::Recommendation>, RecommendationCompleteError> {
+        let saved = self.reporting_session(session_id)?;
         let workspace_guard = self.state.workspace.lock().unwrap();
         let workspace = workspace_guard
             .as_ref()
             .ok_or(RecommendationCompleteError::Conflict)?;
+        if saved.is_some() && record_in(workspace, saved.as_ref(), session_id).is_none() {
+            return Err(RecommendationCompleteError::Conflict);
+        }
         let Some(existing) = workspace
             .recommendation_store
             .get(id)
@@ -3868,7 +3885,8 @@ impl SessionApplication {
         }
         drop(workspace);
 
-        self.recover_workspace_taskmaster(&path, &global_dir);
+        let sql = activated.as_ref().map(|sql| &sql.recommendation_store);
+        self.recover_workspace_taskmaster(&path, &global_dir, sql);
         crate::taskmaster::evaluator::schedule_evaluation(self.state.clone());
         if activated.is_none() {
             self.recover_workspace_image_context();
@@ -4142,10 +4160,19 @@ impl SessionApplication {
             })
     }
 
-    fn recover_workspace_taskmaster(&self, path: &Path, global_dir: &Path) {
+    fn recover_workspace_taskmaster(
+        &self,
+        path: &Path,
+        global_dir: &Path,
+        sql: Option<&crate::taskmaster::store::RecommendationStore>,
+    ) {
         let runtime = crate::taskmaster::assessment_access::runtime_for(&self.state);
         let reconciliation = runtime.with_workspace_settings(path, |settings| {
-            crate::taskmaster::assessment_access::reconcile_metadata(global_dir, settings)
+            use crate::taskmaster::assessment_access::{reconcile_metadata, reconcile_store};
+            match sql {
+                Some(store) => reconcile_store(store, settings),
+                None => reconcile_metadata(global_dir, settings),
+            }
         });
         if !matches!(reconciliation, Ok(Ok(()))) {
             tracing::warn!(

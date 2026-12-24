@@ -7,6 +7,8 @@ struct State {
     legacy: usize,
     sql: bool,
     busy: bool,
+    /// Deletions allowed to remove a session's evidence from a SQL workspace.
+    removals: u64,
     domain: Option<DomainState>,
 }
 struct DomainState {
@@ -422,11 +424,14 @@ impl SqlCandidate {
         if self.admitted || !Arc::ptr_eq(&self.owner, &store.owner) {
             return Err(crate::session_store::StoreError::Conflict);
         }
-        self.owner
+        let mut state = self
+            .owner
             .state
             .lock()
-            .map_err(|_| crate::session_store::StoreError::Unavailable)?
-            .sql = true;
+            .map_err(|_| crate::session_store::StoreError::Unavailable)?;
+        state.sql = true;
+        state.removals += 1;
+        drop(state);
         self.admitted = true;
         Ok(SqlCleanup {
             _candidate: self,
@@ -459,6 +464,18 @@ impl SqlCandidate {
             source.database_epoch(),
             source.workspace_sha256(),
         )
+    }
+    /// The newest accepted observations of the workspace, oldest first.
+    pub(crate) fn read_workspace(
+        &self,
+        request: sql_origin::ScanRequest,
+        epoch: &str,
+        workspace_hash: &str,
+    ) -> SqlResult<Vec<WorkflowObservation>> {
+        if !self.admitted {
+            return Err(crate::session_store::StoreError::Conflict);
+        }
+        request.read_workspace_at(&self.directory, epoch, workspace_hash)
     }
     /// One session's accepted observations. No other session's evidence is read.
     pub(crate) fn read_session(
@@ -509,6 +526,15 @@ pub(super) fn root_key(root: &Path) -> io::Result<PathBuf> {
     Ok(resolved)
 }
 impl WorkflowObservationStore {
+    /// Changes whenever a deletion is allowed to remove a session's evidence. That
+    /// happens under the workspace lock, so evidence read at one value is complete
+    /// for a caller that holds the lock and still sees the same value.
+    pub(crate) fn sql_removals(&self) -> SqlResult<u64> {
+        let state = self.owner.state.lock();
+        let state = state.map_err(|_| crate::session_store::StoreError::Unavailable)?;
+        Ok(state.removals)
+    }
+
     pub(crate) fn sql_candidate(
         &self,
         _lease: &crate::workspace_runtime::WorkspaceLease,

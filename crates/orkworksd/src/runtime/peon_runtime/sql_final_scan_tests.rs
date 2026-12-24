@@ -2,6 +2,19 @@ use super::sql_reservation_tests::fixture;
 use super::*;
 use crate::session_application::sql_writes::lifecycle::LifecycleWrite;
 const ID: &str = "sql-runtime";
+/// Accepted evidence schedules its evaluation without holding up the ending.
+async fn evaluation_scheduled(state: &Arc<AppState>) {
+    let scheduled = async {
+        while observations(state).evaluation_generation() == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), scheduled)
+        .await
+        .unwrap();
+    assert_eq!(observations(state).evaluation_generation(), 1);
+}
+
 #[tokio::test]
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 async fn sql_runtime_final_scan_persists_provider_and_evidence_before_history() {
@@ -45,7 +58,7 @@ async fn sql_runtime_final_scan_persists_provider_and_evidence_before_history() 
         "runtime history completion has no final-scan provider stage"
     );
     assert_eq!(qualified_count(&state), 1);
-    assert_eq!(observations(&state).evaluation_generation(), 0);
+    evaluation_scheduled(&state).await;
     store.close().await.unwrap();
 }
 
@@ -582,7 +595,7 @@ async fn final_scan_stage_order_is_visible_before_history_admission() {
     assert_eq!(metadata.provider_id.as_deref(), Some("final-provider"));
     assert_eq!(metadata.lifecycle_phase, "ending");
     assert_eq!(qualified_count(&state), 1);
-    assert_eq!(observations(&state).evaluation_generation(), 0);
+    evaluation_scheduled(&state).await;
     assert!(files.read_terminal_size(ID).is_none());
     assert!(files.read_events(ID).is_empty());
     drop(pause);

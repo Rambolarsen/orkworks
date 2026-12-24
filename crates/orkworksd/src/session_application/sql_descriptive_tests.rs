@@ -245,9 +245,7 @@ async fn a_reset_during_a_title_write_still_retires_the_old_topic() {
             .unwrap();
         // The reset's own first attempt must fail, so it runs as a retry. The
         // pause queues behind the title and ahead of the reset.
-        let store = f.store.clone();
-        let paused = tokio::task::spawn_blocking(move || test_worker::pause(&store));
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        let paused = tokio::task::spawn_blocking(test_worker::queue_pause(&f.store));
         drop(entered);
         let paused = paused.await.unwrap();
         tokio::time::sleep(Duration::from_millis(2_200)).await;

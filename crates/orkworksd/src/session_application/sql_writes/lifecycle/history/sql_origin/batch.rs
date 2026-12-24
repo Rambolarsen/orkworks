@@ -13,6 +13,16 @@ pub(crate) struct SqlEvidenceWrite {
     pub(crate) detached: bool,
     pub(crate) candidates: Vec<SqlCandidateResult>,
 }
+impl SqlEvidenceWrite {
+    pub(crate) fn accepted(&self) -> bool {
+        self.candidates.iter().any(|candidate| {
+            matches!(
+                candidate,
+                SqlCandidateResult::Recorded(Ok(RecordOutcome::Accepted(_)))
+            )
+        })
+    }
+}
 impl CapturedSqlObservation {
     pub(crate) async fn persist_workflow_observations(
         &self,

@@ -122,6 +122,33 @@ impl ScanRequest {
             _capacity: self.capacity,
         })
     }
+    pub(crate) fn read_workspace_at(
+        self,
+        directory: &File,
+        epoch: &str,
+        workspace: &str,
+    ) -> Result<Vec<super::WorkflowObservation>> {
+        validate_scope(self.deadline, epoch, workspace)?;
+        let mut newest = std::collections::BTreeMap::new();
+        native::scan(
+            directory,
+            self.deadline,
+            epoch,
+            workspace,
+            None,
+            false,
+            |_, record, _, _, _| {
+                if let Some(observation) = record.observation() {
+                    newest.insert(observation.sequence, observation.clone());
+                    if newest.len() > super::super::MAX_WORKSPACE_OBSERVATIONS {
+                        newest.pop_first();
+                    }
+                }
+                Ok(())
+            },
+        )?;
+        Ok(newest.into_values().collect())
+    }
     pub(crate) fn read_session_at(
         self,
         directory: &File,

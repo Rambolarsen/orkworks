@@ -61,8 +61,7 @@ pub(crate) async fn start_packaged_fixture(
     supervise_forced_stop: bool,
 ) -> io::Result<PackagedRun> {
     let permit = Permit::try_acquire()?;
-    let workspace =
-        capture_workspace(&state).ok_or_else(|| io::Error::other("select a workspace"))?;
+    let workspace = capture_workspace(&state).map_err(io::Error::other)?;
     let scratch = if supervise_forced_stop {
         tempfile::Builder::new()
             .prefix("forced-brain-")

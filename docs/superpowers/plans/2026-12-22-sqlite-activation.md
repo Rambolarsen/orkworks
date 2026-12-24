@@ -158,11 +158,9 @@ Implementation notes:
   message still names another sidecar; step 6 should word it better.
 - Changed legacy files and worktrees kept by a resumed delete are only logged.
   Step 6 must show both in the desktop.
-- Legacy Taskmaster and workflow-observation calls stay refused in a SQL
-  workspace until steps 3 and 4 route them. This includes redacting assessment
-  evidence after context access narrows. Saving Taskmaster settings needs that
-  redaction for every known workspace, so it is refused while any switched one
-  exists, open or not. Step 4 must fix this before step 8 can switch one.
+- Legacy Taskmaster and workflow-observation calls stayed refused in a SQL
+  workspace until steps 3 and 4 routed them. Step 4 also redacts assessment evidence
+  in switched workspaces, so Taskmaster settings can be saved while one exists.
 
 ### 3. Route the remaining writers
 
@@ -321,8 +319,9 @@ Implementation notes:
   `session_application/sql_evidence.rs`.
 - The third part covers Taskmaster: its recommendation files, the evaluation that
   follows new evidence or a final scan, accepting and completing a recommendation,
-  and redaction for every known workspace. Until then an evaluation in a SQL
-  workspace does nothing.
+  and redaction for every known workspace. The handle that a workspace is opened with
+  may use the recommendation files while that workspace holds its lease. Every other
+  handle stays refused.
 - The fourth part covers the session list and conflicts. It also shows a session's
   number of accepted observations, which stays empty in a SQL workspace until then.
 - A reader asks the store before it takes any guard, then checks that the same
@@ -342,6 +341,13 @@ Implementation notes:
   - A report that reuses a key from before the switch is refused as a conflict.
   - Saving evidence reads the evidence of the whole workspace. Step 9 must measure it
     on a large history. The background trim of repeated evidence belongs to step 5.
+  - An evaluation reads the evidence before it locks the workspace. If a deletion
+    removed evidence in between, it reads again. Evidence of a session that is gone
+    is never cited.
+  - Narrowing Taskmaster's access is refused while another process has a switched
+    workspace open, or while a switched workspace that is not open has an unfinished
+    deletion in its recommendation files. Opening that workspace finishes it.
+  - Brain analysis is refused if the evidence cannot be read, not run without it.
   - A review request whose terminal takes no input for three seconds is refused, so
     it does not hold up the session's other writes. JSON waits.
 

@@ -135,6 +135,9 @@ fn referenced_session_ids(recommendation: &Recommendation) -> impl Iterator<Item
 pub(crate) struct RecommendationStore {
     dir: PathBuf,
     owner: std::sync::Arc<operation::Owner>,
+    /// Set only on the handle a SQL workspace was opened with. Every other handle
+    /// refuses once SQL has taken the files over.
+    sql: Option<std::sync::Arc<deletion_journal::SqlAccess>>,
 }
 
 // These path-based operations retain the legacy implementation on other hosts.
@@ -414,7 +417,12 @@ fn take_fault_point(expected: impl FnOnce(FaultPoint) -> bool) -> Result<(), Sto
 
 impl RecommendationStore {
     fn try_operation(&self) -> Result<operation::Operation, StoreError> {
-        self.owner.claim()
+        let Some(sql) = &self.sql else {
+            return self.owner.claim();
+        };
+        let operation = self.owner.claim_sql()?;
+        sql.check(&self.dir)?;
+        Ok(operation)
     }
 
     // A notification is not a grant: callers revalidate and retry the operation.
@@ -445,7 +453,11 @@ impl RecommendationStore {
         }
         let dir = root.join("recommendations");
         fs::create_dir_all(&dir).map_err(StoreError::Io)?;
-        let store = Self { dir, owner };
+        let store = Self {
+            dir,
+            owner,
+            sql: None,
+        };
         // A reserved SQL transaction must be refused even before migration.
         store.preflight_transactions()?;
         store.migrate_legacy_rollup_filenames()?;

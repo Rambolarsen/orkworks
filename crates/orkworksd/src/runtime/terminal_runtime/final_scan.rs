@@ -247,6 +247,13 @@ impl FinalScanPersistence {
                     }
                     _ => None,
                 };
+                if matches!(&evidence, Some(Ok(saved)) if saved.accepted()) {
+                    let state = state.clone();
+                    // Takes the workspace lock, which this task must not wait for.
+                    tokio::task::spawn_blocking(move || {
+                        crate::taskmaster::evaluator::schedule_evaluation(state);
+                    });
+                }
                 let final_inference = if scan.is_some() && revalidate_sql(&state, &receipt).await {
                     scan.as_ref().and_then(|r| r.inference.as_ref())
                 } else {

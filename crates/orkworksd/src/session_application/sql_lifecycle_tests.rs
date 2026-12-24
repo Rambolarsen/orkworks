@@ -305,14 +305,15 @@ async fn a_resume_that_cannot_be_saved_puts_the_ended_session_back() {
             .map(drop)
     });
     read.entered().await;
-    let store = f.store.clone();
-    let stall = tokio::task::spawn_blocking(move || test_worker::pause(&store));
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    let stalled = test_worker::queue_pause(&f.store);
     drop(read);
-    let held = stall.await.unwrap();
+    let held = tokio::task::spawn_blocking(stalled).await.unwrap();
     until("the new run is installed", || f.run() != generation).await;
     let refused = admission.await.unwrap();
-    assert!(matches!(refused, Err(SessionError::Internal(_))));
+    assert!(
+        matches!(refused, Err(SessionError::Internal(_))),
+        "{refused:?}"
+    );
     drop(held);
     assert_eq!((f.run(), f.phase().as_str()), (generation, "ended"));
     assert_eq!(f.revision().await, before);

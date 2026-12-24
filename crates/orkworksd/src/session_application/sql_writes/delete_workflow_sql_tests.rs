@@ -685,6 +685,7 @@ async fn workflow_cleanup_waits_for_another_operation_on_the_files() {
         .capture_deletion(ID.into(), CREATED.into())
         .await
         .unwrap();
+    let read_before = files.sql_removals().unwrap();
     let held = files.sql_candidate(&lease).unwrap();
     let release = async {
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
@@ -693,5 +694,7 @@ async fn workflow_cleanup_waits_for_another_operation_on_the_files() {
     let (receipt, ()) = tokio::join!(captured.remove_workflow_evidence(), release);
     assert!(receipt.unwrap().files.is_ok());
     assert_eq!(progress(&store).await, 34);
+    // What was read before must not be cited any more.
+    assert_ne!(files.sql_removals().unwrap(), read_before);
     store.close().await.unwrap();
 }
