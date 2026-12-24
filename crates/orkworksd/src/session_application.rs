@@ -8021,7 +8021,7 @@ struct CreatedRecordInputs<'a> {
     initial_prompt_label: Option<&'a String>,
     initial_worktree_binding: Option<&'a crate::session_location::WorktreeBinding>,
     meta_git_ctx: &'a git::GitContext,
-    provisioned_worktree: Option<&'a crate::managed_worktree::ProvisionedWorktree>,
+    managed_record: Option<&'a crate::session_archive::ManagedWorktreeRecord>,
 }
 
 fn option_lease_ptr_eq(a: &Option<Arc<WorkspaceLease>>, b: &Option<Arc<WorkspaceLease>>) -> bool {
@@ -8698,10 +8698,10 @@ fn persist_created_session_records(
     inputs: &CreatedRecordInputs<'_>,
     image_bundle: &mut Option<crate::image_context::ImageBundle>,
 ) -> Result<(), &'static str> {
-    if let Some(provisioned) = inputs.provisioned_worktree {
+    if let Some(managed) = inputs.managed_record {
         ws.metadata
             .organization
-            .set_managed_worktree(inputs.id, inputs.created_at, provisioned.record.clone())
+            .set_managed_worktree(inputs.id, inputs.created_at, managed.clone())
             .map_err(|error| {
                 tracing::error!(session_id = %inputs.id, %error, "managed worktree ownership persistence failed");
                 "Cannot save managed worktree state. Check storage access and retry."
@@ -8712,8 +8712,12 @@ fn persist_created_session_records(
         .try_write_session(&created_session_record(ws, inputs))
     {
         tracing::error!(session_id = %inputs.id, %error, "new session persistence failed");
-        if inputs.provisioned_worktree.is_some() {
-            let _ = ws.metadata.organization.remove(inputs.id);
+        if inputs.managed_record.is_some() {
+            // Only discard the unpublished record. Transfer fences and the
+            // existing checkout must survive an interrupted admission.
+            if let Err(error) = ws.metadata.organization.remove(inputs.id) {
+                tracing::error!(session_id = %inputs.id, %error, "ownership rollback failed");
+            }
         }
         return Err(CREATED_RECORD_NOT_SAVED);
     }
@@ -8967,10 +8971,6 @@ where
                         &current.binding.root,
                     )
                     .map_err(|_| SessionError::Conflict)?;
-                    if let Some(record) = current.managed {
-                        org.set_managed_worktree(id, &info.created_at, record)
-                            .map_err(|_| SessionError::Conflict)?;
-                    }
                 } else if ordinary_predecessor(ws, lineage, saved.as_ref())?
                     != workspace_ctx.predecessor_created_at
                 {
@@ -8991,7 +8991,9 @@ where
             initial_prompt_label: initial_prompt_label.as_ref(),
             initial_worktree_binding: initial_worktree_binding.as_ref(),
             meta_git_ctx: &meta_git_ctx,
-            provisioned_worktree,
+            managed_record: provisioned_worktree
+                .map(|worktree| &worktree.record)
+                .or_else(|| transfer.and_then(|(_, owner)| owner.managed.as_ref())),
         };
         let writes = creation_workspace
             .as_ref()
@@ -9079,8 +9081,17 @@ where
                 .map_err(|_| SessionError::Conflict)
         });
         if let Err(error) = result {
-            retire_failed_created_session(state, id, run_generation);
-            return Err(error);
+            return Err(publish_startup_failure(
+                state.clone(),
+                id.to_string(),
+                run_generation,
+                crate::startup_failure::StartupError::classified(
+                    crate::startup_failure::StartupFailureCode::StartupInternalFailed,
+                    format!("Transfer hook setup failed: {error:?}"),
+                ),
+                crate::startup_failure::StartupOperation::Launch,
+            )
+            .await);
         }
         let mut sessions = state.sessions.lock().unwrap();
         let handle = sessions.get_mut(id).ok_or(SessionError::Conflict)?;
