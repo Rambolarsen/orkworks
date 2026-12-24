@@ -59,7 +59,7 @@ test("replay, disconnect and input before the first suggestion block delivery", 
   const gate = new PromptReadiness();
   const now = Date.parse(suggestion.observedAt);
   assert.equal(gate.allows(suggestion.observedAt), false);
-  gate.setLive(true);
+  gate.finishReplay({ write: (_, done) => done?.() }, () => {});
   gate.input("\x1b[O", now);
   gate.input("\x1b[I", now);
   assert.ok(gate.allows(suggestion.observedAt));
@@ -68,7 +68,7 @@ test("replay, disconnect and input before the first suggestion block delivery", 
   assert.equal(gate.allows(new Date(now - 1).toISOString()), false);
   assert.equal(gate.allows("bad"), false);
   assert.ok(gate.allows(new Date(now + 100).toISOString()));
-  gate.setLive(false);
+  gate.pause();
   assert.equal(gate.allows(new Date(now + 100).toISOString()), false);
 });
 
@@ -152,6 +152,52 @@ test("the installed xterm parser exposes cursor visibility and native completion
     await write("\x1b[2K");
     assert.equal(promptPlacement(terminal, "codex"), "toolbar");
     await write("\x1b[?25l");
+    assert.equal(promptPlacement(terminal, "codex"), null);
+  } finally {
+    terminal.dispose();
+  }
+});
+
+test("only the current replay can enable prompts after the terminal parser drains", () => {
+  const gate = new PromptReadiness();
+  const queue: Array<() => void> = [];
+  const terminal = {
+    write(data: string | Uint8Array, callback?: () => void) {
+      assert.equal(data.length, 0);
+      queue.push(callback!);
+    },
+  };
+  let notifications = 0;
+  const end = () => gate.finishReplay(terminal, () => notifications++);
+  end();
+  assert.equal(gate.allows(suggestion.observedAt), false);
+  gate.pause();
+  end();
+  queue.shift()!();
+  assert.equal(gate.allows(suggestion.observedAt), false);
+  assert.equal(notifications, 0);
+  queue.shift()!();
+  assert.equal(gate.allows(suggestion.observedAt), true);
+  assert.equal(notifications, 1);
+  gate.pause();
+  end();
+  gate.pause();
+  queue.shift()!();
+  assert.equal(gate.allows(suggestion.observedAt), false);
+  assert.equal(notifications, 1);
+});
+
+test("replay readiness observes the final xterm cursor state", async () => {
+  const { Terminal } = createRequire(import.meta.url)("@xterm/xterm") as typeof import("@xterm/xterm");
+  const terminal = new Terminal({ cols: 40, rows: 4 });
+  const gate = new PromptReadiness();
+  try {
+    terminal.write(new TextEncoder().encode("\x1b[?1049h\x1b[?25l"));
+    const ready = new Promise<void>(resolve => gate.finishReplay(terminal, resolve));
+    assert.equal(gate.allows(suggestion.observedAt), false);
+    await ready;
+    assert.equal(gate.allows(suggestion.observedAt), true);
+    assert.equal(terminal.buffer.active.type, "alternate");
     assert.equal(promptPlacement(terminal, "codex"), null);
   } finally {
     terminal.dispose();

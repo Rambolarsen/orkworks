@@ -1,3 +1,4 @@
+import type { Terminal } from "@xterm/xterm";
 import type { SessionInfo } from "./api.ts";
 
 export interface PromptSuggestion {
@@ -59,8 +60,22 @@ export class PromptReadiness {
   private live = false;
   private lastInput = -Infinity;
 
-  setLive(value: boolean) {
-    this.live = value;
+  private replayGeneration = 0;
+
+  pause() {
+    this.live = false;
+    this.replayGeneration++;
+  }
+
+  finishReplay(terminal: Pick<Terminal, "write">, notify: () => void) {
+    const generation = ++this.replayGeneration;
+    // The socket marker can arrive before xterm parses the replay's cursor
+    // and buffer switches. Queue a zero-byte barrier behind those writes.
+    terminal.write(new Uint8Array(0), () => {
+      if (generation !== this.replayGeneration) return;
+      this.live = true;
+      notify();
+    });
   }
 
   input(data: string, at = Date.now()) {
