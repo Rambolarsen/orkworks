@@ -180,6 +180,18 @@ fn insert_test_session(
     lifecycle_phase: &str,
     lines: &[&str],
 ) -> crate::runtime::session_runtime::RuntimeGeneration {
+    insert_test_session_with_commands(state, session_id, lifecycle_phase, lines).0
+}
+
+fn insert_test_session_with_commands(
+    state: &Arc<AppState>,
+    session_id: &str,
+    lifecycle_phase: &str,
+    lines: &[&str],
+) -> (
+    crate::runtime::session_runtime::RuntimeGeneration,
+    tokio::sync::mpsc::Receiver<crate::runtime::session_runtime::RuntimeCommand>,
+) {
     let workspace_path = state
         .workspace
         .lock()
@@ -189,7 +201,7 @@ fn insert_test_session(
         .path
         .display()
         .to_string();
-    let mut runtime = crate::runtime::session_runtime::SessionRuntime::detached(24, 80);
+    let (mut runtime, commands) = crate::runtime::session_runtime::SessionRuntime::live(24, 80);
     let generation = runtime.run_generation();
     let mut output_buffer = crate::peon::RingBuffer::new(200);
     for line in lines {
@@ -245,7 +257,7 @@ fn insert_test_session(
             .unwrap()
             .insert(session_id.to_string(), past);
     }
-    generation
+    (generation, commands)
 }
 
 fn configure_ollama(state: &AppState, origin: &str, model: &str, enabled: bool) {
@@ -3085,7 +3097,8 @@ fn next_prompt_attention_child() {
         .unwrap();
     store.approve(None, binding).unwrap();
     let id = "next-prompt-attention";
-    insert_test_session(&state, id, "active", &["test passed"]);
+    let (_, _hook_commands) =
+        insert_test_session_with_commands(&state, id, "active", &["test passed"]);
     {
         let workspace = state.workspace.lock().unwrap();
         let store = &workspace.as_ref().unwrap().metadata;
@@ -3146,7 +3159,8 @@ fn next_prompt_attention_child() {
     // inference. The provider supplies text, never the completion evidence.
     use crate::runtime::terminal_status::{Profile, Reader};
     let id = "next-prompt-codex";
-    let generation = insert_test_session(&state, id, "active", &["test passed"]);
+    let (generation, mut codex_commands) =
+        insert_test_session_with_commands(&state, id, "active", &["test passed"]);
     {
         let workspace = state.workspace.lock().unwrap();
         let store = &workspace.as_ref().unwrap().metadata;
@@ -3192,4 +3206,18 @@ fn next_prompt_attention_child() {
     assert_eq!(wire["promptSuggestion"]["codexDone"], true);
     assert_eq!(wire["promptSuggestion"]["outputCursor"], cursor);
     assert_eq!(server.hits(), 2);
+
+    // The native driver closes its command channel before the durable ending
+    // transition settles. A previously published suggestion must disappear
+    // immediately, even while the live metadata still says alive/active.
+    codex_commands.close();
+    let mut info = state.sessions.lock().unwrap()[id].info.clone();
+    assert_eq!(info.lifecycle, "alive");
+    assert_eq!(info.lifecycle_phase, "active");
+    crate::next_prompt::project(&state, std::slice::from_mut(&mut info));
+    assert!(info.prompt_suggestion.is_none());
+    let mut sessions = state.sessions.lock().unwrap();
+    let handle = sessions.get_mut(id).unwrap();
+    assert!(handle.runtime.next_prompt.is_empty());
+    assert!(crate::next_prompt::begin(handle).is_none());
 }

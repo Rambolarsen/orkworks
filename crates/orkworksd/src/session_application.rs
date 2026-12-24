@@ -14884,6 +14884,18 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
     }
 
     fn terminal_status_fixture(id: &str) -> (tempfile::TempDir, Arc<AppState>, u64) {
+        let (root, state, generation, _commands) = terminal_status_live_fixture(id);
+        (root, state, generation)
+    }
+
+    fn terminal_status_live_fixture(
+        id: &str,
+    ) -> (
+        tempfile::TempDir,
+        Arc<AppState>,
+        u64,
+        tokio::sync::mpsc::Receiver<crate::runtime::session_runtime::RuntimeCommand>,
+    ) {
         let root = tempfile::tempdir().unwrap();
         let state = crate::test_support::test_app_state_with_workspace(root.path());
         let mut meta = crate::test_support::test_session_metadata(
@@ -14910,11 +14922,16 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
         handle.info.harness_id = Some("codex".into());
         handle.info.lifecycle = "alive".into();
         handle.info.lifecycle_phase = "active".into();
+        let (runtime, commands) = crate::runtime::session_runtime::SessionRuntime::live(
+            crate::runtime::session_runtime::DEFAULT_TERMINAL_ROWS,
+            crate::runtime::session_runtime::DEFAULT_TERMINAL_COLS,
+        );
+        handle.runtime = runtime;
         handle.runtime.terminal_status_profile =
             Some(crate::runtime::terminal_status::Profile::Codex);
         let generation = handle.runtime.run_generation();
         state.sessions.lock().unwrap().insert(id.into(), handle);
-        (root, state, generation)
+        (root, state, generation, commands)
     }
 
     fn antigravity_terminal_fixture(id: &str) -> (tempfile::TempDir, Arc<AppState>, u64) {
@@ -15368,7 +15385,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
     fn codex_next_prompt_requires_a_committed_working_to_done_transition() {
         use crate::runtime::terminal_status::{BlockedKind, Status};
         let id = "codex-next-prompt";
-        let (_root, state, generation) = terminal_status_fixture(id);
+        let (_root, state, generation, _commands) = terminal_status_live_fixture(id);
         let app = SessionApplication::new(state.clone());
         let ready = || {
             let mut sessions = state.sessions.lock().unwrap();

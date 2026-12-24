@@ -1203,20 +1203,32 @@ mod tests {
     }
 
     fn live_handle(id: &str) -> SessionHandle {
+        live_handle_with_commands(id).0
+    }
+
+    fn live_handle_with_commands(
+        id: &str,
+    ) -> (
+        SessionHandle,
+        tokio::sync::mpsc::Receiver<crate::runtime::session_runtime::RuntimeCommand>,
+    ) {
         let (kill_tx, _) = tokio::sync::watch::channel(false);
         let mut info = bare_info("alive");
         info.id = id.to_string();
         info.lifecycle_phase = "active".into();
         info.provenance.summary_source = Some("peon".into());
         info.provenance.work_metadata_updated_at = Some("before-work".into());
-        let mut runtime = crate::runtime::session_runtime::SessionRuntime::detached_test();
+        let (mut runtime, commands) = crate::runtime::session_runtime::SessionRuntime::live(
+            crate::runtime::session_runtime::DEFAULT_TERMINAL_ROWS,
+            crate::runtime::session_runtime::DEFAULT_TERMINAL_COLS,
+        );
         runtime.native_approval = Some(
             crate::runtime::codex_approval_application::NativeApprovalState::new(
                 runtime.run_generation(),
             ),
         );
         runtime.active_prompt_kind = Some(RuntimePromptKind::Permission);
-        SessionHandle {
+        let handle = SessionHandle {
             info,
             active_work_hook: false,
             kill_tx,
@@ -1231,7 +1243,8 @@ mod tests {
             terminal_attached: false,
             resume_in_progress: true,
             capacity: crate::capacity_state::CapacityState::default(),
-        }
+        };
+        (handle, commands)
     }
 
     fn sample_meta(id: &str) -> metadata::SessionMetadata {
@@ -1607,7 +1620,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = crate::test_support::test_app_state_with_workspace(dir.path());
         let id = "prompt-input";
-        let mut handle = live_handle(id);
+        let (mut handle, _commands) = live_handle_with_commands(id);
         handle.runtime.active_prompt_kind = None;
         handle.info.attention = Some("idle".into());
         handle.info.observed_status = Some("done".into());

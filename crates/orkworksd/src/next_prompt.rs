@@ -161,6 +161,10 @@ impl<T> PromptSlot<T> {
 }
 
 fn live_completion(handle: &SessionHandle) -> Option<&str> {
+    // The terminal driver can close before a queued durable ending transition settles.
+    if handle.runtime.commands_closed() {
+        return None;
+    }
     let stamp = completion(&handle.info)?;
     if handle.runtime.next_prompt.blocked_hook_stamp.as_deref() == Some(stamp) {
         return None;
