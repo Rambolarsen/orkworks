@@ -337,8 +337,8 @@ Implementation notes:
   - One operation at a time uses a workspace's evidence files. Others wait for it, up
     to two seconds. Peon then offers the same output again, and an agent's report is
     refused with 503. JSON keeps the evidence in memory.
-  - Damaged evidence files refuse new evidence, and Peon goes on to newer output. A
-    session whose own file is intact can still be read.
+  - Evidence files that are damaged, or too large to read in time, refuse new
+    evidence, and Peon goes on to newer output. A session whose own file is intact can still be read.
   - A report that reuses a key from before the switch is refused as a conflict.
   - Saving evidence reads the evidence of the whole workspace. Step 9 must measure it
     on a large history. The background trim of repeated evidence belongs to step 5.
@@ -364,6 +364,8 @@ Owners: `main.rs` router, `App.tsx`, paged Sessions modules.
 - Mount protocol 2 for SQL workspaces and the current routes for JSON ones.
   Switching between the two in one app run must rebind the desktop cleanly.
 - Mount the paged surface when protocol 2 is negotiated.
+- Show evidence that cannot be read as unavailable. The details panel now clears its
+  list on any failed read, which looks like a session without evidence.
 - Check: real Electron tests for browsing, search, off-page selection, archive,
   restore, delete, resume, reconnect, storage errors and mixed-format switching.
 

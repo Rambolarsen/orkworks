@@ -11,9 +11,11 @@ use crate::workflow_observations::{
     FileClaim, ObservationCandidate, ObservationOrigin, RecordOutcome, SqlCandidate,
     WorkflowObservation, WorkflowObservationStore,
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const RETRY: Duration = Duration::from_millis(2);
+/// Files that cannot be read in this time are too large, not busy.
+const FAIR_READ: Duration = Duration::from_secs(1);
 
 pub(crate) struct Evidence {
     pub(crate) origin: ObservationOrigin,
@@ -161,12 +163,26 @@ impl SessionWrites {
             .into_iter()
             .map(|item| (item.origin, item.key, item.candidate))
             .collect();
-        writer
-            .persist_reported(scan, evidence)
-            .map_err(|error| match error {
+        let time_left = operation
+            .claim
+            .deadline
+            .saturating_duration_since(Instant::now());
+        let settled = |error: WriteError| match error {
+            WriteError::Storage(StoreError::Expired) if time_left >= FAIR_READ => {
+                WriteError::Storage(StoreError::TooLarge)
+            }
+            error => error,
+        };
+        match writer.persist_reported(scan, evidence) {
+            Ok(saved) => Ok(saved
+                .into_iter()
+                .map(|saved| saved.map_err(settled))
+                .collect()),
+            Err(error) => Err(match settled(error) {
                 WriteError::Storage(error) => error,
                 WriteError::Candidate(_) => StoreError::Invalid("invalid evidence".into()),
-            })
+            }),
+        }
     }
 
     /// The accepted evidence of one session, running or ended, oldest first.

@@ -378,6 +378,7 @@ mod native {
         let mut counts = Counts::default();
         let (mut counter, mut highest) = (None, 0);
         let mut selected: BTreeMap<u64, (String, usize)> = BTreeMap::new();
+        let mut selected_ids: HashSet<String> = HashSet::new();
         let mut data: BTreeMap<u64, RecordData> = BTreeMap::new();
         let mut selected_bytes = 2usize; // Compact JSON array, including separators.
         let mut line = Vec::new();
@@ -452,7 +453,7 @@ mod native {
                                 super::super::super::MAX_SEGMENT_OBSERVATIONS,
                             )?;
                             if selected.contains_key(&sequence)
-                                || selected.values().any(|(retained, _)| retained == id)
+                                || !selected_ids.insert(id.to_owned())
                             {
                                 return Err(StoreError::Corrupt);
                             }
@@ -465,10 +466,11 @@ mod native {
                                 data.insert(sequence, record);
                             }
                             if selected.len() > super::super::super::MAX_WORKSPACE_OBSERVATIONS {
-                                if let Some((removed_sequence, (_, removed_bytes))) =
+                                if let Some((removed_sequence, (removed_id, removed_bytes))) =
                                     selected.pop_first()
                                 {
                                     selected_bytes -= removed_bytes + 1;
+                                    selected_ids.remove(&removed_id);
                                     data.remove(&removed_sequence);
                                 }
                             }

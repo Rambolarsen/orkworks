@@ -91,6 +91,25 @@ impl Fixture {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn evidence_files_too_large_to_read_in_time_do_not_hold_peon_back() {
+    let _guard = diagnostic_test_guard();
+    let f = Fixture::new("sql-evidence-large", "generic", None).await;
+    let runtime = f.application.live_runtime(f.id).unwrap();
+    let (_attempt, view) = begin_test_attempt(&f.state, f.id, runtime);
+    let (range, path) = (f.range(1), f._dir.path().to_path_buf());
+    let work = move |app: SessionApplication| {
+        crate::workflow_observations::sql_origin::test_after_scan(|| {
+            std::thread::sleep(Duration::from_millis(2100))
+        });
+        let (output, seen) = ([SHOWN.to_owned()], [seen("port 5173")]);
+        app.record_peon_workflow_observations(Some(&path), &view, &range, &output, &seen)
+    };
+    let result = f.blocking(work).await;
+    assert!(result.output_range_completed && !result.accepted_observation);
+    assert!(!f.segment(f.id).exists());
+}
+
 const SAVED: (bool, bool) = (true, true);
 const TRY_AGAIN: (bool, bool) = (false, false);
 const MOVE_ON: (bool, bool) = (false, true);

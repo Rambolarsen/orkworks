@@ -948,7 +948,9 @@ async fn final_scan_legacy_retry_collision_refuses_without_upgrade_or_evaluation
     assert!(matches!(
         &stages.evidence.unwrap().unwrap().candidates[0],
         crate::session_application::sql_writes::lifecycle::SqlCandidateResult::Recorded(Err(
-            crate::workflow_observations::sql_origin::WriteError::Storage(StoreError::Conflict)
+            crate::workflow_observations::sql_origin::WriteError::Candidate(
+                crate::workflow_observations::RecordError::IdempotencyConflict
+            )
         ))
     ));
     assert_eq!(std::fs::read(path).unwrap(), before);

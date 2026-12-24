@@ -731,6 +731,10 @@ pub(crate) fn test_after_counter(callback: impl FnOnce() + 'static) {
 }
 #[cfg(test)]
 thread_local! {static AFTER_SCAN:std::cell::RefCell<Option<Box<dyn FnOnce()>>>=std::cell::RefCell::new(None);}
+#[cfg(test)]
+pub(crate) fn test_after_scan(callback: impl FnOnce() + 'static) {
+    AFTER_SCAN.with(|slot| *slot.borrow_mut() = Some(Box::new(callback)));
+}
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod tests;
 
