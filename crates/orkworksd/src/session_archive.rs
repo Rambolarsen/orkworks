@@ -1083,6 +1083,57 @@ impl OrganizationStore {
         Ok(false)
     }
 
+    // Keep the checkout's own workspace lease until the shared root claim
+    // is durable. An existing sidecar may have writers invisible to us.
+    fn transfer_leases(
+        &self,
+        root: &Path,
+    ) -> io::Result<Vec<crate::workspace_runtime::WorkspaceLease>> {
+        use crate::workspace_runtime::{read_origin_file, workspace_hash, WorkspaceLease};
+
+        let target = self.claim_dir.join(workspace_hash(root));
+        if target.try_exists()? && !target.symlink_metadata()?.is_dir() {
+            return Err(io::Error::from(io::ErrorKind::InvalidData));
+        }
+        let mut leases = vec![WorkspaceLease::acquire(&target)?];
+        let local = self.records.path()?;
+        let busy = || io::Error::from(io::ErrorKind::WouldBlock);
+        for entry in fs::read_dir(&self.claim_dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if name.len() != 16 || !name.bytes().all(|b| b.is_ascii_hexdigit()) {
+                continue;
+            }
+            if !entry.file_type()?.is_dir() {
+                return Err(busy());
+            }
+            if local.parent() == Some(path.as_path()) {
+                continue;
+            }
+            if let Some(origin) = read_origin_file(&path).filter(|_| path != target) {
+                let other = crate::session_location::canonical_git_path(&origin.canonical_path)
+                    .unwrap_or(origin.canonical_path);
+                if other.starts_with(root) {
+                    leases.push(WorkspaceLease::acquire(&path)?);
+                }
+            }
+            crate::session_store::require_no_cutover_evidence(&path)?;
+            let other = Self::with_storage(&path, SessionStorage::LegacyJson);
+            let records = other.records.path()?;
+            if !records.try_exists()? {
+                continue;
+            }
+            if !records.symlink_metadata()?.is_dir() || other.another_manager(root, "")?
+            {
+                return Err(busy());
+            }
+        }
+        Ok(leases)
+    }
+
     fn root_claim(&self, root: &str) -> io::Result<PathBuf> {
         let digest = Sha256::digest(root.as_bytes());
         Ok(self.claim_dir.join(format!("root-{digest:x}.owner")))
@@ -1140,6 +1191,7 @@ impl OrganizationStore {
             file.sync_all()?;
             sync_directory(dir)
         };
+        let _leases = self.transfer_leases(Path::new(root))?;
         claim(self.transfer_marker(from)?)?;
         claim(self.transfer_marker(to)?)?;
         claim(self.root_claim(root)?)?;
@@ -2358,6 +2410,41 @@ fn interrupted_transfer_keeps_both_sessions_fenced_across_restart() {
     reopened.release_root("root", "claude").unwrap();
     assert!(reopened.permits_root("root", "other"));
     assert!(reopened.pending("codex"));
+}
+
+#[test]
+fn transfer_checks_other_workspace_before_writing_fences() {
+    use crate::workspace_runtime::{workspace_hash, WorkspaceLease};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("linked");
+    fs::create_dir(&root).unwrap();
+    let path = root.to_str().unwrap();
+    let store = OrganizationStore::new(&dir.path().join("0123456789abcdef"));
+    let target = dir.path().join(workspace_hash(&root));
+    let held = WorkspaceLease::acquire(&target).unwrap();
+    assert!(store.reserve_transfer("source", "next", path).is_err());
+    assert!(!store.pending("source"));
+    assert!(store.permits_root(path, "peer"));
+    drop(held);
+
+    let sibling = OrganizationStore::new(&target);
+    let record = ManagedWorktreeRecord {
+        root: path.into(),
+        common_dir: "common".into(),
+        branch: "branch".into(),
+        base_ref: "main".into(),
+        cleanup_status: ManagedWorktreeCleanupStatus::Active,
+        cleanup_note: None,
+        hook_note: None,
+        managed_hook_files: vec![],
+    };
+    sibling.set_managed_worktree("peer", "now", record).unwrap();
+    assert!(store.reserve_transfer("source", "next", path).is_err());
+    assert!(!store.pending("next"));
+    sibling.remove("peer").unwrap();
+    store.reserve_transfer("source", "next", path).unwrap();
+    assert!(!sibling.permits_root(path, "peer"));
 }
 
 #[test]

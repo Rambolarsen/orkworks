@@ -183,11 +183,22 @@ pub(crate) fn delete_session_evidence(
 
     // A transferred session launches in its claimed root. Its reported
     // binding may have been changed or cleared since then.
-    let launch_root = workspace
+    let launch = workspace
         .metadata
         .try_read_revisioned_session(session_id)
         .map_err(|error| error.to_string())?
-        .map(|record| record.metadata.cwd);
+        .map(|record| record.metadata);
+    let mut launch_root = None;
+    if let Some(meta) = launch.filter(|_| state_directory) {
+        let protected = workspace
+            .metadata
+            .organization
+            .has_active_managed_worktree(session_id, &meta.created_at)
+            .map_err(|error| error.to_string())?;
+        if !protected {
+            launch_root = Some(meta.cwd);
+        }
+    }
 
     // Acquire before any destructive effects. A concurrent publisher makes
     // this deletion retryable without losing the session that owns its files.
@@ -2721,6 +2732,43 @@ mod tests {
             b"fixture: invalid session record"
         );
         assert!(!corrupt.with_extension("json.corrupt").exists());
+    }
+
+    #[test]
+    fn deletion_keeps_claim_for_retained_checkout() {
+        use crate::session_archive::{ManagedWorktreeCleanupStatus as Status, ManagedWorktreeRecord};
+
+        for status in [Status::RetainedDirty, Status::RemovalFailed, Status::Removed] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = test_app_state_with_workspace(dir.path());
+            let guard = state.workspace.lock().unwrap();
+            let ws = guard.as_ref().unwrap();
+            let org = &ws.metadata.organization;
+            let now = "2024-01-01T00:00:00Z";
+            let root = dir.path().join("linked").display().to_string();
+            let mut meta = test_session_metadata("next", "next", root.clone(), "ended", now, now);
+            meta.cwd = root.clone();
+            ws.metadata.write_session(&meta);
+            org.reserve_transfer("previous", "next", &root).unwrap();
+            org.finish_transfer("next").unwrap();
+            org.set_managed_worktree(
+                "next",
+                &meta.created_at,
+                ManagedWorktreeRecord {
+                    root: root.clone(),
+                    common_dir: "common".into(),
+                    branch: "branch".into(),
+                    base_ref: "main".into(),
+                    cleanup_status: status,
+                    cleanup_note: None,
+                    hook_note: None,
+                    managed_hook_files: vec![],
+                },
+            )
+            .unwrap();
+            delete_session_evidence(ws, "next", |_| Ok(())).unwrap();
+            assert_eq!(org.permits_root(&root, "peer"), status == Status::Removed);
+        }
     }
 
     #[test]
