@@ -84,8 +84,8 @@ fn codex_terminal(info: &SessionInfo) -> bool {
 }
 
 fn completion(info: &SessionInfo) -> Option<&str> {
-    let hook = info.attention_source() == Some("agent")
-        && info.attention_origin() == Some("harness_hook");
+    let hook =
+        info.attention_source() == Some("agent") && info.attention_origin() == Some("harness_hook");
     if info.lifecycle != "alive"
         || info.lifecycle_phase != "active"
         || info.attention.as_deref() != Some("idle")
