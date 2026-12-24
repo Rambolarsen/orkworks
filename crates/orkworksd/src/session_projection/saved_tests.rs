@@ -181,6 +181,30 @@ async fn a_session_started_after_the_read_is_not_listed_without_its_record() {
     assert_eq!(f.listed().await.unwrap().len(), 2);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unreadable_organization_is_unavailable_on_its_own_row_only() {
+    let _guard = diagnostic_test_guard();
+    let f = Fixture::new("sql-list-damaged", "generic", None).await;
+    f.add_other(true).await;
+    let created = f.live(|handle| handle.info.created_at.clone());
+    let path = f.store.location().0.join("session-store/v1.sqlite");
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.execute(
+        "INSERT INTO organization
+         (id, created_at, choice, revision, changed_at, favorited, managed_worktree)
+         VALUES (?1, ?2, 'closed', 'one', ?2, 0, '[]')",
+        [f.id, created.as_str()],
+    )
+    .unwrap();
+    let rows = f.listed().await.unwrap();
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        let is_damaged = row.id == f.id;
+        assert_eq!(row.organization.session_state_error.is_some(), is_damaged);
+        assert_eq!(row.organization.session_action_token.is_none(), is_damaged);
+    }
+}
+
 /// An error would end the update stream of every connected client.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_session_started_during_a_stream_refresh_is_retried() {

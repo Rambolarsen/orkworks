@@ -242,9 +242,9 @@ impl SessionWrites {
             let count = match self.read_evidence(id) {
                 Ok(evidence) => Some(evidence.len()),
                 Err(StoreError::Missing) => Some(0),
-                // Another operation uses the files. The counts stay as they were, and
-                // the next call tries again. One wait is enough for this one.
-                Err(StoreError::Busy | StoreError::Expired) => break,
+                // For example, another operation uses the files. The counts stay as they
+                // were, and the next call tries again. One wait is enough for this one.
+                Err(error) if error.is_temporary() => break,
                 Err(error) => {
                     tracing::debug!(session_id = %id, %error, "evidence could not be counted");
                     None

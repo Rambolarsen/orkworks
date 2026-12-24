@@ -70,9 +70,16 @@ impl SavedSessions {
                 .organization(id, &metadata.created_at, *is_active)
                 .await;
             match organization {
+                Ok(organization) => {
+                    self.organizations.insert(id.clone(), organization);
+                }
                 Err(StoreError::Missing) => continue,
-                organization => self.organizations.insert(id.clone(), organization?),
-            };
+                Err(error) if error.is_temporary() => return Err(error),
+                // Shown as unavailable on this row, as in JSON.
+                Err(error) => {
+                    tracing::warn!(session_id = %id, %error, "unreadable session organization");
+                }
+            }
             self.records.insert(id.clone(), metadata);
         }
         Ok(())
