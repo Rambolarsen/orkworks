@@ -119,7 +119,7 @@ esac
     def test_signed_out_cli_uses_windows_python_and_preserves_guards(self):
         self.git("-C", self.repo, "remote", "add", "origin", "https://github.com/Rambolarsen/orkworks.git")
         (self.bin / "gh").write_bytes(b"#!/usr/bin/env bash\nexit 4\n")
-        (self.bin / "python3").write_bytes(b"#!/usr/bin/env bash\nexit 99\n")
+        (self.bin / "python3").write_bytes(b"#!/usr/bin/env bash\necho unexpected-python3 >&2\nexit 99\n")
         helper = self.root / HELPER.name
         shutil.copyfile(HELPER, helper)
         # Run the real public helper with only the HTTP transport replaced.
@@ -150,7 +150,7 @@ urllib.request.urlopen = offline
         busy.touch()
         result = self.run_helper(helper)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("absence of open PRs", result.stderr)
+        self.assertIn("absence of open PRs", result.stderr, repr(result))
         self.assertTrue(self.registered(self.worktree))
         self.assertTrue(self.branch_exists("feature"))
         busy.unlink()

@@ -26,7 +26,8 @@ else
   public=true
   # Git for Windows can expose a Store alias for python3 ahead of Python.
   python_cmd=python3
-  if [[ "$OSTYPE" == msys* ]] && command -v python >/dev/null; then
+  if [[ "${OS:-}" == Windows_NT || "$OSTYPE" == msys* || "$OSTYPE" == cygwin* ]] &&
+     python -I -c 'import sys; sys.exit(sys.version_info.major != 3)' 2>/dev/null; then
     python_cmd=python
   fi
   current_repo=Rambolarsen/orkworks
