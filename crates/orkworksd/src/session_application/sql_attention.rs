@@ -414,6 +414,7 @@ impl SessionApplication {
         let sessions = self.state.sessions.lock().unwrap();
         let position = sessions.get(&id).ok_or(SessionError::NotFound)?;
         let accepted_input_at = position.runtime.accepted_input_at;
+        let prompt_input_revision = position.runtime.next_prompt.input_revision();
         let ticket = writes.submit(&id, position.runtime.identity(), move |view| {
             // The view only shows live sessions.
             let admit = move |handle: &mut SessionHandle, signal: &AttentionMergeSignal| {
@@ -446,6 +447,16 @@ impl SessionApplication {
                         return Ok(Ignored);
                     }
                     bind_accepted_attention(view.handle, stored, &signal);
+                    // Keep the accepted attention report, but a completion that
+                    // arrived before newer typing cannot offer a fresh draft.
+                    if view.handle.runtime.next_prompt.input_revision() != prompt_input_revision
+                        && view.handle.info.attention_origin() == Some("harness_hook")
+                        && view.handle.info.attention.as_deref() == Some("idle")
+                    {
+                        view.handle.runtime.next_prompt.block_hook_completion(
+                            view.handle.info.provenance.attention_updated_at.clone(),
+                        );
+                    }
                     if matches!(
                         effect(disposition),
                         AttentionEffect::Agent { plan_changed: true }

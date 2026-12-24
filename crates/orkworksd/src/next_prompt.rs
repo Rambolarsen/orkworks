@@ -109,6 +109,9 @@ pub(crate) struct PromptSlot<T> {
     pending: Option<T>,
     pub(crate) codex_done: Option<(u64, String)>,
     last_input: Option<chrono::DateTime<chrono::Utc>>,
+    input_revision: u64,
+    pub(crate) committed_terminal_sequence: Option<u64>,
+    blocked_hook_stamp: Option<String>,
 }
 
 impl<T> Default for PromptSlot<T> {
@@ -117,6 +120,9 @@ impl<T> Default for PromptSlot<T> {
             pending: None,
             codex_done: None,
             last_input: None,
+            input_revision: 0,
+            committed_terminal_sequence: None,
+            blocked_hook_stamp: None,
         }
     }
 }
@@ -135,6 +141,16 @@ impl<T> PromptSlot<T> {
         self.clear();
         self.codex_done = None;
         self.last_input = Some(at);
+        self.input_revision = self.input_revision.wrapping_add(1);
+    }
+
+    pub(crate) fn input_revision(&self) -> u64 {
+        self.input_revision
+    }
+
+    pub(crate) fn block_hook_completion(&mut self, stamp: Option<String>) {
+        self.clear();
+        self.blocked_hook_stamp = stamp;
     }
 
     fn retain_current(&mut self, current: bool) {
@@ -146,6 +162,9 @@ impl<T> PromptSlot<T> {
 
 fn live_completion(handle: &SessionHandle) -> Option<&str> {
     let stamp = completion(&handle.info)?;
+    if handle.runtime.next_prompt.blocked_hook_stamp.as_deref() == Some(stamp) {
+        return None;
+    }
     if codex_terminal(&handle.info) {
         let (generation, done_at) = handle.runtime.next_prompt.codex_done.as_ref()?;
         if *generation != handle.runtime.run_generation() || done_at != stamp {

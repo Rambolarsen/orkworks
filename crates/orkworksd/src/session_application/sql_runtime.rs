@@ -138,10 +138,15 @@ impl SessionApplication {
         // Both belong to this moment in the output, not to the save.
         handle.runtime.terminal_status_active = true;
         if shows_replaceable_status(handle, profile, status) {
+            // Native output is newer than any previous completion, even while
+            // the new status is waiting for the SQL writer.
+            handle.runtime.next_prompt.clear();
+            handle.runtime.next_prompt.codex_done = None;
             recheck_capacity(handle, profile, status);
         }
         handle.runtime.terminal_status_sequence += 1;
         let sequence = handle.runtime.terminal_status_sequence;
+        let input_revision = handle.runtime.next_prompt.input_revision();
         let runtime = handle.runtime.identity();
         let session = id.to_owned();
         // What this status was about to replace. The tool sends it once, so a
@@ -176,10 +181,32 @@ impl SessionApplication {
                     recheck: Box::new(move |view| current(view).then_some(()).ok_or(())),
                     publish: Box::new(move |view, stored, _| {
                         if let Some(stored) = stored {
+                            // Observe the preceding committed status in the lane,
+                            // not the potentially older status at arrival time.
+                            let codex_done = status == Status::CodexDone
+                                && profile == Profile::Codex
+                                && view.handle.runtime.terminal_status_sequence == sequence
+                                && view.handle.runtime.next_prompt.committed_terminal_sequence
+                                    == sequence.checked_sub(1)
+                                && view.handle.runtime.next_prompt.input_revision()
+                                    == input_revision
+                                && view.handle.info.attention_origin() == Some(profile.origin())
+                                && view.handle.info.observed_status.as_deref() == Some("working");
                             let options = AttentionMirrorOptions::native_terminal_status(
                                 status.attention_reason(),
                             );
                             mirror_committed_attention(view.handle, stored, options);
+                            view.handle.runtime.next_prompt.committed_terminal_sequence =
+                                Some(sequence);
+                            view.handle.runtime.next_prompt.codex_done = if codex_done {
+                                stored
+                                    .provenance
+                                    .attention_updated_at
+                                    .clone()
+                                    .map(|stamp| (generation, stamp))
+                            } else {
+                                None
+                            };
                             view.state.updates.output_changed();
                         }
                     }),
