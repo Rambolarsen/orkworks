@@ -186,6 +186,10 @@ pub(crate) struct SessionInfo {
     pub(crate) peon_last_inference: Option<String>,
     #[serde(rename = "peonDiagnostics", skip_serializing_if = "Option::is_none")]
     pub(crate) peon_diagnostics: Option<PeonDiagnostics>,
+    #[serde(rename = "nextPromptEnabled", skip_serializing_if = "Option::is_none")]
+    pub(crate) next_prompt_enabled: Option<bool>,
+    #[serde(rename = "promptSuggestion", skip_serializing_if = "Option::is_none")]
+    pub(crate) prompt_suggestion: Option<crate::next_prompt::Suggestion>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) provider: Option<String>,
     #[serde(rename = "providerModel", skip_serializing_if = "Option::is_none")]
@@ -317,7 +321,9 @@ impl SessionInfo {
             conflict_warning: None,
             recommendation: None,
             peon_last_inference: None,
+            prompt_suggestion: None,
             peon_diagnostics: None,
+            next_prompt_enabled: None,
             provider: None,
             provider_model: None,
             provider_state: None,
@@ -455,7 +461,9 @@ mod tests {
             conflict_warning: None,
             recommendation: None,
             peon_last_inference: None,
+            prompt_suggestion: None,
             peon_diagnostics: None,
+            next_prompt_enabled: None,
             provider: None,
             provider_model: None,
             provider_state: None,

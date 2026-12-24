@@ -1462,6 +1462,7 @@ impl SessionProjection {
         if !enrich {
             self.apply_codex_resume_diagnostics(&mut infos, &codex_resume_states);
             project_live_peon_diagnostics_batch(&self.state, &mut infos);
+            crate::next_prompt::project(&self.state, &mut infos);
             return Ok(StreamProjection {
                 infos,
                 locations: captured,
@@ -1525,6 +1526,7 @@ impl SessionProjection {
         let mut infos = infos;
         self.apply_codex_resume_diagnostics(&mut infos, &codex_resume_states);
         project_live_peon_diagnostics_batch(&self.state, &mut infos);
+        crate::next_prompt::project(&self.state, &mut infos);
         Ok(StreamProjection {
             infos,
             locations: captured,

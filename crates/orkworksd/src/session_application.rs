@@ -4587,6 +4587,11 @@ impl SessionApplication {
         if status == Status::Unknown && !handle.runtime.terminal_status_active {
             return false;
         }
+        let codex_done = status == Status::CodexDone
+            && profile == crate::runtime::terminal_status::Profile::Codex
+            && handle.runtime.terminal_status_active
+            && handle.info.attention_origin() == Some(profile.origin())
+            && handle.info.observed_status.as_deref() == Some("working");
         handle.runtime.terminal_status_active = true;
         if !sql_runtime::shows_replaceable_status(handle, profile, status) {
             return false;
@@ -4612,6 +4617,17 @@ impl SessionApplication {
                 status.attention_reason(),
             ),
         );
+        // Preserve the existing attention authority and idle projection. Only
+        // Next Prompt needs to distinguish completion from a startup idle.
+        handle.runtime.next_prompt.codex_done = if codex_done {
+            stored
+                .provenance
+                .attention_updated_at
+                .clone()
+                .map(|stamp| (generation, stamp))
+        } else {
+            None
+        };
         sql_runtime::recheck_capacity(handle, profile, status);
         self.state.updates.output_changed();
         true
@@ -6514,6 +6530,7 @@ fn bind_accepted_attention(
     stored: Option<&metadata::SessionMetadata>,
     signal: &AttentionMergeSignal,
 ) {
+    handle.runtime.next_prompt.clear();
     apply_live_attention_fields(
         &mut handle.info,
         &mut handle.runtime.attention_owner,
@@ -7445,6 +7462,8 @@ fn build_resumed_session_info(
         recommendation: None,
         peon_last_inference: None,
         peon_diagnostics: None,
+        next_prompt_enabled: None,
+        prompt_suggestion: None,
         memory_state: MemoryState::Live,
         resume_strategy: prepared.strategy.clone(),
         resume: resumed_memory.clone(),
@@ -7808,6 +7827,7 @@ async fn resume_session_workflow(
         );
     }
 
+    info.next_prompt_enabled = state.peon.config.enabled.then_some(true);
     Ok(info)
 }
 
@@ -8558,6 +8578,8 @@ fn build_created_session_info(
         recommendation: None,
         peon_last_inference: None,
         peon_diagnostics: None,
+        next_prompt_enabled: None,
+        prompt_suggestion: None,
         memory_state: MemoryState::Live,
         resume_strategy: harness::ResumeStrategy::None,
         resume: Some(harness::ResumeMemory {
@@ -9379,6 +9401,7 @@ async fn start_admitted(state: Arc<AppState>, mut admitted: AdmittedCreatedSessi
     // the generation guards that keep it correct against concurrent deletion.
     spawn_created_session_startup(admitted.startup);
 
+    admitted.info.next_prompt_enabled = state.peon.config.enabled.then_some(true);
     admitted.info
 }
 
@@ -10422,6 +10445,7 @@ mod tests {
                 detected_harness: None,
                 detected_model: None,
                 harness_session_id: None,
+                prompt_suggestion: None,
                 workflow_observations: vec![candidate, second_candidate],
             }),
             observation: Some(crate::providers::ProviderObservation {
@@ -10518,6 +10542,7 @@ mod tests {
                 detected_harness: None,
                 detected_model: None,
                 harness_session_id: None,
+                prompt_suggestion: None,
                 workflow_observations: vec![candidate],
             }),
             observation: None,
@@ -14256,7 +14281,8 @@ mod tests {
     #[tokio::test]
     async fn create_returns_pre_spawn_info_after_persisting_creating_session() {
         let root = tempfile::tempdir().unwrap();
-        let state = crate::test_support::test_app_state_with_workspace(root.path());
+        let mut state = crate::test_support::test_app_state_with_workspace(root.path());
+        Arc::get_mut(&mut state).unwrap().peon.config.enabled = true;
         let application = SessionApplication::new(state.clone());
 
         let info = application
@@ -14273,6 +14299,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(info.status, "creating");
+        assert_eq!(info.next_prompt_enabled, Some(true));
         assert_eq!(
             info.organization.session_state,
             Some(crate::session_archive::SessionState::Active)
@@ -14915,6 +14942,18 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
     }
 
     fn terminal_status_fixture(id: &str) -> (tempfile::TempDir, Arc<AppState>, u64) {
+        let (root, state, generation, _commands) = terminal_status_live_fixture(id);
+        (root, state, generation)
+    }
+
+    fn terminal_status_live_fixture(
+        id: &str,
+    ) -> (
+        tempfile::TempDir,
+        Arc<AppState>,
+        u64,
+        tokio::sync::mpsc::Receiver<crate::runtime::session_runtime::RuntimeCommand>,
+    ) {
         let root = tempfile::tempdir().unwrap();
         let state = crate::test_support::test_app_state_with_workspace(root.path());
         let mut meta = crate::test_support::test_session_metadata(
@@ -14941,11 +14980,16 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
         handle.info.harness_id = Some("codex".into());
         handle.info.lifecycle = "alive".into();
         handle.info.lifecycle_phase = "active".into();
+        let (runtime, commands) = crate::runtime::session_runtime::SessionRuntime::live(
+            crate::runtime::session_runtime::DEFAULT_TERMINAL_ROWS,
+            crate::runtime::session_runtime::DEFAULT_TERMINAL_COLS,
+        );
+        handle.runtime = runtime;
         handle.runtime.terminal_status_profile =
             Some(crate::runtime::terminal_status::Profile::Codex);
         let generation = handle.runtime.run_generation();
         state.sessions.lock().unwrap().insert(id.into(), handle);
-        (root, state, generation)
+        (root, state, generation, commands)
     }
 
     fn antigravity_terminal_fixture(id: &str) -> (tempfile::TempDir, Arc<AppState>, u64) {
@@ -15366,6 +15410,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
                 detected_harness: None,
                 detected_model: None,
                 harness_session_id: None,
+                prompt_suggestion: None,
                 workflow_observations: Vec::new(),
             };
             assert!(
@@ -15392,6 +15437,46 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             assert_eq!(saved.suggested_options, None);
             assert_eq!(saved.summary.as_deref(), Some("Completed the fixture work"));
         }
+    }
+
+    #[test]
+    fn codex_next_prompt_requires_a_committed_working_to_done_transition() {
+        use crate::runtime::terminal_status::{BlockedKind, Status};
+        let id = "codex-next-prompt";
+        let (_root, state, generation, _commands) = terminal_status_live_fixture(id);
+        let app = SessionApplication::new(state.clone());
+        let ready = || {
+            let mut sessions = state.sessions.lock().unwrap();
+            crate::next_prompt::begin(sessions.get_mut(id).unwrap()).is_some()
+        };
+        for status in [
+            Status::Idle,
+            Status::CodexDone,
+            Status::Working,
+            Status::Blocked(BlockedKind::Permission),
+            Status::CodexDone,
+            Status::Working,
+            Status::Failed,
+            Status::Working,
+            Status::Idle,
+            Status::Working,
+        ] {
+            assert!(app.apply_terminal_status(id, generation, status));
+            assert!(!ready());
+        }
+        assert!(!app.apply_terminal_status(id, generation + 1, Status::CodexDone));
+        assert!(!ready());
+        assert!(app.apply_terminal_status(id, generation, Status::CodexDone));
+        assert!(ready());
+        {
+            let sessions = state.sessions.lock().unwrap();
+            let info = &sessions[id].info;
+            assert_eq!(info.attention_source(), Some("backend_inference"));
+            assert_eq!(info.attention_origin(), Some("codex_terminal"));
+            assert_eq!(info.observed_status.as_deref(), Some("idle"));
+        }
+        assert!(app.apply_terminal_status(id, generation, Status::Working));
+        assert!(!ready());
     }
 
     #[test]
@@ -15826,6 +15911,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
                     detected_harness: None,
                     detected_model: None,
                     harness_session_id: None,
+                    prompt_suggestion: None,
                     workflow_observations: Vec::new(),
                 };
                 let result = app.persist_peon_observation_for_test(
@@ -21407,6 +21493,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             detected_harness: None,
             detected_model: None,
             harness_session_id: None,
+            prompt_suggestion: None,
             workflow_observations: Vec::new(),
         };
         let provider_observation = crate::providers::ProviderObservation {
@@ -21525,6 +21612,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             detected_harness: None,
             detected_model: None,
             harness_session_id: None,
+            prompt_suggestion: None,
             workflow_observations: Vec::new(),
         };
 
@@ -21660,6 +21748,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
                 detected_harness: None,
                 detected_model: None,
                 harness_session_id: None,
+                prompt_suggestion: None,
                 workflow_observations: Vec::new(),
             };
             let result = SessionApplication::new(state.clone()).persist_peon_observation_for_test(
@@ -21764,6 +21853,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
                 detected_harness: None,
                 detected_model: None,
                 harness_session_id: None,
+                prompt_suggestion: None,
                 workflow_observations: Vec::new(),
             };
             let result = SessionApplication::new(state.clone()).persist_peon_observation_for_test(
@@ -21859,6 +21949,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
                     detected_harness: None,
                     detected_model: None,
                     harness_session_id: None,
+                    prompt_suggestion: None,
                     workflow_observations: Vec::new(),
                 };
                 let result = SessionApplication::new(state.clone())
@@ -21983,6 +22074,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
                 detected_harness: None,
                 detected_model: None,
                 harness_session_id: None,
+                prompt_suggestion: None,
                 workflow_observations: Vec::new(),
             };
             assert!(
@@ -22086,6 +22178,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
                 detected_harness: None,
                 detected_model: None,
                 harness_session_id: None,
+                prompt_suggestion: None,
                 workflow_observations: Vec::new(),
             };
             assert!(
@@ -22171,6 +22264,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             detected_harness: None,
             detected_model: None,
             harness_session_id: None,
+            prompt_suggestion: None,
             workflow_observations: Vec::new(),
         };
         let result = SessionApplication::new(state.clone()).persist_peon_observation_for_test(
@@ -22288,6 +22382,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             detected_harness: None,
             detected_model: None,
             harness_session_id: None,
+            prompt_suggestion: None,
             workflow_observations: Vec::new(),
         };
 
@@ -22361,6 +22456,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             detected_harness: None,
             detected_model: None,
             harness_session_id: None,
+            prompt_suggestion: None,
             workflow_observations: Vec::new(),
         };
 
@@ -23634,6 +23730,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             detected_harness: None,
             detected_model: None,
             harness_session_id: None,
+            prompt_suggestion: None,
             workflow_observations: Vec::new(),
         };
         application.persist_peon_observation_for_test(&id, Some(&inference), None, None, "later");
@@ -23856,6 +23953,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             detected_harness: None,
             detected_model: None,
             harness_session_id: Some("retired-native".into()),
+            prompt_suggestion: None,
             workflow_observations: Vec::new(),
         };
         let result = SessionApplication::new(state.clone()).persist_peon_observation_for_test(

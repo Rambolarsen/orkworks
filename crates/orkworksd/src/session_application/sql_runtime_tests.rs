@@ -84,6 +84,69 @@ async fn terminal_status_is_saved_and_shown_without_holding_up_the_driver() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn next_prompt_requires_committed_codex_completion_in_sql() {
+    let f = codex("sql-next-prompt").await;
+    let ready = || f.live(|handle| crate::next_prompt::begin(handle).is_some());
+    for status in [
+        Status::Idle,
+        Status::CodexDone,
+        Status::Working,
+        Status::Blocked(BlockedKind::Permission),
+        Status::CodexDone,
+        Status::Working,
+        Status::Idle,
+    ] {
+        assert!(f.status(status));
+        f.settled().await;
+        assert!(!ready());
+    }
+
+    // A working status queued before done must count only once both are saved.
+    let held = test_worker::pause(&f.store);
+    assert!(f.status(Status::Working));
+    assert!(f.status(Status::CodexDone));
+    assert!(!ready());
+    drop(held);
+    f.settled().await;
+    assert_eq!(f.record().await.observed_status.as_deref(), Some("idle"));
+    assert!(ready());
+
+    // A newer native status invalidates the old completion even before the save.
+    let held = test_worker::pause(&f.store);
+    assert!(f.status(Status::Working));
+    assert!(!ready());
+    drop(held);
+    f.settled().await;
+    assert!(!ready());
+
+    // A done queued before typing cannot become fresh just because its SQL
+    // commit gets a timestamp later than the input.
+    let held = test_worker::pause(&f.store);
+    assert!(f.status(Status::CodexDone));
+    f.live(|handle| handle.runtime.next_prompt.input(chrono::Utc::now()));
+    drop(held);
+    f.settled().await;
+    assert_eq!(f.record().await.observed_status.as_deref(), Some("idle"));
+    assert!(!ready());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn next_prompt_requires_the_immediately_preceding_native_status_to_commit() {
+    let f = codex("sql-next-prompt-missed-status").await;
+    assert!(f.status(Status::Working));
+    f.settled().await;
+    let held = test_worker::pause(&f.store);
+    assert!(f.status(Status::Blocked(BlockedKind::Permission)));
+    // Let a save time out, then supersede its retry with done.
+    tokio::time::sleep(Duration::from_millis(2300)).await;
+    assert!(f.status(Status::CodexDone));
+    drop(held);
+    f.settled().await;
+    assert_eq!(f.record().await.observed_status.as_deref(), Some("idle"));
+    assert!(!f.live(|handle| crate::next_prompt::begin(handle).is_some()));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn terminal_status_respects_the_users_choice_and_its_own_runtime() {
     let f = codex("sql-terminal-user").await;
     f.live(|handle| handle.info.provenance.attention_source = Some("user".into()));

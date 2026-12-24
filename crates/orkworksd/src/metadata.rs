@@ -3048,6 +3048,7 @@ mod tests {
             detected_harness: None,
             detected_model: None,
             harness_session_id: None,
+            prompt_suggestion: None,
             workflow_observations: Vec::new(),
         }
     }
@@ -3673,6 +3674,7 @@ mod tests {
             detected_harness: None,
             detected_model: None,
             harness_session_id: None,
+            prompt_suggestion: None,
             workflow_observations: Vec::new(),
         };
         store
@@ -3978,6 +3980,7 @@ mod tests {
             detected_harness: Some("claude-code".into()),
             detected_model: None,
             harness_session_id: None,
+            prompt_suggestion: None,
             workflow_observations: Vec::new(),
         };
         store
@@ -4005,6 +4008,7 @@ mod tests {
             detected_harness: Some("claude-code".into()),
             detected_model: Some("claude-sonnet-4-5".into()),
             harness_session_id: None,
+            prompt_suggestion: None,
             workflow_observations: Vec::new(),
         };
         store
@@ -4040,6 +4044,7 @@ mod tests {
             detected_harness: None,
             detected_model: None,
             harness_session_id: None,
+            prompt_suggestion: None,
             workflow_observations: Vec::new(),
         };
         store
@@ -4136,6 +4141,7 @@ mod tests {
             detected_harness: None,
             detected_model: None,
             harness_session_id: None,
+            prompt_suggestion: None,
             workflow_observations: Vec::new(),
         };
 
@@ -4190,6 +4196,7 @@ mod tests {
                 detected_harness: None,
                 detected_model: None,
                 harness_session_id: None,
+                prompt_suggestion: None,
                 workflow_observations: Vec::new(),
             };
             store
@@ -4246,6 +4253,7 @@ mod tests {
             detected_harness: None,
             detected_model: None,
             harness_session_id: None,
+            prompt_suggestion: None,
             workflow_observations: Vec::new(),
         };
         store
@@ -4282,6 +4290,7 @@ mod tests {
             detected_harness: None,
             detected_model: None,
             harness_session_id: None,
+            prompt_suggestion: None,
             workflow_observations: Vec::new(),
         };
 
@@ -4356,6 +4365,7 @@ mod tests {
             detected_harness: None,
             detected_model: None,
             harness_session_id: None,
+            prompt_suggestion: None,
             workflow_observations: Vec::new(),
         };
         let inf_empty = crate::peon::PeonInference {
@@ -4406,6 +4416,7 @@ mod tests {
             detected_harness: None,
             detected_model: None,
             harness_session_id: None,
+            prompt_suggestion: None,
             workflow_observations: Vec::new(),
         };
 
@@ -4462,6 +4473,7 @@ mod tests {
                 detected_harness: None,
                 detected_model: None,
                 harness_session_id: None,
+                prompt_suggestion: None,
                 workflow_observations: Vec::new(),
             };
             store
@@ -4513,6 +4525,7 @@ mod tests {
                 detected_harness: None,
                 detected_model: None,
                 harness_session_id: None,
+                prompt_suggestion: None,
                 workflow_observations: Vec::new(),
             };
             store
@@ -4549,6 +4562,7 @@ mod tests {
             detected_harness: None,
             detected_model: None,
             harness_session_id: None,
+            prompt_suggestion: None,
             workflow_observations: Vec::new(),
         };
         store
@@ -4599,6 +4613,7 @@ mod tests {
             detected_harness: None,
             detected_model: None,
             harness_session_id: None,
+            prompt_suggestion: None,
             workflow_observations: Vec::new(),
         };
         store
@@ -5985,6 +6000,7 @@ mod tests {
             detected_harness: None,
             detected_model: None,
             harness_session_id: None,
+            prompt_suggestion: None,
             workflow_observations: Vec::new(),
         }
     }
@@ -6271,6 +6287,7 @@ mod tests {
             detected_harness: Some("claude-code".into()),
             detected_model: Some("claude-sonnet-4-5".into()),
             harness_session_id: Some("sess-abc123".into()),
+            prompt_suggestion: None,
             workflow_observations: Vec::new(),
         };
         store
@@ -6319,6 +6336,7 @@ mod tests {
             detected_harness: None,
             detected_model: None,
             harness_session_id: Some("native-peon".into()),
+            prompt_suggestion: None,
             workflow_observations: Vec::new(),
         };
         store
@@ -6362,6 +6380,7 @@ mod tests {
             detected_harness: None,
             detected_model: None,
             harness_session_id: Some("".into()),
+            prompt_suggestion: None,
             workflow_observations: Vec::new(),
         };
         store
@@ -6397,6 +6416,7 @@ mod tests {
                 detected_harness: None,
                 detected_model: None,
                 harness_session_id: Some("ab".into()),
+                prompt_suggestion: None,
                 workflow_observations: Vec::new(),
             };
             store
@@ -6425,6 +6445,7 @@ mod tests {
                 detected_harness: None,
                 detected_model: None,
                 harness_session_id: Some("not an id".into()),
+                prompt_suggestion: None,
                 workflow_observations: Vec::new(),
             };
             store
@@ -6976,6 +6997,7 @@ mod tests {
             detected_harness: None,
             detected_model: None,
             harness_session_id: None,
+            prompt_suggestion: None,
             workflow_observations: Vec::new(),
         };
 

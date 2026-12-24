@@ -5356,3 +5356,67 @@ button.settings-config-item {
 .peon-health[open] summary::after { transform: translateY(-30%) rotate(225deg); }
 .peon-health strong { color: var(--text-primary); }
 .peon-health p { margin-top: var(--space-1); }
+
+/* Overlay the scope line without participating in flex sizing or terminal fit. */
+.shell-context-scope:has(.next-prompt-toolbar) { position: relative; }
+.shell-toolbar button.next-prompt-toolbar {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  min-height: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+  font: inherit;
+  padding: 0;
+  border: none;
+  color: var(--accent);
+  background: var(--surface-0);
+  opacity: 0;
+  pointer-events: none;
+}
+.shell-main:has(.terminal-container:focus-within):has(.next-prompt-inline[hidden]) .next-prompt-toolbar,
+.shell-toolbar button.next-prompt-toolbar:focus {
+  opacity: 1;
+  pointer-events: auto;
+  outline-offset: -2px;
+}
+.next-prompt-inline {
+  position: absolute;
+  z-index: 3;
+  background: transparent;
+  color: var(--text-secondary);
+  font-style: italic;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.next-prompt-inline:hover { color: var(--accent); }
+.next-prompt dialog {
+  margin: auto;
+  width: min(460px, 94vw);
+  max-height: 90vh;
+  overflow: auto;
+  padding: 18px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--text-primary);
+  border: 1px solid var(--border-default);
+}
+.next-prompt dialog::backdrop { background: rgb(0 0 0 / 45%); }
+.next-prompt p { margin: 8px 0; overflow-wrap: anywhere; }
+.next-prompt-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.next-prompt dialog button, .next-prompt textarea {
+  background: var(--surface-1);
+  color: var(--text-primary);
+  padding: 6px 10px;
+  border: 1px solid var(--border-default);
+  border-radius: 4px;
+}
+.next-prompt textarea { width: 100%; margin: 8px 0; resize: vertical; font: inherit; }
+.next-prompt dialog button:hover { border-color: var(--accent); }

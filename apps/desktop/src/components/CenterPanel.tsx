@@ -1,4 +1,7 @@
-import { useEffect, useRef, useCallback, useState } from "react";
+import { invalidatePrompt, promptTerminal, subscribePromptReadiness } from "../terminalStore";
+import NextPrompt from "./NextPrompt";
+import type { PromptSuggestion } from "../nextPrompt";
+import { useSyncExternalStore, useEffect, useRef, useCallback, useState } from "react";
 import "@xterm/xterm/css/xterm.css";
 import { disposeTerminal, ensureTerminal, getReusableTerminal, getTerminal, hideTerminal, showTerminal, syncTerminalSurface } from "../terminalStore";
 import { computeTerminalInteractivity } from "../terminalPresentation";
@@ -22,12 +25,18 @@ interface CenterPanelProps {
   sessionId: string | null;
   workspaceIdentity?: string | null;
   starting: boolean;
+  codingTool?: string;
+  suggestion?: PromptSuggestion | null;
   onBackendUnavailable: () => void;
   onRetryBackend: () => void;
   onSelectPlan?: (sessionId: string, path: string) => Promise<void>;
 }
 
-function CenterPanel({ backendStatus, sessionId, workspaceIdentity = null, starting, onBackendUnavailable, onRetryBackend, onSelectPlan }: CenterPanelProps) {
+function CenterPanel({ codingTool, suggestion, backendStatus, sessionId, workspaceIdentity = null, starting, onBackendUnavailable, onRetryBackend, onSelectPlan }: CenterPanelProps) {
+  const readyTerminal = useSyncExternalStore(
+    subscribePromptReadiness,
+    () => promptTerminal(sessionId, suggestion?.observedAt, suggestion?.outputCursor),
+  );
   const containerRef = useRef<HTMLDivElement>(null);
   const activeIdRef = useRef<string | null>(null);
   const fitOnFocus = useRef<ReturnType<typeof getTerminal>>(undefined);
@@ -360,6 +369,7 @@ function CenterPanel({ backendStatus, sessionId, workspaceIdentity = null, start
         }
       }}
       onDrop={(event) => {
+        invalidatePrompt(sessionId);
         if (!event.dataTransfer.types.includes("Files")) return;
         event.preventDefault();
         setFileDragDepth(0);
@@ -379,6 +389,17 @@ function CenterPanel({ backendStatus, sessionId, workspaceIdentity = null, start
         if (active) getTerminal(active)?.terminal.focus();
       }}
     >
+      {/* Place controls before xterm in tab order. The terminal owns Tab once focused. */}
+      {suggestion && sessionId && workspaceIdentity && backendStatus === "connected"
+        && readyTerminal && !starting && !attachmentNotice && !contextMenu && (
+          <NextPrompt
+            key={JSON.stringify([workspaceIdentity, sessionId, suggestion.turn, suggestion.revision])}
+            workspace={workspaceIdentity}
+            handle={readyTerminal}
+            codingTool={codingTool}
+            suggestion={suggestion}
+          />
+        )}
       <div
         ref={containerRef}
         className={`terminal-container${ended ? " terminal-container--ended" : ""}`}
@@ -396,7 +417,10 @@ function CenterPanel({ backendStatus, sessionId, workspaceIdentity = null, start
             /* xterm not yet measured; observer still refits after layout */
           }
         }}
+        onBeforeInput={() => invalidatePrompt(sessionId)}
+        onCompositionStartCapture={() => invalidatePrompt(sessionId)}
         onPasteCapture={(event) => {
+          invalidatePrompt(sessionId);
           const classified = classifyTerminalPaste(event.clipboardData, resolveFilePath);
           if (classified.kind === "passthrough") return;
           event.preventDefault();

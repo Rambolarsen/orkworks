@@ -180,6 +180,18 @@ fn insert_test_session(
     lifecycle_phase: &str,
     lines: &[&str],
 ) -> crate::runtime::session_runtime::RuntimeGeneration {
+    insert_test_session_with_commands(state, session_id, lifecycle_phase, lines).0
+}
+
+fn insert_test_session_with_commands(
+    state: &Arc<AppState>,
+    session_id: &str,
+    lifecycle_phase: &str,
+    lines: &[&str],
+) -> (
+    crate::runtime::session_runtime::RuntimeGeneration,
+    tokio::sync::mpsc::Receiver<crate::runtime::session_runtime::RuntimeCommand>,
+) {
     let workspace_path = state
         .workspace
         .lock()
@@ -189,7 +201,7 @@ fn insert_test_session(
         .path
         .display()
         .to_string();
-    let mut runtime = crate::runtime::session_runtime::SessionRuntime::detached(24, 80);
+    let (mut runtime, commands) = crate::runtime::session_runtime::SessionRuntime::live(24, 80);
     let generation = runtime.run_generation();
     let mut output_buffer = crate::peon::RingBuffer::new(200);
     for line in lines {
@@ -245,7 +257,7 @@ fn insert_test_session(
             .unwrap()
             .insert(session_id.to_string(), past);
     }
-    generation
+    (generation, commands)
 }
 
 fn configure_ollama(state: &AppState, origin: &str, model: &str, enabled: bool) {
@@ -3053,4 +3065,159 @@ fn check_homebrew_peon(provider: &str, model: &str, offer: &str, version: &str, 
             .admit(&store, &binding, grant, false, || panic!("stale")),
         Ok(None::<()>)
     );
+}
+
+#[test]
+fn next_prompt_survives_focus_and_is_released_on_accepted_attention() {
+    run_proxy_free_child(
+        "privacy_authority::peon_dispatch_tests::next_prompt_attention_child",
+        &[],
+    );
+}
+
+#[test]
+#[ignore = "child only: loopback Peon response with a real admission receipt"]
+fn next_prompt_attention_child() {
+    use crate::session_application::{AttentionSignal, SessionApplication};
+
+    assert_eq!(
+        std::env::var("ORKWORKS_PEON_DISPATCH_TEST").as_deref(),
+        Ok("1")
+    );
+    let server = LoopbackOllama::start(
+        r#"{"confidence":0.9,"promptSuggestion":{"prompt":"Review the test.","reason":"Test passed.","kind":"review","confidence":0.9}}"#.into(),
+        None,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let (mut state, store) = setup_adopted_state(dir.path(), &server.origin, "qwen-peon");
+    Arc::get_mut(&mut state).unwrap().peon.config.enabled = true;
+    let binding = PreparedPeonRoute::capture(&state)
+        .unwrap()
+        .binding()
+        .unwrap();
+    store.approve(None, binding).unwrap();
+    let id = "next-prompt-attention";
+    let (_, _hook_commands) =
+        insert_test_session_with_commands(&state, id, "active", &["test passed"]);
+    {
+        let workspace = state.workspace.lock().unwrap();
+        let store = &workspace.as_ref().unwrap().metadata;
+        let mut metadata = store.read_session(id).unwrap();
+        metadata.lifecycle = "alive".into();
+        metadata.terminal_outcome = None;
+        metadata.connectivity = "online".into();
+        store.write_session(&metadata);
+    }
+    let rows = vec!["test passed".to_string()];
+    let applied = state.providers.get_applied();
+    let output = run_peon_output_for_caller(&state, &rows, applied, None, None, || true);
+    let candidate = output.run_result.inference.unwrap().prompt_suggestion;
+    let mut info = {
+        let mut sessions = state.sessions.lock().unwrap();
+        let handle = sessions.get_mut(id).unwrap();
+        handle.info.lifecycle = "alive".into();
+        handle.info.attention = Some("idle".into());
+        handle.info.observed_status = Some("done".into());
+        handle.info.provenance.attention_source = Some("agent".into());
+        handle.info.provenance.attention_origin = Some("harness_hook".into());
+        handle.info.provenance.attention_updated_at = Some(crate::workspace_runtime::iso_now());
+        let stamp = crate::next_prompt::begin(handle);
+        let revision = handle.runtime.peon_output_revision;
+        crate::next_prompt::finish(handle, stamp, revision, candidate, output.admission);
+        handle.info.clone()
+    };
+    for frame in ["\x1b[O", "\x1b[I"] {
+        let _ = crate::runtime::terminal_runtime::record_terminal_input(&state, id, frame);
+    }
+    crate::next_prompt::project(&state, std::slice::from_mut(&mut info));
+    assert_eq!(info.next_prompt_enabled, Some(true));
+    assert!(info.prompt_suggestion.is_some());
+    assert_eq!(server.hits(), 1);
+
+    // No subsequent projection or new output should be needed for removal.
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let app = SessionApplication::new(state.clone());
+    let signal = AttentionSignal {
+        status: "waiting_for_input".into(),
+        message: Some("Continue?".into()),
+        plan_path: crate::metadata::PlanPathUpdate::Unchanged,
+        observed_at: None,
+        cwd: None,
+        source: None,
+        event: None,
+        hook_fingerprint: None,
+        report_token: None,
+    };
+    rt.block_on(app.report_attention(id, signal)).unwrap();
+    let sessions = state.sessions.lock().unwrap();
+    let handle = &sessions[id];
+    assert_eq!(handle.info.attention.as_deref(), Some("needs_you"));
+    assert!(handle.runtime.next_prompt.is_empty());
+    drop(sessions);
+
+    // Exercise the actual Codex parser and attention commit before starting
+    // inference. The provider supplies text, never the completion evidence.
+    use crate::runtime::terminal_status::{Profile, Reader};
+    let id = "next-prompt-codex";
+    let (generation, mut codex_commands) =
+        insert_test_session_with_commands(&state, id, "active", &["test passed"]);
+    {
+        let workspace = state.workspace.lock().unwrap();
+        let store = &workspace.as_ref().unwrap().metadata;
+        let mut metadata = store.read_session(id).unwrap();
+        metadata.lifecycle = "alive".into();
+        metadata.harness = "codex".into();
+        store.write_session(&metadata);
+    }
+    {
+        let mut sessions = state.sessions.lock().unwrap();
+        let handle = sessions.get_mut(id).unwrap();
+        handle.info.lifecycle = "alive".into();
+        handle.info.harness = Some("codex".into());
+        handle.info.harness_id = Some("codex".into());
+        handle.runtime.terminal_status_profile = Some(Profile::Codex);
+    }
+    let mut reader = Reader::new(Profile::Codex);
+    let trace = b"\x1b]7501;state=working:app=codex\x07\x1b]7501;state=done:app=codex\x07";
+    for status in reader.feed(trace) {
+        assert!(app.apply_terminal_status(id, generation, status));
+    }
+    let (stamp, revision, cursor) = {
+        let mut sessions = state.sessions.lock().unwrap();
+        let handle = sessions.get_mut(id).unwrap();
+        let stamp = crate::next_prompt::begin(handle);
+        let cursor = handle.runtime.replay.next_cursor();
+        handle.runtime.replay.push(b"\x1b[0m".to_vec());
+        (stamp, handle.runtime.peon_output_revision, cursor)
+    };
+    let applied = state.providers.get_applied();
+    let output = run_peon_output_for_caller(&state, &rows, applied, None, None, || true);
+    let candidate = output.run_result.inference.unwrap().prompt_suggestion;
+    let mut info = {
+        let mut sessions = state.sessions.lock().unwrap();
+        let handle = sessions.get_mut(id).unwrap();
+        crate::next_prompt::finish(handle, stamp, revision, candidate, output.admission);
+        handle.info.clone()
+    };
+    crate::next_prompt::project(&state, std::slice::from_mut(&mut info));
+    let wire = serde_json::to_value(&info).unwrap();
+    assert_eq!(wire["attentionSource"], "backend_inference");
+    assert_eq!(wire["attentionOrigin"], "codex_terminal");
+    assert_eq!(wire["promptSuggestion"]["codexDone"], true);
+    assert_eq!(wire["promptSuggestion"]["outputCursor"], cursor);
+    assert_eq!(server.hits(), 2);
+
+    // The native driver closes its command channel before the durable ending
+    // transition settles. A previously published suggestion must disappear
+    // immediately, even while the live metadata still says alive/active.
+    codex_commands.close();
+    let mut info = state.sessions.lock().unwrap()[id].info.clone();
+    assert_eq!(info.lifecycle, "alive");
+    assert_eq!(info.lifecycle_phase, "active");
+    crate::next_prompt::project(&state, std::slice::from_mut(&mut info));
+    assert!(info.prompt_suggestion.is_none());
+    let mut sessions = state.sessions.lock().unwrap();
+    let handle = sessions.get_mut(id).unwrap();
+    assert!(handle.runtime.next_prompt.is_empty());
+    assert!(crate::next_prompt::begin(handle).is_none());
 }

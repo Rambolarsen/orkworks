@@ -692,6 +692,54 @@ async fn a_report_survives_a_key_that_arrives_while_it_waits() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn next_prompt_does_not_reuse_a_hook_completion_queued_before_input() {
+    let f = Fixture::new("sql-hook-next-prompt", "codex", None).await;
+    let ready = || f.live(|handle| crate::next_prompt::begin(handle).is_some());
+    let signal = || AttentionMergeSignal {
+        session_id: f.id.into(),
+        observed_status: "done".into(),
+        message: None,
+        plan_path: metadata::PlanPathUpdate::Unchanged,
+        timestamp: iso_now(),
+        source: "codex_hook".into(),
+        confidence: 1.0,
+        observed_at: Some(chrono::Utc::now()),
+        hook_receipt_sequence: None,
+        reject_stale_observed_at: true,
+        update_hook_timestamp: true,
+        clear_pending_work_signal: true,
+        require_alive: true,
+        activate_work_hook: false,
+        opencode_authority: None,
+        debug_hint_mutation: None,
+    };
+    let lane = f.store.session_lane(f.id).unwrap().lock_owned().await;
+    let first = signal();
+    let waiting = f.blocking(move |app| app.apply_attention_signal(first));
+    let typed = async {
+        while Arc::strong_count(&f.store.session_lane(f.id).unwrap()) < 3 {
+            tokio::task::yield_now().await;
+        }
+        f.live(|handle| handle.runtime.next_prompt.input(chrono::Utc::now()));
+        drop(lane);
+    };
+    let (reported, ()) = tokio::join!(waiting, typed);
+    assert_eq!(reported, Ok(metadata::AttentionMergeResult::Accepted));
+    assert_eq!(f.record().await.attention.as_deref(), Some("idle"));
+    assert!(!ready());
+
+    // A new completion can still provide a suggestion.
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let next = signal();
+    assert_eq!(
+        f.blocking(move |app| app.apply_attention_signal(next))
+            .await,
+        Ok(metadata::AttentionMergeResult::Accepted)
+    );
+    assert!(ready());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_peon_label_needs_a_current_attempt_and_epoch() {
     let _guard = crate::runtime::peon_runtime::diagnostic_test_guard();
     let f = Fixture::new("sql-peon-label", "generic", None).await;

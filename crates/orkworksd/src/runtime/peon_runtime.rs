@@ -1119,6 +1119,15 @@ fn spawn_prepared_peon_attempt(
         let shutdown_cancel = attempt_context.cancellation_flag();
         let caller_view = attempt_context.view();
         let capture_requested = evaluation_capture.is_some();
+        let prompt_turn = output_boundary.as_ref().and_then(|_| {
+            let mut sessions = provider_state.sessions.lock().ok()?;
+            let handle = sessions.get_mut(&id)?;
+            let completed = crate::next_prompt::begin(handle);
+            if capture_requested || crate::next_prompt::sensitive(&output_snapshot) {
+                return None;
+            }
+            completed
+        });
         let mut provider_task = tokio::task::spawn_blocking(move || {
             let control = providers::InferenceControl::new(
                 std::time::Instant::now() + std::time::Duration::from_secs(120),
@@ -1442,6 +1451,16 @@ fn spawn_prepared_peon_attempt(
                             &handle.runtime.identity(),
                         ) && post_context.is_current_with_session(handle)
                         {
+                            if inference_persisted {
+                                let candidate = inference.and_then(|inf| inf.prompt_suggestion);
+                                crate::next_prompt::finish(
+                                    handle,
+                                    prompt_turn,
+                                    capture.last_revision,
+                                    candidate,
+                                    privacy_admission,
+                                );
+                            }
                             handle.runtime.min_peon_output_revision = capture.last_revision;
                             handle.runtime.peon_output_capture = None;
                         }
