@@ -1625,7 +1625,8 @@ mod tests {
             let mut sessions = state.sessions.lock().unwrap();
             let handle = sessions.get_mut(id).unwrap();
             assert_eq!(handle.runtime.input_generation, generation + 2);
-            assert_eq!(crate::next_prompt::begin(handle).as_deref(), Some(stamp));
+            let expected = (stamp.to_owned(), handle.runtime.replay.next_cursor());
+            assert_eq!(crate::next_prompt::begin(handle), Some(expected));
         }
         let _ = crate::runtime::terminal_runtime::record_terminal_input(&state, id, "x");
         let mut sessions = state.sessions.lock().unwrap();
