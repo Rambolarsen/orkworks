@@ -167,7 +167,11 @@ async fn exchange(
 #[tokio::test]
 async fn read_only_exchange_returns_windows_for_the_same_scope() {
     assert_eq!(
-        exchange(false, false, limits()).await.unwrap().windows.unwrap(),
+        exchange(false, false, limits())
+            .await
+            .unwrap()
+            .windows
+            .unwrap(),
         quota_windows(&limits())
     );
     assert!(exchange(true, false, limits()).await.is_none());
