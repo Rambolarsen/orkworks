@@ -803,7 +803,8 @@ mod tests {
         );
         let root = &after.metadata.worktree_binding.as_ref().unwrap().root;
         let org = &store.organization;
-        org.reserve_transfer("previous", &original.id, root).unwrap();
+        org.reserve_transfer("previous", &original.id, root)
+            .unwrap();
         org.finish_transfer(&original.id).unwrap();
         let clear =
             parse(json!({"metadataRevision":"0","patch":{"agentMetadata":{"worktreePath":null}}}))
