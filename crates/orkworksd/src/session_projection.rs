@@ -336,6 +336,28 @@ impl ProjectionError {
     }
 }
 
+fn with_transient_retries<T>(
+    mut project: impl FnMut() -> Result<T, ProjectionError>,
+) -> Result<T, ProjectionError> {
+    const MAX_TRANSIENT_LOCATION_RETRIES: usize = 2;
+    let mut retries = 0;
+    loop {
+        match project() {
+            Err(error)
+                if error.is_transient_location_change()
+                    && retries < MAX_TRANSIENT_LOCATION_RETRIES =>
+            {
+                retries += 1;
+                tracing::debug!(
+                    attempt = retries + 1,
+                    "retrying session projection after transient session location change"
+                );
+            }
+            result => return result,
+        }
+    }
+}
+
 impl std::fmt::Display for ProjectionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -1254,31 +1276,19 @@ impl SessionProjection {
     }
 
     pub(crate) fn list_with_transient_retries(&self) -> Result<Vec<SessionInfo>, ProjectionError> {
-        const MAX_TRANSIENT_LOCATION_RETRIES: usize = 2;
-        let mut retries = 0;
-        loop {
-            match self.list() {
-                Ok(infos) => return Ok(infos),
-                Err(error)
-                    if error.is_transient_location_change()
-                        && retries < MAX_TRANSIENT_LOCATION_RETRIES =>
-                {
-                    retries += 1;
-                    tracing::debug!(
-                        attempt = retries + 1,
-                        "retrying session projection after transient session location change"
-                    );
-                }
-                Err(error) => return Err(error),
-            }
-        }
+        with_transient_retries(|| self.list())
     }
 
     pub(crate) fn stream_projection(
         &self,
         enrich: bool,
     ) -> Result<StreamProjection, ProjectionError> {
-        self.prepare_projection(|cache, inputs| cache.analyze(inputs), enrich)
+        let project = || self.prepare_projection(|cache, inputs| cache.analyze(inputs), enrich);
+        if enrich {
+            // The update stream counts and retries stale inspections itself.
+            return project();
+        }
+        with_transient_retries(project)
     }
 
     // Tests can stall capacity analysis without adding runtime race switches.

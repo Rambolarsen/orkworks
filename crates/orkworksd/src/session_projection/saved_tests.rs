@@ -145,10 +145,10 @@ async fn observations_are_counted_only_when_evidence_changed() {
     assert!(f.add_evidence("second").await);
     assert_eq!(count(f.listed().await.unwrap()), Some(2));
     {
-        // Files in use after a change: no count now, and the next list tries again.
+        // Files in use after a change: the next list tries again.
         assert!(f.add_evidence("third").await);
         let _busy = f.files_in_use();
-        assert_eq!(count(f.listed().await.unwrap()), None);
+        assert_eq!(count(f.listed().await.unwrap()), Some(2));
     }
     assert_eq!(count(f.listed().await.unwrap()), Some(3));
     // A damaged file shows no count, and the sessions are still listed.
@@ -179,6 +179,26 @@ async fn a_session_started_after_the_read_is_not_listed_without_its_record() {
         Err(ProjectionError::SessionLocationChanged)
     ));
     assert_eq!(f.listed().await.unwrap().len(), 2);
+}
+
+/// An error would end the update stream of every connected client.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_started_during_a_stream_refresh_is_retried() {
+    let _guard = diagnostic_test_guard();
+    let f = Fixture::new("sql-list-stream", "generic", None).await;
+    let held = test_worker::pause(&f.store);
+    let state = f.state.clone();
+    let project = move || SessionProjection::new(state).stream_projection(false);
+    let refresh = tokio::task::spawn_blocking(project);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut info = f.live(|handle| handle.info.clone());
+    info.id = OTHER.into();
+    let (handle, _commands) = live_handle(info);
+    let mut sessions = f.state.sessions.lock().unwrap();
+    sessions.insert(OTHER.into(), handle);
+    drop(sessions);
+    drop(held);
+    assert_eq!(refresh.await.unwrap().unwrap().infos.len(), 2);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

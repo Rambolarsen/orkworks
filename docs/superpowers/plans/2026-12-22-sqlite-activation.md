@@ -354,7 +354,8 @@ Implementation notes:
   - The list is an error while the store does not answer, never an empty list.
   - The number of accepted observations is read when evidence changed, for sessions
     that Peon observes. If the file is damaged or too large, it stays empty until the
-    next change. While another operation uses the files, the next refresh tries again.
+    next change. While another operation uses the files, it stays as it was and the
+    next refresh tries again.
   - A review request whose terminal takes no input for three seconds is refused, so
     it does not hold up the session's other writes. JSON waits.
 

@@ -242,8 +242,8 @@ impl SessionWrites {
             let count = match self.read_evidence(id) {
                 Ok(evidence) => Some(evidence.len()),
                 Err(StoreError::Missing) => Some(0),
-                // Another operation uses the files. The next call tries again, and one
-                // wait is enough for this one.
+                // Another operation uses the files. The counts stay as they were, and
+                // the next call tries again. One wait is enough for this one.
                 Err(StoreError::Busy | StoreError::Expired) => break,
                 Err(error) => {
                     tracing::debug!(session_id = %id, %error, "evidence could not be counted");
@@ -252,7 +252,7 @@ impl SessionWrites {
             };
             counts.push((id.clone(), count));
         }
-        workflow.set_sql_counts(change, counts);
+        workflow.set_sql_counts(ids, change, counts);
     }
 
     /// The workspace's newest evidence of sessions that still exist, oldest first.

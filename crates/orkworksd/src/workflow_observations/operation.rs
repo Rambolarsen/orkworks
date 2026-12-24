@@ -559,12 +559,20 @@ impl WorkflowObservationStore {
         counted == Some(state.saves + state.removals)
     }
 
-    /// Replaces the counts, so that those of ended sessions do not pile up. `None` is
-    /// a count that cannot be read. It is not tried again until the next change.
-    pub(crate) fn set_sql_counts(&self, change: u64, counts: Vec<(String, Option<usize>)>) {
+    /// Keeps the counts of `ids` only, so that those of ended sessions do not pile up,
+    /// and adds the ones read now. `None` is a count that cannot be read. It is not
+    /// tried again until the next change.
+    pub(crate) fn set_sql_counts(
+        &self,
+        ids: &[String],
+        change: u64,
+        counts: Vec<(String, Option<usize>)>,
+    ) {
         if let Ok(mut state) = self.owner.state.lock() {
+            state.counts.retain(|id, _| ids.contains(id));
             let counts = counts.into_iter();
-            state.counts = counts.map(|(id, count)| (id, (change, count))).collect();
+            let counts = counts.map(|(id, count)| (id, (change, count)));
+            state.counts.extend(counts);
         }
     }
 
