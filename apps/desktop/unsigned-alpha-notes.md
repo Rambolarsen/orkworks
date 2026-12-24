@@ -28,8 +28,41 @@ signed build manually.
 
 ## What OrkWorks stores and sends
 
-TODO: describe local storage, model requests and the shared-knowledge refresh,
-checked against this build. Do not claim GDPR readiness.
+OrkWorks has no account and sends no usage analytics. It keeps its records on
+your computer, but some features and your coding tools use the internet.
+
+**Stored on your computer**
+
+- Session details, events, recent terminal output, attached images, observations,
+  recommendations and reports are in `~/.orkworks`. Terminal output is saved by
+  default and can contain passwords or other people's information.
+- App settings are in `~/Library/Application Support/OrkWorks` on macOS and
+  `%APPDATA%\OrkWorks` on Windows.
+- By default, inactive sessions are archived after 7 days and deleted 30 days
+  after that. Favorites are kept. **This also applies to sessions from v0.2.0**,
+  which did not delete by age by default. Change or turn off both timers in
+  **Settings → Session retention**.
+- Deleting a session does not remove your coding tool's own history, Git history
+  or backups.
+
+**Sent over the internet**
+
+- **Coding tools.** Tools you start use their own accounts and services, and
+  handle your prompts and files under their own terms. Refreshing usage in
+  Settings also asks supported tools for your remaining allowance.
+- **Peon and Taskmaster analysis.** These send nothing to a model until you choose
+  one and approve its use for the workspace. Peon can then send recent terminal
+  output and **the instructions you type**, to work out status, summaries and
+  titles. Taskmaster can send observations and selected
+  repository content. Review or revoke this in **Settings → Model providers →
+  Workspace permissions**. Revoking cannot recall what was already sent.
+- **Shared knowledge.** This is **on by default**, even without a model. OrkWorks
+  checks GitHub Pages when a check is due at startup and every six hours while
+  running. GitHub receives your IP address, but no workspace content. To stop it, clear
+  **Update shared knowledge automatically** in **Settings → Recommendations** and
+  choose **Save recommendation settings**.
+- **Verified tool updates (Mac only).** If you choose verified updates for Codex or
+  Claude Code permissions, OrkWorks fetches a signed release list from GitHub.
 
 ## Known upgrade effect
 

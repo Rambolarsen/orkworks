@@ -12,7 +12,8 @@ import {
   requestSessionAttentionOverride,
   validateSessionAttentionOverrideRequest,
 } from "./sessionAttentionOverride";
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, Notification, shell } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, Notification, session, shell } from "electron";
+import { disableSpellcheckDownloads } from "./spellcheck";
 import { installSessionNotificationIpc } from "./sessionNotificationIpc";
 import { spawn, execFile } from "node:child_process";
 import { inspectSessionApp, openSessionApp, sessionAppInvocation, type SessionAppDependencies } from "./sessionAppOpener";
@@ -395,6 +396,7 @@ function runSessionAppCommand(command: string, args: string[], cwd: string, sign
 
 async function startDesktopApp(): Promise<void> {
   await app.whenReady();
+  disableSpellcheckDownloads(session.defaultSession);
   const appMemory = readWorkspaceMemory(app.getPath("userData"));
   if (appMemory.diagnostic) {
     console.warn("[main] workspace history diagnostic", appMemory.diagnostic.message);
