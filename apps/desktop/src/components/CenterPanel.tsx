@@ -1,3 +1,5 @@
+import NextPrompt from "./NextPrompt";
+import type { PromptSuggestion } from "../nextPrompt";
 import { useEffect, useRef, useCallback, useState } from "react";
 import "@xterm/xterm/css/xterm.css";
 import { disposeTerminal, ensureTerminal, getReusableTerminal, getTerminal, hideTerminal, showTerminal, syncTerminalSurface } from "../terminalStore";
@@ -22,12 +24,13 @@ interface CenterPanelProps {
   sessionId: string | null;
   workspaceIdentity?: string | null;
   starting: boolean;
+  suggestion?: PromptSuggestion | null;
   onBackendUnavailable: () => void;
   onRetryBackend: () => void;
   onSelectPlan?: (sessionId: string, path: string) => Promise<void>;
 }
 
-function CenterPanel({ backendStatus, sessionId, workspaceIdentity = null, starting, onBackendUnavailable, onRetryBackend, onSelectPlan }: CenterPanelProps) {
+function CenterPanel({ suggestion, backendStatus, sessionId, workspaceIdentity = null, starting, onBackendUnavailable, onRetryBackend, onSelectPlan }: CenterPanelProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const activeIdRef = useRef<string | null>(null);
   const fitOnFocus = useRef<ReturnType<typeof getTerminal>>(undefined);
@@ -460,6 +463,15 @@ function CenterPanel({ backendStatus, sessionId, workspaceIdentity = null, start
           }}
         />
       )}
+      {suggestion && sessionId && workspaceIdentity && backendStatus === "connected"
+        && interactive && !terminalHandle?.recordedReplayGrid && !attachmentNotice && !contextMenu && (
+          <NextPrompt
+            key={JSON.stringify([workspaceIdentity, sessionId, suggestion.turn, suggestion.revision])}
+            workspace={workspaceIdentity}
+            sessionId={sessionId}
+            suggestion={suggestion}
+          />
+        )}
       {attachmentNotice && (
         <div
           className="terminal-attachment-notice"

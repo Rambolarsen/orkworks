@@ -428,6 +428,7 @@ pub(crate) fn project_session_info(
             .and_then(|m| m.peon_last_inference.clone())
             .or(info.peon_last_inference)
             .or_else(|| peon_last_inference.cloned()),
+        prompt_suggestion: None,
         peon_diagnostics: info.peon_diagnostics,
         repo_root: meta.and_then(|m| m.repo_root.clone()).or(info.repo_root),
         branch: meta.and_then(|m| m.branch.clone()).or(info.branch),
@@ -617,6 +618,7 @@ mod tests {
             conflict_warning: None,
             recommendation: None,
             peon_last_inference: None,
+            prompt_suggestion: None,
             peon_diagnostics: None,
             provider: None,
             provider_model: None,

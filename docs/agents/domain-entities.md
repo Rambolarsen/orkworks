@@ -330,6 +330,12 @@ SessionMetadata (on disk)
   -> renderer components
 ```
 
+The live projection can include a short-lived `promptSuggestion` after native
+turn completion. It belongs to the runtime, never to persisted `SessionMetadata`.
+A later Peon observation replaces it even if the new response omits the field.
+The renderer checks the completion timestamp and offers local editing and
+explicit copying. It never converts legacy `nextAction` into a draft.
+
 Renderer helpers such as `sessionSort.ts` operate directly on the API DTO.
 There is no separate renderer session model or attention vocabulary.
 

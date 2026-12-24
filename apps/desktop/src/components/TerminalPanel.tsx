@@ -1,3 +1,4 @@
+import { nextPrompt } from "../nextPrompt";
 import { isHistoricalSession } from "../sessionRuntimeState";
 import CenterPanel from "./CenterPanel";
 import HistoricalTerminal from "./HistoricalTerminal";
@@ -28,6 +29,7 @@ function TerminalPanel({ backendStatus, session, workspaceIdentity, onBackendUna
       backendStatus={backendStatus}
       sessionId={session.id}
       workspaceIdentity={workspaceIdentity ?? null}
+      suggestion={nextPrompt(session)}
       starting={isSessionStarting(session)}
       onBackendUnavailable={onBackendUnavailable}
       onRetryBackend={onRetryBackend}

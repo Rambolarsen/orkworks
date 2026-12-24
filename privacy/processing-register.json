@@ -267,9 +267,9 @@
       "evidence": "docs/agents/harness-integration-contracts.md"
     },
     "peon": {
-      "purpose": "Assess session state and title",
+      "purpose": "Assess session state and title and suggest an optional follow-up",
       "people": "Operators and people referenced in workspace data",
-      "fields": "Bounded terminal and title context",
+      "fields": "Bounded terminal and title context. Optional follow-up text stays in live memory until invalidated or the session ends. Explicit Copy sends the edited draft to the system clipboard, where OS retention applies.",
       "trigger": "Configured authorized inference, selection initially unset",
       "route": "Peon dispatch through a qualified CLI or direct Ollama endpoint. The retired Aider provider is excluded",
       "access": "Configured endpoint or CLI operator",

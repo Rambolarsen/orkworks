@@ -141,6 +141,7 @@ export interface AutoArchiveWarning {
 }
 
 export interface SessionInfo {
+  promptSuggestion?: import("./nextPrompt.ts").PromptSuggestion;
   enrichmentRevision?: string;
   enrichment?: { state: "pending" | "ready" | "stale" | "unavailable"; checkedAt: number | null };
   startupFailure?: StartupFailure;

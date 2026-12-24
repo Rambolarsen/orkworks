@@ -1027,6 +1027,7 @@ pub(crate) struct SessionRuntime {
     #[cfg(test)]
     pub(super) claude_jobs: Option<super::claude_jobs::Jobs>,
     pub(crate) claude_background: super::claude_background::ClaudeBackground,
+    pub(crate) next_prompt: Option<Arc<crate::next_prompt::Pending>>,
     pub(crate) peon_output_revision: u64,
     pub(crate) min_peon_output_revision: u64,
     pub(crate) peon_output_capture: Option<peon::PeonOutputCapture>,
@@ -1273,6 +1274,7 @@ impl SessionRuntime {
                 #[cfg(test)]
                 claude_jobs: None,
                 claude_background: Default::default(),
+                next_prompt: None,
                 peon_output_revision: 0,
                 min_peon_output_revision: 0,
                 peon_output_capture: None,

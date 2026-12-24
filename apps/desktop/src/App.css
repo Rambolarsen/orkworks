@@ -5356,3 +5356,41 @@ button.settings-config-item {
 .peon-health[open] summary::after { transform: translateY(-30%) rotate(225deg); }
 .peon-health strong { color: var(--text-primary); }
 .peon-health p { margin-top: var(--space-1); }
+
+/* Use the terminal chrome without changing xterm's row count on focus. */
+.terminal-shell:focus-within .next-prompt:not([hidden]) {
+  display: flex;
+}
+
+.next-prompt {
+  display: none;
+  position: absolute;
+  inset: 8px 12px auto;
+  z-index: 3;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-default);
+  border-radius: 6px;
+  font-size: var(--text-sm);
+}
+
+.next-prompt strong { color: var(--accent); }
+.next-prompt span, .next-prompt input {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  color: var(--text-primary);
+}
+
+.next-prompt button, .next-prompt input {
+  background: var(--surface-1);
+  color: var(--text-primary);
+  padding: 5px 8px;
+  border: 1px solid var(--border-default);
+  border-radius: 4px;
+}
+.next-prompt button:hover { border-color: var(--accent); }

@@ -31,6 +31,7 @@ mod input_fence_metrics;
 mod managed_worktree;
 mod metadata;
 mod migration;
+mod next_prompt;
 mod opencode_session_store;
 mod peon;
 mod peon_evaluation_capture;
@@ -1174,6 +1175,7 @@ pub(crate) mod test_support {
             conflict_warning: None,
             recommendation: None,
             peon_last_inference: None,
+            prompt_suggestion: None,
             peon_diagnostics: None,
             provider: None,
             provider_model: None,
