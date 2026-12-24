@@ -52,7 +52,8 @@ your computer, but some features and your coding tools use the internet.
   Settings also asks supported tools for your remaining allowance.
 - **Peon and Taskmaster analysis.** These send nothing to a model until you choose
   one and approve its use for the workspace. Peon can then send recent terminal
-  text and session titles. Taskmaster can send observations and selected
+  output and **the instructions you type**, to work out status, summaries and
+  titles. Taskmaster can send observations and selected
   repository content. Review or revoke this in **Settings → Model providers →
   Workspace permissions**. Revoking cannot recall what was already sent.
 - **Shared knowledge.** This is **on by default**, even without a model. OrkWorks
