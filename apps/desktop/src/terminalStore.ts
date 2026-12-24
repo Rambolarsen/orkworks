@@ -237,6 +237,7 @@ export function ensureTerminal(id: string, baseUrl: string): TerminalHandle {
     disposeMouseGuards,
   };
   terminals.set(id, handle);
+  handle.promptReadiness.watchStatus(term, notifyPromptListeners);
 
   installTerminalKeyHandler(term, {
     canPaste: () => !handle.disposed && !handle.ended && !handle.unavailable && !term.options.disableStdin,

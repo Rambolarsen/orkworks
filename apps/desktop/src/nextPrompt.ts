@@ -68,6 +68,18 @@ export class PromptReadiness {
 
   private replayGeneration = 0;
 
+  // A live status can precede the session snapshot. It can only revoke
+  // a draft. Replayed history must not suppress a current suggestion.
+  watchStatus(terminal: Pick<Terminal, "parser">, notify: () => void) {
+    return terminal.parser.registerOscHandler(7501, payload => {
+      if (this.live && /(?:^|:)state=(?:working|blocked|error|clear)(?:$|:)/.test(payload)) {
+        this.invalidate();
+        notify();
+      }
+      return false;
+    });
+  }
+
   pause() {
     this.live = false;
     this.replayGeneration++;

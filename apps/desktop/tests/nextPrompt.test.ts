@@ -158,6 +158,32 @@ test("the installed xterm parser exposes cursor visibility and native completion
   }
 });
 
+test("live OSC status revokes an old draft before the session refresh", async () => {
+  const { Terminal } = createRequire(import.meta.url)("@xterm/xterm") as typeof import("@xterm/xterm");
+  const terminal = new Terminal({ cols: 40, rows: 4 });
+  const write = (text: string) => new Promise<void>(resolve => terminal.write(text, resolve));
+  const gate = new PromptReadiness();
+  let changes = 0;
+  const sub = gate.watchStatus(terminal, () => changes++);
+  try {
+    const stamp = new Date(Date.now() - 1000).toISOString();
+    await write("\x1b]7501;state=working:app=codex\x07");
+    await new Promise<void>(resolve => gate.finishReplay(terminal, resolve));
+    assert.equal(gate.allows(stamp), true);
+    await write("\x1b]7501;state=done:app=codex\x07");
+    assert.equal(changes, 0);
+    await write("\x1b]7501;state=work");
+    await write("ing:app=codex\x1b\\");
+    assert.equal(gate.allows(stamp), false);
+    await write("\x1b]7501;state=blocked:app=codex:kind=permission\x07");
+    assert.equal(changes, 2);
+    assert.equal(gate.allows(new Date(Date.now() + 1000).toISOString()), true);
+  } finally {
+    sub.dispose();
+    terminal.dispose();
+  }
+});
+
 test("only the current replay can enable prompts after the terminal parser drains", () => {
   const gate = new PromptReadiness();
   const queue: Array<() => void> = [];
