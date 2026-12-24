@@ -1,3 +1,7 @@
+import { promptPlacement } from "../src/promptPlacement.ts";
+import { createRequire } from "node:module";
+import type { Terminal } from "@xterm/xterm";
+
 import assert from "node:assert/strict";
 import test from "node:test";
 import { PromptReadiness, dismissForData, nextPrompt, validDraft, PromptDismissals } from "../src/nextPrompt.ts";
@@ -66,4 +70,84 @@ test("replay, disconnect and input before the first suggestion block delivery", 
   assert.ok(gate.allows(new Date(now + 100).toISOString()));
   gate.setLive(false);
   assert.equal(gate.allows(new Date(now + 100).toISOString()), false);
+});
+
+function promptFixture() {
+  const occupied = new Map<number, string>();
+  const line = {
+    isWrapped: false,
+    getCell: (i: number) => ({
+      getChars: () => occupied.get(i) ?? "",
+      getWidth: () => 1,
+      isAttributeDefault: () => !occupied.has(i),
+    }),
+  };
+  const buffer = {
+    type: "normal", baseY: 4, viewportY: 4, cursorY: 1, cursorX: 2,
+    getLine: (i: number) => i === 5 ? line : undefined,
+  };
+  const cursor = { isCursorHidden: false, isCursorInitialized: true };
+  const terminal = {
+    cols: 80, rows: 24, buffer: { active: buffer }, hasSelection: () => false,
+    _core: { coreService: cursor },
+  };
+  return { terminal, cursor, buffer, line, occupied, read: () => promptPlacement(terminal as unknown as Terminal) };
+}
+
+test("cursor placement uses terminal cells without a DOM cursor and leaves one cell clear", () => {
+  const f = promptFixture();
+  f.occupied.set(0, "❯");
+  assert.deepEqual(f.read(), { column: 3, row: 1, columns: 77 });
+  for (const [at, char] of [[2, "a"], [79, "x"], [42, ""]] as const) {
+    f.occupied.set(at, char);
+    assert.equal(f.read(), "toolbar");
+    f.occupied.delete(at);
+  }
+  f.line.isWrapped = true;
+  assert.equal(f.read(), "toolbar");
+  f.line.isWrapped = false;
+  f.buffer.cursorX = 74;
+  assert.equal(f.read(), "toolbar");
+});
+
+test("scrollback, selection, alternate buffers and unavailable cursor state suppress the prompt", () => {
+  for (const change of [
+    { viewportY: 0 }, { type: "alternate" }, { cursorY: 24 },
+  ]) {
+    const f = promptFixture();
+    Object.assign(f.buffer, change);
+    assert.equal(f.read(), null);
+  }
+  const f = promptFixture();
+  f.cursor.isCursorHidden = true;
+  assert.equal(f.read(), null);
+  f.cursor.isCursorHidden = false;
+  f.terminal.hasSelection = () => true;
+  assert.equal(f.read(), null);
+  f.terminal.hasSelection = () => false;
+  Reflect.deleteProperty(f.terminal, "_core");
+  assert.equal(f.read(), null);
+});
+
+test("the installed xterm parser exposes cursor visibility and native completion cells", async () => {
+  const { Terminal } = createRequire(import.meta.url)("@xterm/xterm") as typeof import("@xterm/xterm");
+  const terminal = new Terminal({ cols: 40, rows: 4 });
+  const write = (text: string) => new Promise<void>(resolve => terminal.write(text, resolve));
+  try {
+    // No DOM focus event initializes the cursor in this Node test.
+    const core = (terminal as unknown as { _core: { coreService: { isCursorInitialized: boolean } } })._core;
+    core.coreService.isCursorInitialized = true;
+    await write("❯ ");
+    assert.deepEqual(promptPlacement(terminal), { column: 3, row: 0, columns: 37 });
+    await write("\x1b[90mNative\x1b[0m\x1b[6D");
+    assert.equal(promptPlacement(terminal), "toolbar");
+    await write("\x1b[K\x1b[?25l");
+    assert.equal(promptPlacement(terminal), null);
+    await write("\x1b[?25h");
+    assert.deepEqual(promptPlacement(terminal), { column: 3, row: 0, columns: 37 });
+    await write("\x1b[?1049h");
+    assert.equal(promptPlacement(terminal), null);
+  } finally {
+    terminal.dispose();
+  }
 });

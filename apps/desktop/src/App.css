@@ -5357,48 +5357,66 @@ button.settings-config-item {
 .peon-health strong { color: var(--text-primary); }
 .peon-health p { margin-top: var(--space-1); }
 
-/* Reserve a footer across focus and suggestion changes. Keep all xterm rows visible. */
-.terminal-shell[data-prompt-footer] {
-  padding-bottom: 44px;
-  box-sizing: border-box;
-}
-/* Keep Edit in keyboard traversal from the toolbar, like a skip link. */
-.terminal-shell:not(:focus-within) .next-prompt {
+/* Overlay the scope line without participating in flex sizing or terminal fit. */
+.shell-context-scope:has(.next-prompt-toolbar) { position: relative; }
+.shell-toolbar button.next-prompt-toolbar {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  min-height: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+  font: inherit;
+  padding: 0;
+  border: none;
+  color: var(--accent);
+  background: var(--surface-0);
   opacity: 0;
   pointer-events: none;
 }
-
-.next-prompt:not([hidden]) { display: flex; }
-
-.next-prompt {
-  position: absolute;
-  inset: auto 8px 2px;
-  height: 40px;
-  z-index: 3;
-  gap: 8px;
-  align-items: center;
-  padding: 8px 12px;
-  background: var(--surface-2);
-  border: 1px solid var(--border-default);
-  border-radius: 6px;
-  font-size: var(--text-sm);
+.shell-main:has(.terminal-container:focus-within):has(.next-prompt-inline[hidden]) .next-prompt-toolbar,
+.shell-toolbar button.next-prompt-toolbar:focus {
+  opacity: 1;
+  pointer-events: auto;
+  outline-offset: -2px;
 }
-
-.next-prompt strong { color: var(--accent); }
-.next-prompt span, .next-prompt input {
-  flex: 1;
-  min-width: 0;
+.next-prompt-inline {
+  position: absolute;
+  z-index: 3;
+  background: transparent;
+  color: var(--text-secondary);
+  font-style: italic;
+  border: none;
+  padding: 0;
+  cursor: pointer;
   white-space: nowrap;
   text-overflow: ellipsis;
   overflow: hidden;
-  color: var(--text-primary);
 }
-
-.next-prompt button, .next-prompt input {
+.next-prompt-inline:hover { color: var(--accent); }
+.next-prompt dialog {
+  margin: auto;
+  width: min(460px, 94vw);
+  max-height: 90vh;
+  overflow: auto;
+  padding: 18px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--text-primary);
+  border: 1px solid var(--border-default);
+}
+.next-prompt dialog::backdrop { background: rgb(0 0 0 / 45%); }
+.next-prompt p { margin: 8px 0; overflow-wrap: anywhere; }
+.next-prompt-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.next-prompt dialog button, .next-prompt textarea {
   background: var(--surface-1);
   color: var(--text-primary);
-  padding: 5px 8px;
+  padding: 6px 10px;
   border: 1px solid var(--border-default);
   border-radius: 4px;
 }
-.next-prompt button:hover { border-color: var(--accent); }
+.next-prompt textarea { width: 100%; margin: 8px 0; resize: vertical; font: inherit; }
+.next-prompt dialog button:hover { border-color: var(--accent); }

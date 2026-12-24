@@ -26,13 +26,12 @@ interface CenterPanelProps {
   workspaceIdentity?: string | null;
   starting: boolean;
   suggestion?: PromptSuggestion | null;
-  nextPromptEnabled?: boolean;
   onBackendUnavailable: () => void;
   onRetryBackend: () => void;
   onSelectPlan?: (sessionId: string, path: string) => Promise<void>;
 }
 
-function CenterPanel({ nextPromptEnabled, suggestion, backendStatus, sessionId, workspaceIdentity = null, starting, onBackendUnavailable, onRetryBackend, onSelectPlan }: CenterPanelProps) {
+function CenterPanel({ suggestion, backendStatus, sessionId, workspaceIdentity = null, starting, onBackendUnavailable, onRetryBackend, onSelectPlan }: CenterPanelProps) {
   const readyTerminal = useSyncExternalStore(
     subscribePromptReadiness,
     () => promptTerminal(sessionId, suggestion?.observedAt),
@@ -346,7 +345,6 @@ function CenterPanel({ nextPromptEnabled, suggestion, backendStatus, sessionId, 
   return (
     <div
       className="terminal-shell"
-      data-prompt-footer={nextPromptEnabled || undefined}
       data-terminal-drop-active={fileDragDepth > 0 && interactive ? "true" : undefined}
       onDragEnter={(event) => {
         if (event.dataTransfer.types.includes("Files")) {
@@ -396,7 +394,7 @@ function CenterPanel({ nextPromptEnabled, suggestion, backendStatus, sessionId, 
           <NextPrompt
             key={JSON.stringify([workspaceIdentity, sessionId, suggestion.turn, suggestion.revision])}
             workspace={workspaceIdentity}
-            sessionId={sessionId}
+            handle={readyTerminal}
             suggestion={suggestion}
           />
         )}
