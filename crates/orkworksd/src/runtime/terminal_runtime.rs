@@ -1373,7 +1373,7 @@ fn final_snapshot_from_inference(
     })
 }
 
-fn fallback_final_snapshot(
+pub(crate) fn fallback_final_snapshot(
     meta: &metadata::SessionMetadata,
     observed_at: &str,
 ) -> metadata::ObservedStatusSnapshotMetadata {
@@ -1406,6 +1406,32 @@ pub(crate) async fn finalize_session_ending(
     generation: crate::runtime::session_runtime::RuntimeGeneration,
     fallback_terminal_status: String,
 ) {
+    let lookup = crate::session_application::SessionApplication::new(state.clone());
+    let writes = if crate::session_application::is_saved_in_sql(&state, &id) {
+        let writes = tokio::task::spawn_blocking(move || lookup.sql_writes());
+        writes.await.ok().flatten()
+    } else {
+        None
+    };
+    if let Some(writes) = writes {
+        let application = crate::session_application::SessionApplication::new(state.clone());
+        // Saves accepted before the end are done once the lane is free.
+        let _ =
+            tokio::time::timeout(crate::session_application::EXIT_GRACE, writes.turn(&id)).await;
+        if final_scan_session_is_current(&state, &id, generation) {
+            let status = fallback_terminal_status.clone();
+            let (scan_writes, scan_id) = (writes.clone(), id.clone());
+            let scanned =
+                finalize_session_ending_sql(state, scan_writes, scan_id, generation, status).await;
+            if let Err(error) = scanned {
+                tracing::warn!(session_id = %id, %error, "final scan did not start");
+            }
+        }
+        application
+            .settle_ending_sql(writes, &id, generation, &fallback_terminal_status)
+            .await;
+        return;
+    }
     let provider_state = state.clone();
     let provider_id = id.clone();
     let completed = final_scan::FinalScanPersistence::json(state, id.clone(), generation)
@@ -1416,8 +1442,7 @@ pub(crate) async fn finalize_session_ending(
     completed.log_failures(&id);
 }
 
-/// Source-only explicit SQL runtime path; no production backend selection occurs.
-#[cfg_attr(not(test), allow(dead_code))]
+/// The final scan of a session in an activated SQL workspace.
 pub(crate) async fn finalize_session_ending_sql(
     state: Arc<AppState>,
     writes: Arc<crate::session_application::sql_writes::SessionWrites>,

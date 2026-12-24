@@ -1370,6 +1370,17 @@ pub(super) fn apply_organization_mutation_on_conn(
         ));
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let next_record = apply_organization_mutation_in(&tx, mutation)?;
+    bump_generation(&tx)?;
+    tx.commit()?;
+    Ok(next_record)
+}
+
+/// The caller owns the transaction and the history generation.
+pub(super) fn apply_organization_mutation_in(
+    tx: &rusqlite::Transaction<'_>,
+    mutation: OrganizationMutation,
+) -> Result<OrganizationRecord> {
     let metadata_json: Option<String> = tx
         .query_row(
             "SELECT metadata FROM sessions WHERE id=?1 AND created_at=?2 AND deleted=0",
@@ -1382,7 +1393,7 @@ pub(super) fn apply_organization_mutation_on_conn(
     };
     let recorded_lifecycle =
         parse_recorded_lifecycle(&metadata_json, &mutation.id, &mutation.created_at)?;
-    let existing = decode_organization_row_on_conn(&tx, &mutation.id, &mutation.created_at)?;
+    let existing = decode_organization_row_on_conn(tx, &mutation.id, &mutation.created_at)?;
     let current_revision = existing.as_ref().map_or(0, |r| r.revision);
     if current_revision != mutation.expected_revision {
         return Err(StoreError::Conflict);
@@ -1563,8 +1574,6 @@ pub(super) fn apply_organization_mutation_on_conn(
             i64::from(next_record.favorited),
         ],
     )?;
-    bump_generation(&tx)?;
-    tx.commit()?;
     Ok(next_record)
 }
 

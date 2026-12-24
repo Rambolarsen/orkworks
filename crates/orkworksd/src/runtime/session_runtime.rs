@@ -1387,6 +1387,12 @@ impl SessionRuntime {
         (self.last_rows, self.last_cols)
     }
 
+    /// Which store the session is saved in, without the workspace lock.
+    pub(crate) fn is_saved_in_sql(&self) -> bool {
+        self.output_recency_reader.as_ref().is_some_and(|reader| {
+            reader.storage() == crate::metadata::session_storage::SessionStorage::ActivatedSql
+        })
+    }
     pub(crate) fn bind_output_recency_store(
         &mut self,
         reader: Arc<crate::metadata::session_reader::SessionReader>,
@@ -2155,21 +2161,25 @@ pub(crate) async fn handle_runtime_exit(
 ) -> bool {
     close_runtime_generation(state, id, Some(generation));
     state.updates.sessions_changed();
-    let owns_generation = state
+    let saved_in_sql = state
         .sessions
         .lock()
         .unwrap()
         .get(id)
-        .is_some_and(|handle| handle.runtime.run_generation() == generation);
-    if !owns_generation {
-        return false;
-    }
+        .filter(|handle| handle.runtime.run_generation() == generation)
+        .map(|handle| handle.runtime.is_saved_in_sql());
+    let grace = match saved_in_sql {
+        // Lines accepted before the exit are saved first.
+        Some(true) => crate::session_application::EXIT_GRACE,
+        Some(false) => EXIT_STATUS_TRANSITION_GRACE,
+        None => return false,
+    };
 
     // A user-initiated kill may already have moved this same generation to
     // `ending`. The driver still owns cleanup and finalization in that case;
     // only a generation mismatch makes the callback stale.
     if tokio::time::timeout(
-        EXIT_STATUS_TRANSITION_GRACE,
+        grace,
         set_session_status_for_generation(state, id, generation, status),
     )
     .await

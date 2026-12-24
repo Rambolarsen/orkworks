@@ -22,6 +22,10 @@ use tokio::sync::{oneshot, watch};
 #[derive(Serialize)]
 enum Command {
     Create(serde_json::Value),
+    CreateWithWorktree(
+        serde_json::Value,
+        crate::session_archive::ManagedWorktreeRecord,
+    ),
     Internal {
         id: String,
         created: String,
@@ -239,7 +243,11 @@ impl Command {
                 db.read_owned_attention(&id, &created)?,
             )),
             Self::Create(value) => {
-                db.create_session(value)?;
+                db.create_session(value, None)?;
+                Ok(Reply::Unit)
+            }
+            Self::CreateWithWorktree(value, worktree) => {
+                db.create_session(value, Some(worktree))?;
                 Ok(Reply::Unit)
             }
             Self::Get(id) => Ok(Reply::Detail(db.get(&id)?)),
@@ -346,19 +354,19 @@ impl Command {
             }
             #[cfg(test)]
             Self::CreateAtDeadlineBoundary(value, ..) => {
-                db.create_session(value)?;
+                db.create_session(value, None)?;
                 Ok(Reply::Unit)
             }
             #[cfg(test)]
             Self::CreateAtCutoff(value, ..) => {
-                db.create_session(value)?;
+                db.create_session(value, None)?;
                 Ok(Reply::Unit)
             }
             #[cfg(test)]
             Self::CreatePaused(value, entered, release) => {
                 let _ = entered.send(());
                 release.recv().map_err(|_| StoreError::Cancelled)?;
-                db.create_session(value)?;
+                db.create_session(value, None)?;
                 Ok(Reply::Unit)
             }
         }
@@ -1188,6 +1196,20 @@ impl SessionStore {
             _ => Err(StoreError::Unavailable),
         }
     }
+    /// Saves both or neither, so an owned worktree is never without its session.
+    pub(crate) async fn create_with_worktree(
+        &self,
+        value: serde_json::Value,
+        worktree: crate::session_archive::ManagedWorktreeRecord,
+    ) -> Result<()> {
+        match self
+            .request(Command::CreateWithWorktree(value, worktree))
+            .await?
+        {
+            Reply::Unit => Ok(()),
+            _ => Err(StoreError::Unavailable),
+        }
+    }
     pub(crate) async fn get(&self, id: String) -> Result<Option<serde_json::Value>> {
         match self.request(Command::Get(id)).await? {
             Reply::Detail(value) => Ok(value),
@@ -1718,6 +1740,7 @@ fn execute_command(_shared: &Shared, command: Command, db: &mut Database) -> Res
         let gate = {
             let mut gate = _shared.after_claim.lock().unwrap();
             if matches!(&command, Command::Internal { id, .. } | Command::Organization { id, .. } | Command::BeginDelete(super::ManualDeleteRequest { id, .. }) if gate.as_ref().is_some_and(|(expected, ..)| expected == id))
+                || matches!(&command, Command::EffectiveOrganization { id, .. } if gate.as_ref().is_some_and(|(expected, ..)| *expected == format!("effective {id}")))
             {
                 gate.take()
             } else {
@@ -1917,6 +1940,9 @@ pub(crate) mod testing {
     }
     pub(crate) fn hold_next_organization(store: &SessionStore, id: &str) -> ClaimPause {
         hold_next_internal(store, id)
+    }
+    pub(crate) fn hold_next_effective_organization(store: &SessionStore, id: &str) -> ClaimPause {
+        hold_next_internal(store, &format!("effective {id}"))
     }
     pub(crate) fn hold_next_internal(store: &SessionStore, id: &str) -> ClaimPause {
         let (entered_tx, entered_rx) = oneshot::channel();

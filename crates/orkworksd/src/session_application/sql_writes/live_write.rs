@@ -70,7 +70,8 @@ pub(crate) struct View<'a> {
 type Recheck<T> = Box<dyn FnOnce(&mut View<'_>) -> Result<(), T> + Send>;
 type Publish<T> =
     Box<dyn FnOnce(&mut View<'_>, Option<&metadata::SessionMetadata>, &Disposition) -> T + Send>;
-type Afterwards = Box<dyn FnOnce(&Arc<AppState>, &metadata::MetadataStore, &Saved<'_>) + Send>;
+pub(crate) type Afterwards =
+    Box<dyn FnOnce(&Arc<AppState>, &metadata::MetadataStore, &Saved<'_>) + Send>;
 
 type Resolve<T> = Box<dyn FnOnce(&RevisionedSession) -> Result<InternalMutation, T> + Send>;
 
@@ -190,6 +191,15 @@ impl<T> Ticket<T> {
     pub(crate) fn detach(self) {
         self.detached.store(true, Ordering::Release);
     }
+    /// For a write that turned out not to be needed.
+    pub(crate) fn settled(value: T) -> Self {
+        let (result, received) = oneshot::channel();
+        let _ = result.send(Ok(value));
+        Self {
+            result: received,
+            detached: Arc::new(AtomicBool::new(false)),
+        }
+    }
     pub(crate) async fn finish(self) -> Result<T, WriteFailure> {
         self.result
             .await
@@ -203,7 +213,7 @@ impl<T> Ticket<T> {
     }
 }
 
-type LaneGuard = tokio::sync::OwnedMutexGuard<()>;
+pub(crate) type LaneGuard = tokio::sync::OwnedMutexGuard<()>;
 enum Place {
     Owned(LaneGuard),
     Queued(std::pin::Pin<Box<dyn Future<Output = LaneGuard> + Send>>),
@@ -238,6 +248,48 @@ impl SessionWrites {
     pub(crate) fn for_workspace(state: &Arc<AppState>, ws: &WorkspaceState) -> Option<Arc<Self>> {
         let store = ws.metadata.sql_store()?.clone();
         Self::from_workspace(state.clone(), ws, store).ok()
+    }
+
+    /// The session's lane, once every write accepted before this call is done.
+    pub(crate) async fn turn(&self, id: &str) -> Result<LaneGuard, StoreError> {
+        Ok(match take_place(self.store.session_lane(id)?) {
+            Place::Owned(lane) => lane,
+            Place::Queued(queued) => queued.await,
+        })
+    }
+
+    /// The lane, if no other write holds it.
+    pub(crate) fn try_turn(&self, id: &str) -> Option<LaneGuard> {
+        self.store.session_lane(id).ok()?.try_lock_owned().ok()
+    }
+
+    /// Saves one change for a caller that owns the session's lane. The resources
+    /// stay held until the completion is dropped.
+    pub(crate) async fn save_in_turn(
+        &self,
+        record: &RevisionedSession,
+        intent: InternalMutation,
+        resources: RuntimeWriteResources,
+    ) -> Result<InternalCompletion, StoreError> {
+        let prepared = self.store.prepare_internal_owned(
+            record.metadata.id.clone(),
+            record.metadata.created_at.clone(),
+            Some(record.revision.clone()),
+            None,
+            intent,
+        )?;
+        let (ticket, ready) = prepared.enqueue(resources)?;
+        let mut finished = Box::pin(ticket.finish());
+        tokio::select! {
+            biased;
+            completion = &mut finished => return completion,
+            request = ready => {
+                if let Ok(grant) = request.map_err(|_| StoreError::Expired).and_then(|r| r.grant()) {
+                    let _ = grant.execute();
+                }
+            }
+        }
+        finished.await
     }
 
     /// Only while the caller owns the session's lane.
@@ -399,7 +451,7 @@ impl SessionWrites {
     }
 
     /// The saved record, normalized as every rule sees it.
-    async fn read_record(&self, id: &str) -> Result<RevisionedSession, StoreError> {
+    pub(crate) async fn read_record(&self, id: &str) -> Result<RevisionedSession, StoreError> {
         let document = self.store.get(id.to_owned()).await?;
         let mut record: RevisionedSession =
             serde_json::from_value(document.ok_or(StoreError::Missing)?)?;
@@ -417,6 +469,63 @@ impl SessionWrites {
         tokio::runtime::Handle::try_current()
             .map_err(|_| StoreError::Unavailable)?
             .block_on(self.read_record(id))
+    }
+
+    pub(crate) async fn create_record(
+        &self,
+        record: &metadata::SessionMetadata,
+        worktree: Option<crate::session_archive::ManagedWorktreeRecord>,
+    ) -> Result<(), StoreError> {
+        let record = serde_json::to_value(record)?;
+        match worktree {
+            Some(worktree) => self.store.create_with_worktree(record, worktree).await,
+            None => self.store.create(record).await,
+        }
+    }
+
+    pub(crate) async fn organization(
+        &self,
+        id: &str,
+        created: &str,
+    ) -> Result<crate::session_store::EffectiveOrganizationView, StoreError> {
+        let lookup = self
+            .store
+            .effective_organization(id.to_owned(), created.to_owned(), false);
+        match lookup.await? {
+            crate::session_store::EffectiveOrganizationLookup::Known(view) => Ok(view),
+            crate::session_store::EffectiveOrganizationLookup::SessionMissing => {
+                Err(StoreError::Missing)
+            }
+        }
+    }
+
+    /// Records what became of an owned worktree.
+    pub(crate) async fn record_worktree_cleanup(
+        &self,
+        id: &str,
+        created: &str,
+        cleanup_status: crate::session_archive::ManagedWorktreeCleanupStatus,
+        cleanup_note: Option<String>,
+    ) -> Result<(), StoreError> {
+        let expected_revision = self.organization(id, created).await?.revision;
+        let change = crate::session_store::OrganizationMutation {
+            id: id.to_owned(),
+            created_at: created.to_owned(),
+            expected_revision,
+            now: iso_now(),
+            intent:
+                crate::session_store::OrganizationMutationIntent::UpdateManagedWorktreeCleanup {
+                    cleanup_status,
+                    cleanup_note,
+                },
+        };
+        self.store.apply_organization_mutation(change).await?;
+        Ok(())
+    }
+
+    /// Whether this is still the open workspace's store.
+    pub(crate) fn owns(&self, ws: &WorkspaceState) -> bool {
+        self.owns_workspace(ws)
     }
 
     /// The managed worktree OrkWorks created for a session. Only for a blocking
@@ -516,7 +625,9 @@ impl SessionWrites {
         }
         let mut sessions = self.state.sessions.lock().unwrap();
         let handle = sessions.get_mut(id).ok_or(WriteFailure::Superseded)?;
-        if *runtime != handle.runtime.identity() || handle.info.lifecycle != "alive" {
+        // A line can be accepted while the tool still starts.
+        let running = matches!(handle.info.lifecycle.as_str(), "alive" | "creating");
+        if *runtime != handle.runtime.identity() || !running {
             return Err(WriteFailure::Superseded);
         }
         let result = apply(
