@@ -68,6 +68,28 @@ pub(in crate::workflow_observations) fn persist_batch(
         Err(StoreError::Unsupported.into())
     }
 }
+pub(in crate::workflow_observations) fn persist_reported(
+    directory: &File,
+    admission: &crate::session_application::sql_writes::ObservationWriteAdmission,
+    request: ScanRequest,
+    evidence: Vec<(ObservationOrigin, String, ObservationCandidate)>,
+) -> WriteResult<Vec<WriteResult<RecordOutcome>>> {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        let intents = evidence
+            .into_iter()
+            .enumerate()
+            .map(|(index, (origin, key, candidate))| (index, origin, key, candidate))
+            .collect();
+        let results = persist_intents(directory, request, admission.source(), intents, Utc::now)?;
+        Ok(results.into_iter().map(|(_, result)| result).collect())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (directory, admission, request, evidence);
+        Err(StoreError::Unsupported.into())
+    }
+}
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn persist_files(
     directory: &File,
@@ -285,6 +307,11 @@ fn persist_intents(
                         Ok(true) if found.is_some() => *retry = Err(StoreError::Corrupt.into()),
                         Ok(true) => *found = Some(indices.len()),
                         Ok(false) => (),
+                        // The key was used for other evidence, or by an owner that
+                        // cannot be proved to be this one.
+                        Err(StoreError::Conflict) => {
+                            *retry = Err(RecordError::IdempotencyConflict.into())
+                        }
                         Err(e) => *retry = Err(e.into()),
                     }
                 }
@@ -704,6 +731,10 @@ pub(crate) fn test_after_counter(callback: impl FnOnce() + 'static) {
 }
 #[cfg(test)]
 thread_local! {static AFTER_SCAN:std::cell::RefCell<Option<Box<dyn FnOnce()>>>=std::cell::RefCell::new(None);}
+#[cfg(test)]
+pub(crate) fn test_after_scan(callback: impl FnOnce() + 'static) {
+    AFTER_SCAN.with(|slot| *slot.borrow_mut() = Some(Box::new(callback)));
+}
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod tests;
 

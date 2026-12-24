@@ -281,3 +281,31 @@ async fn captured_sql_evidence_ignores_hidden_payload_without_consuming_sequence
     );
     store.close().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn captured_batch_waits_for_another_operation_on_the_files() {
+    let _guard = diagnostic_test_guard();
+    let (_dir, state, store, writes, _, _, _, _) = fixture().await;
+    let captured = ending(&state, &writes)
+        .await
+        .capture_sql_observation_origin()
+        .await
+        .unwrap();
+    let held = {
+        let ws = state.workspace.lock().unwrap();
+        let ws = ws.as_ref().unwrap();
+        let lease = ws.lease.as_ref().unwrap();
+        ws.workflow_observations.sql_candidate(lease).unwrap()
+    };
+    let release = async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        drop(held);
+    };
+    let batch = captured.persist_workflow_observations(7, vec![candidate()], output());
+    let (saved, ()) = tokio::join!(batch, release);
+    assert!(matches!(
+        &saved.unwrap().candidates[0],
+        SqlCandidateResult::Recorded(Ok(RecordOutcome::Accepted(_)))
+    ));
+    store.close().await.unwrap();
+}

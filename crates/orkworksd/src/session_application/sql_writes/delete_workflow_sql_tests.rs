@@ -670,3 +670,28 @@ async fn mismatched_tombstone_payload_id_refuses_before_file_or_revocation_effec
     assert_eq!(bits, 32);
     store.close().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn workflow_cleanup_waits_for_another_operation_on_the_files() {
+    let _serial = crate::runtime::peon_runtime::diagnostic_test_guard();
+    let (_dir, state, store, writes) = deleted().await;
+    let files = workflow(&state);
+    seed(&files);
+    let lease = {
+        let ws = state.workspace.lock().unwrap();
+        ws.as_ref().unwrap().lease.clone().unwrap()
+    };
+    let captured = writes
+        .capture_deletion(ID.into(), CREATED.into())
+        .await
+        .unwrap();
+    let held = files.sql_candidate(&lease).unwrap();
+    let release = async {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        drop(held);
+    };
+    let (receipt, ()) = tokio::join!(captured.remove_workflow_evidence(), release);
+    assert!(receipt.unwrap().files.is_ok());
+    assert_eq!(progress(&store).await, 34);
+    store.close().await.unwrap();
+}

@@ -77,6 +77,27 @@ impl SqlWriter {
             candidates,
         )
     }
+    /// Evidence whose producer chose its own keys. As with a batch, one admission
+    /// gives one write.
+    pub(crate) fn persist_reported(
+        &mut self,
+        request: sql_origin::ScanRequest,
+        evidence: Vec<(ObservationOrigin, String, ObservationCandidate)>,
+    ) -> std::result::Result<
+        Vec<std::result::Result<RecordOutcome, sql_origin::WriteError>>,
+        sql_origin::WriteError,
+    > {
+        if self.used {
+            return Err(crate::session_store::StoreError::Conflict.into());
+        }
+        self.used = true;
+        sql_origin::persist_reported(
+            &self.candidate.directory,
+            &self.admission,
+            request.limit_deadline(self.deadline),
+            evidence,
+        )
+    }
 }
 /// Admitted original Workflow deletion; no read/write or second-removal upgrade.
 pub(crate) struct SqlCleanup {
@@ -438,6 +459,17 @@ impl SqlCandidate {
             source.database_epoch(),
             source.workspace_sha256(),
         )
+    }
+    /// One session's accepted observations. No other session's evidence is read.
+    pub(crate) fn read_session(
+        &self,
+        request: sql_origin::ScanRequest,
+        source: &crate::session_store::ObservationSource,
+    ) -> SqlResult<Vec<WorkflowObservation>> {
+        if !self.admitted {
+            return Err(crate::session_store::StoreError::Conflict);
+        }
+        request.read_session_at(&self.directory, source)
     }
 }
 mod registry;
