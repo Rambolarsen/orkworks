@@ -91,7 +91,10 @@ impl SavedSession {
         };
         let record = writes.read_record(id).await.map_err(failed)?;
         let created = &record.metadata.created_at;
-        let organization = writes.organization(id, created).await.map_err(failed)?;
+        let organization = writes
+            .organization(id, created, false)
+            .await
+            .map_err(failed)?;
         Ok(Self {
             archived: organization.effective_state
                 == crate::session_archive::SessionState::Archived,

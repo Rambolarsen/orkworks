@@ -871,6 +871,7 @@ fn recovery_admission_refuses_a_historical_metadata_fifo_without_blocking_input(
             &worker_state,
             "runtime-review",
             workspace.as_ref().unwrap(),
+            None,
         )
         .is_none();
         done_tx.send(refused).unwrap();

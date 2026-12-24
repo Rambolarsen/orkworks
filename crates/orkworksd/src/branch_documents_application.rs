@@ -1,4 +1,5 @@
 //! Application-owned branch document reads, pin reset and approved handoff.
+use super::saved_record::{record_in, Lent, SavedRecord};
 use super::SessionApplication;
 use crate::{
     branch_documents::{self, Document, DocumentKind},
@@ -18,7 +19,18 @@ pub(crate) struct Subject {
     head: Option<git2::Oid>,
     bound: bool,
 }
-pub(crate) fn subject(state: &AppState, id: &str) -> Result<Subject, String> {
+/// Reads the store in a SQL workspace, so only for a blocking thread that holds no
+/// application guard.
+pub(crate) fn subject(state: &Arc<AppState>, id: &str) -> Result<Subject, String> {
+    let saved = SavedRecord::read(state, id)?;
+    subject_with(state, id, saved.as_ref())
+}
+/// As `subject`, with the record already read from the store.
+fn subject_with(
+    state: &AppState,
+    id: &str,
+    saved: Option<&SavedRecord>,
+) -> Result<Subject, String> {
     let (store, meta) = {
         let ws = state
             .workspace
@@ -27,10 +39,10 @@ pub(crate) fn subject(state: &AppState, id: &str) -> Result<Subject, String> {
         let ws = ws.as_ref().ok_or("Workspace unavailable.")?;
         (
             ws.metadata.branch_documents.clone(),
-            ws.metadata.read_session(id).ok_or("Session unavailable.")?,
+            record_in(ws, saved, id).ok_or("Session unavailable.")?,
         )
     };
-    let (root, _) = crate::session_location::subject(state, id)?;
+    let (root, _) = crate::session_location::subject_with(state, id, saved)?;
     if meta.worktree_binding.is_none() {
         crate::session_location::WorktreeBinding::resolve(
             &meta.cwd,
@@ -52,8 +64,11 @@ pub(crate) fn subject(state: &AppState, id: &str) -> Result<Subject, String> {
         bound: meta.worktree_binding.is_some(),
     })
 }
-fn current(state: &AppState, id: &str, old: &Subject) -> bool {
-    subject(state, id).is_ok_and(|now| {
+fn current(state: &Arc<AppState>, id: &str, old: &Subject) -> bool {
+    SavedRecord::read(state, id).is_ok_and(|saved| current_with(state, id, saved.as_ref(), old))
+}
+fn current_with(state: &AppState, id: &str, saved: Option<&SavedRecord>, old: &Subject) -> bool {
+    subject_with(state, id, saved).is_ok_and(|now| {
         now.root == old.root
             && now.branch == old.branch
             && now.head == old.head
@@ -64,23 +79,26 @@ fn current(state: &AppState, id: &str, old: &Subject) -> bool {
 fn current_metadata(
     state: &AppState,
     organization: &crate::session_archive::OrganizationStore,
+    saved: Option<&SavedRecord>,
     meta: &crate::metadata::SessionMetadata,
     old: &Subject,
 ) -> bool {
     if meta.cwd != old.launch.to_string_lossy() || meta.worktree_binding.is_some() != old.bound {
         return false;
     }
-    crate::session_location::subject_from_metadata(state, organization, meta).is_ok_and(|root| {
-        root == old.root
-            && branch_documents::identity(&root).ok() == old.branch
-            && git2::Repository::open(&root)
-                .ok()
-                .and_then(|repo| repo.head().ok().and_then(|h| h.target()))
-                == old.head
-    })
+    crate::session_location::subject_from_metadata(state, organization, saved, meta).is_ok_and(
+        |root| {
+            root == old.root
+                && branch_documents::identity(&root).ok() == old.branch
+                && git2::Repository::open(&root)
+                    .ok()
+                    .and_then(|repo| repo.head().ok().and_then(|h| h.target()))
+                    == old.head
+        },
+    )
 }
 pub(crate) fn selected(
-    state: &AppState,
+    state: &Arc<AppState>,
     id: &str,
     kind: Option<DocumentKind>,
     selection_id: Option<&str>,
@@ -207,12 +225,14 @@ impl SessionApplication {
         recovery_id: &str,
     ) -> Result<(), String> {
         use crate::session_projection::LocationInputs;
+        let saved = SavedRecord::read(&self.state, id)?.map(|saved| saved.info());
         let inputs = {
             let _fence = self
                 .state
                 .lock_projection_fence_result(crate::input_fence_metrics::FenceHolder::Other)
                 .map_err(|_| "Workspace unavailable.")?;
-            LocationInputs::capture(&self.state, id).ok_or("Session unavailable.")?
+            LocationInputs::capture_with_remembered(&self.state, id, saved.as_ref())
+                .ok_or("Session unavailable.")?
         };
         let context = subject(&self.state, id)?;
         let branch = context
@@ -243,6 +263,8 @@ impl SessionApplication {
                 "Saved choices or session location changed; refresh before resetting.".into(),
             );
         }
+        let held = SavedRecord::hold_blocking(&self.state, id)?;
+        let saved = held.as_ref().map(SavedRecord::info);
         context.store.reset_invalid(&context.root, &snapshot, || {
             // Reinspect Git/process location outside the input fence, then
             // compare raw location inputs and exact owner without waiting.
@@ -266,7 +288,8 @@ impl SessionApplication {
                     .lease
                     .as_ref()
                     .is_some_and(|current| Arc::ptr_eq(current, &lease))
-                || LocationInputs::try_capture_owned(&self.state, id, owner).as_ref()
+                || LocationInputs::try_capture_owned(&self.state, id, owner, saved.as_ref())
+                    .as_ref()
                     != Some(&inputs)
             {
                 return Err(
@@ -309,6 +332,8 @@ impl SessionApplication {
         if let Some(hook) = context.store.before_content_return.lock().unwrap().take() {
             hook();
         }
+        let saved = SavedRecord::read(&self.state, id)?;
+        let saved = saved.as_ref();
         let workspace = self
             .state
             .workspace
@@ -318,15 +343,16 @@ impl SessionApplication {
         if !Arc::ptr_eq(&context.store, &ws.metadata.branch_documents) {
             return Err("Session workspace changed; refresh.".into());
         }
-        let meta = ws.metadata.read_session(id).ok_or("Session unavailable.")?;
-        if !current_metadata(&self.state, &ws.metadata.organization, &meta, &context) {
+        let meta = record_in(ws, saved, id).ok_or("Session unavailable.")?;
+        let organization = &ws.metadata.organization;
+        if !current_metadata(&self.state, organization, saved, &meta, &context) {
             return Err("Session workspace changed; refresh.".into());
         }
         if let Some(branch) = &document_branch {
             context
                 .store
                 .with_current_document(branch, &doc, &mut || {
-                    current_metadata(&self.state, &ws.metadata.organization, &meta, &context)
+                    current_metadata(&self.state, organization, saved, &meta, &context)
                         .then_some(())
                         .ok_or(())
                 })
@@ -344,11 +370,13 @@ impl SessionApplication {
     ) -> Result<(), String> {
         let context = subject(&self.state, id)?;
         let key = branch_documents::identity(&context.root)?;
+        let held = SavedRecord::hold_blocking(&self.state, id)?;
+        let saved = held.as_ref();
         let _fence = self
             .state
             .lock_projection_fence_result(crate::input_fence_metrics::FenceHolder::Other)
             .map_err(|_| "Workspace unavailable.")?;
-        if !current(&self.state, id, &context) {
+        if !current_with(&self.state, id, saved, &context) {
             return Err("Session workspace changed; refresh.".into());
         }
         let workspace = self
@@ -360,8 +388,9 @@ impl SessionApplication {
             .as_ref()
             .filter(|ws| Arc::ptr_eq(&context.store, &ws.metadata.branch_documents))
             .ok_or("Session workspace changed; refresh.")?;
-        let meta = ws.metadata.read_session(id).ok_or("Session unavailable.")?;
-        if !current_metadata(&self.state, &ws.metadata.organization, &meta, &context) {
+        let meta = record_in(ws, saved, id).ok_or("Session unavailable.")?;
+        let organization = &ws.metadata.organization;
+        if !current_metadata(&self.state, organization, saved, &meta, &context) {
             return Err("Session workspace changed; refresh.".into());
         }
         context.store.use_latest(&key, kind, selection_id)
@@ -377,7 +406,14 @@ impl SessionApplication {
             let handle = sessions.get(id).ok_or("Session runtime unavailable.")?;
             (handle.runtime.identity(), handle.runtime.control_tx.clone())
         };
-        if kind.is_none() && self.read_plan_content(id).is_ok() {
+        let (reader, target) = (self.state.clone(), id.to_owned());
+        let has_plan = kind.is_none()
+            && tokio::task::spawn_blocking(move || {
+                SessionApplication::new(reader).read_plan_content(&target)
+            })
+            .await
+            .is_ok_and(|content| content.is_ok());
+        if has_plan {
             return self
                 .request_plan_review_to_runtime(id, &identity, &control_tx)
                 .await
@@ -391,15 +427,17 @@ impl SessionApplication {
         })
         .await
         .map_err(|_| "Document inspection failed.")??;
+        let held = SavedRecord::hold(&self.state, id).await?;
         let live = {
             let ws = self.state.workspace.lock().unwrap();
             ws.as_ref()
-                .and_then(|ws| ws.metadata.read_session(id))
+                .and_then(|ws| record_in(ws, held.as_ref(), id))
                 .is_some_and(|meta| meta.lifecycle == "alive")
         };
-        if !live || !current(&self.state, id, &context) {
+        if !live || !current_with(&self.state, id, held.as_ref(), &context) {
             return Err("Session workspace changed; refresh.".into());
         }
+        let held = Lent::new(held);
         let root = PathBuf::from(
             doc.reference
                 .worktree_root
@@ -426,7 +464,9 @@ impl SessionApplication {
             &control_tx,
             prompt,
             move |send| {
-                if !current(&checked_state, &target, &context) {
+                let held = held.take()?;
+                let saved = held.as_ref();
+                if !current_with(&checked_state, &target, saved, &context) {
                     return Err(());
                 }
                 let workspace = checked_state.workspace.lock().map_err(|_| ())?;
@@ -434,9 +474,10 @@ impl SessionApplication {
                 if !Arc::ptr_eq(&context.store, &ws.metadata.branch_documents) {
                     return Err(());
                 }
-                let meta = ws.metadata.read_session(&target).ok_or(())?;
+                let meta = record_in(ws, saved, &target).ok_or(())?;
+                let organization = &ws.metadata.organization;
                 if meta.lifecycle != "alive"
-                    || !current_metadata(&checked_state, &ws.metadata.organization, &meta, &context)
+                    || !current_metadata(&checked_state, organization, saved, &meta, &context)
                 {
                     return Err(());
                 }
@@ -447,12 +488,7 @@ impl SessionApplication {
                 }
                 if let Some(branch) = &document_branch {
                     context.store.with_current_document(branch, &doc, &mut || {
-                        if !current_metadata(
-                            &checked_state,
-                            &ws.metadata.organization,
-                            &meta,
-                            &context,
-                        ) {
+                        if !current_metadata(&checked_state, organization, saved, &meta, &context) {
                             return Err(());
                         }
                         send()

@@ -1,3 +1,4 @@
+use crate::session_application::saved_record::{ReadFailure, SavedRecord};
 #[cfg(test)]
 use crate::session_application::try_install_claimed_resume_handle;
 #[cfg(test)]
@@ -436,6 +437,8 @@ struct LiveImageTarget {
     reservation: Option<crate::session_archive::Reservation>,
 }
 
+const IMAGES_NEED_A_RUNNING_SESSION: &str = "Images can only be attached to a running session.";
+
 fn check_live_image_target(
     state: &Arc<AppState>,
     id: &str,
@@ -476,20 +479,34 @@ fn check_live_image_target(
                 reservation,
             })
         }
-        Some(_) => Err((
-            StatusCode::CONFLICT,
-            "Images can only be attached to a running session.",
-        )),
+        Some(_) => Err((StatusCode::CONFLICT, IMAGES_NEED_A_RUNNING_SESSION)),
         None => {
             if ws.metadata.read_session(id).is_some() {
-                Err((
-                    StatusCode::CONFLICT,
-                    "Images can only be attached to a running session.",
-                ))
+                Err((StatusCode::CONFLICT, IMAGES_NEED_A_RUNNING_SESSION))
             } else {
                 Err((StatusCode::NOT_FOUND, "Session not found."))
             }
         }
+    }
+}
+
+/// As `check_live_image_target`, and asks the store about a session it does not know.
+async fn live_image_target(
+    state: &Arc<AppState>,
+    id: &str,
+    expected_workspace_path: &str,
+    reserve_session: bool,
+) -> Result<LiveImageTarget, (StatusCode, &'static str)> {
+    let target = check_live_image_target(state, id, expected_workspace_path, reserve_session);
+    if !matches!(target, Err((StatusCode::NOT_FOUND, _))) {
+        return target;
+    }
+    match SavedRecord::find(state, id).await {
+        Ok(Some(_)) => Err((StatusCode::CONFLICT, IMAGES_NEED_A_RUNNING_SESSION)),
+        Err(failure @ ReadFailure::Unavailable) => {
+            Err((StatusCode::SERVICE_UNAVAILABLE, failure.message()))
+        }
+        Ok(None) | Err(ReadFailure::Missing) => target,
     }
 }
 
@@ -517,7 +534,7 @@ pub(crate) async fn attach_session_images(
             .into_response();
     }
     if let Err((status, message)) =
-        check_live_image_target(&state, &id, &req.expected_workspace_path, false)
+        live_image_target(&state, &id, &req.expected_workspace_path, false).await
     {
         return (status, Json(serde_json::json!({ "error": message }))).into_response();
     }
@@ -547,7 +564,7 @@ pub(crate) async fn attach_session_images(
         metadata_root,
         lease,
         reservation,
-    } = match check_live_image_target(&state, &id, &req.expected_workspace_path, true) {
+    } = match live_image_target(&state, &id, &req.expected_workspace_path, true).await {
         Ok(target) => target,
         Err((status, message)) => {
             return (status, Json(serde_json::json!({ "error": message }))).into_response();

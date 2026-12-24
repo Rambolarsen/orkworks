@@ -21,7 +21,7 @@ pub(crate) struct Fixture {
     pub(crate) store: Arc<SessionStore>,
     pub(crate) application: SessionApplication,
     pub(crate) id: &'static str,
-    commands: tokio::sync::mpsc::Receiver<RuntimeCommand>,
+    pub(crate) commands: tokio::sync::mpsc::Receiver<RuntimeCommand>,
 }
 
 pub(crate) fn live_handle(

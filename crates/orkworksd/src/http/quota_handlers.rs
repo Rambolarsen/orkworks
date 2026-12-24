@@ -2,6 +2,7 @@ use crate::harness::definition::LaunchCapability;
 use crate::harness::store::{HarnessDocumentRevision, HarnessSnapshot};
 use crate::metadata::WorkspaceMemory;
 use crate::runtime::quota::{parse_claude_rate_limits, QuotaWindow};
+use crate::session_application::saved_record::{record_in, ReadFailure, SavedRecord};
 use crate::workspace_runtime::WorkspaceIdentity;
 use crate::AppState;
 use axum::{
@@ -92,7 +93,12 @@ pub(crate) async fn report_claude_rate_limits(
     Path(id): Path<String>,
     Json(payload): Json<Value>,
 ) -> StatusCode {
-    report_claude_rate_limits_with(&state, &CLAUDE_QUOTA, &id, &payload)
+    let saved = match SavedRecord::find(&state, &id).await {
+        Ok(saved) => saved,
+        Err(ReadFailure::Missing) => return StatusCode::NOT_FOUND,
+        Err(ReadFailure::Unavailable) => return StatusCode::SERVICE_UNAVAILABLE,
+    };
+    report_claude_rate_limits_with(&state, &CLAUDE_QUOTA, &id, &payload, saved.as_ref())
 }
 
 fn report_claude_rate_limits_with(
@@ -100,6 +106,7 @@ fn report_claude_rate_limits_with(
     slot: &Mutex<Option<ClaudeQuotaSnapshot>>,
     session_id: &str,
     payload: &Value,
+    saved: Option<&SavedRecord>,
 ) -> StatusCode {
     let adopted_identity = {
         let Ok(guard) = state.workspace.lock() else {
@@ -111,7 +118,7 @@ fn report_claude_rate_limits_with(
         let Some(identity) = workspace.adopted_identity.clone() else {
             return StatusCode::CONFLICT;
         };
-        let Some(session) = workspace.metadata.read_session(session_id) else {
+        let Some(session) = record_in(workspace, saved, session_id) else {
             return StatusCode::NOT_FOUND;
         };
         if session.harness != "claude-code" {
@@ -551,11 +558,17 @@ mod route_tests {
                 "fiveHour": { "usedPercentage": 12.5, "resetsAt": 1_800_000_000 },
                 "sevenDay": { "usedPercentage": 24.0 }
             }),
+            None,
         );
         assert_eq!(status, StatusCode::NO_CONTENT);
 
-        let bad_status =
-            report_claude_rate_limits_with(&state, &claude_slot, "missing-session", &json!({}));
+        let bad_status = report_claude_rate_limits_with(
+            &state,
+            &claude_slot,
+            "missing-session",
+            &json!({}),
+            None,
+        );
         assert_eq!(bad_status, StatusCode::NOT_FOUND);
 
         let lock = Arc::new(tokio::sync::Mutex::new(()));
@@ -647,20 +660,23 @@ mod route_tests {
             .write_session(&session);
 
         let claude_slot = Arc::new(Mutex::new(None));
-        let router = Router::new()
-            .route(
-                "/sessions/:id/rate-limits",
-                post(
-                    move |State(st): State<Arc<AppState>>,
-                          Path(id): Path<String>,
-                          Json(payload): Json<Value>| {
-                        let slot = claude_slot.clone();
-                        async move { report_claude_rate_limits_with(&st, &slot, &id, &payload) }
-                    },
-                ),
-            )
-            .layer(DefaultBodyLimit::max(MAX_RATE_LIMITS_BODY_BYTES))
-            .with_state(state);
+        let router =
+            Router::new()
+                .route(
+                    "/sessions/:id/rate-limits",
+                    post(
+                        move |State(st): State<Arc<AppState>>,
+                              Path(id): Path<String>,
+                              Json(payload): Json<Value>| {
+                            let slot = claude_slot.clone();
+                            async move {
+                                report_claude_rate_limits_with(&st, &slot, &id, &payload, None)
+                            }
+                        },
+                    ),
+                )
+                .layer(DefaultBodyLimit::max(MAX_RATE_LIMITS_BODY_BYTES))
+                .with_state(state);
 
         let oversized = format!(
             r#"{{"fiveHour":{{"usedPercentage":10}},"padding":"{}"}}"#,
@@ -715,6 +731,7 @@ mod route_tests {
                 &claude_slot,
                 "codex-session",
                 &json!({"fiveHour": {"usedPercentage": 25.0}}),
+                None,
             ),
             StatusCode::BAD_REQUEST
         );
@@ -724,11 +741,18 @@ mod route_tests {
                 &claude_slot,
                 "claude-session",
                 &json!({"fiveHour": {"usedPercentage": 101.0}}),
+                None,
             ),
             StatusCode::BAD_REQUEST
         );
         assert_eq!(
-            report_claude_rate_limits_with(&state, &claude_slot, "claude-session", &json!({})),
+            report_claude_rate_limits_with(
+                &state,
+                &claude_slot,
+                "claude-session",
+                &json!({}),
+                None
+            ),
             StatusCode::BAD_REQUEST
         );
         assert!(claude_slot.lock().unwrap().is_none());

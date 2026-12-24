@@ -1,11 +1,12 @@
 use crate::runtime::terminal_runtime::handle_session_terminal;
-use crate::session_application::SessionApplication;
+use crate::session_application::{saved_record::ReadFailure, SessionApplication};
 use crate::{metadata, AppState};
 use axum::{
     extract::{
         ws::{Message, WebSocketUpgrade},
         Path, Query, State,
     },
+    http::StatusCode,
     response::IntoResponse,
     Json,
 };
@@ -84,24 +85,29 @@ pub(crate) async fn get_summary_log(
     Path(id): Path<String>,
 ) -> impl IntoResponse {
     let entries = tokio::task::spawn_blocking(move || {
-        SessionApplication::new(state)
-            .get_summary_log(&id)
-            .into_iter()
-            .map(|entry| SummaryLogEntry {
-                timestamp: entry.timestamp,
-                summary: entry.summary,
-                source: entry.source,
-                confidence: entry.confidence,
-                recommendation_id: entry.recommendation_id,
-            })
-            .collect()
+        let entries = SessionApplication::new(state).get_summary_log(&id)?;
+        Ok::<_, ReadFailure>(
+            entries
+                .into_iter()
+                .map(|entry| SummaryLogEntry {
+                    timestamp: entry.timestamp,
+                    summary: entry.summary,
+                    source: entry.source,
+                    confidence: entry.confidence,
+                    recommendation_id: entry.recommendation_id,
+                })
+                .collect(),
+        )
     })
     .await
     .unwrap_or_else(|error| {
         tracing::error!(%error, "summary-log metadata task failed");
-        Vec::new()
+        Ok(Vec::new())
     });
-    Json(SummaryLogResponse { entries })
+    match entries {
+        Ok(entries) => Json(SummaryLogResponse { entries }).into_response(),
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
 }
 
 pub(crate) async fn get_session_workflow_observations(

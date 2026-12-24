@@ -170,7 +170,7 @@ pub(crate) async fn start(
         .ok_or(SessionError::Conflict)?;
     check_note(&request, lineage)?;
     let admitted = admit_with_transfer(state.clone(), request, git::detect, Some(transfer)).await?;
-    Ok(start_admitted(state, admitted))
+    Ok(start_admitted(state, admitted).await)
 }
 
 #[cfg(all(test, unix))]

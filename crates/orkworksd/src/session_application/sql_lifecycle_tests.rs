@@ -137,14 +137,20 @@ async fn a_session_and_its_worktree_are_saved_together() {
         writes.with_workspace(begin).unwrap().unwrap()
     };
     pending(&record).save(Some(worktree.clone())).await.unwrap();
-    let saved = writes.organization(&record.id, CREATED).await.unwrap();
+    let saved = writes
+        .organization(&record.id, CREATED, false)
+        .await
+        .unwrap();
     assert_eq!(saved.managed_worktree_custody.as_ref(), Some(&worktree));
 
     let removed = crate::session_archive::ManagedWorktreeCleanupStatus::Removed;
     let note = Some("start failed".to_owned());
     let recorded = writes.record_worktree_cleanup(&record.id, CREATED, removed.clone(), note);
     recorded.await.unwrap();
-    let saved = writes.organization(&record.id, CREATED).await.unwrap();
+    let saved = writes
+        .organization(&record.id, CREATED, false)
+        .await
+        .unwrap();
     let saved = saved.managed_worktree_custody.unwrap();
     assert_eq!(saved.cleanup_status, removed);
 

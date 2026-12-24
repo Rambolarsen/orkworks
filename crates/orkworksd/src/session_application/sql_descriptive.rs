@@ -527,4 +527,4 @@ pub(super) fn validate_agent_patch_sql(
 
 #[cfg(test)]
 #[path = "sql_descriptive_tests.rs"]
-mod tests;
+pub(super) mod tests;

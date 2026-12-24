@@ -402,9 +402,11 @@ impl LocationInputs {
         state: &AppState,
         id: &str,
         workspace: &crate::WorkspaceState,
+        saved: Option<&SessionInfo>,
     ) -> Option<Self> {
         let live = state.sessions.try_lock().ok()?;
-        let info = live.get(id).map(|h| h.info.clone()).or_else(|| {
+        let known = live.get(id).map(|h| &h.info).or(saved).cloned();
+        let info = known.or_else(|| {
             // Final admission must never follow a link or wait on a FIFO.
             // Use the existing bounded regular-file reader, not fs::read.
             let path = workspace.metadata.session_reader().record_path(id).ok()?;
@@ -432,11 +434,12 @@ impl LocationInputs {
     }
     // Caller holds the projection fence; this captures state and durable
     // metadata without resolving Git, process CWD or filesystem paths.
+    #[cfg(test)]
     pub(crate) fn capture(state: &AppState, id: &str) -> Option<Self> {
         Self::capture_with_remembered(state, id, None)
     }
 
-    fn capture_with_remembered(
+    pub(crate) fn capture_with_remembered(
         state: &AppState,
         id: &str,
         remembered: Option<&SessionInfo>,
@@ -1591,6 +1594,22 @@ impl SessionProjection {
 
     pub(crate) fn project_organization(&self, infos: &mut [SessionInfo]) {
         let _ = self.project_organization_prepared(infos, None, false);
+    }
+
+    /// The organization of a session that has just started. The caller must hold no
+    /// application guard.
+    pub(crate) async fn project_started(&self, info: &mut SessionInfo) {
+        let application = crate::session_application::SessionApplication::new(self.state.clone());
+        let Some(writes) = application.sql_writes() else {
+            return self.project_organization(std::slice::from_mut(info));
+        };
+        let saved = writes.organization(&info.id, &info.created_at, true).await;
+        let saved = saved.map_err(|error| {
+            tracing::warn!(session_id = %info.id, %error, "session organization could not be read");
+        });
+        self.project_organization_with(std::slice::from_mut(info), |store, _, info, _, _, key| {
+            store.project_saved(&info.id, &info.created_at, &key, saved.as_ref().ok())
+        });
     }
 
     fn project_organization_prepared(
