@@ -34,16 +34,16 @@ export function nextPrompt(session: SessionInfo): PromptSuggestion | null {
 
 // Keep identities only. Never retain an edited draft after leaving its session.
 export class PromptDismissals {
-  private readonly turns = new Map<string, string>();
+  private readonly turns = new Set<string>();
 
   hide(workspace: string, session: string, turn: string) {
-    const key = JSON.stringify([workspace, session]);
+    const key = JSON.stringify([workspace, session, turn]);
     this.turns.delete(key);
-    this.turns.set(key, turn);
+    this.turns.add(key);
     if (this.turns.size > 512) this.turns.delete(this.turns.keys().next().value!);
   }
 
   has(workspace: string, session: string, turn: string) {
-    return this.turns.get(JSON.stringify([workspace, session])) === turn;
+    return this.turns.has(JSON.stringify([workspace, session, turn]));
   }
 }

@@ -36,6 +36,7 @@ test("invalid output and unsafe edits are rejected", () => {
 test("dismissals survive refocus but stay scoped to workspace, session and turn", () => {
   const dismissed = new PromptDismissals();
   dismissed.hide("w", "a", suggestion.turn);
+  dismissed.hide("w", "a", "launch:5");
   assert.ok(dismissed.has("w", "a", suggestion.turn));
   assert.ok(!dismissed.has("other", "a", suggestion.turn));
   assert.ok(!dismissed.has("w", "b", suggestion.turn));
