@@ -6949,16 +6949,14 @@ fn install_resume_handle(
     {
         return Err(());
     }
-    if ws.metadata.organization.pending(id)
-        || !ws
-            .metadata
-            .organization
-            .permits_directory(&replacement.info.cwd, id)
-        || replacement
-            .info
-            .worktree_binding
-            .as_ref()
-            .is_some_and(|binding| !ws.metadata.organization.permits_root(&binding.root, id))
+    // SQL resume already holds its own reservation and cannot read JSON
+    // ownership records. Only the file-backed path can transfer a worktree.
+    let org = &ws.metadata.organization;
+    let binding = replacement.info.worktree_binding.as_ref();
+    if ws.metadata.session_storage() == SessionStorage::LegacyJson
+        && (org.pending(id)
+            || !org.permits_directory(&replacement.info.cwd, id)
+            || binding.is_some_and(|entry| !org.permits_root(&entry.root, id)))
     {
         return Err(());
     }
