@@ -3140,4 +3140,53 @@ fn next_prompt_attention_child() {
     let handle = &sessions[id];
     assert_eq!(handle.info.attention.as_deref(), Some("needs_you"));
     assert!(handle.runtime.next_prompt.is_empty());
+    drop(sessions);
+
+    // Exercise the actual Codex parser and attention commit before starting
+    // inference. The provider supplies text, never the completion evidence.
+    use crate::runtime::terminal_status::{Profile, Reader};
+    let id = "next-prompt-codex";
+    let generation = insert_test_session(&state, id, "active", &["test passed"]);
+    {
+        let workspace = state.workspace.lock().unwrap();
+        let store = &workspace.as_ref().unwrap().metadata;
+        let mut metadata = store.read_session(id).unwrap();
+        metadata.lifecycle = "alive".into();
+        metadata.harness = "codex".into();
+        store.write_session(&metadata);
+    }
+    {
+        let mut sessions = state.sessions.lock().unwrap();
+        let handle = sessions.get_mut(id).unwrap();
+        handle.info.lifecycle = "alive".into();
+        handle.info.harness = Some("codex".into());
+        handle.info.harness_id = Some("codex".into());
+        handle.runtime.terminal_status_profile = Some(Profile::Codex);
+    }
+    let mut reader = Reader::new(Profile::Codex);
+    let trace = b"\x1b]7501;state=working:app=codex\x07\x1b]7501;state=done:app=codex\x07";
+    for status in reader.feed(trace) {
+        assert!(app.apply_terminal_status(id, generation, status));
+    }
+    let (stamp, revision) = {
+        let mut sessions = state.sessions.lock().unwrap();
+        let handle = sessions.get_mut(id).unwrap();
+        let stamp = crate::next_prompt::begin(handle);
+        (stamp, handle.runtime.peon_output_revision)
+    };
+    let applied = state.providers.get_applied();
+    let output = run_peon_output_for_caller(&state, &rows, applied, None, None, || true);
+    let candidate = output.run_result.inference.unwrap().prompt_suggestion;
+    let mut info = {
+        let mut sessions = state.sessions.lock().unwrap();
+        let handle = sessions.get_mut(id).unwrap();
+        crate::next_prompt::finish(handle, stamp, revision, candidate, output.admission);
+        handle.info.clone()
+    };
+    crate::next_prompt::project(&state, std::slice::from_mut(&mut info));
+    let wire = serde_json::to_value(&info).unwrap();
+    assert_eq!(wire["attentionSource"], "backend_inference");
+    assert_eq!(wire["attentionOrigin"], "codex_terminal");
+    assert_eq!(wire["promptSuggestion"]["codexDone"], true);
+    assert_eq!(server.hits(), 2);
 }

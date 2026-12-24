@@ -55,6 +55,8 @@ pub(crate) struct Suggestion {
     turn: String,
     revision: String,
     observed_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    codex_done: Option<bool>,
 }
 
 pub(crate) struct Pending {
@@ -74,13 +76,21 @@ pub(crate) fn sensitive(lines: &[String]) -> bool {
         .any(|line| crate::peon::password_prompt_line(line))
 }
 
+fn codex_terminal(info: &SessionInfo) -> bool {
+    info.harness_id.as_deref().or(info.harness.as_deref()) == Some("codex")
+        && info.attention_source() == Some("backend_inference")
+        && info.attention_origin() == Some("codex_terminal")
+        && info.observed_status.as_deref() == Some("idle")
+}
+
 fn completion(info: &SessionInfo) -> Option<&str> {
+    let hook = info.attention_source() == Some("agent")
+        && info.attention_origin() == Some("harness_hook");
     if info.lifecycle != "alive"
         || info.lifecycle_phase != "active"
         || info.attention.as_deref() != Some("idle")
         || !matches!(info.observed_status.as_deref(), Some("idle" | "done"))
-        || info.attention_source() != Some("agent")
-        || info.attention_origin() != Some("harness_hook")
+        || !(hook || codex_terminal(info))
         || info.attention_reason.is_some()
         || info.needs_user_input == Some(true)
         || info.at_usage_limit == Some(true)
@@ -96,6 +106,7 @@ fn completion(info: &SessionInfo) -> Option<&str> {
 #[derive(Debug)]
 pub(crate) struct PromptSlot<T> {
     pending: Option<T>,
+    pub(crate) codex_done: Option<(u64, String)>,
     last_input: Option<chrono::DateTime<chrono::Utc>>,
 }
 
@@ -103,6 +114,7 @@ impl<T> Default for PromptSlot<T> {
     fn default() -> Self {
         Self {
             pending: None,
+            codex_done: None,
             last_input: None,
         }
     }
@@ -120,6 +132,7 @@ impl<T> PromptSlot<T> {
 
     pub(crate) fn input(&mut self, at: chrono::DateTime<chrono::Utc>) {
         self.clear();
+        self.codex_done = None;
         self.last_input = Some(at);
     }
 
@@ -132,6 +145,12 @@ impl<T> PromptSlot<T> {
 
 fn live_completion(handle: &SessionHandle) -> Option<&str> {
     let stamp = completion(&handle.info)?;
+    if codex_terminal(&handle.info) {
+        let (generation, done_at) = handle.runtime.next_prompt.codex_done.as_ref()?;
+        if *generation != handle.runtime.run_generation() || done_at != stamp {
+            return None;
+        }
+    }
     let completed = chrono::DateTime::parse_from_rfc3339(stamp).ok()?;
     if handle.runtime.active_prompt_kind.is_some()
         || handle
@@ -181,6 +200,7 @@ pub(crate) fn finish(
     handle.runtime.next_prompt.pending = Some(Arc::new(Pending {
         suggestion: Suggestion {
             candidate,
+            codex_done: codex_terminal(&handle.info).then_some(true),
             turn: turn(handle, &observed_at),
             observed_at,
             revision: revision.to_string(),

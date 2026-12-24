@@ -203,3 +203,18 @@ test("replay readiness observes the final xterm cursor state", async () => {
     terminal.dispose();
   }
 });
+
+test("Codex terminal completion requires a matching sidecar-confirmed done transition", () => {
+  const native = {
+    ...session, harnessId: "codex", observedStatus: "idle",
+    attentionSource: "backend_inference", attentionOrigin: "codex_terminal",
+    promptSuggestion: { ...suggestion, codexDone: true },
+  } as SessionInfo;
+  assert.equal(nextPrompt(native), native.promptSuggestion);
+  for (const change of [
+    { promptSuggestion: suggestion }, { harnessId: "other" }, { harnessId: undefined },
+    { attentionSource: "peon" }, { attentionOrigin: "backend_inference" },
+    { observedStatus: "working" }, { attentionReason: "approval" },
+    { attentionUpdatedAt: "stale" }, { atUsageLimit: true },
+  ]) assert.equal(nextPrompt({ ...native, ...change } as SessionInfo), null);
+});

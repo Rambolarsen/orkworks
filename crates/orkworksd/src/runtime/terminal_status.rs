@@ -11,6 +11,7 @@ pub(crate) enum Status {
     Working,
     Blocked(BlockedKind),
     Idle,
+    CodexDone,
     Failed,
     Unknown,
 }
@@ -20,7 +21,7 @@ impl Status {
         match self {
             Self::Working => Some("working"),
             Self::Blocked(_) => Some("waiting_for_input"),
-            Self::Idle => Some("idle"),
+            Self::Idle | Self::CodexDone => Some("idle"),
             Self::Failed => Some("failed"),
             Self::Unknown => None,
         }
@@ -36,6 +37,7 @@ impl Status {
             Self::Blocked(BlockedKind::Auth)
             | Self::Working
             | Self::Idle
+            | Self::CodexDone
             | Self::Failed
             | Self::Unknown => None,
         }
@@ -200,6 +202,7 @@ fn classify(payload: &[u8], profile: Profile) -> Option<Status> {
     }
     Some(match state? {
         "working" => Status::Working,
+        "done" if profile == Profile::Codex => Status::CodexDone,
         "idle" | "done" => Status::Idle,
         "error" => Status::Failed,
         _ => Status::Unknown,
@@ -312,7 +315,7 @@ mod tests {
             Status::Working,
             Status::Blocked(BlockedKind::Permission),
             Status::Working,
-            Status::Idle,
+            Status::CodexDone,
         ];
         for split in 0..=MANUAL.len() {
             let mut reader = Reader::default();

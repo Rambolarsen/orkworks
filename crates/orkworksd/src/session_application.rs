@@ -4586,6 +4586,11 @@ impl SessionApplication {
         if status == Status::Unknown && !handle.runtime.terminal_status_active {
             return false;
         }
+        let codex_done = status == Status::CodexDone
+            && profile == crate::runtime::terminal_status::Profile::Codex
+            && handle.runtime.terminal_status_active
+            && handle.info.attention_origin() == Some(profile.origin())
+            && handle.info.observed_status.as_deref() == Some("working");
         handle.runtime.terminal_status_active = true;
         if !sql_runtime::shows_replaceable_status(handle, profile, status) {
             return false;
@@ -4611,6 +4616,17 @@ impl SessionApplication {
                 status.attention_reason(),
             ),
         );
+        // Preserve the existing attention authority and idle projection. Only
+        // Next Prompt needs to distinguish completion from a startup idle.
+        handle.runtime.next_prompt.codex_done = if codex_done {
+            stored
+                .provenance
+                .attention_updated_at
+                .clone()
+                .map(|stamp| (generation, stamp))
+        } else {
+            None
+        };
         sql_runtime::recheck_capacity(handle, profile, status);
         self.state.updates.output_changed();
         true
@@ -15344,6 +15360,46 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             assert_eq!(saved.suggested_options, None);
             assert_eq!(saved.summary.as_deref(), Some("Completed the fixture work"));
         }
+    }
+
+    #[test]
+    fn codex_next_prompt_requires_a_committed_working_to_done_transition() {
+        use crate::runtime::terminal_status::{BlockedKind, Status};
+        let id = "codex-next-prompt";
+        let (_root, state, generation) = terminal_status_fixture(id);
+        let app = SessionApplication::new(state.clone());
+        let ready = || {
+            let mut sessions = state.sessions.lock().unwrap();
+            crate::next_prompt::begin(sessions.get_mut(id).unwrap()).is_some()
+        };
+        for status in [
+            Status::Idle,
+            Status::CodexDone,
+            Status::Working,
+            Status::Blocked(BlockedKind::Permission),
+            Status::CodexDone,
+            Status::Working,
+            Status::Failed,
+            Status::Working,
+            Status::Idle,
+            Status::Working,
+        ] {
+            assert!(app.apply_terminal_status(id, generation, status));
+            assert!(!ready());
+        }
+        assert!(!app.apply_terminal_status(id, generation + 1, Status::CodexDone));
+        assert!(!ready());
+        assert!(app.apply_terminal_status(id, generation, Status::CodexDone));
+        assert!(ready());
+        {
+            let sessions = state.sessions.lock().unwrap();
+            let info = &sessions[id].info;
+            assert_eq!(info.attention_source(), Some("backend_inference"));
+            assert_eq!(info.attention_origin(), Some("codex_terminal"));
+            assert_eq!(info.observed_status.as_deref(), Some("idle"));
+        }
+        assert!(app.apply_terminal_status(id, generation, Status::Working));
+        assert!(!ready());
     }
 
     #[test]

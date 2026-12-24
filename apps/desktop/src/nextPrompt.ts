@@ -1,4 +1,5 @@
 import type { Terminal } from "@xterm/xterm";
+import { sessionCodingTool } from "./sessionProviderContext.ts";
 import type { SessionInfo } from "./api.ts";
 
 export interface PromptSuggestion {
@@ -9,6 +10,7 @@ export interface PromptSuggestion {
   turn: string;
   revision: string;
   observedAt: string;
+  codexDone?: boolean;
 }
 
 export function validDraft(text: unknown): text is string {
@@ -18,12 +20,16 @@ export function validDraft(text: unknown): text is string {
 
 export function nextPrompt(session: SessionInfo): PromptSuggestion | null {
   const s = session.promptSuggestion;
+  const hook = session.attentionSource === "agent" && session.attentionOrigin === "harness_hook";
+  const codexDone = s?.codexDone === true && sessionCodingTool(session) === "codex"
+    && session.attentionSource === "backend_inference" && session.attentionOrigin === "codex_terminal"
+    && session.observedStatus === "idle";
   if (!s || session.lifecycle !== "alive" || session.memoryState !== "live"
     || session.connectivity !== "online" || session.sessionState === "archived"
     || session.sessionState === "closed" || session.startupFailure || session.terminalOutcome
     || session.attention !== "idle" || session.attentionReason || session.needsUserInput
     || session.atUsageLimit || session.capacityCheckPending
-    || session.attentionSource !== "agent" || session.attentionOrigin !== "harness_hook"
+    || !(hook || codexDone)
     || (session.observedStatus !== "done" && session.observedStatus !== "idle")
     || !s.observedAt || s.observedAt !== session.attentionUpdatedAt
     || !validDraft(s.turn) || !validDraft(s.revision)
