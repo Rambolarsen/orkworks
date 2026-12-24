@@ -349,8 +349,9 @@ Implementation notes:
     deletion in its recommendation files. Opening that workspace finishes it.
   - Brain analysis is refused if the evidence cannot be read, not run without it.
   - The session list and the update stream hold live sessions only, so a refresh does
-    not grow with the history. Step 6 adds the ended ones as pages. Until then the
-    number of sessions that share branch documents counts live sessions only.
+    not grow with the history. A session leaves the list when it ends. Step 6 adds the
+    ended ones as pages. Until then the number of sessions that share branch documents
+    counts live sessions only.
   - The list is an error while the store does not answer, never an empty list.
   - The number of accepted observations is read when evidence changed, for sessions
     that Peon observes. If the file is damaged or too large, it stays empty until the

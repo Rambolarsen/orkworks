@@ -1151,7 +1151,11 @@ impl SessionProjection {
             })
             .transpose()?
             .unwrap_or_default();
-        let live_ids: HashSet<String> = live_sessions.iter().map(|info| info.id.clone()).collect();
+        let live_ids: HashSet<String> = live_sessions
+            .iter()
+            .filter(|info| saved.is_none() || info.has_live_runtime())
+            .map(|info| info.id.clone())
+            .collect();
         let (saved_codex_session_ids, codex_resume_states) = if resolve_codex_saved {
             (
                 collect_saved_codex_session_ids(
@@ -1424,11 +1428,18 @@ impl SessionProjection {
         let defer_tokens = true;
         let mut deferred = match &saved {
             Some(saved) => {
-                self.project_organization_with(&mut infos, |store, _, info, _, _, key| {
+                // Ended sessions stay in memory, where their output still tells of a
+                // usage limit. The list leaves them to the paged history.
+                infos.retain(|info| live_ids.contains(&info.id));
+                let mut deferred = Vec::new();
+                self.project_organization_with(&mut infos, |store, index, info, _, _, key| {
                     let organization = saved.organization(info);
-                    store.project_saved(&info.id, &info.created_at, &key, organization)
+                    let (projection, token) =
+                        store.project_saved(&info.id, &info.created_at, key, organization);
+                    deferred.extend(token.map(|token| (index, token)));
+                    projection
                 });
-                Vec::new()
+                deferred
             }
             None => self.project_organization_prepared(
                 &mut infos,
@@ -1654,7 +1665,13 @@ impl SessionProjection {
             tracing::warn!(session_id = %info.id, %error, "session organization could not be read");
         });
         self.project_organization_with(std::slice::from_mut(info), |store, _, info, _, _, key| {
-            store.project_saved(&info.id, &info.created_at, &key, saved.as_ref().ok())
+            let saved = saved.as_ref().ok();
+            let (mut projection, token) =
+                store.project_saved(&info.id, &info.created_at, key, saved);
+            if let Some(token) = token {
+                projection.session_action_token = Some(token.settle());
+            }
+            projection
         });
     }
 

@@ -1341,29 +1341,48 @@ impl OrganizationStore {
             None,
         )
     }
-    /// The projection of organization data read from SQLite.
+    /// The projection of organization data read from SQLite. A token that is not
+    /// cached is left for the caller to settle outside shared guards.
     pub(crate) fn project_saved(
-        &self,
+        self: &Arc<Self>,
         id: &str,
         created_at: &str,
-        runtime_key: &str,
+        runtime_key: Cow<'static, str>,
         saved: Option<&crate::session_store::EffectiveOrganizationView>,
-    ) -> OrganizationProjection {
+    ) -> (OrganizationProjection, Option<DeferredActionToken>) {
         let Some(saved) = saved else {
-            return unavailable_organization_projection();
+            return (unavailable_organization_projection(), None);
         };
         let state = saved.effective_state;
-        let worktree = saved.managed_worktree_projection.clone();
-        let cleanup = worktree.as_ref().map(|worktree| worktree.cleanup_status);
-        let token = self.action_token(id, created_at, saved.revision, state, runtime_key, cleanup);
-        OrganizationProjection {
+        let revision = saved.revision;
+        let managed_worktree = saved.managed_worktree_projection.clone();
+        let cleanup_status = managed_worktree.as_ref().map(|wt| wt.cleanup_status);
+        let session_action_token = self.cached_action_token(
+            id,
+            created_at,
+            revision,
+            state,
+            &runtime_key,
+            cleanup_status,
+        );
+        let deferred = session_action_token.is_none().then(|| DeferredActionToken {
+            store: self.clone(),
+            id: id.to_owned(),
+            created_at: created_at.to_owned(),
+            revision,
+            state,
+            runtime_key,
+            cleanup_status,
+        });
+        let projection = OrganizationProjection {
             session_state: Some(state),
-            session_action_token: Some(token),
+            session_action_token,
             session_state_error: None,
             favorited: saved.favorited,
             archived_at: saved.effective_archived_at.clone(),
-            managed_worktree: worktree,
-        }
+            managed_worktree,
+        };
+        (projection, deferred)
     }
 
     pub(crate) fn project_with_snapshot(

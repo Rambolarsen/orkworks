@@ -205,6 +205,49 @@ async fn an_unreadable_organization_is_unavailable_on_its_own_row_only() {
     }
 }
 
+/// Its handle stays in memory, and still tells that the tool is at its limit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ended_session_leaves_the_list_but_its_usage_limit_counts() {
+    let _guard = diagnostic_test_guard();
+    let f = Fixture::new("sql-list-ended", "opencode", None).await;
+    f.add_other(true).await;
+    f.live(|handle| {
+        handle.output_buffer.push("usage limit reached".into());
+        handle.capacity.record_output(1, 20);
+    });
+    assert_eq!(f.listed().await.unwrap().len(), 2);
+    f.live(|handle| {
+        handle.info.lifecycle = "dead".into();
+        handle.info.lifecycle_phase = "ended".into();
+    });
+    let mut sessions = f.state.sessions.lock().unwrap();
+    sessions.refresh_live_membership(f.id);
+    drop(sessions);
+    let rows = f.listed().await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, OTHER);
+    assert_eq!(rows[0].at_usage_limit, Some(true));
+    assert_eq!(rows[0].usage_limit_inherited, Some(true));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn new_action_tokens_are_settled_after_the_fence() {
+    let _guard = diagnostic_test_guard();
+    let f = Fixture::new("sql-list-token", "generic", None).await;
+    let state = f.state.clone();
+    let list = move || {
+        let mut tokens = Vec::new();
+        for settled in [1, 0] {
+            let rows = SessionProjection::new(state.clone()).list().unwrap();
+            let count = super::super::DEFERRED_TOKEN_SETTLEMENTS.with(|count| count.get());
+            assert_eq!(count, settled);
+            tokens.push(rows[0].organization.session_action_token.clone().unwrap());
+        }
+        assert_eq!(tokens[0], tokens[1]);
+    };
+    tokio::task::spawn_blocking(list).await.unwrap();
+}
+
 /// An error would end the update stream of every connected client.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_session_started_during_a_stream_refresh_is_retried() {

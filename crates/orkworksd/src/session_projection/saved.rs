@@ -30,9 +30,10 @@ impl SavedSessions {
             let sessions = state.sessions.lock().unwrap();
             let pids = state.session_pids.lock().unwrap();
             sessions
+                .live_ids()
                 .iter()
-                .map(|(id, handle)| {
-                    let is_closed = runtime_closed(Some(handle), pids.contains_key(id));
+                .map(|id| {
+                    let is_closed = runtime_closed(sessions.get(id), pids.contains_key(id));
                     (id.clone(), !is_closed)
                 })
                 .collect()
@@ -98,12 +99,19 @@ impl SavedSessions {
     /// would look like damage.
     pub(super) fn records_of(
         &self,
-        live: &[SessionInfo],
+        sessions: &[SessionInfo],
     ) -> Result<HashMap<String, SessionMetadata>, ProjectionError> {
-        if live.iter().any(|info| !self.asked.contains(&info.id)) {
-            return Err(ProjectionError::SessionLocationChanged);
+        let live = sessions.iter().filter(|info| info.has_live_runtime());
+        let mut records = HashMap::new();
+        for info in live {
+            if !self.asked.contains(&info.id) {
+                return Err(ProjectionError::SessionLocationChanged);
+            }
+            if let Some(record) = self.records.get(&info.id) {
+                records.insert(info.id.clone(), record.clone());
+            }
         }
-        Ok(self.records.clone())
+        Ok(records)
     }
 
     pub(super) fn organization(&self, info: &SessionInfo) -> Option<&EffectiveOrganizationView> {
