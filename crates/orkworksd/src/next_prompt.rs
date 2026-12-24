@@ -62,6 +62,18 @@ pub(crate) struct Pending {
     receipt: PeonAdmissionReceipt,
 }
 
+impl std::fmt::Debug for Pending {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Pending(<redacted>)")
+    }
+}
+
+pub(crate) fn sensitive(lines: &[String]) -> bool {
+    lines
+        .iter()
+        .any(|line| crate::peon::password_prompt_line(line))
+}
+
 fn completion(info: &SessionInfo) -> Option<&str> {
     if info.lifecycle != "alive"
         || info.lifecycle_phase != "active"
@@ -175,6 +187,14 @@ pub(crate) fn project(state: &AppState, infos: &mut [SessionInfo]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sensitivity_includes_earlier_rows_of_the_capture() {
+        let mut lines = vec!["Password:".to_owned()];
+        lines.extend(["a", "b", "c"].map(str::to_owned));
+        assert!(sensitive(&lines));
+        assert!(!sensitive(&lines[1..]));
+    }
 
     #[test]
     fn requires_positive_native_completion() {

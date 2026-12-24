@@ -1123,7 +1123,7 @@ fn spawn_prepared_peon_attempt(
             let mut sessions = provider_state.sessions.lock().ok()?;
             let handle = sessions.get_mut(&id)?;
             let completed = crate::next_prompt::begin(handle);
-            if capture_requested || peon::looks_like_password_prompt(&output_snapshot) {
+            if capture_requested || crate::next_prompt::sensitive(&output_snapshot) {
                 return None;
             }
             completed
