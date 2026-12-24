@@ -8,11 +8,12 @@ const dismissed = new PromptDismissals();
 
 interface Props {
   handle: TerminalHandle;
+  codingTool?: string;
   workspace: string;
   suggestion: PromptSuggestion;
 }
 
-export default function NextPrompt({ handle, workspace, suggestion }: Props) {
+export default function NextPrompt({ handle, codingTool, workspace, suggestion }: Props) {
   const { id, terminal, terminalHost } = handle;
   const preview = useRef<HTMLButtonElement>(null);
   const editor = useRef<HTMLDialogElement>(null);
@@ -25,7 +26,7 @@ export default function NextPrompt({ handle, workspace, suggestion }: Props) {
   function eligible() {
     return promptTerminal(id, suggestion.observedAt) === handle && !terminal.options.disableStdin
       && document.hasFocus() && !dismissed.has(workspace, id, suggestion.turn)
-      && promptPlacement(terminal) !== null;
+      && promptPlacement(terminal, codingTool) !== null;
   }
 
   useLayoutEffect(() => {
@@ -34,7 +35,7 @@ export default function NextPrompt({ handle, workspace, suggestion }: Props) {
     if (hidden || !button || !dialog) return;
     function update() {
       if (!button || !dialog) return;
-      const position = promptPlacement(terminal);
+      const position = promptPlacement(terminal, codingTool);
       const focused = document.hasFocus();
       setAvailable(focused && position !== null);
       dialog.style.visibility = focused ? "" : "hidden";
@@ -80,7 +81,7 @@ export default function NextPrompt({ handle, workspace, suggestion }: Props) {
       dialog.removeEventListener("close", update);
       dialog.close();
     };
-  }, [terminal, terminalHost, hidden]);
+  }, [terminal, terminalHost, hidden, codingTool]);
 
   if (hidden) return null;
 

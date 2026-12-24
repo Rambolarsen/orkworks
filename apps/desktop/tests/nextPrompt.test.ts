@@ -145,8 +145,14 @@ test("the installed xterm parser exposes cursor visibility and native completion
     assert.equal(promptPlacement(terminal), null);
     await write("\x1b[?25h");
     assert.deepEqual(promptPlacement(terminal), { column: 3, row: 0, columns: 37 });
-    await write("\x1b[?1049h");
+    await write("\x1b[?1049h\r› Ask Codex to do anything\x1b[3G");
     assert.equal(promptPlacement(terminal), null);
+    assert.equal(promptPlacement(terminal, "other"), null);
+    assert.equal(promptPlacement(terminal, "codex"), "toolbar");
+    await write("\x1b[2K");
+    assert.equal(promptPlacement(terminal, "codex"), "toolbar");
+    await write("\x1b[?25l");
+    assert.equal(promptPlacement(terminal, "codex"), null);
   } finally {
     terminal.dispose();
   }

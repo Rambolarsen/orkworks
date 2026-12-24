@@ -25,13 +25,14 @@ interface CenterPanelProps {
   sessionId: string | null;
   workspaceIdentity?: string | null;
   starting: boolean;
+  codingTool?: string;
   suggestion?: PromptSuggestion | null;
   onBackendUnavailable: () => void;
   onRetryBackend: () => void;
   onSelectPlan?: (sessionId: string, path: string) => Promise<void>;
 }
 
-function CenterPanel({ suggestion, backendStatus, sessionId, workspaceIdentity = null, starting, onBackendUnavailable, onRetryBackend, onSelectPlan }: CenterPanelProps) {
+function CenterPanel({ codingTool, suggestion, backendStatus, sessionId, workspaceIdentity = null, starting, onBackendUnavailable, onRetryBackend, onSelectPlan }: CenterPanelProps) {
   const readyTerminal = useSyncExternalStore(
     subscribePromptReadiness,
     () => promptTerminal(sessionId, suggestion?.observedAt),
@@ -395,6 +396,7 @@ function CenterPanel({ suggestion, backendStatus, sessionId, workspaceIdentity =
             key={JSON.stringify([workspaceIdentity, sessionId, suggestion.turn, suggestion.revision])}
             workspace={workspaceIdentity}
             handle={readyTerminal}
+            codingTool={codingTool}
             suggestion={suggestion}
           />
         )}

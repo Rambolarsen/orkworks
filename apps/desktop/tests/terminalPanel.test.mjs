@@ -18,6 +18,7 @@ const { outputText } = transpileModule(source, {
 const component = { exports: {} };
 new Function("require", "module", "exports", outputText)((id) => {
   if (id in children) return { default: children[id] };
+  if (id === "../sessionProviderContext") return require("../src/sessionProviderContext.ts");
   if (id === "../nextPrompt") return require("../src/nextPrompt.ts");
   if (id === "../sessionRuntimeState") return require("../src/sessionRuntimeState.ts");
   if (id === "../terminalPresentation") return require("../src/terminalPresentation.ts");
@@ -60,7 +61,7 @@ for (const lifecycle of [undefined, "creating", "alive", "stopping"]) {
       const view = TerminalPanel({ ...props, session: { id: "live", lifecycle, status } });
       assert.equal(view.type, children["./CenterPanel"]);
       assert.deepEqual(view.props, {
-        ...props, sessionId: "live", workspaceIdentity: null, suggestion: null, starting: status === "creating",
+        ...props, sessionId: "live", workspaceIdentity: null, codingTool: undefined, suggestion: null, starting: status === "creating",
       });
     });
   }
@@ -94,6 +95,8 @@ test("a live native completion passes its current suggestion to the terminal", (
     peonDiagnostics: { providerId: "ollama" },
   };
   assert.equal(TerminalPanel({ ...props, session }).props.suggestion, promptSuggestion);
+  assert.equal(TerminalPanel({ ...props, session: { ...session, harnessId: "codex" } }).props.codingTool, "codex");
+  assert.equal(TerminalPanel({ ...props, session: { ...session, provider: "codex" } }).props.codingTool, undefined);
   const waiting = { ...session, attention: "needs_you", attentionReason: "approval" };
   assert.equal(TerminalPanel({ ...props, session: waiting }).props.suggestion, null);
 });
