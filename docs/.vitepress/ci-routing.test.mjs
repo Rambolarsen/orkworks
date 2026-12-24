@@ -91,6 +91,9 @@ test('ordinary documentation skips SDK controller and workspace reporting jobs w
   assert.ok(routed('workspace_reporting', 'docs/validation/antigravity-resume-1518-2026-11-27.json'));
   assert.ok(routed('workspace_reporting', 'scripts/verify-repo.sh'));
   assert.ok(routed('workspace_reporting', 'scripts/doc-check.sh'));
+  for (const path of ['scripts/finish_pr_public.py', 'scripts/finish_pr_public_test.py']) {
+    assert.ok(routed('workspace_reporting', path), path);
+  }
 });
 
 test('PR text edits validate privacy without replacing native checkpoint results', () => {

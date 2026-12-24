@@ -59,12 +59,12 @@ esac
             check=check, timeout=30,
         )
 
-    def run_helper(self):
+    def run_helper(self, helper=HELPER):
         env = dict(os.environ)
         env["PATH"] = str(self.bin) + os.pathsep + env["PATH"]
         env["FIXTURE_HEAD"] = self.head
         return subprocess.run(
-            [self.bash, str(HELPER), "435"], cwd=self.repo, env=env,
+            [self.bash, str(helper), "435"], cwd=self.repo, env=env,
             text=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=30,
         )
 
@@ -115,6 +115,51 @@ esac
             self.git("-C", self.repo, "config", "--local", "--get", "core.longpaths").stdout.strip(),
             "false",
         )
+
+    def test_signed_out_cli_uses_windows_python_and_preserves_guards(self):
+        self.git("-C", self.repo, "remote", "add", "origin", "https://github.com/Rambolarsen/orkworks.git")
+        (self.bin / "gh").write_bytes(b"#!/usr/bin/env bash\nexit 4\n")
+        (self.bin / "python3").write_bytes(b"#!/usr/bin/env bash\nexit 99\n")
+        helper = self.root / HELPER.name
+        shutil.copyfile(HELPER, helper)
+        # Run the real public helper with only the HTTP transport replaced.
+        public = HELPER.with_name("finish_pr_public.py")
+        (self.root / public.name).write_text("""
+import io, json, os, urllib.request
+from pathlib import Path
+
+def offline(url, timeout):
+    repo = {"full_name": "Rambolarsen/orkworks", "private": False}
+    endpoint = "https://api.github.com/repos/Rambolarsen/orkworks/pulls"
+    if url == endpoint + "/435":
+        data = {"number": 435, "state": "closed", "merged": True,
+                "base": {"repo": repo, "ref": "main"},
+                "head": {"repo": repo, "ref": "feature", "sha": os.environ["FIXTURE_HEAD"]}}
+    elif url == endpoint + "?state=open&head=Rambolarsen%3Afeature&per_page=100":
+        data = [{"number": 436}] if Path("busy").exists() else []
+    else:
+        raise AssertionError(url)
+    response = io.BytesIO(json.dumps(data).encode())
+    response.status, response.headers, response.geturl = 200, {}, lambda: url
+    return response
+
+urllib.request.urlopen = offline
+""" + public.read_text(encoding="utf-8"), encoding="utf-8")
+        self.ignored_long_file()
+        busy = self.repo / "busy"
+        busy.touch()
+        result = self.run_helper(helper)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("absence of open PRs", result.stderr)
+        self.assertTrue(self.registered(self.worktree))
+        self.assertTrue(self.branch_exists("feature"))
+        busy.unlink()
+        result = self.run_helper(helper)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(self.worktree.exists())
+        self.assertFalse(self.registered(self.worktree))
+        self.assertFalse(self.branch_exists("feature"))
+        self.assert_unrelated_preserved()
 
     def test_dirty_worktree_with_long_ignored_path_is_retained(self):
         ignored = self.ignored_long_file()

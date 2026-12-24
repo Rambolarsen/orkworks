@@ -24,9 +24,14 @@ if command -v gh >/dev/null && current_repo="$(gh repo view --json nameWithOwner
     (.isCrossRepository | if type == "boolean" then tostring else "" end)][] | . // ""')"
 else
   public=true
+  # Git for Windows can expose a Store alias for python3 ahead of Python.
+  python_cmd=python3
+  if [[ "$OSTYPE" == msys* ]] && command -v python >/dev/null; then
+    python_cmd=python
+  fi
   current_repo=Rambolarsen/orkworks
   origin="$(git remote get-url origin)"
-  pr_fields="$(python3 -I "$public_helper" view "$origin" "$gh_pr_ref")"
+  pr_fields="$("$python_cmd" -I "$public_helper" view "$origin" "$gh_pr_ref")"
 fi
 if ! {
   IFS= read -r pr_number && IFS= read -r state && IFS= read -r base_branch &&
@@ -115,7 +120,7 @@ fi
 
 open_pr_limit=100
 if [ "$public" = true ]; then
-  open_pr_report="$(python3 -I "$public_helper" open "$head_branch")"
+  open_pr_report="$("$python_cmd" -I "$public_helper" open "$head_branch")"
 elif ! open_pr_report="$(gh pr list --repo "$current_repo" --state open --head "$head_branch" \
   --limit "$open_pr_limit" --json number,isCrossRepository --jq '
   if type != "array" or length >= '"$open_pr_limit"' or
