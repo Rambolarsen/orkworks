@@ -388,6 +388,16 @@ function CenterPanel({ suggestion, backendStatus, sessionId, workspaceIdentity =
         if (active) getTerminal(active)?.terminal.focus();
       }}
     >
+      {/* Place controls before xterm in tab order. The terminal owns Tab once focused. */}
+      {suggestion && sessionId && workspaceIdentity && backendStatus === "connected"
+        && readyTerminal && !starting && !attachmentNotice && !contextMenu && (
+          <NextPrompt
+            key={JSON.stringify([workspaceIdentity, sessionId, suggestion.turn, suggestion.revision])}
+            workspace={workspaceIdentity}
+            sessionId={sessionId}
+            suggestion={suggestion}
+          />
+        )}
       <div
         ref={containerRef}
         className={`terminal-container${ended ? " terminal-container--ended" : ""}`}
@@ -472,15 +482,6 @@ function CenterPanel({ suggestion, backendStatus, sessionId, workspaceIdentity =
           }}
         />
       )}
-      {suggestion && sessionId && workspaceIdentity && backendStatus === "connected"
-        && readyTerminal && !starting && !attachmentNotice && !contextMenu && (
-          <NextPrompt
-            key={JSON.stringify([workspaceIdentity, sessionId, suggestion.turn, suggestion.revision])}
-            workspace={workspaceIdentity}
-            sessionId={sessionId}
-            suggestion={suggestion}
-          />
-        )}
       {attachmentNotice && (
         <div
           className="terminal-attachment-notice"

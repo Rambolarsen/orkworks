@@ -5362,12 +5362,15 @@ button.settings-config-item {
   padding-bottom: 44px;
   box-sizing: border-box;
 }
-.terminal-shell:focus-within .next-prompt:not([hidden]) {
-  display: flex;
+/* Keep Edit in keyboard traversal from the toolbar, like a skip link. */
+.terminal-shell:not(:focus-within) .next-prompt {
+  opacity: 0;
+  pointer-events: none;
 }
 
+.next-prompt:not([hidden]) { display: flex; }
+
 .next-prompt {
-  display: none;
   position: absolute;
   inset: auto 8px 2px;
   height: 40px;
