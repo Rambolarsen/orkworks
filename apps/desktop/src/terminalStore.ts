@@ -1,3 +1,4 @@
+import { PromptReadiness } from "./nextPrompt";
 import { openBackendSocket } from "./backendAccess.ts";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
@@ -28,6 +29,7 @@ const MAX_PENDING_INPUT_LENGTH = 64 * 1024;
 export interface TerminalHandle {
   id: string;
   terminal: Terminal;
+  promptReadiness: PromptReadiness;
   ws: WebSocket;
   fitAddon: FitAddon;
   wrapper: HTMLDivElement;
@@ -46,6 +48,35 @@ export interface TerminalHandle {
 }
 
 const terminals: TerminalRegistry<TerminalHandle> = createTerminalRegistry<TerminalHandle>();
+
+const promptListeners = new Set<() => void>();
+
+export function subscribePromptReadiness(listener: () => void) {
+  promptListeners.add(listener);
+  return () => { promptListeners.delete(listener); };
+}
+
+function notifyPromptListeners() {
+  for (const listener of promptListeners) listener();
+}
+
+function setPromptLive(handle: TerminalHandle, live: boolean) {
+  handle.promptReadiness.setLive(live);
+  notifyPromptListeners();
+}
+
+export function invalidatePrompt(id: string | null) {
+  if (!id) return;
+  terminals.get(id)?.promptReadiness.invalidate();
+  notifyPromptListeners();
+}
+
+export function promptTerminal(id: string | null, observedAt: string | undefined) {
+  const handle = id ? terminals.get(id) : undefined;
+  return handle && observedAt && !handle.disposed && !handle.ended && !handle.unavailable
+    && !handle.recordedReplayGrid && handle.ws.readyState === WebSocket.OPEN
+    && handle.promptReadiness.allows(observedAt) ? handle : null;
+}
 
 subscribeAppearance((appearance) => {
   for (const handle of terminals.values()) {
@@ -191,6 +222,7 @@ export function ensureTerminal(id: string, baseUrl: string): TerminalHandle {
   const handle: TerminalHandle = {
     id,
     terminal: term,
+    promptReadiness: new PromptReadiness(),
     ws,
     fitAddon,
     wrapper,
@@ -217,6 +249,7 @@ export function ensureTerminal(id: string, baseUrl: string): TerminalHandle {
   function refuseColorReplyStream(reason = "incompatible color reply protocol") {
     incompatibleColorReply = true;
     handle.unavailable = true;
+    setPromptLive(handle, false);
     term.options.disableStdin = true;
     term.options.cursorBlink = false;
     term.writeln(`\r\n[terminal unavailable: ${reason}]`);
@@ -262,6 +295,7 @@ export function ensureTerminal(id: string, baseUrl: string): TerminalHandle {
     }
     switch (message?.type) {
       case "replay-start":
+        setPromptLive(handle, false);
         if (message.terminalColorReplyPalette && (receivedReplayStart || handle.ended || handle.unavailable)) {
           refuseColorReplyStream();
           break;
@@ -279,6 +313,7 @@ export function ensureTerminal(id: string, baseUrl: string): TerminalHandle {
         refuseColorReplyStream();
         break;
       case "replay-end":
+        setPromptLive(handle, true);
         break;
       case "terminal-output-gap":
         receivedData = true;
@@ -294,12 +329,14 @@ export function ensureTerminal(id: string, baseUrl: string): TerminalHandle {
         term.options.disableStdin = true;
         term.options.cursorBlink = false;
         handle.ended = true;
+        setPromptLive(handle, false);
         break;
       case "error":
         term.write(MOUSE_TRACKING_RESET_SEQUENCE);
         term.options.disableStdin = true;
         term.options.cursorBlink = false;
         handle.ended = true;
+        setPromptLive(handle, false);
         term.writeln(`\r\n[terminal error: ${message.code}] ${message.message}`);
         break;
       case "terminal-unavailable":
@@ -309,6 +346,7 @@ export function ensureTerminal(id: string, baseUrl: string): TerminalHandle {
           term.options.disableStdin = true;
           term.options.cursorBlink = false;
           handle.unavailable = true;
+          setPromptLive(handle, false);
           term.writeln(`\r\n[terminal unavailable: ${message.reason}]`);
         }
         break;
@@ -329,6 +367,7 @@ export function ensureTerminal(id: string, baseUrl: string): TerminalHandle {
     term.options.disableStdin = true;
     term.options.cursorBlink = false;
     handle.unavailable = true;
+    setPromptLive(handle, false);
     if (
       !incompatibleColorReply && shouldReplayTerminalOutputOnClose({
         disposed: handle.disposed,
@@ -354,6 +393,8 @@ export function ensureTerminal(id: string, baseUrl: string): TerminalHandle {
   };
 
   term.onData((data) => {
+    handle.promptReadiness.input(data);
+    notifyPromptListeners();
     if (incompatibleColorReply) return;
     if (ws.readyState === WebSocket.OPEN) {
       const payload = JSON.stringify({ type: "input", data });
@@ -400,6 +441,7 @@ export function disposeTerminal(id: string): void {
 }
 
 function teardownHandle(handle: TerminalHandle): void {
+  setPromptLive(handle, false);
   hideTerminal(handle);
   handle.disposeMouseGuards();
   try {

@@ -52,3 +52,26 @@ export class PromptDismissals {
 export function dismissForData(data: string): boolean {
   return data !== "\x1b[I" && data !== "\x1b[O";
 }
+
+// Renderer and sidecar use the same machine clock. Reject delayed snapshots
+// even when the user started typing before a suggestion component mounted.
+export class PromptReadiness {
+  private live = false;
+  private lastInput = -Infinity;
+
+  setLive(value: boolean) {
+    this.live = value;
+  }
+
+  input(data: string, at = Date.now()) {
+    if (data && dismissForData(data)) this.invalidate(at);
+  }
+
+  invalidate(at = Date.now()) {
+    this.lastInput = Math.max(this.lastInput, at);
+  }
+
+  allows(observedAt: string): boolean {
+    return this.live && Date.parse(observedAt) > this.lastInput;
+  }
+}

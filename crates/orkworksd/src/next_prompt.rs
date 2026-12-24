@@ -91,19 +91,68 @@ fn completion(info: &SessionInfo) -> Option<&str> {
     info.provenance.attention_updated_at.as_deref()
 }
 
-fn turn(handle: &SessionHandle) -> String {
+// Separate from the terminal input generation, which also advances on focus
+// reports. The general capture and persistence fences remain unchanged.
+#[derive(Debug)]
+pub(crate) struct PromptSlot<T> {
+    pending: Option<T>,
+    last_input: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+impl<T> Default for PromptSlot<T> {
+    fn default() -> Self {
+        Self {
+            pending: None,
+            last_input: None,
+        }
+    }
+}
+
+impl<T> PromptSlot<T> {
+    pub(crate) fn clear(&mut self) {
+        self.pending = None;
+    }
+
+    pub(crate) fn input(&mut self, at: chrono::DateTime<chrono::Utc>) {
+        self.clear();
+        self.last_input = Some(at);
+    }
+
+    fn retain_current(&mut self, current: bool) {
+        if !current {
+            self.clear();
+        }
+    }
+}
+
+fn live_completion(handle: &SessionHandle) -> Option<&str> {
+    let stamp = completion(&handle.info)?;
+    let completed = chrono::DateTime::parse_from_rfc3339(stamp).ok()?;
+    if handle.runtime.active_prompt_kind.is_some()
+        || handle
+            .runtime
+            .next_prompt
+            .last_input
+            .is_some_and(|input| completed <= input)
+    {
+        return None;
+    }
+    Some(stamp)
+}
+
+fn turn(handle: &SessionHandle, observed_at: &str) -> String {
     let runtime = &handle.runtime;
     format!(
         "{}:{}:{}",
         runtime.runtime_instance_id,
         runtime.run_generation(),
-        runtime.input_generation
+        observed_at
     )
 }
 
 pub(crate) fn begin(handle: &mut SessionHandle) -> Option<String> {
-    handle.runtime.next_prompt = None;
-    completion(&handle.info).map(str::to_owned)
+    handle.runtime.next_prompt.clear();
+    live_completion(handle).map(str::to_owned)
 }
 
 pub(crate) fn finish(
@@ -119,17 +168,16 @@ pub(crate) fn finish(
     let Some(receipt) = receipt else {
         return;
     };
-    if handle.runtime.active_prompt_kind.is_some()
-        || completion(&handle.info) != Some(observed_at.as_str())
+    if live_completion(handle) != Some(observed_at.as_str())
         || handle.runtime.peon_output_revision != revision
     {
         return;
     }
-    handle.runtime.next_prompt = Some(Arc::new(Pending {
+    handle.runtime.next_prompt.pending = Some(Arc::new(Pending {
         suggestion: Suggestion {
             candidate,
+            turn: turn(handle, &observed_at),
             observed_at,
-            turn: turn(handle),
             revision: revision.to_string(),
         },
         receipt,
@@ -138,27 +186,27 @@ pub(crate) fn finish(
 
 fn current(handle: &SessionHandle, pending: &Pending) -> bool {
     let s = &pending.suggestion;
-    handle.runtime.active_prompt_kind.is_none()
-        && s.turn == turn(handle)
+    s.turn == turn(handle, &s.observed_at)
         && s.revision == handle.runtime.peon_output_revision.to_string()
-        && completion(&handle.info) == Some(s.observed_at.as_str())
+        && live_completion(handle) == Some(s.observed_at.as_str())
 }
 
 // Revalidate outside the sessions lock. A grant check can acquire workspace locks.
 pub(crate) fn project(state: &AppState, infos: &mut [SessionInfo]) {
-    let Ok(sessions) = state.sessions.lock() else {
+    let Ok(mut sessions) = state.sessions.lock() else {
         return;
     };
     let candidates: Vec<_> = infos
         .iter()
         .enumerate()
         .filter_map(|(index, info)| {
-            let handle = sessions.get(&info.id)?;
-            let pending = handle.runtime.next_prompt.as_ref()?;
-            (state.peon.config.enabled
-                && current(handle, pending)
-                && completion(info) == Some(pending.suggestion.observed_at.as_str()))
-            .then(|| (index, pending.clone()))
+            let handle = sessions.get_mut(&info.id)?;
+            let pending = handle.runtime.next_prompt.pending.as_ref()?;
+            let valid = state.peon.config.enabled && current(handle, pending);
+            handle.runtime.next_prompt.retain_current(valid);
+            let pending = handle.runtime.next_prompt.pending.as_ref()?;
+            (completion(info) == Some(pending.suggestion.observed_at.as_str()))
+                .then(|| (index, pending.clone()))
         })
         .collect();
     drop(sessions);
@@ -171,14 +219,14 @@ pub(crate) fn project(state: &AppState, infos: &mut [SessionInfo]) {
         let Some(handle) = sessions.get_mut(&info.id) else {
             continue;
         };
-        let Some(latest) = handle.runtime.next_prompt.as_ref() else {
+        let Some(latest) = handle.runtime.next_prompt.pending.as_ref() else {
             continue;
         };
         if Arc::ptr_eq(latest, &pending) {
             if admitted && current(handle, &pending) {
                 info.prompt_suggestion = Some(pending.suggestion.clone());
             } else {
-                handle.runtime.next_prompt = None;
+                handle.runtime.next_prompt.clear();
             }
         }
     }
@@ -187,6 +235,18 @@ pub(crate) fn project(state: &AppState, infos: &mut [SessionInfo]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalidation_drops_pending_values_without_waiting_for_another_observation() {
+        let value = Arc::new("private draft");
+        let mut slot = PromptSlot::<Arc<&str>>::default();
+        slot.pending = Some(value.clone());
+        slot.input(chrono::Utc::now());
+        assert_eq!(Arc::strong_count(&value), 1);
+        slot.pending = Some(value.clone());
+        slot.retain_current(false);
+        assert_eq!(Arc::strong_count(&value), 1);
+    }
 
     #[test]
     fn sensitivity_includes_earlier_rows_of_the_capture() {

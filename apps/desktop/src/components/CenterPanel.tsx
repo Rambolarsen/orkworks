@@ -1,6 +1,7 @@
+import { invalidatePrompt, promptTerminal, subscribePromptReadiness } from "../terminalStore";
 import NextPrompt from "./NextPrompt";
 import type { PromptSuggestion } from "../nextPrompt";
-import { useEffect, useRef, useCallback, useState } from "react";
+import { useSyncExternalStore, useEffect, useRef, useCallback, useState } from "react";
 import "@xterm/xterm/css/xterm.css";
 import { disposeTerminal, ensureTerminal, getReusableTerminal, getTerminal, hideTerminal, showTerminal, syncTerminalSurface } from "../terminalStore";
 import { computeTerminalInteractivity } from "../terminalPresentation";
@@ -31,6 +32,10 @@ interface CenterPanelProps {
 }
 
 function CenterPanel({ suggestion, backendStatus, sessionId, workspaceIdentity = null, starting, onBackendUnavailable, onRetryBackend, onSelectPlan }: CenterPanelProps) {
+  const readyTerminal = useSyncExternalStore(
+    subscribePromptReadiness,
+    () => promptTerminal(sessionId, suggestion?.observedAt),
+  );
   const containerRef = useRef<HTMLDivElement>(null);
   const activeIdRef = useRef<string | null>(null);
   const fitOnFocus = useRef<ReturnType<typeof getTerminal>>(undefined);
@@ -363,6 +368,7 @@ function CenterPanel({ suggestion, backendStatus, sessionId, workspaceIdentity =
         }
       }}
       onDrop={(event) => {
+        invalidatePrompt(sessionId);
         if (!event.dataTransfer.types.includes("Files")) return;
         event.preventDefault();
         setFileDragDepth(0);
@@ -399,7 +405,10 @@ function CenterPanel({ suggestion, backendStatus, sessionId, workspaceIdentity =
             /* xterm not yet measured; observer still refits after layout */
           }
         }}
+        onBeforeInput={() => invalidatePrompt(sessionId)}
+        onCompositionStartCapture={() => invalidatePrompt(sessionId)}
         onPasteCapture={(event) => {
+          invalidatePrompt(sessionId);
           const classified = classifyTerminalPaste(event.clipboardData, resolveFilePath);
           if (classified.kind === "passthrough") return;
           event.preventDefault();
@@ -464,7 +473,7 @@ function CenterPanel({ suggestion, backendStatus, sessionId, workspaceIdentity =
         />
       )}
       {suggestion && sessionId && workspaceIdentity && backendStatus === "connected"
-        && interactive && !terminalHandle?.recordedReplayGrid && !attachmentNotice && !contextMenu && (
+        && readyTerminal && interactive && !attachmentNotice && !contextMenu && (
           <NextPrompt
             key={JSON.stringify([workspaceIdentity, sessionId, suggestion.turn, suggestion.revision])}
             workspace={workspaceIdentity}

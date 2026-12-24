@@ -341,6 +341,9 @@ pub(crate) fn mirror_committed_attention(
         != handle.info.provenance.attention_updated_at
         || stored.provenance.attention_source != handle.info.provenance.attention_source
         || stored.provenance.attention_origin != handle.info.provenance.attention_origin;
+    if attention_provenance_changed || stored.attention.as_deref() != Some("idle") {
+        handle.runtime.next_prompt.clear();
+    }
     handle.info.observed_status = stored.observed_status.clone();
     handle.info.attention = stored.attention.clone();
     if options.record_accepted_write {
@@ -816,7 +819,7 @@ pub(crate) fn mark_committed_input_working(
     id: &str,
     input: CommittedInput,
 ) -> bool {
-    mark_committed_input_working_with_outcome(state, id, input).can_clear_summary
+    mark_committed_input_working_with_outcome(state, id, input, false).can_clear_summary
 }
 
 /// Atomically advances terminal input fences and, when the input qualifies as
@@ -837,6 +840,7 @@ pub(crate) fn mark_committed_input_working_with_outcome(
     state: &Arc<AppState>,
     id: &str,
     input: CommittedInput,
+    focus_report: bool,
 ) -> CommittedInputOutcome {
     let ws_guard = state.workspace.lock().unwrap();
     let mut sessions = state.sessions.lock().unwrap();
@@ -857,6 +861,9 @@ pub(crate) fn mark_committed_input_working_with_outcome(
         && handle.runtime.active_prompt_kind.is_none()
         && !handle.runtime.terminal_status_active;
     let accepted_at = chrono::Utc::now();
+    if !focus_report {
+        handle.runtime.next_prompt.input(accepted_at);
+    }
     let cleared_auto_archive_warning = handle.runtime.record_interactive_activity(accepted_at);
     let sql = ws_guard.as_ref().and_then(|ws| {
         crate::session_application::sql_writes::SessionWrites::for_workspace(state, ws)
@@ -1584,6 +1591,41 @@ mod tests {
         assert_eq!(handle.info.lifecycle, "dead");
         assert_eq!(handle.info.final_observed_status.as_deref(), Some("idle"));
         assert!(!handle.resume_in_progress);
+    }
+
+    #[test]
+    fn focus_advances_terminal_fences_but_only_typing_blocks_the_completion() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_support::test_app_state_with_workspace(dir.path());
+        let id = "prompt-input";
+        let mut handle = live_handle(id);
+        handle.runtime.active_prompt_kind = None;
+        handle.info.attention = Some("idle".into());
+        handle.info.observed_status = Some("done".into());
+        handle.info.needs_user_input = None;
+        handle.info.provenance.attention_source = Some("agent".into());
+        handle.info.provenance.attention_origin = Some("harness_hook".into());
+        let stamp = "2000-01-01T00:00:00Z";
+        handle.info.provenance.attention_updated_at = Some(stamp.into());
+        let generation = handle.runtime.input_generation;
+        state.sessions.lock().unwrap().insert(id.into(), handle);
+        for frame in ["\x1b[O", "\x1b[I"] {
+            let _ = crate::runtime::terminal_runtime::record_terminal_input(&state, id, frame);
+        }
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            let handle = sessions.get_mut(id).unwrap();
+            assert_eq!(handle.runtime.input_generation, generation + 2);
+            assert_eq!(crate::next_prompt::begin(handle).as_deref(), Some(stamp));
+        }
+        let _ = crate::runtime::terminal_runtime::record_terminal_input(&state, id, "x");
+        let mut sessions = state.sessions.lock().unwrap();
+        let handle = sessions.get_mut(id).unwrap();
+        assert_eq!(handle.info.attention.as_deref(), Some("idle"));
+        assert_eq!(crate::next_prompt::begin(handle), None);
+        let newer = chrono::Utc::now() + chrono::Duration::seconds(1);
+        handle.info.provenance.attention_updated_at = Some(newer.to_rfc3339());
+        assert!(crate::next_prompt::begin(handle).is_some());
     }
 
     #[test]

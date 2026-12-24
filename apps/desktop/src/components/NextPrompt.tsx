@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { dismissForData, PromptDismissals, validDraft, type PromptSuggestion } from "../nextPrompt";
-import { getTerminal } from "../terminalStore";
+import { PromptDismissals, validDraft, type PromptSuggestion } from "../nextPrompt";
+import { getTerminal, promptTerminal } from "../terminalStore";
 
 const dismissed = new PromptDismissals();
 
@@ -20,26 +20,10 @@ export default function NextPrompt({ sessionId, workspace, suggestion }: Props) 
 
   useLayoutEffect(() => {
     if (hidden) return;
-    const host = row.current?.parentElement;
-    const terminal = getTerminal(sessionId)?.terminal;
-    if (!host || !terminal) return;
-    function hideOnInput(event: Event) {
-      if (event.target instanceof Node && row.current?.contains(event.target)) return;
-      dismiss();
-    }
-    function dismiss() {
-      dismissed.hide(workspace, sessionId, suggestion.turn);
-      setHidden(true);
-    }
     function updateFocus() { setFocused(document.hasFocus()); }
-    const subscription = terminal.onData(data => { if (dismissForData(data)) dismiss(); });
-    const events = ["beforeinput", "compositionstart", "paste", "drop"];
-    for (const name of events) host.addEventListener(name, hideOnInput, true);
     window.addEventListener("focus", updateFocus);
     window.addEventListener("blur", updateFocus);
     return () => {
-      subscription.dispose();
-      for (const name of events) host.removeEventListener(name, hideOnInput, true);
       window.removeEventListener("focus", updateFocus);
       window.removeEventListener("blur", updateFocus);
     };
@@ -54,8 +38,8 @@ export default function NextPrompt({ sessionId, workspace, suggestion }: Props) 
   }
 
   async function copy() {
-    const handle = getTerminal(sessionId);
-    if (!handle || handle.disposed || handle.ended || handle.unavailable || !document.hasFocus()
+    const handle = promptTerminal(sessionId, suggestion.observedAt);
+    if (!handle || handle.terminal.options.disableStdin || !document.hasFocus()
       || !row.current?.isConnected || dismissed.has(workspace, sessionId, suggestion.turn)
       || !validDraft(draft)) return;
     try {

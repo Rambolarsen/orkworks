@@ -1027,7 +1027,7 @@ pub(crate) struct SessionRuntime {
     #[cfg(test)]
     pub(super) claude_jobs: Option<super::claude_jobs::Jobs>,
     pub(crate) claude_background: super::claude_background::ClaudeBackground,
-    pub(crate) next_prompt: Option<Arc<crate::next_prompt::Pending>>,
+    pub(crate) next_prompt: crate::next_prompt::PromptSlot<Arc<crate::next_prompt::Pending>>,
     pub(crate) peon_output_revision: u64,
     pub(crate) min_peon_output_revision: u64,
     pub(crate) peon_output_capture: Option<peon::PeonOutputCapture>,
@@ -1274,7 +1274,7 @@ impl SessionRuntime {
                 #[cfg(test)]
                 claude_jobs: None,
                 claude_background: Default::default(),
-                next_prompt: None,
+                next_prompt: Default::default(),
                 peon_output_revision: 0,
                 min_peon_output_revision: 0,
                 peon_output_capture: None,
@@ -2246,6 +2246,7 @@ pub(crate) async fn handle_runtime_exit(
         // held full-width row must join the logical buffer view before the
         // ending finalizer reads it.
         if let Some(prefix) = handle.runtime.pending_wrap_prefix.take() {
+            handle.runtime.next_prompt.clear();
             handle.runtime.peon_output_revision = handle.output_buffer.push(prefix);
         }
         handle.runtime.identity()
@@ -4604,6 +4605,7 @@ impl SessionDriver {
             handle.runtime.last_cols,
         );
         for line in reassembled {
+            handle.runtime.next_prompt.clear();
             handle.runtime.peon_output_revision = handle.output_buffer.push(line);
         }
         // Deliberately physical: `output_lines_seen` counts persisted rows,
@@ -4855,6 +4857,7 @@ impl SessionDriver {
                     handle.runtime.last_cols,
                 );
                 for line in reassembled {
+                    handle.runtime.next_prompt.clear();
                     handle.runtime.peon_output_revision = handle.output_buffer.push(line);
                 }
                 // The bytes were already counted when their PTY read chunks

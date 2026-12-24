@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { dismissForData, nextPrompt, validDraft, PromptDismissals } from "../src/nextPrompt.ts";
+import { PromptReadiness, dismissForData, nextPrompt, validDraft, PromptDismissals } from "../src/nextPrompt.ts";
 import type { SessionInfo } from "../src/api.ts";
 
 const suggestion = {
@@ -49,4 +49,21 @@ test("terminal focus reports preserve suggestions, actual input dismisses them",
   assert.equal(dismissForData("x"), true);
   assert.equal(dismissForData("\x1b[Itext"), true);
   assert.equal(dismissForData("\r"), true);
+});
+
+test("replay, disconnect and input before the first suggestion block delivery", () => {
+  const gate = new PromptReadiness();
+  const now = Date.parse(suggestion.observedAt);
+  assert.equal(gate.allows(suggestion.observedAt), false);
+  gate.setLive(true);
+  gate.input("\x1b[O", now);
+  gate.input("\x1b[I", now);
+  assert.ok(gate.allows(suggestion.observedAt));
+  gate.input("p", now);
+  assert.equal(gate.allows(suggestion.observedAt), false);
+  assert.equal(gate.allows(new Date(now - 1).toISOString()), false);
+  assert.equal(gate.allows("bad"), false);
+  assert.ok(gate.allows(new Date(now + 100).toISOString()));
+  gate.setLive(false);
+  assert.equal(gate.allows(new Date(now + 100).toISOString()), false);
 });

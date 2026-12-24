@@ -1046,7 +1046,8 @@ fn record_terminal_input_impl(
     stage(InputOwnerStage::BookkeepingArmingUsageRecheck);
     // xterm emits focus in/out through the same channel as keystrokes.
     // Forward them to the PTY without treating selection as a quota retry.
-    if !matches!(data, "" | "\x1b[I" | "\x1b[O") {
+    let focus_report = matches!(data, "\x1b[I" | "\x1b[O");
+    if !data.is_empty() && !focus_report {
         crate::session_application::SessionApplication::new(state.clone())
             .arm_usage_limit_recheck(id);
     }
@@ -1089,6 +1090,7 @@ fn record_terminal_input_impl(
                 printable_keystroke: buf_grew,
                 mouse_button_event: contains_mouse_button_event(data),
             },
+            focus_report,
         )
     } else {
         crate::runtime::observed_status::CommittedInputOutcome::default()
