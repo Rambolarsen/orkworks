@@ -268,7 +268,18 @@ if (process.versions.electron) {
         };
         const row = async (tool) => evaluate(`(() => {
           const row = [...document.querySelectorAll('.settings-tool-usage-tool')].find(row => row.querySelector('strong').innerText === ${javascriptLiteral(tool)});
-          return row && {text: row.innerText, checked: row.querySelector('.settings-tool-usage-checked time')?.dateTime};
+          if (!row) return null;
+          const stale = row.querySelector(':scope > .settings-tool-usage-status--error');
+          const windows = row.querySelector(':scope > .settings-tool-usage-windows');
+          const staleBounds = stale?.getBoundingClientRect();
+          const windowBounds = windows?.getBoundingClientRect();
+          return {
+            text: row.innerText,
+            checked: row.querySelector('.settings-tool-usage-checked time')?.dateTime,
+            staleAboveWindows: staleBounds && windowBounds
+              ? staleBounds.height > 0 && windowBounds.height > 0 && staleBounds.bottom <= windowBounds.top
+              : null,
+          };
         })()`);
         await refreshUsage({codex: codexT1, copilot: copilotT1});
         await refreshUsage({codex: {...codexT1, stale: true}, copilot: copilotT2});
@@ -276,6 +287,7 @@ if (process.versions.electron) {
         let copilotRow = await row('GitHub Copilot');
         assert.match(codexRow.text, /75% remaining/);
         assert.match(codexRow.text, /Stale/);
+        assert.equal(codexRow.staleAboveWindows, true, 'stale status belongs above quota windows');
         assert.equal(codexRow.checked, t1);
         assert.match(copilotRow.text, /50% remaining/);
         assert.doesNotMatch(copilotRow.text, /Stale/);
@@ -287,6 +299,8 @@ if (process.versions.electron) {
         copilotRow = await row('GitHub Copilot');
         assert.match(codexRow.text, /Stale/);
         assert.match(copilotRow.text, /Stale/);
+        assert.equal(codexRow.staleAboveWindows, true);
+        assert.equal(copilotRow.staleAboveWindows, true);
         assert.equal(codexRow.checked, t1);
         assert.equal(copilotRow.checked, t2);
         assert.match(await evaluate('document.querySelector(".settings-tool-usage").textContent'), /Couldn’t refresh usage/);

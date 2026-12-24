@@ -813,6 +813,15 @@ dialog.modal-backdrop::backdrop { background: transparent; }
   padding: 0;
 }
 
+.settings-tool-usage-tool > .settings-tool-usage-status--error {
+  grid-column: 1 / -1;
+  grid-row: 2;
+}
+
+.settings-tool-usage-tool > .settings-tool-usage-status--error + .settings-tool-usage-windows {
+  grid-row: 3;
+}
+
 .settings-tool-usage-window {
   display: flex;
   flex-direction: column;
