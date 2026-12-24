@@ -1,5 +1,6 @@
 //! Access fences and redaction for persisted recommendation records.
 use super::runtime::{ContextLevel, TaskmasterSettings};
+use super::store::{RecommendationStore, StoreError};
 use super::{Recommendation, RecommendationStatus};
 
 const REDACTED_SUMMARY: &str = "Assessment evidence was redacted after context access changed.";
@@ -91,12 +92,38 @@ pub(crate) fn redact_recommendation(
     }
 }
 
+/// Runs `work` on the recommendations kept at `root`, a workspace that is not open
+/// here if it uses SQL. `None` when a SQL workspace has no recommendation files.
+fn with_recommendations_at<T>(
+    root: &std::path::Path,
+    work: impl FnOnce(&RecommendationStore) -> Result<T, StoreError>,
+) -> Result<Option<T>, StoreError> {
+    match RecommendationStore::open(root.into()) {
+        Err(StoreError::SqlAuthorityRequired) => {
+            if !root.join("recommendations").exists() {
+                return Ok(None);
+            }
+            let (store, _lease) =
+                crate::session_application::sql_writes::recommendations_of_closed_workspace(root)?;
+            work(&store).map(Some)
+        }
+        store => work(&store?).map(Some),
+    }
+}
+
 pub(crate) fn reconcile_metadata(
     root: &std::path::Path,
     settings: &TaskmasterSettings,
 ) -> Result<(), String> {
-    let store = super::store::RecommendationStore::open(root.into())
-        .map_err(|_| "Assessment recommendations are unavailable")?;
+    with_recommendations_at(root, |store| Ok(reconcile_store(store, settings)))
+        .map_err(|_| "Assessment recommendations are unavailable")?
+        .unwrap_or(Ok(()))
+}
+
+pub(crate) fn reconcile_store(
+    store: &RecommendationStore,
+    settings: &TaskmasterSettings,
+) -> Result<(), String> {
     for mut recommendation in store
         .list()
         .map_err(|_| "Assessment recommendations are unavailable")?
@@ -191,11 +218,10 @@ pub(crate) fn reconcile_known_workspaces(
         let Some(origin) = crate::workspace_runtime::read_origin_file(&root) else {
             if root.join("recommendations").exists() {
                 let has_assessment_or_unreadable =
-                    super::store::RecommendationStore::open(root.clone())
-                        .and_then(|store| store.list())
-                        .map_or(true, |items| {
-                            items.iter().any(|item| item.assessment.is_some())
-                        });
+                    with_recommendations_at(&root, |store| store.list()).map_or(true, |items| {
+                        let mut items = items.iter().flatten();
+                        items.any(|item| item.assessment.is_some())
+                    });
                 if has_assessment_or_unreadable {
                     return Err("Assessment workspace identity is unavailable".into());
                 }
@@ -233,10 +259,12 @@ pub(crate) fn reconcile_settings(
             .path
             .to_str()
             .ok_or("Workspace identity is unavailable")?;
-        reconcile_metadata(
-            &workspace.metadata.root_path(),
-            &super::runtime::effective_settings(settings, key),
-        )?;
+        let effective = super::runtime::effective_settings(settings, key);
+        if workspace.metadata.sql_store().is_some() {
+            reconcile_store(&workspace.recommendation_store, &effective)?;
+        } else {
+            reconcile_metadata(&workspace.metadata.root_path(), &effective)?;
+        }
     }
     Ok(())
 }
@@ -652,5 +680,55 @@ mod tests {
             super::super::store::RecommendationStore::open(orphan_dir.clone()).unwrap();
         orphan_store.put(&card).unwrap();
         assert!(reconcile_known_workspaces(&metadata_root, &narrowed, None).is_err());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn a_switched_workspace_that_is_not_open_is_redacted_under_its_lease() {
+        use crate::session_application::sql_writes::leased_recommendations;
+        use crate::workspace_runtime::WorkspaceLease;
+        let dir = tempfile::tempdir().unwrap();
+        let metadata_root = dir.path().join("workspaces");
+        let root = metadata_root.join("ws-1");
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&repo).unwrap();
+        crate::workspace_runtime::write_origin_file_if_absent(&root, &repo);
+        let narrowed = TaskmasterSettings {
+            context_level: ContextLevel::WorkflowContext,
+            ..TaskmasterSettings::default()
+        };
+        let sessions = crate::session_store::SessionStore::initialize(root.clone(), "repo".into());
+        sessions.await.unwrap().close().await.unwrap();
+        // Without recommendation files there is nothing to redact, or to lease.
+        let _ = std::fs::remove_dir(root.join("recommendations"));
+        reconcile_known_workspaces(&metadata_root, &narrowed, None).unwrap();
+
+        std::fs::create_dir_all(root.join("recommendations")).unwrap();
+        let lease = std::sync::Arc::new(WorkspaceLease::acquire(&root).unwrap());
+        let open = leased_recommendations(&root, &lease).unwrap();
+        open.put(&assessment_recommendation_fixture(
+            "rec-switched",
+            RecommendationStatus::Completed,
+            ContextLevel::SourceCode,
+        ))
+        .unwrap();
+        // Another owner has it open, so nobody can promise the redaction.
+        assert!(reconcile_known_workspaces(&metadata_root, &narrowed, None).is_err());
+        let saved = open.get("rec-switched").unwrap().unwrap();
+        assert!(!saved.assessment.unwrap().access_redacted);
+
+        drop(lease);
+        assert!(matches!(open.list(), Err(StoreError::SqlAuthorityRequired)));
+        reconcile_known_workspaces(&metadata_root, &narrowed, None).unwrap();
+        let lease = std::sync::Arc::new(WorkspaceLease::acquire(&root).unwrap());
+        let open = leased_recommendations(&root, &lease).unwrap();
+        let saved = open.get("rec-switched").unwrap().unwrap();
+        assert!(saved.assessment.unwrap().access_redacted);
+        assert_eq!(saved.summary, REDACTED_SUMMARY);
+        // A replaced directory is not the one that was opened.
+        std::fs::rename(root.join("recommendations"), root.join("moved")).unwrap();
+        std::fs::create_dir(root.join("recommendations")).unwrap();
+        assert!(matches!(open.list(), Err(StoreError::Recovery(_))));
     }
 }

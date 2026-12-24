@@ -9,6 +9,12 @@ impl SessionApplication {
         target: &RecommendationDeliveryTarget,
         delivered: bool,
     ) -> Result<Option<Recommendation>, RecommendationAcceptError> {
+        // The prompt is already sent or refused, so the recommendation is settled even
+        // if the session's record cannot be held. Only the event needs its lane.
+        let session = SavedRecord::hold(&self.state, &target.session_id).await;
+        if let Err(failure) = &session {
+            tracing::warn!(session_id = %target.session_id, ?failure, "fix request is not in the session's history");
+        }
         loop {
             let wait_for = {
                 let workspace_guard = self.state.workspace.lock().unwrap();
@@ -42,19 +48,21 @@ impl SessionApplication {
                             };
                             // Busy retries have no event effect. Once acceptance
                             // commits, append exactly one best-effort delivery event.
-                            workspace.metadata.append_event(
-                                &target.session_id,
-                                &metadata::Event {
-                                    event_type: "taskmaster_fix_requested".into(),
-                                    timestamp: iso_now(),
-                                    status: "working".into(),
-                                    observed_status: Some("working".into()),
-                                    confidence: None,
-                                    summary: Some(summary),
-                                    source: Some("user".into()),
-                                    recommendation_id: Some(id.into()),
-                                },
-                            );
+                            if session.is_ok() {
+                                workspace.metadata.append_event(
+                                    &target.session_id,
+                                    &metadata::Event {
+                                        event_type: "taskmaster_fix_requested".into(),
+                                        timestamp: iso_now(),
+                                        status: "working".into(),
+                                        observed_status: Some("working".into()),
+                                        confidence: None,
+                                        summary: Some(summary),
+                                        source: Some("user".into()),
+                                        recommendation_id: Some(id.into()),
+                                    },
+                                );
+                            }
                         }
                         return Ok(current);
                     }

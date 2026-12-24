@@ -295,10 +295,8 @@ async fn sql_cleanup_progress_failure_then_owner_worker_and_lease_reopen_stays_s
     )
     .await
     .unwrap();
-    assert!(matches!(
-        opened.recommendations.list(),
-        Err(RecommendationError::SqlAuthorityRequired)
-    ));
+    let listed = opened.recommendations.list();
+    assert!(listed.is_ok(), "{listed:?}");
     assert_eq!(progress(&opened.store).await, 32);
     // This fixture adopts only the returned private candidate; the opener
     // itself never selects production SQL or replaces an active workspace.

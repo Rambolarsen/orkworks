@@ -1279,13 +1279,12 @@ impl BrainAnalysisManager {
 
     fn prepare_admitted_run_inputs(
         &self,
-        state: &AppState,
+        state: &Arc<AppState>,
         runtime_root: &Path,
         is_manual: bool,
         focus_request: Option<(String, String)>,
     ) -> Result<AdmittedRunInputs, BrainAnalysisAdmission> {
-        let workspace =
-            capture_workspace(state).ok_or_else(|| unavailable("No workspace is selected"))?;
+        let workspace = capture_workspace(state).map_err(unavailable)?;
         let focus_target = focus_request
             .map(|(snapshot_id, concept_id)| {
                 resolve_focus_target(&workspace, &snapshot_id, &concept_id)
@@ -2778,20 +2777,37 @@ fn parse_utc_timestamp(value: &str) -> Option<chrono::DateTime<chrono::Utc>> {
         .map(|dt| dt.with_timezone(&chrono::Utc))
 }
 
-fn capture_workspace(state: &AppState) -> Option<WorkspaceCapture> {
-    let lock = state.workspace.lock().ok()?;
-    let workspace = lock.as_ref()?;
-    let observations = workspace
-        .workflow_observations
-        .workspace_observations()
-        .ok()
-        .map(|all| {
-            super::context::recent_observations(&all, MAX_PROMPT_OBSERVATIONS)
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default();
-    Some(WorkspaceCapture {
+#[cfg(test)]
+pub(crate) fn captured_observations(state: &Arc<AppState>) -> Result<usize, &'static str> {
+    capture_workspace(state).map(|workspace| workspace.observations.len())
+}
+
+fn capture_workspace(state: &Arc<AppState>) -> Result<WorkspaceCapture, &'static str> {
+    const NONE: &str = "No workspace is selected";
+    let writes = crate::session_application::SessionApplication::new(state.clone()).sql_writes();
+    // Read first: the store must not be waited for with the workspace locked.
+    let saved = writes
+        .as_ref()
+        .map(|writes| writes.read_workspace_evidence())
+        .transpose()
+        .map_err(|error| {
+            tracing::warn!(%error, "workflow evidence could not be read for Brain analysis");
+            "Workflow evidence is not available. Try again."
+        })?;
+    let lock = state.workspace.lock().map_err(|_| NONE)?;
+    let workspace = lock.as_ref().ok_or(NONE)?;
+    let all = match (&writes, saved) {
+        (Some(writes), Some(saved)) if writes.owns(workspace) => saved.observations,
+        (None, _) if workspace.metadata.sql_store().is_none() => workspace
+            .workflow_observations
+            .workspace_observations()
+            .unwrap_or_default(),
+        _ => return Err("The workspace changed. Try again."),
+    };
+    let observations = super::context::recent_observations(&all, MAX_PROMPT_OBSERVATIONS)
+        .cloned()
+        .collect();
+    Ok(WorkspaceCapture {
         workspace_key: workspace_key(&workspace.path),
         workspace_path: workspace.path.clone(),
         workspace_id: workspace.path.display().to_string(),

@@ -1,8 +1,10 @@
 //! Private SQL recommendation opening; production format routing stays gated.
 #![cfg_attr(not(test), allow(dead_code))]
 use super::*;
+use crate::session_store::RETAINED_MEMBERSHIP_MAX_IDS;
 use crate::taskmaster::store::{RecommendationStore, StoreError as RecommendationError};
 use crate::workspace_runtime::WorkspaceIdentity;
+use std::collections::HashSet;
 
 /// Minted only after this opening's SQL/root/lease and application checks.
 /// Deliberately not Clone/Default/Deserialize or a cleanup-admission proof.
@@ -203,6 +205,71 @@ impl SqlRecommendationWorkspace {
 }
 #[cfg(any(test, feature = "sqlite-activation"))]
 pub(crate) mod activated;
+
+/// The recommendation files of a SQL workspace that is not open here. The lease keeps
+/// every other user out until it is dropped, and is refused while there is one.
+pub(crate) fn recommendations_of_closed_workspace(
+    root: &std::path::Path,
+) -> Result<(RecommendationStore, Arc<WorkspaceLease>), RecommendationError> {
+    let lease = Arc::new(WorkspaceLease::acquire(root).map_err(RecommendationError::Io)?);
+    Ok((leased_recommendations(root, &lease)?, lease))
+}
+
+pub(crate) fn leased_recommendations(
+    root: &std::path::Path,
+    lease: &Arc<WorkspaceLease>,
+) -> Result<RecommendationStore, RecommendationError> {
+    let binding = RecommendationStore::bind_cleanup_recovery(root.into(), lease.clone())?;
+    let admission = RecommendationOpenAdmission { _private: () };
+    Ok(binding.claim_sql_open()?.admit_open(admission))
+}
+
+const READ_ATTEMPTS: usize = 8;
+/// Other opens queue behind these reads, so a stalled disk ends them early.
+const READ_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Healthy storage that could not answer in time. `Conflict` is not listed: at
+/// open it means the marker and the database disagree.
+fn is_busy(error: &StoreError) -> bool {
+    matches!(
+        error,
+        StoreError::Busy | StoreError::QueueFull | StoreError::Expired
+    )
+}
+
+/// Multi-page reads refuse with `Conflict` when anything is written between two
+/// pages. Live sessions write often, so start such a read over a few times.
+async fn undisturbed<T, F: std::future::Future<Output = Result<T, StoreError>>>(
+    mut read: impl FnMut() -> F,
+) -> Result<T, StoreError> {
+    let started = tokio::time::Instant::now();
+    let mut pause = std::time::Duration::from_millis(10);
+    for _ in 1..READ_ATTEMPTS {
+        match read().await {
+            Err(error)
+                if (is_busy(&error) || matches!(error, StoreError::Conflict))
+                    && started.elapsed() < READ_WAIT => {}
+            settled => return settled,
+        }
+        // A full queue refuses at once, so give the worker time to drain it.
+        tokio::time::sleep(pause).await;
+        pause *= 2;
+    }
+    read().await
+}
+
+/// Which of `ids` name no session any more.
+pub(crate) async fn missing_sessions(
+    store: &SessionStore,
+    ids: &[String],
+) -> Result<HashSet<String>, StoreError> {
+    let mut missing = HashSet::new();
+    for ids in ids.chunks(RETAINED_MEMBERSHIP_MAX_IDS) {
+        let found = undisturbed(|| store.retained_membership(ids.to_vec())).await?;
+        missing.extend(found.missing_ids);
+    }
+    Ok(missing)
+}
 
 fn opening_error(error: RecommendationError) -> StoreError {
     match error {

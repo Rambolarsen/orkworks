@@ -11,6 +11,7 @@ use crate::workflow_observations::{
     FileClaim, ObservationCandidate, ObservationOrigin, RecordOutcome, SqlCandidate,
     WorkflowObservation, WorkflowObservationStore,
 };
+use sha2::{Digest, Sha256};
 use std::time::{Duration, Instant};
 
 const RETRY: Duration = Duration::from_millis(2);
@@ -85,10 +86,10 @@ impl Operation<'_> {
         )
     }
 
-    /// The files of `source`, checked against the lease. Not yet admitted.
+    /// The files, once free and with `validate` still true. Not yet admitted.
     fn files(
         &self,
-        source: &crate::session_store::ObservationSource,
+        validate: impl std::future::Future<Output = Result<(), StoreError>>,
         workflow: &WorkflowObservationStore,
         lease: &WorkspaceLease,
     ) -> Result<SqlCandidate, StoreError> {
@@ -96,7 +97,7 @@ impl Operation<'_> {
         let root = store.observation_root_identity()?;
         validate_root_lease(&root, lease)?;
         let files = files_when_free(workflow, lease, || self.pending())?;
-        self.wait(store.validate_observation_source(source.clone()))?;
+        self.wait(validate)?;
         validate_root_lease(&root, lease)?;
         files.revalidate(root.canonical_path(), lease)?;
         Ok(files)
@@ -116,10 +117,14 @@ impl SessionWrites {
         path.is_some_and(|path| path == self.workspace.path)
     }
 
+    fn runtime(&self) -> Result<tokio::runtime::Handle, StoreError> {
+        tokio::runtime::Handle::try_current().map_err(|_| StoreError::Unavailable)
+    }
+
     fn evidence_operation(&self) -> Result<Operation<'_>, StoreError> {
         Ok(Operation {
             writes: self,
-            runtime: tokio::runtime::Handle::try_current().map_err(|_| StoreError::Unavailable)?,
+            runtime: self.runtime()?,
             claim: FileClaim::new(),
         })
     }
@@ -147,7 +152,11 @@ impl SessionWrites {
                 .capture_observation_source(id.to_owned(), created.clone()),
         )?;
         let revocation = workflow.capture_sql_revocation(id.to_owned(), created.clone());
-        let mut files = Some(operation.files(&source, &workflow, &lease)?);
+        let mut files = Some(operation.files(
+            self.store.validate_observation_source(source.clone()),
+            &workflow,
+            &lease,
+        )?);
         let mut writer = operation.while_open(|_, sessions| {
             if current(sessions)? != created {
                 return Err(StoreError::Missing);
@@ -195,10 +204,57 @@ impl SessionWrites {
             self.store
                 .capture_observation_source(id.to_owned(), created),
         )?;
-        let mut files = operation.files(&source, &workflow, &lease)?;
+        let mut files = operation.files(
+            self.store.validate_observation_source(source.clone()),
+            &workflow,
+            &lease,
+        )?;
         operation.while_open(|_, _| {
             files.admit(ObservationOpenAdmission { _private: () }, &operation.claim)
         })?;
         files.read_session(scan, &source)
+    }
+
+    /// The workspace's newest evidence of sessions that still exist, oldest first.
+    pub(crate) fn read_workspace_evidence(&self) -> Result<WorkspaceEvidence, StoreError> {
+        let operation = self.evidence_operation()?;
+        let scan = ScanRequest::capture(operation.claim.deadline)?;
+        let (workflow, lease) = operation.while_open(|ws, _| open_files(ws))?;
+        let removals = workflow.sql_removals()?;
+        let opening = operation.wait(self.store.validate_observation_opening())?;
+        let still_open = async { self.store.validate_observation_opening().await.map(|_| ()) };
+        let mut files = operation.files(still_open, &workflow, &lease)?;
+        operation.while_open(|_, _| {
+            files.admit(ObservationOpenAdmission { _private: () }, &operation.claim)
+        })?;
+        let workspace = hex::encode(Sha256::digest(self.store.location().1.as_bytes()));
+        let mut observations = files.read_workspace(scan, opening.epoch(), &workspace)?;
+        drop(files);
+        let ids: std::collections::BTreeSet<_> =
+            observations.iter().map(|o| o.session_id.clone()).collect();
+        let ids: Vec<_> = ids.into_iter().collect();
+        let gone = self
+            .runtime()?
+            .block_on(missing_sessions(&self.store, &ids))?;
+        observations.retain(|observation| !gone.contains(&observation.session_id));
+        Ok(WorkspaceEvidence {
+            observations,
+            removals,
+        })
+    }
+}
+
+/// Evidence read without any application guard.
+pub(crate) struct WorkspaceEvidence {
+    pub(crate) observations: Vec<WorkflowObservation>,
+    removals: u64,
+}
+
+impl WorkspaceEvidence {
+    /// For a caller that holds the open workspace: whether no session's evidence was
+    /// removed since. What cites it is then written before that session's deletion
+    /// looks for citations.
+    pub(crate) fn is_complete_for(&self, ws: &WorkspaceState) -> bool {
+        matches!(ws.workflow_observations.sql_removals(), Ok(now) if now == self.removals)
     }
 }

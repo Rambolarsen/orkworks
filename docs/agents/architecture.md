@@ -2372,6 +2372,14 @@ loss. Opening grants no cleanup authority, sets no progress and changes no activ
 workspace. A future startup router must provide qualified format selection and
 adoption. Exact pending-job retry still uses its separately captured admission.
 
+The recommendation handle that this opening returns may use the files, and only
+while the workspace holds its lease and the directories are the ones opened. Every
+operation checks both. The handle does not keep the lease alive, so a run that
+outlives its workspace is refused. All other handles stay refused. An unfinished
+SQL deletion journal is an error for ordinary use until recovery finishes it.
+Workflow evaluation, Brain analysis, acceptance and completion read evidence and
+sessions from the store before taking the workspace lock.
+
 The copied-fixture owner-loss case now closes the original SQL worker, releases
 and reacquires the lease, refuses legacy opening, adopts the canonical returned
 candidate in the fixture and retries the pending recommendation stage. Complete
