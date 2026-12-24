@@ -9303,10 +9303,10 @@ async fn create_session_workflow(
     detect_git: impl Fn(&Path) -> git::GitContext + Send + Sync + 'static,
 ) -> Result<SessionInfo, crate::session_application::SessionError> {
     let admitted = admit_new_session(state.clone(), req, detect_git).await?;
-    Ok(start_admitted(state, admitted))
+    Ok(start_admitted(state, admitted).await)
 }
 
-fn start_admitted(state: Arc<AppState>, mut admitted: AdmittedCreatedSession) -> SessionInfo {
+async fn start_admitted(state: Arc<AppState>, mut admitted: AdmittedCreatedSession) -> SessionInfo {
     // Ordinary creation grants no research authority.
     drop(admitted.original);
     crate::session_projection::SessionProjection::new(state.clone())
