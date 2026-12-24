@@ -594,10 +594,13 @@ impl AgentPatch {
             let fresh_failure = agent.work_fields.as_ref().is_some_and(|work| {
                 let repeated = matches!(&agent.summary, FieldUpdate::Set(text)
                     if text.starts_with("Tried/failed: "));
+                let changed =
+                    |new: &Option<String>, old: &Option<String>| new.is_some() && new != old;
                 repeated
-                    || work.failed_command != meta.failed_command
-                    || work.failed_test != meta.failed_test
-                    || work.blocker_description != meta.blocker_description
+                    || changed(&work.failed_command, &meta.failed_command)
+                    || changed(&work.failed_test, &meta.failed_test)
+                    || (work.work_phase == "debugging"
+                        && changed(&work.blocker_description, &meta.blocker_description))
             });
             if let Some(work) = &agent.work_fields {
                 meta.task = work.task.clone();
@@ -1223,7 +1226,11 @@ mod tests {
         fields["summary"] = json!("Timeout failed");
         apply(&mut meta, fields.clone());
         apply(&mut meta, fields.clone());
+        meta.blocker_description = Some("Missing SDK".into());
         let before = history(&meta);
+        fields["summary"] = json!("SDK installed");
+        apply(&mut meta, fields.clone());
+        assert_eq!(history(&meta), before);
         fields["workFields"]["nextAction"] = json!("Review");
         fields.as_object_mut().unwrap().remove("summary");
         apply(&mut meta, fields.clone());
