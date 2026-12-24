@@ -314,7 +314,8 @@ runs on other branches remain non-publishing.
 The workflow retains the five languages, default query suite, no-build extraction
 and existing analysis categories. Four non-Rust language jobs run on every
 eligible PR/main push. Rust is skipped only for a complete inventory of recognized
-unrelated renderer/prose changes; fixtures, crates, unknown paths and failed diff
+unrelated renderer or prose changes, including the exact root path `AGENTS.md`.
+Fixtures, crates, unknown paths and failed diff
 detection run Rust. PR comparisons use the cumulative diff; main comparisons use
 immutable before/after SHAs. Only superseded PR runs are cancelled. Weekly and
 manual runs always analyze all five languages, without source/query exclusions.

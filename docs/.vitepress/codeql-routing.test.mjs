@@ -24,6 +24,23 @@ test('only complete unrelated renderer/prose inventories skip Rust', () => {
   assert.deepEqual(selectCodeqlLanguages(['docs/a.md'], { complete: true, forceFull: true }).language, all);
 });
 
+test('root AGENTS.md is prose only for complete unrelated changes', () => {
+  const guide = ['AGENTS.md', 'docs/agents/development-workflow.md'];
+  for (const skills of [
+    ['grooming-the-board', 'handing-off-sessions', 'reviewing-maintainability', 'reviewing-plans', 'surfacing-blind-spots'], // #3904
+    ['adding-harness', 'starting-work', 'surfacing-blind-spots'], // #3909
+  ]) {
+    const paths = [...guide, ...skills.map(name => `skills/${name}/SKILL.md`)];
+    assert.deepEqual(select(paths).language, four);
+  }
+  assert.deepEqual(select(['AGENTS.md']).language, four);
+  for (const path of ['agents.md', 'AGENTS.md.bak', 'crates/AGENTS.md', 'crates/src/lib.rs', 'docs/fixtures/AGENTS.md']) {
+    assert.deepEqual(select(['AGENTS.md', path]).language, all, path);
+  }
+  assert.deepEqual(selectCodeqlLanguages(guide, { complete: false }).language, all);
+  assert.deepEqual(selectCodeqlLanguages(guide, { complete: true, forceFull: true }).language, all);
+});
+
 test('Rust inputs and unknown paths take precedence over the skip allowlist', () => {
   for (const path of ['crates/new-crate/src/main.rs', 'docs/example.rs', 'apps/desktop/src/example.rs', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml', '.github/workflows/codeql.yml', 'scripts/codeql-routing.mjs', 'apps/desktop/resources/knowledge/starter.json', 'apps/desktop/tests/fixtures/helper.mjs', 'tests/fixtures/shared.json', 'docs/validation/fixtures/example.md', 'apps/desktop/src/fixtures/example.ts']) {
     assert.deepEqual(select(['docs/readme.md', path]).language, all, path);
