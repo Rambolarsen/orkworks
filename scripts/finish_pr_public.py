@@ -48,6 +48,8 @@ def check_open(branch):
 
 
 if __name__ == "__main__":
+    # Bash reads LF-delimited fields and compares them byte for byte.
+    sys.stdout.reconfigure(encoding="utf-8", newline="\n")
     try:
         if sys.argv[1] == "view":
             n = number(sys.argv[2], sys.argv[3])
