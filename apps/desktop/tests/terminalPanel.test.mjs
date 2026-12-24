@@ -85,7 +85,7 @@ test("archived session with stale alive metadata selects read-only history", () 
 
 test("a live native completion passes its current suggestion to the terminal", () => {
   const promptSuggestion = {
-    turn: "run:4", revision: "9", observedAt: "2026-12-22T10:00:00Z",
+    turn: "run:4", revision: "9", outputCursor: 10, observedAt: "2026-12-22T10:00:00Z",
     prompt: "Review the latest test.", reason: "Test added.", kind: "review", confidence: 0.9,
   };
   const session = {

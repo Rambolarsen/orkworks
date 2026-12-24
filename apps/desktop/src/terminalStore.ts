@@ -71,11 +71,11 @@ export function invalidatePrompt(id: string | null) {
   notifyPromptListeners();
 }
 
-export function promptTerminal(id: string | null, observedAt: string | undefined) {
+export function promptTerminal(id: string | null, observedAt: string | undefined, cursor: number | undefined) {
   const handle = id ? terminals.get(id) : undefined;
   return handle && observedAt && !handle.disposed && !handle.ended && !handle.unavailable
     && !handle.recordedReplayGrid && handle.ws.readyState === WebSocket.OPEN
-    && handle.promptReadiness.allows(observedAt) ? handle : null;
+    && cursor !== undefined && handle.promptReadiness.allows(observedAt, cursor) ? handle : null;
 }
 
 subscribeAppearance((appearance) => {
@@ -281,7 +281,7 @@ export function ensureTerminal(id: string, baseUrl: string): TerminalHandle {
         return;
       }
       receivedData = true;
-      term.write(new Uint8Array(e.data));
+      handle.promptReadiness.writeFrame(term, new Uint8Array(e.data), notifyPromptListeners);
       return;
     }
 
@@ -314,7 +314,7 @@ export function ensureTerminal(id: string, baseUrl: string): TerminalHandle {
         refuseColorReplyStream();
         break;
       case "replay-end":
-        handle.promptReadiness.finishReplay(term, notifyPromptListeners);
+        handle.promptReadiness.finishReplay(term, notifyPromptListeners, message.cursor);
         break;
       case "terminal-output-gap":
         receivedData = true;
@@ -323,7 +323,8 @@ export function ensureTerminal(id: string, baseUrl: string): TerminalHandle {
         }
         // Cancel any unfinished control sequence and reset in xterm's write
         // queue before the checkpoint and the subsequent raw output.
-        term.write(Uint8Array.of(0x18, 0x1b, 0x63, ...message.checkpoint));
+        handle.promptReadiness.gap(term, message.toCursor,
+          Uint8Array.of(0x18, 0x1b, 0x63, ...message.checkpoint), notifyPromptListeners);
         break;
       case "ended":
         term.write(MOUSE_TRACKING_RESET_SEQUENCE);

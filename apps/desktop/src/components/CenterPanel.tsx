@@ -35,7 +35,7 @@ interface CenterPanelProps {
 function CenterPanel({ codingTool, suggestion, backendStatus, sessionId, workspaceIdentity = null, starting, onBackendUnavailable, onRetryBackend, onSelectPlan }: CenterPanelProps) {
   const readyTerminal = useSyncExternalStore(
     subscribePromptReadiness,
-    () => promptTerminal(sessionId, suggestion?.observedAt),
+    () => promptTerminal(sessionId, suggestion?.observedAt, suggestion?.outputCursor),
   );
   const containerRef = useRef<HTMLDivElement>(null);
   const activeIdRef = useRef<string | null>(null);

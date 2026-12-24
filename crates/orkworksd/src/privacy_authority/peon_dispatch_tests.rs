@@ -3168,11 +3168,13 @@ fn next_prompt_attention_child() {
     for status in reader.feed(trace) {
         assert!(app.apply_terminal_status(id, generation, status));
     }
-    let (stamp, revision) = {
+    let (stamp, revision, cursor) = {
         let mut sessions = state.sessions.lock().unwrap();
         let handle = sessions.get_mut(id).unwrap();
         let stamp = crate::next_prompt::begin(handle);
-        (stamp, handle.runtime.peon_output_revision)
+        let cursor = handle.runtime.replay.next_cursor();
+        handle.runtime.replay.push(b"\x1b[0m".to_vec());
+        (stamp, handle.runtime.peon_output_revision, cursor)
     };
     let applied = state.providers.get_applied();
     let output = run_peon_output_for_caller(&state, &rows, applied, None, None, || true);
@@ -3188,5 +3190,6 @@ fn next_prompt_attention_child() {
     assert_eq!(wire["attentionSource"], "backend_inference");
     assert_eq!(wire["attentionOrigin"], "codex_terminal");
     assert_eq!(wire["promptSuggestion"]["codexDone"], true);
+    assert_eq!(wire["promptSuggestion"]["outputCursor"], cursor);
     assert_eq!(server.hits(), 2);
 }

@@ -54,6 +54,7 @@ pub(crate) struct Suggestion {
     candidate: Candidate,
     turn: String,
     revision: String,
+    output_cursor: u64,
     observed_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     codex_done: Option<bool>,
@@ -174,19 +175,22 @@ fn turn(handle: &SessionHandle, observed_at: &str) -> String {
     )
 }
 
-pub(crate) fn begin(handle: &mut SessionHandle) -> Option<String> {
+pub(crate) fn begin(handle: &mut SessionHandle) -> Option<(String, u64)> {
     handle.runtime.next_prompt.clear();
-    live_completion(handle).map(str::to_owned)
+    // Capture the terminal boundary before inference. Later frames may
+    // invalidate this turn before the next session snapshot is delivered.
+    let stamp = live_completion(handle)?.to_owned();
+    Some((stamp, handle.runtime.replay.next_cursor()))
 }
 
 pub(crate) fn finish(
     handle: &mut SessionHandle,
-    observed_at: Option<String>,
+    completion: Option<(String, u64)>,
     revision: u64,
     candidate: Option<Candidate>,
     receipt: Option<PeonAdmissionReceipt>,
 ) {
-    let Some((observed_at, candidate)) = observed_at.zip(candidate) else {
+    let Some(((observed_at, output_cursor), candidate)) = completion.zip(candidate) else {
         return;
     };
     let Some(receipt) = receipt else {
@@ -202,6 +206,7 @@ pub(crate) fn finish(
             candidate,
             codex_done: codex_terminal(&handle.info).then_some(true),
             turn: turn(handle, &observed_at),
+            output_cursor,
             observed_at,
             revision: revision.to_string(),
         },

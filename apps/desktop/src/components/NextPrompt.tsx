@@ -23,12 +23,8 @@ export default function NextPrompt({ handle, codingTool, workspace, suggestion }
   const [available, setAvailable] = useState(false);
   const toolbar = terminalHost.closest(".shell-main")?.querySelector(".shell-toolbar .shell-context-scope");
 
-  useLayoutEffect(() => {
-    if (!hidden) handle.promptReadiness.presented(suggestion.observedAt);
-  }, [handle, hidden, suggestion.observedAt]);
-
   function eligible() {
-    return promptTerminal(id, suggestion.observedAt) === handle && !terminal.options.disableStdin
+    return promptTerminal(id, suggestion.observedAt, suggestion.outputCursor) === handle && !terminal.options.disableStdin
       && document.hasFocus() && !dismissed.has(workspace, id, suggestion.turn)
       && promptPlacement(terminal, codingTool) !== null;
   }

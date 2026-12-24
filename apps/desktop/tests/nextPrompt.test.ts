@@ -9,7 +9,7 @@ import type { SessionInfo } from "../src/api.ts";
 
 const suggestion = {
   prompt: "Rerun the delayed refresh test.", kind: "verify" as const, reason: "Refresh changed.",
-  confidence: 0.9, turn: "launch:3", revision: "42", observedAt: "2026-12-22T10:01:00Z",
+  confidence: 0.9, turn: "launch:3", revision: "42", outputCursor: 0, observedAt: "2026-12-22T10:01:00Z",
 };
 const session = {
   id: "a", lifecycle: "alive", memoryState: "live", connectivity: "online",
@@ -163,35 +163,51 @@ test("live OSC status revokes an old draft before the session refresh", async ()
   const terminal = new Terminal({ cols: 40, rows: 4 });
   const write = (text: string) => new Promise<void>(resolve => terminal.write(text, resolve));
   const gate = new PromptReadiness();
-  let changes = 0;
-  const sub = gate.watchStatus(terminal, () => changes++);
+  const sub = gate.watchStatus(terminal, () => {});
+  const frame = (text: string) => {
+    gate.writeFrame(terminal, new TextEncoder().encode(text), () => {});
+    return write("");
+  };
   try {
     const stamp = "2026-12-22T10:00:00Z";
     const next = "2026-12-22T10:01:00Z";
     await write("\x1b]7501;state=working:app=codex\x07");
-    await new Promise<void>(resolve => gate.finishReplay(terminal, resolve));
-    assert.equal(gate.allows(stamp), true);
-    gate.presented(stamp);
-    await write("\x1b]7501;state=done:app=codex\x07");
-    assert.equal(changes, 0);
-    await write("\x1b]7501;state=work");
-    await write("ing:app=codex\x1b\\");
-    assert.equal(gate.allows(stamp), false);
-    // The sidecar already stamped the next completion before xterm drained.
-    await write("\x1b]7501;state=done:app=codex\x07");
-    assert.equal(gate.allows(next), true);
-    assert.equal(gate.allows(stamp), false);
-    gate.presented(next);
-    await write("\x1b]7501;state=blocked:app=codex:kind=permission\x07");
-    assert.equal(changes, 2);
-    assert.equal(gate.allows(next), false);
+    await new Promise<void>(resolve => gate.finishReplay(terminal, resolve, 10));
+    assert.equal(gate.allows(stamp, 10), true);
+    const pending = [frame("\x1b]7501;state=work"), frame("ing:app=codex\x1b\\"), frame("\x1b]7501;state=done:app=codex\x07")];
+    assert.equal(gate.allows(next, 13), false);
+    await Promise.all(pending);
+    assert.equal(gate.allows(next, 13), true);
+    assert.equal(gate.allows(stamp, 10), false);
+    // A delayed snapshot never previously presented must also be rejected.
+    assert.equal(gate.allows("2026-12-22T10:00:30Z", 11), false);
+    await frame("\x1b]7501;state=blocked:app=codex:kind=permission\x07");
+    assert.equal(gate.allows(next, 13), false);
     gate.input("x", Date.parse("2026-12-22T10:03:00Z"));
-    await write("\x1b]7501;state=done:app=codex\x07");
-    assert.equal(gate.allows("2026-12-22T10:02:00Z"), false);
+    await frame("\x1b]7501;state=done:app=codex\x07");
+    assert.equal(gate.allows("2026-12-22T10:02:00Z", 15), false);
   } finally {
     sub.dispose();
     terminal.dispose();
   }
+});
+
+test("missing cursor or a gap in terminal output fails closed", () => {
+  for (const outputCursor of [undefined, -1, 0.5, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.equal(nextPrompt({ ...session, promptSuggestion: { ...suggestion, outputCursor } } as SessionInfo), null);
+  }
+  const gate = new PromptReadiness();
+  const callbacks: Array<() => void> = [];
+  const terminal = { write: (_: Uint8Array, done?: () => void) => callbacks.push(done!) };
+  gate.finishReplay(terminal, () => {}, 3);
+  callbacks.shift()!();
+  assert.ok(gate.allows(suggestion.observedAt, 3));
+  gate.gap(terminal, 9, new Uint8Array(), () => {});
+  assert.equal(gate.allows(suggestion.observedAt, 3), false);
+  assert.equal(gate.allows(suggestion.observedAt, 9), false);
+  callbacks.shift()!();
+  assert.ok(gate.allows(suggestion.observedAt, 9));
+  assert.equal(gate.allows(suggestion.observedAt, 3), false);
 });
 
 test("only the current replay can enable prompts after the terminal parser drains", () => {

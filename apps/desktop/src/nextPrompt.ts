@@ -9,6 +9,7 @@ export interface PromptSuggestion {
   kind: "continue" | "verify" | "review" | "debug" | "handover";
   turn: string;
   revision: string;
+  outputCursor: number;
   observedAt: string;
   codexDone?: boolean;
 }
@@ -33,6 +34,7 @@ export function nextPrompt(session: SessionInfo): PromptSuggestion | null {
     || (session.observedStatus !== "done" && session.observedStatus !== "idle")
     || !s.observedAt || s.observedAt !== session.attentionUpdatedAt
     || !validDraft(s.turn) || !validDraft(s.revision)
+    || !Number.isSafeInteger(s.outputCursor) || s.outputCursor < 0
     || !Number.isFinite(s.confidence) || s.confidence < 0.8 || s.confidence > 1
     || !["continue", "verify", "review", "debug", "handover"].includes(s.kind)
     || !validDraft(s.prompt) || !validDraft(s.reason)) return null;
@@ -65,15 +67,28 @@ export function dismissForData(data: string): boolean {
 export class PromptReadiness {
   private live = false;
   private lastInput = -Infinity;
-  private lastPresented = -Infinity;
-  private revokedThrough = -Infinity;
+  private parsedCursor = 0;
+  private minimumCursor = 0;
 
   private replayGeneration = 0;
 
-  presented(observedAt: string) {
-    if (this.allows(observedAt)) {
-      this.lastPresented = Math.max(this.lastPresented, Date.parse(observedAt));
-    }
+  // One binary socket frame per sidecar replay chunk. xterm invokes each
+  // callback after parsing that frame, before parsing the following frame.
+  writeFrame(terminal: Pick<Terminal, "write">, bytes: Uint8Array, notify: () => void) {
+    terminal.write(bytes, () => {
+      if (!this.live) return;
+      this.parsedCursor++;
+      notify();
+    });
+  }
+
+  gap(terminal: Pick<Terminal, "write">, cursor: number, checkpoint: Uint8Array, notify: () => void) {
+    this.minimumCursor = Math.max(this.minimumCursor, cursor);
+    notify();
+    terminal.write(checkpoint, () => {
+      this.parsedCursor = cursor;
+      notify();
+    });
   }
 
   // A live status can precede the session snapshot. It can only revoke
@@ -81,9 +96,8 @@ export class PromptReadiness {
   watchStatus(terminal: Pick<Terminal, "parser">, notify: () => void) {
     return terminal.parser.registerOscHandler(7501, payload => {
       if (this.live && /(?:^|:)state=(?:working|blocked|error|clear)(?:$|:)/.test(payload)) {
-        // Parsing can lag behind the next sidecar completion. Revoke only
-        // through the displayed turn, never through the renderer's wall clock.
-        this.revokedThrough = this.lastPresented;
+        // Reject snapshots taken before this frame, including late arrivals.
+        this.minimumCursor = Math.max(this.minimumCursor, this.parsedCursor + 1);
         notify();
       }
       return false;
@@ -95,12 +109,13 @@ export class PromptReadiness {
     this.replayGeneration++;
   }
 
-  finishReplay(terminal: Pick<Terminal, "write">, notify: () => void) {
+  finishReplay(terminal: Pick<Terminal, "write">, notify: () => void, cursor = 0) {
     const generation = ++this.replayGeneration;
     // The socket marker can arrive before xterm parses the replay's cursor
     // and buffer switches. Queue a zero-byte barrier behind those writes.
     terminal.write(new Uint8Array(0), () => {
       if (generation !== this.replayGeneration) return;
+      this.parsedCursor = cursor;
       this.live = true;
       notify();
     });
@@ -114,7 +129,8 @@ export class PromptReadiness {
     this.lastInput = Math.max(this.lastInput, at);
   }
 
-  allows(observedAt: string): boolean {
-    return this.live && Date.parse(observedAt) > Math.max(this.lastInput, this.revokedThrough);
+  allows(observedAt: string, cursor = 0): boolean {
+    return this.live && Date.parse(observedAt) > this.lastInput
+      && cursor >= this.minimumCursor && cursor <= this.parsedCursor;
   }
 }
