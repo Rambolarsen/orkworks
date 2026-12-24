@@ -1166,13 +1166,49 @@ fn parse_time(iso: &str) -> Option<DateTime<Utc>> {
         .map(|dt| dt.with_timezone(&Utc))
 }
 
+/// One Peon hit, as far as the anti-spam trim looks at it.
+struct Occurrence<F> {
+    fingerprint: F,
+    is_protected: bool,
+    /// `None` when the timestamp cannot be read.
+    observed_at: Option<DateTime<Utc>>,
+}
+
+impl<'a> Occurrence<&'a str> {
+    /// `None` for agent reports: they are deliberate durable evidence, never
+    /// trimmed, and they stay invisible to the Peon spam grouping.
+    fn of(observation: &'a WorkflowObservation, protected_ids: &HashSet<String>) -> Option<Self> {
+        (observation.source == ObservationSource::Peon).then(|| Self {
+            fingerprint: observation.fingerprint.as_str(),
+            is_protected: protected_ids.contains(&observation.id),
+            observed_at: parse_time(observation.observed_at.as_str()),
+        })
+    }
+}
+
 /// Computes which indices into `observations` (already in sequence order)
-/// the anti-spam trim drops: non-latest Peon-origin occurrences that
-/// arrived at or within `spam_cutoff` after the previous kept hit of the
-/// same fingerprint in the same session. Each fingerprint's first and
-/// latest occurrence always survive; protected IDs are never dropped and
-/// count as kept predecessors for gap computation; a nonnegative gap is
-/// required so a backward wall-clock step cannot read as spam.
+/// the anti-spam trim drops.
+fn session_drop_indices(
+    observations: &[StoredObservation],
+    protected_ids: &HashSet<String>,
+    spam_cutoff: chrono::Duration,
+) -> HashSet<usize> {
+    let hits = observations
+        .iter()
+        .enumerate()
+        .filter_map(|(index, stored)| {
+            Some((index, Occurrence::of(&stored.observation, protected_ids)?))
+        });
+    redundant_occurrences(hits, spam_cutoff)
+}
+
+/// The keys of the hits, given in sequence order, that the anti-spam trim
+/// drops: non-latest Peon-origin occurrences that arrived at or within
+/// `spam_cutoff` after the previous kept hit of the same fingerprint in the
+/// same session. Each fingerprint's first and latest occurrence always
+/// survive; protected IDs are never dropped and count as kept predecessors
+/// for gap computation; a nonnegative gap is required so a backward
+/// wall-clock step cannot read as spam.
 ///
 /// The most recent kept predecessor is carried forward in a single pass
 /// rather than rescanning the prefix. Unparseable timestamps are never
@@ -1180,53 +1216,35 @@ fn parse_time(iso: &str) -> Option<DateTime<Utc>> {
 /// unchanged, which resolves to the same earlier parseable record the
 /// backward scan would find (those records only exist after manual
 /// corruption).
-fn session_drop_indices(
-    observations: &[StoredObservation],
-    protected_ids: &HashSet<String>,
+fn redundant_occurrences<K, F>(
+    hits: impl IntoIterator<Item = (K, Occurrence<F>)>,
     spam_cutoff: chrono::Duration,
-) -> HashSet<usize> {
-    if observations.len() < 2 {
-        return HashSet::new();
-    }
-    // Fingerprint -> list of indices into `observations`, in sequence
-    // order. Only Peon-origin records participate: agent reports are
-    // deliberate durable evidence and are never trimmed, and they stay
-    // invisible to the Peon spam grouping.
-    let mut by_fingerprint: HashMap<&str, Vec<usize>> = HashMap::new();
-    for (index, stored) in observations.iter().enumerate() {
-        if stored.observation.source != ObservationSource::Peon {
-            continue;
-        }
-        by_fingerprint
-            .entry(stored.observation.fingerprint.as_str())
-            .or_default()
-            .push(index);
+) -> HashSet<K>
+where
+    K: Copy + Eq + std::hash::Hash,
+    F: Eq + std::hash::Hash,
+{
+    let mut by_fingerprint: HashMap<F, Vec<(K, bool, Option<DateTime<Utc>>)>> = HashMap::new();
+    for (key, hit) in hits {
+        by_fingerprint.entry(hit.fingerprint).or_default().push((
+            key,
+            hit.is_protected,
+            hit.observed_at,
+        ));
     }
 
-    let mut drop_indices: HashSet<usize> = HashSet::new();
-    for indices in by_fingerprint.values() {
-        if indices.len() < 2 {
-            continue;
-        }
+    let mut dropped: HashSet<K> = HashSet::new();
+    for hits in by_fingerprint.values() {
         // Observed_at of the most recent kept hit (dropped candidates do
         // not update it; protected and kept occurrences do).
         let mut last_kept_at: Option<DateTime<Utc>> = None;
-        for (position, &index) in indices.iter().enumerate() {
-            let observation = &observations[index].observation;
-            if protected_ids.contains(&observation.id) {
-                if let Some(kept_at) = parse_time(observation.observed_at.as_str()) {
-                    last_kept_at = Some(kept_at);
-                }
+        for (position, &(key, is_protected, observed_at)) in hits.iter().enumerate() {
+            let is_latest = position == hits.len() - 1;
+            if is_protected || is_latest {
+                last_kept_at = observed_at.or(last_kept_at);
                 continue;
             }
-            let is_latest = position == indices.len() - 1;
-            if is_latest {
-                if let Some(kept_at) = parse_time(observation.observed_at.as_str()) {
-                    last_kept_at = Some(kept_at);
-                }
-                continue;
-            }
-            let Some(observed_at) = parse_time(observation.observed_at.as_str()) else {
+            let Some(observed_at) = observed_at else {
                 // Unparseable timestamps are never trimmed.
                 continue;
             };
@@ -1240,13 +1258,13 @@ fn session_drop_indices(
             // is not scan spam, so only nonnegative gaps are eligible for
             // the cutoff.
             if gap >= chrono::Duration::zero() && gap <= spam_cutoff {
-                drop_indices.insert(index);
+                dropped.insert(key);
             } else {
                 last_kept_at = Some(observed_at);
             }
         }
     }
-    drop_indices
+    dropped
 }
 
 /// Like `within_window` but over the shorter `RATE_LIMIT_WINDOW_SECS` used to
@@ -3645,7 +3663,7 @@ const OPERATION_BOUND: std::time::Duration = std::time::Duration::from_secs(2);
 pub(crate) const OPERATION_BOUND: std::time::Duration = std::time::Duration::from_secs(30);
 
 mod operation;
-pub(crate) use operation::{SqlCandidate, SqlCleanup, SqlOwner};
+pub(crate) use operation::{SqlCandidate, SqlCleanup, SqlOwner, SqlWriter};
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod ordinary_io_tests;

@@ -2,6 +2,8 @@ use crate::{metadata::SessionMetadata, AppState};
 use std::collections::HashSet;
 use std::sync::Arc;
 
+mod sql;
+
 /// Computes the observation IDs that a background anti-spam trim must never
 /// remove: IDs cited in evidence snapshots of recommendations in a state
 /// where the user or the system has acted on the card (Accepted, Executing,
@@ -39,6 +41,10 @@ pub(crate) fn observation_spam_cleanup_once(
     state: Arc<AppState>,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Vec<String> {
+    let application = crate::session_application::SessionApplication::new(state.clone());
+    if let Some(writes) = application.sql_writes() {
+        return sql::trim_evidence(&writes, now);
+    }
     // First critical section: workspace identity, protected set, and the
     // IO-free trim plan. Everything past this point runs without holding
     // the workspace mutex, so the disk-heavy segment rewrites cannot block
@@ -355,21 +361,25 @@ struct ActiveArchiveCandidate {
     warned_at: chrono::DateTime<chrono::Utc>,
 }
 
+/// Whether automatic archive may consider a running session at all, before its
+/// organization is looked at.
+fn may_idle(handle: &crate::SessionHandle, meta: &SessionMetadata) -> bool {
+    handle.info.lifecycle == "alive"
+        && handle.info.lifecycle_phase == "active"
+        && meta.lifecycle == "alive"
+        && meta.lifecycle_phase == "active"
+        && handle.runtime.evaluation_revocation.is_none()
+        && handle.info.observed_status.as_deref() != Some("working")
+        && meta.observed_status.as_deref() != Some("working")
+}
+
 fn active_handle_is_idle_archive_eligible(
     ws: &crate::WorkspaceState,
     id: &str,
     handle: &crate::SessionHandle,
     meta: &SessionMetadata,
 ) -> Option<crate::session_archive::OrganizationStateDetails> {
-    if handle.info.lifecycle != "alive"
-        || handle.info.lifecycle_phase != "active"
-        || meta.lifecycle != "alive"
-        || meta.lifecycle_phase != "active"
-        || handle.runtime.evaluation_revocation.is_some()
-        || handle.info.observed_status.as_deref() == Some("working")
-        || meta.observed_status.as_deref() == Some("working")
-        || ws.metadata.organization.pending(id)
-    {
+    if !may_idle(handle, meta) || ws.metadata.organization.pending(id) {
         return None;
     }
     let details = ws
@@ -401,10 +411,26 @@ type Stage1Outcome = (
 struct Stage1Context<'a> {
     state: &'a Arc<AppState>,
     ws: &'a crate::WorkspaceState,
-    now: chrono::DateTime<chrono::Utc>,
     now_iso: &'a str,
+    clock: IdleClock,
+}
+
+/// When an idle session is warned and archived.
+#[derive(Clone, Copy)]
+struct IdleClock {
+    now: chrono::DateTime<chrono::Utc>,
     archive_threshold: chrono::Duration,
     lead_time: chrono::Duration,
+}
+
+impl IdleClock {
+    fn new(auto_archive_after_days: u32, now: chrono::DateTime<chrono::Utc>) -> Self {
+        Self {
+            now,
+            archive_threshold: chrono::Duration::days(i64::from(auto_archive_after_days)),
+            lead_time: auto_archive_warning_lead_time(auto_archive_after_days),
+        }
+    }
 }
 
 async fn retention_cleanup_once_with_close_wait(
@@ -426,6 +452,14 @@ async fn retention_cleanup_once_with_close_wait(
 
     let now_iso = now.to_rfc3339();
     let mut changed = adjust_auto_archive_warnings(state, &config, now, sleep_gap_detected);
+    if let Some(writes) =
+        crate::session_application::SessionApplication::new(state.clone()).sql_writes()
+    {
+        if changed {
+            state.updates.sessions_changed();
+        }
+        return sql::clean_up(state, &writes, now, close_wait).await;
+    }
 
     // Stage 1A (Closed -> Archived) and Stage 1B (Active idle warning / candidate selection).
     let stage1_state = Arc::clone(state);
@@ -586,10 +620,8 @@ fn scan_stage1_candidates(
         let ctx = Stage1Context {
             state,
             ws,
-            now,
             now_iso,
-            archive_threshold: chrono::Duration::days(i64::from(config.auto_archive_after_days)),
-            lead_time: auto_archive_warning_lead_time(config.auto_archive_after_days),
+            clock: IdleClock::new(config.auto_archive_after_days, now),
         };
         let all_sessions = match ws.metadata.read_all_sessions() {
             Ok(sessions) => sessions,
@@ -653,7 +685,7 @@ fn archive_closed_session(
         None => None,
     };
     let origin = restored_at.map_or(last_activity, |r| last_activity.max(r));
-    if ctx.now.signed_duration_since(origin) < ctx.archive_threshold {
+    if ctx.clock.now.signed_duration_since(origin) < ctx.clock.archive_threshold {
         return false;
     }
 
@@ -719,8 +751,7 @@ fn arm_or_collect_idle_session(
     handle: &mut crate::SessionHandle,
     close_candidates: &mut Vec<ActiveArchiveCandidate>,
 ) -> bool {
-    let (ws, now) = (ctx.ws, ctx.now);
-    let warning_threshold = ctx.archive_threshold - ctx.lead_time;
+    let ws = ctx.ws;
     let meta = match ws.metadata.try_read_revisioned_session(id) {
         Ok(Some(record)) => record.metadata,
         _ => return handle.runtime.clear_auto_archive_warning(),
@@ -728,8 +759,42 @@ fn arm_or_collect_idle_session(
     let Some(details) = active_handle_is_idle_archive_eligible(ws, id, handle, &meta) else {
         return handle.runtime.clear_auto_archive_warning();
     };
-    let Some(last_activity) = parse_utc_rfc3339(&meta.last_activity) else {
-        return false;
+    let watched = watch_idle_session(ctx.clock, id, handle, &meta.last_activity);
+    if let Some(warned_at) = watched.due {
+        close_candidates.push(ActiveArchiveCandidate {
+            id: id.to_owned(),
+            store: ws.metadata.organization.clone(),
+            created_at: meta.created_at,
+            revision: details.revision,
+            generation: handle.runtime.run_generation(),
+            warned_at,
+        });
+    }
+    watched.changed
+}
+
+struct Watched {
+    changed: bool,
+    /// When the session was warned, if that warning has run out.
+    due: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// Arms, clears or expires the idle warning of a session that may be archived.
+fn watch_idle_session(
+    clock: IdleClock,
+    id: &str,
+    handle: &mut crate::SessionHandle,
+    last_activity: &str,
+) -> Watched {
+    let IdleClock {
+        now,
+        archive_threshold,
+        lead_time,
+    } = clock;
+    let warning_threshold = archive_threshold - lead_time;
+    let changed = |changed| Watched { changed, due: None };
+    let Some(last_activity) = parse_utc_rfc3339(last_activity) else {
+        return changed(false);
     };
     // Deliberately ignore raw `meta.last_output_at`: periodic TUI redraws
     // must not defeat idle detection.
@@ -740,31 +805,37 @@ fn arm_or_collect_idle_session(
         handle.runtime.auto_archive_scheduled_at,
     ) {
         if origin > warned_at || now.signed_duration_since(origin) < warning_threshold {
-            return handle.runtime.clear_auto_archive_warning();
+            return changed(handle.runtime.clear_auto_archive_warning());
         }
-        if now >= scheduled_at {
-            close_candidates.push(ActiveArchiveCandidate {
-                id: id.to_owned(),
-                store: ws.metadata.organization.clone(),
-                created_at: meta.created_at,
-                revision: details.revision,
-                generation: handle.runtime.run_generation(),
-                warned_at,
-            });
+        Watched {
+            changed: false,
+            due: (now >= scheduled_at).then_some(warned_at),
         }
-        false
     } else if now.signed_duration_since(origin) >= warning_threshold {
-        let scheduled_at = (origin + ctx.archive_threshold).max(now + ctx.lead_time);
+        let scheduled_at = (origin + archive_threshold).max(now + lead_time);
         handle.runtime.set_auto_archive_warning(now, scheduled_at);
         tracing::info!(
             session_id = %id,
             scheduled_at = %scheduled_at.to_rfc3339(),
             "retention: armed idle active auto-archive warning"
         );
-        true
+        changed(true)
     } else {
-        false
+        changed(false)
     }
+}
+
+/// Whether the warning given at `warned_at` still stands and has run out.
+fn warning_is_due(
+    handle: &crate::SessionHandle,
+    warned_at: chrono::DateTime<chrono::Utc>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> bool {
+    let runtime = &handle.runtime;
+    runtime.auto_archive_warned_at == Some(warned_at)
+        && runtime
+            .auto_archive_scheduled_at
+            .is_some_and(|at| now >= at)
 }
 
 /// Blocking Stage 2 scan: deletes archived sessions past the delete threshold.
@@ -1037,11 +1108,7 @@ async fn execute_active_auto_archive(
                 return false;
             };
             if handle.runtime.run_generation() != candidate.generation
-                || handle.runtime.auto_archive_warned_at != Some(candidate.warned_at)
-                || !handle
-                    .runtime
-                    .auto_archive_scheduled_at
-                    .is_some_and(|scheduled| now >= scheduled)
+                || !warning_is_due(handle, candidate.warned_at, now)
             {
                 return false;
             }

@@ -525,6 +525,11 @@ impl SessionWrites {
     }
 
     /// Whether this is still the open workspace's store.
+    pub(crate) fn is_open(&self) -> bool {
+        let workspace = self.state.workspace.lock().unwrap();
+        workspace.as_ref().is_some_and(|ws| self.owns(ws))
+    }
+
     pub(crate) fn owns(&self, ws: &WorkspaceState) -> bool {
         self.owns_workspace(ws)
     }

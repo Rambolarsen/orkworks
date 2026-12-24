@@ -17,7 +17,7 @@ impl Fixture {
     }
 
     /// As opening an activated workspace does. The handle from before is returned.
-    fn take_over_recommendations(&self) -> RecommendationStore {
+    pub(crate) fn take_over_recommendations(&self) -> RecommendationStore {
         let mut workspace = self.state.workspace.lock().unwrap();
         let ws = workspace.as_mut().unwrap();
         let root = ws.metadata.root_path();

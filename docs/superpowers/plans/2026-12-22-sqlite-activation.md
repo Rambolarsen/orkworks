@@ -380,7 +380,23 @@ deletion owners.
   - A delete whose files cannot all be removed reports that the session is deleted,
     that some files remain, and any kept worktree. The rest is retried at the next
     delete that is held up and when the workspace is next opened.
-- Second part: automatic archive and cleanup, and trimming repeated evidence.
+- Second part: automatic archive and cleanup, and trimming repeated evidence. Decisions
+  made while building it:
+  - The store only pages the sessions that look expired. Each is then decided from its
+    own record by the age rules of the schema-3 classifiers, and archived or deleted
+    in the same steps as a manual action. Anything unreadable, busy or changed in
+    between is left for the next pass, and does not hold up the others.
+  - The settings are read again for every session. A deletion holds them until the
+    session is gone, so a change is never overtaken by one.
+  - An idle session is stopped only if its warning still stands at the moment of the
+    stop. If the record cannot be read for now, the warning stays and nothing is
+    stopped.
+  - Trimming keeps cited evidence as JSON does, but does not hold the workspace while
+    it rewrites a file. A recommendation accepted in that moment may lose a repeated
+    hit that it cites. It keeps its own copy of the evidence.
+  - One damaged evidence file stops the trim of the whole workspace. The file is not
+    changed.
+  - Step 9 must measure a pass and a trim on a large history.
 
 ### 6. Serve and show it
 

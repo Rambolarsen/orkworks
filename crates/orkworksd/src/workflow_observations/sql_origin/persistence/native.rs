@@ -218,7 +218,7 @@ pub(super) fn rewrite(
     directory: &File,
     pin: &mut Pin,
     indices: &[Index],
-    line: &[u8],
+    line: Option<&[u8]>,
     session: &str,
     now: DateTime<Utc>,
     budget: &mut ReadBudget,
@@ -240,8 +240,10 @@ pub(super) fn rewrite(
             temp.file.write_all(b"\n")?;
         }
     }
-    temp.file.write_all(line)?;
-    temp.file.write_all(b"\n")?;
+    if let Some(line) = line {
+        temp.file.write_all(line)?;
+        temp.file.write_all(b"\n")?;
+    }
     #[cfg(test)]
     fail(Fault::BeforeRename)?;
     temp.publish(pin)

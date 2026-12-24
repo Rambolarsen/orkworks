@@ -68,7 +68,7 @@ enum Command {
         expected_scope: Option<InventorySnapshotScope>,
     },
     InternalInventoryPage(InternalInventoryQuery),
-    Retention(i64, usize),
+    Retention(RetentionQuery),
     #[cfg(test)]
     Patch {
         id: String,
@@ -305,7 +305,7 @@ impl Command {
             Self::InternalInventoryPage(query) => Ok(Reply::InternalInventoryPage(
                 db.internal_inventory_page(query)?,
             )),
-            Self::Retention(before, limit) => Ok(Reply::Candidates(db.retention(before, limit)?)),
+            Self::Retention(query) => Ok(Reply::Retention(db.retention(&query)?)),
             #[cfg(test)]
             Self::Patch { id, envelope } => Ok(Reply::Detail(Some(db.patch(&id, envelope)?))),
             Self::Organization {
@@ -395,7 +395,7 @@ enum Reply {
     WorkspaceInventoryCounts(WorkspaceInventoryCounts),
     MembershipBatch(MembershipBatch),
     InternalInventoryPage(InternalInventoryPage),
-    Candidates(Vec<(String, String)>),
+    Retention(Vec<RetentionRow>),
     Revision(String),
 }
 struct Job {
@@ -1313,13 +1313,9 @@ impl SessionStore {
     ) -> Result<InternalInventorySnapshot> {
         internal_inventory::collect_internal_inventory(self, filter, chunk_limit, max_rows).await
     }
-    pub(crate) async fn retention(
-        &self,
-        before: i64,
-        limit: usize,
-    ) -> Result<Vec<(String, String)>> {
-        match self.request(Command::Retention(before, limit)).await? {
-            Reply::Candidates(value) => Ok(value),
+    pub(crate) async fn retention(&self, query: RetentionQuery) -> Result<Vec<RetentionRow>> {
+        match self.request(Command::Retention(query)).await? {
+            Reply::Retention(rows) => Ok(rows),
             _ => Err(StoreError::Unavailable),
         }
     }
@@ -2851,20 +2847,25 @@ mod tests {
     }
 
     #[test]
-    fn retention_reservation_covers_exact_json_escaped_identity_results() {
+    fn retention_reservation_covers_the_largest_page() {
         let dir = tempfile::tempdir().unwrap();
         let mut db = Database::create(&dir.path().join("v1.sqlite"), "/workspace").unwrap();
         for i in 0..100 {
-            let mut value =
-                super::super::tests::closed_document(&format!("{}-{i:03}", "x".repeat(252)));
-            value["createdAt"] = serde_json::json!("\u{1}".repeat(256));
-            db.insert(value).unwrap();
+            let id = format!("{}-{i:03}", "x".repeat(252));
+            db.insert(super::super::tests::closed_document(&id))
+                .unwrap();
         }
-        let rows = db.retention(i64::MAX, 100).unwrap();
+        let query = RetentionQuery {
+            stage: crate::session_store::RetentionStage::Archive,
+            before: i64::MAX,
+            after: None,
+            limit: 100,
+        };
+        let rows = db.retention(&query).unwrap();
         assert_eq!(rows.len(), 100);
         let encoded = serde_json::to_vec(&rows).unwrap().len();
         assert!(
-            Command::Retention(i64::MAX, 100).result_bound() >= encoded,
+            Command::Retention(query).result_bound() >= encoded,
             "reservation undercounts {encoded} encoded result bytes"
         );
     }

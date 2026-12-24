@@ -35,9 +35,9 @@ pub(crate) use org_parity::{
     OrganizationMutationIntent,
 };
 pub(crate) use org_parity_protection::{
-    ManualDeleteRequest, ManualDeleteWorktreeOutcome, DELETE_PROGRESS_ALL_REQUIRED,
-    DELETE_PROGRESS_IMAGES, DELETE_PROGRESS_RECOMMENDATIONS, DELETE_PROGRESS_REPLAY,
-    DELETE_PROGRESS_SETTINGS, DELETE_PROGRESS_WORKFLOW,
+    archive_age_origin, delete_age_origin, ManualDeleteRequest, ManualDeleteWorktreeOutcome,
+    DELETE_PROGRESS_ALL_REQUIRED, DELETE_PROGRESS_IMAGES, DELETE_PROGRESS_RECOMMENDATIONS,
+    DELETE_PROGRESS_REPLAY, DELETE_PROGRESS_SETTINGS, DELETE_PROGRESS_WORKFLOW,
 };
 mod org_parity_qualification;
 mod org_parity_staging;
@@ -55,7 +55,9 @@ pub(crate) use detail::{
 pub(crate) use legacy_admission::{require_no_cutover_evidence, select_session_storage};
 mod worker;
 #[allow(unused_imports)] // Query DTOs are consumed by the later format-2 adapter.
-pub(crate) use queries::{Cursor, HistoryQuery, Page, Summary};
+pub(crate) use queries::{
+    Cursor, HistoryQuery, Page, RetentionQuery, RetentionRow, RetentionStage, Summary,
+};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::{path::Path, time::Duration};
 #[cfg(test)]

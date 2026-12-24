@@ -13,19 +13,19 @@ use crate::test_support::{
 use crate::AppState;
 use std::path::{Path, PathBuf};
 
-const ID: &str = "sql-actions";
+pub(crate) const ID: &str = "sql-actions";
 type Commands = tokio::sync::mpsc::Receiver<RuntimeCommand>;
 
 /// One session in a workspace of either format.
-struct World {
-    sql: Option<Fixture>,
+pub(crate) struct World {
+    pub(crate) sql: Option<Fixture>,
     _dir: Option<tempfile::TempDir>,
-    state: Arc<AppState>,
+    pub(crate) state: Arc<AppState>,
     commands: Option<Commands>,
 }
 
 impl World {
-    async fn live(in_sql: bool) -> Self {
+    pub(crate) async fn live(in_sql: bool) -> Self {
         if in_sql {
             let mut fixture = Fixture::new(ID, "generic", None).await;
             let nothing = tokio::sync::mpsc::channel(1).1;
@@ -59,23 +59,23 @@ impl World {
         world
     }
 
-    async fn ended(in_sql: bool) -> Self {
+    pub(crate) async fn ended(in_sql: bool) -> Self {
         let mut world = Self::live(in_sql).await;
         world.end().await;
         world
     }
 
-    fn json<R>(&self, read: impl FnOnce(&crate::metadata::MetadataStore) -> R) -> R {
+    pub(crate) fn json<R>(&self, read: impl FnOnce(&crate::metadata::MetadataStore) -> R) -> R {
         let workspace = self.state.workspace.lock().unwrap();
         read(&workspace.as_ref().unwrap().metadata)
     }
 
-    fn app(&self) -> SessionApplication {
+    pub(crate) fn app(&self) -> SessionApplication {
         SessionApplication::new(self.state.clone())
     }
 
     /// What the runtime driver does when the process has gone.
-    async fn end(&mut self) {
+    pub(crate) async fn end(&mut self) {
         let generation = self.state.sessions.lock().unwrap()[ID]
             .runtime
             .run_generation();
@@ -98,7 +98,7 @@ impl World {
         self.commands = None;
     }
 
-    async fn shown(&self) -> Option<OrganizationProjection> {
+    pub(crate) async fn shown(&self) -> Option<OrganizationProjection> {
         if let Some(writes) = self.app().sql_writes() {
             let captured = writes.capture_organization(ID.into()).await;
             return captured.ok().map(|captured| captured.projection());
@@ -111,7 +111,10 @@ impl World {
         self.shown().await.unwrap().session_action_token.unwrap()
     }
 
-    async fn act(&self, action: SessionAction) -> Result<SessionActionOutcome, SessionError> {
+    pub(crate) async fn act(
+        &self,
+        action: SessionAction,
+    ) -> Result<SessionActionOutcome, SessionError> {
         let token = self.token().await;
         self.act_as(action, token).await
     }
@@ -126,7 +129,7 @@ impl World {
     }
 
     /// The saved record says the session runs, or that it ended.
-    async fn set_record_running(&self, is_running: bool) {
+    pub(crate) async fn set_record_running(&self, is_running: bool) {
         let (status, phase, lifecycle) = match is_running {
             true => ("running", "active", "alive"),
             false => ("ended", "ended", "dead"),
@@ -149,12 +152,12 @@ impl World {
         });
     }
 
-    fn is_known(&self) -> bool {
+    pub(crate) fn is_known(&self) -> bool {
         self.state.sessions.lock().unwrap().contains_key(ID)
     }
 }
 
-fn database(fixture: &Fixture) -> rusqlite::Connection {
+pub(crate) fn database(fixture: &Fixture) -> rusqlite::Connection {
     let path = fixture.store.location().0.join("session-store/v1.sqlite");
     rusqlite::Connection::open(path).unwrap()
 }
@@ -452,15 +455,19 @@ async fn a_store_that_does_not_answer_is_named_and_stops_nothing() {
     assert!(!*killed.borrow());
 }
 
-/// `None` in the parent process: the exact test runs again under a private home.
 async fn private_home(test: &str) -> Option<PathBuf> {
     let name = format!("session_application::sql_actions::tests::{test}");
-    let home = git_fixture::home(&name, "orkworks-sql-actions-", "sql_actions_tests.rs").await?;
+    home_for(&name, "sql_actions_tests.rs").await
+}
+
+/// `None` in the parent process: the exact test runs again under a private home.
+pub(crate) async fn home_for(test: &str, file: &str) -> Option<PathBuf> {
+    let home = git_fixture::home(test, "orkworks-sql-actions-", file).await?;
     git_fixture::bind_installation_home(&home);
     Some(home)
 }
 
-async fn ended_with_worktree(is_dirty: bool) -> (World, PathBuf) {
+pub(crate) async fn ended_with_worktree(is_dirty: bool) -> (World, PathBuf) {
     let world = World::ended(true).await;
     let store = world.sql.as_ref().unwrap().store.clone();
     let root = PathBuf::from(provision_for(&world.state, &store, ID).await.root);

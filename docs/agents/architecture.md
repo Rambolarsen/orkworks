@@ -1609,7 +1609,7 @@ Single binary. Top-level modules:
   - `codex_completion_application.rs` — dormant non-native application core; checks live and persisted attention ownership in the canonical storage lane. No production caller or qualified launch exists; activation requires the [approved completion gates](../superpowers/specs/2026-10-23-codex-hook-completion-mitigation-design.md).
   - `codex_native.rs` with `protocol.rs` and `launch.rs` — exact compatibility/argument eligibility, bounded authenticated passive WebSocket reads and owned server/TUI launch/cleanup. The shipping compatibility table remains empty pending live verification.
   - `peon_runtime.rs` — `peon_loop` (continuous Peon observation loop); idle sessions enter an in-memory hold and resume observation only after qualifying user input
-  - `retention.rs` — `retention_cleanup_task`, `retention_cleanup_once`
+  - `retention.rs` — `retention_cleanup_task`, `retention_cleanup_once`; `retention/sql.rs` for SQL workspaces
   - `claude_membership.rs` tracks a bounded set of agent digests and independent task presence for the [Claude job comparison](../adr/0157-claude-job-comparison.md). The prompt registry owns the live evidence. It cannot publish attention.
   - `claude_jobs.rs` compares synthetic agent lifetimes and parent task snapshots in the [offline replay](../validation/claude-interactive-inventory.md#parent-and-delegated-work) and `claude_comparison.rs` tests. It has no production attention writer.
   - `claude_process.rs` samples the direct macOS child for [Claude clear diagnostics](harness-integration-contracts.md#claude-clear-comparison). The inventory probe in `claude_inventory/probe.rs` uses a signed, sandboxed image prepared by `privacy_authority/verified_claude.rs` for eligible clear pairs. The existing PTY waiter owns the lifetime marker and remains the only consumer of exit status.
@@ -2064,7 +2064,10 @@ Pre-grant cancellation prevents the organization write; admitted cancellation
 retains completion and stale publication is committed-detached. No JSON mirror or
 production selector is introduced. Archive and Delete first try the clean-only removal
 of a managed worktree and save what became of it. Close stops the session and waits
-until its ending is saved. Automatic archive and cleanup still work on JSON only. See the
+until its ending is saved. `runtime/retention/sql.rs` runs
+automatic archive, cleanup and the evidence trim there. The store pages the sessions
+that look expired, each is then decided from its own record, and the archive or
+delete takes the same steps as one that the user asks for. See the
 [organization boundary evidence](../validation/session-store-adapter.md#captured-sql-close-first-organization).
 
 

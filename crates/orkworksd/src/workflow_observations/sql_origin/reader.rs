@@ -61,11 +61,13 @@ impl ScanRequest {
     pub(super) fn deadline(&self) -> Instant {
         self.deadline
     }
+    /// Visits every record, or those of the session `only`.
     pub(super) fn inspect_at(
         self,
         directory: &File,
         epoch: &str,
         workspace: &str,
+        only: Option<&str>,
         visit: impl FnMut(&str, &RecordData, u64, usize, Stamp) -> Result<()>,
     ) -> Result<Inventory> {
         validate_scope(self.deadline, epoch, workspace)?;
@@ -76,7 +78,7 @@ impl ScanRequest {
             self.deadline,
             epoch,
             workspace,
-            None,
+            only,
             false,
             visit,
         )?;

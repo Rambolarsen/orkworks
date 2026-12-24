@@ -569,7 +569,15 @@ mod tests {
         assert!(db.organization_state("pending").unwrap().is_none());
         assert!(db.exists(&["pending".into()]).unwrap().is_empty());
         assert!(db.history(HistoryQuery::default()).unwrap().rows.is_empty());
-        assert!(db.retention(i64::MAX, 100).unwrap().is_empty());
+        for stage in [RetentionStage::Archive, RetentionStage::Delete] {
+            let query = RetentionQuery {
+                stage,
+                before: i64::MAX,
+                after: None,
+                limit: 100,
+            };
+            assert!(db.retention(&query).unwrap().is_empty());
+        }
     }
 
     #[test]

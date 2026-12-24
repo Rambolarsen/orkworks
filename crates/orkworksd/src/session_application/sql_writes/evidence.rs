@@ -8,10 +8,11 @@ use super::*;
 use crate::session_registry::SessionRegistry;
 use crate::workflow_observations::{
     sql_origin::{ScanRequest, WriteError},
-    FileClaim, ObservationCandidate, ObservationOrigin, RecordOutcome, SqlCandidate,
+    FileClaim, ObservationCandidate, ObservationOrigin, RecordOutcome, SqlCandidate, SqlWriter,
     WorkflowObservation, WorkflowObservationStore,
 };
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 const RETRY: Duration = Duration::from_millis(2);
@@ -107,6 +108,51 @@ impl Operation<'_> {
         files.revalidate(root.canonical_path(), lease)?;
         Ok(files)
     }
+
+    /// The files, admitted for reading every session, and the store's epoch.
+    fn workspace_files(
+        &self,
+        workflow: &WorkflowObservationStore,
+        lease: &WorkspaceLease,
+    ) -> Result<(SqlCandidate, String), StoreError> {
+        let store = &self.writes.store;
+        let opening = self.wait(store.validate_observation_opening())?;
+        let still_open = async { store.validate_observation_opening().await.map(|_| ()) };
+        let mut files = self.files(still_open, workflow, lease)?;
+        self.while_open(|_, _| {
+            files.admit(ObservationOpenAdmission { _private: () }, &self.claim)
+        })?;
+        Ok((files, opening.epoch().to_owned()))
+    }
+
+    /// Permission to change the evidence of a session whose lane the caller holds,
+    /// with what `may_write` answered in the open workspace.
+    fn writer<T>(
+        &self,
+        id: &str,
+        created: &str,
+        (workflow, lease): (WorkflowObservationStore, Arc<WorkspaceLease>),
+        may_write: impl Fn(&WorkspaceState, &SessionRegistry) -> Result<T, StoreError>,
+    ) -> Result<(SqlWriter, T), StoreError> {
+        let store = &self.writes.store;
+        let (id, created) = (id.to_owned(), created.to_owned());
+        let source = self.wait(store.capture_observation_source(id.clone(), created.clone()))?;
+        let revocation = workflow.capture_sql_revocation(id, created);
+        let mut files = Some(self.files(
+            store.validate_observation_source(source.clone()),
+            &workflow,
+            &lease,
+        )?);
+        self.while_open(|ws, sessions| {
+            let answer = may_write(ws, sessions)?;
+            let admission = ObservationWriteAdmission {
+                source: source.clone(),
+                revocation: revocation.clone(),
+            };
+            let files = files.take().ok_or(StoreError::Conflict)?;
+            Ok((files.admit_write(admission, &self.claim)?, answer))
+        })
+    }
 }
 
 fn open_files(
@@ -148,30 +194,15 @@ impl SessionWrites {
             let handle = sessions.get(id).filter(|handle| may_record(handle));
             Ok::<_, StoreError>(handle.ok_or(StoreError::Missing)?.info.created_at.clone())
         };
-        let (created, (workflow, lease)) =
+        let (created, files) =
             operation.while_open(|ws, sessions| Ok((current(sessions)?, open_files(ws)?)))?;
         // A deletion takes the same lane, so it cannot start in between.
         let _lane = operation.wait(self.turn(id))?;
-        let source = operation.wait(
-            self.store
-                .capture_observation_source(id.to_owned(), created.clone()),
-        )?;
-        let revocation = workflow.capture_sql_revocation(id.to_owned(), created.clone());
-        let mut files = Some(operation.files(
-            self.store.validate_observation_source(source.clone()),
-            &workflow,
-            &lease,
-        )?);
-        let mut writer = operation.while_open(|_, sessions| {
+        let (mut writer, ()) = operation.writer(id, &created, files, |_, sessions| {
             if current(sessions)? != created {
                 return Err(StoreError::Missing);
             }
-            let admission = ObservationWriteAdmission {
-                source: source.clone(),
-                revocation: revocation.clone(),
-            };
-            let files = files.take().ok_or(StoreError::Conflict)?;
-            files.admit_write(admission, &operation.claim)
+            Ok(())
         })?;
         let evidence = evidence
             .into_iter()
@@ -255,20 +286,68 @@ impl SessionWrites {
         workflow.set_sql_counts(ids, change, counts);
     }
 
+    /// Removes repeated Peon hits, except those that `protected` names, one session at a
+    /// time. Returns the removed IDs. A session that cannot be trimmed now is left for
+    /// the next call.
+    pub(crate) fn trim_evidence(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+        protected: impl Fn(&WorkspaceState) -> Result<HashSet<String>, StoreError>,
+    ) -> Result<Vec<String>, StoreError> {
+        let mut removed = Vec::new();
+        for id in self.redundant_sessions(&protected)? {
+            match self.trim_session(&id, now, &protected) {
+                Ok(ids) => removed.extend(ids),
+                // Its session was deleted since, or the evidence never had one.
+                Err(StoreError::Missing) => {}
+                Err(error) => {
+                    tracing::warn!(session_id = %id, %error, "repeated evidence was not trimmed");
+                }
+            }
+        }
+        Ok(removed)
+    }
+
+    fn redundant_sessions(
+        &self,
+        protected: impl Fn(&WorkspaceState) -> Result<HashSet<String>, StoreError>,
+    ) -> Result<Vec<String>, StoreError> {
+        let operation = self.evidence_operation()?;
+        let scan = ScanRequest::capture(operation.claim.deadline)?;
+        let ((workflow, lease), protected) =
+            operation.while_open(|ws, _| Ok((open_files(ws)?, protected(ws)?)))?;
+        let (files, epoch) = operation.workspace_files(&workflow, &lease)?;
+        files.redundant_sessions(scan, &epoch, &self.workspace_hash(), &protected)
+    }
+
+    fn trim_session(
+        &self,
+        id: &str,
+        now: chrono::DateTime<chrono::Utc>,
+        protected: impl Fn(&WorkspaceState) -> Result<HashSet<String>, StoreError>,
+    ) -> Result<Vec<String>, StoreError> {
+        let operation = self.evidence_operation()?;
+        let scan = ScanRequest::capture(operation.claim.deadline)?;
+        let files = operation.while_open(|ws, _| open_files(ws))?;
+        let _lane = operation.wait(self.turn(id))?;
+        let created = operation.wait(self.read_record(id))?.metadata.created_at;
+        // Asked again here: a recommendation accepted since the scan counts too.
+        let (writer, protected) = operation.writer(id, &created, files, |ws, _| protected(ws))?;
+        writer.trim(scan, &protected, now)
+    }
+
+    fn workspace_hash(&self) -> String {
+        hex::encode(Sha256::digest(self.store.location().1.as_bytes()))
+    }
+
     /// The workspace's newest evidence of sessions that still exist, oldest first.
     pub(crate) fn read_workspace_evidence(&self) -> Result<WorkspaceEvidence, StoreError> {
         let operation = self.evidence_operation()?;
         let scan = ScanRequest::capture(operation.claim.deadline)?;
         let (workflow, lease) = operation.while_open(|ws, _| open_files(ws))?;
         let removals = workflow.sql_removals()?;
-        let opening = operation.wait(self.store.validate_observation_opening())?;
-        let still_open = async { self.store.validate_observation_opening().await.map(|_| ()) };
-        let mut files = operation.files(still_open, &workflow, &lease)?;
-        operation.while_open(|_, _| {
-            files.admit(ObservationOpenAdmission { _private: () }, &operation.claim)
-        })?;
-        let workspace = hex::encode(Sha256::digest(self.store.location().1.as_bytes()));
-        let mut observations = files.read_workspace(scan, opening.epoch(), &workspace)?;
+        let (files, epoch) = operation.workspace_files(&workflow, &lease)?;
+        let mut observations = files.read_workspace(scan, &epoch, &self.workspace_hash())?;
         drop(files);
         let ids: std::collections::BTreeSet<_> =
             observations.iter().map(|o| o.session_id.clone()).collect();
