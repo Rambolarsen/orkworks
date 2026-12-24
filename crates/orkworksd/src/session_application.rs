@@ -14223,7 +14223,8 @@ mod tests {
     #[tokio::test]
     async fn create_returns_pre_spawn_info_after_persisting_creating_session() {
         let root = tempfile::tempdir().unwrap();
-        let state = crate::test_support::test_app_state_with_workspace(root.path());
+        let mut state = crate::test_support::test_app_state_with_workspace(root.path());
+        Arc::get_mut(&mut state).unwrap().peon.config.enabled = true;
         let application = SessionApplication::new(state.clone());
 
         let info = application
@@ -14240,6 +14241,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(info.status, "creating");
+        assert_eq!(info.next_prompt_enabled, Some(true));
         assert_eq!(
             info.organization.session_state,
             Some(crate::session_archive::SessionState::Active)
