@@ -560,7 +560,7 @@ impl WorkflowObservationStore {
     }
 
     /// Replaces the counts, so that those of ended sessions do not pile up. `None` is
-    /// a count that could not be read. It is not tried again until the next change.
+    /// a count that cannot be read. It is not tried again until the next change.
     pub(crate) fn set_sql_counts(&self, change: u64, counts: Vec<(String, Option<usize>)>) {
         if let Ok(mut state) = self.owner.state.lock() {
             let counts = counts.into_iter();

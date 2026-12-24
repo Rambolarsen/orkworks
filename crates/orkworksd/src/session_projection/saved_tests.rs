@@ -35,6 +35,13 @@ impl Fixture {
         }
     }
 
+    fn files_in_use(&self) -> crate::workflow_observations::SqlCandidate {
+        let workspace = self.state.workspace.lock().unwrap();
+        let ws = workspace.as_ref().unwrap();
+        let lease = ws.lease.as_ref().unwrap();
+        ws.workflow_observations.sql_candidate(lease).unwrap()
+    }
+
     async fn add_evidence(&self, key: &'static str) -> bool {
         let id = self.id;
         let evidence = ObservationCandidate {
@@ -130,23 +137,25 @@ async fn observations_are_counted_only_when_evidence_changed() {
     assert_eq!(count(f.listed().await.unwrap()), Some(1));
     {
         // Someone else uses the files; an unchanged count does not need them.
-        let _busy = {
-            let workspace = f.state.workspace.lock().unwrap();
-            let ws = workspace.as_ref().unwrap();
-            let lease = ws.lease.as_ref().unwrap();
-            ws.workflow_observations.sql_candidate(lease).unwrap()
-        };
+        let _busy = f.files_in_use();
         let started = std::time::Instant::now();
         assert_eq!(count(f.listed().await.unwrap()), Some(1));
         assert!(started.elapsed() < Duration::from_secs(1));
     }
     assert!(f.add_evidence("second").await);
     assert_eq!(count(f.listed().await.unwrap()), Some(2));
+    {
+        // Files in use after a change: no count now, and the next list tries again.
+        assert!(f.add_evidence("third").await);
+        let _busy = f.files_in_use();
+        assert_eq!(count(f.listed().await.unwrap()), None);
+    }
+    assert_eq!(count(f.listed().await.unwrap()), Some(3));
     // A damaged file shows no count, and the sessions are still listed.
     let root = f.store.location().0.to_owned();
     let path = root.join(format!("workflow-observations/{}.ndjson", f.id));
     std::fs::write(path, "damaged\n").unwrap();
-    assert!(!f.add_evidence("third").await);
+    assert!(!f.add_evidence("fourth").await);
     assert_eq!(count(f.listed().await.unwrap()), None);
 }
 
