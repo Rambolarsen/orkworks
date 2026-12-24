@@ -120,6 +120,34 @@ class PrivacyReviewTest(unittest.TestCase):
         self.assertFalse(review("Privacy: unchanged - Adjust spacing", self.ids, ["README.md"]))
         self.assertFalse(review("Privacy: changed [replay, peon] - Narrow inputs", self.ids, []))
 
+    def test_unregistered_removal_needs_a_reason_and_changed_evidence(self):
+        fixture = tempfile.TemporaryDirectory()
+        self.addCleanup(fixture.cleanup)
+        root = Path(fixture.name).resolve()
+        root_patch = patch("privacy_review.ROOT", root)
+        root_patch.start()
+        self.addCleanup(root_patch.stop)
+        path = "tests/removal report.md"
+        (root / "tests").mkdir()
+        (root / path).write_text("No dictionary requests observed.")
+        (root / "empty.txt").touch()
+        line = f"Privacy: removed-unregistered - Stop dictionary downloads | Evidence: {path}"
+        with patch("privacy_review.publish_report") as report:
+            self.assertFalse(review(line, self.ids, [path]))
+            report.assert_called_once()
+            self.assertIn("removal", report.call_args.args[0])
+        for body, paths in [
+            (line, []), (line, [path, "privacy/processing-register.json"]),
+            (line.split(" |")[0], [path]), (line.replace("Stop dictionary downloads", ""), [path]),
+            (line + "\nPrivacy: unchanged - no", [path]),
+            (line.replace(path, "empty.txt"), ["empty.txt"]),
+            (line.replace(path, "missing.txt"), ["missing.txt"]),
+            (line.replace(path, "../outside"), ["../outside"]),
+            (line.replace(path, ""), [path]),
+        ]:
+            with self.subTest(body=body, paths=paths), self.assertRaises(ValueError):
+                review(body, self.ids, paths)
+
     def test_no_implicit_pass(self):
         for body in ("", "Privacy: unchanged - ", "Privacy: changed - New field",
                      "Privacy: changed [unknown] - New field",
@@ -396,7 +424,7 @@ class PrivacyReviewTest(unittest.TestCase):
             self.assertIn("::warning::", result.stdout)
             self.assertNotIn("private", summary.read_text() + result.stdout + result.stderr)
 
-            # New handler and outbound call, unchanged register. Check both declaration modes.
+            # New handler and outbound call, unchanged register. Check all declaration modes.
             source = root / "apps/desktop/electron/new.ts"
             source.parent.mkdir(parents=True)
             source.write_text("ipcMain.handle('private sentinel', fn)\nfetch('https://private.invalid')\n")
@@ -406,9 +434,10 @@ class PrivacyReviewTest(unittest.TestCase):
             (root / "notes.md").write_text("fetch('example')\n")
             git("add", "apps", "notes.md")
             git("commit", "-qm", "add source only")
-            for declaration in ("unchanged", "changed [replay]"):
+            for declaration in ("unchanged - Reason", "changed [replay] - Reason",
+                                "removed-unregistered - private sentinel | Evidence: notes.md"):
                 summary.write_text("")
-                event.write_text(json.dumps({"pull_request": {"body": f"Privacy: {declaration} - Reason"}}))
+                event.write_text(json.dumps({"pull_request": {"body": f"Privacy: {declaration}"}}))
                 result = subprocess.run(
                     [sys.executable, "-B", script, "--pr"],
                     env=dict(os.environ, GITHUB_EVENT_PATH=str(event), GITHUB_STEP_SUMMARY=str(summary)),
