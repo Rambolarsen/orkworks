@@ -634,6 +634,8 @@ distinct failure reports. A debugging report with a blocker and a fresh summary
 can also record an unsuccessful approach. Only supported test commands and
 filtered file paths are copied from the failure fields. Reports survive later
 successes and explicit notes. Clearing the agent summary clears this history.
+For repeated attempts with unchanged failure fields, start the summary with
+`Tried/failed: ` to distinguish a new attempt from routine progress.
 The capped draft includes recent reports when space permits. Review them before
 Start because an earlier failure may already be fixed.
 

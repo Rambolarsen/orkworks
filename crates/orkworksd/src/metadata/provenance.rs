@@ -162,6 +162,7 @@ pub(super) fn checkpoint_allowed(text: &str) -> bool {
         return false;
     }
     let lower = text.to_ascii_lowercase().replace(['"', '\''], "");
+    let lower = lower.replace(char::is_whitespace, " ");
     let compact: String = lower.split_whitespace().collect();
     let markers = [
         "authorization:",
@@ -215,19 +216,20 @@ impl super::SessionMetadata {
         if !checkpoint_allowed(&report) {
             return;
         }
-        let checkpoint = self.provenance.handover_checkpoint.get_or_insert_with(|| {
-            HandoverCheckpoint {
-                text: "Agent reported a failure".into(),
-                kind: CheckpointKind::Automatic,
-                observed_at: crate::workspace_runtime::iso_now(),
-                branch: None,
-                head_oid: None,
-                head_changed: None,
-                reported_boundary: None,
-                changed_paths: Vec::new(),
-                failures: Vec::new(),
-            }
-        });
+        let checkpoint =
+            self.provenance
+                .handover_checkpoint
+                .get_or_insert_with(|| HandoverCheckpoint {
+                    text: "Agent reported a failure".into(),
+                    kind: CheckpointKind::Automatic,
+                    observed_at: crate::workspace_runtime::iso_now(),
+                    branch: None,
+                    head_oid: None,
+                    head_changed: None,
+                    reported_boundary: None,
+                    changed_paths: Vec::new(),
+                    failures: Vec::new(),
+                });
         checkpoint.failures.retain(|old| old != &report);
         checkpoint.failures.insert(0, report);
         checkpoint.failures.truncate(3);

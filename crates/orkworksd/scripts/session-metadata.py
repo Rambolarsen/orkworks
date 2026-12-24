@@ -247,6 +247,7 @@ def instructions():
         "Never include secrets, diffs or logs. Only report confirmed success. "
         "On a failed test or unsuccessful approach, send a complete workFields snapshot with "
         "failedCommand or failedTest and a fresh summary saying what you tried and why it failed. "
+        "Start that summary with Tried/failed: to report another attempt with unchanged evidence. "
         "For a failed approach without a command or test, set workPhase to debugging and include "
         "a concise blockerDescription. Omit checkpointBoundary. Never copy output or credentials. "
         "If asked to save an explicit handover checkpoint, "

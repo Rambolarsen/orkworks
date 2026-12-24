@@ -591,6 +591,14 @@ impl AgentPatch {
             if !matches!(agent.worktree_path, FieldUpdate::Omitted) {
                 meta.worktree_binding.clone_from(&paths.binding);
             }
+            let fresh_failure = agent.work_fields.as_ref().is_some_and(|work| {
+                let repeated = matches!(&agent.summary, FieldUpdate::Set(text)
+                    if text.starts_with("Tried/failed: "));
+                repeated
+                    || work.failed_command != meta.failed_command
+                    || work.failed_test != meta.failed_test
+                    || work.blocker_description != meta.blocker_description
+            });
             if let Some(work) = &agent.work_fields {
                 meta.task = work.task.clone();
                 meta.next_action = work.next_action.clone();
@@ -629,7 +637,7 @@ impl AgentPatch {
                     }
                 }
             }
-            if agent.checkpoint_boundary.is_none() {
+            if fresh_failure && agent.checkpoint_boundary.is_none() {
                 if let Some(report) = agent
                     .work_fields
                     .as_ref()
@@ -1215,16 +1223,30 @@ mod tests {
         fields["summary"] = json!("Timeout failed");
         apply(&mut meta, fields.clone());
         apply(&mut meta, fields.clone());
-        fields["summary"] = json!("TOKEN=private");
+        let before = history(&meta);
+        fields["workFields"]["nextAction"] = json!("Review");
+        fields.as_object_mut().unwrap().remove("summary");
+        apply(&mut meta, fields.clone());
+        fields["summary"] = json!("Progress update");
+        apply(&mut meta, fields.clone());
+        assert_eq!(history(&meta), before);
+        fields["summary"] = json!("Tried/failed: Bearer\u{a0}private");
+        apply(&mut meta, fields.clone());
+        assert_eq!(history(&meta), before);
+        fields["summary"] = json!("Tried/failed: TOKEN=private");
         apply(&mut meta, fields.clone());
         assert_eq!(history(&meta).as_array().unwrap().len(), 2);
-        apply(&mut meta, json!({"checkpointBoundary":"testsPassed","summary":"passed"}));
+        apply(
+            &mut meta,
+            json!({"checkpointBoundary":"testsPassed","summary":"passed"}),
+        );
         let note = "Progress: v2 | Decision: x | Tried/failed: y | Verification: z | Next: test";
         apply(&mut meta, json!({"summary":note}));
         fields["workFields"]["failedCommand"] = json!(null);
         fields["workFields"]["failedTest"] = json!(null);
         fields["workFields"]["blockerDescription"] = json!("stale version");
         for text in ["Cancellation raced", "Retry reused stale state"] {
+            fields["workFields"]["blockerDescription"] = json!(text);
             fields["summary"] = json!(text);
             apply(&mut meta, fields.clone());
         }
@@ -1232,9 +1254,16 @@ mod tests {
             serde_json::from_value(serde_json::to_value(meta).unwrap()).unwrap();
         assert_eq!(
             history(&meta),
-            json!(["Retry reused stale state", "Cancellation raced", "src/a.rs | Timeout failed"])
+            json!([
+                "Retry reused stale state",
+                "Cancellation raced",
+                "src/a.rs | Timeout failed"
+            ])
         );
-        assert_eq!(meta.provenance.handover_checkpoint.as_ref().unwrap().text, note);
+        assert_eq!(
+            meta.provenance.handover_checkpoint.as_ref().unwrap().text,
+            note
+        );
         apply(&mut meta, json!({"summary":null}));
         assert!(meta.provenance.handover_checkpoint.is_none());
     }
