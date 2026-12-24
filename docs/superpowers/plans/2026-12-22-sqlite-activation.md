@@ -280,7 +280,7 @@ Implementation notes:
   not the workspace, so they never wait for the workspace lock on a Tokio thread.
 - An evaluation is not scheduled after a SQL session's final scan, and the response
   to a create or resume does not yet show the session's worktree or organization.
-  Steps 4 and 5 own those readers.
+  Step 4 owns those readers.
 - These 3c differences from JSON are intended:
   - A terminal status or a working state waits its turn. Newer attention saved
     meanwhile wins over a working state inferred from output.
@@ -310,6 +310,28 @@ Taskmaster and conflict consumers.
   rows, membership batches or bounded inventory iteration.
 - Check: relevant sessions beyond the first history page still reach Taskmaster,
   conflict and cleanup consumers; an incomplete read is an error.
+
+Implementation notes:
+
+- Step 4 is delivered in two parts. The first covers readers of one session: plan
+  content and review, branch documents, Git inspection, summary log, usage reports,
+  image targets, startup diagnostics, and the worktree and organization in the
+  response to a create or resume. They share
+  `session_application/saved_record.rs`.
+- The second part covers the session list, conflicts, Taskmaster, Peon's workflow
+  evidence, the evaluation after a final scan, and a session's workflow
+  observations.
+- A reader asks the store before it takes any guard, then checks that the same
+  workspace is still open. A reader that acts on the answer holds the session's lane
+  from the read until it has acted, so no write can change the record in between.
+- The action token in a create or resume response uses the JSON formula with the
+  SQL revision. Step 5 must accept that token.
+- These differences from JSON are intended:
+  - A store that does not answer is an error of its own, never an unknown session
+    or an empty log. The HTTP routes that can say so answer 503. A running session
+    still answers startup diagnostics itself.
+  - A review request whose terminal takes no input for three seconds is refused, so
+    it does not hold up the session's other writes. JSON waits.
 
 ### 5. Archive, delete and retention
 

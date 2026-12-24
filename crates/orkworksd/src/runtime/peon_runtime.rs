@@ -2824,7 +2824,7 @@ mod tests {
             .info
             .summary
             .is_none());
-        assert!(application.get_summary_log(session_id).is_empty());
+        assert!(application.get_summary_log(session_id).unwrap().is_empty());
 
         drop(context);
         state
@@ -2857,7 +2857,7 @@ mod tests {
                 .as_deref(),
             Some("Post-input output")
         );
-        let history = application.get_summary_log(session_id);
+        let history = application.get_summary_log(session_id).unwrap();
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].summary, "Post-input output");
     }

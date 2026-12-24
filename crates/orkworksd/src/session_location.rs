@@ -1,6 +1,8 @@
 //! Explicit task-worktree identity, independent of launch/resume CWD.
+use crate::session_application::saved_record::SavedRecord;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -93,13 +95,41 @@ pub(crate) fn normalize_windows_path(text: &str) -> String {
     }
 }
 
+/// Reads the store in a SQL workspace, so only for a blocking thread that holds no
+/// application guard.
 pub(crate) fn subject(
-    state: &crate::AppState,
+    state: &Arc<crate::AppState>,
     id: &str,
 ) -> Result<(PathBuf, crate::session_location::GitLocationSource), String> {
-    let info = subject_info(state, id, None)?;
-    ensure_managed_worktree_not_removed(state, id, &info.created_at)?;
+    let saved = SavedRecord::read(state, id)?;
+    subject_with(state, id, saved.as_ref())
+}
+
+/// As `subject`, with the record already read from the store.
+pub(crate) fn subject_with(
+    state: &crate::AppState,
+    id: &str,
+    saved: Option<&SavedRecord>,
+) -> Result<(PathBuf, crate::session_location::GitLocationSource), String> {
+    let remembered = saved.map(SavedRecord::info);
+    let info = subject_info(state, id, remembered.as_ref())?;
+    match saved {
+        Some(saved) => ensure_saved_worktree_not_removed(saved)?,
+        None => ensure_managed_worktree_not_removed(state, id, &info.created_at)?,
+    }
     worktree_of(state, &info)
+}
+
+fn ensure_saved_worktree_not_removed(saved: &SavedRecord) -> Result<(), String> {
+    saved
+        .removed_worktree()
+        .map_or(Ok(()), |wt| Err(removed_worktree(&wt.branch)))
+}
+
+fn removed_worktree(branch: &str) -> String {
+    format!(
+        "This session's managed worktree was removed on archive. Its Git branch \"{branch}\" is preserved in the repository."
+    )
 }
 
 /// The Git worktree a session works in. The caller has made sure that OrkWorks
@@ -118,10 +148,7 @@ fn ensure_managed_worktree_not_removed_in(
     created_at: &str,
 ) -> Result<(), String> {
     match org.removed_managed_worktree(id, created_at) {
-        Ok(Some(wt)) => Err(format!(
-            "This session's managed worktree was removed on archive. Its Git branch \"{}\" is preserved in the repository.",
-            wt.branch
-        )),
+        Ok(Some(wt)) => Err(removed_worktree(&wt.branch)),
         Ok(None) => Ok(()),
         Err(_) => Err("Session organization state is unavailable.".into()),
     }
@@ -228,9 +255,13 @@ fn effective_directory_with_probe(
 pub(crate) fn subject_from_metadata(
     state: &crate::AppState,
     organization: &crate::session_archive::OrganizationStore,
+    saved: Option<&SavedRecord>,
     meta: &crate::metadata::SessionMetadata,
 ) -> Result<PathBuf, String> {
-    ensure_managed_worktree_not_removed_in(organization, &meta.id, &meta.created_at)?;
+    match saved {
+        Some(saved) => ensure_saved_worktree_not_removed(saved)?,
+        None => ensure_managed_worktree_not_removed_in(organization, &meta.id, &meta.created_at)?,
+    }
     let (cwd, _) = effective_directory(
         state,
         &crate::session_types::SessionInfo::baseline_from_metadata(meta),

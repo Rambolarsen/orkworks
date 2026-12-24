@@ -487,10 +487,11 @@ impl SessionWrites {
         &self,
         id: &str,
         created: &str,
+        runtime_active: bool,
     ) -> Result<crate::session_store::EffectiveOrganizationView, StoreError> {
-        let lookup = self
-            .store
-            .effective_organization(id.to_owned(), created.to_owned(), false);
+        let lookup =
+            self.store
+                .effective_organization(id.to_owned(), created.to_owned(), runtime_active);
         match lookup.await? {
             crate::session_store::EffectiveOrganizationLookup::Known(view) => Ok(view),
             crate::session_store::EffectiveOrganizationLookup::SessionMissing => {
@@ -507,7 +508,7 @@ impl SessionWrites {
         cleanup_status: crate::session_archive::ManagedWorktreeCleanupStatus,
         cleanup_note: Option<String>,
     ) -> Result<(), StoreError> {
-        let expected_revision = self.organization(id, created).await?.revision;
+        let expected_revision = self.organization(id, created, false).await?.revision;
         let change = crate::session_store::OrganizationMutation {
             id: id.to_owned(),
             created_at: created.to_owned(),

@@ -12,11 +12,11 @@ use crate::session_store::test_worker;
 use serde_json::{json, Value};
 use std::time::Duration;
 
-const PLAN: &str = "docs/superpowers/plans/first.md";
-const OTHER_PLAN: &str = "docs/superpowers/plans/second.md";
+pub(crate) const PLAN: &str = "docs/superpowers/plans/first.md";
+pub(crate) const OTHER_PLAN: &str = "docs/superpowers/plans/second.md";
 const SPEC: &str = "specs/design.md";
 
-async fn in_repository(id: &'static str) -> Fixture {
+pub(crate) async fn in_repository(id: &'static str) -> Fixture {
     let f = Fixture::new(id, "generic", None).await;
     let root = f._dir.path();
     let repo = git2::Repository::init(root).unwrap();
@@ -37,7 +37,7 @@ async fn in_repository(id: &'static str) -> Fixture {
 }
 
 impl Fixture {
-    fn path(&self) -> String {
+    pub(crate) fn path(&self) -> String {
         let path = self._dir.path().canonicalize().unwrap();
         path.to_string_lossy().into_owned()
     }
@@ -64,7 +64,7 @@ impl Fixture {
             .await;
     }
 
-    async fn select(&self, path: &str) -> Result<Value, SessionError> {
+    pub(crate) async fn select(&self, path: &str) -> Result<Value, SessionError> {
         let selection = PlanSelection {
             printed_path: path.into(),
         };
@@ -92,7 +92,7 @@ impl Fixture {
     }
 
     /// The session ends and leaves the registry, as after a restart.
-    async fn end(&self) {
+    pub(crate) async fn end(&self) {
         let mut record = self.store.get(self.id.into()).await.unwrap().unwrap();
         let id = format!("{}-ended", self.id);
         record["id"] = json!(id);
@@ -109,7 +109,7 @@ impl Fixture {
         sessions.insert(self.id.into(), replacement).unwrap()
     }
 
-    fn documents(&self) -> Vec<(String, PlanSource, bool)> {
+    pub(crate) fn documents(&self) -> Vec<(String, PlanSource, bool)> {
         let workspace = self.state.workspace.lock().unwrap();
         let store = &workspace.as_ref().unwrap().metadata.branch_documents;
         let branch = crate::branch_documents::identity(self._dir.path()).unwrap();

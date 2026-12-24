@@ -1118,6 +1118,31 @@ impl OrganizationStore {
             None,
         )
     }
+    /// The projection of organization data read from SQLite.
+    pub(crate) fn project_saved(
+        &self,
+        id: &str,
+        created_at: &str,
+        runtime_key: &str,
+        saved: Option<&crate::session_store::EffectiveOrganizationView>,
+    ) -> OrganizationProjection {
+        let Some(saved) = saved else {
+            return unavailable_organization_projection();
+        };
+        let state = saved.effective_state;
+        let worktree = saved.managed_worktree_projection.clone();
+        let cleanup = worktree.as_ref().map(|worktree| worktree.cleanup_status);
+        let token = self.action_token(id, created_at, saved.revision, state, runtime_key, cleanup);
+        OrganizationProjection {
+            session_state: Some(state),
+            session_action_token: Some(token),
+            session_state_error: None,
+            favorited: saved.favorited,
+            archived_at: saved.effective_archived_at.clone(),
+            managed_worktree: worktree,
+        }
+    }
+
     pub(crate) fn project_with_snapshot(
         &self,
         id: &str,

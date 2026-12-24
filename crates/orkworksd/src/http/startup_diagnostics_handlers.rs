@@ -2,6 +2,8 @@
 //! Never serializes paths, prompts, session labels, raw CLI output, or credentials.
 
 use crate::harness::definition::DefinitionOrigin;
+use crate::metadata::session_storage::SessionStorage;
+use crate::session_application::saved_record::{ReadFailure, SavedRecord};
 use crate::startup_failure::StartupFailure;
 use crate::AppState;
 use axum::{
@@ -45,9 +47,13 @@ fn is_valid_session_id(id: &str) -> bool {
 }
 
 async fn resolve_session_snapshot(
-    state: &AppState,
+    state: &Arc<AppState>,
     session_id: &str,
-) -> Option<(Option<String>, Option<StartupFailure>)> {
+) -> Result<Option<(Option<String>, Option<StartupFailure>)>, ReadFailure> {
+    let saved = match SavedRecord::find(state, session_id).await {
+        Err(ReadFailure::Missing) => Ok(None),
+        saved => saved.map(|saved| saved.map(|saved| saved.metadata)),
+    };
     let live = state.sessions.lock().ok().and_then(|sessions| {
         sessions.get(session_id).map(|handle| {
             let harness = handle
@@ -64,28 +70,32 @@ async fn resolve_session_snapshot(
             .as_ref()
             .map(|workspace| workspace.metadata.session_reader())
     });
-    let persisted = match reader {
-        Some(reader) => {
+    let persisted = match (saved, reader) {
+        // A running session still answers for itself.
+        (Err(_), _) if live.is_some() => None,
+        (Err(failure), _) => return Err(failure),
+        (Ok(Some(meta)), _) => Some(meta),
+        (Ok(None), Some(reader)) if reader.storage() == SessionStorage::LegacyJson => {
             let id = session_id.to_owned();
             tokio::task::spawn_blocking(move || reader.read(&id))
                 .await
                 .ok()
                 .flatten()
-                .map(|meta| {
-                    let harness = (!meta.harness.trim().is_empty()).then_some(meta.harness);
-                    (harness, meta.startup_failure)
-                })
         }
-        None => None,
+        (Ok(None), _) => None,
     };
-    match (live, persisted) {
+    let persisted = persisted.map(|meta| {
+        let harness = (!meta.harness.trim().is_empty()).then_some(meta.harness);
+        (harness, meta.startup_failure)
+    });
+    Ok(match (live, persisted) {
         (Some((live_harness, live_failure)), Some((saved_harness, saved_failure))) => Some((
             live_harness.or(saved_harness),
             live_failure.or(saved_failure),
         )),
         (Some(snapshot), None) | (None, Some(snapshot)) => Some(snapshot),
         (None, None) => None,
-    }
+    })
 }
 
 fn resolve_allowlisted_tool(
@@ -136,8 +146,10 @@ pub(crate) async fn get_startup_diagnostics(
     if !is_valid_session_id(&id) {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    let Some((harness_id, startup_failure)) = resolve_session_snapshot(&state, &id).await else {
-        return StatusCode::NOT_FOUND.into_response();
+    let (harness_id, startup_failure) = match resolve_session_snapshot(&state, &id).await {
+        Ok(Some(snapshot)) => snapshot,
+        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
     let (coding_tool_id, coding_tool_name, probe) =
         resolve_allowlisted_tool(&state, harness_id.as_deref());

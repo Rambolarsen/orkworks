@@ -612,9 +612,11 @@ static TERMINAL_SIZE_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(()
 
 mod attention_override;
 mod plan_paths;
+pub(crate) mod saved_record;
 mod sql_attention;
 mod sql_descriptive;
 mod sql_lifecycle;
+use saved_record::{record_in, Lent, ReadFailure, SavedRecord};
 pub(crate) use sql_lifecycle::{is_saved_in_sql, EXIT_GRACE};
 use sql_lifecycle::{PendingCreation, SavedSession};
 mod sql_runtime;
@@ -2489,17 +2491,24 @@ impl SessionApplication {
         TerminalOutputQuery { lines, size }
     }
 
-    pub(crate) fn get_summary_log(&self, session_id: &str) -> Vec<SummaryLogQueryEntry> {
+    /// Empty for an unknown session, but an error if the store could not say.
+    pub(crate) fn get_summary_log(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<SummaryLogQueryEntry>, ReadFailure> {
+        let saved = match SavedRecord::read(&self.state, session_id) {
+            Err(ReadFailure::Missing) => return Ok(Vec::new()),
+            saved => saved?,
+        };
         let workspace_guard = self.state.workspace.lock().unwrap();
         let Some(workspace) = workspace_guard.as_ref() else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
-        if workspace.metadata.read_session(session_id).is_none() {
-            return Vec::new();
+        if record_in(workspace, saved.as_ref(), session_id).is_none() {
+            return Ok(Vec::new());
         }
-        workspace
-            .metadata
-            .read_events(session_id)
+        let events = workspace.metadata.read_events(session_id);
+        Ok(events
             .into_iter()
             .filter_map(|event| {
                 let metadata::Event {
@@ -2521,7 +2530,7 @@ impl SessionApplication {
                     recommendation_id,
                 })
             })
-            .collect()
+            .collect())
     }
 
     /// Returns one session's raw `WorkflowObservation` evidence records,
@@ -4674,13 +4683,12 @@ impl SessionApplication {
         true
     }
 
+    /// Reads the store in a SQL workspace, so only for a blocking thread.
     pub(crate) fn read_plan_content(&self, id: &str) -> Result<String, SessionError> {
+        let saved = SavedRecord::read(&self.state, id)?;
         let workspace_guard = self.state.workspace.lock().unwrap();
         let workspace = workspace_guard.as_ref().ok_or(SessionError::Conflict)?;
-        let metadata = workspace
-            .metadata
-            .read_session(id)
-            .ok_or(SessionError::NotFound)?;
+        let metadata = record_in(workspace, saved.as_ref(), id).ok_or(SessionError::NotFound)?;
         let bound_root = metadata
             .worktree_binding
             .as_ref()
@@ -4710,13 +4718,11 @@ impl SessionApplication {
         identity: &crate::runtime::session_runtime::RuntimeIdentity,
         control_tx: &tokio::sync::mpsc::Sender<crate::runtime::session_runtime::RuntimeCommand>,
     ) -> Result<(), SessionError> {
+        let held = SavedRecord::hold(&self.state, id).await?;
         let (plan_path, reference, store) = {
             let workspace_guard = self.state.workspace.lock().unwrap();
             let workspace = workspace_guard.as_ref().ok_or(SessionError::Conflict)?;
-            let metadata = workspace
-                .metadata
-                .read_session(id)
-                .ok_or(SessionError::NotFound)?;
+            let metadata = record_in(workspace, held.as_ref(), id).ok_or(SessionError::NotFound)?;
             let bound_root = metadata
                 .worktree_binding
                 .as_ref()
@@ -4758,6 +4764,7 @@ impl SessionApplication {
         let state = self.state.clone();
         let target = id.to_owned();
         let captured_store = store.clone();
+        let held = Lent::new(held);
         crate::runtime::terminal_runtime::submit_approved_input_to_runtime_with_admission(
             &self.state,
             id,
@@ -4765,12 +4772,13 @@ impl SessionApplication {
             control_tx,
             prompt,
             move |send| {
+                let held = held.take()?;
                 let workspace = state.workspace.lock().map_err(|_| ())?;
                 let ws = workspace.as_ref().ok_or(())?;
                 if !Arc::ptr_eq(&captured_store, &ws.metadata.branch_documents) {
                     return Err(());
                 }
-                let meta = ws.metadata.read_session(&target).ok_or(())?;
+                let meta = record_in(ws, held.as_ref(), &target).ok_or(())?;
                 if meta.lifecycle != "alive" || meta.plan_path.as_ref() != Some(&reference) {
                     return Err(());
                 }
@@ -7728,7 +7736,8 @@ async fn resume_session_workflow(
         .map(|handle| handle.info.clone())
         .expect("resumed session remains registered");
     crate::session_projection::SessionProjection::new(state.clone())
-        .project_organization(std::slice::from_mut(&mut info));
+        .project_started(&mut info)
+        .await;
 
     if let Some(ref ws) = *state.workspace.lock().unwrap() {
         ws.metadata.append_event(
@@ -9111,7 +9120,8 @@ async fn create_session_workflow(
     // Ordinary creation grants no research authority.
     drop(admitted.original);
     crate::session_projection::SessionProjection::new(state.clone())
-        .project_organization(std::slice::from_mut(&mut admitted.info));
+        .project_started(&mut admitted.info)
+        .await;
     if let (Some(prompt), Some(_)) = (
         admitted.initial_prompt.as_deref(),
         admitted.initial_prompt_label.as_ref(),
@@ -13527,16 +13537,16 @@ mod tests {
         }
 
         let application = SessionApplication::new(state.clone());
-        let entries = application.get_summary_log(id);
+        let entries = application.get_summary_log(id).unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].timestamp, "t1");
         assert_eq!(entries[0].summary, "Checkpoint");
         assert_eq!(entries[0].source, "peon");
         assert_eq!(entries[0].confidence, Some(0.9));
-        assert!(application.get_summary_log("orphan").is_empty());
+        assert!(application.get_summary_log("orphan").unwrap().is_empty());
 
         *state.workspace.lock().unwrap() = None;
-        assert!(application.get_summary_log(id).is_empty());
+        assert!(application.get_summary_log(id).unwrap().is_empty());
     }
 
     #[test]
