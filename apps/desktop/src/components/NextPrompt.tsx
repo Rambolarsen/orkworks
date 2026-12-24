@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { PromptDismissals, validDraft, type PromptSuggestion } from "../nextPrompt";
+import { dismissForData, PromptDismissals, validDraft, type PromptSuggestion } from "../nextPrompt";
 import { getTerminal } from "../terminalStore";
 
 const dismissed = new PromptDismissals();
@@ -32,7 +32,7 @@ export default function NextPrompt({ sessionId, workspace, suggestion }: Props) 
       setHidden(true);
     }
     function updateFocus() { setFocused(document.hasFocus()); }
-    const subscription = terminal.onData(dismiss);
+    const subscription = terminal.onData(data => { if (dismissForData(data)) dismiss(); });
     const events = ["beforeinput", "compositionstart", "paste", "drop"];
     for (const name of events) host.addEventListener(name, hideOnInput, true);
     window.addEventListener("focus", updateFocus);

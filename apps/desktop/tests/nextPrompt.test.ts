@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { nextPrompt, validDraft, PromptDismissals } from "../src/nextPrompt.ts";
+import { dismissForData, nextPrompt, validDraft, PromptDismissals } from "../src/nextPrompt.ts";
 import type { SessionInfo } from "../src/api.ts";
 
 const suggestion = {
@@ -41,4 +41,12 @@ test("dismissals survive refocus but stay scoped to workspace, session and turn"
   assert.ok(!dismissed.has("other", "a", suggestion.turn));
   assert.ok(!dismissed.has("w", "b", suggestion.turn));
   assert.ok(!dismissed.has("w", "a", "launch:4"));
+});
+
+test("terminal focus reports preserve suggestions, actual input dismisses them", () => {
+  assert.equal(dismissForData("\x1b[I"), false);
+  assert.equal(dismissForData("\x1b[O"), false);
+  assert.equal(dismissForData("x"), true);
+  assert.equal(dismissForData("\x1b[Itext"), true);
+  assert.equal(dismissForData("\r"), true);
 });

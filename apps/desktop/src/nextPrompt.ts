@@ -47,3 +47,8 @@ export class PromptDismissals {
     return this.turns.has(JSON.stringify([workspace, session, turn]));
   }
 }
+
+// xterm emits these onData reports when a harness enables focus tracking.
+export function dismissForData(data: string): boolean {
+  return data !== "\x1b[I" && data !== "\x1b[O";
+}
