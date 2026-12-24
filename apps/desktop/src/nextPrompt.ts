@@ -65,15 +65,25 @@ export function dismissForData(data: string): boolean {
 export class PromptReadiness {
   private live = false;
   private lastInput = -Infinity;
+  private lastPresented = -Infinity;
+  private revokedThrough = -Infinity;
 
   private replayGeneration = 0;
+
+  presented(observedAt: string) {
+    if (this.allows(observedAt)) {
+      this.lastPresented = Math.max(this.lastPresented, Date.parse(observedAt));
+    }
+  }
 
   // A live status can precede the session snapshot. It can only revoke
   // a draft. Replayed history must not suppress a current suggestion.
   watchStatus(terminal: Pick<Terminal, "parser">, notify: () => void) {
     return terminal.parser.registerOscHandler(7501, payload => {
       if (this.live && /(?:^|:)state=(?:working|blocked|error|clear)(?:$|:)/.test(payload)) {
-        this.invalidate();
+        // Parsing can lag behind the next sidecar completion. Revoke only
+        // through the displayed turn, never through the renderer's wall clock.
+        this.revokedThrough = this.lastPresented;
         notify();
       }
       return false;
@@ -105,6 +115,6 @@ export class PromptReadiness {
   }
 
   allows(observedAt: string): boolean {
-    return this.live && Date.parse(observedAt) > this.lastInput;
+    return this.live && Date.parse(observedAt) > Math.max(this.lastInput, this.revokedThrough);
   }
 }

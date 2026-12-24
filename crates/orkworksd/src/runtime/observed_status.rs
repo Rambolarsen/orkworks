@@ -819,7 +819,16 @@ pub(crate) fn mark_committed_input_working(
     id: &str,
     input: CommittedInput,
 ) -> bool {
-    mark_committed_input_working_with_outcome(state, id, input, false).can_clear_summary
+    mark_committed_input_working_with_outcome(state, id, input).can_clear_summary
+}
+
+#[cfg(test)]
+pub(crate) fn mark_committed_input_working_with_outcome(
+    state: &Arc<AppState>,
+    id: &str,
+    input: CommittedInput,
+) -> CommittedInputOutcome {
+    mark_committed_terminal_frame(state, id, input, false)
 }
 
 /// Atomically advances terminal input fences and, when the input qualifies as
@@ -836,7 +845,7 @@ pub(crate) fn mark_committed_input_working(
 /// when it does not commit a working attention transition. Returns whether
 /// the submitted line may clear the summary, using prompt ownership before
 /// this frame can acknowledge and remove it.
-pub(crate) fn mark_committed_input_working_with_outcome(
+pub(crate) fn mark_committed_terminal_frame(
     state: &Arc<AppState>,
     id: &str,
     input: CommittedInput,

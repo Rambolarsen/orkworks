@@ -166,18 +166,28 @@ test("live OSC status revokes an old draft before the session refresh", async ()
   let changes = 0;
   const sub = gate.watchStatus(terminal, () => changes++);
   try {
-    const stamp = new Date(Date.now() - 1000).toISOString();
+    const stamp = "2026-12-22T10:00:00Z";
+    const next = "2026-12-22T10:01:00Z";
     await write("\x1b]7501;state=working:app=codex\x07");
     await new Promise<void>(resolve => gate.finishReplay(terminal, resolve));
     assert.equal(gate.allows(stamp), true);
+    gate.presented(stamp);
     await write("\x1b]7501;state=done:app=codex\x07");
     assert.equal(changes, 0);
     await write("\x1b]7501;state=work");
     await write("ing:app=codex\x1b\\");
     assert.equal(gate.allows(stamp), false);
+    // The sidecar already stamped the next completion before xterm drained.
+    await write("\x1b]7501;state=done:app=codex\x07");
+    assert.equal(gate.allows(next), true);
+    assert.equal(gate.allows(stamp), false);
+    gate.presented(next);
     await write("\x1b]7501;state=blocked:app=codex:kind=permission\x07");
     assert.equal(changes, 2);
-    assert.equal(gate.allows(new Date(Date.now() + 1000).toISOString()), true);
+    assert.equal(gate.allows(next), false);
+    gate.input("x", Date.parse("2026-12-22T10:03:00Z"));
+    await write("\x1b]7501;state=done:app=codex\x07");
+    assert.equal(gate.allows("2026-12-22T10:02:00Z"), false);
   } finally {
     sub.dispose();
     terminal.dispose();

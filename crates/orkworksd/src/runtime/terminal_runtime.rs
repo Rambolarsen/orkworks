@@ -1081,7 +1081,7 @@ fn record_terminal_input_impl(
         // prompt's default answer), which must still count as a submitted
         // line here. `buf_grew`: see `mark_committed_input_working`'s doc
         // comment for the narrow single-key commit it gates.
-        crate::runtime::observed_status::mark_committed_input_working_with_outcome(
+        crate::runtime::observed_status::mark_committed_terminal_frame(
             state,
             id,
             crate::runtime::observed_status::CommittedInput {
