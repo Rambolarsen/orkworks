@@ -1083,8 +1083,8 @@ impl OrganizationStore {
         Ok(false)
     }
 
-    // Keep the checkout's own workspace lease until the shared root claim
-    // is durable. An existing sidecar may have writers invisible to us.
+    // An existing sidecar may have writers invisible to us. Keep its
+    // workspace lease until both session fences are durable.
     fn transfer_leases(
         &self,
         root: &Path,
@@ -1189,6 +1189,16 @@ impl OrganizationStore {
     // All callers hold the workspace lock. Exclusive creation is the durable
     // boundary even when two independent processes attempt the same transfer.
     pub(crate) fn reserve_transfer(&self, from: &str, to: &str, root: &str) -> io::Result<()> {
+        self.reserve_with_leases(from, to, root, || self.transfer_leases(Path::new(root)))
+    }
+
+    fn reserve_with_leases(
+        &self,
+        from: &str,
+        to: &str,
+        root: &str,
+        acquire: impl FnOnce() -> io::Result<Vec<crate::workspace_runtime::WorkspaceLease>>,
+    ) -> io::Result<()> {
         let dir = self.records.path()?;
         fs::create_dir_all(dir)?;
         if let Some(parent) = dir.parent() {
@@ -1203,14 +1213,20 @@ impl OrganizationStore {
             file.sync_all()?;
             sync_directory(dir)
         };
-        let _leases = self.transfer_leases(Path::new(root))?;
-        if !self.permits_root(root, "") {
-            return Err(io::Error::from(io::ErrorKind::AlreadyExists));
-        }
-        claim(self.transfer_marker(from)?)?;
-        claim(self.transfer_marker(to)?)?;
+        // Reserve first: a new workspace hash can appear during enumeration.
+        // Its first admission must already see the claim. Existing writers
+        // hold a lease and force rejection before either session is fenced.
         claim(self.root_claim(root)?)?;
-        sync_directory(&self.claim_dir)
+        sync_directory(&self.claim_dir)?;
+        let _leases = match acquire() {
+            Ok(leases) => leases,
+            Err(error) => {
+                self.release_root(root, to)?;
+                return Err(error);
+            }
+        };
+        claim(self.transfer_marker(from)?)?;
+        claim(self.transfer_marker(to)?)
     }
 
     pub(crate) fn finish_transfer(&self, id: &str) -> io::Result<()> {
@@ -2434,6 +2450,7 @@ fn transfer_checks_other_workspace_before_writing_fences() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("linked");
     fs::create_dir(&root).unwrap();
+    let root = crate::session_location::canonical_git_path(&root).unwrap();
     let path = root.to_str().unwrap();
     let store = OrganizationStore::new(&dir.path().join("0123456789abcdef"));
     let target = dir.path().join(workspace_hash(&root));
@@ -2463,7 +2480,19 @@ fn transfer_checks_other_workspace_before_writing_fences() {
     assert!(store.reserve_transfer("source", "next", path).is_err());
     assert!(!store.pending("next"));
     sibling.remove("peer").unwrap();
-    store.reserve_transfer("source", "next", path).unwrap();
+    store
+        .reserve_with_leases("source", "next", path, || {
+            let leases = store.transfer_leases(&root)?;
+            let child = root.join("new-subdir");
+            fs::create_dir(&child)?;
+            let fresh = dir.path().join(workspace_hash(&child));
+            let _live = WorkspaceLease::acquire(&fresh)?;
+            let opened = OrganizationStore::new(&fresh);
+            assert!(!opened.permits_directory(child.to_str().unwrap(), ""));
+            assert!(!store.pending("source"));
+            Ok(leases)
+        })
+        .unwrap();
     assert!(!sibling.permits_root(path, "peer"));
 
     let loser = OrganizationStore::new(&unknown);
