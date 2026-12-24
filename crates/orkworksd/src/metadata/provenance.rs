@@ -38,6 +38,8 @@ pub(crate) struct HandoverCheckpoint {
     pub(super) reported_boundary: Option<ReportedBoundary>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) changed_paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) failures: Vec<String>,
     // A comparison is valid only for this projection. Never trust a stored result.
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub(crate) head_changed: Option<bool>,
@@ -66,7 +68,7 @@ pub(super) enum ReportedBoundary {
     Commit,
 }
 
-fn safe_path(path: &str) -> bool {
+pub(super) fn safe_path(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     let sensitive = [
         "secret",
@@ -209,6 +211,28 @@ pub(super) fn checkpoint_allowed(text: &str) -> bool {
 }
 
 impl super::SessionMetadata {
+    pub(super) fn remember_failure(&mut self, report: String) {
+        if !checkpoint_allowed(&report) {
+            return;
+        }
+        let checkpoint = self.provenance.handover_checkpoint.get_or_insert_with(|| {
+            HandoverCheckpoint {
+                text: "Agent reported a failure".into(),
+                kind: CheckpointKind::Automatic,
+                observed_at: crate::workspace_runtime::iso_now(),
+                branch: None,
+                head_oid: None,
+                head_changed: None,
+                reported_boundary: None,
+                changed_paths: Vec::new(),
+                failures: Vec::new(),
+            }
+        });
+        checkpoint.failures.retain(|old| old != &report);
+        checkpoint.failures.insert(0, report);
+        checkpoint.failures.truncate(3);
+    }
+
     /// Called only within an admitted summary mutation. Never retain terminal
     /// excerpts or carry forward a previous failure as a new boundary.
     pub(super) fn checkpoint_summary(&mut self, boundary: bool) {
@@ -240,6 +264,7 @@ impl super::SessionMetadata {
             head_changed: None,
             reported_boundary: None,
             changed_paths: Vec::new(),
+            failures: previous.map(|c| c.failures.clone()).unwrap_or_default(),
         });
         self.provenance.handover_checkpoint.as_mut()
     }
