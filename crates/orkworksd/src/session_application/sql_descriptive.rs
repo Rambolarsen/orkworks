@@ -270,7 +270,7 @@ impl SessionApplication {
                     }
                     Ok(InternalMutation::PlanPath(reference))
                 })),
-                publish: Box::new(|_, _| Ok(())),
+                publish: Box::new(|_, _, _| Ok(())),
                 afterwards: Some(Box::new(move |_, files, saved| {
                     // In the lane, so it cannot follow the session's deletion.
                     files.append_event(&saved.record.id, &selected_event(saved.record));
@@ -330,7 +330,7 @@ fn save_printed_plan(
                 }
                 Ok(InternalMutation::PlanPath(plan.document))
             })),
-            publish: Box::new(|_, _| None),
+            publish: Box::new(|_, _, _| None),
             afterwards: Some(Box::new(move |_, _, saved| {
                 plans.lock().unwrap().marks.decided += 1;
                 if let Some(reference) = &saved.record.plan_path {

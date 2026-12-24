@@ -35,8 +35,12 @@ function replacePackageVersion(source, packageName, version, header) {
   return blocks.join("");
 }
 
-export function stageNightlyVersions({ packageJson, cargoToml, cargoLock, version }) {
-  expectedReleaseAssetNames({ version, channel: "nightly" });
+export function stageNightlyVersions(options) {
+  expectedReleaseAssetNames({ version: options.version, channel: "nightly" });
+  return stageVersions(options);
+}
+
+function stageVersions({ packageJson, cargoToml, cargoLock, version }) {
   let packageData;
   try {
     packageData = JSON.parse(packageJson);
@@ -69,10 +73,15 @@ export function stageNightlyVersions({ packageJson, cargoToml, cargoLock, versio
 }
 
 export function stageNightlyVersionFiles({ repoRoot, version }) {
+  stageReleaseVersionFiles({ repoRoot, version, stage: stageNightlyVersions });
+}
+
+// Callers other than the nightly must validate `version` themselves.
+export function stageReleaseVersionFiles({ repoRoot, version, stage = stageVersions }) {
   const packagePath = resolve(repoRoot, "apps", "desktop", "package.json");
   const cargoPath = resolve(repoRoot, "crates", "orkworksd", "Cargo.toml");
   const lockPath = resolve(repoRoot, "crates", "orkworksd", "Cargo.lock");
-  const staged = stageNightlyVersions({
+  const staged = stage({
     packageJson: readFileSync(packagePath, "utf8"),
     cargoToml: readFileSync(cargoPath, "utf8"),
     cargoLock: readFileSync(lockPath, "utf8"),

@@ -55,10 +55,18 @@ export function electronBuilderInvocation(
     macBundleVersion,
   } = {},
 ) {
-  if (channel !== "latest" && channel !== "nightly") {
-    throw new Error("release channel must be latest or nightly");
+  if (channel !== "latest" && channel !== "nightly" && channel !== "unsigned-alpha") {
+    throw new Error("release channel must be latest, nightly or unsigned-alpha");
   }
   const args = [cliPath, `--${builderTarget}`, `--${electronArch}`, "--publish", "never"];
+  if (channel === "unsigned-alpha") {
+    if (builderTarget !== "mac" && builderTarget !== "win") {
+      throw new Error("the unsigned alpha supports only macOS and Windows");
+    }
+    // Lists merge across extended configs, so name the only macOS target here.
+    if (builderTarget === "mac") args.splice(2, 0, "dmg");
+    args.push("--config", "electron-builder.alpha.yml");
+  }
   if (channel === "nightly") {
     if (typeof buildVersion !== "string" || buildVersion.length === 0) {
       throw new Error("nightly build version is required");

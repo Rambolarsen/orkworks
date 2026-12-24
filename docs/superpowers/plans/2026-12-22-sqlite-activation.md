@@ -206,14 +206,14 @@ Implementation notes:
     enters the store. The save itself can then take up to its two-second limit.
   - An attention report for a session that is no longer live is refused. JSON
     still saves some of these.
-- A conversation reset waits until its new native identity is saved. 3c must call
-  `commit_prompt_identity_reset` after publishing that identity.
+- A conversation reset saves its new native identity as one of its own steps, so
+  the queued prompt never appears before that identity is saved.
 - A write is refused unless the session is alive when its turn comes. 3c owns
   starting and ending, so it must save a line accepted while the session starts,
   and must let lines accepted before the end be saved before it marks the end.
 - A prompt queued during a reset is shown only once the new identity is saved. A
   single key pressed before then does not count as its answer, in either store.
-  3c should decide whether it must.
+  3c keeps that rule.
 - An input retires only the summary shown when it arrived, matched by text and
   provenance. 3c must give a resumed live session its saved summary provenance,
   which `build_resumed_session_info` leaves empty today. Without it, new input
@@ -248,10 +248,58 @@ Implementation notes:
     first, in the lane.
   - A saved agent patch is acknowledged even if its session ends before it is
     shown.
-- Peon's own findings (`InternalMutation::Peon`) have an SQL owner but no caller,
-  and no step named them. 3c must connect them, with the context-based title that
-  follows (`queue_contextual_title`). Until then a SQL workspace saves only the
-  provider that answered, and Peon reads the same output again each time.
+- 3c is delivered in two parts. The first covers a session while it runs:
+  terminal status, output and its time, Peon's findings and the title that
+  follows, native identities, Codex titles, the Codex mailbox and the native
+  observer. The routes are in `session_application/sql_runtime.rs`. The second
+  covers creation, resume and rollback, status transitions and endings.
+- The PTY driver leaves its writes in the session's lane and never waits for the
+  store. A Codex mailbox pass runs beside the driver, one at a time, and stops
+  early when the store cannot answer; the reports stay in the mailbox.
+- A Codex session without a native plan has no approval tracker. Its identity
+  uses the same route as every other coding tool.
+- The time of the latest output had no step. 3c saves it.
+- Peon does not store workflow evidence in a SQL workspace yet. The existing SQL
+  owner serves only the final scan. Peon still goes on to newer output, so
+  evidence from that time is not collected later. Step 4 must store it before
+  step 8 can switch a workspace.
+- `SessionWrites::peon`, `::native` and `::lifecycle` have no production caller.
+  Their tests also set up other SQL tests, so remove them in a change of their own.
+- The second part's routes are in `session_application/sql_lifecycle.rs`. Both
+  stores use the same start, resume and end rules
+  (`metadata/lifecycle_mutations.rs`).
+- A new session is saved, in one transaction with its managed worktree, before its
+  tool starts. If that fails, nothing starts and no session is left.
+- A resume reads the store before it takes any guard. It then reserves the session,
+  as archive and delete do, installs the new run, and saves it before its tool
+  starts. A failed save takes the new run back out; the saved record was never
+  touched, so SQL needs no rollback of it.
+- A resumed live session keeps the source of its saved summary, in SQL only. JSON
+  still starts without it.
+- A live session knows which store it is saved in. The start and exit paths ask it,
+  not the workspace, so they never wait for the workspace lock on a Tokio thread.
+- An evaluation is not scheduled after a SQL session's final scan, and the response
+  to a create or resume does not yet show the session's worktree or organization.
+  Steps 4 and 5 own those readers.
+- These 3c differences from JSON are intended:
+  - A terminal status or a working state waits its turn. Newer attention saved
+    meanwhile wins over a working state inferred from output.
+  - A native identity Peon reads from the output is saved after its findings. It
+    is dropped while a conversation reset waits for the new identity.
+  - A Codex report the store could not take is tried again. JSON drops it.
+  - A terminal status the store could not take is saved later, unless a newer
+    status or newer attention replaced it. The tool sends each status only once.
+  - An identity report is saved even if its hook stops waiting. A temporary store
+    failure answers 503, which the hook retries.
+  - The screen shows that a tool runs or has exited at once, even if the store
+    cannot save it. The save follows and is tried again. JSON tries only once.
+  - An end waits up to 2.5 seconds for lines accepted before it. A line the store
+    has not taken by then is lost.
+  - The final scan starts once the session's earlier saves are done, or after three
+    seconds. If the scan cannot finish, the session still ends without it. While the
+    store cannot answer, the session stays shown as ending.
+  - Creating or resuming a session goes on if the request is cancelled, so a saved
+    session is never left without its tool.
 
 ### 4. Route the remaining readers
 

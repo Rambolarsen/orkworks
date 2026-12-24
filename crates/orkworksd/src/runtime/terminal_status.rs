@@ -16,6 +16,15 @@ pub(crate) enum Status {
 }
 
 impl Status {
+    pub(crate) fn observed_status(self) -> Option<&'static str> {
+        match self {
+            Self::Working => Some("working"),
+            Self::Blocked(_) => Some("waiting_for_input"),
+            Self::Idle => Some("idle"),
+            Self::Failed => Some("failed"),
+            Self::Unknown => None,
+        }
+    }
     pub(crate) fn attention_reason(self) -> Option<crate::session_types::AttentionReason> {
         match self {
             Self::Blocked(BlockedKind::Permission) => {

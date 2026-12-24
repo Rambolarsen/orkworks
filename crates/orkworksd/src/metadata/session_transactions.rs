@@ -173,24 +173,14 @@ pub(crate) struct StagedOutputRecency {
 
 impl StagedOutputRecency {
     pub(crate) fn prepare(path: &Path, id: &str, timestamp: &str) -> io::Result<Option<Self>> {
-        let Ok(incoming) = chrono::DateTime::parse_from_rfc3339(timestamp) else {
-            return Ok(None);
-        };
         let Some(mut record) = read_revisioned_session_at(path, id)? else {
             return Ok(None);
         };
-        if record
-            .metadata
-            .last_output_at
-            .as_deref()
-            .and_then(|stored| chrono::DateTime::parse_from_rfc3339(stored).ok())
-            .is_some_and(|stored| incoming < stored)
-        {
+        if !super::internal_mutations::apply_output_recency(&mut record.metadata, timestamp) {
             return Ok(None);
         }
         let expected_revision = record.revision;
         record.revision = expected_revision.next()?;
-        record.metadata.last_output_at = Some(timestamp.to_owned());
         let json = serde_json::to_vec_pretty(&record)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         let file = super::atomic_write::stage(path, &json)?;

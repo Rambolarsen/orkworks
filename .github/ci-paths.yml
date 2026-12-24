@@ -3,6 +3,7 @@ desktop:
   - '.vscode/launch.json'
   - 'docs/user/taskmaster.md'
   - '.github/workflows/release.yml'
+  - '.github/workflows/unsigned-alpha.yml'
   - 'apps/desktop/**'
   - 'crates/orkworksd/resources/**'
   - 'tests/fixtures/**'

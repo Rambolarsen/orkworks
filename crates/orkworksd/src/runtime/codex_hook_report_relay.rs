@@ -11,6 +11,7 @@ use crate::session_application::harness_reporting::{
 use crate::session_application::sql_writes::{
     NativeIdentityReport, SessionWrites, SqlHookOutcome, SqlIdentityOutcome,
 };
+use crate::session_application::SessionApplication;
 use crate::session_store::StoreError;
 use crate::AppState;
 use serde::Deserialize;
@@ -368,6 +369,14 @@ impl CodexHookReportRelay {
             {
                 break;
             }
+            // A store that cannot answer now would make every other report wait too.
+            if result
+                .storage_error
+                .as_ref()
+                .is_some_and(|error| error.is_temporary() && !matches!(error, StoreError::Conflict))
+            {
+                break;
+            }
             let read_mailbox = Arc::clone(&mailbox);
             let read_name = name.clone();
             let receipt = Instant::now();
@@ -419,7 +428,15 @@ impl CodexHookReportRelay {
                 if !changed {
                     match report {
                         CodexHookReportEnvelope::Identity(envelope) => {
-                            if let Some((writes, cancelled)) = &sql {
+                            // Only a session with a native plan tracks its identity
+                            // there. Others report it like any coding tool.
+                            let tracked = sql.as_ref().filter(|_| {
+                                let sessions = state.sessions.lock().unwrap();
+                                sessions
+                                    .get(session_id)
+                                    .is_some_and(|handle| handle.runtime.native_approval.is_some())
+                            });
+                            if let Some((writes, cancelled)) = tracked {
                                 let retained = if full {
                                     None
                                 } else {
@@ -506,10 +523,14 @@ impl CodexHookReportRelay {
                                     outcome.reports_accepted += 1;
                                 } else if report_outcome == HarnessReportOutcome::ServiceUnavailable
                                 {
-                                    // Bounded target-read admission did not apply identity.
+                                    // Bounded target-read admission or the SQL store
+                                    // did not apply identity.
                                     // Retry with the retained receipt/overflow floor;
                                     // never acquire a fresh clear epoch.
                                     keep = true;
+                                    if sql.is_some() {
+                                        result.storage_error.get_or_insert(StoreError::Busy);
+                                    }
                                 }
                             }
                         }
@@ -631,6 +652,100 @@ impl CodexHookReportRelay {
         }
 
         result
+    }
+}
+
+/// Reads the mailbox for one PTY driver, one pass at a time. A pass over SQL can
+/// wait for the store, so it runs beside the driver and never holds up output.
+pub(crate) struct MailboxReader {
+    relay: Arc<CodexHookReportRelay>,
+    pass: Option<tokio::task::JoinHandle<()>>,
+    cancelled: Arc<AtomicBool>,
+    failing: Arc<AtomicBool>,
+}
+
+impl MailboxReader {
+    pub(crate) fn new(relay: CodexHookReportRelay) -> Self {
+        Self {
+            relay: Arc::new(relay),
+            pass: None,
+            cancelled: Arc::default(),
+            failing: Arc::default(),
+        }
+    }
+
+    pub(crate) fn relay(&self) -> &CodexHookReportRelay {
+        &self.relay
+    }
+
+    pub(crate) async fn tick(&mut self, state: Arc<AppState>, id: &str, token: &str, run: u64) {
+        let Some(writes) = SessionApplication::new(state.clone()).sql_writes() else {
+            let outcome = self.relay.consume_ready(state, id, token, run).await;
+            return log_pass(outcome, "processed Codex hook report mailbox");
+        };
+        if self.pass.as_ref().is_some_and(|pass| !pass.is_finished()) {
+            return;
+        }
+        let (relay, cancelled) = (self.relay.clone(), self.cancelled.clone());
+        let (failing, id, token) = (self.failing.clone(), id.to_owned(), token.to_owned());
+        self.pass = Some(tokio::spawn(async move {
+            let pass = relay.consume_ready_sql(state, &id, &token, run, writes, cancelled);
+            note_storage(&failing, &id, &pass.await);
+        }));
+    }
+
+    /// The last pass before the session ends.
+    pub(crate) async fn drain(
+        &mut self,
+        state: Arc<AppState>,
+        id: &str,
+        token: &str,
+        run: u64,
+    ) -> RelayOutcome {
+        if let Some(pass) = self.pass.take() {
+            let _ = pass.await;
+        }
+        let outcome = match SessionApplication::new(state.clone()).sql_writes() {
+            None => self.relay.consume_ready(state, id, token, run).await,
+            Some(writes) => {
+                let cancelled = self.cancelled.clone();
+                let relay = &self.relay;
+                let pass = relay.consume_ready_sql(state, id, token, run, writes, cancelled);
+                let outcome = pass.await;
+                note_storage(&self.failing, id, &outcome);
+                outcome.activity
+            }
+        };
+        log_pass(outcome, "drained Codex hook reports before PTY exit");
+        outcome
+    }
+}
+
+impl Drop for MailboxReader {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
+}
+
+fn log_pass(outcome: RelayOutcome, message: &'static str) {
+    if outcome.reports_consumed > 0 {
+        tracing::debug!(
+            reports_consumed = outcome.reports_consumed,
+            reports_accepted = outcome.reports_accepted,
+            "{message}"
+        );
+    }
+}
+
+/// Warns once for each run of failing passes; the reports stay in the mailbox.
+fn note_storage(failing: &AtomicBool, id: &str, outcome: &SqlRelayOutcome) {
+    log_pass(outcome.activity, "processed Codex hook report mailbox");
+    let failed = outcome.storage_error.is_some();
+    if failing.swap(failed, Ordering::AcqRel) == failed {
+        return;
+    }
+    if let Some(error) = &outcome.storage_error {
+        tracing::warn!(session_id = id, %error, "could not save Codex hook reports");
     }
 }
 

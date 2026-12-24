@@ -78,6 +78,18 @@ function assertPath(fsModule, path, label, kind) {
   }
 }
 
+export function verifyPackagedContents(expectation, fsModule = { statSync: defaultStatSync }) {
+  assertPath(fsModule, expectation.appPath, "packaged app executable", "file");
+  assertPath(fsModule, expectation.appDir, "unpacked app", "directory");
+  assertPath(fsModule, expectation.sidecarPath, "Rust sidecar", "file");
+  assertPath(fsModule, expectation.scriptsDir, "hook scripts", "directory");
+  for (const scriptPath of expectation.scriptPaths) {
+    assertPath(fsModule, scriptPath, "hook script", "file");
+  }
+  assertPath(fsModule, join(expectation.scriptsDir, "..", "knowledge", "starter.json"), "starter knowledge", "file");
+  assertPath(fsModule, join(expectation.scriptsDir, "..", "knowledge", "public-key.pem"), "knowledge verification key", "file");
+}
+
 export function verifyReleaseArtifact(
   expectation,
   fsModule = { statSync: defaultStatSync },
@@ -92,18 +104,10 @@ export function verifyReleaseArtifact(
     assertPath(fsModule, blockmapPath, "blockmap", "file");
   }
   assertPath(fsModule, expectation.appUpdateMetadataPath, "app update metadata", "file");
-  assertPath(fsModule, expectation.appPath, "packaged app executable", "file");
   if (!preChecksum) {
     assertPath(fsModule, expectation.checksumPath, "checksum manifest", "file");
   }
-  assertPath(fsModule, expectation.appDir, "unpacked app", "directory");
-  assertPath(fsModule, expectation.sidecarPath, "Rust sidecar", "file");
-  assertPath(fsModule, expectation.scriptsDir, "hook scripts", "directory");
-  for (const scriptPath of expectation.scriptPaths) {
-    assertPath(fsModule, scriptPath, "hook script", "file");
-  }
-  assertPath(fsModule, join(expectation.scriptsDir, "..", "knowledge", "starter.json"), "starter knowledge", "file");
-  assertPath(fsModule, join(expectation.scriptsDir, "..", "knowledge", "public-key.pem"), "knowledge verification key", "file");
+  verifyPackagedContents(expectation, fsModule);
   try {
     metadataModule.verifyAppUpdateMetadata({
       metadataPath: expectation.appUpdateMetadataPath,

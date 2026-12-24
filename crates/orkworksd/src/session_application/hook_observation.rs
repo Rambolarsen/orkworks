@@ -60,7 +60,7 @@ pub(crate) async fn capture_target(
     requested: bool,
     original: Option<Receipt>,
 ) -> Result<(Option<String>, Option<Result<Capture, SessionError>>), TargetReadError> {
-    let (workspace, reader, lease, stamp, runtime) = {
+    let (workspace, reader, lease, stamp, runtime, store) = {
         let workspace = state.workspace.lock().unwrap();
         let Some(ws) = workspace.as_ref() else {
             return Ok((None, requested.then_some(Err(SessionError::Conflict))));
@@ -88,21 +88,27 @@ pub(crate) async fn capture_target(
             ws.lease.clone(),
             stamp,
             runtime,
+            ws.metadata.sql_store().cloned(),
         )
     };
-    let permit = reader.try_admit().ok_or(TargetReadError::Busy)?;
-    let read_owner = reader.clone();
-    let read_id = id.to_owned();
-    let session = tokio::task::spawn_blocking(move || {
-        // Both ownership and bounded admission survive waiter cancellation.
-        let _lease = lease;
-        let _permit = permit;
-        #[cfg(test)]
-        testing::before_read(read_owner.root());
-        read_owner.read(&read_id)
-    })
-    .await
-    .map_err(|_| TargetReadError::Unavailable)?;
+    let session = if let Some(store) = store {
+        read_sql_session(state, &store, id).await?
+    } else {
+        let permit = reader.try_admit().ok_or(TargetReadError::Busy)?;
+        let read_owner = reader.clone();
+        let read_id = id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            // Both ownership and bounded admission survive waiter cancellation.
+            let _lease = lease;
+            let _permit = permit;
+            #[cfg(test)]
+            testing::before_read(read_owner.root());
+            read_owner.read(&read_id)
+        })
+        .await
+        .map_err(|_| TargetReadError::Unavailable)?
+        .map(|meta| (meta.harness, meta.created_at))
+    };
     {
         let selected = state.workspace.lock().unwrap();
         let Some(ws) = selected.as_ref() else {
@@ -129,14 +135,14 @@ pub(crate) async fn capture_target(
     if runtime
         .as_ref()
         .zip(session.as_ref())
-        .is_some_and(|(runtime, meta)| runtime.created != meta.created_at)
+        .is_some_and(|(runtime, (_, created))| runtime.created != *created)
     {
         return Err(TargetReadError::Conflict);
     }
-    let target = session.as_ref().map(|meta| meta.harness.clone());
+    let target = session.as_ref().map(|(harness, _)| harness.clone());
     let capture = stamp.map(|stamp| {
-        let meta = session.as_ref().ok_or(SessionError::NotFound)?;
-        if meta.harness != "codex" {
+        let (harness, created) = session.ok_or(SessionError::NotFound)?;
+        if harness != "codex" {
             return Err(SessionError::BadRequest(
                 "hook fingerprint requires a Codex session",
             ));
@@ -144,12 +150,40 @@ pub(crate) async fn capture_target(
         Ok(Capture {
             workspace,
             stamp,
-            created: meta.created_at.clone(),
+            created,
             runtime,
             token: None,
         })
     });
     Ok((target, capture))
+}
+
+/// The coding tool and creation time of a session. A running one answers itself.
+async fn read_sql_session(
+    state: &AppState,
+    store: &crate::session_store::SessionStore,
+    id: &str,
+) -> Result<Option<(String, String)>, TargetReadError> {
+    let live = state.sessions.lock().unwrap().get(id).and_then(|handle| {
+        let harness = handle.info.harness_id.as_ref();
+        let harness = harness.or(handle.info.harness.as_ref())?.clone();
+        Some((harness, handle.info.created_at.clone()))
+    });
+    if live.is_some() {
+        return Ok(live);
+    }
+    let document = store.get(id.to_owned()).await.map_err(|error| {
+        if error.is_temporary() {
+            TargetReadError::Busy
+        } else {
+            TargetReadError::Unavailable
+        }
+    })?;
+    document
+        .map(serde_json::from_value::<metadata::SessionMetadata>)
+        .transpose()
+        .map(|saved| saved.map(|saved| (saved.harness, saved.created_at)))
+        .map_err(|_| TargetReadError::Unavailable)
 }
 impl SessionApplication {
     pub(crate) async fn record_codex_hook_observation(
@@ -183,12 +217,16 @@ impl SessionApplication {
             }
             // Ordinary JSON identity validation retains its current owner. This
             // slice moves the external observation write, not all metadata reads.
-            let meta = ws
-                .metadata
-                .read_session(id)
-                .ok_or(Error::Session(SessionError::NotFound))?;
-            if meta.created_at != capture.created || meta.harness != "codex" {
-                return Ok(());
+            // A SQL capture already validated its session, and only the runtime
+            // checked below can replace it.
+            if ws.metadata.sql_store().is_none() {
+                let meta = ws
+                    .metadata
+                    .read_session(id)
+                    .ok_or(Error::Session(SessionError::NotFound))?;
+                if meta.created_at != capture.created || meta.harness != "codex" {
+                    return Ok(());
+                }
             }
             let sessions = self.state.sessions.lock().unwrap();
             let current = sessions.get(id);

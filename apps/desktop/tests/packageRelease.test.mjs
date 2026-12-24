@@ -242,7 +242,7 @@ test("release workflow freezes and validates stable or nightly sources before si
   const source = readFileSync(releaseWorkflowPath, "utf8");
   const workflow = yamlLoad(source);
 
-  assert.deepEqual(workflow.on.push.tags, ["v*", "!v*-nightly.*"]);
+  assert.deepEqual(workflow.on.push.tags, ["v*", "!v*-nightly.*", "!v*-alpha.*"]);
   assert.deepEqual(workflow.on.schedule, [{ cron: "23 3 * * *" }]);
   assert.notEqual(workflow.on.workflow_dispatch, undefined);
   assert.equal(workflow.concurrency["cancel-in-progress"], false);

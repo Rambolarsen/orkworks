@@ -22,6 +22,7 @@ mod branch_documents_application;
 pub(crate) mod session_actions;
 
 use crate::metadata::attention_mutations::{AttentionEffect, AttentionMutation};
+use crate::metadata::internal_mutations::PeonPolicy;
 use crate::metadata::lifecycle_mutations::{TerminalStatus, TransitionStatus};
 use crate::metadata::session_storage::SessionStorage;
 use crate::metadata::session_transactions::{SessionTransactionError, WriteScope};
@@ -614,6 +615,10 @@ mod attention_override;
 mod plan_paths;
 mod sql_attention;
 mod sql_descriptive;
+mod sql_lifecycle;
+pub(crate) use sql_lifecycle::{is_saved_in_sql, EXIT_GRACE};
+use sql_lifecycle::{PendingCreation, SavedSession};
+mod sql_runtime;
 use plan_paths::{PlanChange, PlanLocation};
 pub(crate) use sql_attention::InputTopic;
 pub(crate) mod sql_writes;
@@ -676,6 +681,14 @@ enum HandleTransition {
         entered_running: bool,
         already_ending: bool,
     },
+}
+
+/// What the live session made of a status.
+struct StatusChange {
+    /// `None` without a live session.
+    handle_decision: Option<bool>,
+    resume: (Option<harness::ResumeMemory>, Option<String>),
+    already_ending: bool,
 }
 
 /// Where the persisted metadata step leaves the blocking task.
@@ -1491,14 +1504,24 @@ impl SessionApplication {
         timestamp: &str,
         output_attempt: Option<(&AttemptContextView, &PeonOutputCaptureIdentity)>,
     ) -> Option<PeonInferencePersistenceResult> {
-        let result = self.persist_peon_observation_inner_locked(
-            session_id,
-            inference,
-            provider_observation,
-            history_summary,
-            timestamp,
-            output_attempt,
-        )?;
+        let result = match self.sql_writes() {
+            Some(writes) => self.persist_peon_observation_sql(
+                &writes,
+                inference,
+                provider_observation,
+                history_summary,
+                timestamp,
+                output_attempt,
+            )?,
+            None => self.persist_peon_observation_inner_locked(
+                session_id,
+                inference,
+                provider_observation,
+                history_summary,
+                timestamp,
+                output_attempt,
+            )?,
+        };
         let authority = crate::runtime::prompt_authority::registry();
         let clear_pending = self
             .state
@@ -1511,6 +1534,62 @@ impl SessionApplication {
             self.commit_prompt_identity_reset(session_id);
         }
         Some(result)
+    }
+
+    fn persist_peon_observation_sql(
+        &self,
+        writes: &Arc<sql_writes::SessionWrites>,
+        inference: Option<&peon::PeonInference>,
+        provider: Option<&crate::providers::ProviderObservation>,
+        history_summary: Option<&str>,
+        timestamp: &str,
+        output_attempt: Option<(&AttemptContextView, &PeonOutputCaptureIdentity)>,
+    ) -> Option<PeonInferencePersistenceResult> {
+        use sql_runtime::PeonSaved;
+        // Every production result belongs to a captured attempt.
+        let (context, capture) = output_attempt?;
+        let current = {
+            let sessions = self.state.sessions.lock().unwrap();
+            sessions.get(context.session_id()).is_some_and(|handle| {
+                context.is_current_with_session(handle)
+                    && capture.is_current(
+                        handle.runtime.input_generation,
+                        handle.runtime.min_peon_output_revision,
+                        &context.attempt().runtime_identity,
+                    )
+            })
+        };
+        if !current {
+            return None;
+        }
+        if let Some(provider) = provider {
+            sql_descriptive::persist_provider_context(writes, context, capture, provider);
+        }
+        let workspace_path = {
+            let workspace = self.state.workspace.lock().unwrap();
+            workspace.as_ref().map(|workspace| workspace.path.clone())
+        };
+        let saved = inference.map(|inference| {
+            let findings = sql_runtime::PeonFindings {
+                context: context.clone(),
+                capture: capture.clone(),
+                inference: inference.clone(),
+                provider: provider.cloned(),
+                history_summary: history_summary.map(str::to_owned),
+                timestamp: timestamp.to_owned(),
+            };
+            self.persist_peon_findings_sql(writes, findings)
+        });
+        if matches!(saved, Some(PeonSaved::Superseded)) {
+            return None;
+        }
+        Some(PeonInferencePersistenceResult {
+            inference_persisted: matches!(saved, Some(PeonSaved::Saved)),
+            permanent_hold: matches!(saved, Some(PeonSaved::Held { permanent: true })),
+            // The live title already follows every saved one.
+            label_update: None,
+            workspace_path,
+        })
     }
 
     fn persist_peon_observation_inner_locked(
@@ -1552,21 +1631,6 @@ impl SessionApplication {
             });
         };
         let workspace_path = Some(workspace.path.clone());
-        if let Some(writes) = sql_writes::SessionWrites::for_workspace(&self.state, workspace) {
-            if let (Some((context, capture)), Some(provider)) =
-                (output_attempt, provider_observation)
-            {
-                sql_descriptive::persist_provider_context(&writes, context, capture, provider);
-            }
-            // Peon's own findings are not connected to the store yet.
-            return Some(PeonInferencePersistenceResult {
-                inference_persisted: false,
-                permanent_hold: false,
-                label_update: None,
-                workspace_path,
-            });
-        }
-
         if let Some(handle) = sessions_guard
             .get_mut(session_id)
             .filter(|handle| handle.runtime.prompt_tuple_clear_pending)
@@ -1600,52 +1664,15 @@ impl SessionApplication {
                 .as_deref()
                 .or(handle.info.harness.as_deref())
         });
-        let attention_policy = match (live_handle, live_harness_id) {
-            (Some(handle), _) if handle.runtime.terminal_status_active => {
-                metadata::PeonAttentionPolicy::PreserveAttention
-            }
-            (Some(_), Some("antigravity")) => metadata::PeonAttentionPolicy::PreserveAttention,
-            (None, _)
-                if workspace
-                    .metadata
-                    .read_session(session_id)
-                    .is_some_and(|meta| meta.harness == "antigravity") =>
-            {
-                metadata::PeonAttentionPolicy::PreserveAttention
-            }
-            (Some(handle), Some("opencode"))
-                if handle.active_work_hook
-                    && handle.info.lifecycle == "alive"
-                    && handle.info.lifecycle_phase == "active" =>
-            {
-                metadata::PeonAttentionPolicy::PreserveAttention
-            }
-            (Some(handle), Some("claude-code" | "copilot"))
-                if crate::runtime::prompt_authority::registry().is_active(session_id)
-                    && handle.info.lifecycle == "alive"
-                    && handle.info.lifecycle_phase == "active" =>
-            {
-                Self::hook_attention_policy(&handle.info)
-            }
-            (Some(handle), Some("codex" | "opencode")) => handle
-                .runtime
-                .native_approval
-                .as_ref()
-                .filter(|tracker| {
-                    tracker.protects_permission_wait(&handle.runtime.attention_owner, &handle.info)
-                })
-                .map_or(metadata::PeonAttentionPolicy::NonPrompt, |_| {
-                    Self::hook_attention_policy(&handle.info)
-                }),
-            (None, _)
-                if workspace
-                    .metadata
-                    .read_session(session_id)
-                    .is_some_and(|meta| matches!(meta.harness.as_str(), "codex" | "opencode")) =>
-            {
-                metadata::PeonAttentionPolicy::NonPrompt
-            }
-            _ => metadata::PeonAttentionPolicy::Infer,
+        let attention_policy = match live_handle {
+            Some(handle) => sql_runtime::peon_policy(session_id, handle),
+            None => match workspace.metadata.read_session(session_id) {
+                Some(meta) if meta.harness == "antigravity" => PeonPolicy::PreserveAttention,
+                Some(meta) if matches!(meta.harness.as_str(), "codex" | "opencode") => {
+                    PeonPolicy::NonPrompt
+                }
+                _ => PeonPolicy::Infer,
+            },
         };
 
         if let Some(observation) = provider_observation {
@@ -1683,7 +1710,7 @@ impl SessionApplication {
                 timestamp,
                 provider_observation,
                 history_summary,
-                attention_policy,
+                attention_policy.borrowed(),
             );
 
         Some(match merge_result {
@@ -1729,19 +1756,6 @@ impl SessionApplication {
                 }
             }
         })
-    }
-
-    fn hook_attention_policy(
-        info: &crate::session_types::SessionInfo,
-    ) -> metadata::PeonAttentionPolicy<'_> {
-        match (info.observed_status.as_deref(), info.attention_source()) {
-            (Some(status), Some(source)) => metadata::PeonAttentionPolicy::PreserveHook {
-                status,
-                confidence: info.attention_confidence().unwrap_or(1.0),
-                source,
-            },
-            _ => metadata::PeonAttentionPolicy::NonPrompt,
-        }
     }
 
     /// Persists the final Peon scan under one workspace snapshot.
@@ -1938,6 +1952,18 @@ impl SessionApplication {
             };
         };
         if !workspace_path_matches(&workspace.path, captured_workspace_path) {
+            return PeonObservationRecordResult {
+                accepted_observation: false,
+                output_range_completed: true,
+            };
+        }
+
+        if workspace.metadata.sql_store().is_some() {
+            // Step 4 of the activation plan stores this evidence. Without it the
+            // range must still end, or Peon would read only this output again.
+            if !candidates.is_empty() {
+                tracing::debug!(session_id, "workflow evidence is not stored in SQL yet");
+            }
             return PeonObservationRecordResult {
                 accepted_observation: false,
                 output_range_completed: true,
@@ -2204,38 +2230,34 @@ impl SessionApplication {
         };
         let expected_generation =
             expected_generation.or(captured.map(|identity| identity.run_generation));
-        let state = self.state.clone();
-        let task_id = id.to_string();
-        tokio::task::spawn_blocking(move || {
-            transition_status_blocking(state, task_id, status, expected_generation, None)
-        })
-        .await
-        .unwrap_or_else(|error| {
-            // A poisoned lock (from an unrelated panic elsewhere) is the only realistic
-            // cause of a panic here — this crate treats poisoned locks as fatal
-            // everywhere via `.lock().unwrap()`. Log with session context (more durable
-            // than the bare panic hook in a daemon) and resume the unwind rather than
-            // quietly returning `false`: a caller that sees `false` moves on assuming
-            // the transition never happened, but the in-memory sessions-lock mutation
-            // above may already have applied it, which would leave the session
-            // permanently stuck in "ending" with finalization never scheduled.
-            //
-            // This deliberately differs from every other `spawn_blocking(...).await`
-            // call site in this crate (`select_terminal_plan`, `report_session_plan_path`,
-            // the harness/provider handlers), which convert a `JoinError` into a safe
-            // fallback (a 500 status, `None`, `false`) instead of re-panicking. Those
-            // sites can do that safely because a panic inside their closures happens
-            // *before* any caller-visible mutation — there's nothing for the fallback to
-            // contradict. Do not copy the graceful-fallback tail here without first
-            // checking whether the same "already mutated in-memory before the panic
-            // could happen" condition applies.
-            tracing::error!(
-                error = %error,
-                session_id = %id,
-                "set_session_status: blocking task panicked"
-            );
-            std::panic::resume_unwind(error.into_panic())
-        })
+        self.change_status(id, expected_generation, status, None)
+            .await
+            .unwrap_or_else(|error| {
+                // A poisoned lock (from an unrelated panic elsewhere) is the only realistic
+                // cause of a panic here — this crate treats poisoned locks as fatal
+                // everywhere via `.lock().unwrap()`. Log with session context (more durable
+                // than the bare panic hook in a daemon) and resume the unwind rather than
+                // quietly returning `false`: a caller that sees `false` moves on assuming
+                // the transition never happened, but the in-memory sessions-lock mutation
+                // above may already have applied it, which would leave the session
+                // permanently stuck in "ending" with finalization never scheduled.
+                //
+                // This deliberately differs from every other `spawn_blocking(...).await`
+                // call site in this crate (`select_terminal_plan`, `report_session_plan_path`,
+                // the harness/provider handlers), which convert a `JoinError` into a safe
+                // fallback (a 500 status, `None`, `false`) instead of re-panicking. Those
+                // sites can do that safely because a panic inside their closures happens
+                // *before* any caller-visible mutation — there's nothing for the fallback to
+                // contradict. Do not copy the graceful-fallback tail here without first
+                // checking whether the same "already mutated in-memory before the panic
+                // could happen" condition applies.
+                tracing::error!(
+                    error = %error,
+                    session_id = %id,
+                    "set_session_status: blocking task panicked"
+                );
+                std::panic::resume_unwind(error.into_panic())
+            })
     }
 
     /// Persists the current runtime terminal size for dead-session replay.
@@ -2319,6 +2341,22 @@ impl SessionApplication {
     pub(crate) fn persist_output_recency(&self, target: OutputRecencyTarget, timestamp: String) {
         use metadata::session_transactions::{SessionTransactionError, StagedOutputRecency};
 
+        if let Some(writes) = self.sql_writes() {
+            let current = {
+                let workspace = self.state.workspace.lock().unwrap();
+                let sessions = self.state.sessions.lock().unwrap();
+                workspace
+                    .as_ref()
+                    .is_some_and(|ws| Arc::ptr_eq(&target.reader, &ws.metadata.session_reader()))
+                    && sessions
+                        .get(&target.id)
+                        .is_some_and(|handle| handle.runtime.run_generation() == target.generation)
+            };
+            if current {
+                Self::persist_output_recency_sql(&writes, &target.id, timestamp);
+            }
+            return;
+        }
         let Ok(path) = target.reader.record_path(&target.id) else {
             return;
         };
@@ -4136,7 +4174,15 @@ impl SessionApplication {
         &self,
         request: CreateSessionCommand,
     ) -> Result<SessionInfo, SessionError> {
-        create_session_workflow(self.state.clone(), request, git::detect).await
+        let creation = create_session_workflow(self.state.clone(), request, git::detect);
+        if self.sql_writes().is_none() {
+            return creation.await;
+        }
+        // The session waits for its first save. A caller that gives up meanwhile
+        // must not leave a session that never starts.
+        tokio::spawn(creation)
+            .await
+            .unwrap_or(Err(SessionError::Internal("application operation failed")))
     }
 
     pub(crate) async fn resume_session(
@@ -4145,7 +4191,21 @@ impl SessionApplication {
         requested_strategy: Option<harness::ResumeStrategy>,
         terminal_color: Option<crate::runtime::terminal_color::TerminalColorRequest>,
     ) -> Result<SessionInfo, SessionError> {
-        resume_session_workflow(self.state.clone(), id, requested_strategy, terminal_color).await
+        if self.sql_writes().is_none() {
+            return resume_session_workflow(
+                self.state.clone(),
+                id,
+                requested_strategy,
+                terminal_color,
+            )
+            .await;
+        }
+        let (state, id) = (self.state.clone(), id.to_owned());
+        tokio::spawn(async move {
+            resume_session_workflow(state, &id, requested_strategy, terminal_color).await
+        })
+        .await
+        .unwrap_or(Err(SessionError::Internal("application operation failed")))
     }
 
     #[cfg(test)]
@@ -4504,6 +4564,9 @@ impl SessionApplication {
         status: crate::runtime::terminal_status::Status,
     ) -> bool {
         use crate::runtime::terminal_status::Status;
+        if let Some(writes) = self.sql_writes() {
+            return self.apply_terminal_status_sql(writes, id, generation, status);
+        }
         let workspace = self.state.workspace.lock().unwrap();
         let Some(workspace) = workspace.as_ref() else {
             return false;
@@ -4516,14 +4579,7 @@ impl SessionApplication {
             return false;
         };
         if handle.runtime.run_generation() != generation
-            || handle.info.lifecycle != "alive"
-            || handle.info.lifecycle_phase != "active"
-            || handle
-                .info
-                .harness_id
-                .as_deref()
-                .or(handle.info.harness.as_deref())
-                != Some(profile.harness())
+            || !sql_runtime::accepts_terminal_status(handle, profile)
         {
             return false;
         }
@@ -4531,56 +4587,18 @@ impl SessionApplication {
             return false;
         }
         handle.runtime.terminal_status_active = true;
-        let can_replace = |source: &str, origin: &str| match (source, origin) {
-            ("user", _) => false,
-            ("agent", origin) if origin != "harness_hook" => false,
-            (_, origin) if origin == profile.origin() => true,
-            _ => status != Status::Unknown,
-        };
-        if !can_replace(
-            handle.info.attention_source().unwrap_or("unknown"),
-            handle.info.attention_origin().unwrap_or("legacy_unknown"),
-        ) {
+        if !sql_runtime::shows_replaceable_status(handle, profile, status) {
             return false;
         }
-        let observed = match status {
-            Status::Working => Some("working"),
-            Status::Blocked(_) => Some("waiting_for_input"),
-            Status::Idle => Some("idle"),
-            Status::Failed => Some("failed"),
-            Status::Unknown => None,
-        };
-        let result =
-            workspace
-                .metadata
-                .mutate_session_optional(id, WriteScope::ATTENTION, |meta| {
-                    if meta.lifecycle != "alive"
-                        || meta.lifecycle_phase != "active"
-                        || !can_replace(meta.attention_source(), meta.attention_origin())
-                    {
-                        return Ok(false);
-                    }
-                    meta.observed_status = observed.map(str::to_owned);
-                    meta.attention = metadata::canonical_attention(observed);
-                    meta.needs_user_input = None;
-                    meta.detected_question = None;
-                    meta.suggested_options = None;
-                    meta.provenance.attention_source = Some(
-                        if observed.is_some() {
-                            "backend_inference"
-                        } else {
-                            "unknown"
-                        }
-                        .into(),
-                    );
-                    meta.provenance.attention_origin = Some(profile.origin().into());
-                    meta.provenance.attention_confidence = Some(0.8);
-                    meta.provenance.attention_updated_at = Some(iso_now());
-                    Ok(true)
-                });
+        let result = workspace
+            .metadata
+            .apply_attention(id, || AttentionMutation::TerminalStatus {
+                observed: status.observed_status(),
+                origin: profile.origin(),
+            });
         let stored = match result {
-            Ok(Some(record)) => record.metadata,
-            Ok(None) => return false,
+            Ok((Some(record), _)) => record.metadata,
+            Ok((None, _)) => return false,
             Err(error) => {
                 tracing::warn!(session_id = id, %error, "could not persist native terminal status");
                 return false;
@@ -4593,14 +4611,7 @@ impl SessionApplication {
                 status.attention_reason(),
             ),
         );
-        // The driver delivers native status before recording the same PTY chunk.
-        // Recheck that fresh window so a renewed quota row still wins.
-        if profile == crate::runtime::terminal_status::Profile::Antigravity
-            && status == Status::Working
-            && handle.capacity.session_only_latch
-        {
-            handle.capacity.arm_recheck();
-        }
+        sql_runtime::recheck_capacity(handle, profile, status);
         self.state.updates.output_changed();
         true
     }
@@ -4613,15 +4624,19 @@ impl SessionApplication {
         expected_generation: Option<u64>,
         transition: crate::runtime::observed_status::ProcessTransition,
     ) -> bool {
+        if let Some(writes) = self.sql_writes() {
+            // The idle timeout has its own writer.
+            return matches!(
+                transition,
+                crate::runtime::observed_status::ProcessTransition::CommittedWorking
+            ) && self.commit_working_sql(writes, session_id, expected_generation);
+        }
         let workspace_guard = self.state.workspace.lock().unwrap();
         let mut sessions = self.state.sessions.lock().unwrap();
         if expected_generation.is_some_and(|generation| {
             !sessions.get(session_id).is_some_and(|handle| {
                 handle.runtime.run_generation() == generation
-                    && handle.info.lifecycle == "alive"
-                    && !handle.active_work_hook
-                    && !handle.runtime.terminal_status_active
-                    && handle.info.attention_source() != Some("user")
+                    && sql_runtime::may_commit_working(handle)
             })
         }) {
             return false;
@@ -4656,25 +4671,7 @@ impl SessionApplication {
         let Some(handle) = sessions.get_mut(session_id) else {
             return true;
         };
-        crate::runtime::observed_status::apply_process_transition_to_handle(
-            &mut handle.info,
-            &mut handle.runtime.attention_owner,
-            &fields,
-        );
-        if let Some(metadata) = committed {
-            handle.info.provenance = metadata.provenance;
-            if let Some(at) = chrono::DateTime::parse_from_rfc3339(&metadata.last_activity)
-                .ok()
-                .map(|parsed| parsed.with_timezone(&chrono::Utc))
-                .filter(|at| *at > handle.runtime.last_interactive_at)
-            {
-                handle.runtime.record_interactive_activity(at);
-            }
-        }
-        if fields.observed_status == "working" {
-            handle.runtime.clear_auto_archive_warning();
-        }
-        handle.pending_work_signal = None;
+        sql_runtime::publish_process_transition(handle, &fields, committed.as_ref());
         true
     }
 
@@ -5086,13 +5083,8 @@ impl SessionApplication {
             return Err(SessionError::EmptyBadRequest);
         }
         let is_codex = self
-            .state
-            .workspace
-            .lock()
-            .unwrap()
-            .as_ref()
-            .and_then(|workspace| workspace.metadata.read_session(id))
-            .is_some_and(|session| session.harness == "codex");
+            .harness_identity(id)
+            .is_some_and(|(harness, _)| harness == "codex");
         if !is_codex {
             return Err(SessionError::EmptyBadRequest);
         }
@@ -5590,25 +5582,15 @@ async fn publish_startup_failure(
     };
     let failure = crate::startup_failure::StartupFailure::new(code, operation);
     let saved = failure.clone();
-    let publish_state = state.clone();
-    let publish_id = id.clone();
-    let published = tokio::task::spawn_blocking(move || {
-        // Exact-generation revocation retains existing authority cleanup ordering.
-        crate::runtime::session_runtime::close_runtime_generation(
-            &publish_state,
-            &publish_id,
+    let published = SessionApplication::new(state.clone())
+        .change_status(
+            &id,
             Some(generation),
-        );
-        transition_status_blocking(
-            publish_state,
-            publish_id,
             TransitionStatus::Terminal(TerminalStatus::Error),
-            Some(generation),
             Some(saved),
         )
-    })
-    .await
-    .unwrap_or(false);
+        .await
+        .unwrap_or(false);
     if !published {
         finish_startup_cancellation(state, id, generation).await;
         return SessionError::Conflict;
@@ -5633,61 +5615,20 @@ fn transition_status_blocking(
 ) -> bool {
     let _prompt_transition = state.prompt_transition_lock.lock().unwrap();
     let is_terminal = status.is_terminal();
-    let (handle_decision, session_resume, entered_running, entered_terminal, already_ending) = {
-        let mut sessions = state.sessions.lock().unwrap();
-        if startup_failure.is_some()
-            && !sessions.get(&id).is_some_and(|handle| {
-                expected_generation == Some(handle.runtime.run_generation())
-                    && !*handle.kill_tx.borrow()
-                    && !matches!(handle.info.lifecycle_phase.as_str(), "ending" | "ended")
-            })
-        {
-            return false;
-        }
-        let decision =
-            transition_handle_session(&mut sessions, &id, status.as_str(), expected_generation);
-        match decision {
-            HandleTransition::Aborted => return false,
-            HandleTransition::Missing => (None, (None, None), false, false, false),
-            HandleTransition::Applied {
-                resume,
-                entered_running,
-                already_ending,
-            } => {
-                if let Some(failure) = &startup_failure {
-                    sessions.get_mut(&id).unwrap().info.startup_failure = Some(failure.clone());
-                }
-                (
-                    Some(true),
-                    resume,
-                    entered_running,
-                    is_terminal,
-                    already_ending,
-                )
-            }
-        }
+    let Some(change) = apply_status_to_handle(
+        &state,
+        &id,
+        status,
+        expected_generation,
+        startup_failure.as_ref(),
+    ) else {
+        return false;
     };
-    if entered_terminal {
-        state.peon.last_output.write().unwrap().remove(&id);
-        state.peon.input_buf.write().unwrap().remove(&id);
-        // Authoritative final size for dead-session replay. Goes through the
-        // same lock-serialized helper live-resize persistence uses
-        // (`SessionApplication::persist_terminal_size`) so a live-resize write
-        // deferred onto a blocking-pool thread can never land after this one
-        // and clobber it with a stale size — see that operation's doc comment.
-        // Must run before `ws_guard` below acquires `state.workspace`, since
-        // this also locks it internally and the lock isn't reentrant.
-        crate::session_application::SessionApplication::new(state.clone())
-            .persist_terminal_size(&id, true);
-    } else if entered_running && state.peon.config.enabled {
-        state
-            .peon
-            .last_output
-            .write()
-            .unwrap()
-            .entry(id.clone())
-            .or_insert_with(tokio::time::Instant::now);
-    }
+    let StatusChange {
+        handle_decision,
+        resume: session_resume,
+        already_ending,
+    } = change;
     let now = iso_now();
     loop {
         let ws_guard = state.workspace.lock().unwrap();
@@ -5743,6 +5684,78 @@ fn transition_status_blocking(
         );
         return true;
     }
+}
+
+/// Shows a status on the live session. `None` if it may not take the status.
+/// The caller holds the transition lock.
+fn apply_status_to_handle(
+    state: &Arc<AppState>,
+    id: &str,
+    status: TransitionStatus,
+    expected_generation: Option<crate::runtime::session_runtime::RuntimeGeneration>,
+    startup_failure: Option<&crate::startup_failure::StartupFailure>,
+) -> Option<StatusChange> {
+    let is_terminal = status.is_terminal();
+    let (handle_decision, resume, entered_running, entered_terminal, already_ending) = {
+        let mut sessions = state.sessions.lock().unwrap();
+        if startup_failure.is_some()
+            && !sessions.get(id).is_some_and(|handle| {
+                expected_generation == Some(handle.runtime.run_generation())
+                    && !*handle.kill_tx.borrow()
+                    && !matches!(handle.info.lifecycle_phase.as_str(), "ending" | "ended")
+            })
+        {
+            return None;
+        }
+        let decision =
+            transition_handle_session(&mut sessions, id, status.as_str(), expected_generation);
+        match decision {
+            HandleTransition::Aborted => return None,
+            HandleTransition::Missing => (None, (None, None), false, false, false),
+            HandleTransition::Applied {
+                resume,
+                entered_running,
+                already_ending,
+            } => {
+                if let Some(failure) = startup_failure {
+                    sessions.get_mut(id).unwrap().info.startup_failure = Some(failure.clone());
+                }
+                (
+                    Some(true),
+                    resume,
+                    entered_running,
+                    is_terminal,
+                    already_ending,
+                )
+            }
+        }
+    };
+    if entered_terminal {
+        state.peon.last_output.write().unwrap().remove(id);
+        state.peon.input_buf.write().unwrap().remove(id);
+        // Authoritative final size for dead-session replay. Goes through the
+        // same lock-serialized helper live-resize persistence uses
+        // (`SessionApplication::persist_terminal_size`) so a live-resize write
+        // deferred onto a blocking-pool thread can never land after this one
+        // and clobber it with a stale size — see that operation's doc comment.
+        // Must run before `ws_guard` below acquires `state.workspace`, since
+        // this also locks it internally and the lock isn't reentrant.
+        crate::session_application::SessionApplication::new(state.clone())
+            .persist_terminal_size(id, true);
+    } else if entered_running && state.peon.config.enabled {
+        state
+            .peon
+            .last_output
+            .write()
+            .unwrap()
+            .entry(id.to_owned())
+            .or_insert_with(tokio::time::Instant::now);
+    }
+    Some(StatusChange {
+        handle_decision,
+        resume,
+        already_ending,
+    })
 }
 
 /// The sessions-lock mutation step of a status transition.
@@ -5879,14 +5892,10 @@ fn persist_lifecycle_transition(
                 resume: request.resume.0,
                 resumed_from: request.resume.1,
                 timestamp: request.timestamp.clone(),
+                startup_failure: request.startup_failure,
             }
             .apply(meta)
             .is_some();
-            if applied {
-                if let Some(failure) = request.startup_failure {
-                    meta.startup_failure = Some(failure);
-                }
-            }
             Ok(applied)
         });
     match stored {
@@ -6869,28 +6878,37 @@ impl Drop for ResumeAdmission {
 pub(crate) fn try_install_claimed_resume_handle(
     state: &Arc<AppState>,
     id: &str,
-    mut replacement: SessionHandle,
+    replacement: SessionHandle,
     metadata_ended: bool,
     expected_generation: Option<crate::runtime::session_runtime::RuntimeGeneration>,
+) -> Result<ResumeAdmission, ()> {
+    if !metadata_ended {
+        return Err(());
+    }
+    install_resume_handle(state, id, replacement, expected_generation, |ws| {
+        let Ok(Some(record)) = ws.metadata.try_read_revisioned_session(id) else {
+            return false;
+        };
+        let organization = &ws.metadata.organization;
+        let state = organization.state(id, &record.metadata.created_at, true, false);
+        !organization.pending(id)
+            && state.is_ok_and(|(state, _)| state != crate::session_archive::SessionState::Archived)
+    })
+}
+
+/// Puts the new run of an ended session in place of its previous handle.
+fn install_resume_handle(
+    state: &Arc<AppState>,
+    id: &str,
+    mut replacement: SessionHandle,
+    expected_generation: Option<crate::runtime::session_runtime::RuntimeGeneration>,
+    allowed: impl FnOnce(&WorkspaceState) -> bool,
 ) -> Result<ResumeAdmission, ()> {
     let _projection =
         state.lock_projection_fence(crate::input_fence_metrics::FenceHolder::SessionApplication);
     let workspace = state.workspace.lock().unwrap();
     let ws = workspace.as_ref().ok_or(())?;
-    let record = ws
-        .metadata
-        .try_read_revisioned_session(id)
-        .map_err(|_| ())?
-        .ok_or(())?;
-    if ws.metadata.organization.pending(id)
-        || ws
-            .metadata
-            .organization
-            .state(id, &record.metadata.created_at, true, false)
-            .map_err(|_| ())?
-            .0
-            == crate::session_archive::SessionState::Archived
-    {
+    if !allowed(ws) {
         return Err(());
     }
     let sessions = state.sessions.lock().unwrap();
@@ -6899,11 +6917,10 @@ pub(crate) fn try_install_claimed_resume_handle(
         .map(|handle| handle.runtime.run_generation());
     let has_tracked_pid = state.session_pids.lock().unwrap().contains_key(id);
     if current_generation != expected_generation
-        || !metadata_ended
         || has_tracked_pid
         || sessions
             .get(id)
-            .is_some_and(|handle| resume_handle_conflicts(handle, metadata_ended, has_tracked_pid))
+            .is_some_and(|handle| resume_handle_conflicts(handle, true, has_tracked_pid))
     {
         return Err(());
     }
@@ -6928,7 +6945,7 @@ pub(crate) fn try_install_claimed_resume_handle(
         || state.session_pids.lock().unwrap().contains_key(id)
         || sessions
             .get(id)
-            .is_some_and(|h| resume_handle_conflicts(h, metadata_ended, false))
+            .is_some_and(|h| resume_handle_conflicts(h, true, false))
     {
         return Err(());
     }
@@ -6984,11 +7001,38 @@ enum ResumePreparation {
     NeedsCodexPreflight(CodexResumePreflight),
 }
 
+/// The record a resume plans from. `saved` carries it for a SQL workspace.
+fn resume_record(
+    ws: &WorkspaceState,
+    id: &str,
+    saved: Option<&SavedSession>,
+) -> Result<metadata::SessionMetadata, SessionError> {
+    match saved {
+        Some(saved) if saved.belongs_to(ws) => Ok(saved.record.metadata.clone()),
+        None if ws.metadata.sql_store().is_none() => {
+            ws.metadata.read_session(id).ok_or(SessionError::NotFound)
+        }
+        _ => Err(SessionError::Conflict),
+    }
+}
+
+/// Reads the store before any guard. `None` for a workspace with JSON files.
+async fn saved_for_resume(
+    state: &Arc<AppState>,
+    id: &str,
+) -> Result<Option<SavedSession>, SessionError> {
+    match SessionApplication::new(state.clone()).sql_writes() {
+        Some(writes) => SavedSession::read(&writes, id).await.map(Some),
+        None => Ok(None),
+    }
+}
+
 fn check_resume_lifecycle_state(
     state: &Arc<AppState>,
     ws: &WorkspaceState,
     id: &str,
     meta: &metadata::SessionMetadata,
+    saved: Option<&SavedSession>,
 ) -> Result<Option<crate::runtime::session_runtime::RuntimeGeneration>, SessionError> {
     if ws.metadata.organization.transfer_blocked(id) {
         return Err(SessionError::ConflictWithMessage(
@@ -7000,13 +7044,17 @@ fn check_resume_lifecycle_state(
             crate::resume_diagnostics::REASON_SESSION_ACTION_PENDING,
         ));
     }
-    let is_archived = ws
-        .metadata
-        .organization
-        .state(id, &meta.created_at, meta.lifecycle_phase == "ended", false)
-        .map_err(|_| SessionError::Conflict)?
-        .0
-        == crate::session_archive::SessionState::Archived;
+    let is_archived = match saved {
+        Some(saved) => saved.archived,
+        None => {
+            ws.metadata
+                .organization
+                .state(id, &meta.created_at, meta.lifecycle_phase == "ended", false)
+                .map_err(|_| SessionError::Conflict)?
+                .0
+                == crate::session_archive::SessionState::Archived
+        }
+    };
     let sessions = state.sessions.lock().unwrap();
     let has_tracked_pid = state.session_pids.lock().unwrap().contains_key(id);
     let expected_generation = sessions
@@ -7036,13 +7084,17 @@ fn prepare_resume_launch(
     meta: metadata::SessionMetadata,
     requested_strategy: Option<harness::ResumeStrategy>,
     codex_saved_session_exists: Option<bool>,
+    saved: Option<&SavedSession>,
 ) -> Result<PreparedResumeLaunch, SessionError> {
-    let managed_worktree = ws
-        .metadata
-        .organization
-        .read(&meta.id, &meta.created_at)
-        .map_err(|_| SessionError::Conflict)?
-        .and_then(|record| record.managed_worktree);
+    let managed_worktree = match saved {
+        Some(saved) => saved.worktree.clone(),
+        None => ws
+            .metadata
+            .organization
+            .read(&meta.id, &meta.created_at)
+            .map_err(|_| SessionError::Conflict)?
+            .and_then(|record| record.managed_worktree),
+    };
     let (managed_worktree_root, managed_worktree_hook_degraded) = if let Some(wt) = managed_worktree
     {
         if wt.cleanup_status == crate::session_archive::ManagedWorktreeCleanupStatus::Removed {
@@ -7151,11 +7203,12 @@ fn plan_resume_preparation(
     registry: &crate::harness::registry::ResolvedHarnessRegistry,
     id: &str,
     requested_strategy: Option<harness::ResumeStrategy>,
+    saved: Option<&SavedSession>,
 ) -> Result<ResumePreparation, SessionError> {
     let ws_guard = state.workspace.lock().unwrap();
     let ws = ws_guard.as_ref().ok_or(SessionError::Conflict)?;
-    let meta = ws.metadata.read_session(id).ok_or(SessionError::NotFound)?;
-    let expected_generation = check_resume_lifecycle_state(state, ws, id, &meta)?;
+    let meta = resume_record(ws, id, saved)?;
+    let expected_generation = check_resume_lifecycle_state(state, ws, id, &meta, saved)?;
     let codex_native_id = meta
         .resume
         .as_ref()
@@ -7187,6 +7240,7 @@ fn plan_resume_preparation(
             meta,
             requested_strategy,
             None,
+            saved,
         )?),
     })
 }
@@ -7206,9 +7260,11 @@ async fn complete_codex_resume_preflight(
     .map_err(|_| SessionError::Internal("application operation failed"))?;
     #[cfg(test)]
     wait_after_resume_native_probe(id).await;
+    let saved = saved_for_resume(state, id).await?;
+    let saved = saved.as_ref();
     let ws_guard = state.workspace.lock().unwrap();
     let ws = ws_guard.as_ref().ok_or(SessionError::Conflict)?;
-    let meta = ws.metadata.read_session(id).ok_or(SessionError::NotFound)?;
+    let meta = resume_record(ws, id, saved)?;
     if ws.metadata.root_path() != preflight.root_path
         || meta.harness != "codex"
         || meta
@@ -7221,7 +7277,7 @@ async fn complete_codex_resume_preflight(
             crate::resume_diagnostics::REASON_SESSION_CHANGED,
         ));
     }
-    let rechecked_generation = check_resume_lifecycle_state(state, ws, id, &meta)?;
+    let rechecked_generation = check_resume_lifecycle_state(state, ws, id, &meta, saved)?;
     if rechecked_generation != preflight.expected_generation {
         return Err(SessionError::ConflictWithMessage(
             crate::resume_diagnostics::REASON_SESSION_CHANGED,
@@ -7233,6 +7289,7 @@ async fn complete_codex_resume_preflight(
         meta,
         requested_strategy,
         Some(has_saved_session),
+        saved,
     )
 }
 
@@ -7259,6 +7316,10 @@ async fn verify_opencode_exact_resume(
     // record, directory or native binding after it completes.
     let workspace = state.workspace.lock().unwrap();
     let ws = workspace.as_ref().ok_or(SessionError::Conflict)?;
+    if ws.metadata.sql_store().is_some() {
+        // The admission repeats these checks on the record it replaces.
+        return Ok(());
+    }
     let current = ws
         .metadata
         .read_session(id)
@@ -7459,39 +7520,14 @@ fn persist_resumed_session_metadata(
     ws.metadata.clear_terminal_size(id);
     ws.metadata
         .mutate_session(id, WriteScope::ATTENTION, |stored_meta| {
-            stored_meta.status = "creating".to_string();
-            stored_meta.lifecycle_phase = "creating".to_string();
-            stored_meta.lifecycle = "creating".to_string();
-            stored_meta.attention = None;
-            stored_meta.pending_terminal_status = None;
-            stored_meta.ending_observed_status_snapshot = None;
-            stored_meta.final_observed_status_snapshot = None;
-            stored_meta.observed_status = None;
-            // Agent attention from the previous Antigravity run and any
-            // manual live status override from the previous run cannot
-            // own the empty status of the replacement runtime.
-            if (stored_meta.harness == "antigravity" && stored_meta.attention_source() == "agent")
-                || stored_meta.attention_source() == "user"
-            {
-                stored_meta.needs_user_input = None;
-                stored_meta.detected_question = None;
-                stored_meta.suggested_options = None;
-                stored_meta.provenance.attention_source = Some("unknown".into());
-                stored_meta.provenance.attention_origin = Some("process".into());
-                stored_meta.provenance.attention_confidence = None;
+            metadata::lifecycle_mutations::LifecycleMutation::Resume {
+                exact: prepared.strategy == harness::ResumeStrategy::Exact,
+                resume: info.resume.clone(),
+                resume_options: info.resume_options.clone(),
+                resumed_from: prepared.meta.resumed_from.clone(),
+                timestamp: now.to_string(),
             }
-            stored_meta.connectivity = connectivity_for_status("creating").to_string();
-            stored_meta.terminal_outcome = None;
-            stored_meta.startup_failure = None;
-            stored_meta.last_activity = now.to_string();
-            stored_meta.resume = info.resume.clone();
-            stored_meta.resume_options = info.resume_options.clone();
-            if prepared.strategy != harness::ResumeStrategy::Exact {
-                stored_meta.harness_session_id_source = None;
-                stored_meta.harness_session_id_confidence = None;
-                stored_meta.harness_session_id_captured_at = None;
-            }
-            stored_meta.resumed_from = prepared.meta.resumed_from.clone();
+            .apply(stored_meta);
             Ok(())
         })
         .map(|_| ())
@@ -7601,25 +7637,32 @@ async fn resume_session_workflow(
         .read()
         .expect("harness catalog lock poisoned")
         .clone();
-    let (expected_generation, prepared) =
-        match plan_resume_preparation(&state, &registry, &id, requested_strategy.clone())? {
-            ResumePreparation::Ready {
-                expected_generation,
-                prepared,
-            } => (expected_generation, *prepared),
-            ResumePreparation::NeedsCodexPreflight(preflight) => {
-                let expected_generation = preflight.expected_generation;
-                let prepared = complete_codex_resume_preflight(
-                    &state,
-                    &registry,
-                    &id,
-                    requested_strategy,
-                    preflight,
-                )
-                .await?;
-                (expected_generation, prepared)
-            }
-        };
+    let saved = saved_for_resume(&state, &id).await?;
+    let plan = plan_resume_preparation(
+        &state,
+        &registry,
+        &id,
+        requested_strategy.clone(),
+        saved.as_ref(),
+    )?;
+    let (expected_generation, prepared) = match plan {
+        ResumePreparation::Ready {
+            expected_generation,
+            prepared,
+        } => (expected_generation, *prepared),
+        ResumePreparation::NeedsCodexPreflight(preflight) => {
+            let expected_generation = preflight.expected_generation;
+            let prepared = complete_codex_resume_preflight(
+                &state,
+                &registry,
+                &id,
+                requested_strategy,
+                preflight,
+            )
+            .await?;
+            (expected_generation, prepared)
+        }
+    };
 
     verify_opencode_exact_resume(&state, &id, &prepared).await?;
 
@@ -7659,16 +7702,28 @@ async fn resume_session_workflow(
         resume_in_progress: false,
         capacity: crate::capacity_state::CapacityState::pending(prepared.capacity_check_pending),
     };
-    let mut admission = try_install_claimed_resume_handle(
-        &state,
-        &id,
-        replacement,
-        prepared.meta.lifecycle_phase == "ended",
-        expected_generation,
-    )
-    .map_err(|()| SessionError::Conflict)?;
-
-    persist_resumed_session_metadata(&state, &id, &now, &prepared, &info, &mut admission)?;
+    let admission = if let Some(saved) = saved {
+        sql_lifecycle::admit_resume(
+            &state,
+            &saved,
+            &now,
+            &prepared,
+            replacement,
+            expected_generation,
+        )
+        .await?
+    } else {
+        let mut admission = try_install_claimed_resume_handle(
+            &state,
+            &id,
+            replacement,
+            prepared.meta.lifecycle_phase == "ended",
+            expected_generation,
+        )
+        .map_err(|()| SessionError::Conflict)?;
+        persist_resumed_session_metadata(&state, &id, &now, &prepared, &info, &mut admission)?;
+        admission
+    };
 
     launch_resumed_runtime(ResumedRuntimeLaunch {
         state: state.clone(),
@@ -7868,6 +7923,8 @@ struct StartupManagedRollback {
     base_oid: String,
     org_store: Arc<crate::session_archive::OrganizationStore>,
     created_at: String,
+    /// Set when the workspace keeps its sessions in SQLite.
+    writes: Option<Arc<sql_writes::SessionWrites>>,
 }
 
 struct CreatedRuntimeStartup {
@@ -8552,12 +8609,15 @@ where
     }
 }
 
+const CREATED_RECORD_NOT_SAVED: &str =
+    "Cannot save the new session. Check storage access and retry.";
+
 fn persist_created_session_records(
     ws: &WorkspaceState,
-    inputs: CreatedRecordInputs<'_>,
+    inputs: &CreatedRecordInputs<'_>,
     image_bundle: &mut Option<crate::image_context::ImageBundle>,
-) -> Result<Option<StartupManagedRollback>, &'static str> {
-    let startup_managed_rollback = if let Some(provisioned) = inputs.provisioned_worktree {
+) -> Result<(), &'static str> {
+    if let Some(provisioned) = inputs.provisioned_worktree {
         ws.metadata
             .organization
             .set_managed_worktree(inputs.id, inputs.created_at, provisioned.record.clone())
@@ -8565,18 +8625,28 @@ fn persist_created_session_records(
                 tracing::error!(session_id = %inputs.id, %error, "managed worktree ownership persistence failed");
                 "Cannot save managed worktree state. Check storage access and retry."
             })?;
-        Some(StartupManagedRollback {
-            parent_ws: ws.path.clone(),
-            record: provisioned.record.clone(),
-            base_oid: provisioned.base_oid.clone(),
-            org_store: ws.metadata.organization.clone(),
-            created_at: inputs.created_at.to_string(),
-        })
-    } else {
-        None
-    };
+    }
+    if let Err(error) = ws
+        .metadata
+        .try_write_session(&created_session_record(ws, inputs))
+    {
+        tracing::error!(session_id = %inputs.id, %error, "new session persistence failed");
+        if inputs.provisioned_worktree.is_some() {
+            let _ = ws.metadata.organization.remove(inputs.id);
+        }
+        return Err(CREATED_RECORD_NOT_SAVED);
+    }
+    if let Some(bundle) = image_bundle.as_mut() {
+        bundle.accept();
+    }
+    Ok(())
+}
 
-    let record = metadata::SessionMetadata {
+fn created_session_record(
+    ws: &WorkspaceState,
+    inputs: &CreatedRecordInputs<'_>,
+) -> metadata::SessionMetadata {
+    metadata::SessionMetadata {
         worktree_binding: inputs.initial_worktree_binding.cloned(),
         provenance: Default::default(),
         id: inputs.id.to_string(),
@@ -8650,18 +8720,7 @@ fn persist_created_session_records(
         harness_session_id_captured_at: None,
         resumed_from: inputs.info.resumed_from.clone(),
         continuation_lineage: inputs.info.continuation_lineage.clone(),
-    };
-    if let Err(error) = ws.metadata.try_write_session(&record) {
-        tracing::error!(session_id = %inputs.id, %error, "new session persistence failed");
-        if inputs.provisioned_worktree.is_some() {
-            let _ = ws.metadata.organization.remove(inputs.id);
-        }
-        return Err("Cannot save the new session. Check storage access and retry.");
     }
-    if let Some(bundle) = image_bundle.as_mut() {
-        bundle.accept();
-    }
-    Ok(startup_managed_rollback)
 }
 
 fn retire_failed_created_session(
@@ -8784,7 +8843,10 @@ where
     let mut meta_git_ctx = git_ctx;
     let original;
     let mut transfer_store = None;
-    let persist_result = {
+    let mut startup_managed_rollback = None;
+    let mut pending = None;
+    let mut persist_result = Ok(());
+    {
         let Some(creation_workspace) = acquire_create_workspace_for_admission(
             state,
             workspace_ctx,
@@ -8833,6 +8895,26 @@ where
         original = creation_workspace.as_ref().and_then(|ws| {
             research_bridge::OriginalSession::capture(workspace_ctx, ws, &info, &runtime)
         });
+        let record = CreatedRecordInputs {
+            id,
+            created_at: &info.created_at,
+            info: &info,
+            resolved_launch: &resolved_launch,
+            initial_prompt_label: initial_prompt_label.as_ref(),
+            initial_worktree_binding: initial_worktree_binding.as_ref(),
+            meta_git_ctx: &meta_git_ctx,
+            provisioned_worktree,
+        };
+        let writes = creation_workspace
+            .as_ref()
+            .and_then(|ws| sql_writes::SessionWrites::for_workspace(state, ws));
+        if let (Some(writes), Some(ws)) = (&writes, creation_workspace.as_ref()) {
+            let record = created_session_record(ws, &record);
+            pending = Some(
+                PendingCreation::begin(writes.clone(), ws, record)
+                    .ok_or(SessionError::Internal(CREATED_RECORD_NOT_SAVED))?,
+            );
+        }
         state.sessions.lock().unwrap().insert(
             id.to_string(),
             SessionHandle {
@@ -8852,31 +8934,37 @@ where
         evaluation_close_tests::attach_creation(state, id);
 
         if let Some(ref ws) = *creation_workspace {
-            persist_created_session_records(
-                ws,
-                CreatedRecordInputs {
-                    id,
-                    created_at: &info.created_at,
-                    info: &info,
-                    resolved_launch: &resolved_launch,
-                    initial_prompt_label: initial_prompt_label.as_ref(),
-                    initial_worktree_binding: initial_worktree_binding.as_ref(),
-                    meta_git_ctx: &meta_git_ctx,
-                    provisioned_worktree,
-                },
-                &mut staged_images.bundle,
-            )
-        } else {
-            Ok(None)
+            startup_managed_rollback =
+                provisioned_worktree.map(|provisioned| StartupManagedRollback {
+                    parent_ws: ws.path.clone(),
+                    record: provisioned.record.clone(),
+                    base_oid: provisioned.base_oid.clone(),
+                    org_store: ws.metadata.organization.clone(),
+                    created_at: info.created_at.clone(),
+                    writes,
+                });
+            if pending.is_none() {
+                persist_result =
+                    persist_created_session_records(ws, &record, &mut staged_images.bundle);
+            }
         }
-    };
-    let startup_managed_rollback = match persist_result {
-        Ok(rollback) => rollback,
-        Err(error_message) => {
-            retire_failed_created_session(state, id, run_generation);
-            return Err(SessionError::Internal(error_message));
+    }
+    if let Some(pending) = pending {
+        let worktree = provisioned_worktree.map(|provisioned| provisioned.record.clone());
+        persist_result = pending.save(worktree).await.map_err(|error| {
+            tracing::error!(session_id = %id, %error, "new session persistence failed");
+            CREATED_RECORD_NOT_SAVED
+        });
+        if persist_result.is_ok() {
+            if let Some(bundle) = staged_images.bundle.as_mut() {
+                bundle.accept();
+            }
         }
-    };
+    }
+    if let Err(error_message) = persist_result {
+        retire_failed_created_session(state, id, run_generation);
+        return Err(SessionError::Internal(error_message));
+    }
 
     #[cfg(not(all(windows, target_arch = "x86_64")))]
     drop(staged_images.bundle);
@@ -8940,6 +9028,21 @@ async fn rollback_managed_worktree_after_startup_failure(
         &rollback.base_oid,
     )
     .await;
+    if let Some(writes) = &rollback.writes {
+        let created = &rollback.created_at;
+        let recorded = writes
+            .record_worktree_cleanup(startup_id, created, outcome.status(), outcome.note())
+            .await;
+        if let Err(err) = recorded {
+            tracing::warn!(
+                session_id = %startup_id,
+                %err,
+                "failed to persist managed worktree rollback state after startup failure"
+            );
+        }
+        startup_state.updates.sessions_changed();
+        return;
+    }
     let _projection = startup_state
         .lock_projection_fence(crate::input_fence_metrics::FenceHolder::SessionApplication);
     let still_owned = {

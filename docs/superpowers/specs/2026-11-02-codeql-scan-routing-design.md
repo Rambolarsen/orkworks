@@ -47,7 +47,8 @@ and the [default-to-advanced transition](https://docs.github.com/en/code-securit
   an empty/partial file inventory, ambiguous renames or detection failures run
   all five languages, or visibly fail; never silently skip Rust.
 - The narrow skip allowlist may cover desktop renderer source and Markdown prose
-  in docs/specs/skills, excluding fixtures and any externally embedded input.
+  in docs/specs/skills plus the exact root path `AGENTS.md`. Exclude fixtures
+  and any externally embedded input.
   Regression checks against actual Rust includes must prevent an allowed path
   from silently becoming a Rust input. Do not reuse the product CI filter as a
   complete security dependency inventory; all Rust crates must be covered.

@@ -21,6 +21,7 @@ fn regressed_archive(db: &mut Database, status: &str) {
             resume: None,
             resumed_from: None,
             timestamp: "2026-01-03T00:00:00Z".into(),
+            startup_failure: None,
         }),
     )
     .unwrap();

@@ -656,6 +656,7 @@ mod tests {
             resume: None,
             resumed_from: None,
             timestamp: "2026-11-29T09:10:00Z".into(),
+            startup_failure: None,
         };
         assert_eq!(
             transition.apply(&mut ending_meta),

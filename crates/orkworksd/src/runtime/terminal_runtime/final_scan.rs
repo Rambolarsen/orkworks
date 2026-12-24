@@ -1,4 +1,4 @@
-//! Original-owner final-scan composition; production selects JSON explicitly.
+//! Original-owner final-scan composition for both stores.
 #![cfg_attr(not(test), allow(dead_code))]
 use super::ending_persistence::{EndingCompletion, EndingPersistence};
 use super::*;

@@ -34,9 +34,8 @@ impl EndingPersistence {
             generation,
         }
     }
-    /// Source-only history capture BEFORE final-scan waits. Full SQL scans compose
-    /// provider/evidence through `final_scan`; production stays JSON.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Captures history BEFORE final-scan waits. Full SQL scans compose
+    /// provider/evidence through `final_scan`.
     pub(crate) async fn sql(
         state: Arc<AppState>,
         writes: Arc<SessionWrites>,

@@ -215,6 +215,9 @@ GitHub Actions separates validation, releases, documentation and audits into wor
   packaging and also runs signed nightly prereleases from an immutable `main`
   SHA at 03:23 UTC or by manual dispatch. Its privileged jobs use the protected
   `release` environment; nightly GitHub writes use a separate CI-only token.
+- `.github/workflows/unsigned-alpha.yml` builds a draft of the one unsigned alpha
+  allowed by [ADR 0159](../adr/0159-unsigned-alpha.md). It runs only by manual
+  dispatch from `main`, has no signing secrets and never publishes.
 - `.github/workflows/pr-ci.yml` validates pull requests targeting `main`.
   Its path-routed Rust job also runs the OpenCode session reporter's Node tests
   using the Node version pinned in `.nvmrc`, plus the POSIX harness reporter's
@@ -311,7 +314,8 @@ runs on other branches remain non-publishing.
 The workflow retains the five languages, default query suite, no-build extraction
 and existing analysis categories. Four non-Rust language jobs run on every
 eligible PR/main push. Rust is skipped only for a complete inventory of recognized
-unrelated renderer/prose changes; fixtures, crates, unknown paths and failed diff
+unrelated renderer or prose changes, including the exact root path `AGENTS.md`.
+Fixtures, crates, unknown paths and failed diff
 detection run Rust. PR comparisons use the cumulative diff; main comparisons use
 immutable before/after SHAs. Only superseded PR runs are cancelled. Weekly and
 manual runs always analyze all five languages, without source/query exclusions.

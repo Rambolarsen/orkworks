@@ -2,6 +2,7 @@
 
 use crate::metadata;
 use crate::runtime::terminal_runtime::verify_workflow_report_token;
+use crate::session_application::sql_runtime::IdentityFailure;
 use crate::session_application::{self, SessionApplication};
 use crate::AppState;
 use serde::Deserialize;
@@ -230,13 +231,9 @@ pub(crate) async fn report_harness_session(
     let prompt_registration_authorized = if let Some(expected_harness) = prompt_harness {
         let token = auth_token.as_deref();
         let generation = req.prompt_hook_generation.as_deref();
-        let matching_harness = state
-            .workspace
-            .lock()
-            .unwrap()
-            .as_ref()
-            .and_then(|workspace| workspace.metadata.read_session(&id))
-            .is_some_and(|session| session.harness == expected_harness);
+        let matching_harness = SessionApplication::new(state.clone())
+            .harness_identity(&id)
+            .is_some_and(|(harness, _)| harness == expected_harness);
         let capability_matches = matching_harness
             && token.is_some_and(|token| verify_workflow_report_token(&id, token))
             && generation.is_some_and(|generation| {
@@ -362,27 +359,33 @@ pub(crate) async fn report_harness_session(
     } else {
         false
     };
-    let completion = match SessionApplication::new(state.clone())
-        .report_harness_session_with_completion(
-            &id,
-            report,
-            req.session_start_source.as_deref(),
-            req.session_start_event.as_deref(),
-            private_lookup_authorized || prompt_registration_authorized,
-            auth_token.as_deref(),
-        ) {
-        Ok(result) => result,
+    let submitted = SessionApplication::new(state.clone()).submit_harness_report(
+        &id,
+        report,
+        req.session_start_source.as_deref(),
+        req.session_start_event.as_deref(),
+        private_lookup_authorized || prompt_registration_authorized,
+        auth_token.as_deref(),
+    );
+    // Prompt registration is complete, and the identity is merged or holds its
+    // place among the session's writes; non-Codex routes have no asynchronous
+    // work below this cutoff except that save.
+    drop(_prompt_transition);
+    let submitted = match submitted {
+        Ok(submitted) => submitted,
         Err(session_application::SessionError::Conflict) => {
             return HarnessReportOutcome::Conflict;
         }
         Err(_) => return HarnessReportOutcome::InternalError,
     };
+    let completion = match submitted.finish().await {
+        Ok(completion) => completion,
+        Err(IdentityFailure::Superseded) => return HarnessReportOutcome::Conflict,
+        Err(IdentityFailure::Temporary) => return HarnessReportOutcome::ServiceUnavailable,
+        Err(IdentityFailure::Permanent) => return HarnessReportOutcome::InternalError,
+    };
 
     let result = completion.result;
-
-    // Prompt registration and identity merge are complete; non-Codex routes
-    // have no asynchronous work below this cutoff.
-    drop(_prompt_transition);
 
     // Schedule the independently owned label follow-up before the new file
     // await. An observation stall must not adopt a replacement runtime later.
@@ -553,14 +556,31 @@ fn schedule_codex_label_refresh(
             let Some(candidate) = candidate else {
                 continue;
             };
-            if SessionApplication::new(state.clone()).persist_codex_label_for_runtime(
-                &session_id,
-                &native_session_id,
-                candidate.text,
-                &runtime_identity,
-                refresh_epoch,
-                Some(&completion),
-            ) {
+            let application = SessionApplication::new(state.clone());
+            let saved = match application.sql_writes() {
+                Some(writes) => {
+                    application
+                        .persist_codex_label_sql(
+                            &writes,
+                            &session_id,
+                            &native_session_id,
+                            candidate.text,
+                            runtime_identity.clone(),
+                            refresh_epoch,
+                            completion.clone(),
+                        )
+                        .await
+                }
+                None => application.persist_codex_label_for_runtime(
+                    &session_id,
+                    &native_session_id,
+                    candidate.text,
+                    &runtime_identity,
+                    refresh_epoch,
+                    Some(&completion),
+                ),
+            };
+            if saved {
                 return;
             }
         }

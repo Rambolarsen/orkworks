@@ -117,6 +117,15 @@ fn mutations(seen: Option<SeenSummary>) -> Vec<AttentionMutation> {
             keep_label: true,
         },
         AttentionMutation::IdleTimeout,
+        AttentionMutation::CommittedWorking,
+        AttentionMutation::TerminalStatus {
+            observed: Some("waiting_for_input"),
+            origin: "codex_terminal",
+        },
+        AttentionMutation::TerminalStatus {
+            observed: None,
+            origin: "process",
+        },
         AttentionMutation::Override(OverrideChange::Set(ManualAttention::Blocked)),
         AttentionMutation::Override(OverrideChange::Automatic),
         AttentionMutation::Override(OverrideChange::DismissPeon {
@@ -274,12 +283,15 @@ async fn a_replaced_session_and_a_non_finite_confidence_change_nothing() {
     sql.close().await.unwrap();
 }
 
-/// The descriptive writers, through the owners production uses for JSON.
+/// The descriptive and running-session writers, through the owners production uses for JSON.
 #[tokio::test]
-async fn titles_plans_providers_and_patches_leave_the_same_record_in_both_stores() {
+async fn descriptive_and_runtime_writes_leave_the_same_record_in_both_stores() {
     use crate::metadata::agent_patch::AgentPatchEnvelope;
-    use crate::metadata::session_transactions::{RevisionedSession, WriteScope};
-    use crate::metadata::{internal_mutations::apply_user_title, PlanReference, PlanSource};
+    use crate::metadata::internal_mutations::{apply_user_title, PeonPolicy};
+    use crate::metadata::session_transactions::{
+        RevisionedSession, StagedOutputRecency, WriteScope,
+    };
+    use crate::metadata::{PlanReference, PlanSource};
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let repo = git2::Repository::init(&root).unwrap();
@@ -323,6 +335,27 @@ async fn titles_plans_providers_and_patches_leave_the_same_record_in_both_stores
         InternalMutation::UserTitle { title: None },
         InternalMutation::ProviderContext(provider),
         InternalMutation::PlanPath(plan),
+        InternalMutation::OutputRecency("2026-01-03T00:00:00Z".into()),
+        InternalMutation::HarnessReport {
+            report: crate::metadata::HarnessSessionReport {
+                harness_session_id: "native-one".into(),
+                source: "claude_hook".into(),
+                confidence: 0.98,
+            },
+            timestamp: CREATED.into(),
+            allow_codex_identity_replacement: false,
+        },
+        InternalMutation::Peon {
+            inference: crate::peon::parse_inference(
+                r#"{"observedStatus":"waiting_for_input","needsUserInput":true,
+                "detectedQuestion":"Which port?","workPhase":"debugging","confidence":0.8}"#,
+            )
+            .unwrap(),
+            timestamp: "2026-01-03T00:00:00Z".into(),
+            provider: None,
+            history_summary: Some("Moved the port".into()),
+            policy: PeonPolicy::Infer,
+        },
     ];
     let (mut case, mut saved, mut refused) = (0, 0, 0);
     let mut accepted = std::collections::BTreeSet::new();
@@ -355,6 +388,35 @@ async fn titles_plans_providers_and_patches_leave_the_same_record_in_both_stores
                             meta.plan_path = Some(plan.clone());
                             Ok(())
                         })
+                        .is_ok(),
+                    InternalMutation::OutputRecency(timestamp) => {
+                        let path = files.sessions_dir().join(format!("{id}.json"));
+                        let staged = StagedOutputRecency::prepare(&path, &id, timestamp);
+                        files
+                            .publish_output_recency(&id, &staged.unwrap().unwrap())
+                            .is_ok()
+                    }
+                    InternalMutation::HarnessReport {
+                        report, timestamp, ..
+                    } => files
+                        .merge_harness_session_identity(&id, report, timestamp, false)
+                        .identity
+                        .is_some(),
+                    InternalMutation::Peon {
+                        inference,
+                        timestamp,
+                        history_summary,
+                        policy,
+                        ..
+                    } => files
+                        .merge_peon_inference_with_history_policy_scoped(
+                            &id,
+                            inference,
+                            timestamp,
+                            None,
+                            history_summary.as_deref(),
+                            policy.borrowed(),
+                        )
                         .is_ok(),
                     _ => unreachable!(),
                 };
@@ -415,5 +477,100 @@ async fn titles_plans_providers_and_patches_leave_the_same_record_in_both_stores
     }
     assert_eq!(accepted, (0..simple.len() + patches.len()).collect());
     assert!(saved > refused && refused > 0, "{saved} {refused}");
+    sql.close().await.unwrap();
+}
+
+/// Starting, ending and resuming, through the owners production uses for JSON.
+#[tokio::test]
+async fn lifecycle_rules_leave_the_same_record_in_both_stores() {
+    use crate::metadata::lifecycle_mutations::LifecycleMutation;
+    use crate::metadata::session_transactions::WriteScope;
+    use crate::startup_failure::{StartupFailure, StartupFailureCode, StartupOperation};
+    let dir = tempfile::tempdir().unwrap();
+    let sql = SessionStore::initialize(dir.path().join("sql"), "/workspace".into())
+        .await
+        .unwrap();
+    let files = MetadataStore::new(&dir.path().join("files"));
+    let failure = StartupFailure::new(
+        StartupFailureCode::ProcessSpawnFailed,
+        StartupOperation::Launch,
+    );
+    let transition = |status: &str, startup_failure| LifecycleMutation::Transition {
+        status: status.into(),
+        had_live_handle: true,
+        already_ending: false,
+        live_phase: Some(
+            if status == "running" {
+                "active"
+            } else {
+                "ending"
+            }
+            .into(),
+        ),
+        resume: None,
+        resumed_from: None,
+        timestamp: ALERT_AT.into(),
+        startup_failure,
+    };
+    let resume = |exact: bool| LifecycleMutation::Resume {
+        exact,
+        resume: Some(crate::harness::ResumeMemory {
+            state: crate::harness::ResumeState::Available,
+            preferred_strategy: crate::harness::ResumeStrategy::Exact,
+            harness_session_id: exact.then(|| "native-one".into()),
+            latest_fallback: false,
+            last_seen_at: None,
+        }),
+        resume_options: vec![],
+        resumed_from: Some("earlier".into()),
+        timestamp: ALERT_AT.into(),
+    };
+    let rules = [
+        transition("running", None),
+        transition("ended", None),
+        transition("error", Some(failure)),
+        resume(true),
+        resume(false),
+    ];
+    let mut accepted = [0; 5];
+    for (number, fixture) in fixtures().into_iter().enumerate() {
+        for (rule, intent) in rules.iter().enumerate() {
+            let id = format!("session-{number}-{rule}");
+            let context = format!("rule {rule} on {fixture}");
+            let mut start = fixture.clone();
+            start["id"] = json!(id);
+            files
+                .try_write_session(&serde_json::from_value(start.clone()).unwrap())
+                .unwrap();
+            sql.create(start).await.unwrap();
+            let mut applied = false;
+            let written = files.mutate_session_optional(&id, WriteScope::ATTENTION, |meta| {
+                applied = intent.apply(meta).is_some();
+                Ok(applied)
+            });
+            assert!(written.is_ok(), "{context}");
+            let intent = InternalMutation::Lifecycle(intent.clone());
+            let outcome = sql.mutate_internal(id.clone(), CREATED.into(), None, intent);
+            let saved = outcome.await.unwrap().document.is_some();
+            assert_eq!(saved, applied, "{context}");
+            if !applied {
+                continue;
+            }
+            accepted[rule] += 1;
+            let json = std::fs::read(files.sessions_dir().join(format!("{id}.json"))).unwrap();
+            let mut json: Value = serde_json::from_slice(&json).unwrap();
+            let mut stored = sql.get(id).await.unwrap().unwrap();
+            for record in [&mut json, &mut stored] {
+                record.as_object_mut().unwrap().remove("metadataRevision");
+            }
+            assert_eq!(
+                stored.get("startupFailure").is_some(),
+                rule == 2,
+                "{context}"
+            );
+            assert_eq!(without_clocks(stored), without_clocks(json), "{context}");
+        }
+    }
+    assert!(accepted.iter().all(|count| *count > 0), "{accepted:?}");
     sql.close().await.unwrap();
 }

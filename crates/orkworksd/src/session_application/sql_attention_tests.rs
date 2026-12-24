@@ -13,7 +13,7 @@ use std::time::Duration;
 
 pub(crate) const CREATED: &str = "2026-01-01T00:00:00Z";
 pub(crate) const TOKEN: &str = "sql-attention-token";
-const GENERATION: &str = "sql-attention-generation";
+pub(crate) const GENERATION: &str = "sql-attention-generation";
 
 pub(crate) struct Fixture {
     pub(crate) _dir: tempfile::TempDir,
@@ -65,6 +65,10 @@ impl Fixture {
                 metadata::MetadataStore::with_storage(&root, SessionStorage::ActivatedSql);
             ws.metadata.attach_sql_store(store.clone());
         }
+        let reader = {
+            let workspace = state.workspace.lock().unwrap();
+            workspace.as_ref().unwrap().metadata.session_reader()
+        };
         let resume = native.map(|native| harness::ResumeMemory {
             state: harness::ResumeState::Available,
             preferred_strategy: harness::ResumeStrategy::Exact,
@@ -93,7 +97,8 @@ impl Fixture {
         info.resume = resume;
         info.provenance = meta.provenance.clone();
         info.metadata_source = Some(meta.metadata_source.clone());
-        let (handle, commands) = live_handle(info);
+        let (mut handle, commands) = live_handle(info);
+        handle.runtime.bind_output_recency_store(reader);
         state.sessions.lock().unwrap().insert(id.into(), handle);
         Self {
             _dir: dir,
@@ -257,12 +262,12 @@ impl Fixture {
     }
 }
 
-fn authorise(id: &str, native: &str) {
+pub(crate) fn authorise(id: &str, native: &str) {
     set_workflow_report_token(id, TOKEN.into());
     registry().issue_with_native_id(id, "claude-code", GENERATION, Some(native));
 }
 
-fn withdraw_authority(id: &str) {
+pub(crate) fn withdraw_authority(id: &str) {
     registry().remove(id);
     clear_workflow_report_token(id);
 }
@@ -1115,22 +1120,30 @@ async fn a_conversation_reset_retires_its_identity_and_then_shows_the_queued_pro
     );
     let queued = f.prompt("Notification", "native-two").await;
     assert_eq!(queued, Err(SessionError::Accepted));
+    let mut held = test_worker::hold_next_internal(&f.store, f.id);
     f.application.commit_prompt_identity_reset(f.id);
-    f.settled().await;
+    held.entered().await;
     assert!(!registry().is_active(f.id));
-    assert_eq!(f.record().await.attention, None);
-
     f.live(|handle| {
-        handle.info.resume.as_mut().unwrap().harness_session_id = Some("native-two".into());
+        assert_eq!(native_id(handle), None);
+        assert_eq!(handle.info.attention, None);
     });
-    f.application.commit_prompt_identity_reset(f.id);
+    drop(held);
     f.until("queued prompt", |saved| {
         saved.attention.as_deref() == Some("needs_you")
     })
     .await;
+    let resume = f.record().await.resume.unwrap();
+    assert_eq!(resume.harness_session_id.as_deref(), Some("native-two"));
+    let captured = f.events();
+    let captured = captured
+        .iter()
+        .filter(|event| event["type"] == "session.harness_session_captured");
+    assert_eq!(captured.count(), 1);
     assert!(registry().is_active(f.id));
     assert!(!registry().identity_reset_pending(f.id));
     f.live(|handle| {
+        assert_eq!(native_id(handle), Some("native-two"));
         assert_eq!(handle.info.attention.as_deref(), Some("needs_you"));
         assert_eq!(
             handle.runtime.active_prompt_kind,
