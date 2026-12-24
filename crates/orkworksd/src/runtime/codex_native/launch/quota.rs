@@ -192,9 +192,7 @@ pub(super) async fn fetch_observation(
     let after_sessions = client
         .call(6, "accountSession/list", sessions_params())
         .await?;
-    if client.account_changed
-        || account_scope(&after_account, &after_sessions)? != scope
-    {
+    if client.account_changed || account_scope(&after_account, &after_sessions)? != scope {
         return None;
     }
     let key = AccountKey::derive("codex", &[scope.workspace_id, scope.session_id]);
@@ -243,8 +241,7 @@ pub(crate) async fn read_installed_allowance() -> Option<QuotaObservation> {
     let windows = {
         use crate::runtime::quota::windows_process;
         windows_process::inherit_windows_environment(&mut command);
-        windows_process::exchange(command, Duration::from_secs(18), fetch_observation)
-            .await?
+        windows_process::exchange(command, Duration::from_secs(18), fetch_observation).await?
     };
     if ExecutableIdentity::read(&executable)? != identity {
         return None;

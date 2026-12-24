@@ -313,8 +313,7 @@ mod native_spawn {
         let windows = {
             use crate::runtime::quota::windows_process;
             windows_process::inherit_windows_environment(&mut command);
-            windows_process::exchange(command, Duration::from_secs(18), fetch_observation)
-                .await?
+            windows_process::exchange(command, Duration::from_secs(18), fetch_observation).await?
         };
         if ExecutableIdentity::read(&executable)? != identity {
             return None;
@@ -488,9 +487,7 @@ mod tests {
             let (sr, mut sw) = tokio::io::split(server);
             let peer = async {
                 let mut reader = BufReader::new(sr);
-                let accounts = |id: &str| {
-                    json!([{"accountId": id, "kind": "gitHub", "host": "https://github.com"}])
-                };
+                let accounts = |id: &str| json!([{"accountId": id, "kind": "gitHub", "host": "https://github.com"}]);
                 let request = read_frame(&mut reader).await.unwrap();
                 assert_eq!(request["method"], "account.list");
                 write_frame(&mut sw, &json!({"id": 1, "result": accounts("acct-1")})).await;

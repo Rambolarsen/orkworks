@@ -139,7 +139,8 @@ async fn exchange(switch_account: bool, response: Value) -> Option<QuotaObservat
                 _ => {}
             }
             if let Some(id) = frame.get("id") {
-                let reply = if method == "account/rateLimits/read" && result.get("error").is_some() {
+                let reply = if method == "account/rateLimits/read" && result.get("error").is_some()
+                {
                     json!({"id": id, "error": result["error"]})
                 } else {
                     json!({"id": id, "result": result})

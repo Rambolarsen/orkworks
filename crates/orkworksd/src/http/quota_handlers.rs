@@ -271,7 +271,8 @@ where
     };
     let observed_at = chrono::Utc::now().to_rfc3339();
     let (codex, codex_reading) = resolve_reading(old_codex, codex_observation, &observed_at);
-    let (copilot, copilot_reading) = resolve_reading(old_copilot, copilot_observation, &observed_at);
+    let (copilot, copilot_reading) =
+        resolve_reading(old_copilot, copilot_observation, &observed_at);
     *cache = Some(UsageCache {
         scope,
         codex,
@@ -580,13 +581,9 @@ mod route_tests {
         assert_eq!(partial["copilot"]["stale"], false);
         assert!(partial["copilot"]["observedAt"].is_string());
 
-        let both_failed = refresh_observations(
-            &state,
-            &cache,
-            failed("codex", "a"),
-            failed("copilot", "b"),
-        )
-        .await;
+        let both_failed =
+            refresh_observations(&state, &cache, failed("codex", "a"), failed("copilot", "b"))
+                .await;
         assert_eq!(both_failed["codex"], partial["codex"]);
         assert_eq!(
             both_failed["copilot"]["observedAt"],
