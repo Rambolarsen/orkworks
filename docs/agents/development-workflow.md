@@ -57,15 +57,62 @@ correctness or data-integrity bugs. Then select net-new work from the lowest
 incomplete milestone, breaking ties by user impact, especially current usability
 and data correctness.
 
-Create future work as scoped, deliverable-sized issues with checkbox acceptance
-criteria. Keep issues synchronized with the codebase by closing completed work
-and updating changed scope. The product specifications remain authoritative:
-when an issue is not covered by a specification, request a spec update in an
-issue comment rather than implementing it; for untracked work, create an issue before implementation
-unless the standalone routine path below applies.
+Create future work as scoped, deliverable-sized issues with acceptance criteria.
+Prefer [Gherkin scenarios](#behavioral-acceptance-criteria) for behavior and
+checkboxes for technical or operational requirements. Keep issues synchronized
+with the codebase by closing completed work and updating changed scope. The
+product specifications remain authoritative: when an issue is not covered by a
+specification, request a spec update in an issue comment rather than implementing
+it; for untracked work, create an issue before implementation unless the
+standalone routine path below applies.
 
 If the issue board is inaccessible, do not guess at priorities. Stop and tell
 the user that board access is required before picking or closing work.
+
+## Behavioral acceptance criteria
+
+For new or changed user-visible behavior, lifecycle transitions, and
+behavioral bug fixes, prefer short Gherkin scenarios in the issue or
+applicable specification. Describe the starting state (`Given`), action or
+event (`When`), and observable outcome (`Then`). Use `And` for related
+conditions or outcomes. Give each scenario a distinct name and cover relevant
+success, failure, boundary, and recovery cases. Do not prescribe internal
+implementation unless the contract requires it.
+
+Example from the proposed usage-refresh improvement
+([#3898](https://github.com/Rambolarsen/orkworks/issues/3898)), not a new
+product requirement:
+
+```gherkin
+Feature: Coding tool usage refresh
+  Scenario: Refresh fails after a successful read
+    Given Codex usage was last read as 75% remaining
+    When a refresh cannot read Codex usage
+    Then the previous reading remains visible and marked stale
+    And its original timestamp remains visible
+
+  Scenario: Refresh succeeds after a failed read
+    Given Codex displays a stale usage reading
+    When a refresh reads 50% remaining
+    Then 50% remaining is displayed as a fresh reading
+    And the timestamp reflects the successful read
+```
+
+- Use the scenarios as implementation and verification targets. For a bug,
+  reproduce the failing outcome with a regression test where practical.
+- Use the existing unit, integration, or end-to-end tests at the smallest layer
+  that proves the outcome. In the PR's existing test plan, name or link the
+  checks that cover the scenarios and report their results. Record manual
+  evidence or any checks not run; a scenario alone is not test evidence.
+- Keep technical criteria as checkboxes. Refactors, dependency updates, and
+  docs-only work do not need Gherkin when behavior is unchanged.
+- Reuse clear existing criteria and link scenarios from plans rather than
+  copying them. Do not retrofit old issues, require separate `.feature` files,
+  introduce a BDD runner, or add an approval gate. Clear existing acceptance
+  criteria are enough to start implementation; formatting is not a blocker.
+
+The authoritative product specifications and existing approval, testing,
+review, and merge requirements still apply.
 
 ## Session availability checks
 

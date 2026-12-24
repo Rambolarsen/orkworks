@@ -26,6 +26,9 @@ specs, concepts, and dependencies instead of copying their contents.
 - **Coverage and verification:** Each mandatory requirement has a delivery
   step and meaningful check with an expected result. Link existing criteria or
   test detail where sufficient; resolve uncovered requirements before execution.
+  Where [Gherkin scenarios](../../docs/agents/development-workflow.md#behavioral-acceptance-criteria)
+  apply, check that they cover relevant success, failure, boundary, and recovery outcomes
+  and have meaningful checks. Reuse clear existing criteria without rewriting them.
 
 Plans do not require full implementation or test code, repeated snippets,
 minute-by-minute steps, or file skeletons. A small code example is useful only
