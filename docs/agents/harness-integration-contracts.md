@@ -251,8 +251,9 @@ billing account. A missing or different account ID produces an unavailable
 reading, including replies from custom usage endpoints that omit that field.
 Requests to sign in, switch accounts, start a thread, or consume a reset are
 outside the exchange. Unsupported account types, unverified billing routes,
-account changes, and unavailable quota all produce an unavailable reading. The
-operation uses a private temporary working directory, bounded stdio, and the
+account changes, malformed responses and unknown quota failures produce an
+unavailable reading. The scoped stale exception below applies only to a
+verified internal error. The operation uses a private temporary working directory, bounded stdio, and the
 existing owned Codex process cleanup on Unix. On Windows the quota exchange
 uses overlapped stdio pipes and a private kill-on-close Job assigned before
 resuming the child. The Job is terminated after success, timeout, failure, or
@@ -282,7 +283,26 @@ requires a single native `github.com` account before and after `account.getQuota
 `account.getQuota({})` directly against the native stored sign-in. Unlimited
 entitlements are surfaced with `unlimited: true`; counted snapshots validate
 `remainingPercentage` in `[0.0, 100.0]` and optional RFC 3339 `resetDate`. No
-account identifiers, tokens, or raw RPC responses are retained.
+raw account identifiers, tokens, or raw RPC responses are retained.
+
+**Verified stale readings (Codex and modern Copilot only).** The existing
+read-only account checks also run after a well-formed quota RPC internal
+error (`-32603`). No other error, malformed response, missing account or
+legacy unscoped Copilot read qualifies. The same account must be verified
+before and after the failed read; Codex account-change notifications reject
+the result. The sidecar retains at most one reading per eligible tool, with
+its original observation timestamp and an opaque comparison key derived
+using a process-random secret from the provider-specific account scope and
+the checked executable identity. It does not retain raw account IDs,
+credentials or responses, serialize the key, or log it. The cache is bounded
+to the last workspace adoption/configuration scope and the sidecar process
+lifetime; it is dropped on mismatched scope, unknown account, cancellation,
+or probe conflict. No new persistence, provider destinations or sign-in
+operations are introduced. The Settings panel never reconstructs a stale
+reading from a null result or shows stale data after a failed transport or
+remount; it requires the exact reading already displayed in that panel.
+Antigravity, unscoped Copilot and the existing Claude status-line path do
+not gain stale retention because they cannot establish this account proof.
 
 For Claude Code, which exposes no non-interactive quota CLI, the Claude
 integration installer adds an owned `statusLine` command to

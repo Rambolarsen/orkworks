@@ -471,3 +471,42 @@ test("CodingToolUsage distinguishes pre-check, in-flight refresh, and failed ref
     0,
   );
 });
+
+test("CodingToolUsage accepts only previously displayed verified stale readings", async (t) => {
+  const t1 = "2026-12-15T12:00:00Z";
+  const t2 = "2026-12-15T13:00:00Z";
+  const quota = (bucket, remainingPercent, observedAt, stale = false) => ({
+    observedAt, stale, windows: [{ bucket, remainingPercent, minutes: 300, resetsAt: null }],
+  });
+  const codex = quota("codex", 75, t1);
+  const copilot = quota("Premium interactions", 60, t1);
+  let response;
+  const tools = [harness("codex", "Codex"), harness("copilot", "GitHub Copilot")];
+  const { snapshot, nextFetchDone } = createHarness(t, tools, () => response);
+  async function refresh(next) {
+    response = next;
+    const done = nextFetchDone();
+    findAll(snapshot(), (node) => node.type === "button")[0].props.onClick();
+    await done();
+    return snapshot();
+  }
+  // A new panel must not show a stale reading it did not previously display.
+  let tree = await refresh(Response.json({ codex: { ...codex, stale: true }, copilot: null }));
+  assert.doesNotMatch(text(tree), /75% remaining/);
+  tree = await refresh(Response.json({ codex, copilot }));
+  assert.match(text(tree), /75% remaining/);
+  tree = await refresh(Response.json({
+    codex: { ...codex, stale: true },
+    copilot: quota("Premium interactions", 50, t2),
+  }));
+  assert.match(text(tree), /Stale.*75% remaining/);
+  assert.match(text(tree), /50% remaining/);
+  assert.doesNotMatch(text(tree), /Couldn’t refresh usage/);
+  const rows = findAll(tree, (node) => node.type === "ul" && node.props?.className === "settings-tool-usage-tools")[0].props.children;
+  assert.equal(findAll(rows[0], (node) => node.type === "time")[0].props.dateTime, t1);
+  assert.equal(findAll(rows[1], (node) => node.type === "time")[0].props.dateTime, t2);
+  tree = await refresh(new Response(null, { status: 503 }));
+  assert.doesNotMatch(text(tree), /75% remaining|50% remaining/);
+  tree = await refresh(Response.json({ codex: { ...codex, stale: true }, copilot: null }));
+  assert.doesNotMatch(text(tree), /75% remaining/);
+});

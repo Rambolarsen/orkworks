@@ -1,7 +1,8 @@
 //! Read-only GitHub Copilot CLI account quota reader over headless stdio JSON-RPC.
 //! Quota observations contain only validated buckets, percentages, unlimited flags,
-//! and reset timestamps — never account identifiers, tokens, or raw RPC responses.
-use crate::runtime::quota::{parse_rfc3339_timestamp, QuotaWindow};
+//! and reset timestamps, plus a private comparison key for verified accounts.
+//! No account identifiers, tokens, or raw RPC responses leave the exchange.
+use crate::runtime::quota::{parse_rfc3339_timestamp, AccountKey, QuotaObservation, QuotaWindow};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 
@@ -191,7 +192,10 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Client<R, W> {
                 return None;
             }
             if let Some(error) = reply.get("error") {
-                return Some(RpcReply::Error(error["code"].as_i64()));
+                if reply.get("result").is_some() || !error["message"].is_string() {
+                    return None;
+                }
+                return Some(RpcReply::Error(Some(error["code"].as_i64()?)));
             }
             return reply.get("result").cloned().map(RpcReply::Ok);
         }
@@ -199,25 +203,25 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Client<R, W> {
     }
 }
 
-pub(crate) async fn fetch_windows(
+async fn fetch_observation(
     reader: impl AsyncRead + Unpin,
     writer: impl AsyncWrite + Unpin,
-) -> Option<Vec<QuotaWindow>> {
+) -> Option<QuotaObservation> {
     let mut client = Client {
         reader: BufReader::new(reader),
         writer,
         remaining_frames: MAX_FRAMES,
         remaining_bytes: MAX_RESPONSE_BYTES,
     };
-    let quota_result = match client.call(1, "account.list", json!({})).await? {
+    match client.call(1, "account.list", json!({})).await? {
         RpcReply::Ok(accounts_before) => {
             let account_id = unique_github_account_id(&accounts_before)?;
-            let RpcReply::Ok(quota) = client
+            let quota = client
                 .call(2, "account.getQuota", json!({ "accountId": account_id }))
-                .await?
-            else {
+                .await?;
+            if matches!(&quota, RpcReply::Error(code) if *code != Some(-32603)) {
                 return None;
-            };
+            }
             let RpcReply::Ok(accounts_after) = client.call(3, "account.list", json!({})).await?
             else {
                 return None;
@@ -225,17 +229,34 @@ pub(crate) async fn fetch_windows(
             if unique_github_account_id(&accounts_after).as_deref() != Some(account_id.as_str()) {
                 return None;
             }
-            quota
+            let key = AccountKey::derive("copilot", &[&account_id]);
+            match quota {
+                RpcReply::Ok(result) => Some(QuotaObservation::fresh(
+                    key,
+                    parse_copilot_quota_snapshots(&result)?,
+                )),
+                RpcReply::Error(_) => QuotaObservation::verified_failure(key),
+            }
         }
         RpcReply::Error(Some(METHOD_NOT_FOUND)) => {
             let RpcReply::Ok(quota) = client.call(2, "account.getQuota", json!({})).await? else {
                 return None;
             };
-            quota
+            Some(QuotaObservation::fresh(
+                None,
+                parse_copilot_quota_snapshots(&quota)?,
+            ))
         }
-        RpcReply::Error(_) => return None,
-    };
-    parse_copilot_quota_snapshots(&quota_result)
+        RpcReply::Error(_) => None,
+    }
+}
+
+#[cfg(test)]
+async fn fetch_windows(
+    reader: impl AsyncRead + Unpin,
+    writer: impl AsyncWrite + Unpin,
+) -> Option<Vec<QuotaWindow>> {
+    fetch_observation(reader, writer).await?.windows
 }
 
 #[cfg(any(unix, windows))]
@@ -253,16 +274,16 @@ mod native_spawn {
     pub(super) async fn read_owned(
         mut owner: OwnedProcess,
         timeout: Duration,
-    ) -> Option<Vec<QuotaWindow>> {
+    ) -> Option<QuotaObservation> {
         let (stdin, stdout) = owner.take_stdio()?;
         let input = ChildStdin::from_std(stdin).ok()?;
         let output = ChildStdout::from_std(stdout).ok()?;
-        let result = tokio::time::timeout(timeout, fetch_windows(output, input)).await;
+        let result = tokio::time::timeout(timeout, fetch_observation(output, input)).await;
         owner.shutdown().await;
         result.ok().flatten()
     }
 
-    pub(super) async fn read_installed() -> Option<Vec<QuotaWindow>> {
+    pub(super) async fn read_installed() -> Option<QuotaObservation> {
         let detected = crate::harness::detect::probe_installed_tool("copilot")?.executable;
         let executable = std::path::absolute(&detected).ok()?;
         let identity = ExecutableIdentity::read(&executable)?;
@@ -292,22 +313,23 @@ mod native_spawn {
         let windows = {
             use crate::runtime::quota::windows_process;
             windows_process::inherit_windows_environment(&mut command);
-            windows_process::exchange(command, Duration::from_secs(18), fetch_windows).await?
+            windows_process::exchange(command, Duration::from_secs(18), fetch_observation)
+                .await?
         };
         if ExecutableIdentity::read(&executable)? != identity {
             return None;
         }
-        Some(windows)
+        Some(windows.bind_executable(&executable, &identity.key()))
     }
 }
 
 #[cfg(any(unix, windows))]
-pub(crate) async fn read_copilot_allowance() -> Option<Vec<QuotaWindow>> {
+pub(crate) async fn read_copilot_allowance() -> Option<QuotaObservation> {
     native_spawn::read_installed().await
 }
 
 #[cfg(not(any(unix, windows)))]
-pub(crate) async fn read_copilot_allowance() -> Option<Vec<QuotaWindow>> {
+pub(crate) async fn read_copilot_allowance() -> Option<QuotaObservation> {
     None
 }
 
@@ -458,6 +480,43 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn quota_internal_error_requires_the_same_verified_github_account() {
+        for after_id in ["acct-1", "acct-2"] {
+            let (client, server) = tokio::io::duplex(8192);
+            let (cr, cw) = tokio::io::split(client);
+            let (sr, mut sw) = tokio::io::split(server);
+            let peer = async {
+                let mut reader = BufReader::new(sr);
+                let accounts = |id: &str| {
+                    json!([{"accountId": id, "kind": "gitHub", "host": "https://github.com"}])
+                };
+                let request = read_frame(&mut reader).await.unwrap();
+                assert_eq!(request["method"], "account.list");
+                write_frame(&mut sw, &json!({"id": 1, "result": accounts("acct-1")})).await;
+                let request = read_frame(&mut reader).await.unwrap();
+                assert_eq!(request["params"], json!({"accountId": "acct-1"}));
+                write_frame(
+                    &mut sw,
+                    &json!({"id": 2, "error": {"code": -32603, "message": "synthetic quota error"}}),
+                )
+                .await;
+                let request = read_frame(&mut reader).await.unwrap();
+                assert_eq!(request["method"], "account.list");
+                write_frame(&mut sw, &json!({"id": 3, "result": accounts(after_id)})).await;
+            };
+            let (result, ()) = tokio::join!(fetch_observation(cr, cw), peer);
+            if after_id == "acct-1" {
+                let observation = result.unwrap();
+                assert!(observation.windows.is_none());
+                assert!(observation.account.is_some());
+                assert!(observation.account == AccountKey::derive("copilot", &["acct-1"]));
+            } else {
+                assert!(result.is_none());
+            }
+        }
+    }
+
     #[test]
     fn rejects_empty_ambiguous_and_unverified_account_lists() {
         let account =
@@ -538,8 +597,10 @@ mod tests {
             )
             .await;
         };
-        let (windows, ()) = tokio::join!(fetch_windows(cr, cw), peer);
-        assert_eq!(windows.unwrap().len(), 3);
+        let (observation, ()) = tokio::join!(fetch_observation(cr, cw), peer);
+        let observation = observation.unwrap();
+        assert!(observation.account.is_none());
+        assert_eq!(observation.windows.unwrap().len(), 3);
     }
 
     #[tokio::test]
@@ -583,10 +644,9 @@ mod tests {
             .stdout(Stdio::piped());
         let owner = OwnedProcess::spawn(command).unwrap();
         let pid = owner.child_pid().unwrap();
-        assert_eq!(
-            native_spawn::read_owned(owner, Duration::from_millis(30)).await,
-            None
-        );
+        assert!(native_spawn::read_owned(owner, Duration::from_millis(30))
+            .await
+            .is_none());
         let gone = tokio::time::timeout(Duration::from_secs(2), async {
             loop {
                 let rc = unsafe { libc::kill(-pid, 0) };

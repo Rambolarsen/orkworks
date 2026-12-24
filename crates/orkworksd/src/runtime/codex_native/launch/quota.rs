@@ -1,5 +1,6 @@
-//! Read-only Codex account exchange. The quota observation contains no account data.
+//! Read-only Codex account exchange. No raw account data leaves the exchange.
 pub(super) use crate::runtime::quota::QuotaWindow;
+use crate::runtime::quota::{AccountKey, QuotaObservation};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 
@@ -87,6 +88,11 @@ pub(super) fn quota_windows(result: &Value) -> Vec<QuotaWindow> {
         .collect()
 }
 
+enum RpcReply {
+    Result(Value),
+    InternalError,
+}
+
 struct Client<R, W> {
     reader: BufReader<R>,
     writer: W,
@@ -104,6 +110,18 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Client<R, W> {
     }
 
     async fn call(&mut self, id: u64, method: &str, params: Option<Value>) -> Option<Value> {
+        match self.call_reply(id, method, params).await? {
+            RpcReply::Result(value) => Some(value),
+            RpcReply::InternalError => None,
+        }
+    }
+
+    async fn call_reply(
+        &mut self,
+        id: u64,
+        method: &str,
+        params: Option<Value>,
+    ) -> Option<RpcReply> {
         let mut frame = json!({"id": id, "method": method});
         if let Some(params) = params {
             frame["params"] = params;
@@ -126,19 +144,27 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Client<R, W> {
                 self.account_changed |= reply["method"] == "account/updated";
                 continue;
             }
-            if reply["id"] != id || reply.get("method").is_some() || reply.get("error").is_some() {
+            if reply["id"] != id || reply.get("method").is_some() {
                 return None;
             }
-            return reply.get("result").cloned();
+            if let Some(error) = reply.get("error") {
+                // Only a well-formed, explicit internal error qualifies.
+                // Other errors can indicate invalid credentials or account scope.
+                return (reply.get("result").is_none()
+                    && error["code"].as_i64() == Some(-32603)
+                    && error["message"].is_string())
+                .then_some(RpcReply::InternalError);
+            }
+            return reply.get("result").cloned().map(RpcReply::Result);
         }
         None
     }
 }
 
-pub(super) async fn fetch_windows(
+pub(super) async fn fetch_observation(
     reader: impl AsyncRead + Unpin,
     writer: impl AsyncWrite + Unpin,
-) -> Option<Vec<QuotaWindow>> {
+) -> Option<QuotaObservation> {
     let mut client = Client {
         reader: BufReader::new(reader),
         writer,
@@ -159,23 +185,33 @@ pub(super) async fn fetch_windows(
         .await?;
     let scope = account_scope(&account, &sessions)?;
     client.account_changed = false;
-    let result = client.call(4, "account/rateLimits/read", None).await?;
+    let result = client
+        .call_reply(4, "account/rateLimits/read", None)
+        .await?;
     let after_account = client.call(5, "account/read", account_params()).await?;
     let after_sessions = client
         .call(6, "accountSession/list", sessions_params())
         .await?;
     if client.account_changed
         || account_scope(&after_account, &after_sessions)? != scope
-        || result["accountId"].as_str() != Some(scope.workspace_id)
     {
         return None;
     }
-    let windows = quota_windows(&result);
-    (!windows.is_empty()).then_some(windows)
+    let key = AccountKey::derive("codex", &[scope.workspace_id, scope.session_id]);
+    match result {
+        RpcReply::InternalError => QuotaObservation::verified_failure(key),
+        RpcReply::Result(result) => {
+            if result["accountId"].as_str() != Some(scope.workspace_id) {
+                return None;
+            }
+            let windows = quota_windows(&result);
+            (!windows.is_empty()).then(|| QuotaObservation::fresh(key, windows))
+        }
+    }
 }
 
 #[cfg(any(unix, windows))]
-pub(crate) async fn read_installed_allowance() -> Option<Vec<QuotaWindow>> {
+pub(crate) async fn read_installed_allowance() -> Option<QuotaObservation> {
     use super::ExecutableIdentity;
     use std::process::{Command, Stdio};
     use std::time::Duration;
@@ -207,16 +243,17 @@ pub(crate) async fn read_installed_allowance() -> Option<Vec<QuotaWindow>> {
     let windows = {
         use crate::runtime::quota::windows_process;
         windows_process::inherit_windows_environment(&mut command);
-        windows_process::exchange(command, Duration::from_secs(18), fetch_windows).await?
+        windows_process::exchange(command, Duration::from_secs(18), fetch_observation)
+            .await?
     };
     if ExecutableIdentity::read(&executable)? != identity {
         return None;
     }
-    Some(windows)
+    Some(windows.bind_executable(&executable, &identity.key()))
 }
 
 #[cfg(not(any(unix, windows)))]
-pub(crate) async fn read_installed_allowance() -> Option<Vec<QuotaWindow>> {
+pub(crate) async fn read_installed_allowance() -> Option<QuotaObservation> {
     None
 }
 
@@ -224,13 +261,13 @@ pub(crate) async fn read_installed_allowance() -> Option<Vec<QuotaWindow>> {
 pub(super) async fn read_owned_allowance(
     mut owner: super::OwnedProcess,
     timeout: std::time::Duration,
-) -> Option<Vec<QuotaWindow>> {
+) -> Option<QuotaObservation> {
     use tokio::process::{ChildStdin, ChildStdout};
 
     let child = owner.child.as_mut()?;
     let input = ChildStdin::from_std(child.stdin.take()?).ok()?;
     let output = ChildStdout::from_std(child.stdout.take()?).ok()?;
-    let result = tokio::time::timeout(timeout, fetch_windows(output, input)).await;
+    let result = tokio::time::timeout(timeout, fetch_observation(output, input)).await;
     owner.shutdown().await;
     result.ok().flatten()
 }

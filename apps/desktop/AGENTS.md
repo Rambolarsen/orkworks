@@ -61,11 +61,14 @@ ORKWORKS_REPLAY_ARTIFACT_DIR="$(mktemp -d)" pnpm --dir apps/desktop exec node --
 
 The hidden Electron window opens Settings > Coding tools and activates Refresh
 with Space. The test checks a synthetic Codex five-hour window at 75% remaining,
-its reset and last-checked times, and an unavailable GitHub Copilot row. A
-second refresh checks that the previous Codex allowance disappears.
+its reset and last-checked times, and an unavailable GitHub Copilot row.
+Following refreshes check independent fresh and stale readings, unchanged
+timestamps, both verified quota failures, recovery, an unreachable backend,
+and no resurrection after uncertainty, remount or an aborted old-workspace
+response. Sidecar/provider tests establish account and configuration proof.
 
-Look in the printed directory for `settings-usage.png`, `settings-usage.json`
-and `subprocess.log`. An assertion failure also attempts a `failure` PNG/JSON
+Look in the printed directory for `settings-usage.png`, `settings-usage.json`, `settings-usage-stale.png`,
+`settings-usage-stale.json` and `subprocess.log`. An assertion failure also attempts a `failure` PNG/JSON
 pair. Startup failures or timeouts may leave only the log. Without the variable
 the same assertions run without saving snapshots.
 

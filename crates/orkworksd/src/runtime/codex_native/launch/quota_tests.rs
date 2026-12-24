@@ -1,4 +1,5 @@
-use super::quota::{account_scope, fetch_windows, quota_windows, QuotaWindow};
+use super::quota::{account_scope, fetch_observation, quota_windows, QuotaWindow};
+use crate::runtime::quota::{AccountKey, QuotaObservation};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -82,7 +83,7 @@ fn quota_windows_prefers_verified_multi_bucket_shape_and_keeps_missing_reset() {
     );
 }
 
-async fn exchange(switch_account: bool, response: Value) -> Option<Vec<QuotaWindow>> {
+async fn exchange(switch_account: bool, response: Value) -> Option<QuotaObservation> {
     let (client, server) = tokio::io::duplex(4096);
     let (client_read, client_write) = tokio::io::split(client);
     let (server_read, mut server_write) = tokio::io::split(server);
@@ -138,22 +139,27 @@ async fn exchange(switch_account: bool, response: Value) -> Option<Vec<QuotaWind
                 _ => {}
             }
             if let Some(id) = frame.get("id") {
-                let reply = format!("{}\n", json!({"id": id, "result": result}));
+                let reply = if method == "account/rateLimits/read" && result.get("error").is_some() {
+                    json!({"id": id, "error": result["error"]})
+                } else {
+                    json!({"id": id, "result": result})
+                };
+                let reply = format!("{reply}\n");
                 server_write.write_all(reply.as_bytes()).await.unwrap();
             }
         }
     };
-    let (result, ()) = tokio::join!(fetch_windows(client_read, client_write), peer);
+    let (result, ()) = tokio::join!(fetch_observation(client_read, client_write), peer);
     result
 }
 
 #[tokio::test]
 async fn read_only_exchange_returns_windows_for_the_same_scope() {
     assert_eq!(
-        exchange(false, limits()).await.unwrap(),
+        exchange(false, limits()).await.unwrap().windows.unwrap(),
         quota_windows(&limits())
     );
-    assert_eq!(exchange(true, limits()).await, None);
+    assert!(exchange(true, limits()).await.is_none());
 }
 
 #[tokio::test]
@@ -161,10 +167,21 @@ async fn read_only_exchange_requires_the_response_billing_account() {
     let mut response = limits();
     for account_id in [json!("workspace-b"), json!(""), json!(42), Value::Null] {
         response["accountId"] = account_id;
-        assert_eq!(exchange(false, response.clone()).await, None);
+        assert!(exchange(false, response.clone()).await.is_none());
     }
     response.as_object_mut().unwrap().remove("accountId");
-    assert_eq!(exchange(false, response).await, None);
+    assert!(exchange(false, response).await.is_none());
+}
+
+#[tokio::test]
+async fn quota_internal_error_requires_the_same_verified_account() {
+    let error = json!({"error": {"code": -32603, "message": "synthetic quota error"}});
+    let fresh = exchange(false, limits()).await.unwrap();
+    let failed = exchange(false, error.clone()).await.unwrap();
+    assert!(failed.windows.is_none());
+    assert!(failed.account.is_some() && failed.account == fresh.account);
+    assert!(failed.account != AccountKey::derive("codex", &["workspace-a", "login-b"]));
+    assert!(exchange(true, error).await.is_none());
 }
 
 #[tokio::test]
@@ -185,8 +202,8 @@ async fn quota_exchange_rejects_server_callbacks_and_overlong_frames() {
                 "client must not answer a callback"
             );
         };
-        let (result, ()) = tokio::join!(fetch_windows(client_read, client_write), peer);
-        assert_eq!(result, None);
+        let (result, ()) = tokio::join!(fetch_observation(client_read, client_write), peer);
+        assert!(result.is_none());
     }
 }
 
@@ -204,10 +221,9 @@ async fn quota_timeout_disposes_the_owned_child() {
         .stdout(Stdio::piped());
     let owner = OwnedProcess::spawn(command).unwrap();
     let pid = owner.child.as_ref().unwrap().id() as libc::pid_t;
-    assert_eq!(
-        read_owned_allowance(owner, Duration::from_millis(30)).await,
-        None
-    );
+    assert!(read_owned_allowance(owner, Duration::from_millis(30))
+        .await
+        .is_none());
     tokio::time::timeout(Duration::from_secs(2), async {
         while process_group_exists(pid) {
             tokio::time::sleep(Duration::from_millis(10)).await;
