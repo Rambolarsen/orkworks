@@ -682,6 +682,17 @@ impl MetadataStore {
                     return Err(semantic_error(PatchSemanticError::Conflict));
                 }
                 let paths = patch.resolve_paths(meta, Some(&self.branch_documents))?;
+                if patch.touches_worktree_binding()
+                    && (self.organization.transfer_blocked(id)
+                        || paths.binding.as_ref().is_some_and(|binding| {
+                            !self.organization.permits_root(&binding.root, id)
+                        })
+                        || meta.worktree_binding.as_ref().is_some_and(|binding| {
+                            !self.organization.permits_root(&binding.root, id)
+                        }))
+                {
+                    return Err(semantic_error(PatchSemanticError::Conflict));
+                }
                 patch.commit(meta, &paths);
                 resolved = Some(paths);
                 Ok(())
@@ -790,6 +801,11 @@ mod tests {
                 .revision,
             after.revision
         );
+        let root = &after.metadata.worktree_binding.as_ref().unwrap().root;
+        let org = &store.organization;
+        org.reserve_transfer("previous", &original.id, root)
+            .unwrap();
+        org.finish_transfer(&original.id).unwrap();
         let clear =
             parse(json!({"metadataRevision":"0","patch":{"agentMetadata":{"worktreePath":null}}}))
                 .unwrap()

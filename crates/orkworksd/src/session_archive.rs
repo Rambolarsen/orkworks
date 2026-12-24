@@ -237,6 +237,7 @@ impl DeferredActionToken {
 
 pub(crate) struct OrganizationStore {
     records: JsonRecordDir,
+    claim_dir: PathBuf,
     pub(crate) instance_id: String,
     pending: Mutex<HashSet<String>>,
     cache: Mutex<OrganizationCache>,
@@ -561,6 +562,14 @@ impl OrganizationStore {
     pub(crate) fn with_storage(root: &Path, storage: SessionStorage) -> Self {
         Self {
             records: JsonRecordDir::organization(root, storage),
+            // Workspace metadata lives under workspaces/<workspace hash>.
+            // A linked checkout opened separately must see the same claim.
+            claim_dir: match root.file_name().and_then(|s| s.to_str()) {
+                Some(name) if name.len() == 16 && name.bytes().all(|b| b.is_ascii_hexdigit()) => {
+                    root.parent().unwrap_or(root).to_path_buf()
+                }
+                _ => root.to_path_buf(),
+            },
             instance_id: uuid::Uuid::new_v4().to_string(),
             pending: Mutex::new(HashSet::new()),
             cache: Mutex::new(OrganizationCache::default()),
@@ -1005,7 +1014,14 @@ impl OrganizationStore {
         let target = self.path(id)?;
         let result = publish_record(self.records.path()?, &target, &bytes, sync_directory);
         self.cache.lock().unwrap().invalidate(id);
-        result
+        result?;
+        if let Some(wt) = &record.managed_worktree {
+            if wt.cleanup_status == ManagedWorktreeCleanupStatus::Removed {
+                let root = crate::session_location::normalize_windows_path(&wt.root);
+                self.release_root(&root, id)?;
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn remove(&self, id: &str) -> io::Result<()> {
@@ -1018,10 +1034,134 @@ impl OrganizationStore {
         self.cache.lock().unwrap().invalidate(id);
         result
     }
+    fn transfer_marker(&self, id: &str) -> io::Result<PathBuf> {
+        Ok(self.path(id)?.with_extension("handover"))
+    }
+
+    pub(crate) fn transfer_blocked(&self, id: &str) -> bool {
+        if !is_valid_session_id(id) || self.records.path().is_err() {
+            return false;
+        }
+        self.transfer_marker(id)
+            .and_then(|path| path.try_exists())
+            .unwrap_or(true)
+    }
+
+    // Cleanup can be off-lock under another session's reservation. A bound
+    // session must never take a directory managed by that other record.
+    pub(crate) fn another_manager(&self, root: &Path, id: &str) -> io::Result<bool> {
+        let entries = match fs::read_dir(self.records.path()?) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        for entry in entries {
+            let entry = entry?;
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+                return Ok(true);
+            };
+            let Some(other) = name.strip_suffix(".json") else {
+                continue;
+            };
+            if other == id {
+                continue;
+            }
+            if !entry.file_type()?.is_file() || !is_valid_session_id(other) {
+                return Ok(true);
+            }
+            let Some(record) = read_record_file(&path, other)?.managed_worktree else {
+                continue;
+            };
+            if record.cleanup_status.protects_from_deletion() {
+                let other_root = Path::new(&record.root);
+                if other_root == root || other_root.canonicalize().ok().as_deref() == Some(root) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    fn root_claim(&self, root: &str) -> io::Result<PathBuf> {
+        let digest = Sha256::digest(root.as_bytes());
+        Ok(self.claim_dir.join(format!("root-{digest:x}.owner")))
+    }
+
+    // The workspace lock serializes cleanup and admission. Never release
+    // another owner's claim, or the predecessor's permanent session fence.
+    pub(crate) fn release_root(&self, root: &str, id: &str) -> io::Result<()> {
+        let path = self.root_claim(root)?;
+        match fs::read(&path) {
+            Ok(owner) if owner == id.as_bytes() => {
+                fs::remove_file(path)?;
+                sync_directory(&self.claim_dir)
+            }
+            Ok(_) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(crate) fn permits_directory(&self, cwd: &str, id: &str) -> bool {
+        let path = Path::new(cwd);
+        let canonical = crate::session_location::canonical_git_path(path);
+        canonical
+            .as_deref()
+            .unwrap_or(path)
+            .ancestors()
+            .all(|dir| dir.to_str().is_some_and(|root| self.permits_root(root, id)))
+    }
+
+    pub(crate) fn permits_root(&self, root: &str, id: &str) -> bool {
+        let Ok(path) = self.root_claim(root) else {
+            return false;
+        };
+        match fs::read(path) {
+            Ok(owner) => !id.is_empty() && owner == id.as_bytes(),
+            Err(error) => error.kind() == io::ErrorKind::NotFound,
+        }
+    }
+
+    // All callers hold the workspace lock. Exclusive creation is the durable
+    // boundary even when two independent processes attempt the same transfer.
+    pub(crate) fn reserve_transfer(&self, from: &str, to: &str, root: &str) -> io::Result<()> {
+        let dir = self.records.path()?;
+        fs::create_dir_all(dir)?;
+        if let Some(parent) = dir.parent() {
+            sync_directory(parent)?;
+        }
+        let claim = |path: PathBuf| -> io::Result<()> {
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)?;
+            file.write_all(to.as_bytes())?;
+            file.sync_all()?;
+            sync_directory(dir)
+        };
+        claim(self.transfer_marker(from)?)?;
+        claim(self.transfer_marker(to)?)?;
+        claim(self.root_claim(root)?)?;
+        sync_directory(&self.claim_dir)
+    }
+
+    pub(crate) fn finish_transfer(&self, id: &str) -> io::Result<()> {
+        let marker = self.transfer_marker(id)?;
+        if fs::read(&marker)? != id.as_bytes() {
+            return Err(io::Error::other("Worktree owner mismatch"));
+        }
+        fs::remove_file(marker)?;
+        sync_directory(self.records.path()?)
+    }
+
     pub(crate) fn pending(&self, id: &str) -> bool {
-        self.pending.lock().unwrap().contains(id)
+        self.transfer_blocked(id) || self.pending.lock().unwrap().contains(id)
     }
     pub(crate) fn reserve(self: &Arc<Self>, id: &str) -> Option<Reservation> {
+        if self.transfer_blocked(id) {
+            return None;
+        }
         self.pending
             .lock()
             .unwrap()
@@ -2196,4 +2336,58 @@ mod tests {
         assert!(invalid.session_state_error.is_some());
         assert_eq!(invalid.session_state, None);
     }
+}
+
+#[test]
+fn interrupted_transfer_keeps_both_sessions_fenced_across_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = OrganizationStore::new(dir.path());
+    store.reserve_transfer("codex", "claude", "root").unwrap();
+    let reopened = Arc::new(OrganizationStore::new(dir.path()));
+    assert!(reopened.reserve("codex").is_none());
+    assert!(reopened.pending("claude"));
+    assert!(!reopened.permits_root("root", "someone-else"));
+    assert!(reopened.reserve_transfer("codex", "other", "root").is_err());
+    assert!(reopened.finish_transfer("codex").is_err());
+    reopened.finish_transfer("claude").unwrap();
+    assert!(!reopened.pending("claude"));
+    assert!(reopened.permits_root("root", "claude"));
+    assert!(reopened.pending("codex"));
+    reopened.release_root("root", "other").unwrap();
+    assert!(!reopened.permits_root("root", "other"));
+    reopened.release_root("root", "claude").unwrap();
+    assert!(reopened.permits_root("root", "other"));
+    assert!(reopened.pending("codex"));
+}
+
+#[test]
+fn transfer_rejects_another_manager_even_during_cleanup() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(OrganizationStore::new(&dir.path().join("0123456789abcdef")));
+    let root = dir.path().join("linked");
+    fs::create_dir(&root).unwrap();
+    let path = root.to_str().unwrap();
+    let record = ManagedWorktreeRecord {
+        root: path.into(),
+        common_dir: "common".into(),
+        branch: "test".into(),
+        base_ref: "main".into(),
+        cleanup_status: ManagedWorktreeCleanupStatus::Active,
+        cleanup_note: None,
+        hook_note: None,
+        managed_hook_files: vec![],
+    };
+    store.set_managed_worktree("owner", "now", record).unwrap();
+    let _cleanup = store.reserve("owner").unwrap();
+    assert!(store.another_manager(&root, "bound").unwrap());
+    assert!(!store.another_manager(&root, "owner").unwrap());
+    let canonical = crate::session_location::canonical_git_path(&root).unwrap();
+    let key = canonical.to_str().unwrap();
+    store.reserve_transfer("owner", "next", key).unwrap();
+    let child = root.join("nested");
+    fs::create_dir(&child).unwrap();
+    let sibling = OrganizationStore::new(&dir.path().join("fedcba9876543210"));
+    assert!(!sibling.permits_directory(child.to_str().unwrap(), "peer"));
+    assert!(!store.permits_directory(child.to_str().unwrap(), "peer"));
+    assert!(store.permits_directory(child.to_str().unwrap(), "next"));
 }

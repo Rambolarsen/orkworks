@@ -605,6 +605,25 @@ The new session starts only when you select **Start with Claude Code**,
 new worktree**. The original session stays open. This option is unavailable
 for plain shells and sessions with a managed or bound worktree.
 
+### Transfer a linked worktree from Codex to Claude Code
+
+For a live capped Codex session with a recorded worktree and branch, open
+**Details** and select **Transfer worktree to Claude Code**. Check the path,
+branch and handover note. **Stop Codex** closes the session and waits for
+OrkWorks to confirm exit. Cancelling after this step leaves Codex stopped.
+
+Check for background jobs such as builds or file watchers. Stop any that could
+write to this directory. Only then tick the confirmation and choose **Transfer
+and start Claude Code**. Claude uses the same linked checkout, including staged,
+unstaged and untracked files. No commit, stash, checkout or cleanup is required.
+
+Once reserved, the old Codex session cannot resume or remove the worktree.
+Claude inherits cleanup duties only for an OrkWorks-managed checkout. If the
+launch fails or OrkWorks restarts during transfer, inspect the session list and
+the directory before recovery. OrkWorks keeps the files and blocks automatic
+retries and cleanup. Keep a copy of your edits and note. Do not remove
+ownership records to force a retry.
+
 Agents that receive session instructions can report successful tests or commits
 with a fresh summary. These reports refresh automatic checkpoints while preserving
 explicit notes. The draft highlights issue and PR numbers from the note. Test
