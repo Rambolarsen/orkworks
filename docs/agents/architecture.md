@@ -2040,7 +2040,12 @@ measured responsiveness qualification follows from this composition alone.
 
 ## Captured SQL close-first organization
 
-The source-only SQL organization owner composes the existing action reservation,
+In a SQL workspace, `sql_actions.rs` answers the session action, forget and
+remove-worktree routes with the rules and messages of `session_actions.rs`. It checks
+the action token against a captured view of the saved organization, then uses the
+owner below. JSON workspaces are unchanged.
+
+The SQL organization owner composes the existing action reservation,
 physical `runtime_closed` predicate and bounded worker execution grant. An exact
 transactional organization read and immutable typed view preserve original
 workspace/reader/creation/runtime/control authority before any stop signal. Active
@@ -2056,10 +2061,10 @@ its existing transaction checks canonical finalization and organization revision
 The prepared organization receipt retains lane, lease, action reservation and
 budget through definitive completion and original-owner view invalidation.
 Pre-grant cancellation prevents the organization write; admitted cancellation
-retains completion and stale publication is committed-detached. No JSON mirror,
-external cleanup or production selector is introduced. The HTTP action route,
-projection and action-token protocol remain JSON; external SQL Delete cleanup,
-recovery scheduling and SQL projection/token integration remain separately gated. See the
+retains completion and stale publication is committed-detached. No JSON mirror or
+production selector is introduced. Archive and Delete first try the clean-only removal
+of a managed worktree and save what became of it. Close stops the session and waits
+until its ending is saved. Automatic archive and cleanup still work on JSON only. See the
 [organization boundary evidence](../validation/session-store-adapter.md#captured-sql-close-first-organization).
 
 
@@ -2090,9 +2095,11 @@ and cancellation boundary as Archive/Restore. The receipt grants no cleanup
 authority and removes no session files/evidence; the row/job remains for recovery
 reads. `SessionWrites::finish_deletion` runs the captured stages and completes a
 job only with every progress bit recorded and no pending recommendation journal.
-`resume_pending_deletions` does the same for jobs left by an earlier process; no
-startup caller exists yet. See the
-[completion evidence](../validation/session-store-adapter.md#captured-sql-delete-completion). No production selector or HTTP Delete behavior changes. See the
+`resume_pending_deletions` does the same for jobs left by an earlier process, when
+the workspace opens. The delete action runs `settle_deletion`, which finishes its own
+job and resumes the others if one holds it up. If files remain, the response says that
+the session is deleted, that cleanup is retried, and which worktree was kept. See the
+[completion evidence](../validation/session-store-adapter.md#captured-sql-delete-completion) and the
 [admission validation](../validation/session-store-adapter.md#captured-sql-delete-admission).
 
 

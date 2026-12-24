@@ -1,14 +1,15 @@
-//! Captured source-only close-first organization. HTTP/production stays JSON.
-#![cfg_attr(not(test), allow(dead_code))]
+//! Captured close-first organization of one saved session. The caller checks the
+//! action token against the capture; every step refuses if anything moved since.
 use super::*;
 use crate::managed_worktree::CleanupOutcome;
 use crate::runtime::session_runtime::{RuntimeCommand, RuntimeIdentity};
 use crate::session_application::session_actions::{self, PreservedWorktreeNotice, SessionAction};
 use crate::session_archive::{
-    ManagedWorktreeCleanupStatus, OrganizationStore, Reservation, SessionState,
+    ManagedWorktreeCleanupStatus, ManagedWorktreeRecord, OrganizationProjection, OrganizationStore,
+    Reservation, SessionState,
 };
 use crate::session_store::{
-    EffectiveOrganizationLookup, ManualDeleteRequest, ManualDeleteWorktreeOutcome,
+    EffectiveOrganizationView, ManualDeleteRequest, ManualDeleteWorktreeOutcome,
     OrganizationChange, OrganizationCompletion, OrganizationMutation, OrganizationMutationIntent,
     OrganizationRecord,
 };
@@ -72,7 +73,8 @@ pub(crate) struct CapturedOrganization {
     id: String,
     memory: Arc<Memory>,
     record: OrganizationRecord,
-    state: SessionState,
+    created: String,
+    view: EffectiveOrganizationView,
 }
 #[derive(Debug)]
 pub(crate) struct OrganizationWrite {
@@ -233,7 +235,8 @@ impl SessionWrites {
             .ok_or(StoreError::Missing)?;
         let created = record.document["createdAt"]
             .as_str()
-            .ok_or(StoreError::Corrupt)?;
+            .ok_or(StoreError::Corrupt)?
+            .to_owned();
         if memory
             .runtime
             .as_ref()
@@ -241,37 +244,165 @@ impl SessionWrites {
         {
             return Err(StoreError::Conflict);
         }
-        if record.state == "unknown" {
+        let view = self.organization(&id, &created, !memory.closed).await?;
+        if view.revision.to_string() != record.organization_revision {
             return Err(StoreError::Conflict);
         }
         self.organization_access(id.clone(), Some(memory.clone()), true, None, |_, _, _| ())
             .await?
             .ok_or(StoreError::Conflict)?;
-        let state = if !memory.closed {
-            SessionState::Active
-        } else if record.state == "archived" {
-            SessionState::Archived
-        } else if record.state == "closed"
-            && record.document["lifecyclePhase"] == "ended"
-            && record.document["lifecycle"] == "dead"
-        {
-            SessionState::Closed
-        } else {
-            SessionState::Active
-        };
         Ok(CapturedOrganization {
             owner: self.clone(),
             id,
             memory,
             record,
-            state,
+            created,
+            view,
         })
     }
 }
 impl CapturedOrganization {
     pub(crate) fn state(&self) -> SessionState {
-        self.state
+        self.view.effective_state
     }
+    /// Ended in the saved record and in memory.
+    pub(crate) fn is_closed(&self) -> Result<bool, StoreError> {
+        Ok(self.memory.closed && self.record.finalized()?)
+    }
+    pub(crate) fn worktree(&self) -> Option<&ManagedWorktreeRecord> {
+        self.view.managed_worktree_custody.as_ref()
+    }
+    /// Another action or a worktree transfer holds the session.
+    pub(crate) fn is_busy(&self) -> bool {
+        self.memory.organization.pending(&self.id)
+    }
+    pub(crate) fn permits(&self, action: SessionAction) -> bool {
+        match (action, self.state()) {
+            (SessionAction::Favorite, _) => !self.view.favorited,
+            (SessionAction::Unfavorite, _) => self.view.favorited,
+            (
+                SessionAction::Close | SessionAction::Archive | SessionAction::Delete,
+                SessionState::Active,
+            ) => self.memory.runtime.is_some() && self.record.state != "unknown",
+            (SessionAction::Archive, SessionState::Closed)
+            | (SessionAction::Restore, SessionState::Archived)
+            | (SessionAction::Delete, SessionState::Closed | SessionState::Archived) => true,
+            _ => false,
+        }
+    }
+    /// What the list shows for this capture, with its action token.
+    pub(crate) fn projection(&self) -> OrganizationProjection {
+        self.project(&self.view)
+    }
+    fn project(&self, view: &EffectiveOrganizationView) -> OrganizationProjection {
+        let key = self.memory.key.clone().into();
+        let organization = &self.memory.organization;
+        let (mut projection, token) =
+            organization.project_saved(&self.id, &self.created, key, Some(view));
+        if let Some(token) = token {
+            projection.session_action_token = Some(token.settle());
+        }
+        projection
+    }
+    /// Marks the session busy if the capture still holds.
+    async fn reserve(&self) -> Result<Reservation, StoreError> {
+        let id = self.id.clone();
+        self.owner
+            .organization_access(
+                self.id.clone(),
+                Some(self.memory.clone()),
+                true,
+                None,
+                move |ws, _, _| ws.metadata.organization.reserve(&id),
+            )
+            .await?
+            .flatten()
+            .ok_or(StoreError::Conflict)
+    }
+    async fn save(&self, intent: OrganizationMutationIntent) -> Result<(), StoreError> {
+        let mutation = self.mutation(intent)?;
+        let saved = self.owner.store.apply_organization_mutation(mutation);
+        saved.await.map(|_| ())
+    }
+    /// What the list shows after this capture's own change.
+    async fn saved_projection(&self) -> Result<OrganizationProjection, StoreError> {
+        let is_active = !self.memory.closed;
+        let view = self.owner.organization(&self.id, &self.created, is_active);
+        Ok(self.project(&view.await?))
+    }
+    fn mutation(
+        &self,
+        intent: OrganizationMutationIntent,
+    ) -> Result<OrganizationMutation, StoreError> {
+        Ok(OrganizationMutation {
+            id: self.id.clone(),
+            created_at: self.created.clone(),
+            expected_revision: self.organization_revision()?,
+            now: crate::workspace_runtime::iso_now(),
+            intent,
+        })
+    }
+    pub(crate) async fn set_favorited(
+        self,
+        favorited: bool,
+    ) -> Result<OrganizationProjection, StoreError> {
+        let reservation = self.reserve().await?;
+        // The write may land after the caller left; the reservation, the lease and
+        // the warning must follow it.
+        let saved = tokio::spawn(async move {
+            let _reservation = reservation;
+            let intent = OrganizationMutationIntent::SetFavorited { favorited };
+            self.save(intent).await?;
+            let (id, memory) = (self.id.clone(), self.memory.clone());
+            let published = self.owner.organization_access(
+                id,
+                Some(memory),
+                false,
+                None,
+                move |_, handle, _| {
+                    if let Some(handle) = handle.filter(|_| favorited) {
+                        handle.runtime.clear_auto_archive_warning();
+                    }
+                },
+            );
+            if published.await?.is_some() {
+                self.owner.state.updates.sessions_changed();
+            }
+            self.saved_projection().await
+        });
+        saved.await.map_err(|_| StoreError::Unavailable)?
+    }
+    /// Clean-only removal of a closed session's worktree. `None` leaves it alone
+    /// because another session uses it.
+    pub(crate) async fn remove_worktree(
+        self,
+    ) -> Result<Option<OrganizationProjection>, StoreError> {
+        let worktree = self.worktree().cloned().ok_or(StoreError::Conflict)?;
+        let reservation = self.reserve().await?;
+        // Git removal cannot be undone, so its outcome is saved without the caller.
+        let removed = tokio::spawn(async move {
+            let _reservation = reservation;
+            let Some(workspace) = self.free_worktree(&worktree).await? else {
+                return Ok(None);
+            };
+            let outcome =
+                crate::managed_worktree::inspect_and_remove_managed_worktree(&workspace, &worktree)
+                    .await;
+            let intent = OrganizationMutationIntent::UpdateManagedWorktreeCleanup {
+                cleanup_status: outcome.status(),
+                cleanup_note: outcome.note(),
+            };
+            self.save(intent).await?;
+            self.owner.state.updates.sessions_changed();
+            self.saved_projection().await.map(Some)
+        });
+        removed.await.map_err(|_| StoreError::Unavailable)?
+    }
+    /// Stops the session and waits until its ending is saved.
+    pub(crate) async fn close_with_timeout(self, wait: Duration) -> Result<(), StoreError> {
+        self.execute(SessionAction::Close, wait).await.map(|_| ())
+    }
+    #[cfg(test)]
     pub(crate) async fn apply(
         self,
         action: SessionAction,
@@ -279,7 +410,7 @@ impl CapturedOrganization {
         self.apply_with_timeout(action, Duration::from_secs(15))
             .await
     }
-    pub(super) async fn apply_with_timeout(
+    pub(crate) async fn apply_with_timeout(
         self,
         action: SessionAction,
         wait: Duration,
@@ -296,19 +427,17 @@ impl CapturedOrganization {
             _ => Err(StoreError::Unavailable),
         }
     }
+    #[cfg(test)]
     pub(crate) async fn begin_delete(self) -> Result<DeletionAdmission, StoreError> {
         self.begin_delete_with_timeout(Duration::from_secs(15))
             .await
     }
-    pub(super) async fn begin_delete_with_timeout(
+    pub(crate) async fn begin_delete_with_timeout(
         self,
         wait: Duration,
     ) -> Result<DeletionAdmission, StoreError> {
         let id = self.id.clone();
-        let created_at = self.record.document["createdAt"]
-            .as_str()
-            .ok_or(StoreError::Corrupt)?
-            .to_owned();
+        let created_at = self.created.clone();
         let result = self.execute(SessionAction::Delete, wait).await?;
         match result.change {
             OrganizationChange::DeletionAdmitted => Ok(DeletionAdmission {
@@ -325,17 +454,7 @@ impl CapturedOrganization {
         action: SessionAction,
         wait: Duration,
     ) -> Result<ActionWrite, StoreError> {
-        if !matches!(
-            (self.state, action),
-            (
-                SessionState::Active | SessionState::Closed,
-                SessionAction::Archive
-            ) | (SessionState::Archived, SessionAction::Restore)
-                | (
-                    SessionState::Active | SessionState::Closed | SessionState::Archived,
-                    SessionAction::Delete
-                )
-        ) {
+        if !self.permits(action) {
             return Err(StoreError::Conflict);
         }
         // Re-read SQL outside guards before any stop signal. The original memory
@@ -352,9 +471,9 @@ impl CapturedOrganization {
         {
             return Err(StoreError::Conflict);
         }
-        let active = self.state == SessionState::Active;
+        let active = self.state() == SessionState::Active;
         // Unreadable custody must refuse before the session is stopped.
-        if action == SessionAction::Delete {
+        if settles_worktree(action) {
             self.worktree_custody().await?;
         }
         let id = self.id.clone();
@@ -412,8 +531,11 @@ impl CapturedOrganization {
         tokio::spawn(async move {
             let mut settled = None;
             let store = self.owner.store.clone();
-            let target = (self.id.clone(), self.record.document["createdAt"].clone());
-            let revision = self.organization_revision();
+            let id = self.id.clone();
+            let custody = self.mutation(OrganizationMutationIntent::UpdateManagedWorktreeCleanup {
+                cleanup_status: ManagedWorktreeCleanupStatus::Removed,
+                cleanup_note: None,
+            });
             let result = self
                 .finish(
                     action,
@@ -430,24 +552,11 @@ impl CapturedOrganization {
             if let (Err(error), true) = (&result, removed) {
                 // The session stays, so its custody must not claim a directory
                 // that is gone. The CAS refuses if anything else moved first.
-                let (id, created) = target;
-                let recorded = match (created.as_str(), revision) {
-                    (Some(created), Ok(expected_revision)) => store
-                        .apply_organization_mutation(OrganizationMutation {
-                            id: id.clone(),
-                            created_at: created.to_owned(),
-                            expected_revision,
-                            now: crate::workspace_runtime::iso_now(),
-                            intent: OrganizationMutationIntent::UpdateManagedWorktreeCleanup {
-                                cleanup_status: ManagedWorktreeCleanupStatus::Removed,
-                                cleanup_note: None,
-                            },
-                        })
-                        .await
-                        .is_ok(),
-                    _ => false,
+                let recorded = match custody {
+                    Ok(custody) => store.apply_organization_mutation(custody).await.is_ok(),
+                    Err(_) => false,
                 };
-                tracing::warn!(session_id=%id,%error,recorded,"delete refused after its managed worktree was removed");
+                tracing::warn!(session_id=%id,?action,%error,recorded,"action refused after the managed worktree was removed");
             }
             let result = result.map(|write| ActionWrite {
                 preserved_worktree: settled.as_ref().and_then(SettledWorktree::notice),
@@ -481,48 +590,45 @@ impl CapturedOrganization {
                 )
                 .await?
                 .ok_or(StoreError::Conflict)?;
-            if closed {
+            // Memory can end before its record does; the ending must be saved too.
+            if closed && (close_deadline.is_none() || self.is_ending_saved().await?) {
                 break;
             }
             let deadline = close_deadline.ok_or(StoreError::Conflict)?;
             tokio::select! { biased; _=sent.closed()=>return Err(StoreError::Expired),
             _=tokio::time::sleep(Duration::from_millis(25).min(deadline.saturating_duration_since(Instant::now())))=>{} }
         }
-        let choice = if action == SessionAction::Archive {
-            "archived"
-        } else {
-            "closed"
-        };
-        let created = self.record.document["createdAt"]
-            .as_str()
-            .ok_or(StoreError::Corrupt)?
-            .to_owned();
-        let prepared = if action == SessionAction::Delete {
+        if action == SessionAction::Close {
+            self.owner.state.updates.sessions_changed();
+            return Ok(ActionWrite {
+                change: OrganizationChange::Revision(self.record.organization_revision),
+                outcome: Outcome::Noop {
+                    permanent_hold: false,
+                },
+                preserved_worktree: None,
+            });
+        }
+        if settles_worktree(action) {
             *settled = self.settle_worktree().await?;
             if settled.is_some() {
                 // The close already finished in time; Git time must not turn a
                 // removed worktree into a refused delete.
                 close_deadline = None;
             }
+        }
+        let prepared = if action == SessionAction::Delete {
             // Finalization legitimately advanced metadata revision. Capture the
             // latest canonical revision outside guards, preserving the original
             // creation/organization view. Any subsequent write conflicts in SQL.
-            let current = self
-                .owner
-                .store
-                .organization_state(self.id.clone())
-                .await?
-                .ok_or(StoreError::Missing)?;
-            if current.document["createdAt"] != self.record.document["createdAt"]
-                || current.organization_revision != self.record.organization_revision
-            {
+            let current = self.current().await?;
+            if current.organization_revision != self.record.organization_revision {
                 return Err(StoreError::Conflict);
             }
             let record: crate::metadata::session_transactions::RevisionedSession =
                 serde_json::from_value(current.document)?;
             self.owner.store.prepare_delete(ManualDeleteRequest {
                 id: self.id.clone(),
-                created_at: created,
+                created_at: self.created.clone(),
                 expected_metadata_revision: record.revision.into(),
                 expected_organization_revision: self.organization_revision()?,
                 // Physical closure is proved again under the execution grant.
@@ -531,15 +637,21 @@ impl CapturedOrganization {
                 worktree_outcome: settled.as_ref().map(SettledWorktree::recorded),
             })?
         } else {
-            self.owner.store.prepare_organization(
-                self.id.clone(),
-                created,
-                self.record.organization_revision.clone(),
-                choice.into(),
-            )?
+            let intent = if action == SessionAction::Archive {
+                OrganizationMutationIntent::Archive {
+                    cleanup: settled
+                        .as_ref()
+                        .map(|settled| (settled.outcome.status(), settled.outcome.note())),
+                }
+            } else {
+                OrganizationMutationIntent::Restore
+            };
+            self.owner
+                .store
+                .prepare_organization(self.mutation(intent)?)?
         };
         // Git removal cannot be undone, so a lost caller no longer cancels.
-        let committed_to_delete = settled.is_some();
+        let committed = settled.is_some();
         let cancellation = prepared.cancellation();
         let deadline = close_deadline.map_or(prepared.deadline(), |d| d.min(prepared.deadline()));
         let lane = prepared.lane()?;
@@ -548,13 +660,13 @@ impl CapturedOrganization {
             let _ = ready.send(());
         }
 
-        let lane = tokio::select! { biased; _=sent.closed(), if !committed_to_delete=>return Err(StoreError::Expired),
+        let lane = tokio::select! { biased; _=sent.closed(), if !committed=>return Err(StoreError::Expired),
         lane=tokio::time::timeout_at(deadline.into(),lane.lock_owned())=>lane.map_err(|_|StoreError::Expired)? };
         let resources =
             RuntimeWriteResources::new(lane, Some(lease)).with_organization(reservation);
         let (ticket, ready) = prepared.enqueue(resources)?;
         let mut finished = Box::pin(ticket.finish());
-        let request = tokio::select! { biased; _=sent.closed(), if !committed_to_delete=>return Err(StoreError::Expired),
+        let request = tokio::select! { biased; _=sent.closed(), if !committed=>return Err(StoreError::Expired),
         _=tokio::time::sleep_until(deadline.into())=>return Err(StoreError::Expired),
         completion=&mut finished=>return self.publish(completion?).await,
         ready=ready=>ready.map_err(|_|StoreError::Unavailable)? };
@@ -587,7 +699,7 @@ impl CapturedOrganization {
         // Race the same atomic state as grant. Once cancellation/expiry loses,
         // drain validation: dropping its pending successful grant would reject
         // work that is already admitted but not yet delivered to this task.
-        let mut observe_cancel = !committed_to_delete;
+        let mut observe_cancel = !committed;
         let mut observe_deadline = true;
         let grant = loop {
             tokio::select! { biased;
@@ -640,21 +752,30 @@ impl CapturedOrganization {
             .parse()
             .map_err(|_| StoreError::Corrupt)
     }
+    /// The session has been stopped, so a store that does not answer is asked again.
+    async fn is_ending_saved(&self) -> Result<bool, StoreError> {
+        match self.current().await {
+            Ok(record) => record.finalized(),
+            Err(StoreError::Conflict) => Err(StoreError::Conflict),
+            Err(error) if error.is_temporary() => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+    /// The saved record of the captured session as it is now.
+    async fn current(&self) -> Result<OrganizationRecord, StoreError> {
+        let record = self.owner.store.organization_state(self.id.clone()).await?;
+        let record = record.ok_or(StoreError::Missing)?;
+        if record.document["createdAt"] != self.created.as_str() {
+            return Err(StoreError::Conflict);
+        }
+        Ok(record)
+    }
     /// The captured choice's managed worktree, unless it is already gone.
-    async fn worktree_custody(
-        &self,
-    ) -> Result<Option<crate::session_archive::ManagedWorktreeRecord>, StoreError> {
-        let created = self.record.document["createdAt"]
-            .as_str()
-            .ok_or(StoreError::Corrupt)?;
-        let EffectiveOrganizationLookup::Known(view) = self
+    async fn worktree_custody(&self) -> Result<Option<ManagedWorktreeRecord>, StoreError> {
+        let view = self
             .owner
-            .store
-            .effective_organization(self.id.clone(), created.to_owned(), false)
-            .await?
-        else {
-            return Err(StoreError::Missing);
-        };
+            .organization(&self.id, &self.created, false)
+            .await?;
         if view.revision != self.organization_revision()? {
             return Err(StoreError::Conflict);
         }
@@ -669,56 +790,59 @@ impl CapturedOrganization {
         let Some(worktree) = self.worktree_custody().await? else {
             return Ok(None);
         };
-        // SQL checks this again at admission, but Git removal cannot be undone.
-        let current = self
-            .owner
-            .store
-            .organization_state(self.id.clone())
-            .await?
-            .ok_or(StoreError::Missing)?;
-        if current.document["createdAt"] != self.record.document["createdAt"]
-            || !current.finalized()?
-        {
-            return Err(StoreError::Conflict);
-        }
-        let owner = self.owner.clone();
-        let id = self.id.clone();
-        let memory = self.memory.clone();
-        let root = worktree.root.clone();
-        let (workspace, in_use) = tokio::task::spawn_blocking(move || {
-            owner.organization_sessions(&id, Some(&memory), false, |ws, sessions, pids| {
-                if !session_actions::runtime_closed(sessions.get(&id), pids.contains_key(&id)) {
-                    return Err(StoreError::Conflict);
-                }
-                let reported_cwds = owner.state.peon.reported_cwd.read().unwrap();
-                Ok((
-                    ws.path.clone(),
-                    crate::managed_worktree::other_live_session_uses_worktree(
-                        &id,
-                        std::path::Path::new(&root),
-                        sessions,
-                        pids,
-                        &reported_cwds,
-                    ),
-                ))
-            })
-        })
-        .await
-        .map_err(|_| StoreError::Unavailable)?
-        .ok_or(StoreError::Conflict)??;
-        let outcome = if in_use {
-            CleanupOutcome::RemovalFailed {
+        let outcome = match self.free_worktree(&worktree).await? {
+            None => CleanupOutcome::RemovalFailed {
                 note: "Another active session is currently using this managed worktree.".into(),
+            },
+            Some(workspace) => {
+                crate::managed_worktree::inspect_and_remove_managed_worktree(&workspace, &worktree)
+                    .await
             }
-        } else {
-            crate::managed_worktree::inspect_and_remove_managed_worktree(&workspace, &worktree)
-                .await
         };
         Ok(Some(SettledWorktree {
             root: worktree.root,
             outcome,
         }))
     }
+    /// The workspace to remove a closed session's worktree from, or `None` while
+    /// the worktree belongs to or is used by another session.
+    async fn free_worktree(
+        &self,
+        worktree: &ManagedWorktreeRecord,
+    ) -> Result<Option<PathBuf>, StoreError> {
+        // SQL checks this again at admission, but Git removal cannot be undone.
+        if !self.current().await?.finalized()? {
+            return Err(StoreError::Conflict);
+        }
+        let owner = self.owner.clone();
+        let id = self.id.clone();
+        let memory = self.memory.clone();
+        let root = worktree.root.clone();
+        tokio::task::spawn_blocking(move || {
+            owner.organization_sessions(&id, Some(&memory), false, |ws, sessions, pids| {
+                if !session_actions::runtime_closed(sessions.get(&id), pids.contains_key(&id)) {
+                    return Err(StoreError::Conflict);
+                }
+                let reported_cwds = owner.state.peon.reported_cwd.read().unwrap();
+                let is_taken = !ws.metadata.organization.permits_directory(&root, &id)
+                    || crate::managed_worktree::other_live_session_uses_worktree(
+                        &id,
+                        std::path::Path::new(&root),
+                        sessions,
+                        pids,
+                        &reported_cwds,
+                    );
+                Ok((!is_taken).then(|| ws.path.clone()))
+            })
+        })
+        .await
+        .map_err(|_| StoreError::Unavailable)?
+        .ok_or(StoreError::Conflict)?
+    }
+}
+
+fn settles_worktree(action: SessionAction) -> bool {
+    matches!(action, SessionAction::Archive | SessionAction::Delete)
 }
 
 #[path = "deletion.rs"]

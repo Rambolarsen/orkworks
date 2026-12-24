@@ -792,7 +792,9 @@ impl OrganizationTicket {
             resources,
         } = receive_delivery(self.ticket).await?;
         let change = match result? {
-            Reply::Revision(revision) => OrganizationChange::Revision(revision),
+            Reply::OrganizationRecordV2(record) => {
+                OrganizationChange::Revision(record.revision.to_string())
+            }
             Reply::Unit => OrganizationChange::DeletionAdmitted,
             _ => return Err(StoreError::Unavailable),
         };
@@ -1373,27 +1375,20 @@ impl SessionStore {
     }
     pub(crate) fn prepare_organization(
         &self,
-        id: String,
-        created: String,
-        revision: String,
-        choice: String,
+        mutation: super::org_parity::OrganizationMutation,
     ) -> Result<PreparedOrganization> {
+        let id = mutation.id.clone();
         if id.is_empty()
             || id.len() > 256
-            || created.is_empty()
-            || created.len() > 256
+            || mutation.created_at.is_empty()
+            || mutation.created_at.len() > 256
             || !id
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
         {
             return Err(StoreError::Invalid("invalid creation identity".into()));
         }
-        let prepared = self.prepare(Command::Organization {
-            id: id.clone(),
-            created,
-            revision,
-            choice,
-        })?;
+        let prepared = self.prepare(Command::ApplyOrganizationMutation(mutation))?;
         Ok(PreparedOrganization { prepared, id })
     }
     pub(crate) async fn organize(
@@ -1739,7 +1734,7 @@ fn execute_command(_shared: &Shared, command: Command, db: &mut Database) -> Res
         }
         let gate = {
             let mut gate = _shared.after_claim.lock().unwrap();
-            if matches!(&command, Command::Internal { id, .. } | Command::Organization { id, .. } | Command::BeginDelete(super::ManualDeleteRequest { id, .. }) if gate.as_ref().is_some_and(|(expected, ..)| expected == id))
+            if matches!(&command, Command::Internal { id, .. } | Command::Organization { id, .. } | Command::BeginDelete(super::ManualDeleteRequest { id, .. }) | Command::ApplyOrganizationMutation(super::org_parity::OrganizationMutation { id, .. }) if gate.as_ref().is_some_and(|(expected, ..)| expected == id))
                 || matches!(&command, Command::EffectiveOrganization { id, .. } if gate.as_ref().is_some_and(|(expected, ..)| *expected == format!("effective {id}")))
             {
                 gate.take()
@@ -1795,6 +1790,9 @@ pub(crate) mod testing {
                     .map(|job| match &job.command {
                         Command::Internal { id, .. } => format!("Internal({id})"),
                         Command::Organization { id, .. } => format!("Organization({id})"),
+                        Command::ApplyOrganizationMutation(mutation) => {
+                            format!("Organization({})", mutation.id)
+                        }
                         Command::BeginDelete(request) => format!("BeginDelete({})", request.id),
                         _ => "Other".into(),
                     })
@@ -1841,7 +1839,7 @@ pub(crate) mod testing {
         if tokio::time::timeout(Duration::from_secs(1), async {
             loop {
                 let queued = store.shared.queue.lock().unwrap().mutations.iter().any(
-                    |job| matches!(&job.command,Command::Organization{id:queued,..} | Command::BeginDelete(crate::session_store::ManualDeleteRequest{id:queued,..}) if queued==id),
+                    |job| matches!(&job.command,Command::ApplyOrganizationMutation(crate::session_store::OrganizationMutation{id:queued,..}) | Command::BeginDelete(crate::session_store::ManualDeleteRequest{id:queued,..}) if queued==id),
                 );
                 if queued {
                     return;

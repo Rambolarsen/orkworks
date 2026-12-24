@@ -1743,12 +1743,13 @@ mod tests {
 
         // Legacy prepare_organization Archive on s-old-closed must preserve favorited=true.
         let prepared = store
-            .prepare_organization(
-                "s-old-closed".into(),
-                CREATED_OLD.into(),
-                "1".into(),
-                "archived".into(),
-            )
+            .prepare_organization(OrganizationMutation {
+                id: "s-old-closed".into(),
+                created_at: CREATED_OLD.into(),
+                expected_revision: 1,
+                now: CREATED_OLD.into(),
+                intent: OrganizationMutationIntent::Archive { cleanup: None },
+            })
             .unwrap();
         let lane = prepared.lane().unwrap().lock_owned().await;
         let (ticket, request) = prepared

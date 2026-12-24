@@ -412,12 +412,12 @@ pub(crate) mod live_write;
 mod organization_tests;
 
 mod file_budget;
-mod organization;
+pub(crate) mod organization;
 
 #[cfg(test)]
 mod delete_admission_tests;
 #[cfg(test)]
-mod delete_worktree_tests;
+pub(crate) mod delete_worktree_tests;
 
 #[cfg(all(test, unix))]
 mod delete_replay_tests;

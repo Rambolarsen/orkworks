@@ -508,12 +508,15 @@ async fn sql_delete_busy_or_full_queue_leaves_visible_session_and_files() {
             let held: Vec<_> = (0..32)
                 .map(|_| {
                     store
-                        .prepare_organization(
-                            ID.into(),
-                            CREATED.into(),
-                            "0".into(),
-                            "archived".into(),
-                        )
+                        .prepare_organization(crate::session_store::OrganizationMutation {
+                            id: ID.into(),
+                            created_at: CREATED.into(),
+                            expected_revision: 0,
+                            now: CREATED.into(),
+                            intent: crate::session_store::OrganizationMutationIntent::Archive {
+                                cleanup: None,
+                            },
+                        })
                         .unwrap()
                 })
                 .collect();

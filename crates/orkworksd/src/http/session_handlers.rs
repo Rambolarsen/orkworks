@@ -999,21 +999,24 @@ pub(crate) async fn session_action(
     Path(id): Path<String>,
     Json(request): Json<crate::session_application::session_actions::SessionActionRequest>,
 ) -> Response {
-    match SessionApplication::new(state)
-        .session_action(&id, request)
-        .await
-    {
-        Ok(crate::session_application::session_actions::SessionActionOutcome::Projection(
-            projection,
-        )) => Json(projection).into_response(),
-        Ok(
-            crate::session_application::session_actions::SessionActionOutcome::PreservedWorktree(
-                notice,
-            ),
-        ) => Json(notice).into_response(),
-        Ok(crate::session_application::session_actions::SessionActionOutcome::Empty) => {
-            axum::http::StatusCode::OK.into_response()
-        }
+    action_response(
+        SessionApplication::new(state)
+            .session_action(&id, request)
+            .await,
+    )
+}
+
+fn action_response(
+    result: Result<
+        crate::session_application::session_actions::SessionActionOutcome,
+        crate::session_application::SessionError,
+    >,
+) -> Response {
+    use crate::session_application::session_actions::SessionActionOutcome;
+    match result {
+        Ok(SessionActionOutcome::Projection(projection)) => Json(projection).into_response(),
+        Ok(SessionActionOutcome::PreservedWorktree(notice)) => Json(notice).into_response(),
+        Ok(SessionActionOutcome::Empty) => axum::http::StatusCode::OK.into_response(),
         Err(error) => application_error_response(error),
     }
 }
@@ -1022,11 +1025,7 @@ pub(crate) async fn forget_session(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> axum::response::Response {
-    SessionApplication::new(state)
-        .forget_session(&id)
-        .await
-        .map(|_| axum::http::StatusCode::OK.into_response())
-        .unwrap_or_else(application_error_response)
+    action_response(SessionApplication::new(state).forget_session(&id).await)
 }
 
 pub(super) fn application_error_response(
@@ -1068,6 +1067,10 @@ pub(super) fn application_error_response(
             } else {
                 "Session deletion could not be confirmed. Check the session and remaining local data before taking further action."
             };
+            (axum::http::StatusCode::INTERNAL_SERVER_ERROR, message).into_response()
+        }
+        crate::session_application::SessionError::DeletionPending(kept) => {
+            let message = crate::session_application::sql_actions::pending_deletion_message(kept.as_ref());
             (axum::http::StatusCode::INTERNAL_SERVER_ERROR, message).into_response()
         }
         crate::session_application::SessionError::Internal(_) => {
