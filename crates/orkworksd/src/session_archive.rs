@@ -1096,6 +1096,11 @@ impl OrganizationStore {
             return Err(io::Error::from(io::ErrorKind::InvalidData));
         }
         let mut leases = vec![WorkspaceLease::acquire(&target)?];
+        let common_dir = |path: &Path| {
+            let repo = git2::Repository::discover(path).ok()?;
+            crate::session_location::canonical_git_path(repo.commondir()).ok()
+        };
+        let common = common_dir(root);
         let local = self.records.path()?;
         let busy = || io::Error::from(io::ErrorKind::WouldBlock);
         for entry in fs::read_dir(&self.claim_dir)? {
@@ -1113,12 +1118,20 @@ impl OrganizationStore {
             if local.parent() == Some(path.as_path()) {
                 continue;
             }
-            if let Some(origin) = read_origin_file(&path).filter(|_| path != target) {
-                let other = crate::session_location::canonical_git_path(&origin.canonical_path)
-                    .unwrap_or(origin.canonical_path);
-                if other.starts_with(root) {
-                    leases.push(WorkspaceLease::acquire(&path)?);
+            if path != target {
+                // A sibling checkout may host a session bound to this root.
+                // Missing origins cannot prove a live workspace is unrelated.
+                if let Some(origin) = read_origin_file(&path) {
+                    let other = &origin.canonical_path;
+                    if workspace_hash(other) == name
+                        && crate::session_location::canonical_git_path(other)
+                            .is_ok_and(|dir| !dir.starts_with(root))
+                        && common_dir(other).is_some_and(|dir| Some(&dir) != common.as_ref())
+                    {
+                        continue;
+                    }
                 }
+                leases.push(WorkspaceLease::acquire(&path)?);
             }
             crate::session_store::require_no_cutover_evidence(&path)?;
             let other = Self::with_storage(&path, SessionStorage::LegacyJson);
@@ -1126,8 +1139,7 @@ impl OrganizationStore {
             if !records.try_exists()? {
                 continue;
             }
-            if !records.symlink_metadata()?.is_dir() || other.another_manager(root, "")?
-            {
+            if !records.symlink_metadata()?.is_dir() || other.another_manager(root, "")? {
                 return Err(busy());
             }
         }
@@ -1192,6 +1204,9 @@ impl OrganizationStore {
             sync_directory(dir)
         };
         let _leases = self.transfer_leases(Path::new(root))?;
+        if !self.permits_root(root, "") {
+            return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+        }
         claim(self.transfer_marker(from)?)?;
         claim(self.transfer_marker(to)?)?;
         claim(self.root_claim(root)?)?;
@@ -2428,6 +2443,11 @@ fn transfer_checks_other_workspace_before_writing_fences() {
     assert!(store.permits_root(path, "peer"));
     drop(held);
 
+    let unknown = dir.path().join("fedcba9876543210");
+    let held = WorkspaceLease::acquire(&unknown).unwrap();
+    assert!(store.reserve_transfer("source", "next", path).is_err());
+    assert!(!store.pending("source"));
+    drop(held);
     let sibling = OrganizationStore::new(&target);
     let record = ManagedWorktreeRecord {
         root: path.into(),
@@ -2445,6 +2465,11 @@ fn transfer_checks_other_workspace_before_writing_fences() {
     sibling.remove("peer").unwrap();
     store.reserve_transfer("source", "next", path).unwrap();
     assert!(!sibling.permits_root(path, "peer"));
+
+    let loser = OrganizationStore::new(&unknown);
+    assert!(loser.reserve_transfer("other", "later", path).is_err());
+    assert!(!loser.pending("other"));
+    assert!(!loser.pending("later"));
 }
 
 #[test]

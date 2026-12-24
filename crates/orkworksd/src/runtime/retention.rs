@@ -2736,9 +2736,15 @@ mod tests {
 
     #[test]
     fn deletion_keeps_claim_for_retained_checkout() {
-        use crate::session_archive::{ManagedWorktreeCleanupStatus as Status, ManagedWorktreeRecord};
+        use crate::session_archive::{
+            ManagedWorktreeCleanupStatus as Status, ManagedWorktreeRecord,
+        };
 
-        for status in [Status::RetainedDirty, Status::RemovalFailed, Status::Removed] {
+        for status in [
+            Status::RetainedDirty,
+            Status::RemovalFailed,
+            Status::Removed,
+        ] {
             let dir = tempfile::tempdir().unwrap();
             let state = test_app_state_with_workspace(dir.path());
             let guard = state.workspace.lock().unwrap();
