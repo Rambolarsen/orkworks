@@ -287,7 +287,7 @@ raw account identifiers, tokens, or raw RPC responses are retained.
 
 **Verified stale readings (Codex and modern Copilot only).** The existing
 read-only account checks also run after a well-formed quota RPC internal
-error (`-32603`). No other error, malformed response, missing account or
+error (`-32603`; Copilot also requires a JSON-RPC 2.0 error envelope). No other error, malformed response, missing account or
 legacy unscoped Copilot read qualifies. The same account must be verified
 before and after the failed read; Codex account-change notifications reject
 the result. The sidecar retains at most one reading per eligible tool, with

@@ -192,10 +192,14 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Client<R, W> {
                 return None;
             }
             if let Some(error) = reply.get("error") {
-                if reply.get("result").is_some() || !error["message"].is_string() {
+                let code = error["code"].as_i64()?;
+                if reply.get("result").is_some()
+                    || !error["message"].is_string()
+                    || (code == -32603 && reply["jsonrpc"] != "2.0")
+                {
                     return None;
                 }
-                return Some(RpcReply::Error(Some(error["code"].as_i64()?)));
+                return Some(RpcReply::Error(Some(code)));
             }
             return reply.get("result").cloned().map(RpcReply::Ok);
         }
@@ -490,17 +494,25 @@ mod tests {
                 let accounts = |id: &str| json!([{"accountId": id, "kind": "gitHub", "host": "https://github.com"}]);
                 let request = read_frame(&mut reader).await.unwrap();
                 assert_eq!(request["method"], "account.list");
-                write_frame(&mut sw, &json!({"id": 1, "result": accounts("acct-1")})).await;
+                write_frame(
+                    &mut sw,
+                    &json!({"jsonrpc": "2.0", "id": 1, "result": accounts("acct-1")}),
+                )
+                .await;
                 let request = read_frame(&mut reader).await.unwrap();
                 assert_eq!(request["params"], json!({"accountId": "acct-1"}));
                 write_frame(
                     &mut sw,
-                    &json!({"id": 2, "error": {"code": -32603, "message": "synthetic quota error"}}),
+                    &json!({"jsonrpc": "2.0", "id": 2, "error": {"code": -32603, "message": "synthetic quota error"}}),
                 )
                 .await;
                 let request = read_frame(&mut reader).await.unwrap();
                 assert_eq!(request["method"], "account.list");
-                write_frame(&mut sw, &json!({"id": 3, "result": accounts(after_id)})).await;
+                write_frame(
+                    &mut sw,
+                    &json!({"jsonrpc": "2.0", "id": 3, "result": accounts(after_id)}),
+                )
+                .await;
             };
             let (result, ()) = tokio::join!(fetch_observation(cr, cw), peer);
             if after_id == "acct-1" {
@@ -511,6 +523,41 @@ mod tests {
             } else {
                 assert!(result.is_none());
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn malformed_or_non_internal_quota_errors_never_qualify_for_stale_reading() {
+        let error = json!({"code": -32603, "message": "synthetic quota error"});
+        for response in [
+            json!({"id": 2, "error": error}),
+            json!({"jsonrpc": "1.0", "id": 2, "error": error}),
+            json!({"jsonrpc": "2.0", "id": 2, "error": error, "result": {}}),
+            json!({"jsonrpc": "2.0", "id": 2, "error": {"code": -32603}}),
+            json!({"jsonrpc": "2.0", "id": 2, "error": {"code": -32602, "message": "invalid params"}}),
+        ] {
+            let (client, server) = tokio::io::duplex(8192);
+            let (cr, cw) = tokio::io::split(client);
+            let (sr, mut sw) = tokio::io::split(server);
+            let peer = async {
+                let mut reader = BufReader::new(sr);
+                let _ = read_frame(&mut reader).await.unwrap();
+                write_frame(
+                    &mut sw,
+                    &json!({"jsonrpc": "2.0", "id": 1, "result": [
+                        {"accountId": "acct-1", "kind": "gitHub", "host": "https://github.com"}
+                    ]}),
+                )
+                .await;
+                let _ = read_frame(&mut reader).await.unwrap();
+                write_frame(&mut sw, &response).await;
+                assert!(
+                    read_frame(&mut reader).await.is_none(),
+                    "invalid error must not trigger a same-account recheck"
+                );
+            };
+            let (observation, ()) = tokio::join!(fetch_observation(cr, cw), peer);
+            assert!(observation.is_none());
         }
     }
 

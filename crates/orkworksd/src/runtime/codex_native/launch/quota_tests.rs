@@ -83,7 +83,11 @@ fn quota_windows_prefers_verified_multi_bucket_shape_and_keeps_missing_reset() {
     );
 }
 
-async fn exchange(switch_account: bool, response: Value) -> Option<QuotaObservation> {
+async fn exchange(
+    switch_account: bool,
+    notify_change: bool,
+    response: Value,
+) -> Option<QuotaObservation> {
     let (client, server) = tokio::io::duplex(4096);
     let (client_read, client_write) = tokio::io::split(client);
     let (server_read, mut server_write) = tokio::io::split(server);
@@ -147,6 +151,12 @@ async fn exchange(switch_account: bool, response: Value) -> Option<QuotaObservat
                 };
                 let reply = format!("{reply}\n");
                 server_write.write_all(reply.as_bytes()).await.unwrap();
+                if notify_change && method == "account/rateLimits/read" {
+                    server_write
+                        .write_all(b"{\"method\":\"account/updated\"}\n")
+                        .await
+                        .unwrap();
+                }
             }
         }
     };
@@ -157,10 +167,10 @@ async fn exchange(switch_account: bool, response: Value) -> Option<QuotaObservat
 #[tokio::test]
 async fn read_only_exchange_returns_windows_for_the_same_scope() {
     assert_eq!(
-        exchange(false, limits()).await.unwrap().windows.unwrap(),
+        exchange(false, false, limits()).await.unwrap().windows.unwrap(),
         quota_windows(&limits())
     );
-    assert!(exchange(true, limits()).await.is_none());
+    assert!(exchange(true, false, limits()).await.is_none());
 }
 
 #[tokio::test]
@@ -168,21 +178,22 @@ async fn read_only_exchange_requires_the_response_billing_account() {
     let mut response = limits();
     for account_id in [json!("workspace-b"), json!(""), json!(42), Value::Null] {
         response["accountId"] = account_id;
-        assert!(exchange(false, response.clone()).await.is_none());
+        assert!(exchange(false, false, response.clone()).await.is_none());
     }
     response.as_object_mut().unwrap().remove("accountId");
-    assert!(exchange(false, response).await.is_none());
+    assert!(exchange(false, false, response).await.is_none());
 }
 
 #[tokio::test]
 async fn quota_internal_error_requires_the_same_verified_account() {
     let error = json!({"error": {"code": -32603, "message": "synthetic quota error"}});
-    let fresh = exchange(false, limits()).await.unwrap();
-    let failed = exchange(false, error.clone()).await.unwrap();
+    let fresh = exchange(false, false, limits()).await.unwrap();
+    let failed = exchange(false, false, error.clone()).await.unwrap();
     assert!(failed.windows.is_none());
     assert!(failed.account.is_some() && failed.account == fresh.account);
     assert!(failed.account != AccountKey::derive("codex", &["workspace-a", "login-b"]));
-    assert!(exchange(true, error).await.is_none());
+    assert!(exchange(true, false, error.clone()).await.is_none());
+    assert!(exchange(false, true, error).await.is_none());
 }
 
 #[tokio::test]
