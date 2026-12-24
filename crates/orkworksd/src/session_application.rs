@@ -7400,6 +7400,7 @@ fn build_resumed_session_info(
         recommendation: None,
         peon_last_inference: None,
         peon_diagnostics: None,
+        prompt_suggestion: None,
         memory_state: MemoryState::Live,
         resume_strategy: prepared.strategy.clone(),
         resume: resumed_memory.clone(),
@@ -8512,6 +8513,7 @@ fn build_created_session_info(
         recommendation: None,
         peon_last_inference: None,
         peon_diagnostics: None,
+        prompt_suggestion: None,
         memory_state: MemoryState::Live,
         resume_strategy: harness::ResumeStrategy::None,
         resume: Some(harness::ResumeMemory {
@@ -10364,6 +10366,7 @@ mod tests {
                 detected_harness: None,
                 detected_model: None,
                 harness_session_id: None,
+                prompt_suggestion: None,
                 workflow_observations: vec![candidate, second_candidate],
             }),
             observation: Some(crate::providers::ProviderObservation {
@@ -10460,6 +10463,7 @@ mod tests {
                 detected_harness: None,
                 detected_model: None,
                 harness_session_id: None,
+                prompt_suggestion: None,
                 workflow_observations: vec![candidate],
             }),
             observation: None,
@@ -15308,6 +15312,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
                 detected_harness: None,
                 detected_model: None,
                 harness_session_id: None,
+                prompt_suggestion: None,
                 workflow_observations: Vec::new(),
             };
             assert!(
@@ -15768,6 +15773,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
                     detected_harness: None,
                     detected_model: None,
                     harness_session_id: None,
+                    prompt_suggestion: None,
                     workflow_observations: Vec::new(),
                 };
                 let result = app.persist_peon_observation_for_test(
@@ -21349,6 +21355,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             detected_harness: None,
             detected_model: None,
             harness_session_id: None,
+            prompt_suggestion: None,
             workflow_observations: Vec::new(),
         };
         let provider_observation = crate::providers::ProviderObservation {
@@ -21467,6 +21474,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             detected_harness: None,
             detected_model: None,
             harness_session_id: None,
+            prompt_suggestion: None,
             workflow_observations: Vec::new(),
         };
 
@@ -21602,6 +21610,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
                 detected_harness: None,
                 detected_model: None,
                 harness_session_id: None,
+                prompt_suggestion: None,
                 workflow_observations: Vec::new(),
             };
             let result = SessionApplication::new(state.clone()).persist_peon_observation_for_test(
@@ -21706,6 +21715,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
                 detected_harness: None,
                 detected_model: None,
                 harness_session_id: None,
+                prompt_suggestion: None,
                 workflow_observations: Vec::new(),
             };
             let result = SessionApplication::new(state.clone()).persist_peon_observation_for_test(
@@ -21801,6 +21811,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
                     detected_harness: None,
                     detected_model: None,
                     harness_session_id: None,
+                    prompt_suggestion: None,
                     workflow_observations: Vec::new(),
                 };
                 let result = SessionApplication::new(state.clone())
@@ -21925,6 +21936,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
                 detected_harness: None,
                 detected_model: None,
                 harness_session_id: None,
+                prompt_suggestion: None,
                 workflow_observations: Vec::new(),
             };
             assert!(
@@ -22028,6 +22040,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
                 detected_harness: None,
                 detected_model: None,
                 harness_session_id: None,
+                prompt_suggestion: None,
                 workflow_observations: Vec::new(),
             };
             assert!(
@@ -22113,6 +22126,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             detected_harness: None,
             detected_model: None,
             harness_session_id: None,
+            prompt_suggestion: None,
             workflow_observations: Vec::new(),
         };
         let result = SessionApplication::new(state.clone()).persist_peon_observation_for_test(
@@ -22230,6 +22244,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             detected_harness: None,
             detected_model: None,
             harness_session_id: None,
+            prompt_suggestion: None,
             workflow_observations: Vec::new(),
         };
 
@@ -22303,6 +22318,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             detected_harness: None,
             detected_model: None,
             harness_session_id: None,
+            prompt_suggestion: None,
             workflow_observations: Vec::new(),
         };
 
@@ -23576,6 +23592,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             detected_harness: None,
             detected_model: None,
             harness_session_id: None,
+            prompt_suggestion: None,
             workflow_observations: Vec::new(),
         };
         application.persist_peon_observation_for_test(&id, Some(&inference), None, None, "later");
@@ -23798,6 +23815,7 @@ if [ "$1" = debug ]; then printf '%s\n' "$0.db"; else touch "$0.started"; fi
             detected_harness: None,
             detected_model: None,
             harness_session_id: Some("retired-native".into()),
+            prompt_suggestion: None,
             workflow_observations: Vec::new(),
         };
         let result = SessionApplication::new(state.clone()).persist_peon_observation_for_test(
