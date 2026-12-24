@@ -6469,6 +6469,7 @@ fn bind_accepted_attention(
     stored: Option<&metadata::SessionMetadata>,
     signal: &AttentionMergeSignal,
 ) {
+    handle.runtime.next_prompt.clear();
     apply_live_attention_fields(
         &mut handle.info,
         &mut handle.runtime.attention_owner,

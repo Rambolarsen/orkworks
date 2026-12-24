@@ -473,7 +473,7 @@ function CenterPanel({ suggestion, backendStatus, sessionId, workspaceIdentity =
         />
       )}
       {suggestion && sessionId && workspaceIdentity && backendStatus === "connected"
-        && readyTerminal && interactive && !attachmentNotice && !contextMenu && (
+        && readyTerminal && !starting && !attachmentNotice && !contextMenu && (
           <NextPrompt
             key={JSON.stringify([workspaceIdentity, sessionId, suggestion.turn, suggestion.revision])}
             workspace={workspaceIdentity}

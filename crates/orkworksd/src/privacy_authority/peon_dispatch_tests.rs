@@ -3054,3 +3054,89 @@ fn check_homebrew_peon(provider: &str, model: &str, offer: &str, version: &str, 
         Ok(None::<()>)
     );
 }
+
+#[test]
+fn next_prompt_survives_focus_and_is_released_on_accepted_attention() {
+    run_proxy_free_child(
+        "privacy_authority::peon_dispatch_tests::next_prompt_attention_child",
+        &[],
+    );
+}
+
+#[test]
+#[ignore = "child only: loopback Peon response with a real admission receipt"]
+fn next_prompt_attention_child() {
+    use crate::session_application::{AttentionSignal, SessionApplication};
+
+    assert_eq!(
+        std::env::var("ORKWORKS_PEON_DISPATCH_TEST").as_deref(),
+        Ok("1")
+    );
+    let server = LoopbackOllama::start(
+        r#"{"confidence":0.9,"promptSuggestion":{"prompt":"Review the test.","reason":"Test passed.","kind":"review","confidence":0.9}}"#.into(),
+        None,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let (mut state, store) = setup_adopted_state(dir.path(), &server.origin, "qwen-peon");
+    Arc::get_mut(&mut state).unwrap().peon.config.enabled = true;
+    let binding = PreparedPeonRoute::capture(&state)
+        .unwrap()
+        .binding()
+        .unwrap();
+    store.approve(None, binding).unwrap();
+    let id = "next-prompt-attention";
+    insert_test_session(&state, id, "active", &["test passed"]);
+    {
+        let workspace = state.workspace.lock().unwrap();
+        let store = &workspace.as_ref().unwrap().metadata;
+        let mut metadata = store.read_session(id).unwrap();
+        metadata.lifecycle = "alive".into();
+        metadata.terminal_outcome = None;
+        metadata.connectivity = "online".into();
+        store.write_session(&metadata);
+    }
+    let rows = vec!["test passed".to_string()];
+    let applied = state.providers.get_applied();
+    let output = run_peon_output_for_caller(&state, &rows, applied, None, None, || true);
+    let candidate = output.run_result.inference.unwrap().prompt_suggestion;
+    let mut info = {
+        let mut sessions = state.sessions.lock().unwrap();
+        let handle = sessions.get_mut(id).unwrap();
+        handle.info.lifecycle = "alive".into();
+        handle.info.attention = Some("idle".into());
+        handle.info.observed_status = Some("done".into());
+        handle.info.provenance.attention_source = Some("agent".into());
+        handle.info.provenance.attention_origin = Some("harness_hook".into());
+        handle.info.provenance.attention_updated_at = Some(crate::workspace_runtime::iso_now());
+        let stamp = crate::next_prompt::begin(handle);
+        let revision = handle.runtime.peon_output_revision;
+        crate::next_prompt::finish(handle, stamp, revision, candidate, output.admission);
+        handle.info.clone()
+    };
+    for frame in ["\x1b[O", "\x1b[I"] {
+        let _ = crate::runtime::terminal_runtime::record_terminal_input(&state, id, frame);
+    }
+    crate::next_prompt::project(&state, std::slice::from_mut(&mut info));
+    assert!(info.prompt_suggestion.is_some());
+    assert_eq!(server.hits(), 1);
+
+    // No subsequent projection or new output should be needed for removal.
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let app = SessionApplication::new(state.clone());
+    let signal = AttentionSignal {
+        status: "waiting_for_input".into(),
+        message: Some("Continue?".into()),
+        plan_path: crate::metadata::PlanPathUpdate::Unchanged,
+        observed_at: None,
+        cwd: None,
+        source: None,
+        event: None,
+        hook_fingerprint: None,
+        report_token: None,
+    };
+    rt.block_on(app.report_attention(id, signal)).unwrap();
+    let sessions = state.sessions.lock().unwrap();
+    let handle = &sessions[id];
+    assert_eq!(handle.info.attention.as_deref(), Some("needs_you"));
+    assert!(handle.runtime.next_prompt.is_empty());
+}

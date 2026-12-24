@@ -109,6 +109,11 @@ impl<T> Default for PromptSlot<T> {
 }
 
 impl<T> PromptSlot<T> {
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.pending.is_none()
+    }
+
     pub(crate) fn clear(&mut self) {
         self.pending = None;
     }

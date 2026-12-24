@@ -5357,7 +5357,11 @@ button.settings-config-item {
 .peon-health strong { color: var(--text-primary); }
 .peon-health p { margin-top: var(--space-1); }
 
-/* Use the terminal chrome without changing xterm's row count on focus. */
+/* Reserve a footer across focus and suggestion changes. Keep all xterm rows visible. */
+.terminal-shell {
+  padding-bottom: 44px;
+  box-sizing: border-box;
+}
 .terminal-shell:focus-within .next-prompt:not([hidden]) {
   display: flex;
 }
@@ -5365,7 +5369,8 @@ button.settings-config-item {
 .next-prompt {
   display: none;
   position: absolute;
-  inset: 8px 12px auto;
+  inset: auto 8px 2px;
+  height: 40px;
   z-index: 3;
   gap: 8px;
   align-items: center;
