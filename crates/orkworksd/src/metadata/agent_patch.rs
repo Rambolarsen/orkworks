@@ -688,7 +688,7 @@ impl MetadataStore {
                             !self.organization.permits_root(&binding.root, id)
                         })
                         || meta.worktree_binding.as_ref().is_some_and(|binding| {
-                            !self.organization.permits_root(&binding.root, "")
+                            !self.organization.permits_root(&binding.root, id)
                         }))
                 {
                     return Err(semantic_error(PatchSemanticError::Conflict));
@@ -801,6 +801,10 @@ mod tests {
                 .revision,
             after.revision
         );
+        let root = &after.metadata.worktree_binding.as_ref().unwrap().root;
+        let org = &store.organization;
+        org.reserve_transfer("previous", &original.id, root).unwrap();
+        org.finish_transfer(&original.id).unwrap();
         let clear =
             parse(json!({"metadataRevision":"0","patch":{"agentMetadata":{"worktreePath":null}}}))
                 .unwrap()

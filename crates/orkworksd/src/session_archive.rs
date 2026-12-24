@@ -1005,7 +1005,14 @@ impl OrganizationStore {
         let target = self.path(id)?;
         let result = publish_record(self.records.path()?, &target, &bytes, sync_directory);
         self.cache.lock().unwrap().invalidate(id);
-        result
+        result?;
+        if let Some(wt) = &record.managed_worktree {
+            if wt.cleanup_status == ManagedWorktreeCleanupStatus::Removed {
+                let root = crate::session_location::normalize_windows_path(&wt.root);
+                self.release_root(&root, id)?;
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn remove(&self, id: &str) -> io::Result<()> {
@@ -1070,6 +1077,21 @@ impl OrganizationStore {
     fn root_claim(&self, root: &str) -> io::Result<PathBuf> {
         let digest = Sha256::digest(root.as_bytes());
         Ok(self.records.path()?.join(format!("root-{digest:x}.owner")))
+    }
+
+    // The workspace lock serializes cleanup and admission. Never release
+    // another owner's claim, or the predecessor's permanent session fence.
+    pub(crate) fn release_root(&self, root: &str, id: &str) -> io::Result<()> {
+        let path = self.root_claim(root)?;
+        match fs::read(&path) {
+            Ok(owner) if owner == id.as_bytes() => {
+                fs::remove_file(path)?;
+                sync_directory(self.records.path()?)
+            }
+            Ok(_) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
     }
 
     pub(crate) fn permits_directory(&self, cwd: &str, id: &str) -> bool {
@@ -2320,6 +2342,11 @@ fn interrupted_transfer_keeps_both_sessions_fenced_across_restart() {
     reopened.finish_transfer("claude").unwrap();
     assert!(!reopened.pending("claude"));
     assert!(reopened.permits_root("root", "claude"));
+    assert!(reopened.pending("codex"));
+    reopened.release_root("root", "other").unwrap();
+    assert!(!reopened.permits_root("root", "other"));
+    reopened.release_root("root", "claude").unwrap();
+    assert!(reopened.permits_root("root", "other"));
     assert!(reopened.pending("codex"));
 }
 

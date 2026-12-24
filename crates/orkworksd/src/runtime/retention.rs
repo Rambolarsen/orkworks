@@ -181,6 +181,14 @@ pub(crate) fn delete_session_evidence(
     #[cfg(not(all(windows, target_arch = "x86_64")))]
     let (events_directory, state_directory) = (true, true);
 
+    // A transferred session launches in its claimed root. Its reported
+    // binding may have been changed or cleared since then.
+    let launch_root = workspace
+        .metadata
+        .try_read_revisioned_session(session_id)
+        .map_err(|error| error.to_string())?
+        .map(|record| record.metadata.cwd);
+
     // Acquire before any destructive effects. A concurrent publisher makes
     // this deletion retryable without losing the session that owns its files.
     let image_cleanup = if uuid::Uuid::parse_str(session_id).is_ok() {
@@ -229,6 +237,13 @@ pub(crate) fn delete_session_evidence(
             .organization
             .remove(session_id)
             .map_err(|error| record_removed(error.to_string()))?;
+        if let Some(root) = launch_root {
+            workspace
+                .metadata
+                .organization
+                .release_root(&root, session_id)
+                .map_err(|error| record_removed(error.to_string()))?;
+        }
     }
     // Recommendation cleanup is last: if deleting the session metadata fails,
     // the session remains retryable and its evidence-backed recommendations

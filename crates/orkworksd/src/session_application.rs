@@ -7987,14 +7987,43 @@ fn option_lease_ptr_eq(a: &Option<Arc<WorkspaceLease>>, b: &Option<Arc<Workspace
     }
 }
 
+// Read SQL outside the workspace lock, then check the store identity under it.
+async fn saved_predecessor(
+    state: &Arc<AppState>,
+    lineage: Option<&metadata::ContinuationLineage>,
+) -> Result<Option<SavedSession>, SessionError> {
+    let Some(source) = lineage else {
+        return Ok(None);
+    };
+    match saved_for_resume(state, &source.predecessor_session_id).await {
+        Err(SessionError::NotFound) => Ok(None),
+        result => result,
+    }
+}
+
 // Ordinary lineage is context, never permission to take a worktree. Check
 // both records because older managed sessions may lack a binding. Keep
 // detached lineage (no local predecessor) compatible with existing clients.
 fn ordinary_predecessor(
     ws: &WorkspaceState,
     lineage: &metadata::ContinuationLineage,
+    saved: Option<&SavedSession>,
 ) -> Result<Option<String>, SessionError> {
     let id = &lineage.predecessor_session_id;
+    if ws.metadata.session_storage() == SessionStorage::ActivatedSql {
+        let Some(saved) = saved else {
+            return Ok(None);
+        };
+        let meta = &saved.record.metadata;
+        if !saved.belongs_to(ws)
+            || meta.id != *id
+            || meta.worktree_binding.is_some()
+            || saved.worktree.is_some()
+        {
+            return Err(SessionError::Conflict);
+        }
+        return Ok(Some(meta.created_at.clone()));
+    }
     if !crate::session_archive::is_valid_session_id(id) {
         // Detached IDs outside the local namespace must never become paths.
         return Ok(None);
@@ -8023,17 +8052,18 @@ fn ordinary_predecessor(
     Ok(Some(meta.created_at))
 }
 
-fn snapshot_create_workspace(
+async fn snapshot_create_workspace(
     state: &Arc<AppState>,
     lineage: Option<&metadata::ContinuationLineage>,
 ) -> Result<CreateWorkspaceContext, SessionError> {
+    let saved = saved_predecessor(state, lineage).await?;
     let workspace = state.workspace.lock().unwrap();
     let ws = workspace.as_ref().ok_or(SessionError::Conflict)?;
     let cwd = ws.path.display().to_string();
     Ok(CreateWorkspaceContext {
         transfer: None,
         predecessor_created_at: match lineage {
-            Some(source) => ordinary_predecessor(ws, source)?,
+            Some(source) => ordinary_predecessor(ws, source, saved.as_ref())?,
             None => None,
         },
         adoption: ws.adopted_identity.as_ref().map(Arc::downgrade),
@@ -8840,6 +8870,7 @@ where
     // rescanning that path and revalidating it before any session side effects.
     let mut meta_git_ctx = git_ctx;
     let original;
+    let saved = saved_predecessor(state, info.continuation_lineage.as_ref()).await?;
     let mut transfer_store = None;
     let mut startup_managed_rollback = None;
     let mut pending = None;
@@ -8882,7 +8913,8 @@ where
                         org.set_managed_worktree(id, &info.created_at, record)
                             .map_err(|_| SessionError::Conflict)?;
                     }
-                } else if ordinary_predecessor(ws, lineage)? != workspace_ctx.predecessor_created_at
+                } else if ordinary_predecessor(ws, lineage, saved.as_ref())?
+                    != workspace_ctx.predecessor_created_at
                 {
                     return Err(SessionError::Conflict);
                 }
@@ -9258,7 +9290,7 @@ async fn admit_with_transfer(
 ) -> Result<AdmittedCreatedSession, crate::session_application::SessionError> {
     let id = uuid::Uuid::new_v4().to_string();
     let workspace_ctx = if let Some(request) = transfer {
-        let mut context = snapshot_create_workspace(&state, None)?;
+        let mut context = snapshot_create_workspace(&state, None).await?;
         let workspace = state.workspace.lock().unwrap();
         let ws = workspace.as_ref().ok_or(SessionError::Conflict)?;
         let lineage = req
@@ -9270,7 +9302,7 @@ async fn admit_with_transfer(
         context.transfer = Some((request, owner));
         context
     } else {
-        snapshot_create_workspace(&state, req.continuation_lineage.as_ref())?
+        snapshot_create_workspace(&state, req.continuation_lineage.as_ref()).await?
     };
     let managed_worktree_base_ref = resolve_create_worktree_base_ref(&req, &workspace_ctx.cwd)?;
     let mut cwd = workspace_ctx.cwd.clone();
