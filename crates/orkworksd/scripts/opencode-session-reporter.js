@@ -39,7 +39,8 @@ import { execFile } from 'node:child_process';
 
 // Protocol 1 is tied to this owned reporter/helper set. Incompatible changes
 // must bump the protocol; inherited selectors are stripped by the runtime.
-const WORKTREE_HELPER_SHA256 = 'cbfc4b1609b31dcf807a2cc8b5d1e011d02f0bd025a104f78375df885d62d8ac';
+// Refresh this pin whenever session-metadata.py changes; the context tests verify it.
+const WORKTREE_HELPER_SHA256 = 'ae58e7729089a9ca77dfb1c488ea5c836cf8d51b811b75917f42654d725b1763';
 function instructionSelector() {
   const env = process.env;
   const id = env.ORKWORKS_WORKTREE_INSTRUCTION_ROOT_ID;
