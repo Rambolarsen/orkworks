@@ -8,7 +8,9 @@
 
 <!-- Replace this comment with one standalone line. See privacy/README.md.
 Use "Privacy: unchanged - reason" or "Privacy: changed [activity-id, other-id] - before and after".
-For changed processing update the register and link tests, notice impact and review decision.
+For removal of an unregistered flow alone, use
+"Privacy: removed-unregistered - reason | Evidence: path/to/changed/test-or-report".
+For registered changes update the register and link tests, notice impact and review decision.
 Keep real data and private assessments out of the PR. -->
 
 ## Test plan

@@ -33,6 +33,19 @@ or
 Privacy: changed [peon, diagnostics] - Replaces prompt text in error logs with a count.
 ```
 
+If the only processing change removes a flow missing from the register,
+explain what stopped and cite a test or report added or updated in this PR.
+
+```text
+Privacy: removed-unregistered - Stop dictionary downloads that exposed IP addresses to Google | Evidence: apps/desktop/tests/spellcheck.test.mjs
+```
+
+Use the exact repository-relative path. CI checks that the file changed and
+still exists and is nonempty. Reviewers must verify the evidence, including remaining copies
+or transfers. This form cannot accompany a register edit. For a mixed change,
+use `changed` with the affected IDs and describe the removal and evidence in
+the PR body. Never use the removal form to introduce an unregistered flow.
+
 Use lowercase activity IDs. Explain the before and after for changed processing.
 Update the register and link synthetic checks, notice impact and the review
 decision in the PR. If existing entries already cover the change, explain why.

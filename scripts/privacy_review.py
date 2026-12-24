@@ -71,23 +71,42 @@ def declaration_lines(body):
             yield line.strip()
 
 
-def declaration(body, activities):
+def declaration(body, activities, paths):
+    """Return registered IDs, an empty set for unchanged, or None for removal only."""
     declarations = list(declaration_lines(body))
     if len(declarations) != 1:
         raise ValueError("Add exactly one Privacy: line as described in privacy/README.md")
     line = declarations[0]
     if re.fullmatch(r"Privacy: unchanged - \S.*", line):
         return set()
+    removal = re.fullmatch(r"Privacy: removed-unregistered - \S.*? \| Evidence: (\S.*)", line)
+    if removal:
+        if "privacy/processing-register.json" in paths:
+            raise ValueError("Use the registered change declaration for register edits.")
+        path = removal[1]
+        if path not in paths or Path(path).is_absolute() or ".." in Path(path).parts:
+            raise ValueError("Removal evidence must be a file changed in this PR.")
+        evidence = ROOT / path
+        if (evidence.is_symlink() or ROOT not in evidence.resolve().parents
+                or not evidence.is_file() or not evidence.stat().st_size):
+            raise ValueError("Removal evidence must be a nonempty repository file present after the change.")
+        return None
     changed = re.fullmatch(r"Privacy: changed \[([a-z0-9, -]+)\] - \S.*", line)
     if not changed or any(key.strip() not in activities for key in changed[1].split(",")):
-        raise ValueError("Supply a reason and valid activity IDs for changed processing. See privacy/README.md")
+        raise ValueError("Use unchanged, changed with valid activity IDs, or removed-unregistered "
+                         "with a reason and evidence. See privacy/README.md")
     return {key.strip() for key in changed[1].split(",")}
 
 
 def review(body, activities, paths, *, register=None):
-    declared = declaration(body, activities)
+    declared = declaration(body, activities, paths)
     if register is not None:
-        report_impact(register, declared, paths)
+        report_impact(register, declared or set(), paths)
+    if declared is None:
+        publish_report("## Unregistered processing removal\n\n"
+                       "Review the cited evidence and confirm the flow stopped. "
+                       "Check for remaining copies and changes to registered activities.")
+        return False
     if not declared:
         return any(path.startswith(("apps/", "crates/", "scripts/", ".github/", "privacy/",
                                     "docs/.vitepress/", "docs/package.json", "docs/pnpm-lock",
