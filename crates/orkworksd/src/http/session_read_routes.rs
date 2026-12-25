@@ -13,7 +13,10 @@ use super::{
 };
 use crate::session_application::{sql_writes::SessionWrites, SessionApplication};
 use crate::session_store::OpeningNotices;
-use crate::{metadata::session_storage::SessionStorage, workspace_updates, AppState};
+use crate::{
+    metadata::{session_reader::SessionReader, session_storage::SessionStorage},
+    workspace_updates, AppState,
+};
 use axum::{
     extract::{ws::rejection::WebSocketUpgradeRejection, Path, Query, State, WebSocketUpgrade},
     http::{HeaderMap, StatusCode, Uri},
@@ -22,11 +25,12 @@ use axum::{
     Extension, Json, Router,
 };
 use serde::Serialize;
-use std::sync::Arc;
+use std::{future::Future, sync::Arc};
 use tokio::sync::Semaphore;
 
 /// One renderer and its overlapping reconnect or workspace switch.
 const PAGED_STREAMS: usize = 2;
+const SWITCH_RETRIES: usize = 3;
 
 #[derive(Clone)]
 struct PagedStreamSlots(Arc<Semaphore>);
@@ -96,20 +100,54 @@ fn if_still_open(owner: &SessionWrites, response: Response) -> Response {
 /// Complete rows. In a SQLite workspace these are the running sessions only, so a
 /// client that expects the whole history here is told to upgrade.
 async fn sessions(State(state): State<Arc<AppState>>, headers: HeaderMap, uri: Uri) -> Response {
-    let format = match Reads::of(&state) {
-        Reads::Sql(_) => Some(StorageFormatVersion::Format2Sqlite),
-        Reads::Json => Some(StorageFormatVersion::Format1Legacy),
-        Reads::NoWorkspace => None,
-    };
-    if let Some(format) = format {
-        if let Err(error) = negotiate_from_headers(format, &headers) {
-            return error.into_response();
+    negotiated(&state, &headers, || async {
+        match Query::<ListSessionsQuery>::try_from_uri(&uri) {
+            Ok(query) => {
+                let rows = list_sessions(State(state.clone()), query).await;
+                rows.into_response()
+            }
+            Err(rejection) => rejection.into_response(),
+        }
+    })
+    .await
+}
+
+/// Reads again if the workspace changed under `read`: the client may not be able to
+/// use what the new one answers.
+async fn negotiated<F: Future<Output = Response>>(
+    state: &Arc<AppState>,
+    headers: &HeaderMap,
+    read: impl Fn() -> F,
+) -> Response {
+    for _ in 0..SWITCH_RETRIES {
+        // Held through the read, so that its address stays its own.
+        let before = open_reader(state);
+        let format = match Reads::of(state) {
+            Reads::Sql(_) => Some(StorageFormatVersion::Format2Sqlite),
+            Reads::Json => Some(StorageFormatVersion::Format1Legacy),
+            Reads::NoWorkspace => None,
+        };
+        if let Some(format) = format {
+            if let Err(error) = negotiate_from_headers(format, headers) {
+                return error.into_response();
+            }
+        }
+        let response = read().await;
+        let is_same = match (&before, &open_reader(state)) {
+            (Some(before), Some(now)) => Arc::ptr_eq(before, now),
+            (None, None) => true,
+            _ => false,
+        };
+        if is_same {
+            return response;
         }
     }
-    match Query::<ListSessionsQuery>::try_from_uri(&uri) {
-        Ok(query) => list_sessions(State(state), query).await.into_response(),
-        Err(rejection) => rejection.into_response(),
-    }
+    unavailable()
+}
+
+fn open_reader(state: &AppState) -> Option<Arc<SessionReader>> {
+    let workspace = state.workspace.lock().unwrap();
+    workspace.as_ref().map(|ws| ws.metadata.session_reader())
 }
 
 async fn live(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
@@ -191,7 +229,8 @@ async fn updates(
         Reads::Json if subscription_declares_v2(&uri) => {
             return storage_mismatch().into_response();
         }
-        Reads::Json | Reads::NoWorkspace => {}
+        Reads::Json => {}
+        Reads::NoWorkspace => return StatusCode::CONFLICT.into_response(),
     }
     let query = match Query::<workspace_updates::Subscription>::try_from_uri(&uri) {
         Ok(query) => query,

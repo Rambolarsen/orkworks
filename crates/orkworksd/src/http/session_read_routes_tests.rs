@@ -10,6 +10,7 @@ use crate::AppState;
 use axum::{
     body::{to_bytes, Body},
     http::{Request, StatusCode},
+    response::IntoResponse,
     routing::post,
     Router,
 };
@@ -290,4 +291,26 @@ async fn storage_notices_name_old_files_that_changed_after_the_switch() {
             "keptWorktrees": [],
         })
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_read_across_a_switch_is_negotiated_again() {
+    let app = App::new();
+    let ws = activated(app.home.path(), &[("done", "ended")]);
+    let headers = axum::http::HeaderMap::new();
+    let reads = std::sync::atomic::AtomicUsize::new(0);
+
+    let (status, _) = read(
+        super::negotiated(&app.state, &headers, || async {
+            reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(app.open(&ws.path, Capability::V2Only).await.0, 200);
+            axum::Json(json!([])).into_response()
+        })
+        .await,
+    )
+    .await;
+
+    // The short list of the new workspace must not reach a client that cannot tell.
+    assert_eq!(status, 426);
+    assert_eq!(reads.into_inner(), 1);
 }
