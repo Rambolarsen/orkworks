@@ -65,7 +65,7 @@ if (process.versions.electron) {
       await click(".session-view-switch button:last-child");
       await waitFor(`document.querySelector('${id("paged-list-scroller")}')?.dataset.loadedRows === "51"`, "first page");
       await click(id("paged-load-older"));
-      await waitFor(`document.querySelector('${id("paged-list-scroller")}').dataset.loadedRows === "61"`, "second page");
+      await waitFor(`document.querySelector('${id("paged-list-scroller")}').dataset.loadedRows === "62"`, "second page");
       await run(`const input = document.querySelector('${id("paged-search-input")}');
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "needle");
         input.dispatchEvent(new Event("input", { bubbles: true }));`);
@@ -115,6 +115,13 @@ if (process.versions.electron) {
       await capture("storage-error");
       await run("await fetch('/fixture/break?on=0')");
       await click(id("paged-retry-history"));
+
+      progress("evaluate: a continuation that failed to start");
+      await click(pageRow("retry"));
+      await waitFor("document.querySelector('[data-review-source]')", "its ended predecessor is read for the handover");
+      await click("[data-review-source]");
+      await waitFor("document.querySelector('.shell-main').innerText.includes('Past task 1')", "the handover comes from the predecessor");
+      await capture("handover");
 
       progress("evaluate: resume");
       await click(pageRow("past-0"));
@@ -227,7 +234,10 @@ if (process.versions.electron) {
       const past = Array.from({ length: 60 }, (_, index) => savedSession(`past-${index}`, "closed", index === 55 ? "Needle task" : `Past task ${index}`));
       sidecar = await startPagedSidecar({
         json: [savedSession("json-live", "active"), savedSession("json-past", "closed")],
-        sql: [savedSession("live-1", "active", "Running task"), ...past],
+        sql: [savedSession("live-1", "active", "Running task"), savedSession("retry", "closed", "Failed continuation", {
+          status: "error",
+          continuationLineage: { lineageId: "past-1", predecessorSessionId: "past-1", continuationIndex: 1, handoverDigest: "a".repeat(64) },
+        }), ...past],
         opening: {
           legacyFiles: { status: "checked", changed: 1, missing: 0, examples: ["sessions/past-1.json"] },
           cleanup: { status: "finished", pendingDeletions: 1 },

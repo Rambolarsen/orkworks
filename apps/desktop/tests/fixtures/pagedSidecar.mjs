@@ -17,8 +17,8 @@ function frame(value) {
 }
 
 /** `state` is what the user organizes; a session runs while it is `active`. */
-export function savedSession(id, state, label = id) {
-  return { id, label, state, revision: 0 };
+export function savedSession(id, state, label = id, facts = {}) {
+  return { id, label, state, revision: 0, facts };
 }
 
 const token = session => `${session.id}@${session.revision}`;
@@ -31,6 +31,7 @@ function row(session) {
     lifecyclePhase: isRunning ? "active" : "ended", memoryState: isRunning ? "live" : "resumable",
     resumeStrategy: isRunning ? "none" : "exact", harnessId: "codex", harness: "codex",
     sessionState: session.state, sessionActionToken: token(session), summary: `Summary of ${session.label}`,
+    ...session.facts,
   };
 }
 
