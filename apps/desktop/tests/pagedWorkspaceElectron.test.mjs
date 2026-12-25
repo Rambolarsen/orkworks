@@ -2,6 +2,7 @@
 // sessions in SQLite is opened, browsed and changed, next to a JSON one.
 import assert from "node:assert/strict";
 import { assertPagedSubprocess, trackPagedExit } from "./fixtures/pagedElectronLifecycle.mjs";
+import { javascriptLiteral } from "./helpers/javascriptLiteral.mjs";
 
 if (process.versions.electron) {
   const { app, BrowserWindow } = await import("electron");
@@ -36,8 +37,8 @@ if (process.versions.electron) {
       throw new Error(`Timed out: ${label}\n${await run("return document.body.innerText")}`);
     };
     const click = async selector => {
-      await waitFor(`document.querySelector(${JSON.stringify(selector)}) && !document.querySelector(${JSON.stringify(selector)}).disabled`, `clickable ${selector}`);
-      await run(`document.querySelector(${JSON.stringify(selector)}).click()`);
+      await waitFor(`document.querySelector(${javascriptLiteral(selector)}) && !document.querySelector(${javascriptLiteral(selector)}).disabled`, `clickable ${selector}`);
+      await run(`document.querySelector(${javascriptLiteral(selector)}).click()`);
     };
     const id = name => `[data-testid="${name}"]`;
     const pageRow = session => `${id("paged-sessions-surface")} [data-session-id="${session}"]`;
