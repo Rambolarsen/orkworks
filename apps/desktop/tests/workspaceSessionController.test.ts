@@ -36,6 +36,7 @@ function workspace(path: string, lastActiveSessionId: string | null = null): Wor
     lastActiveSessionId,
     activeHarnessIds: [],
     activeHarnessRevision: 0,
+    sessionReadProtocol: 1,
   };
 }
 
@@ -1950,4 +1951,110 @@ test("a list read started before resume completes cannot restore the old ended r
 
   assert.equal(latest.find(row => row.id === "one")?.lifecycle, "alive");
   controller.dispose();
+});
+
+// A workspace that keeps its sessions in SQLite: lists hold running sessions only.
+function pagedWorkspace(saved: () => SessionInfo[], overrides: Partial<WorkspaceSessionControllerDeps> = {}) {
+  let push!: (rows: SessionInfo[]) => void;
+  const asked: Array<string | undefined> = [];
+  const state = { sessions: [] as readonly SessionInfo[], active: null as string | null, disposed: [] as string[], isPaged: undefined as boolean | undefined };
+  const isRunning = (row: SessionInfo) => row.lifecycle !== "dead";
+  const controller = createWorkspaceSessionController({
+    scheduler: scheduler().scheduler,
+    onSessions: rows => { state.sessions = rows; },
+    onActiveSession: id => { state.active = id; },
+    deps: deps({
+      setWorkspace: async (_url, path) => ({ ...workspace(path), sessionReadProtocol: 2 }),
+      listSessions: async (_url, selected) => {
+        asked.push(selected);
+        return saved().filter(row => isRunning(row) || row.id === selected);
+      },
+      disposeTerminal: id => { state.disposed.push(id); },
+      startUpdates: options => {
+        state.isPaged = options.isPaged;
+        push = rows => { options.onHealthy(true); options.onSessions(rows); };
+        return { dispose() {}, resync() { options.onHealthy(false); } };
+      },
+      ...overrides,
+    }),
+  });
+  return {
+    controller, state, asked,
+    async open() { await controller.openWorkspace("/repo"); controller.setPollingEnabled(true); },
+    push: (rows: SessionInfo[]) => push(rows),
+    ids: () => state.sessions.map(row => row.id).sort(),
+  };
+}
+const settled = () => new Promise<void>(resolve => setImmediate(resolve));
+
+test("a past session of a SQLite workspace is read before it is shown and stays while live lists change", async () => {
+  let saved = [session("live"), session("past", "dead", "ended")];
+  const f = pagedWorkspace(() => saved);
+  await f.open();
+  assert.equal(f.state.isPaged, true);
+  assert.deepEqual(f.ids(), ["live"]);
+  assert.equal(f.controller.isUnlistedPastSession("past"), true);
+  assert.equal(await f.controller.openPastSession("past"), true);
+  assert.deepEqual([f.state.active, f.ids()], ["past", ["live", "past"]]);
+  const reads = f.asked.length;
+  f.push([session("live")]);
+  f.push([]);
+  await settled();
+  assert.deepEqual(f.ids(), ["past"]);
+  assert.equal(f.asked.length, reads, "an unchanged past session is not read again");
+
+  saved = [session("live")];
+  await assert.rejects(f.controller.openPastSession("gone"), /no longer saved/);
+  assert.equal(f.state.active, "past");
+  f.controller.dispose();
+});
+
+test("only the last chosen past session is opened", async () => {
+  const slow = deferred<SessionInfo[]>();
+  const f = pagedWorkspace(() => [], {
+    listSessions: async (_url, selected) => selected === "a" ? slow.promise : selected ? [session(selected, "dead")] : [],
+  });
+  await f.open();
+  const first = f.controller.openPastSession("a");
+  assert.equal(await f.controller.openPastSession("b"), true);
+  slow.resolve([session("a", "dead")]);
+  assert.equal(await first, false);
+  assert.deepEqual([f.state.active, f.ids()], ["b", ["b"]]);
+  f.controller.dispose();
+});
+
+test("the selected session is read again when it ends or is changed, and resumes into the live list", async () => {
+  let saved = [session("one")];
+  const f = pagedWorkspace(() => saved);
+  await f.open();
+  f.controller.selectSession("one");
+  saved = [session("one", "dead", "ended")];
+  f.push([]);
+  await settled();
+  assert.deepEqual(f.state.sessions.map(row => row.lifecycle), ["dead"]);
+
+  saved = [{ ...saved[0], sessionState: "archived", sessionActionToken: "after" }];
+  const acting = f.controller.sessionAction("one", "archive", "before");
+  // The stream answers first, without the past session.
+  await settled();
+  f.push([]);
+  await acting;
+  await settled();
+  assert.deepEqual([f.state.active, f.state.sessions[0]?.sessionActionToken], ["one", "after"]);
+
+  await f.controller.resumeSession("one");
+  f.push([session("one")]);
+  assert.deepEqual(f.state.sessions.map(row => [row.id, row.lifecycle]), [["one", "alive"]]);
+  f.controller.dispose();
+});
+
+test("an action on a past session that is not open leaves the open one alone", async () => {
+  const f = pagedWorkspace(() => [session("live"), session("past", "dead"), session("other", "dead")]);
+  await f.open();
+  await f.controller.openPastSession("past");
+  await f.controller.sessionAction("other", "archive", "token");
+  assert.deepEqual([f.state.active, f.state.disposed], ["past", []]);
+  await f.controller.sessionAction("past", "delete", "token");
+  assert.deepEqual([f.state.active, f.state.disposed, f.ids()], [null, ["past"], ["live"]]);
+  f.controller.dispose();
 });

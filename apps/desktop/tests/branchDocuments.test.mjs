@@ -13,7 +13,7 @@ const data={branch:'task',sharedSessions:2,steps:[{kind:'design',available:true,
 const render=(documents=data)=>renderToStaticMarkup(createElement(Steps,{sessionId:'session',documents,onOpen(){},onUseLatest:async()=>{}}));
 test('displays both ordered documents, sharing context and explicit pin without approval gates',()=>{
  const html=render();assert.ok(html.indexOf('Design / specification')<html.indexOf('Implementation plan'));
- assert.match(html,/Design the work/);assert.match(html,/Build the work/);assert.match(html,/Shared by 2 non-archived sessions/);
+ assert.match(html,/Design the work/);assert.match(html,/Build the work/);assert.match(html,/Shared by at least 2 sessions/);
  assert.match(html,/Found in Git history/);assert.match(html,/Pinned/);assert.match(html,/Use latest/);
  assert.doesNotMatch(html,/Approve|Approved|Complete step|Continue execution/);
 });

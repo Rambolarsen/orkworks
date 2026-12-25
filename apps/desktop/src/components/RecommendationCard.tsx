@@ -1,3 +1,4 @@
+import type { KnownSessionIds } from "../applicationShellHelpers.ts";
 import { useEffect, useId, useRef } from "react";
 import { adviceIsSupported, isUnverifiedAdvice, unverifiedAdviceWarning } from "../advice.ts";
 import type { ObservationDiagnostic, ProposedChange, WorkflowRecommendation } from "../api.ts";
@@ -87,7 +88,7 @@ export default function RecommendationCard({
   showOriginBadge: boolean;
   onDismiss: (id: string) => void;
   onSelectSession?: (id: string) => void;
-  knownSessionIds?: ReadonlySet<string>;
+  knownSessionIds?: KnownSessionIds;
   onFixWithAi?: (recommendation: WorkflowRecommendation) => void;
   onDraftInNewSession?: (recommendation: WorkflowRecommendation) => void;
   canFixWithAi: boolean;

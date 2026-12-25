@@ -465,7 +465,7 @@ if (process.versions.electron) {
                     }}
                   />
                   <SessionListPanel
-                    workspace={{ path: '/tmp/wt-workspace', workspaceIdentity: '/tmp/wt-workspace', repo_root: '/tmp/wt-workspace', branch: 'main', dirty: false, activeHarnessIds: [], activeHarnessRevision: 1 }}
+                    workspace={{ path: '/tmp/wt-workspace', workspaceIdentity: '/tmp/wt-workspace', repo_root: '/tmp/wt-workspace', branch: 'main', dirty: false, activeHarnessIds: [], activeHarnessRevision: 1, sessionReadProtocol: 1 }}
                     sessions={sessions}
                     activeSessionId={null}
                     unreadIds={new Set()}

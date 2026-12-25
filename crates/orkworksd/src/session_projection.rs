@@ -308,6 +308,8 @@ fn resolve_has_openable_plan(
 pub(crate) struct SessionProjection {
     state: Arc<AppState>,
     exclude_archived: bool,
+    /// A past session to list with the live ones of a SQLite workspace.
+    selected: Option<String>,
 }
 
 #[derive(Clone)]
@@ -589,6 +591,12 @@ impl LocationInputs {
         captured
     }
 
+    /// The recorded place of a session that had no runtime at capture.
+    fn saved_location(&self) -> Option<(String, Option<crate::session_location::WorktreeBinding>)> {
+        let is_past = self.runtime.is_none();
+        is_past.then(|| (self.cwd.clone(), self.binding.clone()))
+    }
+
     fn is_valid_session_id(id: &str) -> bool {
         !id.is_empty()
             && id.len() <= 256
@@ -600,7 +608,10 @@ impl LocationInputs {
     /// Capture location inputs using the racy-safe session directory cache for
     /// untouched remembered files, falling back to `SessionReader::read` outside
     /// workspace/session locks.
-    pub(crate) fn capture_cached(state: &AppState, id: &str) -> Option<Self> {
+    ///
+    /// `known` stands in for the record of a past session in a SQLite workspace,
+    /// where nothing moves it and a read could wait for the store.
+    pub(crate) fn capture_cached(state: &AppState, id: &str, known: Option<&Self>) -> Option<Self> {
         if !Self::is_valid_session_id(id) {
             return None;
         }
@@ -618,11 +629,14 @@ impl LocationInputs {
                 )
             } else {
                 drop(live);
-                let cached = state
-                    .session_directory_state
-                    .lock()
-                    .unwrap()
-                    .cached_location(reader.records_dir().ok()?, id, std::time::SystemTime::now());
+                let cached = match reader.records_dir() {
+                    Ok(records) => state
+                        .session_directory_state
+                        .lock()
+                        .unwrap()
+                        .cached_location(records, id, std::time::SystemTime::now()),
+                    Err(_) => Some(known?.saved_location()?),
+                };
                 let (cwd, binding) = match cached {
                     Some(pair) => pair,
                     None => {
@@ -661,12 +675,23 @@ impl LocationInputs {
             return expected.values().all(Option::is_none);
         };
         let snapshot = CapturedLocationSnapshot::capture(state, expected);
-        // A SQL workspace lists live sessions only. Remembered locations cannot be
-        // confirmed from refused records.
+        // A SQL workspace lists live sessions and at most one past one, which only a
+        // new runtime can move.
         let Ok(sessions_dir) = reader.records_dir() else {
-            return expected
-                .iter()
-                .all(|(id, expected)| snapshot.live_location(id) == *expected);
+            return expected.iter().all(|(id, expected)| {
+                let known = expected.as_ref().and_then(LocationInputs::saved_location);
+                let current = snapshot.live_location(id).or_else(|| {
+                    let (cwd, binding) = known?;
+                    Some(LocationInputs {
+                        cwd,
+                        binding,
+                        reported_cwd: snapshot.reported_cwds.get(id).cloned(),
+                        pid: snapshot.pids.get(id).copied(),
+                        runtime: None,
+                    })
+                });
+                current == *expected
+            });
         };
         let now = std::time::SystemTime::now();
         let Some(remembered_misses) = ({
@@ -1073,6 +1098,7 @@ impl SessionProjection {
         Self {
             state,
             exclude_archived: false,
+            selected: None,
         }
     }
 
@@ -1151,6 +1177,13 @@ impl SessionProjection {
             })
             .transpose()?
             .unwrap_or_default();
+        let remembered_sessions = match saved.and_then(SavedSessions::selected_record) {
+            // One still in memory is merged with its record below.
+            Some(record) if live_sessions.iter().all(|info| info.id != record.id) => {
+                vec![Arc::new(record.clone())]
+            }
+            _ => remembered_sessions,
+        };
         let live_ids: HashSet<String> = live_sessions
             .iter()
             .filter(|info| saved.is_none() || info.has_live_runtime())
@@ -1275,6 +1308,13 @@ impl SessionProjection {
         }
     }
 
+    /// A SQLite workspace lists its live sessions only. This adds one past session,
+    /// if it is still saved. A JSON workspace lists them all anyway.
+    pub(crate) fn with_selected(mut self, id: Option<String>) -> Self {
+        self.selected = id;
+        self
+    }
+
     pub(crate) fn list(&self) -> Result<Vec<SessionInfo>, ProjectionError> {
         self.list_with_capacity_analysis(|cache, inputs| cache.analyze(inputs))
     }
@@ -1342,7 +1382,7 @@ impl SessionProjection {
         before_scan: impl FnOnce(),
         observe: impl FnOnce(usize),
     ) -> Result<StreamProjection, ProjectionError> {
-        let saved = SavedSessions::read(&self.state)?;
+        let saved = SavedSessions::read(&self.state, self.selected.as_deref())?;
         let analysis = self
             .state
             .session_directory_state
@@ -1430,7 +1470,7 @@ impl SessionProjection {
             Some(saved) => {
                 // Ended sessions stay in memory, where their output still tells of a
                 // usage limit. The list leaves them to the paged history.
-                infos.retain(|info| live_ids.contains(&info.id));
+                infos.retain(|info| live_ids.contains(&info.id) || saved.is_selected(&info.id));
                 let mut deferred = Vec::new();
                 self.project_organization_with(&mut infos, |store, index, info, _, _, key| {
                     let organization = saved.organization(info);
@@ -1843,7 +1883,8 @@ impl SessionProjection {
         );
         if !context_matches
             || captured.is_some_and(|captured| {
-                LocationInputs::capture_cached(&self.state, info_id) != captured[info_id]
+                let known = captured[info_id].as_ref();
+                LocationInputs::capture_cached(&self.state, info_id, known) != captured[info_id]
             })
         {
             return None;
@@ -1871,14 +1912,16 @@ impl SessionProjection {
         &self,
         info: &mut SessionInfo,
         projection: Option<crate::branch_documents::Projection>,
+        known: Option<&LocationInputs>,
     ) {
         if let Some(mut projection) = projection {
             if let Some(snapshot) = projection.recovery_id.take() {
                 let _fence = self.state.lock_projection_fence(
                     crate::input_fence_metrics::FenceHolder::ProjectionBranchPublish,
                 );
-                projection.recovery_id = LocationInputs::capture_cached(&self.state, &info.id)
-                    .map(|inputs| inputs.bind_recovery(&snapshot));
+                projection.recovery_id =
+                    LocationInputs::capture_cached(&self.state, &info.id, known)
+                        .map(|inputs| inputs.bind_recovery(&snapshot));
             }
             if projection.steps.iter().any(|step| step.available) {
                 info.has_openable_plan = Some(true);
@@ -1927,7 +1970,8 @@ impl SessionProjection {
                 projections.insert(root.to_path_buf(), published.clone());
                 Some(published)
             });
-            self.apply_session_document_projection(info, projection);
+            let known = captured.and_then(|captured| captured.get(&info.id)?.as_ref());
+            self.apply_session_document_projection(info, projection, known);
         }
         update_shared_document_session_counts(
             infos,

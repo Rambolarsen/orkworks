@@ -313,7 +313,9 @@ export function createWorkspaceRuntime(options: WorkspaceRuntimeOptions): Worksp
       }
       workspacePath = null;
       if (restoreResult.failureCode === "destination_conflict") {
-        throw new WorkspaceSwitchError("destination_conflict", "Workspace is already owned by another sidecar.");
+        throw new WorkspaceSwitchError("destination_conflict", restoreResult.isBusy
+          ? "A recommendation is still being sent to a session in this workspace. Try again in a moment."
+          : "Workspace is already owned by another sidecar.");
       }
       throw new WorkspaceRestorationFailure(restoreResult.status);
     }

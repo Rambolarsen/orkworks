@@ -421,8 +421,7 @@ Owners: `main.rs` router, `App.tsx`, paged Sessions modules.
     changed recommendations. The accepted design refuses only undeclared old requests.
   - `POST /workspace` answers with `sessionReadProtocol`, 1 or 2. It refuses a SQL
     workspace to a client that does not declare protocol 2, with the message for an
-    incompatible version. The desktop does not declare it yet, so a feature build
-    cannot open a switched workspace from the desktop until the second part.
+    incompatible version. The desktop declares it since the second part.
   - A session's detail has an `actions` part with the token that session actions ask
     for. The token that the desktop now builds from a page row is not accepted, because
     it does not cover the runtime or worktree cleanup.
@@ -435,6 +434,17 @@ Owners: `main.rs` router, `App.tsx`, paged Sessions modules.
   tokens from the detail, show unreadable evidence and the storage notices, and read
   `workspace_busy` instead of reporting another sidecar. The count of sessions that
   share branch documents covers running sessions only, so its label must say that.
+  Decisions made while building it:
+  - The desktop declares protocols 1 and 2 on every request and follows the
+    `sessionReadProtocol` that opening a workspace returns. A SQLite workspace shows a
+    switch between running sessions, with the existing list, and all sessions, with the
+    paged surface. A JSON workspace looks as before, except that the count of sessions
+    sharing branch documents now reads "at least", which is true for both formats.
+  - Opening a past session needs its complete row for the terminal, details and resume.
+    `GET /sessions?selected=<id>` lists that one session next to the running ones, so
+    reads still do not grow with the history.
+  - The history has no Favorites or uncommitted-changes filter, because the summaries
+    do not carry those facts. The list of running sessions keeps both filters.
 
 ### 7. Qualify agent reporting
 

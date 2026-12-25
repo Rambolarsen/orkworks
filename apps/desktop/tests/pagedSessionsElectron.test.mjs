@@ -120,6 +120,11 @@ if (process.versions.electron) {
         nativeId: row.nativeId,
       },
       organization: { state: row.state, revision: row.organizationRevision },
+      actions: {
+        sessionState: row.state,
+        sessionActionToken: `token-${row.id}-${row.organizationRevision}`,
+        favorited: false,
+      },
       availability: {
         worktree: "available",
         plan: "not_checked",
@@ -823,7 +828,7 @@ if (process.versions.electron) {
       assert.ok(historyUrls.some(u => u.includes("state=archived") && u.includes("q=needle")));
       assert.deepEqual(actionCalls.map(a => a.action), ["archive", "archive", "restore", "delete"]);
       assert.equal(actionCalls[1].id, "hist-000");
-      assert.ok(actionCalls[1].token.includes("hist-000"));
+      assert.match(actionCalls[1].token, /^token-hist-000-\d+$/);
       assert.equal(resumeCalls.length, 1);
       assert.equal(resumeCalls[0].id, "hist-000");
       assert.ok(disposedTerminals.includes("hist-000"));

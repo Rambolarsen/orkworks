@@ -31,6 +31,7 @@ if (process.versions.electron) {
         lastActiveSessionId: null,
         activeHarnessIds: ["codex"],
         activeHarnessRevision: 1,
+        sessionReadProtocol: 2,
       });
       ipcMain.handle("fixture:close-a", () => {
         owner.onLifecycleChange({ state: "closing" });

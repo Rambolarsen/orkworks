@@ -2,7 +2,7 @@ import type { BrowserWindow, IpcMain, IpcMainInvokeEvent } from "electron";
 import type { BackendLifecycleEvent } from "./backendLifecycleEvent.ts";
 import type { WorkspaceRuntime } from "./workspaceRuntime.ts";
 
-export const STAGED_SESSION_READ_PROTOCOL = 2 as const;
+export const SESSION_READ_PROTOCOL = 2 as const;
 export const PAGED_SESSION_READ_GET_BINDING_CHANNEL = "paged-session-read:get-binding";
 export const PAGED_SESSION_READ_FENCE_CHANNEL = "orkworks:paged-session-read-fence";
 
@@ -17,7 +17,7 @@ export interface PagedSessionReadBindingSnapshot {
   generation: number;
   backendUrl: string;
   workspaceIdentity: string;
-  sessionReadProtocol: typeof STAGED_SESSION_READ_PROTOCOL;
+  sessionReadProtocol: typeof SESSION_READ_PROTOCOL;
 }
 
 export type PagedSessionReadIpcEvent =
@@ -72,14 +72,14 @@ export function canonicalizePagedSessionReadBinding(data: unknown): PagedSession
     if (typeof raw.generation !== "number" || !Number.isSafeInteger(raw.generation) || raw.generation < 1) return null;
     if (!isLoopbackHttpUrl(raw.backendUrl)) return null;
     if (!isBoundedText(raw.workspaceIdentity, WORKSPACE_IDENTITY_MAX_LEN)) return null;
-    if (raw.sessionReadProtocol !== STAGED_SESSION_READ_PROTOCOL) return null;
+    if (raw.sessionReadProtocol !== SESSION_READ_PROTOCOL) return null;
 
     return {
       fenceToken: raw.fenceToken,
       generation: raw.generation,
       backendUrl: raw.backendUrl,
       workspaceIdentity: raw.workspaceIdentity,
-      sessionReadProtocol: STAGED_SESSION_READ_PROTOCOL,
+      sessionReadProtocol: SESSION_READ_PROTOCOL,
     };
   } catch {
     return null;
@@ -145,8 +145,6 @@ export interface PagedSessionReadIpcDeps {
   ipc: Pick<IpcMain, "handle">;
   runtime: Pick<WorkspaceRuntime, "getGeneration">;
   getWindow(): BrowserWindow | null;
-  /** Gates staged protocol-2 capability advertisement until storage cutover activates. */
-  isProtocolEnabled(): boolean;
   mintFenceToken?: (generation: number, sequence: number) => string;
 }
 
@@ -193,19 +191,19 @@ export function installPagedSessionReadIpc(deps: PagedSessionReadIpcDeps): Paged
   deps.ipc.handle(PAGED_SESSION_READ_GET_BINDING_CHANNEL, (event: IpcMainInvokeEvent) => {
     const mainFrame = activeMainFrame();
     if (!mainFrame || event.senderFrame !== mainFrame) return null;
-    if (!deps.isProtocolEnabled()) return null;
     return currentBinding ? { ...currentBinding } : null;
   });
 
   return {
     onLifecycleChange(event: BackendLifecycleEvent): void {
-      if (!deps.isProtocolEnabled()) {
-        fenceCurrent("protocol-disabled");
-        return;
-      }
       if (event.state !== "ready" || !event.workspace
         || !Number.isInteger(event.port) || event.port < 1 || event.port > 65_535) {
         fenceCurrent(fenceReasonForLifecycle(event));
+        return;
+      }
+      if (event.workspace.sessionReadProtocol !== SESSION_READ_PROTOCOL) {
+        // A JSON workspace lists its sessions whole.
+        fenceCurrent("protocol-disabled");
         return;
       }
       const generation = deps.runtime.getGeneration();
@@ -214,7 +212,7 @@ export function installPagedSessionReadIpc(deps: PagedSessionReadIpcDeps): Paged
         generation,
         backendUrl: `http://127.0.0.1:${event.port}`,
         workspaceIdentity: event.workspace.workspaceIdentity,
-        sessionReadProtocol: STAGED_SESSION_READ_PROTOCOL,
+        sessionReadProtocol: SESSION_READ_PROTOCOL,
       });
       if (!candidate) {
         fenceCurrent("backend-unavailable");
@@ -228,11 +226,11 @@ export function installPagedSessionReadIpc(deps: PagedSessionReadIpcDeps): Paged
     },
 
     getCurrentBinding(): PagedSessionReadBindingSnapshot | null {
-      return currentBinding && deps.isProtocolEnabled() ? { ...currentBinding } : null;
+      return currentBinding ? { ...currentBinding } : null;
     },
 
     assertFenceCurrent(fenceToken: string): boolean {
-      return deps.isProtocolEnabled() && currentBinding !== null && currentBinding.fenceToken === fenceToken;
+      return currentBinding !== null && currentBinding.fenceToken === fenceToken;
     },
   };
 }

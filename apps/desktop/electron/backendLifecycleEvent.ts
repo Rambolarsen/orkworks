@@ -33,6 +33,8 @@ export interface BackendLifecycleWorkspace {
   lastActiveSessionId: string | null;
   activeHarnessIds: string[];
   activeHarnessRevision: number;
+  /** 2 when the workspace keeps its sessions in SQLite and serves them as pages. */
+  sessionReadProtocol: 1 | 2;
 }
 
 export interface WorkspaceHistoryDiagnostic {
@@ -61,6 +63,7 @@ function canonicalizeWorkspace(value: unknown): BackendLifecycleWorkspace | null
     "lastActiveSessionId",
     "activeHarnessIds",
     "activeHarnessRevision",
+    "sessionReadProtocol",
   ])) return null;
 
   const workspace = value as Record<string, unknown>;
@@ -75,6 +78,7 @@ function canonicalizeWorkspace(value: unknown): BackendLifecycleWorkspace | null
     && typeof workspace.activeHarnessRevision === "number"
     && Number.isSafeInteger(workspace.activeHarnessRevision)
     && workspace.activeHarnessRevision >= 0
+    && (workspace.sessionReadProtocol === 1 || workspace.sessionReadProtocol === 2)
     ? {
       path: workspace.path,
       workspaceIdentity: workspace.workspaceIdentity,
@@ -84,6 +88,7 @@ function canonicalizeWorkspace(value: unknown): BackendLifecycleWorkspace | null
       lastActiveSessionId: workspace.lastActiveSessionId,
       activeHarnessIds: [...workspace.activeHarnessIds],
       activeHarnessRevision: workspace.activeHarnessRevision,
+      sessionReadProtocol: workspace.sessionReadProtocol,
     }
     : null;
 }

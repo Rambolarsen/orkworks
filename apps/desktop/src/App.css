@@ -5420,3 +5420,39 @@ button.settings-config-item {
 }
 .next-prompt textarea { width: 100%; margin: 8px 0; resize: vertical; font: inherit; }
 .next-prompt dialog button:hover { border-color: var(--accent); }
+
+/* A SQLite workspace: running sessions, or every session as pages. */
+.session-view-switch { flex-shrink: 0; display: flex; padding: var(--space-2) var(--space-2) 0; }
+.session-view-switch button { flex: 1; padding: var(--space-1) var(--space-2); border: 1px solid var(--border-default); background: var(--surface-2); color: var(--text-muted); font: inherit; font-size: var(--text-sm); cursor: pointer; }
+.session-view-switch button:first-child { border-radius: var(--radius-sm) 0 0 var(--radius-sm); border-right: 0; }
+.session-view-switch button:last-child { border-radius: 0 var(--radius-sm) var(--radius-sm) 0; }
+.session-view-switch button[aria-pressed="true"] { background: var(--surface-active); color: var(--text-primary); }
+.paged-sessions { flex: 1; min-height: 0; overflow-y: auto; font-size: var(--text-sm); }
+.paged-sessions > p { padding: var(--space-3); color: var(--text-muted); }
+.paged-sessions button, .storage-notice button { border: 1px solid var(--border-default); border-radius: var(--radius-sm); padding: var(--space-1) var(--space-2); background: var(--surface-2); color: var(--text-primary); font: inherit; font-size: var(--text-xs); cursor: pointer; }
+.paged-sessions button:disabled { opacity: .5; cursor: default; }
+.paged-sessions button[aria-pressed="true"] { background: var(--surface-active); border-color: var(--accent); }
+.paged-sessions header { display: grid; gap: var(--space-2); padding: var(--space-2); }
+.paged-sessions [data-testid="paged-active-count"], .paged-sessions output { color: var(--text-muted); font-size: var(--text-xs); }
+.paged-sessions [role="group"], .paged-sessions form { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.paged-sessions input { flex: 1 1 8rem; min-width: 0; padding: var(--space-1) var(--space-2); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); background: var(--surface-1); color: var(--text-primary); font: inherit; }
+.paged-sessions [role="alert"] { margin: var(--space-2); padding: var(--space-2); border: 1px solid var(--border-default); border-radius: var(--radius-sm); color: var(--state-warn); overflow-wrap: anywhere; }
+.paged-sessions [role="alert"] button { margin-left: var(--space-2); }
+.paged-sessions [role="option"] { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-content: center; gap: 0 var(--space-2); padding: 0 var(--space-3); cursor: pointer; }
+.paged-sessions [role="option"] > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); font-size: var(--text-xs); }
+.paged-sessions [role="option"] > [data-testid="paged-row-title"] { color: var(--text-primary); font-size: var(--text-sm); }
+.paged-sessions [role="option"]:hover { background: var(--surface-2); }
+.paged-sessions [role="option"][aria-selected="true"] { background: var(--surface-active); }
+.paged-sessions [role="listbox"]:focus-visible [data-focused="true"] { outline: 2px solid var(--accent); outline-offset: -2px; }
+.paged-sessions footer { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); padding: var(--space-2); color: var(--text-muted); font-size: var(--text-xs); }
+.paged-sessions section { display: grid; gap: var(--space-2); padding: var(--space-3); border-top: 1px solid var(--border-subtle); color: var(--text-secondary); overflow-wrap: anywhere; }
+.paged-sessions section h3 { font-size: var(--text-sm); color: var(--text-primary); }
+.paged-sessions dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-1) var(--space-3); font-size: var(--text-xs); }
+.paged-sessions dt { color: var(--text-muted); }
+.paged-sessions dd { margin: 0; }
+.paged-sessions section ul { padding: 0; list-style: none; font-size: var(--text-xs); }
+.paged-sessions section li { display: grid; }
+.paged-sessions [data-testid="paged-detail-actions"] { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.storage-notice { flex-shrink: 0; margin: var(--space-2) var(--space-2) 0; padding: var(--space-2); border: 1px solid var(--border-default); border-radius: var(--radius-sm); background: var(--surface-2); color: var(--text-secondary); font-size: var(--text-xs); overflow-wrap: anywhere; }
+.storage-notice ul { margin: var(--space-1) 0; padding-left: var(--space-4); }
+.storage-notice button { margin-top: var(--space-2); }

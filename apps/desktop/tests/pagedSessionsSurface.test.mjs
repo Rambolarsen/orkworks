@@ -113,6 +113,7 @@ test("preconditionFromDetailView derives the exact rendered action token and ret
       detail: {
         document: { id: "s-1", createdAt: CREATED, metadataRevision: "2" },
         organization: { state: "closed", revision: "7" },
+        actions: { sessionActionToken: "sidecar-token", favorited: false },
         availability: {
           worktree: "available",
           plan: "not_checked",
@@ -217,6 +218,7 @@ test("PagedSessionsView renders off-page recorded facts separately from drifted 
           nativeId: "native-9",
         },
         organization: { state: "closed", revision: "2" },
+        actions: { sessionActionToken: "sidecar-token", favorited: false },
         availability: {
           worktree: "missing",
           plan: "unavailable",
@@ -261,6 +263,7 @@ test("PagedSessionsView disables unsafe mutations in unknown/active states and w
     detail: {
       document: { id: `sess-${state}`, createdAt: CREATED, metadataRevision: "3" },
       organization: { state, revision: "3" },
+      actions: { sessionActionToken: "sidecar-token", favorited: false },
       availability: {
         worktree: "available",
         plan: "not_checked",
@@ -295,6 +298,12 @@ test("PagedSessionsView disables unsafe mutations in unknown/active states and w
   });
   assert.doesNotMatch(actionOnlyHtml, /<button[^>]*data-testid="paged-action-archive"[^>]*disabled=""/);
   assert.match(actionOnlyHtml, /<button[^>]*data-testid="paged-action-resume"[^>]*disabled=""/);
+
+  const untokened = readySelection("closed");
+  untokened.detail.actions.sessionActionToken = null;
+  const untokenedHtml = renderView(snapshot({ selection: untokened }), { canRunAction: true, canRunResume: true });
+  assert.match(untokenedHtml, /<button[^>]*data-testid="paged-action-archive"[^>]*disabled=""/);
+  assert.match(untokenedHtml, /<button[^>]*data-testid="paged-action-delete"[^>]*disabled=""/);
 
   const archivedHtml = renderView(snapshot({ selection: readySelection("archived") }), {
     canRunAction: true,

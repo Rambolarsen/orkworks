@@ -192,6 +192,35 @@ async fn a_page_leads_to_every_action_on_an_ended_session() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn one_past_session_can_be_listed_like_a_running_one() {
+    let (app, _ws) = App::in_sql(&[("done", "ended"), ("other", "ended")]).await;
+    let selected = |id: &str| {
+        let uri = format!("/sessions?selected={id}");
+        let app = &app;
+        async move { app.get(&uri, Some("1,2")).await }
+    };
+
+    let (status, rows) = selected("done").await;
+    assert_eq!((status, ids(&rows)), (200, vec!["done"]));
+    let row = &rows[0];
+    assert_eq!(row["lifecycle"], "dead");
+    assert_eq!(row["sessionState"], "closed");
+    // Its token is good for the same actions as the one in the details.
+    let (_, detail) = app.get("/sessions/done", Some("2")).await;
+    let token = &row["sessionActionToken"];
+    assert_eq!(token, &detail["actions"]["sessionActionToken"]);
+    assert_eq!(app.act("done", "archive", token).await.0, 200);
+
+    let (_, rows) = selected("done").await;
+    assert_eq!(rows[0]["sessionState"], "archived");
+    let token = &rows[0]["sessionActionToken"];
+    assert_eq!(app.act("done", "delete", token).await.0, 200);
+    for gone in ["done", "never", "..%2Fdone"] {
+        assert_eq!(selected(gone).await, (200, json!([])), "{gone}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_stopped_store_is_an_error_and_never_an_empty_page() {
     let (app, _ws) = App::in_sql(&[("done", "ended")]).await;
     current_store(&app.state).close().await.unwrap();

@@ -21,7 +21,7 @@ const settle = () => new Promise<void>(resolve => setImmediate(resolve));
 function harness() {
   const reads: Array<{ route: string; signal: AbortSignal; settle(response: Response): void }> = [];
   const actions: Array<{
-    request: { origin: string; id: string; createdAt: string; organizationRevision: string; state: string; action: string; token: string };
+    request: { origin: string; id: string; createdAt: string; organizationRevision: string; state: string; action: string; token: string | null };
     resolve(value?: unknown): void;
     reject(error: Error): void;
   }> = [];
@@ -877,7 +877,8 @@ test("pending actions survive page refreshes and filter changes, enforce single-
     organizationRevision: "0",
     state: "closed",
     action: "archive",
-    token: histPre.token,
+    // The details of another session are open, so its token is unknown.
+    token: null,
   });
   assert.equal(f.latest().pendingActions["hist-1"]?.action, "archive");
 
@@ -1577,5 +1578,44 @@ test("protocol rejection replaces an already-loaded session detail and every rea
   await settle();
   assert.deepEqual(f.latest().selection, { id: "closed-1", createdAt, status: "unavailable" });
   assert.deepEqual(declared, ["2", "2", "2"]);
+  controller.dispose();
+});
+
+test("an action carries the sidecar's token from the details, which follow changes made elsewhere", async () => {
+  const f = harness();
+  const controller = f.start()!;
+  f.initial();
+  f.reads[0].settle(Response.json(page(["old"])));
+  await settle();
+  const tokened = (token: string | null, state: string, revision: string) => ({
+    ...detail("old"), organization: { state, revision },
+    actions: { sessionState: state, sessionActionToken: token, favorited: false },
+  });
+  const selecting = controller.selectSession({ id: "old", createdAt });
+  f.reads[1].settle(Response.json(tokened("first", "closed", "0")));
+  await selecting;
+
+  // Archived in another view: the new page shows a newer state than the details.
+  f.receive(0, {
+    version: 2, instance: "opening", reset: false, base: 0, sequence: 1,
+    history_changed: "8", changed: [], removed: [],
+  });
+  f.reads[2].settle(Response.json({
+    rows: [{ ...summary("old"), state: "archived", organizationRevision: "1" }], cursor: null, hasMore: false, generation: "8",
+  }));
+  await settle();
+  assert.equal(f.reads[3].route, "/sessions/old");
+  f.reads[3].settle(Response.json(tokened("second", "archived", "1")));
+  await settle();
+
+  const running = controller.runSessionAction(controller.getActionPrecondition("old")!, "restore");
+  assert.equal(f.actions[0].request.token, "second");
+  f.actions[0].reject(new Error("The session's worktree is in use."));
+  await settle();
+  for (const read of f.reads.slice(4)) {
+    read.settle(Response.json(read.route.startsWith("/sessions/history") ? page(["old"], null, "8") : tokened(null, "archived", "1")));
+  }
+  await assert.rejects(running);
+  assert.equal(f.latest().lastMutationError?.notice.message, "The session's worktree is in use.");
   controller.dispose();
 });

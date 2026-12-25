@@ -540,6 +540,7 @@ test("WorkspaceRuntime serializes update install and restarts the sidecar in the
           lastActiveSessionId: null,
           activeHarnessIds: [],
           activeHarnessRevision: 0,
+          sessionReadProtocol: 1,
         }), { status: 200 });
       }
       if (endpoint === "providers") return new Response(JSON.stringify({ providers: [] }), { status: 200 });

@@ -58,7 +58,8 @@ export interface PagedSessionActionRequest {
   organizationRevision: string;
   state: SessionSummary["state"];
   action: PagedSessionAction;
-  token: string;
+  /** What the sidecar needs to accept the action. Known once the details are loaded. */
+  token: string | null;
 }
 
 export interface PagedSessionResumeRequest {
@@ -181,11 +182,15 @@ function buildMutationError(
   operation: PagedSessionAction | "resume",
   error: unknown,
 ): PagedMutationError {
+  const notice = classifyPagedStorageError(error);
+  // An action that was refused says why; only a storage reason has its own words.
+  const { status } = error && typeof error === "object" ? error as { status?: unknown } : {};
+  const isPlain = error instanceof Error && error.message.trim() !== "" && notice.reasonCode === undefined && status === undefined;
   return {
     id,
     ...(createdAt !== undefined ? { createdAt } : {}),
     operation,
-    notice: classifyPagedStorageError(error),
+    notice: isPlain ? { ...notice, message: error.message } : notice,
   };
 }
 
@@ -286,6 +291,17 @@ export function createPagedSessionsController(options: Options) {
     earlier = false;
     historyStatus = "ready";
     historyErrorReason = undefined;
+    refreshChangedSelection();
+  }
+
+  /** The details carry the action token, so they must not outlive a change made elsewhere. */
+  function refreshChangedSelection(): void {
+    if (selection?.status !== "ready" || pendingActions.has(selection.id) || pendingResumes.has(selection.id)) return;
+    const { id, createdAt, detail } = selection;
+    const row = live.find(row => row.id === id) ?? findHistoryRow(historyPages, id);
+    // One outside the loaded pages stays; a refused action reads it again.
+    if (!row || (row.organizationRevision === detail.organization.revision && row.state === detail.organization.state)) return;
+    void selectSession({ id, createdAt });
   }
 
   function appendPage(page: HistoryPage, cursor: string): void {
@@ -832,6 +848,9 @@ export function createPagedSessionsController(options: Options) {
   ): Promise<unknown> {
     if (disposed) return;
     assertSessionActionAllowed(precondition);
+    const token = selection?.id === precondition.id && selection.status === "ready"
+      ? selection.detail.actions.sessionActionToken
+      : null;
     supersedePendingResume(precondition.id);
     const entry: PagedPendingAction = {
       id: precondition.id,
@@ -853,7 +872,7 @@ export function createPagedSessionsController(options: Options) {
         organizationRevision: precondition.organizationRevision,
         state: precondition.state,
         action,
-        token: precondition.token,
+        token,
       });
       if (!currentAction()) return;
       clearMatchingMutationError(precondition.id, precondition.createdAt);

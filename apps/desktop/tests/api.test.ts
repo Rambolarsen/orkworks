@@ -382,6 +382,7 @@ test("WorkspaceInfo type has expected shape", () => {
     lastActiveSessionId: "session-1",
     activeHarnessIds: [],
     activeHarnessRevision: 0,
+    sessionReadProtocol: 1,
   };
   assert.equal(ws.path, "/tmp/project");
   assert.equal(ws.branch, "main");

@@ -164,7 +164,7 @@ async fn a_session_started_after_the_read_is_not_listed_without_its_record() {
     let _guard = diagnostic_test_guard();
     let f = Fixture::new("sql-list-late", "generic", None).await;
     let state = f.state.clone();
-    let read = tokio::task::spawn_blocking(move || SavedSessions::read(&state));
+    let read = tokio::task::spawn_blocking(move || SavedSessions::read(&state, None));
     let saved = read.await.unwrap().unwrap().unwrap();
     f.add_other(true).await;
     let live: Vec<_> = {
@@ -284,4 +284,36 @@ async fn captured_locations_are_checked_against_the_live_sessions() {
         &f.state,
         &prepared.locations
     ));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_selected_past_session_is_listed_with_its_place() {
+    let _guard = diagnostic_test_guard();
+    let f = Fixture::new("sql-list-selected", "generic", None).await;
+    git2::Repository::init(f._dir.path()).unwrap();
+    f.add_other(false).await;
+    let listed = |id: &'static str| {
+        let projection = SessionProjection::new(f.state.clone()).with_selected(Some(id.into()));
+        async move {
+            let list = move || projection.list_with_transient_retries();
+            tokio::task::spawn_blocking(list).await.unwrap().unwrap()
+        }
+    };
+
+    let rows = listed(OTHER).await;
+    assert_eq!(rows.len(), 2);
+    let past = rows.iter().find(|row| row.id == OTHER).unwrap();
+    assert_eq!(past.label, "Another task");
+    assert_eq!(
+        past.memory_state,
+        crate::session_types::MemoryState::Remembered
+    );
+    assert!(past.plan_documents.is_some());
+    // A running session is already there.
+    assert_eq!(listed(f.id).await.len(), 1);
+
+    // An ended session that is still in memory shows its saved record once.
+    f.live(|handle| handle.info.lifecycle_phase = "ended".into());
+    let rows = listed(f.id).await;
+    assert_eq!(rows.len(), 1);
 }

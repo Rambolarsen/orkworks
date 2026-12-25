@@ -9,7 +9,7 @@ export interface WorkspaceRestoreRequest {
 
 export type WorkspaceRestoreResult =
   | { ok: true; workspace: BackendLifecycleWorkspace }
-  | { ok: false; status: number; removeFromHistory: boolean; failureCode?: "destination_conflict" };
+  | { ok: false; status: number; removeFromHistory: boolean; failureCode?: "destination_conflict"; isBusy?: boolean };
 
 export function workspaceHistoryPath(
   canonicalPath: string | null,
@@ -29,11 +29,18 @@ export function buildWorkspaceRestoreRequest(
   return { path: displayPath, workspaceIdentity: toNamespacedPath(workspaceIdentity) };
 }
 
+/** The workspace is still finishing something, rather than open in another sidecar. */
+async function refusedAsBusy(response: Response): Promise<boolean> {
+  const body: unknown = await response.json().catch(() => null);
+  return (body as { reasonCode?: unknown } | null)?.reasonCode === "workspace_busy";
+}
+
 export async function parseWorkspaceRestoreResponse(
   response: Response,
 ): Promise<WorkspaceRestoreResult> {
   if (!response.ok) {
     if (response.status >= 400 && response.status < 500) {
+      const isBusy = response.status === 409 && await refusedAsBusy(response);
       return {
         ok: false,
         status: response.status,
@@ -41,6 +48,7 @@ export async function parseWorkspaceRestoreResponse(
         // accessibility conflicts must remain available for a later retry.
         removeFromHistory: response.status === 404,
         ...(response.status === 409 ? { failureCode: "destination_conflict" as const } : {}),
+        ...(isBusy ? { isBusy } : {}),
       };
     }
     throw new Error(`Workspace restoration failed: ${response.status}`);
@@ -59,6 +67,10 @@ export async function parseWorkspaceRestoreResponse(
   ) {
     throw new Error("Workspace restoration returned an invalid active harness revision.");
   }
+  const sessionReadProtocol = rawWorkspace.sessionReadProtocol ?? 1;
+  if (sessionReadProtocol !== 1 && sessionReadProtocol !== 2) {
+    throw new Error("Workspace restoration returned an unknown session read protocol.");
+  }
   return {
     ok: true,
     workspace: {
@@ -70,6 +82,7 @@ export async function parseWorkspaceRestoreResponse(
       lastActiveSessionId: rawWorkspace.lastActiveSessionId ?? null,
       activeHarnessIds: rawWorkspace.activeHarnessIds ?? [],
       activeHarnessRevision: restoredActiveHarnessRevision,
+      sessionReadProtocol,
     },
   };
 }

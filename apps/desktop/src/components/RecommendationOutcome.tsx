@@ -1,3 +1,4 @@
+import type { KnownSessionIds } from "../applicationShellHelpers.ts";
 import { isUnverifiedAdvice } from "../advice.ts";
 import type { CompletionPacket, WorkflowRecommendation } from "../api.ts";
 import { formatRecommendationUpdateTime, readImprovementReference } from "../taskmaster.ts";
@@ -5,7 +6,7 @@ import { EvidenceSessionLink } from "./RecommendationEvidence";
 
 interface OutcomeProps {
   recommendation: WorkflowRecommendation;
-  knownSessionIds?: ReadonlySet<string>;
+  knownSessionIds?: KnownSessionIds;
   onSelectSession?: (id: string) => void;
 }
 

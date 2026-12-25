@@ -258,12 +258,18 @@ export function deriveShellVisibility(input: {
   };
 }
 
+export type KnownSessionIds = Pick<ReadonlySet<string>, "has">;
+
 export function resolveKnownSessionIds(
   sourcesReady: boolean,
   sourceStatus: ActionsSourceStatus | undefined,
   sessions: readonly SessionInfo[],
-): ReadonlySet<string> | undefined {
+  isPaged = false,
+): KnownSessionIds | undefined {
   if (!sourcesReady || (sourceStatus !== "ready" && sourceStatus !== "partial")) return undefined;
+  // A SQLite workspace lists running sessions only. Whether another is still saved
+  // is known when it is opened, which says so if it is gone.
+  if (isPaged) return { has: () => true };
   return new Set(sessions.map(item => item.id));
 }
 

@@ -533,12 +533,10 @@ async function startDesktopApp(): Promise<void> {
         && frame === mainWindow.webContents.mainFrame) frame.send("peon-capture:invalidated");
     },
   }).invalidate;
-  // #1245/#1244: keep protocol-2 session-read capability gated until SQLite storage cutover activates.
   notifyPagedSessionReadLifecycle = installPagedSessionReadIpc({
     ipc: ipcMain,
     runtime,
     getWindow: () => mainWindow,
-    isProtocolEnabled: () => false,
   }).onLifecycleChange;
 
   function assertPeonSettingsRestored(): void {
@@ -833,7 +831,9 @@ async function startDesktopApp(): Promise<void> {
       };
       const deps: SessionAppDependencies = {
         platform: process.platform, arch: process.arch, signal,
-        readSessions: () => read("sessions"), readHarnesses: () => read("harnesses"),
+        // A past session of a SQLite workspace is listed only when named.
+        readSessions: () => read(typeof id === "string" ? `sessions?selected=${encodeURIComponent(id)}` : "sessions"),
+        readHarnesses: () => read("harnesses"),
         applicationForProtocol: async url => app.getApplicationNameForProtocol(url),
         checkDirectory: async cwd => { if (!(await stat(cwd)).isDirectory()) throw new Error("The session directory is unavailable."); },
         openExternal: url => shell.openExternal(url),

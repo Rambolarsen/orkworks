@@ -274,6 +274,7 @@ test("workspaceSessionController rethrows worktree creation errors, returns dele
     dirty: false,
     activeHarnessIds: ["codex"],
     activeHarnessRevision: 1,
+    sessionReadProtocol: 1,
   });
 
   await assert.rejects(

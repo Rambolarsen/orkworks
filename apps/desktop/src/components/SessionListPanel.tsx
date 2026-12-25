@@ -9,6 +9,7 @@ import type { HarnessConfig } from "../harnessTypes";
 import { sessionAttentionStatus } from "../sessionSort";
 import { harnessDisplayName, sessionCodingTool } from "../sessionProviderContext";
 import { groupSessionList, nextSessionGroupRefreshMs } from "../sessionGroups";
+import { buildDeleteConfirmationMessage } from "../deleteConfirmation";
 import { filterSessionsForList, SESSION_LIST_FILTER_LABELS, sessionJumpLocation, type SessionListFilter } from "../sessionJump";
 import {
   VOCAB,
@@ -44,6 +45,8 @@ interface SessionListPanelProps {
   workspace: WorkspaceInfo | null;
   workspaceGeneration?: number;
   sessions: SessionInfo[];
+  /** The list holds running sessions; past ones are shown as pages elsewhere. */
+  runningOnly?: boolean;
   sourceStatus?: ActionsSourceStatus;
   activeSessionId: string | null;
   unreadIds: ReadonlySet<string>;
@@ -96,20 +99,14 @@ function isContextMenuKey(event: React.KeyboardEvent): boolean {
   return event.key === "ContextMenu" || (event.shiftKey && event.key === "F10");
 }
 
-function emptySessionsMessage(filter: SessionListFilter, hasSessions: boolean): string {
+/** Filters that need ended sessions have no use in a list of running ones. */
+const RUNNING_FILTERS: ReadonlySet<string> = new Set<SessionListFilter>(["all", "attention", "dirty_worktrees", "favorites"]);
+
+function emptySessionsMessage(filter: SessionListFilter, hasSessions: boolean, runningOnly: boolean): string {
+  if (runningOnly && !hasSessions) return "No running sessions. Select All sessions to see past ones.";
   if (filter === "attention") return "No matching sessions in the loaded list.";
   if (hasSessions) return "No sessions in this state.";
   return "No sessions yet. Select New session to get started.";
-}
-
-function buildDeleteConfirmationMessage(target: SessionInfo): string {
-  const worktreeNote = target.managedWorktree && target.managedWorktree.cleanupStatus !== "removed"
-    ? `If the managed worktree at ${target.managedWorktree.root} is clean, OrkWorks will remove it while preserving branch ${target.managedWorktree.branch}. Any uncommitted changes in that managed worktree will not be deleted and will remain on disk.`
-    : "The Git worktree is retained.";
-  const favoritePrefix = target.favorited ? "favorited session " : "";
-  const favoriteNote = target.favorited ? "This session is marked as a Favorite. " : "";
-  const activeNote = target.sessionState === "active" ? "The session will be closed first. " : "";
-  return `Permanently delete ${favoritePrefix}“${target.label}”? ${favoriteNote}${activeNote}The session record, events, and saved terminal scrollback cannot be restored. The coding tool's native saved session is retained. ${worktreeNote}`;
 }
 
 function formatSessionActionError(error: unknown): string {
@@ -434,7 +431,7 @@ function SessionListPanel({
   onAttentionUpdated,
   workspace,
   workspaceGeneration: workspaceEpoch = 0,
-  sessions,
+  sessions, runningOnly = false,
   sourceStatus = "unavailable",
   activeSessionId,
   unreadIds,
@@ -726,13 +723,13 @@ function SessionListPanel({
         onToggleAttention={() => changeFilter(filter === "attention" ? "all" : "attention")} />
       <label className="session-state-filter">State{" "}
         <select ref={filterRef} aria-label="Session state" value={filter} onChange={event => changeFilter(event.target.value as SessionListFilter)}>
-          {Object.entries(SESSION_LIST_FILTER_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          {Object.entries(SESSION_LIST_FILTER_LABELS).filter(([value]) => !runningOnly || RUNNING_FILTERS.has(value)).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </select>
       </label>
       {error && <p role="alert" className="session-action-error">{error}</p>}
       {pending.size > 0 && <p role="status" className="session-action-progress">Finishing session action…</p>}
       {filtered.length === 0 ? (
-        <EmptyState message={emptySessionsMessage(filter, sessions.length > 0)} />
+        <EmptyState message={emptySessionsMessage(filter, sessions.length > 0, runningOnly)} />
       ) : (
         <ul
           id="sessions-list"

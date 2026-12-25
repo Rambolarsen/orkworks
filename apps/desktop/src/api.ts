@@ -583,10 +583,19 @@ function mapHarnessEntry(
   };
 }
 
+/** The session lists this app can read: JSON workspaces speak 1, SQLite ones 2. */
+const sessionReadHeaders = { "x-orkworks-session-read-protocol": "1,2" };
+
+/**
+ * Every session of a JSON workspace. A SQLite one lists its running sessions, and
+ * the past session named by `selected` if it is still saved.
+ */
 export async function listSessions(
   baseUrl: string,
+  selected?: string,
 ): Promise<SessionInfo[]> {
-  const resp = await backendFetch(`${baseUrl}/sessions`);
+  const query = selected === undefined ? "" : `?selected=${encodeURIComponent(selected)}`;
+  const resp = await backendFetch(`${baseUrl}/sessions${query}`, { headers: sessionReadHeaders });
   if (!resp.ok) throw new Error(`list sessions failed: ${resp.status}`);
   return resp.json();
 }
@@ -650,6 +659,8 @@ export interface WorkspaceInfo {
   lastActiveSessionId?: string | null;
   activeHarnessIds: string[];
   activeHarnessRevision: number;
+  /** 2 when the workspace keeps its sessions in SQLite and serves them as pages. */
+  sessionReadProtocol: 1 | 2;
 }
 
 export async function setWorkspace(
@@ -658,7 +669,7 @@ export async function setWorkspace(
 ): Promise<WorkspaceInfo> {
   const resp = await backendFetch(`${baseUrl}/workspace`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...sessionReadHeaders },
     body: JSON.stringify({ path }),
   });
   if (!resp.ok) throw new Error(`set workspace failed: ${resp.status}`);

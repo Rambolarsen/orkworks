@@ -302,6 +302,14 @@ export interface SessionDetail {
   recorded?: RecordedFacts;
   organization: { state: SessionSummary["state"]; revision: string };
   availability: DetailAvailability;
+  actions: DetailActions;
+}
+
+/** What a session action needs. Without a token no action can be sent. */
+export interface DetailActions {
+  sessionActionToken: string | null;
+  favorited: boolean;
+  managedWorktree?: { root: string; branch: string; cleanupStatus: string };
 }
 
 const resourceAvailability = (value: unknown): value is ResourceAvailability =>
@@ -333,6 +341,25 @@ function decodeRecordedFacts(input: unknown): RecordedFacts {
   };
 }
 
+function decodeDetailActions(input: unknown): DetailActions {
+  // An unreadable organization has no token; a message says why.
+  if (input === undefined) return { sessionActionToken: null, favorited: false };
+  const actions = record(input);
+  const token = actions.sessionActionToken ?? null;
+  if (!nullableString(token) || (actions.favorited !== undefined && typeof actions.favorited !== "boolean")) return invalid();
+  let managedWorktree: DetailActions["managedWorktree"];
+  if (actions.managedWorktree != null) {
+    const { root, branch, cleanupStatus } = record(actions.managedWorktree);
+    if (typeof root !== "string" || typeof branch !== "string" || typeof cleanupStatus !== "string") return invalid();
+    managedWorktree = { root, branch, cleanupStatus };
+  }
+  return {
+    sessionActionToken: token as string | null,
+    favorited: actions.favorited === true,
+    ...(managedWorktree ? { managedWorktree } : {}),
+  };
+}
+
 export function decodeSessionDetail(input: unknown): SessionDetail {
   const detail = record(input);
   const document = record(detail.document);
@@ -358,6 +385,7 @@ export function decodeSessionDetail(input: unknown): SessionDetail {
     ...(detail.recorded !== undefined ? { recorded: decodeRecordedFacts(detail.recorded) } : {}),
     organization: { state: organization.state, revision: organization.revision },
     availability: decodedAvailability,
+    actions: decodeDetailActions(detail.actions),
   };
 }
 

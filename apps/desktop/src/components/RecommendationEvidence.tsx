@@ -1,3 +1,4 @@
+import type { KnownSessionIds } from "../applicationShellHelpers.ts";
 import { isUnverifiedAdvice, unverifiedAdviceWarning } from '../advice.ts';
 import { useEffect, useRef, useState } from "react";
 import { getAdviceRecommendation as getTaskmasterRecommendation, type WorkflowRecommendation } from "../api.ts";
@@ -6,7 +7,7 @@ import { sortedEvidence } from "../taskmaster.ts";
 interface EvidenceProps {
   recommendation: WorkflowRecommendation;
   onSelectSession?: (id: string) => void;
-  knownSessionIds?: ReadonlySet<string>;
+  knownSessionIds?: KnownSessionIds;
   refreshing?: boolean;
   evidenceRevision?: number;
 }
@@ -14,7 +15,7 @@ interface EvidenceProps {
 export function EvidenceSessionLink({ sessionId, label, knownSessionIds, onSelectSession }: {
   sessionId: string;
   label: string;
-  knownSessionIds?: ReadonlySet<string>;
+  knownSessionIds?: KnownSessionIds;
   onSelectSession?: (id: string) => void;
 }) {
   if (typeof sessionId !== "string" || !sessionId) return <span>{label} identity unavailable</span>;

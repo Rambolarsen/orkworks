@@ -704,10 +704,18 @@ function App() {
   const fixRecommendation = fixRequest?.recommendation ?? null;
 
   const handleSelectSession = useCallback((id: string) => {
-    if (!workspaceSessionController.selectSession(id)) return;
-    cancelNewSession();
-    shellNavigationController.selectSession(id);
-    setUnreadState((prev) => acknowledgeSession(clearUnread(prev, id), id));
+    const show = () => {
+      cancelNewSession();
+      shellNavigationController.selectSession(id);
+      setUnreadState((prev) => acknowledgeSession(clearUnread(prev, id), id));
+    };
+    if (!workspaceSessionController.isUnlistedPastSession(id)) {
+      if (workspaceSessionController.selectSession(id)) show();
+      return;
+    }
+    void workspaceSessionController.openPastSession(id).then(isShown => { if (isShown) show(); }, (cause: unknown) => {
+      pushToast("error", cause instanceof Error ? cause.message : "Couldn't open this session.");
+    });
   }, [workspaceSessionController, cancelNewSession, shellNavigationController]);
 
   const handleFixWithAi = useCallback((recommendation: WorkflowRecommendation) => {
