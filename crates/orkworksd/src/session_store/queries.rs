@@ -11,6 +11,28 @@ pub(crate) struct HistoryQuery {
     pub(crate) limit: Option<usize>,
     pub(crate) cursor: Option<Cursor>,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub(crate) enum RetentionStage {
+    /// Closed sessions that may be archived.
+    Archive,
+    /// Archived sessions that may be deleted.
+    Delete,
+}
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct RetentionQuery {
+    pub(crate) stage: RetentionStage,
+    /// Only sessions whose age counts from before this time, in microseconds.
+    pub(crate) before: i64,
+    /// The last row of the page before this one.
+    pub(crate) after: Option<RetentionRow>,
+    pub(crate) limit: usize,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct RetentionRow {
+    pub(crate) id: String,
+    /// Orders the pages of one stage. It has no meaning elsewhere.
+    position: i64,
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Cursor {
     epoch: String,
@@ -424,31 +446,54 @@ impl Database {
         tx.commit()?;
         Ok(found)
     }
-    pub(super) fn retention(&self, before: i64, limit: usize) -> Result<Vec<(String, String)>> {
-        if !(1..=100).contains(&limit) {
+    /// A cheap first choice for one retention stage. The exact rule is applied to each
+    /// session's own record before anything is done to it.
+    pub(super) fn retention(&self, query: &RetentionQuery) -> Result<Vec<RetentionRow>> {
+        if !(1..=100).contains(&query.limit) {
             return Err(StoreError::TooLarge);
         }
         let _budget = ReadBudget::new(&self.conn);
-        // Same exclusions as `classify_stage1a_auto_archive`: favorites never expire, a
-        // restore restarts the clock, and an unsettled worktree needs its own cleanup.
-        // An unreadable restore time or cleanup status compares as NULL, which protects
-        // that row alone. The two favorite flags must agree that
-        // the session is not one; comparing them last keeps that read off protected rows,
-        // because `sessions.favorited` sits behind up to 1 MiB of metadata. `unixepoch` drops fractions, so round the restore time up.
-        let mut statement = self.conn.prepare(
-            "SELECT s.id,s.created_at FROM sessions s LEFT JOIN organization o ON o.id=s.id
-             WHERE s.deleted=0 AND s.state='closed'
-               AND s.retention_at IS NOT NULL AND s.retention_at<?1
-               AND (o.id IS NULL OR (o.favorited=0
-                 AND (o.restored_at IS NULL OR (unixepoch(o.restored_at)+1)*1000000<=?1)
-                 AND (o.managed_worktree IS NULL
-                   OR json_extract(o.managed_worktree,'$.cleanupStatus')='removed')))
-               AND s.favorited=COALESCE(o.favorited,0)
-             ORDER BY s.retention_at,s.id LIMIT ?2",
-        )?;
+        // Favorites never expire. An unreadable restore time, archive time or cleanup
+        // status compares as NULL, which protects that row alone. The two favorite
+        // flags must agree that the session is not one; comparing them last keeps that
+        // read off protected rows, because `sessions.favorited` sits behind up to 1 MiB
+        // of metadata.
+        let mut statement = self.conn.prepare(match query.stage {
+            // A restore restarts the clock. `unixepoch` drops fractions, so round the
+            // restore time up. Archiving settles a worktree, so that is no obstacle.
+            RetentionStage::Archive => {
+                "SELECT s.id,s.retention_at FROM sessions s LEFT JOIN organization o ON o.id=s.id
+                 WHERE s.deleted=0 AND s.state='closed'
+                   AND s.retention_at IS NOT NULL AND s.retention_at<?1
+                   AND (s.retention_at,s.id)>(?2,?3)
+                   AND (o.id IS NULL OR (o.favorited=0
+                     AND (o.restored_at IS NULL OR (unixepoch(o.restored_at)+1)*1000000<=?1)))
+                   AND s.favorited=COALESCE(o.favorited,0)
+                 ORDER BY s.retention_at,s.id LIMIT ?4"
+            }
+            // A session that may still have its worktree is never deleted automatically.
+            // CROSS JOIN reads the small organization rows first, in the order of the page.
+            RetentionStage::Delete => {
+                "SELECT o.id,0 FROM organization o CROSS JOIN sessions s ON s.id=o.id
+                 WHERE (0,o.id)>(?2,?3) AND o.favorited=0
+                   AND unixepoch(o.archived_at)*1000000<?1
+                   AND (o.managed_worktree IS NULL
+                     OR json_extract(o.managed_worktree,'$.cleanupStatus')='removed')
+                   AND s.deleted=0 AND s.state='archived' AND s.favorited=0
+                 ORDER BY o.id LIMIT ?4"
+            }
+        })?;
+        let (position, id) = match &query.after {
+            Some(row) => (row.position, row.id.as_str()),
+            None => (i64::MIN, ""),
+        };
+        let page = rusqlite::params![query.before, position, id, query.limit as i64];
         let rows = statement
-            .query_map(rusqlite::params![before, limit as i64], |r| {
-                Ok((r.get(0)?, r.get(1)?))
+            .query_map(page, |r| {
+                Ok(RetentionRow {
+                    id: r.get(0)?,
+                    position: r.get(1)?,
+                })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
@@ -458,6 +503,25 @@ impl Database {
 mod tests {
     use super::super::tests::{closed_document, document};
     use super::*;
+    /// The IDs of every page of one stage.
+    fn expired(db: &Database, stage: RetentionStage, before: i64, limit: usize) -> Vec<String> {
+        let (mut found, mut after) = (Vec::new(), None);
+        loop {
+            let query = RetentionQuery {
+                stage,
+                before,
+                after,
+                limit,
+            };
+            let page = db.retention(&query).unwrap();
+            assert!(page.len() <= limit);
+            after = page.last().cloned();
+            if after.is_none() {
+                return found;
+            }
+            found.extend(page.into_iter().map(|row| row.id));
+        }
+    }
     #[test]
     fn bundled_sqlite_has_the_wal_page_size_fix() {
         // RUSTSEC-2026-0459, fixed in 3.54.0 (ADR 0158).
@@ -718,9 +782,8 @@ mod tests {
         old["lastActivity"] = serde_json::json!("2020-01-01T00:00:00Z");
         old["lastOutputAt"] = serde_json::json!("2030-01-01T00:00:00Z");
         db.insert(old).unwrap();
-        let rows = db.retention(1_735_689_600_000_000, 100).unwrap();
         assert_eq!(
-            rows.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(),
+            expired(&db, RetentionStage::Archive, 1_735_689_600_000_000, 100),
             ["old-activity"]
         );
     }
@@ -952,9 +1015,14 @@ mod tests {
             "0",
         ))
         .unwrap();
-        let rows = db.retention(i64::MAX, 100).unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].0, "keep");
+        assert_eq!(
+            expired(&db, RetentionStage::Archive, i64::MAX, 100),
+            ["keep"]
+        );
+        assert_eq!(
+            expired(&db, RetentionStage::Delete, i64::MAX, 100),
+            ["archived"]
+        );
     }
     #[test]
     fn retention_honors_favorite_restore_grace_and_managed_worktree_custody() {
@@ -1013,28 +1081,21 @@ mod tests {
         let before = chrono::DateTime::parse_from_rfc3339("2026-02-01T00:00:00Z")
             .unwrap()
             .timestamp_micros();
-        let found = |limit| -> Vec<String> {
-            db.retention(before, limit)
-                .unwrap()
-                .into_iter()
-                .map(|row| row.0)
-                .collect()
-        };
-        assert_eq!(found(100), ["d-restored-long-ago", "e-plain"]);
-        // Protected rows must not use up the candidate limit.
-        assert_eq!(found(1), ["d-restored-long-ago"]);
+        let found = |db: &Database, limit| expired(db, RetentionStage::Archive, before, limit);
+        for limit in [1, 2, 100] {
+            assert_eq!(
+                found(&db, limit),
+                ["c-worktree", "d-restored-long-ago", "e-plain"]
+            );
+        }
 
         // An unreadable row stays protected without hiding healthy candidates.
         db.conn
             .execute_batch(
-                "UPDATE organization SET restored_at='unreadable' WHERE id='d-restored-long-ago';
-                 UPDATE organization SET managed_worktree='{\"cleanupStatus\":\"unknown\"}'
-                 WHERE id='c-worktree';",
+                "UPDATE organization SET restored_at='unreadable' WHERE id='d-restored-long-ago'",
             )
             .unwrap();
-        let rows = db.retention(before, 100).unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].0, "e-plain");
+        assert_eq!(found(&db, 100), ["c-worktree", "e-plain"]);
         // Disagreeing favorite flags are corruption, never permission to expire.
         for favorited in [1, 0] {
             db.conn
@@ -1043,33 +1104,59 @@ mod tests {
                     [favorited],
                 )
                 .unwrap();
-            assert_eq!(
-                db.retention(before, 100).unwrap().len(),
-                1 - favorited as usize
-            );
+            let is_found = found(&db, 100).contains(&"e-plain".into());
+            assert_eq!(is_found, favorited == 0);
         }
-        db.apply_organization_mutation(org_parity::OrganizationMutation {
-            id: "e-plain".into(),
-            created_at: created.into(),
-            expected_revision: 0,
-            now: "2026-01-02T00:00:00Z".into(),
-            intent: Intent::AttachManagedWorktree {
-                worktree: super::super::tests::managed_worktree(),
-            },
-        })
-        .unwrap();
-        assert!(db.retention(before, 100).unwrap().is_empty());
-        db.apply_organization_mutation(org_parity::OrganizationMutation {
-            id: "e-plain".into(),
-            created_at: created.into(),
-            expected_revision: 1,
-            now: "2026-01-03T00:00:00Z".into(),
-            intent: Intent::UpdateManagedWorktreeCleanup {
-                cleanup_status: crate::session_archive::ManagedWorktreeCleanupStatus::Removed,
+    }
+    #[test]
+    fn expired_archived_sessions_exclude_favorites_kept_worktrees_and_unreadable_times() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Database::create(&dir.path().join("v1.sqlite"), "/workspace").unwrap();
+        let created = "2026-01-01T00:00:00Z";
+        let ids = ["favorite", "gone", "kept", "plain", "recent", "unreadable"];
+        use org_parity::OrganizationMutationIntent as Intent;
+        for id in ids {
+            db.insert(closed_document(id)).unwrap();
+            let worktree = super::super::tests::managed_worktree();
+            let cleanup = |cleanup_status| Intent::UpdateManagedWorktreeCleanup {
+                cleanup_status,
                 cleanup_note: None,
-            },
-        })
-        .unwrap();
-        assert_eq!(db.retention(before, 100).unwrap()[0].0, "e-plain");
+            };
+            use crate::session_archive::ManagedWorktreeCleanupStatus as Status;
+            let mut intents = match id {
+                "favorite" => vec![Intent::SetFavorited { favorited: true }],
+                "gone" => vec![
+                    Intent::AttachManagedWorktree { worktree },
+                    cleanup(Status::Removed),
+                ],
+                "kept" => vec![
+                    Intent::AttachManagedWorktree { worktree },
+                    cleanup(Status::RetainedDirty),
+                ],
+                _ => vec![],
+            };
+            intents.push(Intent::Archive { cleanup: None });
+            for (revision, intent) in intents.into_iter().enumerate() {
+                let day = if id == "recent" { "20" } else { "02" };
+                db.apply_organization_mutation(org_parity::OrganizationMutation {
+                    id: id.into(),
+                    created_at: created.into(),
+                    expected_revision: revision as u64,
+                    now: format!("2026-01-{day}T00:00:00Z"),
+                    intent,
+                })
+                .unwrap();
+            }
+        }
+        db.conn
+            .execute_batch("UPDATE organization SET archived_at='soon' WHERE id='unreadable'")
+            .unwrap();
+        let before = chrono::DateTime::parse_from_rfc3339("2026-01-10T00:00:00Z")
+            .unwrap()
+            .timestamp_micros();
+        for limit in [1, 100] {
+            let found = expired(&db, RetentionStage::Delete, before, limit);
+            assert_eq!(found, ["gone", "plain"]);
+        }
     }
 }

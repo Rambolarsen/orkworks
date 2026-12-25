@@ -187,4 +187,4 @@ pub(crate) fn pending_deletion_message(kept: Option<&PreservedWorktreeNotice>) -
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 #[path = "sql_actions_tests.rs"]
-mod tests;
+pub(crate) mod tests;

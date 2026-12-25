@@ -1,8 +1,8 @@
 //! Private offline schema-3 retention/GC protection classifiers and manual Delete
 //! custody/tombstone settlement ordering (ADR 0103 / ADR 0124 / #1244 Slice 3B).
 //!
-//! Strictly offline/private qualification. No production consumers, live cutover,
-//! automatic retention scheduling, or #1249 raw-replay expiry belong here.
+//! The classifiers are offline qualification. Automatic retention shares only their age
+//! rules. Live cutover, scheduling and #1249 raw-replay expiry do not belong here.
 
 use super::org_parity::{
     checked_next_revision, choice_str, decode_organization_row_on_conn,
@@ -177,6 +177,34 @@ fn parse_utc_rfc3339(raw: &str) -> Option<DateTime<Utc>> {
         .map(|dt| dt.with_timezone(&Utc))
 }
 
+/// When a closed session's time until automatic archive began, and the saved text it
+/// comes from. `None` is an unreadable or future time, which protects the session.
+pub(crate) fn archive_age_origin<'a>(
+    last_activity: &'a str,
+    restored_at: Option<&'a str>,
+    now: DateTime<Utc>,
+) -> Option<(DateTime<Utc>, &'a str)> {
+    let known = |raw| Some((parse_utc_rfc3339(raw).filter(|at| *at <= now)?, raw));
+    let last_activity = known(last_activity)?;
+    let Some(restored_at) = restored_at else {
+        return Some(last_activity);
+    };
+    let restored_at = known(restored_at)?;
+    Some(if restored_at.0 > last_activity.0 {
+        restored_at
+    } else {
+        last_activity
+    })
+}
+
+/// When an archived session's time until automatic deletion began, by the same rule.
+pub(crate) fn delete_age_origin(
+    archived_at: Option<&str>,
+    now: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    parse_utc_rfc3339(archived_at?).filter(|at| *at <= now)
+}
+
 fn decode_canonical_session_row(
     metadata_json: &str,
     expected_id: &str,
@@ -299,32 +327,14 @@ pub(crate) fn classify_stage1a_auto_archive(
             continue;
         }
 
-        let Some(last_activity) = parse_utc_rfc3339(&session.metadata.last_activity) else {
+        let restored_at = existing_org.as_ref().and_then(|r| r.restored_at.as_deref());
+        let Some((origin_dt, age_origin)) =
+            archive_age_origin(&session.metadata.last_activity, restored_at, now)
+        else {
             report.skipped_unavailable_age += 1;
             continue;
         };
-        if last_activity > now {
-            report.skipped_unavailable_age += 1;
-            continue;
-        }
-        let restored_at = match existing_org.as_ref().and_then(|r| r.restored_at.as_deref()) {
-            Some(raw) => {
-                let Some(parsed) = parse_utc_rfc3339(raw) else {
-                    report.skipped_unavailable_age += 1;
-                    continue;
-                };
-                if parsed > now {
-                    report.skipped_unavailable_age += 1;
-                    continue;
-                }
-                Some((parsed, raw))
-            }
-            None => None,
-        };
-        let (origin_dt, age_origin) = match restored_at {
-            Some((r_dt, r_raw)) if r_dt > last_activity => (r_dt, r_raw.to_owned()),
-            _ => (last_activity, session.metadata.last_activity.clone()),
-        };
+        let age_origin = age_origin.to_owned();
         if now.signed_duration_since(origin_dt) < threshold {
             report.skipped_not_expired += 1;
             continue;
@@ -421,18 +431,11 @@ pub(crate) fn classify_stage2_auto_delete(
             report.skipped_worktree += 1;
             continue;
         }
-        let Some(archived_at_raw) = org.archived_at.as_deref() else {
+        let archived_at_raw = org.archived_at.as_deref().unwrap_or_default();
+        let Some(archived_at_dt) = delete_age_origin(org.archived_at.as_deref(), now) else {
             report.skipped_unavailable_age += 1;
             continue;
         };
-        let Some(archived_at_dt) = parse_utc_rfc3339(archived_at_raw) else {
-            report.skipped_unavailable_age += 1;
-            continue;
-        };
-        if archived_at_dt > now {
-            report.skipped_unavailable_age += 1;
-            continue;
-        }
         if now.signed_duration_since(archived_at_dt) < threshold {
             report.skipped_not_expired += 1;
             continue;

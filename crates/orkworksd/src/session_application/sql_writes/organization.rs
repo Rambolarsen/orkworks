@@ -2,6 +2,7 @@
 //! action token against the capture; every step refuses if anything moved since.
 use super::*;
 use crate::managed_worktree::CleanupOutcome;
+use crate::metadata::session_transactions::RevisionedSession;
 use crate::runtime::session_runtime::{RuntimeCommand, RuntimeIdentity};
 use crate::session_application::session_actions::{self, PreservedWorktreeNotice, SessionAction};
 use crate::session_archive::{
@@ -9,10 +10,11 @@ use crate::session_archive::{
     Reservation, SessionState,
 };
 use crate::session_store::{
-    EffectiveOrganizationView, ManualDeleteRequest, ManualDeleteWorktreeOutcome,
-    OrganizationChange, OrganizationCompletion, OrganizationMutation, OrganizationMutationIntent,
-    OrganizationRecord,
+    archive_age_origin, delete_age_origin, EffectiveOrganizationView, ManualDeleteRequest,
+    ManualDeleteWorktreeOutcome, OrganizationChange, OrganizationCompletion, OrganizationMutation,
+    OrganizationMutationIntent, OrganizationRecord, RetentionQuery, RetentionRow, RetentionStage,
 };
+use chrono::{DateTime, Utc};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -217,6 +219,22 @@ impl SessionWrites {
         .await
         .map_err(|_| StoreError::Unavailable)
     }
+    /// One page of sessions that the store thinks have expired: at most 100, after the
+    /// row `after`. `CapturedOrganization::is_expired` decides about each.
+    pub(crate) async fn retention_page(
+        &self,
+        stage: RetentionStage,
+        cutoff: DateTime<Utc>,
+        after: Option<RetentionRow>,
+    ) -> Result<Vec<RetentionRow>, StoreError> {
+        let query = RetentionQuery {
+            stage,
+            before: cutoff.timestamp_micros().saturating_add(1),
+            after,
+            limit: 100,
+        };
+        self.store.retention(query).await
+    }
     pub(crate) async fn capture_organization(
         self: &Arc<Self>,
         id: String,
@@ -289,6 +307,53 @@ impl CapturedOrganization {
             | (SessionAction::Delete, SessionState::Closed | SessionState::Archived) => true,
             _ => false,
         }
+    }
+    /// Whether automatic archive or deletion may take this session, `age` after its
+    /// time began. Anything unreadable or undecided protects it.
+    pub(crate) fn is_expired(
+        &self,
+        stage: RetentionStage,
+        now: DateTime<Utc>,
+        age: chrono::Duration,
+    ) -> Result<bool, StoreError> {
+        if self.is_protected() || !self.is_closed()? {
+            return Ok(false);
+        }
+        let origin = match stage {
+            RetentionStage::Archive if self.state() == SessionState::Closed => {
+                let last_activity = self.metadata()?.last_activity;
+                let restored_at = self.view.restored_at.as_deref();
+                archive_age_origin(&last_activity, restored_at, now).map(|(origin, _)| origin)
+            }
+            RetentionStage::Delete if self.state() == SessionState::Archived => {
+                let worktree = self.worktree();
+                if worktree.is_some_and(|w| w.cleanup_status.protects_from_deletion()) {
+                    return Ok(false);
+                }
+                delete_age_origin(self.view.stored_archived_at.as_deref(), now)
+            }
+            _ => None,
+        };
+        Ok(origin.is_some_and(|origin| now.signed_duration_since(origin) >= age))
+    }
+    /// A favorite, or a session that something else is changing.
+    pub(crate) fn is_protected(&self) -> bool {
+        self.view.favorited || self.is_busy()
+    }
+    pub(crate) fn metadata(&self) -> Result<metadata::SessionMetadata, StoreError> {
+        let record: RevisionedSession = serde_json::from_value(self.record.document.clone())?;
+        Ok(record.metadata)
+    }
+    /// Runs memory-only work on the captured runtime, if it still is the session's.
+    pub(crate) async fn with_runtime<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut crate::SessionHandle) -> T + Send + 'static,
+    ) -> Result<T, StoreError> {
+        let (id, memory) = (self.id.clone(), Some(self.memory.clone()));
+        let done = self
+            .owner
+            .organization_access(id, memory, false, None, |_, handle, _| handle.map(work));
+        done.await?.flatten().ok_or(StoreError::Conflict)
     }
     /// What the list shows for this capture, with its action token.
     pub(crate) fn projection(&self) -> OrganizationProjection {
@@ -400,7 +465,8 @@ impl CapturedOrganization {
     }
     /// Stops the session and waits until its ending is saved.
     pub(crate) async fn close_with_timeout(self, wait: Duration) -> Result<(), StoreError> {
-        self.execute(SessionAction::Close, wait).await.map(|_| ())
+        let closed = self.execute(SessionAction::Close, wait, |_| true).await;
+        closed.map(|_| ())
     }
     #[cfg(test)]
     pub(crate) async fn apply(
@@ -418,7 +484,27 @@ impl CapturedOrganization {
         if !matches!(action, SessionAction::Archive | SessionAction::Restore) {
             return Err(StoreError::Conflict);
         }
-        let result = self.execute(action, wait).await?;
+        self.organize(action, wait, |_| true).await
+    }
+    /// Stops and archives a running session if `may_stop` still holds for it at the
+    /// moment of the stop.
+    pub(crate) async fn archive_running(
+        self,
+        wait: Duration,
+        may_stop: impl FnOnce(&crate::SessionHandle) -> bool + Send + 'static,
+    ) -> Result<OrganizationWrite, StoreError> {
+        if self.state() != SessionState::Active {
+            return Err(StoreError::Conflict);
+        }
+        self.organize(SessionAction::Archive, wait, may_stop).await
+    }
+    async fn organize(
+        self,
+        action: SessionAction,
+        wait: Duration,
+        may_stop: impl FnOnce(&crate::SessionHandle) -> bool + Send + 'static,
+    ) -> Result<OrganizationWrite, StoreError> {
+        let result = self.execute(action, wait, may_stop).await?;
         match result.change {
             OrganizationChange::Revision(revision) => Ok(OrganizationWrite {
                 revision,
@@ -438,7 +524,7 @@ impl CapturedOrganization {
     ) -> Result<DeletionAdmission, StoreError> {
         let id = self.id.clone();
         let created_at = self.created.clone();
-        let result = self.execute(SessionAction::Delete, wait).await?;
+        let result = self.execute(SessionAction::Delete, wait, |_| true).await?;
         match result.change {
             OrganizationChange::DeletionAdmitted => Ok(DeletionAdmission {
                 id,
@@ -453,6 +539,7 @@ impl CapturedOrganization {
         self,
         action: SessionAction,
         wait: Duration,
+        may_stop: impl FnOnce(&crate::SessionHandle) -> bool + Send + 'static,
     ) -> Result<ActionWrite, StoreError> {
         if !self.permits(action) {
             return Err(StoreError::Conflict);
@@ -492,9 +579,10 @@ impl CapturedOrganization {
                         .reserve(&id)
                         .ok_or(StoreError::Conflict)?;
                     let stop = if active {
+                        let handle = h.filter(|handle| may_stop(handle));
                         Some(
                             crate::runtime::session_runtime::CapturedRuntimeStop::capture(
-                                h.ok_or(StoreError::Conflict)?,
+                                handle.ok_or(StoreError::Conflict)?,
                             ),
                         )
                     } else {
@@ -624,8 +712,7 @@ impl CapturedOrganization {
             if current.organization_revision != self.record.organization_revision {
                 return Err(StoreError::Conflict);
             }
-            let record: crate::metadata::session_transactions::RevisionedSession =
-                serde_json::from_value(current.document)?;
+            let record: RevisionedSession = serde_json::from_value(current.document)?;
             self.owner.store.prepare_delete(ManualDeleteRequest {
                 id: self.id.clone(),
                 created_at: self.created.clone(),
@@ -729,7 +816,12 @@ impl CapturedOrganization {
                 Some(self.memory),
                 false,
                 Some(completion),
-                |_, h, pid| session_actions::runtime_closed(h.as_deref(), pid),
+                |_, mut h, pid| {
+                    if let Some(h) = h.as_mut() {
+                        h.runtime.clear_auto_archive_warning();
+                    }
+                    session_actions::runtime_closed(h.as_deref(), pid)
+                },
             )
             .await
             .is_ok_and(|current| current == Some(true));

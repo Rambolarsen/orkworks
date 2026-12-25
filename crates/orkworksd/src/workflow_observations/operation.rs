@@ -105,6 +105,33 @@ impl SqlWriter {
             evidence,
         )
     }
+    /// Removes repeated Peon hits from the admitted session's evidence, except those
+    /// in `protected_ids`. Returns the removed IDs. One admission gives one trim.
+    pub(crate) fn trim(
+        self,
+        request: sql_origin::ScanRequest,
+        protected_ids: &HashSet<String>,
+        now: DateTime<Utc>,
+    ) -> SqlResult<Vec<String>> {
+        if self.used {
+            return Err(crate::session_store::StoreError::Conflict);
+        }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            sql_origin::trim::trim(
+                &self.candidate.directory,
+                self.admission.source(),
+                request.limit_deadline(self.deadline),
+                protected_ids,
+                now,
+            )
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            let _ = (request, protected_ids, now);
+            Err(crate::session_store::StoreError::Unsupported)
+        }
+    }
 }
 /// Admitted original Workflow deletion; no read/write or second-removal upgrade.
 pub(crate) struct SqlCleanup {
@@ -485,6 +512,33 @@ impl SqlCandidate {
             return Err(crate::session_store::StoreError::Conflict);
         }
         request.read_workspace_at(&self.directory, epoch, workspace_hash)
+    }
+    /// The sessions whose evidence holds repeated Peon hits that a trim would remove.
+    pub(crate) fn redundant_sessions(
+        &self,
+        request: sql_origin::ScanRequest,
+        epoch: &str,
+        workspace_hash: &str,
+        protected_ids: &HashSet<String>,
+    ) -> SqlResult<Vec<String>> {
+        if !self.admitted {
+            return Err(crate::session_store::StoreError::Conflict);
+        }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            sql_origin::trim::redundant_sessions(
+                &self.directory,
+                request,
+                epoch,
+                workspace_hash,
+                protected_ids,
+            )
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            let _ = (request, epoch, workspace_hash, protected_ids);
+            Err(crate::session_store::StoreError::Unsupported)
+        }
     }
     /// One session's accepted observations. No other session's evidence is read.
     pub(crate) fn read_session(

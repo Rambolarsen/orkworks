@@ -288,6 +288,7 @@ fn persist_intents(
         directory,
         source.database_epoch(),
         source.workspace_sha256(),
+        None,
         |session, record, offset, len, stamp| {
             if session != source.session_id() {
                 return Ok(());
@@ -316,21 +317,7 @@ fn persist_intents(
                     }
                 }
             }
-            let accepted =
-                parse_time(mutation::retry_fields(record).2).ok_or(StoreError::Corrupt)?;
-            indices.push(Index {
-                offset,
-                len: len as u32,
-                sequence: record.sequence(),
-                output_len: len as u32 + 1,
-                evicted: false,
-                accepted,
-                mode: if record.observation().is_some() {
-                    Mode::Observation
-                } else {
-                    Mode::Tombstone
-                },
-            });
+            indices.push(Index::of(record, offset, len)?);
             if indices.len() * std::mem::size_of::<Index>() > 128 * 1024 {
                 return Err(StoreError::TooLarge);
             }
@@ -437,14 +424,7 @@ impl Editor<'_> {
             check_deadline(deadline)?;
         }
         let mut indices = self.indices.clone();
-        for index in &mut indices {
-            if index.mode == Mode::Tombstone
-                && now.signed_duration_since(index.accepted)
-                    > chrono::Duration::seconds(IDEMPOTENCY_WINDOW_SECS)
-            {
-                index.mode = Mode::Drop;
-            }
-        }
+        indices.iter_mut().for_each(|index| index.expire(now));
         let recent = indices
             .iter()
             .filter(|i| {
@@ -520,14 +500,10 @@ impl Editor<'_> {
             )?;
             bytes -= u64::from(index.output_len);
             observations -= 1;
-            if let Some(tombstone) = mutation::evicted_retry(source.session_id(), &old, now)? {
-                index.mode = Mode::Tombstone;
-                index.evicted = true;
-                index.output_len = tombstone.encode()?.len() as u32 + 1;
+            index.evict(source.session_id(), &old, now)?;
+            if index.mode == Mode::Tombstone {
                 bytes += u64::from(index.output_len);
                 tombstones += 1;
-            } else {
-                index.mode = Mode::Drop;
             }
             while tombstones > MAX_TOMBSTONES {
                 let oldest = indices
@@ -613,7 +589,7 @@ impl Editor<'_> {
                 directory,
                 segment,
                 &indices,
-                &line,
+                Some(&line),
                 source.session_id(),
                 now,
                 budget,
@@ -689,6 +665,44 @@ struct Index {
     evicted: bool,
     accepted: DateTime<Utc>,
 }
+impl Index {
+    fn of(record: &RecordData, offset: u64, len: usize) -> Result<Self> {
+        let accepted = parse_time(mutation::retry_fields(record).2).ok_or(StoreError::Corrupt)?;
+        Ok(Self {
+            offset,
+            len: len as u32,
+            sequence: record.sequence(),
+            output_len: len as u32 + 1,
+            evicted: false,
+            accepted,
+            mode: if record.observation().is_some() {
+                Mode::Observation
+            } else {
+                Mode::Tombstone
+            },
+        })
+    }
+    /// Forgets a retry that its producer can no longer repeat.
+    fn expire(&mut self, now: DateTime<Utc>) {
+        if self.mode == Mode::Tombstone
+            && now.signed_duration_since(self.accepted)
+                > chrono::Duration::seconds(IDEMPOTENCY_WINDOW_SECS)
+        {
+            self.mode = Mode::Drop;
+        }
+    }
+    /// Removes the observation `old`, but keeps its retry while that may come.
+    fn evict(&mut self, session: &str, old: &RecordData, now: DateTime<Utc>) -> Result<()> {
+        if let Some(tombstone) = mutation::evicted_retry(session, old, now)? {
+            self.mode = Mode::Tombstone;
+            self.evicted = true;
+            self.output_len = tombstone.encode()?.len() as u32 + 1;
+        } else {
+            self.mode = Mode::Drop;
+        }
+        Ok(())
+    }
+}
 struct ReadBudget {
     used: usize,
 }
@@ -723,6 +737,8 @@ fn check_deadline(deadline: Instant) -> Result<()> {
 }
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod native;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(in crate::workflow_observations) mod trim;
 #[cfg(test)]
 thread_local! {static AFTER_COUNTER:std::cell::RefCell<Option<Box<dyn FnOnce()>>>=std::cell::RefCell::new(None);}
 #[cfg(test)]

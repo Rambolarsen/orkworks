@@ -621,6 +621,8 @@ mod attention_override;
 mod plan_paths;
 pub(crate) mod saved_record;
 pub(crate) mod sql_actions;
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+pub(crate) use sql_actions::tests as sql_actions_fixture;
 mod sql_attention;
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 pub(crate) use sql_attention::tests as sql_fixture;

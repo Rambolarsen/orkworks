@@ -310,6 +310,8 @@ pub(crate) fn value_digest(observation: &WorkflowObservation) -> Result<String> 
 }
 mod mutation;
 mod persistence;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(super) use persistence::trim;
 pub(crate) use persistence::WriteError;
 pub(super) use persistence::{persist, persist_batch, persist_reported};
 #[cfg(test)]
