@@ -9,11 +9,17 @@ use crate::metadata::{
 use crate::session_application::{
     storage_unavailable, ActivatedStorage, WORKSPACE_OPEN_INTERRUPTED,
 };
-use crate::session_store::{InternalInventoryFilter, InternalInventoryQuery, InternalSessionState};
+use crate::session_store::{
+    InternalInventoryFilter, InternalInventoryQuery, InternalSessionState, KeptWorktree,
+    LegacyFiles,
+};
 use crate::workflow_observations::{FileClaim, SqlCandidate, WorkflowObservationStore};
 use std::collections::{BTreeMap, HashSet};
 
 const CANDIDATE_PAGE: usize = 256;
+const HANDOFF_IN_PROGRESS: SessionError = SessionError::ConflictWithMessage(
+    "A recommendation is being sent to a session in this workspace. Try again when it has arrived.",
+);
 const STORAGE_STOPPED: SessionError = SessionError::Internal(
     "workspace storage has stopped; open another workspace and come back, or restart OrkWorks",
 );
@@ -157,10 +163,9 @@ async fn prepare_owners(
     .map_err(|error| refused(root, error))?;
     match recover(state, &path, root, &lease, &store).await {
         Ok((workflow_observations, recommendation_store, unsettled)) => {
-            // Hashes every old record, but only to log. Nothing waits for it.
-            let (root, workspace) = store.location();
-            let (root, workspace) = (root.to_path_buf(), workspace.to_owned());
-            tokio::task::spawn_blocking(move || report_legacy_writes(&root, &workspace));
+            // Hashes every old record, but only to report. Nothing waits for it.
+            let checked = store.clone();
+            tokio::task::spawn_blocking(move || report_legacy_writes(&checked));
             Ok(Some(ActivatedStorage {
                 store,
                 workflow_observations,
@@ -241,9 +246,10 @@ async fn recover(
     );
     let owners = blocking(move || admit_files(&owner_state, &owner_path, &owner_root, owner_lease))
         .await?
-        .map_err(|error| match error {
-            StoreError::Busy | StoreError::Conflict => SessionError::Conflict,
-            error => refused(root, error),
+        .map_err(|refusal| match refusal {
+            FilesRefused::HandoffInProgress => HANDOFF_IN_PROGRESS,
+            FilesRefused::Store(StoreError::Busy | StoreError::Conflict) => SessionError::Conflict,
+            FilesRefused::Store(error) => refused(root, error),
         })?;
 
     // Not current yet, so no session can start here. One still running from an
@@ -260,21 +266,46 @@ async fn recover(
 }
 
 /// Changed JSON is never merged. It means something still writes the old files.
-fn report_legacy_writes(root: &Path, workspace: &str) {
-    match crate::session_store::detect_unexpected_legacy_writes_while_open(root, workspace) {
-        Ok(found) if found.is_clean() => {}
-        Ok(found) => tracing::warn!(
-            path = %root.display(),
-            changed = found.changed_or_added_paths.len(),
-            missing = found.missing_paths.len(),
-            first = ?found.changed_or_added_paths.first().or(found.missing_paths.first()),
-            "old JSON session files changed after the switch to SQLite; the changes are ignored"
-        ),
-        Err(error) => tracing::warn!(
-            path = %root.display(),
-            ?error,
-            "old JSON session files could not be checked for changes after the switch to SQLite"
-        ),
+fn report_legacy_writes(store: &SessionStore) {
+    let (root, workspace) = store.location();
+    let found = crate::session_store::detect_unexpected_legacy_writes_while_open(root, workspace);
+    let legacy_files = match found {
+        Ok(found) => {
+            if !found.is_clean() {
+                tracing::warn!(
+                    path = %root.display(),
+                    changed = found.changed_or_added_paths.len(),
+                    missing = found.missing_paths.len(),
+                    first = ?found.changed_or_added_paths.first().or(found.missing_paths.first()),
+                    "old JSON session files changed after the switch to SQLite; the changes are ignored"
+                );
+            }
+            LegacyFiles::checked(&found.changed_or_added_paths, &found.missing_paths)
+        }
+        Err(error) => {
+            tracing::warn!(
+                path = %root.display(),
+                ?error,
+                "old JSON session files could not be checked for changes after the switch to SQLite"
+            );
+            LegacyFiles::Unavailable
+        }
+    };
+    store.note(|notices| notices.legacy_files = legacy_files);
+}
+
+enum FilesRefused {
+    HandoffInProgress,
+    Store(StoreError),
+}
+impl From<StoreError> for FilesRefused {
+    fn from(error: StoreError) -> Self {
+        Self::Store(error)
+    }
+}
+impl From<std::io::Error> for FilesRefused {
+    fn from(error: std::io::Error) -> Self {
+        Self::Store(error.into())
     }
 }
 
@@ -284,7 +315,7 @@ fn admit_files(
     path: &Path,
     root: &Path,
     lease: Arc<WorkspaceLease>,
-) -> Result<(WorkflowObservationStore, RecommendationStore), StoreError> {
+) -> Result<(WorkflowObservationStore, RecommendationStore), FilesRefused> {
     for files in ["workflow-observations", "recommendations"] {
         std::fs::create_dir_all(root.join(files))?;
     }
@@ -296,10 +327,11 @@ fn admit_files(
     let recommendations = {
         let _projection = state.projection_lock.lock().unwrap();
         let workspace = state.workspace.lock().unwrap();
-        if workspace.as_ref().is_some_and(|ws| ws.path == path)
-            || !recommendation_deliveries_in_flight_for_workspace(path).is_empty()
-        {
-            return Err(StoreError::Conflict);
+        if workspace.as_ref().is_some_and(|ws| ws.path == path) {
+            return Err(StoreError::Conflict.into());
+        }
+        if !recommendation_deliveries_in_flight_for_workspace(path).is_empty() {
+            return Err(FilesRefused::HandoffInProgress);
         }
         observations.admit(ObservationOpenAdmission { _private: () }, &FileClaim::new())?;
         recommendations.admit_open(RecommendationOpenAdmission { _private: () })
@@ -444,7 +476,7 @@ async fn recover_images(root: &Path, store: &Arc<SessionStore>) -> Result<(), Se
 /// finish interrupted deletions, then recover recommendations. A deletion
 /// journal and an ordinary one each block the other owner, so deletions get a
 /// second turn afterwards. Anything unfinished stays pending for the next open.
-async fn finish_startup(
+pub(crate) async fn finish_startup(
     state: Arc<AppState>,
     store: Arc<SessionStore>,
     unsettled: Vec<OrphanCandidate>,
@@ -453,7 +485,7 @@ async fn finish_startup(
         end_orphans(&store, unsettled).await;
         state.updates.sessions_changed();
     }
-    let writes = match SessionWrites::bind(state.clone(), store) {
+    let writes = match SessionWrites::bind(state.clone(), store.clone()) {
         Ok(writes) => writes,
         Err(error) => {
             tracing::warn!(%error, "workspace changed before startup cleanup");
@@ -478,10 +510,18 @@ async fn finish_startup(
         }
         Err(error) => tracing::warn!(%error, "recommendation recovery deferred"),
     }
+    store.note(|notices| {
+        notices.cleanup_finished = true;
+        notices.pending_deletions = deletions.pending;
+        let kept = deletions.preserved_worktrees.iter();
+        notices.kept_worktrees.extend(kept.map(|kept| KeptWorktree {
+            preserved_worktree_path: kept.preserved_worktree_path.clone(),
+            reason: kept.reason.clone(),
+        }));
+    });
     // The open has already answered, so clients may hold the older rows.
     state.updates.sessions_changed();
     state.updates.recommendations_changed();
-    // The deleted record was the only other place that named the kept worktree.
     for worktree in &deletions.preserved_worktrees {
         tracing::warn!(?worktree, "a deleted session's worktree was kept");
     }
@@ -559,4 +599,4 @@ impl SessionWrites {
 }
 
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
-mod tests;
+pub(crate) mod tests;

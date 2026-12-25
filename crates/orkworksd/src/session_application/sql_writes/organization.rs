@@ -283,6 +283,10 @@ impl CapturedOrganization {
     pub(crate) fn state(&self) -> SessionState {
         self.view.effective_state
     }
+    /// The stored record this capture was taken from.
+    pub(crate) fn record(&self) -> &OrganizationRecord {
+        &self.record
+    }
     /// Ended in the saved record and in memory.
     pub(crate) fn is_closed(&self) -> Result<bool, StoreError> {
         Ok(self.memory.closed && self.record.finalized()?)

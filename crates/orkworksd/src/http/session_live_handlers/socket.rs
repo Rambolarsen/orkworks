@@ -1,4 +1,4 @@
-//! Staged session read protocol. The production router retains its current stream.
+//! The protocol-2 update stream of a workspace that keeps its sessions in SQLite.
 //! Each encoded batch belongs to the instance that captured it. A client
 //! switching workspace must retire the old instance before consuming the
 //! replacement, including frames already buffered by the network.
@@ -36,11 +36,12 @@ pub(crate) struct SessionSocket {
 }
 
 impl SessionSocket {
+    pub(crate) fn sharing(owner: Arc<SessionWrites>, slots: Arc<Semaphore>) -> Self {
+        Self { owner, slots }
+    }
+    #[cfg(test)]
     pub(crate) fn new(owner: Arc<SessionWrites>) -> Self {
-        Self {
-            owner,
-            slots: Arc::new(Semaphore::new(2)),
-        }
+        Self::sharing(owner, Arc::new(Semaphore::new(2)))
     }
 }
 

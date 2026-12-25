@@ -53,7 +53,11 @@ pub(crate) use detail::{
     LocalDetailAvailabilityResolver, RecordedFacts, ResourceAvailability,
 };
 pub(crate) use legacy_admission::{require_no_cutover_evidence, select_session_storage};
+mod notices;
 mod worker;
+pub(crate) use notices::OpeningNotices;
+#[cfg(any(test, feature = "sqlite-activation"))]
+pub(crate) use notices::{KeptWorktree, LegacyFiles};
 #[allow(unused_imports)] // Query DTOs are consumed by the later format-2 adapter.
 pub(crate) use queries::{
     Cursor, HistoryQuery, Page, RetentionQuery, RetentionRow, RetentionStage, Summary,

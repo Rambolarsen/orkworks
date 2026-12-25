@@ -1,3 +1,4 @@
+use crate::http::session_read_protocol::{ClientSessionReadCapability, StorageFormatVersion};
 use crate::session_application::saved_record::{ReadFailure, SavedRecord};
 #[cfg(test)]
 use crate::session_application::try_install_claimed_resume_handle;
@@ -145,6 +146,9 @@ pub(crate) struct WorkspaceResponse {
     pub(crate) active_harness_ids: Vec<String>,
     #[serde(rename = "activeHarnessRevision")]
     pub(crate) active_harness_revision: u64,
+    /// Which session reads this workspace answers.
+    #[serde(rename = "sessionReadProtocol")]
+    pub(crate) session_read_protocol: u8,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) integration_cleanup:
         Option<crate::harness_integration_application::IntegrationCleanupResponse>,
@@ -201,11 +205,17 @@ pub(crate) async fn report_session_plan_path(
 
 pub(crate) async fn set_workspace(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Json(req): Json<WorkspaceRequest>,
 ) -> Response {
+    let capability = match ClientSessionReadCapability::parse_headers(&headers) {
+        Ok(capability) => capability,
+        Err(error) => return error.into_response(),
+    };
     set_workspace_inner(
         state,
         req,
+        capability,
         || {},
         #[cfg(test)]
         None,
@@ -219,7 +229,19 @@ async fn set_workspace_in_fixture_root(
     Json(req): Json<WorkspaceRequest>,
     fixture_storage_root: &std::path::Path,
 ) -> Response {
-    set_workspace_inner(state, req, || {}, Some(fixture_storage_root.to_path_buf())).await
+    let capability = ClientSessionReadCapability::V2Only;
+    set_workspace_as(state, req, capability, fixture_storage_root).await
+}
+
+#[cfg(test)]
+pub(crate) async fn set_workspace_as(
+    state: Arc<AppState>,
+    req: WorkspaceRequest,
+    capability: ClientSessionReadCapability,
+    fixture_storage_root: &std::path::Path,
+) -> Response {
+    let root = Some(fixture_storage_root.to_path_buf());
+    set_workspace_inner(state, req, capability, || {}, root).await
 }
 
 #[cfg(test)]
@@ -232,6 +254,7 @@ async fn set_workspace_after_identity_validation(
     set_workspace_inner(
         state,
         req,
+        ClientSessionReadCapability::V2Only,
         after_identity_validation,
         Some(fixture_storage_root.to_path_buf()),
     )
@@ -241,6 +264,7 @@ async fn set_workspace_after_identity_validation(
 async fn set_workspace_inner(
     state: Arc<AppState>,
     req: WorkspaceRequest,
+    capability: ClientSessionReadCapability,
     after_identity_validation: impl FnOnce(),
     #[cfg(test)] fixture_storage_root: Option<PathBuf>,
 ) -> Response {
@@ -275,7 +299,8 @@ async fn set_workspace_inner(
     let open_result = SessionApplication::new(state.clone())
         .open_workspace_with_identity(
             identity,
-            cfg!(feature = "sqlite-activation"),
+            // A client that cannot read pages is refused like a build that cannot.
+            cfg!(any(test, feature = "sqlite-activation")) && capability.reads_pages(),
             #[cfg(test)]
             fixture_storage_root,
         )
@@ -309,6 +334,7 @@ async fn set_workspace_inner(
                 last_active_session_id: snapshot.last_active_session_id,
                 active_harness_ids: snapshot.active_harness_ids,
                 active_harness_revision: snapshot.active_harness_revision,
+                session_read_protocol: StorageFormatVersion::of(snapshot.is_sql).read_protocol(),
                 integration_cleanup,
             })
             .into_response()
@@ -322,6 +348,11 @@ async fn set_workspace_inner(
         Err(crate::session_application::SessionError::Conflict) => (
             axum::http::StatusCode::CONFLICT,
             "workspace is already owned by another sidecar",
+        )
+            .into_response(),
+        Err(crate::session_application::SessionError::ConflictWithMessage(message)) => (
+            axum::http::StatusCode::CONFLICT,
+            Json(serde_json::json!({ "reasonCode": "workspace_busy", "message": message })),
         )
             .into_response(),
         Err(_) => axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
@@ -10533,6 +10564,7 @@ mod tests {
             last_active_session_id: Some("session-1".into()),
             active_harness_ids: vec![],
             active_harness_revision: 0,
+            session_read_protocol: 1,
             integration_cleanup: None,
         };
         let json = serde_json::to_string(&resp).unwrap();
@@ -10555,6 +10587,7 @@ mod tests {
             last_active_session_id: None,
             active_harness_ids: vec![],
             active_harness_revision: 0,
+            session_read_protocol: 1,
             integration_cleanup: None,
         };
         let json = serde_json::to_string(&resp).unwrap();

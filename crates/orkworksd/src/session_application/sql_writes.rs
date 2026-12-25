@@ -80,6 +80,9 @@ struct Capture {
     control: tokio::sync::mpsc::Sender<crate::runtime::session_runtime::RuntimeCommand>,
 }
 impl SessionWrites {
+    pub(crate) fn store(&self) -> &Arc<SessionStore> {
+        &self.store
+    }
     pub(crate) fn bind(
         state: Arc<AppState>,
         store: Arc<SessionStore>,
