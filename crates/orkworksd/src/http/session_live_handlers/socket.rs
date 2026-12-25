@@ -66,7 +66,10 @@ pub(crate) async fn subscribe_v2(
     let Some(Extension(SessionSocket { owner, slots })) = access else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    if let Err(error) = owner.validate_live_subscription(&subscription.workspace) {
+    if let Err(error) = owner
+        .validate_live_subscription(&subscription.workspace)
+        .await
+    {
         return match error {
             StoreError::Conflict => StatusCode::CONFLICT,
             _ => StatusCode::SERVICE_UNAVAILABLE,

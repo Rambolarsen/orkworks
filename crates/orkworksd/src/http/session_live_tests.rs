@@ -640,3 +640,23 @@ async fn staged_updates_do_not_reserve_removals_for_ids_still_present() {
 
 #[path = "session_live_socket_tests.rs"]
 mod socket;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_live_read_waits_for_a_lock_another_request_holds() {
+    let fixture = Fixture::open().await;
+    insert(&fixture.store, "live", false).await;
+    fixture.install("live", "active", CREATED);
+    let (held, is_held) = std::sync::mpsc::channel();
+    let state = fixture.state.clone();
+    let other = std::thread::spawn(move || {
+        let _workspace = state.workspace.lock().unwrap();
+        held.send(()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    });
+    is_held.recv().unwrap();
+
+    let (status, _) = request(router(&fixture, true), Some(TOKEN), None).await;
+
+    assert_eq!(status, StatusCode::OK);
+    other.join().unwrap();
+}
