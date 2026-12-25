@@ -623,6 +623,10 @@ jobs:
             "probe_process::windows_tests::peek_exit_observes_success_without_reaping_owned_child",
             "probe_process::windows_tests::assignment_denial_never_runs_configured_code_and_reaps_suspended_child",
             "probe_process::windows_tests::owned_process_job_reports_resume_failure_without_losing_termination_authority",
+            "runtime::quota::windows_process_tests::exchanges_input_and_output_and_terminates_owned_tree",
+            "runtime::quota::windows_process_tests::timeout_terminates_owned_tree",
+            "runtime::quota::windows_process_tests::cancellation_terminates_owned_tree",
+            "runtime::quota::windows_process_tests::assignment_failure_does_not_resume_child",
             "providers::custom_inference::transport_tests::custom_inference_transports_stdin_and_file_with_literal_argv_and_existing_login",
             "providers::custom_inference::transport_tests::custom_inference_cleans_up_failures_and_bounds_output_and_runtime",
             "providers::custom_inference::transport_tests::custom_inference_rejects_invalid_utf8_instead_of_repairing_response_bytes",
@@ -833,6 +837,8 @@ jobs:
           runtime::session_runtime::tests::runtime_exit_flushes_a_held_full_width_row_into_output_buffer
       - name: Test owned short probe processes
         run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml probe_process -- --test-threads=1
+      - name: Verify native quota process ownership without live accounts
+        run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml --bin orkworksd runtime::quota::windows_process_tests -- --test-threads=1
       - name: Test harness tool detection
         run: cargo test --locked --manifest-path crates/orkworksd/Cargo.toml harness::detect
       - name: Test native Claude reporter event mapping

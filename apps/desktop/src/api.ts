@@ -33,6 +33,7 @@ export interface CodingToolQuotaWindow {
 export interface CodingToolUsageReading {
   observedAt: string;
   windows: CodingToolQuotaWindow[];
+  stale?: boolean;
 }
 
 export interface CodingToolUsageResponse {

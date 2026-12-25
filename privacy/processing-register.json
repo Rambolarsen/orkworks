@@ -69,6 +69,10 @@
     "export": {
       "duration": "Owner-controlled after export",
       "removal": "Owner handles exported copies separately"
+    },
+    "quota-memory": {
+      "duration": "At most the last checked workspace/configuration scope and two verified readings in sidecar process memory; retained until replaced, invalidated on a subsequent probe, or sidecar exit",
+      "removal": "Scope/account uncertainty, probe cancellation or conflict discards affected reading; restart sidecar to clear all. Closing or remounting the panel discards its display; no persisted copy."
     }
   },
   "reviews": {
@@ -373,6 +377,18 @@
       "retention": "support",
       "review": "service",
       "evidence": "docs/user/privacy-requests.md"
+    },
+    "usage-quota": {
+      "purpose": "Show the last verified coding-tool allowance after an explicit quota error without mixing accounts",
+      "people": "Operators signed in to supported coding tools",
+      "fields": "Validated quota windows and observation timestamp; process-keyed opaque account/executable comparison digest for Codex and modern Copilot only; no raw account identifiers, credentials or RPC replies retained",
+      "trigger": "Explicit Settings Usage refresh, only enabled qualified CLI probes",
+      "route": "Local sidecar memory and authenticated local Settings response containing only reading, timestamp and stale status",
+      "access": "Sidecar process and authorized local Settings client; comparison key never leaves sidecar",
+      "recipient": "local",
+      "retention": "quota-memory",
+      "review": "workspace",
+      "evidence": "docs/agents/harness-integration-contracts.md"
     }
   }
 }

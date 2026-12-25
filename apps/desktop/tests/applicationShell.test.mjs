@@ -251,12 +251,82 @@ if (process.versions.electron) {
           await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', { features: [] }).catch(() => {});
           win.webContents.debugger.detach();
         }
-        await evaluate('fixture.quotaUnavailable = true; document.querySelector(".settings-tool-usage button").click()');
-        await waitFor('fixture.quotaRefreshes === 2 && document.querySelector(".settings-tool-usage button:not([disabled])")');
-        assert.deepEqual(await evaluate(`[...document.querySelectorAll('.settings-tool-usage-tool')]
-          .filter(row => row.innerText.includes('Usage unavailable')).map(row => row.querySelector('strong').innerText)`),
-          ['Codex', 'GitHub Copilot']);
-        assert.doesNotMatch(await evaluate('document.querySelector(".settings-tool-usage").textContent'), /75% remaining/);
+        // #3898 Gherkin verification. The backend fixture supplies an explicit
+        // stale marker only after synthetic same-account verification.
+        const t1 = '2026-12-14T12:00:00Z';
+        const t2 = '2026-12-14T13:00:00Z';
+        const reading = (bucket, percent, observedAt, stale = false) => ({
+          observedAt, stale, windows: [{bucket, remainingPercent: percent, minutes: 300, resetsAt: 1800000000}],
+        });
+        const codexT1 = reading('codex', 75, t1);
+        const copilotT1 = reading('Premium interactions', 60, t1);
+        const copilotT2 = reading('Premium interactions', 50, t2);
+        const refreshUsage = async (result, fail = false) => {
+          const count = await evaluate('fixture.quotaRefreshes');
+          await evaluate(`fixture.quotaResponse=${javascriptLiteral(result)}; fixture.quotaFail=${fail}; document.querySelector(".settings-tool-usage button").click()`);
+          await waitFor(`fixture.quotaRefreshes === ${count + 1} && document.querySelector(".settings-tool-usage button:not([disabled])")`);
+        };
+        const row = async (tool) => evaluate(`(() => {
+          const row = [...document.querySelectorAll('.settings-tool-usage-tool')].find(row => row.querySelector('strong').innerText === ${javascriptLiteral(tool)});
+          if (!row) return null;
+          const stale = row.querySelector(':scope > .settings-tool-usage-status--error');
+          const windows = row.querySelector(':scope > .settings-tool-usage-windows');
+          const staleBounds = stale?.getBoundingClientRect();
+          const windowBounds = windows?.getBoundingClientRect();
+          return {
+            text: row.innerText,
+            checked: row.querySelector('.settings-tool-usage-checked time')?.dateTime,
+            staleAboveWindows: staleBounds && windowBounds
+              ? staleBounds.height > 0 && windowBounds.height > 0 && staleBounds.bottom <= windowBounds.top
+              : null,
+          };
+        })()`);
+        await refreshUsage({codex: codexT1, copilot: copilotT1});
+        await refreshUsage({codex: {...codexT1, stale: true}, copilot: copilotT2});
+        let codexRow = await row('Codex');
+        let copilotRow = await row('GitHub Copilot');
+        assert.match(codexRow.text, /75% remaining/);
+        assert.match(codexRow.text, /Stale/);
+        assert.equal(codexRow.staleAboveWindows, true, 'stale status belongs above quota windows');
+        assert.equal(codexRow.checked, t1);
+        assert.match(copilotRow.text, /50% remaining/);
+        assert.doesNotMatch(copilotRow.text, /Stale/);
+        assert.equal(copilotRow.checked, t2);
+        assert.doesNotMatch(await evaluate('document.querySelector(".settings-tool-usage").textContent'), /Couldn’t refresh usage/);
+
+        await refreshUsage({codex: {...codexT1, stale: true}, copilot: {...copilotT2, stale: true}});
+        codexRow = await row('Codex');
+        copilotRow = await row('GitHub Copilot');
+        assert.match(codexRow.text, /Stale/);
+        assert.match(copilotRow.text, /Stale/);
+        assert.equal(codexRow.staleAboveWindows, true);
+        assert.equal(copilotRow.staleAboveWindows, true);
+        assert.equal(codexRow.checked, t1);
+        assert.equal(copilotRow.checked, t2);
+        assert.match(await evaluate('document.querySelector(".settings-tool-usage").textContent'), /Couldn’t refresh usage/);
+        await captureReplay('settings-usage-stale');
+
+        const codexT2 = reading('codex', 40, t2);
+        await refreshUsage({codex: codexT2, copilot: null});
+        codexRow = await row('Codex');
+        assert.match(codexRow.text, /40% remaining/);
+        assert.doesNotMatch(codexRow.text, /Stale/);
+        assert.equal(codexRow.checked, t2);
+        assert.match((await row('GitHub Copilot')).text, /Usage unavailable/);
+
+        // Whole-request error, without scope evidence: clear all readings.
+        await refreshUsage({}, true);
+        assert.equal(await evaluate('document.querySelector(".settings-tool-usage-tools")'), null);
+        assert.match(await evaluate('document.querySelector(".settings-tool-usage").textContent'), /Couldn’t refresh usage/);
+        await refreshUsage({codex: {...codexT2, stale: true}, copilot: null});
+        assert.match((await row('Codex')).text, /Usage unavailable/);
+        await refreshUsage({codex: codexT1, copilot: copilotT1});
+        // No verified account means null, never merge a past reading in the renderer.
+        await refreshUsage({codex: null, copilot: null});
+        assert.match((await row('Codex')).text, /Usage unavailable/);
+        assert.match((await row('GitHub Copilot')).text, /Usage unavailable/);
+        assert.doesNotMatch(await evaluate('document.querySelector(".settings-tool-usage").textContent'), /75% remaining|60% remaining|Stale/);
+        await evaluate('delete fixture.quotaResponse; delete fixture.quotaFail');
 
         const healthyPaint = await evaluate(`(() => {
           const root = document.documentElement;
@@ -7830,7 +7900,10 @@ if (process.versions.electron) {
               if(path==='/harnesses/usage/refresh'){
                 fixture.quotaMethod=options.method;
                 fixture.quotaRefreshes=(fixture.quotaRefreshes??0)+1;
-                const result=response({codex:fixture.quotaUnavailable?null:{observedAt:'2026-12-14T12:00:00Z',windows:[{bucket:'codex',remainingPercent:75,minutes:300,resetsAt:1800000000}]}});
+                const result=fixture.quotaFail
+                  ? {ok:false,status:503,json:async()=>({})}
+                  : response(fixture.quotaResponse??{codex:fixture.quotaUnavailable?null:{observedAt:'2026-12-14T12:00:00Z',windows:[{bucket:'codex',remainingPercent:75,minutes:300,resetsAt:1800000000}]}});
+
                 if(fixture.deferQuotaRefresh){
                   fixture.quotaSignal=options.signal;
                   return new Promise(resolve=>{fixture.releaseQuota=()=>resolve(result);});
